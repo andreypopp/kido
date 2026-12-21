@@ -9,7 +9,7 @@ import { sessionEntryToContextMessages } from '@earendil-works/pi-coding-agent';
 import { captureFeed } from "./koa-feed-fixture.ts";
 import { transcript } from './koa-transcript.ts';
 import { readFile } from "node:fs/promises";
-import { sessionOf, type FeedCursor, type PageRecord, type WireItem } from './koa-records.ts';
+import { sessionOf, type FeedCursor, type RowCursor, type PageRecord, type WireItem } from './koa-records.ts';
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { calls } from './koa-calls.ts';
@@ -38,6 +38,11 @@ import type { PromptMode } from "./koa-records.ts";
 import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
 import { createTopicHost } from './testdata/topic-host.ts';
 import { createRowHarness, itemAnswer, itemRequest } from './testdata/row-harness.ts';
+import { applyPage, applyRows, beginPage, cancelPage, createRowModel, threadRows, workOf } from './row-client.ts';
+import { liveKey, rowScopeKey } from './row-wire.ts';
+import { postTopic } from './runs.ts';
+import { decoration, keyForSend, refKey, replyKey, runFold, runKey, userKey } from './rows.ts';
+import { sorted } from './row-store.ts';
 import { decodeSeenTimes } from './koa-seen.ts';
 import { createTopics, resolveSelection, topicKids } from './page/topics.ts';
 import { canArchive, dateLabel, localDay, topicActivityOrder } from '../webview/ui/topic-row.ts';
@@ -204,13 +209,13 @@ test('review P1 archived selections restore and remain selectable and sendable',
 });
 test('review E1 text-only streaming preserves projection and unrelated extent caches', async () => {
   const app=await page(undefined,'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});
-  evaluate("for(const record of records)apply(record);showTopic('aaaaaaaa');renderDirty();globalThis.savedView=transcript.view;globalThis.savedShape=transcript.store.shape;globalThis.savedHeight=transcript.heights.get('u0');accept({...harness.store.items.get(1),revision:2,blocks:[{type:'text',text:'Streaming Alpha text'}]})");
-  assert.equal(evaluate('transcript.store.shape===savedShape'),true);
-  assert.equal(evaluate('transcript.store.changed.has(3)'),false);
+  evaluate("for(const record of records)apply(record);showTopic('aaaaaaaa');renderDirty();globalThis.savedView=transcript.view;globalThis.savedShape=harness.store.shape;harness.store.changed.clear();globalThis.savedHeight=transcript.heights.get('u0');accept({...harness.store.items.get(1),revision:2,blocks:[{type:'text',text:'Streaming Alpha text'}]})");
+  assert.equal(evaluate('harness.store.shape===savedShape'),true);
+  assert.equal(evaluate('harness.store.changed.has(3)'),false);
   evaluate('renderDirty()');
   assert.equal(evaluate('transcript.view===savedView'),true);
   assert.equal(evaluate("transcript.heights.get('u0')===savedHeight"),true);
-  assert.equal(evaluate("transcript.ctx.item(1).blocks[0].text"),'Streaming Alpha text');
+  assert.equal(evaluate("transcript.view.rows.find(row=>row.key==='t1.0').text"),'Streaming Alpha text');
 });
 test('ordinary sends from All topics mint distinct topics', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: { topic: string }[] = [];
@@ -480,7 +485,7 @@ test('a send while working lands without reading other topics', async () => {
   };
   evaluate(`for(const record of records)apply(record);apply({...state,turn:{since:1,from:0,topics:[]}});renderDirty();
     window.koaFocused=false;apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'assistant',topic,post:{call:'p8'},blocks:[{type:'text',text:'Unread'}],stop:'stop',error:''}});apply({type:'unread',epoch:harness.store.epoch,topics:[{topic,at:0,count:1,first:8}]});renderDirty()`);
-  assert.equal(evaluate("isUnread(transcript.ledger,harness.store.epoch,harness.store.items.get(8))"), true);
+  assert.equal(evaluate("unreadRow(8)"), true);
   evaluate('window.koaFocused=true;bottomEditor.setText(text)');
   await evaluate('send(activeBinding())');
   assert.match(minted, /^[0-9a-f]{8}$/);
@@ -489,7 +494,7 @@ test('a send while working lands without reading other topics', async () => {
   assert.equal(evaluate('activeTopic()'), minted);
   assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='waiting')?.prompt.text"), text);
   assert.equal(evaluate("transcript.scroll.mode.anchor?.key.startsWith('s')"), true, 'the waiting row lands in its own topic');
-  assert.equal(evaluate("isUnread(transcript.ledger,harness.store.epoch,harness.store.items.get(8))"), true);
+  assert.equal(evaluate("unreadRow(8)"), true);
 });
 test('unit3 focused IME field survives extension and virtualisation of its group', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -963,7 +968,7 @@ function pageSource(name: string): string {
   return source;
 }
 
-async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', fontsReady = true, storage = new Map<string, string>(), uploadLifetime: string | null = 'uploads', initialRecord?: string, rows = false) {
+async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', fontsReady = true, storage = new Map<string, string>(), uploadLifetime: string | null = 'uploads', initialRecord?: string) {
   const localStorage = { get length() { return storage.size; }, key: (index: number) => [...storage.keys()][index] ?? null, getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) };
   const source = pageSource('page/page.ts').replace("const fieldHost = node('div', undefined, 'ko-draft')", "const fieldHost = element('field')").replace("const promptHost = node('div')", "const promptHost = element('prompt')").replace("const attachmentHost = node('div', undefined, 'chips')", "const attachmentHost = element('attachments')");
   class Node {
@@ -1021,7 +1026,12 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
     get isConnected(): boolean { return this === document.body || this === document.documentElement || [...elements.values()].includes(this) || this.parent?.isConnected === true; }
     get childNodes(): Node[] { return this.children.map(child => typeof child === 'string' ? Object.assign(new Node(), { tagName: '#text', textContent: child }) : child); }
     removeChild(child: Node) { this.children = this.children.filter(other => other !== child); if (child instanceof Node) child.parent = undefined; return child; }
-    hasAttribute(name: string) { return this.attributes.has(name); } getAttributeNames() { return [...this.attributes.keys()]; }
+    hasAttribute(name: string) { return this.attributes.has(name); }
+    toggleAttribute(name: string, value = !this.hasAttribute(name)) {
+      if (value) this.setAttribute(name, ''); else this.removeAttribute(name);
+      return value;
+    }
+    getAttributeNames() { return [...this.attributes.keys()]; }
     insertBefore(child: Node, next: Node | null) { if (child === next) return; if (child instanceof Node) child.remove(); const index = next ? this.children.indexOf(next) : this.children.length; this.children.splice(index < 0 ? this.children.length : index, 0, child); if (child instanceof Node) child.parent = this; }
     get offsetTop() { return (this.parent?.children.indexOf(this) ?? 0) * 100; }
     get firstElementChild() { return this.children[0]; }
@@ -1105,13 +1115,13 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
     attachment, image, stepFile, pathPreview, jobLog, onProgress() {},
     url: (fn: { name: string }, ...args: unknown[]) => bytesUrl('/', fn.name, ...args),
   });
-  const feeds: { view: string | null; cursor: FeedCursor | null; readonly closed: boolean; source: { take(record: object): boolean; end(): void } }[] = [];
+  const feeds: { view: string | null; cursor: FeedCursor | RowCursor | null; readonly closed: boolean; source: { take(record: object): boolean; end(): void } }[] = [];
   const invoke = async (path: string, body: object, signal?: AbortSignal) => {
     const result = await Reflect.apply(context.rpc, context, [path, { body: JSON.stringify(body), signal }]);
     if (result instanceof RpcError) throw result;
     return result;
   };
-  Object.assign(context, { feeds, callNames: Object.keys(calls), Error, RpcError, sessionOf, invoke, createRowHarness, itemAnswer, itemRequest, rowsEnabled: rows });
+  Object.assign(context, { feeds, callNames: Object.keys(calls), Error, RpcError, sessionOf, invoke, createRowHarness, itemAnswer, itemRequest, applyPage, applyRows, beginPage, cancelPage, createRowModel, threadRows, workOf, liveKey, rowScopeKey, rawPostTopic: postTopic, decoration, keyForSend, refKey, replyKey, runFold, runKey, userKey, sorted, assertFixtureRows: (shown: string, expected: string) => assert.equal(shown, expected) });
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -1133,37 +1143,60 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const stepsSource = pageSource('steps.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(stepsSource + '\n({stepsOf,noticeOf,noticeText,sessionFields})', context));
   const findSource = pageSource('page/find.ts').replace(/^import .*;\n/gm, '').replace(/^export \{[^}]*\} from .*;\n/gm, '').replace(/^export /gm, '');
-  Object.assign(context, { FOLD, markdownPlain, through, queueMicrotask, keys, setKey },  runInNewContext(findSource + '\n({findSegments,matchesIn,exportParts,stepSegments,postPrefix,lowered,exportText:(item,ctx)=>exportParts(item,ctx).map(part=>part.text).join("\\n")})', context));
-  {
-    const moduleSource = pageSource('page/transcript-history.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-    const debugSource = moduleSource.replace('return {\n    get more()', `return { debug: {
-      get request() { return request; }, set request(value) { request = value; },
-      get coverage() { return coverage; },
-      get before() { return read(key()).covered; }, set before(value) { coverage.byKey.set(key(), {...read(key()),covered:value}); },
-      get more() { return read(key()).more; }, set more(value) { coverage.byKey.set(key(), {...read(key()),more:value}); },
-    }, get more()`);
-    Object.assign(context, runInNewContext(debugSource + '\n({createTranscriptHistory,itemsRequest})', context));
-  }
+  Object.assign(context, { FOLD, markdownPlain, through, queueMicrotask, keys, setKey });
   const workingSource = pageSource('page/working.ts').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(workingSource + '\n({dots,phase})', context));
   Object.assign(document, { fonts: { ready: { then(resolve: () => void) { if (fontsReady) resolve(); } } } });
   const fixtureSource = `
 function rowsOf(seq) { return [...element('items').children].filter(row => row.dataset.seq === String(seq)); }
-function rowOf(seq) { const rows = rowsOf(seq); if (rows.length === 1 || !rows.length && !transcript.view.items.has(seq)) return rows[0]; const group = new Node(); group.children = rows; group.dataset = { seq: String(seq) }; return group; }
-function runAt(seq) { return transcript.rowEl('r' + seq)?.firstElementChild; }
+function rowOf(seq) {
+  const rows = rowsOf(seq);
+  if (rows.length === 1) return rows[0];
+  if (!rows.length && !transcript.view.rows.some(row => sourceSeq(row) === seq)) {
+    const fixture = harness.view(rowScope());
+    if (!fixture.items.has(seq) || fixture.rows.some(row => row.seq === seq)) return;
+  }
+  const group = new Node(); group.children = rows; group.dataset = { seq: String(seq) }; return group;
+}
+function runAt(seq) { const row = transcript.view.rows.find(row => row.kind === 'run' && row.seq === seq); return row && transcript.rowEl(row.key)?.firstElementChild; }
 function openRun(view) { const line = view.firstElementChild; if (line.getAttribute('aria-expanded') !== 'true') line.onclick(); return view; }
-function openStep(key) { const owner=transcript.view.owners.get(key); if(owner) openRun(transcript.ctx.openers.get(runFold(owner)).view); return transcript.ctx.openers.get(key)?.view; }
-function renderDirty() { transcript.frame(); }
+function openStep(key) { const owner=runOwnerOfKey(key); if(owner) openRun(transcript.ctx.openers.get(runFold(runKey(owner))).view); return transcript.ctx.openers.get(key)?.view; }
+function renderDirty() { frame(); }
 function rows() { return [...element('items').children]; }
 function markedRow() { const id=element('items').getAttribute('aria-activedescendant');return id ? rows().find(row=>row.id===id) : undefined; }
-function frame() { transcript.frame(); }
-function tick() { transcript.frame(); }
+function syncFixtureRows() {
+  const input = fixtureState({ ...state, type: 'state' });
+  const prior = harness.state;
+  if (prior?.view.type === input.view.type && JSON.stringify(input) !== JSON.stringify(prior)) {
+    transcript.refresh();
+    for (const row of harness.apply(input)) applyRecord(row);
+  }
+}
+function beforeFixtureFrame() {
+  syncFixtureRows();
+  const model = transcript.model, scope = rowScope(), entry = model.scopes.get(rowScopeKey(scope));
+  if (entry && entry.pending?.request.type !== 'page' && (entry.stale || entry.list.from === entry.owned)) {
+    const answer = harness.readyTop(scope, entry.stale);
+    if (answer) applyPage(model, entry.pending?.id ?? beginPage(model, { type: 'top', scope }), answer);
+  }
+}
+function frame() { beforeFixtureFrame(); transcript.frame(); }
+function tick() { frame(); }
 function shownTop(seq) { const key=transcript.view.messages.get(seq).find(key=>key!=='new'); return transcript.layout.tops[transcript.view.index.get(key)]+transcript.last.origin-transcript.last.top; }
 function ahead(a,b) { return transcript.view.index.get(a)<transcript.view.index.get(b); }
-function keysOf(seq) { return transcript.view.rows.filter(row=>row.seq===seq).map(row=>row.key); }
-function sameRowKeys(scope) { const keys = view => view.rows.filter(row=>!['unread','waiting','local-user','card','ending'].includes(row.kind)).map(row=>row.key).join(); return keys(transcript.view) === keys(harness.view(scope)); }
+function keysOf(seq) { return transcript.view.rows.filter(row=>sourceSeq(row)===seq).map(row=>row.key); }
+function sameRowKeys(scope) { const keys = view => view.rows.filter(row=>!['unread','waiting','local-user','card','ending'].includes(row.kind)).map(row=>row.key).join(); const shown=keys(transcript.view), expected=keys(harness.view(scope)); assertFixtureRows(shown,expected);return shown===expected; }
 function rowText(node) { return !node ? '' : typeof node === 'string' ? node : [node.textContent,node.innerHTML,...node.children.map(rowText)].join(' '); }
-function runOwnerOf(source) { return transcript.view.owners.get(sourceKey(source)) ?? null; }
+function runOwnerOfKey(key) { return harness.view(rowScope()).owners.get(key); }
+function runOwnerOf(source) { return runOwnerOfKey(sourceKey(source)) ?? null; }
+function unreadRow(seq) {
+  for (const rows of [...[...transcript.model.scopes.values()].map(({ list }) => list.rows), ...[...transcript.model.threads.values()].map(thread => thread.rows)]) {
+    const row = rows.find(row => row.kind === 'text' && row.item === seq);
+    if (row) return isUnread(transcript.ledger, transcript.epoch, row);
+  }
+  return false;
+}
+function rowScope() { return state.view.type === 'root' && activeTopic() ? {type:'topic',topic:activeTopic()} : {type:'agent'}; }
 function tailSlot() { const slot = transcript.rowEl('end'); return slot && rows().includes(slot) ? slot : { hidden: true, lastChild: undefined, children: [], contains: () => false, querySelector: () => undefined }; }
 const runMarks = { get(run) {
   if (!run?.classList?.contains('transcript-run')) return undefined;
@@ -1173,7 +1206,18 @@ const runMarks = { get(run) {
 } };
 function lastRun() { return transcript.view.rows.filter(row => row.kind === 'run').at(-1)?.key; }
 const isDots = node => node?.className === 'ko-dots';
-function orderOf() { return [...transcript.view.items.keys()]; }
+function orderOf() { return [...harness.view(rowScope()).items.keys()]; }
+function fixtureSegments(seq) {
+  const context={fold:FOLD,cwd:displayPath(state.cwd,state.home),topicName};
+  return transcript.view.rows.flatMap(row=>row.kind==='run'
+    ?runSteps(row,transcript.ctx.details).filter(step=>step.source.seq===seq).flatMap(step=>stepSegments(step,context,'find',runFold(row.key)))
+    :'item' in row&&row.item===seq?rowSegments(row,context):[]);
+}
+function setFixtureHistory(from, more) {
+  const scope=rowScope(), key=rowScopeKey(scope), found=transcript.model.scopes.get(key);
+  transcript.model.scopes.set(key,{...found,owned:from,stale:false,list:{...found?.list,scope,rows:found?.list.rows??[],from,more}});
+  harness.cover(scope,from);
+}
 function replyEl(topic) { return transcript.rowEl('reply:' + topic)?.firstElementChild; }
 function focusReply(first) { replyEl(first).onmousedown({ preventDefault() {} }); }
 function replyText(first) { const field = replyEl(first); if (!field) return undefined; if (field.contains(inlineHost)) return inline.text(); const rest = field.querySelector('.ko-reply-rest'); return !rest || rest.classList.contains('ko-reply-empty') ? '' : rest.textContent; }
@@ -1183,14 +1227,24 @@ function fixtureStep(step) {
   const [detail] = stepsOf(() => item, [source], step.index);
   return {...detail, key:step.key ?? detail.key};
 }
-function run(steps, open = true) { const key = 'run:' + steps[0].key; const sources = steps.map(step => step.kind==='block'?{kind:'block',seq:step.item.seq,index:step.index}:{kind:'item',seq:step.item.seq});const rows=new Map(steps.map(step=>[step.item.seq,step.kind==='block'?{...step.item,kind:'assistant'}:step.item]));const summary=summarize(seq=>rows.get(seq),sources);const patch=()=>made.patch(summary,()=>steps.map(fixtureStep),false);transcript.ctx.folds.set(key,open);const made=runView(transcript.ctx,key,patch,()=>[]);patch();return made.view; }
+function run(steps, open = true) { const key = 'run:' + steps[0].key; const sources = steps.map(step => step.kind==='block'?{kind:'block',seq:step.item.seq,index:step.index}:{kind:'item',seq:step.item.seq});const rows=new Map(steps.map(step=>[step.item.seq,step.kind==='block'?{...step.item,kind:'assistant'}:step.item]));const {span,failed,aborted}=summarize(seq=>rows.get(seq),sources);const summary={failed,aborted,time:span&&{type:'span',...span}};const patch=()=>made.patch(summary,()=>steps.map(fixtureStep),false);transcript.ctx.folds.set(key,open);const made=runView(transcript.ctx,key,patch,()=>[]);patch();return made.view; }
 const editor=bottomEditor;
 const topicHost=createTopicHost();
-let harness = createRowHarness({rows:rowsEnabled}), bound;
-const bindings = new Map(), streams = new WeakMap();
+let harness = createRowHarness(), bound;
+const bindings = new Map(), streams = new WeakMap(), historyReads = new Map();
+function projectRecord(target, record, stream, threads) {
+  const pending = historyReads.get(target);
+  if (record.type === 'patch' && pending && !pending.signal.aborted && record.seq < pending.before && !target.store.items.has(record.seq)) {
+    pending.patches.push(record); return [];
+  }
+  if (record.type === 'item' && !target.hasReset && target === harness && (!switching || switching.stream !== stream)) {
+    for (const row of target.apply({ type: 'reset', epoch: '', more: false, items: [] })) applyRows(transcript.model, row);
+  }
+  return target.apply(record, threads, () => restart(stream, true));
+}
 function harnessFor(view, sessionId, incoming) {
   const key = JSON.stringify([view,sessionId]);
-  if (!bindings.has(key)) bindings.set(key, incoming ?? (bound?.view ? createRowHarness({rows:rowsEnabled}) : harness));
+  if (!bindings.has(key)) bindings.set(key, incoming ?? (bound?.view ? createRowHarness() : harness));
   return bindings.get(key);
 }
 const scopeRecord = transcript.scope;
@@ -1199,21 +1253,13 @@ transcript.scope = next => {
   bound = next;
   scopeRecord(next);
 };
-if (!rowsEnabled) {
-  const reset = transcript.reset, item = transcript.item, patch = transcript.patch, history = transcript.accept;
-  transcript.reset = (epoch, items) => { harness.reference({type:'reset',epoch,items}); reset(epoch,items); };
-  transcript.item = value => { harness.accept(value,true); return item(value); };
-  transcript.patch = record => { harness.reference(record); return patch(record); };
-  transcript.accept = items => {
-    for (const [key, {covered}] of transcriptHistory.debug.coverage.byKey) {
-      if (key === 'agent') harness.cover({type:'agent'},covered);
-      else if (key.startsWith('topic:')) harness.cover({type:'topic',topic:key.slice(6)},covered);
-    }
-    for (const value of items) harness.accept(value);
-    history(items);
-  };
-}
-const stateRecord=applyState;applyState=(record,...args)=>{if(record.view.type==='root')topicHost.accept({...record,type:'state'});if(!rowsEnabled)harnessFor(record.view.id,record.sessionId).reference({...record,type:'state'});stateRecord(record,...args)};
+const stateRecord=applyState;applyState=(record,...args)=>{
+  if(record.view.type==='root')topicHost.accept({...record,type:'state'});
+  const target=harnessFor(record.view.id,record.sessionId), input=fixtureState({...record,type:'state'});
+  const projected=JSON.stringify(target.state)===JSON.stringify(input)?[]:target.apply(input);
+  stateRecord(record,...args);
+  for(const row of projected)applyRecord(row);
+};
 let callApi = (path, body, signal) => {
   const reply=topicHost.request(path,body);
   if(!reply)return invoke(path,body,signal);
@@ -1223,57 +1269,90 @@ let callApi = (path, body, signal) => {
 };
 
 const calls = Object.fromEntries(callNames.map(name => [name, (body, signal) => callApi('/'+name, body, signal)]));
-if (rowsEnabled) {
   calls.rows = async ({view,sessionId,...request}, signal) => {
-    const target = harness;
+    const target = harnessFor(view??state.view.id,sessionId??state.sessionId);
     if (request.type === 'top') return target.rows(request);
-    const result = await callApi('/items',{view,sessionId,...itemRequest(request)},signal);
-    if (!itemAnswer(result)) return result;
-    const answer = target.rows(request, result);
-    target.history(result,request.scope);
-    return answer;
+    const stream = (view ?? state.view.id) === (widgetRoot?.view.id ?? (state.view.type === 'root' && state.view.id)) ? rootStream : childStream;
+    const pending = { before: request.before, signal, patches: [] };
+    historyReads.set(target, pending);
+    try {
+      const result = await callApi('/items',{view,sessionId,...itemRequest(request)},signal);
+      const fixture = itemAnswer(result) ? (target.state?.view.type === 'root' ? normalizeItems(result) : result) : { epoch: target.store.epoch, from: 0, more: false, items: [] };
+      if (signal.aborted) throw signal.reason;
+      if (fixture.epoch !== target.store.epoch) return target.rows(request, fixture);
+      const answer = target.rows(request, fixture, pending.patches, () => restart(stream, true));
+      target.history(fixture,request.scope);
+      return answer;
+    } finally { if (historyReads.get(target) === pending) historyReads.delete(target); }
   };
   calls.runs = async (request,signal) => {
-    const target = harness, answer = await callApi('/runs',request,signal);
+    const target = harnessFor(request.view ?? state.view.id, request.sessionId ?? state.sessionId);
+    if (request.type === 'details') {
+      const known = request.refs.map(ref => fixtureDetails(target, request.topic, ref));
+      const missing = request.refs.filter((_, index) => !known[index]);
+      if (missing.length && missing.length < request.refs.length) {
+        const answer = await callApi('/runs', { ...request, refs: missing }, signal);
+        if (answer?.type === 'details' && answer.groups.length === missing.length) {
+          let index = 0;
+          return { ...answer, groups: request.refs.map((ref, at) => known[at] ? { ref, steps: known[at] } : answer.groups[index++]) };
+        }
+        return answer;
+      }
+    }
+    const answer = await callApi('/runs',request,signal);
     return answer?.type ? answer : target.runs(request);
   };
-}
-const items = (...args) => calls.items(...args);
 const fixture = fixtureMode === 'single' ? singleTopicTypedFixture([{...state,type:'state'}]) : undefined;
 function fixtureMemory(record) {
   if (record.type!=='state' || record.view.type!=='root' || !record.view.id || record.topics?.length!==1 || record.topics[0].id!==fixtureTopic) return;
   if(memory)memory.scroll.positions=memory.scroll.positions.map(saved=>saved.scope.view===record.view.id?{...saved,scope:{...saved.scope,type:'root',selection:{type:'topic',topic:fixtureTopic}}}:saved);
 }
 let fixtureSession=state.sessionId;
-function fixtureSync(){if(!fixture)return;state=fixture.records([{...state,type:'state'}])[0];fixtureMemory(state);if(state.view.type==='root'&&state.sessionId!==fixtureSession){fixtureSession=state.sessionId;topics.state(state.sessionId,state.topics,state.merged);topics.show({type:'topic',topic:fixtureTopic});draft.view(draftKey(inputTarget()))}}
+function fixtureSync(){if(!fixture)return;state=fixtureState({...state,type:'state'});fixtureMemory(state);if(state.view.type==='root'&&state.sessionId!==fixtureSession){fixtureSession=state.sessionId;topics.state(state.sessionId,state.topics,state.merged);topics.show({type:'topic',topic:fixtureTopic});draft.view(draftKey(inputTarget()))}}
 function fixtureUI(run){return(...args)=>{fixtureSync();return run(...args)}}
-function fixtureRecord(record) {
-  if (!fixture) return record;
-  fixtureSync();
-  const next=fixture.records([record])[0];fixtureMemory(next);return next;
+function normalizeItems(answer) { return fixture?.response(answer) ?? answer; }
+function fixtureState(record) {
+  if (record.type !== 'state') return record;
+  if (record.view.type === 'root') return fixture?.records([{ topics: [], merged: [], ...record }])[0] ?? record;
+  const { topics, merged, first, children, ...child } = record;
+  return fixture?.records([child])[0] ?? child;
 }
-if(fixture){state=fixture.records([{...state,type:'state'}])[0];topics.state(state.sessionId,state.topics,state.merged);topics.show({type:'topic',topic:fixtureTopic});const fieldInert=element('field').inert;draft.view(draftKey(inputTarget()));element('field').inert=fieldInert;transcript.scope(currentScope());harness.apply(state)}
-const applyRecord=apply;apply=(record,...args)=>{record=fixtureRecord(record);if(record.type==='reset'&&state.view.type==='root')topicHost.accept(record);
+function fixtureRecord(record) {
+  if (!fixture) return fixtureState(record);
+  fixtureSync();
+  const next=record.type==='state'?fixtureState(record):fixture.records([record])[0];fixtureMemory(next);return next;
+}
+if(fixture){state=fixture.records([{...state,type:'state'}])[0];topics.state(state.sessionId,state.topics,state.merged);topics.show({type:'topic',topic:fixtureTopic});const fieldInert=element('field').inert;draft.view(draftKey(inputTarget()));element('field').inert=fieldInert;transcript.scope(currentScope());for(const row of harness.apply(state))transcript.rows(row)}
+let feeding=false;
+const applyRecord=apply;apply=(record,...args)=>{if(feeding||'version' in record)return applyRecord(record,...args);record=fixtureRecord(record);if(record.type!=='state'&&state.view.type==='root')topicHost.accept(record);
   const target = record.type === 'state' ? harnessFor(record.view.id,record.sessionId) : harness;
-  const projected = rowsEnabled ? target.apply(record) : [];
+  if (record.type !== 'state') syncFixtureRows();
+  const projected = projectRecord(target,record,state.view.type==='root'?rootStream:childStream,args[0]);
   const itemRecord = record.type==='reset'||record.type==='item'||record.type==='patch'||record.type==='resume';
-  if (!rowsEnabled || !itemRecord) applyRecord(record,...args);
+  if (!itemRecord) applyRecord(record,...args);
   for (const row of projected) applyRecord(row,...args);
   if(fixture&&record.type==='state'&&state.view.type==='root'&&activeTopic()!==fixtureTopic){topics.show({type:'topic',topic:fixtureTopic});draft.view(draftKey(inputTarget()));editor.setText(draftText(draftKey(inputTarget()))??'');rescope()}renderTopics()};
-if (!rowsEnabled) {
-  const dispatch = receive;
-  receive = (stream, record) => {
-    if (!streams.has(stream)) streams.set(stream,{harness:stream === rootStream ? harness : createRowHarness(), fixture:fixture && singleTopicTypedFixture()});
-    const source = streams.get(stream);
-    const incoming = source.fixture?.records([record])[0] ?? record;
-    if (incoming.type === 'state') {
-      source.harness = harnessFor(incoming.view.id,incoming.sessionId,source.bound ? undefined : source.harness);
-      source.bound = true;
-    }
-    source.harness.reference(incoming);
-    dispatch(stream,record);
-  };
-}
+const dispatch = receive;
+receive = (stream, record) => {
+  if ('version' in record) { dispatch(stream,record); return; }
+  if (!streams.has(stream)) streams.set(stream,{harness:stream === rootStream ? (widgetRoot ? harnessFor(widgetRoot.view.id,widgetRoot.sessionId) : harness) : createRowHarness(), fixture:fixture && singleTopicTypedFixture()});
+  const source = streams.get(stream);
+  const normalized = source.fixture?.records([record])[0] ?? record;
+  const incoming = normalized.type === 'state' && normalized.view.type !== 'root' ? fixtureState(normalized) : normalized;
+  if (incoming.type === 'state') {
+    source.harness = harnessFor(incoming.view.id,incoming.sessionId,source.bound ? undefined : source.harness);
+    source.bound = true;
+  }
+  if (stream===rootStream && (incoming.type!=='state' || state.view.type!=='root')) topicHost.accept(incoming);
+  if (source.harness === harness && incoming.type !== 'state') syncFixtureRows();
+  const converted = projectRecord(source.harness,incoming,stream);
+  feeding=true;
+  try {
+    if (!['reset','item','patch','resume'].includes(incoming.type)) dispatch(stream,incoming);
+    for (const row of converted) dispatch(stream,row);
+  } finally { feeding=false; }
+};
+function feed(...args) { return events(...args); }
 function events(view, cursor, signal) {
   const source = (view === null ? rootStream : childStream).source;
   if (!source) throw Error('A feed must have a source');
@@ -1284,12 +1363,22 @@ function events(view, cursor, signal) {
 }
 function openView(record) { if (!rootStream.source) connect(); viewTo(record.view.id); receive(childStream, record); }
 function viewRecord(record) { receive(childStream ?? rootStream, record); }
-if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=fixtureUI(refreshComposer);renderDirty=fixtureUI(renderDirty);const acceptItem=accept;accept=item=>acceptItem(fixtureRecord({type:'item',item}).item);const historyItems=acceptHistory;acceptHistory=(rows,origin)=>historyItems(rows.map(item=>fixtureRecord({type:'item',item}).item),origin)}
-if(rowsEnabled)accept=item=>apply({type:'item',item});
+if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=fixtureUI(refreshComposer);renderDirty=fixtureUI(renderDirty)}
+const accept=item=>apply({type:'item',item:{revision:0,at:0,final:true,...item}});
+const acceptHistory=items=>{for(const item of items)accept(item)};
+const activeCursor=()=>state.view.type==='job'?job.cursor():harness.store;
+function fixtureDetails(target, topic, ref) {
+  const item = target.store.items.get(ref.seq);
+  if (!item || item.kind === 'work' || item.kind === 'digest' || item.revision !== ref.revision) return;
+  return target.runs({ type: 'details', epoch: target.store.epoch, topic, refs: [ref] }).groups[0].steps;
+}
+const cachedDetails=transcript.ctx.details;
+transcript.ctx.details=ref=> cachedDetails(ref) ?? fixtureDetails(harness, activeTopic() ?? 'all', ref);
+
 `;
-  const modules = ['row-store.ts', 'rows.ts', ...['dom', 'layout', 'scroll', 'mark', 'unread', 'row-text', 'row-run', 'row-plain', 'find', 'copy', 'engine'].map(name => 'page/transcript/' + name + '.ts')].map(name => pageSource(name).replace(/^import [^;]*;\n/gm, '').replace(/^export \{[^}]*\};?\n/gm, '').replace(/^export /gm, '')).join('\n')
-    + '\nconst WheelEvent = { DOM_DELTA_PIXEL: 0 };\n' + pageSource('page/topic-swipe.ts').replace(/^export /gm, '');
-  const body = modules + source.replace(/^import [^;]*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction put(item) { item=fixtureRecord({type:'item',item}).item; const old=harness.store.items.get(item.seq); if(old?.revision===item.revision && old) item={...item,revision:(item.revision??0)+1}; accept(item); renderDirty(); return rowOf(item.seq); }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:(harness.store.items.get(seq)?.revision??-1)+1,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});renderDirty();const step=sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});openRun(transcript.ctx.openers.get(runFold(transcript.view.owners.get(step))).view);return transcript.ctx.openers.get(step).view;}";
+  const modules = ['page/transcript-history.ts', ...['view', 'dom', 'layout', 'scroll', 'mark', 'unread', 'row-text', 'row-run', 'row-plain', 'find', 'copy', 'engine'].map(name => 'page/transcript/' + name + '.ts')].map(name => pageSource(name).replace(/^import [^;]*;\n/gm, '').replace(/^export \{[^}]*\};?\n/gm, '').replace(/^export /gm, '')).join('\n')
+    + '\n' + findSource + '\nconst WheelEvent = { DOM_DELTA_PIXEL: 0 };\n' + pageSource('page/topic-swipe.ts').replace(/^export /gm, '');
+  const body = modules + source.replace(/^import [^;]*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction put(item) { item=fixtureRecord({type:'item',item}).item; const old=harness.store.items.get(item.seq); if(old && (item.revision===undefined || old.revision===item.revision)) item={...item,revision:old.revision+1}; accept(item); renderDirty(); return rowOf(item.seq); }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:(harness.store.items.get(seq)?.revision??-1)+1,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});renderDirty();const step=sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});openRun(transcript.ctx.openers.get(runFold(runKey(runOwnerOfKey(step)))).view);return transcript.ctx.openers.get(step).view;}";
   const hello = uploadLifetime === null ? '' : "\nreceive(rootStream,{type:'hello',process:" + JSON.stringify(uploadLifetime) + "});\n";
   return { upload, feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + hello + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, replyHandlers: () => replyHandlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + hello + "\n" + code + "\n}", context) };
 }
@@ -1405,7 +1494,9 @@ test('a topic frame reports its record while history keeps the anchor landing', 
   evaluate(`const url = new URLSearchParams(location.search); url.set('at','old-anchor');
     history.replaceState(history.state,'','/?'+url); writeLocation(true)`);
   assert.ok(timer);
-  evaluate(`element('scroll').scrollTop=0; transcriptHistory.use(historyCoverage({...records[1],more:true}));
+  evaluate(`element('scroll').scrollTop=0;
+    const beta=transcript.model.scopes.get(B);
+    beta.list={...beta.list,more:true};
     window.__koSelect('topic/bbbbbbbb'); renderDirty()`);
   assert.equal(requested, B);
   assert.equal(evaluate('transcript.scroll.mode.kind'), 'landing');
@@ -1910,19 +2001,21 @@ test('each stream reconnects with its own cursor and a pending child reconnects 
   assert.equal(source(2).cursor, null);
   evaluate(`const {deliver,child}=window;deliver(childStream,child);
     deliver(childStream,{type:'reset',epoch:'agent-epoch',more:false,items:[{...records[1].items[0],seq:0,final:false}]});
+    window.versions=[transcript.root.model.version,transcript.model.version];
     rootStream.source.end();childStream.source.end();`);
   retries.shift()?.(); retries.shift()?.();
-  assert.deepEqual([source(3).view, source(3).cursor?.epoch, source(3).cursor?.after], [null, 'topics', 7]);
-  assert.deepEqual([source(4).view, source(4).cursor?.epoch, source(4).cursor?.after], ['agent', 'agent-epoch', -1]);
-  evaluate(`window.deliver(childStream,{type:'resume',epoch:'agent-epoch',after:-1})`);
-  assert.equal(evaluate('childStream.catchingUp'), false);
+  const versions: number[] = JSON.parse(String(evaluate('JSON.stringify(window.versions)')));
+  assert.deepEqual([source(3).view, { ...source(3).cursor }], [null, { epoch: 'topics', version: versions[0] }]);
+  assert.deepEqual([source(4).view, { ...source(4).cursor }], ['agent', { epoch: 'agent-epoch', version: versions[1] }]);
+  evaluate(`window.deliver(childStream,{type:'resume',epoch:'agent-epoch',version:window.versions[1]})`);
+  assert.equal(evaluate('transcript.model.version'), versions[1]);
   evaluate(`const {child,deliver}=window;viewTo('job');
     const job= {name:'tail',command:'true',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/log'};
     deliver(childStream,{...child,view:{id:'job',type:'job',record:'job-record',path:[...child.view.path,{id:'job',name:'tail',type:'job'}],job}});
     deliver(childStream,{type:'job-reset',view:'job',epoch:'bytes',start:100,end:104,data:'b2sKWA=='});
     childStream.source.end();`);
   retries.shift()?.();
-  assert.deepEqual([source(6).view, source(6).cursor?.epoch, source(6).cursor?.after], ['job', 'bytes', 104]);
+  assert.deepEqual([source(6).view, { ...source(6).cursor }], ['job', { epoch: 'bytes', after: 104 }]);
 });
 test('topic actions return focus after a pointer gesture or a show, not a keyboard archive', () => {
   const source = readFileSync(new URL('./page/topics.tsx', import.meta.url), 'utf8');
@@ -2045,7 +2138,8 @@ test('retopic changes the loaded projection and a merge switches', async () => {
   evaluate('for(const record of topicRecords)apply(record);renderDirty()');
   assert.deepEqual(JSON.parse(String(evaluate(`JSON.stringify([...harness.view({type:'topic',topic:A}).items.keys()])`))), [0, 1, 2, 5, 6, 7]);
   assert.equal(evaluate("sameRowKeys({type:'topic',topic:A})"), true);
-  evaluate('for(const record of topicMove.records)apply(record);renderDirty()');
+  await evaluate('rendered=()=>Promise.resolve();for(const record of topicMove.records)apply(record);transcriptHistory.earlier()');
+  evaluate('renderDirty()');
   assert.deepEqual(JSON.parse(String(evaluate(`JSON.stringify([...harness.view({type:'topic',topic:A}).items.keys()])`))), [2, 5, 6, 7]);
   assert.equal(evaluate("sameRowKeys({type:'topic',topic:A})"), true);
   assert.deepEqual(evaluate('harness.store.items.get(0).topic'), B);
@@ -2355,14 +2449,15 @@ test('a stored unknown topic draft joins the new draft on the first root state',
 });
 test('an empty shown projection requests its older topic history before layout', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: 'cccccccc' }]] }, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { rootRecords: idleTopicRecords() }); const requests: string[] = [];
+  Object.assign(app.context, { rootRecords: idleTopicRecords() }); const requests: number[] = [];
   Object.assign(app.context, { rpc: async (path: string, init?: { body?: string }) => {
-    const body = JSON.parse(init?.body ?? '{}'); assert.deepEqual(path, '/items'); assert.deepEqual(body.topic, 'cccccccc'); assert.deepEqual(body.before, 20); requests.push(path);
+    const body = JSON.parse(init?.body ?? '{}'); assert.deepEqual(path, '/items'); assert.deepEqual(body.topic, 'cccccccc'); requests.push(body.before);
     return { epoch: 'topics', from: 1, more: false, items: [{ kind: 'user', seq: 1, revision: 1, at: 0, final: true, topic: 'cccccccc', text: 'Earlier Gamma', images: [], attachments: [] }] };
   } });
   evaluate(`rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+20,...(item.kind==='work'&&{through:item.through+20})}))}:record)`);
   await evaluate('transcriptHistory.earlier()');
-  assert.deepEqual(requests.length, 1); assert.deepEqual(evaluate('harness.store.items.get(1).text'), 'Earlier Gamma'); assert.deepEqual(evaluate('transcriptHistory.covered'), 1);
+  assert.deepEqual(requests, [evaluate("harness.reset().lists.find(list=>list.scope.topic==='cccccccc').from")]);
+  assert.deepEqual(evaluate('harness.store.items.get(1).text'), 'Earlier Gamma'); assert.deepEqual(evaluate('transcriptHistory.covered'), 1);
   assert.equal(evaluate("renderDirty();keysOf(1).join()"), 'u1');
   assert.deepEqual(evaluate('activeCursor()?.after'), 27);
 });
@@ -2370,12 +2465,14 @@ for (const parked of [false, true]) test(`late bash ownership reopens ${parked ?
   const topic = 'cccccccc';
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic }]] }, 'raw'), evaluate = app.repl();
   const requests: string[] = [];
+  let cursor: number | undefined;
   const item = { kind: 'bash', seq: 1, revision: 1, at: 1, final: true, topic, command: 'true', excludeFromContext: false, result: { output: { text: '', cut: 0 }, exit: 0, cancelled: false, truncated: false } };
   Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: async (path: string, init?: { body?: string }) => {
     const body = JSON.parse(init?.body ?? '{}');
-    assert.deepEqual([path, body.topic, body.before], ['/items', topic, 20]);
+    cursor ??= body.before;
+    assert.deepEqual([path, body.topic, body.before], ['/items', topic, cursor]);
     requests.push(path);
-    return { epoch: 'topics', from: requests.length === 1 ? 20 : 1, more: false, items: requests.length === 1 ? [] : [item] };
+    return { epoch: 'topics', from: requests.length === 1 ? body.before : 1, more: false, items: requests.length === 1 ? [] : [item] };
   } });
   evaluate(`rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+20}))}:record)`);
   await evaluate('transcriptHistory.earlier()');
@@ -2384,9 +2481,9 @@ for (const parked of [false, true]) test(`late bash ownership reopens ${parked ?
     evaluate(`window.rootBefore={...state,type:'state'};
       const {topics,merged,held,turn,...shared}=window.rootBefore;
       openView({...shared,sessionId:'child-session',view:{id:'00000000-0000-7000-8000-000000000002',type:'subagent',path:[...shared.view.path,{id:'00000000-0000-7000-8000-000000000002',name:'Child',type:'agent'}]}});
-      viewRecord({type:'reset',epoch:'child',items:[],more:false});hiddenRoot(window.rootBefore)`);
-    evaluate(`hiddenRoot({type:'item',item:${JSON.stringify(item)}})`);
-    assert.equal(evaluate(`coveredHistory(transcript.root.coverage,{type:'topic',topic:'${topic}'}).more`), true);
+      viewRecord({type:'reset',epoch:'child',items:[],more:false});receive(rootStream,window.rootBefore)`);
+    evaluate(`receive(rootStream,{type:'item',item:${JSON.stringify(item)}})`);
+    assert.equal(evaluate(`transcript.root.model.scopes.get('${topic}').list.more`), true);
   } else {
     evaluate(`apply({type:'item',item:${JSON.stringify(item)}})`);
     await evaluate('transcriptHistory.earlier()');
@@ -2424,16 +2521,21 @@ test('first topic and its merged target show startup wide rows while later topic
     const app=await page({scroll:{positions:[]},topics:[[session,{type:'topic',topic:selected}]]},'raw'),evaluate=app.repl();Object.assign(app.context,{rootRecords:idleTopicRecords()});
     evaluate(`apply({...rootRecords[0],topics:${empty?'[]':"rootRecords[0].topics"},first:${empty?'undefined':"'aaaaaaaa'"}});apply({type:'reset',epoch:'topics',more:false,items:[{kind:'notify',seq:0,revision:0,at:1,final:true,level:'info',text:{text:'Startup',cut:0}},...${empty?'[]':"['aaaaaaaa','bbbbbbbb'].map((topic,index)=>({kind:'user',topic,seq:index+1,revision:0,at:2,final:true,text:'Question',images:[],attachments:[]}))"}]});renderDirty()`);
     assert.equal(evaluate(`harness.view({type:'topic',topic:${JSON.stringify(selected)}}).items.has(0)`),empty||selected===A);
+    await evaluate('rendered=()=>Promise.resolve();transcriptHistory.earlier()');
+    evaluate('renderDirty()');
     assert.equal(evaluate(`sameRowKeys({type:'topic',topic:${JSON.stringify(selected)}})`), true);
     if(!empty){evaluate(`apply({...state,topics:state.topics.filter(row=>row.id!=='aaaaaaaa'),first:'bbbbbbbb',merged:${selected===A?"[['aaaaaaaa','bbbbbbbb']]":"[]"}});renderDirty();renderDirty()`);assert.equal(evaluate(`harness.view({type:'topic',topic:B}).items.has(0)`),true)}
-    if (!empty) assert.equal(evaluate("sameRowKeys({type:'topic',topic:B})"), true);
+    if (!empty) {
+      await evaluate('transcriptHistory.earlier()'); evaluate('renderDirty()');
+      assert.equal(evaluate("sameRowKeys({type:'topic',topic:B})"), true);
+    }
   }
 });
 test('a live subagent notice enters its unfiltered projection', async () => {
   const app=await page(),evaluate=app.repl();evaluate(`apply({...state,type:'state',view:{id:'child',type:'subagent',path:[]},sessionId:'child',life:{type:'ready'}});apply({type:'reset',epoch:'child',more:false,items:[]});apply({type:'item',item:{kind:'notify',seq:0,revision:0,at:1,final:true,level:'warning',text:{text:'Only in root',cut:0}}})`);
   assert.equal(evaluate('harness.store.items.get(0)?.kind'),'notify');
   evaluate('renderDirty()');
-  assert.equal(evaluate('transcript.view.items.has(0) && !!rowOf(0)'),true);
+  assert.equal(evaluate('harness.view(rowScope()).items.has(0) && !!rowOf(0)'),true);
 });
 test('quiet notices after assistant text open one folded run after reset before state', async () => {
   const app=await page(),evaluate=app.repl();
@@ -2533,7 +2635,7 @@ test('unfiltered row ownership reads grow linearly across a tool-only run', asyn
   const app = await page(), evaluate = app.repl();
   const reads = evaluate(`
     for(let seq=0;seq<200;seq++) accept({kind:'assistant',seq,revision:0,at:0,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'work'}]});
-    let reads=0; const get=transcript.store.items.get.bind(transcript.store.items); transcript.store.items.get=seq=>{reads++;return get(seq)};
+    let reads=0; const get=harness.store.items.get.bind(harness.store.items); harness.store.items.get=seq=>{reads++;return get(seq)};
     rescope();renderDirty();
     reads;
   `);
@@ -3420,7 +3522,7 @@ test('find and whole-transcript copy follow the projected rows rather than the i
   evaluate(`put({seq:1,kind:'user',text:'Match first',images:[],attachments:[],at:1,final:true,revision:0});
     put({seq:2,kind:'user',text:'Match second',images:[],attachments:[],at:2,final:true,revision:0});
     apply({...state,queue:{steering:[{id:'p',text:'Waiting',attachments:[]}],followUp:[]}});renderDirty();
-    const first=transcript.view.items.get(1);transcript.view.items.delete(1);transcript.view.items.set(1,first);
+    const first=harness.store.items.get(1);harness.store.items.delete(1);harness.store.items.set(1,first);
     transcript.navigate=anchor=>{window.found=anchor.key};transcript.rendered=async()=>{};getSelection=()=>null`);
   assert.equal(evaluate('finder.text()'), 'Match first\n\nMatch second\n\nWaiting');
   await evaluate("finder.find('match',false)");
@@ -3484,7 +3586,7 @@ test('whole transcript selection starts at prose rather than an unselectable mes
 
 test('streamed prose in a run follower does not rewrite a later run', async () => {
   const app=await page();
-  const result=app.run(`(()=>{element('items').hidden=false;state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},};const tool={type:'tool',id:'tool',name:'bash',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',cut:0,images:[]}}};const reply=(seq,blocks,revision=0)=>({seq,revision,at:1,kind:'assistant',final:true,blocks,stop:'stop',error:''});put({seq:0,revision:0,at:1,kind:'agent',final:true,direction:'in',from:{name:'helper'},inbound:{form:'report',relation:'child'},text:{text:'ready',cut:0}});put(reply(1,[tool]));put(reply(2,[{type:'text',text:'hidden boundary'}]));put(reply(3,[tool]));renderDirty();const next=transcript.rowEl(transcript.view.rows.find(row=>row.kind==='run'&&row.steps.some(step=>step.seq===3)).key),text=next.textContent,nodes=[];const walk=el=>{nodes.push(el);(el.children??[]).forEach(walk)};walk(next);put(reply(1,[tool,{type:'text',text:'Streamed prose'}],1));renderDirty();const after=[];const again=el=>{after.push(el);(el.children??[]).forEach(again)};again(next);return [after.length===nodes.length&&after.every((el,at)=>el===nodes[at]),next.isConnected,next.textContent===text]})()`);
+  const result=app.run(`(()=>{element('items').hidden=false;state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},};const tool={type:'tool',id:'tool',name:'bash',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',cut:0,images:[]}}};const reply=(seq,blocks,revision=0)=>({seq,revision,at:1,kind:'assistant',final:true,blocks,stop:'stop',error:''});put({seq:0,revision:0,at:1,kind:'agent',final:true,direction:'in',from:{name:'helper'},inbound:{form:'report',relation:'child'},text:{text:'ready',cut:0}});put(reply(1,[tool]));put(reply(2,[{type:'text',text:'hidden boundary'}]));put(reply(3,[tool]));renderDirty();const next=transcript.rowEl(transcript.view.rows.find(row=>row.kind==='run'&&row.parts.some(part=>(part.type==='step'?part.step.source.seq:part.ref.seq)===3)).key),text=next.textContent,nodes=[];const walk=el=>{nodes.push(el);(el.children??[]).forEach(walk)};walk(next);put(reply(1,[tool,{type:'text',text:'Streamed prose'}],1));renderDirty();const after=[];const again=el=>{after.push(el);(el.children??[]).forEach(again)};again(next);return [after.length===nodes.length&&after.every((el,at)=>el===nodes[at]),next.isConnected,next.textContent===text]})()`);
   assert.deepEqual(Array.from(result),[true,true,true]);
 });
 
@@ -3510,11 +3612,11 @@ test('annotation map attaches a late reply, hides items and re-renders final tex
     const entry={kind:'annotations',seq:1,at:2,final:true,reply:{seq:0,block:0},annotations:[{type:'question',range:[0,9],kind:'ko-run-open',options:[]}]};
     put(entry); put(reply); renderDirty();
     const memo=transcript.ctx.texts.get('0:0'), kept=memo.blocks.at(-1).block, touched=memo.blocks[0].block;
-    const attached=memo.annotations?.seq===1&&!rowsOf(1).length;
+    const attached=harness.store.annotations.get(0)?.get(0)?.seq===1&&memo.annotations?.length===1&&!rowsOf(1).length;
     put({...entry,seq:2,annotations:[{type:'question',range:[0,9],kind:'yes_no',options:[]}]}); renderDirty();
-    const replaced=memo.annotations.seq===2&&memo.blocks.at(-1).block!==kept&&memo.blocks[0].block!==touched;
+    const replaced=harness.store.annotations.get(0)?.get(0)?.seq===2&&memo.annotations[0].kind==='yes_no'&&memo.blocks.at(-1).block!==kept&&memo.blocks[0].block!==touched;
     put(entry); renderDirty();
-    [attached,replaced,memo.annotations.seq===2];
+    [attached,replaced,harness.store.annotations.get(0)?.get(0)?.seq===2&&memo.annotations[0].kind==='yes_no'];
   `);
   assert.deepEqual(Array.from(result), [true, true, true]);
 });
@@ -3582,7 +3684,7 @@ test("composer completion handler sends the selected mode", async () => {
 
 async function connectSource(name: string) {
   const source = stripTypeScriptTypes(await readFile(new URL(name, import.meta.url), "utf8"));
-  return source.slice(source.indexOf('const rootStream'), source.indexOf('let sessionAnswer'));
+  return `let uploadLifetime; globalThis.feed ??= globalThis.events;\n` + source.slice(source.indexOf('const rootStream'), source.indexOf('let sessionAnswer'));
 }
 
 test("starting and switching show a placeholder over an inert field and no status cell", async () => {
@@ -3796,9 +3898,9 @@ test("closing a picker or a dialog returns focus to the composer", async () => {
 
 test("the transcript page hands each feed record to apply at intake and reconnects with the applied cursor", async () => {
   const connect = await connectSource("page/page.ts");
-  type Record = { type: string; epoch?: string; after?: number };
-  const sources: { view: string | null; cursor: FeedCursor | null; signal: AbortSignal; input: PromiseWithResolvers<Record | undefined> }[] = [];
-  async function* events(view: string | null, cursor: FeedCursor | null, signal: AbortSignal) {
+  type Record = { type: string; epoch?: string; version?: number };
+  const sources: { view: string | null; cursor: RowCursor | null; signal: AbortSignal; input: PromiseWithResolvers<Record | undefined> }[] = [];
+  async function* feed(view: string | null, cursor: RowCursor | null, signal: AbortSignal) {
     const feed = { view, cursor, signal, input: Promise.withResolvers<Record | undefined>() };
     sources.push(feed);
     while (!signal.aborted) {
@@ -3814,32 +3916,32 @@ test("the transcript page hands each feed record to apply at intake and reconnec
   let teardown: () => void = () => {};
   let restore: (event: { persisted: boolean }) => void = () => {};
   const error = { textContent: '' };
-  const context = { state: { view: { type: 'root' } }, transcript: { root: { store: { epoch: '', after: -1 } } }, transcriptHistory: { cancel() {} }, sessionOf: () => ({}), URLSearchParams, switching: undefined, metrics: undefined, probe: undefined, reloading: false, epoch: "", after: -1, delay: 200, disconnected: false, AbortController, events, Error, console: { error() {} }, window: { addEventListener(name: string, handler: (event?: { persisted: boolean }) => void) { if (name === "pagehide") teardown = handler; else if (name === "pageshow") restore = handler; } }, apply(record: { type: string; epoch?: string; after?: number }) {
+  const context = { state: { view: { type: 'root' } }, transcript: { root: { model: { epoch: '', version: -1 } } }, transcriptHistory: { cancel() {} }, sessionOf: () => ({}), URLSearchParams, switching: undefined, metrics: undefined, probe: undefined, reloading: false, epoch: "", version: -1, delay: 200, disconnected: false, AbortController, feed, Error, console: { error() {} }, window: { addEventListener(name: string, handler: (event?: { persisted: boolean }) => void) { if (name === "pagehide") teardown = handler; else if (name === "pageshow") restore = handler; } }, apply(record: { type: string; epoch?: string; version?: number }) {
     if (record.type === "bad") throw Error("Apply failed");
     received.push(record);
-    if (record.epoch) context.transcript.root.store.epoch = record.epoch;
-    if (record.after !== undefined) context.transcript.root.store.after = record.after;
+    if (record.epoch) context.transcript.root.model.epoch = record.epoch;
+    if (record.version !== undefined) context.transcript.root.model.version = record.version;
   }, setAlert(text: string) { error.textContent = text; }, element: () => error, schedule() {}, setTimeout(callback: () => void) { retries.push(callback); }, clearTimeout() {} };
   runInNewContext(connect + ";connect()", context);
-  sources[0].input.resolve({ type: 'reset', epoch: 'new', after: 3 });
+  sources[0].input.resolve({ type: 'reset', epoch: 'new', version: 3 });
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(received.length, 1);
   sources[0].input.resolve(undefined);
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(sources[0].signal.aborted, true);
   retry();
-  assert.deepEqual({ ...sources[1].cursor }, { epoch: 'new', after: 3 });
+  assert.deepEqual({ ...sources[1].cursor }, { epoch: 'new', version: 3 });
   teardown();
   assert.equal(sources[1].signal.aborted, true);
   restore({ persisted: false });
   assert.equal(sources.length, 2);
   restore({ persisted: true });
   assert.deepEqual(sources.map(({ view, cursor }) => [view, cursor && { ...cursor }]), [
-    [null, null], [null, { epoch: 'new', after: 3 }], [null, { epoch: 'new', after: 3 }],
+    [null, null], [null, { epoch: 'new', version: 3 }], [null, { epoch: 'new', version: 3 }],
   ]);
   restore({ persisted: true });
   assert.equal(sources.length, 3);
-  sources[1].input.resolve({ type: 'reset', epoch: 'late', after: 4 });
+  sources[1].input.resolve({ type: 'reset', epoch: 'late', version: 4 });
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(received.length, 1, 'a late record must not be applied');
   assert.equal(retries.length, 0, 'a late record must not schedule a reconnect');
@@ -3859,8 +3961,8 @@ test("stream metrics use the selected mode in a Kido page", async () => {
   for (const mode of ["applied", "frame"]) {
     const waiting: (() => void)[] = [], metrics = { mode, bytes: 0, pending: [], samples: [], frames: new Set(), timer: undefined, waiting };
     const sampled = Promise.withResolvers<void>();
-    async function* events() { yield { type: 'flush', id: 7, t: 1000, bytes: 1234 }; sampled.resolve(); }
-    runInNewContext(connect + ";connect()", { switching: undefined, metrics, probe: undefined, state: { view: { type: 'root' } }, transcript: {}, sessionOf: () => ({}), URLSearchParams, document: { hidden: false }, AbortController, events, window: { addEventListener() {} }, epoch: "", after: -1, delay: 200, console, element: () => ({}), schedule() {}, performance: { timeOrigin: 1000, now: () => 12 }, Date: { now: () => 1012 }, sendMetrics() {}, setTimeout() {}, clearTimeout, reloading: false, setAlert() {} });
+    async function* feed() { yield { type: 'flush', id: 7, t: 1000, bytes: 1234 }; sampled.resolve(); }
+    runInNewContext(connect + ";connect()", { switching: undefined, metrics, probe: undefined, state: { view: { type: 'root' } }, transcript: {}, sessionOf: () => ({}), URLSearchParams, document: { hidden: false }, AbortController, feed, window: { addEventListener() {} }, epoch: "", after: -1, delay: 200, console, element: () => ({}), schedule() {}, performance: { timeOrigin: 1000, now: () => 12 }, Date: { now: () => 1012 }, sendMetrics() {}, setTimeout() {}, clearTimeout, reloading: false, setAlert() {} });
     await sampled.promise;
     assert.equal(metrics.waiting.length, mode === "frame" ? 1 : 0);
     for (const waiter of metrics.waiting.splice(0)) waiter();
@@ -3872,7 +3974,7 @@ test("finished prose and view change checks retain no extra text strings", async
   const app = await page();
   const retained = app.run("const text='payload '.repeat(10000);put({seq:0,kind:'assistant',final:true,blocks:[{type:'text',text}]});renderDirty();({source:transcript.ctx.texts.get('0:0').source})");
   assert.deepEqual({ source: retained.source?.length ?? 0 }, { source: 0 });
-  assert.equal(app.run("const initial={seq:1,revision:0,kind:'assistant',final:false,blocks:[{type:'text',text:'first'}]};put(initial);apply({type:'patch',baseRevision:0,revision:1,seq:1,final:false,blocks:[{index:0,suffix:' last'}]});renderDirty();const updated=harness.store.items.get(1),streaming=transcript.ctx.texts.get('1:0').source==='first last';apply({type:'patch',baseRevision:1,revision:2,seq:1,final:true,stop:'',error:'',blocks:[]});renderDirty();initial!==updated&&initial.blocks!==updated.blocks&&initial.blocks[0]!==updated.blocks[0]&&initial.blocks[0].text==='first'&&streaming&&transcript.ctx.texts.get('1:0').source===undefined&&transcript.ctx.item(1)===transcript.store.items.get(1)"), true);
+  assert.equal(app.run("const initial={seq:1,revision:0,kind:'assistant',final:false,blocks:[{type:'text',text:'first'}]};put(initial);apply({type:'patch',baseRevision:0,revision:1,seq:1,final:false,blocks:[{index:0,suffix:' last'}]});renderDirty();const updated=harness.store.items.get(1),streaming=transcript.ctx.texts.get('1:0').source==='first last';apply({type:'patch',baseRevision:1,revision:2,seq:1,final:true,stop:'',error:'',blocks:[]});renderDirty();initial!==updated&&initial.blocks!==updated.blocks&&initial.blocks[0]!==updated.blocks[0]&&initial.blocks[0].text==='first'&&streaming&&transcript.ctx.texts.get('1:0').source===undefined&&transcript.view.rows.find(row=>row.key==='t1.0').text===harness.store.items.get(1).blocks[0].text"), true);
   assert.equal(app.run("const finished={seq:0,revision:0,kind:'assistant',final:true,blocks:[{type:'text',text:'same'}]};put(finished);const proseView=transcript.ctx.texts.get('0:0').view;put({...finished,revision:1,blocks:[{type:'text',text:'same'}]});apply({type:'patch',baseRevision:1,revision:2,seq:0,final:true,stop:'stop',ended:42,blocks:[]});renderDirty();transcript.ctx.texts.get('0:0').view===proseView&&harness.store.items.get(0).stop==='stop'&&harness.store.items.get(0).ended===42"), true);
 });
 
@@ -4118,6 +4220,7 @@ async function revealPage(clientHeight = 100) {
     clock += ms;
     if (moved) { moved = false; box.onscroll?.(); }
     for (const [timer, { at, callback }] of [...timers]) if (at <= clock) { timers.delete(timer); callback(); }
+    if (queued.size) evaluate('beforeFixtureFrame()');
     for (const [frame, callback] of [...queued]) { queued.delete(frame); callback(); }
     layout.flush();
     const size = total() + '/' + client, resized = size !== seen;
@@ -4226,7 +4329,7 @@ test("buffered patches drain against the snapshot by revision", async () => {
     const app = await page();
     let release: (value: object) => void = () => {};
     app.context.rpc = () => new Promise(resolve => { release = resolve; });
-    const result = app.run(`let connects=0;restart=(_stream,reset)=>{if(reset)connects++};rendered=()=>Promise.resolve();apply({type:'reset',epoch:'e',more:false,items:[]});first=4;transcriptHistory.debug.more=true;${setup};const loading=transcriptHistory.earlier();const patch=(seq,baseRevision,revision,suffix)=>apply({type:'patch',seq,baseRevision,revision,final:false,stop:'',error:'',blocks:[{index:0,suffix}]});${buffered};loading.then(()=>{renderDirty();return [harness.store.items.get(3).blocks[0].text,harness.store.items.get(2)?.blocks[0].text,connects,keysOf(3).includes('t3.0')]})`);
+    const result = app.run(`let connects=0;restart=(_stream,reset)=>{if(reset)connects++};rendered=()=>Promise.resolve();apply({type:'reset',epoch:'e',more:false,items:[]});setFixtureHistory(4,true);${setup};const loading=transcriptHistory.earlier();const patch=(seq,baseRevision,revision,suffix)=>apply({type:'patch',seq,baseRevision,revision,final:false,stop:'',error:'',blocks:[{index:0,suffix}]});${buffered};loading.then(()=>{renderDirty();return [harness.store.items.get(3).blocks[0].text,harness.store.items.get(2)?.blocks[0].text,connects,keysOf(3).includes('t3.0')]})`);
     release({ epoch: "e", from: Math.min(...items.map(item => item.seq)), more: false, items });
     return Array.from(await result);
   };
@@ -4245,9 +4348,9 @@ test("a history reply from before an epoch reset is dropped and does not block t
     count: () => releases.length,
   });
   const result = await app.run(`(async()=>{
-    rendered=()=>Promise.resolve();apply({type:'reset',epoch:'e',more:false,items:[]});first=4;transcriptHistory.debug.more=true;
+    rendered=()=>Promise.resolve();apply({type:'reset',epoch:'e',more:false,items:[]});setFixtureHistory(4,true);
     const one=transcriptHistory.earlier();
-    apply({type:'reset',epoch:'f',more:true,items:[{seq:7,revision:0,kind:'assistant',final:true,blocks:[]}]});first=7;
+    apply({type:'reset',epoch:'f',more:true,items:[{seq:7,revision:0,kind:'assistant',final:true,blocks:[]}]});setFixtureHistory(7,true);
     const two=transcriptHistory.earlier(), started=count();
     release(0,'f',3);await one;transcriptHistory.earlier();
     const stale=[harness.store.items.has(3),count()];
@@ -4569,8 +4672,8 @@ test('warnings and errors join work and a quiet notice opens a run after prose',
     put(reply(2,[tool('second')],'Reply failed'));
     const owner=openRun(runAt(0)), marks=runMarks.get(owner);
     const steps=marks.steps.map(mark=>[mark.label?.className.startsWith('notice')?'notice':'block',mark.label?.className,mark.label?.textContent]);
-    const find=findSegments(harness.store.items.get(1),finder.context()).find(segment=>segment.text==='Careful');
-    const body=findSegments(harness.store.items.get(1),finder.context()).find(segment=>segment.text==='Details');
+    const find=fixtureSegments(1).find(segment=>segment.text==='Careful');
+    const body=fixtureSegments(1).find(segment=>segment.text==='Details');
     const copied=finder.text();
     put(reply(3,[{type:'text',text:'Done'}]));
     put({seq:4,at:4,kind:'notice',final:true,customType:'note',from:'worker',text:'Lone notice'});
@@ -4594,7 +4697,7 @@ test('joined notice find uses rendered Markdown and command detail text', async 
     put({seq:1,at:1,kind:'notice',final:true,customType:'note',from:'worker',text:'**Headline**\\n**Body**'});
     const stats={sessionId:'id',sessionFile:'/f',totalMessages:3,userMessages:1,assistantMessages:1,toolResults:1,cost:1.5,tokens:{input:1,output:2,cacheRead:3,cacheWrite:4}};
     put({seq:2,at:2,kind:'command',final:true,result:{type:'session',name:'session',stats}});
-    const note=findSegments(harness.store.items.get(1),finder.context()), details=findSegments(harness.store.items.get(2),finder.context());
+    const note=fixtureSegments(1), details=fixtureSegments(2);
     return [note.map(segment=>segment.text),note.find(segment=>segment.text==='Body').folds,details.find(segment=>segment.text==='file /f').folds,finder.text().includes('**')];
   })()`);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [['Headline','Body'],['run:0:item','1:item'],['run:0:item','2:item'],false]);
@@ -4638,7 +4741,7 @@ test('mixed run window groups include metadata and change owner after a history 
     const first=runs();
     put({seq:0,at:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Earlier'}]});
     const second=runs();
-    const folds=findSegments(harness.store.items.get(3),finder.context()).find(segment=>segment.text==='Report').folds;
+    const folds=fixtureSegments(3).find(segment=>segment.text==='Report').folds;
     return [first,second,folds,runMarks.get(openRun(runAt(0))).steps.length];
   })()`);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [[[1,3]],[[0,3]],['run:0:item','3:item'],3]);
@@ -5158,7 +5261,7 @@ async function latestPage(tracked = false) {
     let source = `apply({type:'item',item:${JSON.stringify(item)}})`;
     if (tracked && 'kind' in item && item.kind === 'assistant' && 'seq' in item && typeof item.seq === 'number') {
       const row = { ...item, at: item.seq + 1, post: { call: 'p' + item.seq }, topic: fixtureTopic };
-      source = `apply({type:'item',item:${JSON.stringify(row)}});const seqs=sorted(harness.store).filter(post=>postTopic(post)===fixtureTopic).map(post=>post.seq);
+      source = `apply({type:'item',item:${JSON.stringify(row)}});const seqs=sorted(harness.store).filter(post=>rawPostTopic(post)===fixtureTopic).map(post=>post.seq);
         apply({type:'unread',epoch:harness.store.epoch,topics:seqs.length?[{topic:fixtureTopic,at:0,count:seqs.length,first:seqs[0]}]:[]})`;
     }
     evaluate(source); fixture.step(0);
@@ -5603,7 +5706,7 @@ test('a finished command opens at the tail of its output', async () => {
 test('a running step stays out of the chat, the ending slot stays, and the finished segment enters the chat', async () => {
   const fixture = await flowPage(), { evaluate } = fixture;
   fixture.open([{seq:0,at:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Reply'}]}]);
-  evaluate("state={...state,turn:{since:1700000000000,from:1,topics:[]}};harness.reference({...state,type:'state'});renderDirty()");
+  evaluate("apply({...state,type:'state',turn:{since:1700000000000,from:1,topics:[]}});renderDirty()");
   const before = evaluate("element('scroll').scrollHeight");
   evaluate("put({seq:1,at:1,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'thinking',text:'Checking',started:1}]})");
   assert.equal(evaluate("element('scroll').scrollHeight"), before, 'a running step adds no row');
@@ -5615,7 +5718,7 @@ test('a running step stays out of the chat, the ending slot stays, and the finis
   assert.deepEqual(JSON.parse(String(evaluate("JSON.stringify(transcript.view.rows.map(row=>row.key))"))), ['t0.0', 'r1', 't1.1', 'end'], 'prose closes the segment: its steps enter the chat as one row');
   assert.equal(evaluate("JSON.stringify(harness.view({type:'topic',topic:fixtureTopic}).work.steps)"), '[]');
   assert.equal(evaluate("window.workShown?.steps.length ?? 0"), 0);
-  evaluate("state={...state,turn:undefined};harness.reference({...state,type:'state'});renderDirty()");
+  evaluate("apply({...state,type:'state',turn:undefined});renderDirty()");
   assert.equal(evaluate("harness.view({type:'topic',topic:fixtureTopic}).work"), undefined);
   assert.equal(evaluate('workHost.hidden'), true);
 });
@@ -5776,8 +5879,8 @@ test('replacing a running compaction with its summary keeps the reader anchor of
 
 test('scrolling coalesces location writes and retries a refused write', async () => {
   const page = await flowPage();
-  page.go('r'); page.open(Array.from({ length: 20 }, (_, seq) => page.text(seq))); page.settle();
-  page.evaluate('state.sessionFile="/saved";state.sessionId="session";state.view.type="root";state.life={type:"ready"}');
+  page.evaluate(`apply({...state,type:'state',sessionId:'session',sessionFile:'/saved',view:{id:'r',type:'root',path:[]},life:{type:'ready'}})`);
+  page.open(Array.from({ length: 20 }, (_, seq) => page.text(seq))); page.settle();
   let calls = 0;
   const replace = page.app.context.history.replaceState.bind(page.app.context.history);
   page.app.context.history.replaceState = (...args) => { calls++; replace(...args); };
@@ -5795,8 +5898,8 @@ test('scrolling coalesces location writes and retries a refused write', async ()
 
 test('pagehide flushes the pending reader location', async () => {
   const page = await flowPage();
-  page.go('r'); page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
-  page.evaluate('state.sessionFile="/saved";state.sessionId="session";state.view.type="root";state.life={type:"ready"}');
+  page.evaluate(`apply({...state,type:'state',sessionId:'session',sessionFile:'/saved',view:{id:'r',type:'root',path:[]},life:{type:'ready'}})`);
+  page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
   page.reader(250); page.settle(2);
   page.app.windowListeners.get('pagehide')?.();
   assert.equal(new URL(page.app.context.location.href).searchParams.get('at'), page.evaluate('JSON.stringify(transcript.anchor())'));
@@ -5897,12 +6000,14 @@ test('the retained root restores the same measured rows and reader position with
 test('an archive in a hidden root preserves Inbox coverage', async () => {
   const page = await flowPage();
   Object.assign(page.app.context, { records: idleTopicRecords() });
-  page.evaluate(`window.root=records[0];apply(window.root)`);
-  page.open(Array.from({ length: 20 }, (_, seq) => page.text(seq + 10)), true); page.settle();
-  page.evaluate('transcript.root.coverage.inboxLoaded=true');
+  page.evaluate(`for (const record of records) apply(record); renderDirty()`);
+  const beta = () => page.evaluate(`JSON.stringify(transcript.root.model.threads.get(B)?.rows)`);
+  const before = beta();
+  assert.ok(typeof before === 'string' && JSON.parse(before).length > 0);
   page.go('a'); page.open([page.text(30)]); page.settle(3);
-  page.deliver({ ...idleTopicRecords()[0], topics: [{ id: A, archived: true, colour: 0 }] }, 0);
-  assert.equal(page.evaluate('transcript.root.coverage.inboxLoaded'), true);
+  page.evaluate(`receive(rootStream,{...records[0],topics:records[0].topics.map(topic=>topic.id===A?{...topic,archived:true}:topic)})`);
+  assert.equal(page.evaluate('widgetRoot.topics.find(topic=>topic.id===A)?.archived'), true);
+  assert.equal(beta(), before);
 });
 
 test('a reset that is shorter than the pane keeps a restoring view from following while its older pages load', async () => {
@@ -6823,7 +6928,7 @@ test('new items below the dock are counted without DOM rows', async () => {
   assert.equal(page.latest(), '↓ 4 new,true');
   const toward = (top: number) => { page.reader(top); page.settle(8); };
   toward(page.bottom() - 60);
-  const fresh: number[] = JSON.parse(String(page.evaluate("JSON.stringify([...harness.store.items.values()].filter(item=>isUnread(transcript.ledger,harness.store.epoch,item)).map(item=>item.seq))"))), below = fresh.filter(seq => Number(page.evaluate(`shownTop(${seq})`)) >= Number(page.evaluate('transcript.last.viewport-dockHeight'))).length;
+  const fresh: number[] = JSON.parse(String(page.evaluate("JSON.stringify([...harness.store.items.keys()].filter(unreadRow))"))), below = fresh.filter(seq => Number(page.evaluate(`shownTop(${seq})`)) >= Number(page.evaluate('transcript.last.viewport-dockHeight'))).length;
   assert.equal(page.latest().split(',')[0], below ? '↓ ' + below + ' new' : '↓ Latest', String(page.evaluate('JSON.stringify({last:transcript.last,fresh:' + JSON.stringify(fresh) + '.map(shownTop)})')));
   assert.ok(below < 4, 'scrolling toward the new items counted some of them as seen');
 });
@@ -7230,21 +7335,14 @@ test('while history remains the answer is loading, and the count grows as older 
   assert.ok(requests.length >= 2);
 });
 
-test('Inbox find waits for sparse history and then searches the loaded reply', async () => {
+test('Inbox find searches sparse thread candidates without a history request', async () => {
   const page = await findPage();
-  let release: ((response: object) => void) | undefined;
-  Object.assign(page.app.context, { records: idleTopicRecords(), rpc: (path: string, init?: { body?: string }) => {
-    const { topic, inbox } = JSON.parse(init?.body ?? '{}');
-    assert.deepEqual([path, topic, inbox], ['/items', 'all', true]); return new Promise(resolve => { release = resolve; });
-  } });
-  page.evaluate('apply(records[0]);renderDirty()');
-  page.open([{ ...page.history({}, 20)[19], topic: B }], true);
-  page.settle(8);
-  assert.equal((await page.answer('sparse needle'))?.loading, true);
-  assert.ok(release);
   const post = { ...unreadPost(A, 8), blocks: [{ type: 'text', text: 'sparse needle' }] };
-  release({ epoch: page.evaluate('harness.store.epoch'), from: 8, more: false, items: [post] });
-  for (let turn = 0; turn < 8; turn++) { page.step(16); await page.settled(); }
+  Object.assign(page.app.context, { records: idleTopicRecords(), post, rpc(path: string) {
+    throw Error('Unexpected request: ' + path);
+  } });
+  page.evaluate("apply(records[0]);apply({type:'reset',epoch:'sparse',more:true,items:[]},[post]);renderDirty()");
+  page.settle(8);
   const answer = await page.answer('sparse needle');
   assert.deepEqual([answer?.loading, answer?.count], [false, 1]);
 });
@@ -7330,11 +7428,11 @@ for (const target of [A, B]) test(`a post is prose in its own chat and a linked 
     assert.equal(evaluate("transcript.ctx.openers.get('8:0').view.querySelector('.post-name')?.textContent"), 'Beta');
     assert.equal(evaluate("transcript.ctx.texts.has('8:0:post')"), false, 'a closed post has no rendered Markdown');
     const name = evaluate("transcript.ctx.openers.get('8:0').view.querySelector('.post-name')");
-    assert.equal(evaluate("finder.segmentsOf(8).some(segment=>segment.text==='post to Beta')"), true);
+    assert.equal(evaluate("fixtureSegments(8).some(segment=>segment.text==='post to Beta')"), true);
     evaluate("applyState({...state,topics:state.topics.map(row=>row.id==='bbbbbbbb'?{...row,name:'Renamed'}:row)});renderDirty()");
     assert.equal(evaluate("transcript.ctx.openers.get('8:0').view.querySelector('.post-name')"), name, 'a rename keeps the label node');
-    assert.equal(evaluate("finder.segmentsOf(8).some(segment=>segment.text==='post to Renamed')"), true);
-    assert.equal(evaluate("exportText(transcript.ctx.item(8),finder.context()).includes('post to Renamed')"), true);
+    assert.equal(evaluate("fixtureSegments(8).some(segment=>segment.text==='post to Renamed')"), true);
+    assert.equal(await evaluate("Promise.resolve(finder.text()).then(text=>text.includes('post to Renamed'))"), true);
     evaluate("transcript.ctx.openers.get('8:0').view.querySelector('.post-name').onclick({preventDefault(){},stopPropagation(){}})");
     assert.equal(evaluate('activeTopic()'), B);
   } else assert.equal(evaluate(`harness.view({type:'topic',topic:${JSON.stringify(target)}}).items.has(9)`), true);
@@ -7630,7 +7728,7 @@ for (const post of [false, true]) for (const focused of [true, false]) test(`a s
   p.add(post ? { kind: 'assistant', seq: 8, revision: 0, at: 8, final: true, topic: B, post: { call: 'post' }, stop: 'stop', error: '', blocks: [{ type: 'text', text: 'Post into Beta' }] } : { ...user(8), topic: B }); p.settle();
   assert.equal(p.evaluate("window.topicsShown.rows.find(row=>row.id==='aaaaaaaa').unread"), 0);
   if (post) p.evaluate("apply({type:'unread',epoch:harness.store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:8}]});renderDirty()");
-  const status = () => p.evaluate("isUnread(transcript.ledger,harness.store.epoch,harness.store.items.get(8))");
+  const status = () => p.evaluate("unreadRow(8)");
   const badge = () => p.evaluate("window.topicsShown.rows.find(row=>row.id==='bbbbbbbb').unread");
   assert.equal(badge(), post ? 1 : 0);
   p.evaluate("showTopic('bbbbbbbb')"); p.settle();
@@ -7665,13 +7763,12 @@ test('a server unread reply outside the window lands with a line and survives re
   const snapshot = records.find(record => record.type === 'reset'); assert.ok(snapshot);
   const epoch = snapshot.epoch;
   async function open(saved: unknown) {
-    const app = await page(saved, 'raw'), evaluate = app.repl(), requests: { before?: number; topic?: string }[] = [];
+    const app = await page(saved, 'raw'), evaluate = app.repl();
     app.context.document.hasFocus = () => false;
-    Object.assign(app.context, { records, rpc: async (_path: string, init?: { body?: string }) => {
-      requests.push(JSON.parse(init?.body ?? '{}'));
-      return { epoch, from: 1, more: false, items: [unreadPost(B, 1)] };
-    } });
-    evaluate("element('scroll').clientHeight=120;for(const record of records){apply(record);if(record.type==='state')renderDirty()}renderDirty()");
+    Object.assign(app.context, { records, rpc: async () => ({ epoch, from: 1, more: false, items: [unreadPost(B, 1)] }) });
+    evaluate(`const rowsCall=calls.rows; window.historyRequests=[];
+      calls.rows=(request,signal)=>{window.historyRequests.push(request);return rowsCall(request,signal)};
+      element('scroll').clientHeight=120;for(const record of records){apply(record);if(record.type==='state')renderDirty()}renderDirty()`);
     await new Promise<void>(resolve => setImmediate(resolve));
     evaluate('renderDirty()');
     await new Promise<void>(resolve => setImmediate(resolve));
@@ -7680,7 +7777,9 @@ test('a server unread reply outside the window lands with a line and survives re
     assert.equal(evaluate('transcript.scroll.mode.kind'), 'reader', landing());
     assert.equal(evaluate('transcript.scroll.mode.anchor.seq'), 1, landing());
     assert.equal(evaluate('shownTop(1)>=0&&shownTop(1)<=transcript.last.lead'), true, landing());
-    assert.ok(requests.some(request => request.before === 20 && request.topic === B), requests.join());
+    assert.equal(evaluate(`window.historyRequests.some(request=>request.type==='page' && request.scope.type==='topic' && request.scope.topic===B
+      && request.before===harness.reset().lists.find(list=>list.scope.type==='topic' && list.scope.topic===B).from)`), true,
+      String(evaluate('JSON.stringify(window.historyRequests)')));
     assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='unread')?.seq"), 1, String(evaluate("JSON.stringify({seqs:[...harness.store.items.keys()],line:transcript.ledger.line,mode:transcript.scroll.mode})")));
     assert.equal(evaluate("window.topicsShown.rows.find(row=>row.id==='bbbbbbbb').unread"), 1);
     assert.equal(evaluate("'ledger' in transcript.memory()"), false);
@@ -7784,7 +7883,7 @@ test('a live post into a topic that is not shown counts as unread there', async 
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate(`for(const record of records)apply(record);renderDirty();apply({type:'item',item:{kind:'assistant',seq:8,revision:0,at:8,final:true,stop:'stop',error:'',blocks:[{type:'tool',id:'post',name:'post_message',args:{text:'{}',cut:0},post:{type:'topic',topic:'bbbbbbbb'},state:{type:'done',error:false,result:{text:'Posted',cut:0,images:[]}}}]}});apply({type:'item',item:{kind:'assistant',seq:9,revision:0,at:9,final:true,stop:'stop',error:'',topic:'bbbbbbbb',post:{call:'post'},blocks:[{type:'text',text:'An update for Beta'}]}});apply({type:'unread',epoch:harness.store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:9}]});renderDirty();renderDirty();renderTopics()`);
-  const unreadOf = () => evaluate(`isUnread(transcript.ledger,harness.store.epoch,harness.store.items.get(9))`);
+  const unreadOf = () => evaluate('unreadRow(9)');
   assert.equal(unreadOf(), true);
   evaluate("applyState({...state,topics:state.topics.map(topic=>topic.id==='bbbbbbbb'?{...topic,archived:true}:topic)});renderDirty();renderTopics()");
   assert.equal(evaluate("window.topicsShown.rows.find(topic=>topic.id==='bbbbbbbb').unread"), 0);
@@ -7854,9 +7953,9 @@ test('a retopic takes the read state of its destination', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
   evaluate(`window.koaFocused=false;for(const record of records)apply(record);renderDirty();showTopic('all');renderDirty();apply({type:'item',item:{kind:'assistant',seq:8,revision:0,at:8,final:true,stop:'stop',error:'',topic:'aaaaaaaa',post:{call:'post'},blocks:[{type:'text',text:'Update for Alpha'}]}});apply({type:'unread',epoch:harness.store.epoch,topics:[{topic:'aaaaaaaa',at:0,count:1,first:8}]});renderDirty()`);
-  assert.equal(evaluate("isUnread(transcript.ledger,harness.store.epoch,harness.store.items.get(8))"), true);
+  assert.equal(evaluate("unreadRow(8)"), true);
   evaluate("apply({type:'item',item:{kind:'retopic',seq:9,revision:0,at:9,final:true,ranges:[[8,8]],topic:'bbbbbbbb'}});renderDirty();renderTopics()");
-  assert.equal(evaluate("isUnread(transcript.ledger,harness.store.epoch,harness.store.items.get(8))"), false);
+  assert.equal(evaluate("unreadRow(8)"), false);
   evaluate("apply({type:'unread',epoch:harness.store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:8}]});renderDirty()");
   assert.deepEqual(JSON.parse(String(evaluate("JSON.stringify(window.topicsShown.rows.filter(row=>row.id==='aaaaaaaa'||row.id==='bbbbbbbb').map(row=>[row.id,row.unread]))"))), [[A, 0], [B, 1]]);
 });

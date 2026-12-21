@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "page",
-    "version": "0bffb175f44d9ca8999b986699bb7e42a3a8eb39264c3f1d0e38176df77624c1"
+    "version": "8759f60117df84dfcddd7098b0d55a320197115811592dd7e355517f5ce7af99"
   },
   "paths": {
     "/@rpc/koa-api/attach": {
@@ -4806,6 +4806,25 @@
           "clockError"
         ]
       },
+      "MovedTurn": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/TopicId"
+          },
+          "to": {
+            "$ref": "#/components/schemas/TopicId"
+          },
+          "seq": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "seq"
+        ]
+      },
       "NoticeData": {
         "type": "object",
         "properties": {
@@ -7393,6 +7412,9 @@
                 "items": {
                   "$ref": "#/components/schemas/ScopeHistory"
                 }
+              },
+              "moved": {
+                "$ref": "#/components/schemas/MovedTurn"
               }
             },
             "required": [
@@ -7458,38 +7480,16 @@
                 "type": "number"
               },
               "scope": {
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/RowScope"
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "type": {
-                        "const": "inbox"
-                      }
-                    },
-                    "required": [
-                      "type"
-                    ]
-                  }
-                ]
+                "$ref": "#/components/schemas/RowWorkScope"
               },
-              "topic": {
-                "$ref": "#/components/schemas/TopicId"
-              },
-              "steps": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/WorkStep"
-                }
+              "value": {
+                "$ref": "#/components/schemas/RowWorkValue"
               }
             },
             "required": [
               "type",
               "version",
-              "scope",
-              "steps"
+              "scope"
             ]
           },
           {
@@ -7547,22 +7547,7 @@
         "type": "object",
         "properties": {
           "scope": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/RowScope"
-              },
-              {
-                "type": "object",
-                "properties": {
-                  "type": {
-                    "const": "inbox"
-                  }
-                },
-                "required": [
-                  "type"
-                ]
-              }
-            ]
+            "$ref": "#/components/schemas/RowWorkScope"
           },
           "topic": {
             "$ref": "#/components/schemas/TopicId"
@@ -7576,6 +7561,52 @@
         },
         "required": [
           "scope",
+          "steps"
+        ]
+      },
+      "RowWorkScope": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/RowScope"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "inbox"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "session"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        ]
+      },
+      "RowWorkValue": {
+        "type": "object",
+        "properties": {
+          "topic": {
+            "$ref": "#/components/schemas/TopicId"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkStep"
+            }
+          }
+        },
+        "required": [
           "steps"
         ]
       },
@@ -7755,6 +7786,32 @@
                 "type": "string"
               },
               "type": {
+                "const": "work"
+              },
+              "version": {
+                "type": "number"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Step"
+                }
+              }
+            },
+            "required": [
+              "epoch",
+              "type",
+              "version",
+              "steps"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "epoch": {
+                "type": "string"
+              },
+              "type": {
                 "const": "find"
               },
               "counts": {
@@ -7814,15 +7871,6 @@
           {
             "type": "object",
             "properties": {
-              "refs": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/Ref"
-                }
-              },
-              "type": {
-                "const": "details"
-              },
               "sessionId": {
                 "type": "string"
               },
@@ -7831,6 +7879,47 @@
               },
               "epoch": {
                 "type": "string"
+              },
+              "type": {
+                "const": "work"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/RowWorkScope"
+              },
+              "keys": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "epoch",
+              "type",
+              "scope",
+              "keys"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "sessionId": {
+                "type": "string"
+              },
+              "view": {
+                "type": "string"
+              },
+              "epoch": {
+                "type": "string"
+              },
+              "refs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Ref"
+                }
+              },
+              "type": {
+                "const": "details"
               },
               "topic": {
                 "anyOf": [
@@ -7844,14 +7933,23 @@
               }
             },
             "required": [
+              "epoch",
               "refs",
-              "type",
-              "epoch"
+              "type"
             ]
           },
           {
             "type": "object",
             "properties": {
+              "sessionId": {
+                "type": "string"
+              },
+              "view": {
+                "type": "string"
+              },
+              "epoch": {
+                "type": "string"
+              },
               "refs": {
                 "type": "array",
                 "items": {
@@ -7864,15 +7962,6 @@
               "query": {
                 "type": "string"
               },
-              "sessionId": {
-                "type": "string"
-              },
-              "view": {
-                "type": "string"
-              },
-              "epoch": {
-                "type": "string"
-              },
               "topic": {
                 "anyOf": [
                   {
@@ -7885,15 +7974,24 @@
               }
             },
             "required": [
+              "epoch",
               "refs",
               "type",
-              "query",
-              "epoch"
+              "query"
             ]
           },
           {
             "type": "object",
             "properties": {
+              "sessionId": {
+                "type": "string"
+              },
+              "view": {
+                "type": "string"
+              },
+              "epoch": {
+                "type": "string"
+              },
               "refs": {
                 "type": "array",
                 "items": {
@@ -7903,15 +8001,6 @@
               "type": {
                 "const": "copy"
               },
-              "sessionId": {
-                "type": "string"
-              },
-              "view": {
-                "type": "string"
-              },
-              "epoch": {
-                "type": "string"
-              },
               "topic": {
                 "anyOf": [
                   {
@@ -7924,9 +8013,9 @@
               }
             },
             "required": [
+              "epoch",
               "refs",
-              "type",
-              "epoch"
+              "type"
             ]
           }
         ]
@@ -8442,6 +8531,14 @@
               "direction",
               "ref"
             ]
+          },
+          "move": {
+            "type": "object",
+            "properties": {
+              "topic": {
+                "$ref": "#/components/schemas/TopicId"
+              }
+            }
           },
           "file": {
             "type": "boolean"
@@ -9034,6 +9131,9 @@
               "text": {
                 "type": "string"
               },
+              "first": {
+                "type": "boolean"
+              },
               "final": {
                 "type": "boolean"
               },
@@ -9069,6 +9169,7 @@
               "index",
               "at",
               "text",
+              "first",
               "final",
               "counted",
               "annotations"
@@ -9524,6 +9625,9 @@
           "key": {
             "type": "string"
           },
+          "revision": {
+            "type": "number"
+          },
           "start": {
             "type": "number"
           },
@@ -9572,6 +9676,7 @@
         },
         "required": [
           "key",
+          "revision",
           "start",
           "name",
           "summary",

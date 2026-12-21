@@ -1,5 +1,6 @@
 import { rowAt, type Layout } from './layout.ts';
-import { decoration, type RowKey, type View } from '../../rows.ts';
+import { decoration } from '../../rows.ts';
+import { sourceSeq, type RowKey, type View } from './view.ts';
 import type { RootSelection } from '../../records.ts';
 
 export type Anchor = { key: RowKey; seq?: number; offset: number; holdEnd?: true };
@@ -68,8 +69,9 @@ export function remember(scroll: Scroll): ScrollMemory['positions'] {
 export function anchorAt(view: View, layout: Layout, y: number): Anchor | undefined {
   for (let at = Math.max(0, rowAt(layout, y)); at < view.rows.length; at++) {
     const row = view.rows[at];
-    if ((row.kind !== 'title' && row.seq === undefined) || row.kind === 'unread' || layout.tops[at] + layout.heights[at] <= y) continue;
-    return { key: row.key, seq: row.seq, offset: layout.tops[at] - y };
+    const seq = sourceSeq(row);
+    if ((row.kind !== 'title' && seq === undefined) || row.kind === 'unread' || layout.tops[at] + layout.heights[at] <= y) continue;
+    return { key: row.key, seq, offset: layout.tops[at] - y };
   }
 }
 
@@ -178,15 +180,17 @@ function locateAnchor(g: Geometry, anchor: Anchor, exact: boolean): number | 'un
   if (!exact && g.prior && g.prior !== g.view) {
     const at = g.prior.index.get(anchor.key);
     if (at !== undefined) for (const row of g.prior.rows.slice(at + 1)) {
-      if (row.kind !== 'title' && (row.seq === undefined || decoration(row))) continue;
+      if (row.kind !== 'title' && (sourceSeq(row) === undefined || decoration(row))) continue;
       const successor = g.view.index.get(row.key);
       if (successor !== undefined) return successor;
     }
   }
   if (anchor.seq === undefined) return;
   let found = -1, seq = Infinity;
-  for (const [at, row] of g.view.rows.entries()) if (!decoration(row) && row.seq !== undefined && row.seq >= anchor.seq && row.seq < seq) {
-    found = at; seq = row.seq;
+  for (const [at, row] of g.view.rows.entries()) {
+    const source = sourceSeq(row);
+    if (decoration(row) || source === undefined || source < anchor.seq || source >= seq) continue;
+    found = at; seq = source;
     if (seq === anchor.seq) break;
   }
   if (exact && seq !== anchor.seq) return undefined;
@@ -218,7 +222,7 @@ export function place(scroll: Scroll, g: Geometry): Placement {
       if (sent && sentTop !== undefined && destination) {
         const row = g.view.rows[sent.at], y = rowTop(sent.at);
         top = Math.max(0, sentTop);
-        if (sent.exact) mode = { kind: 'reader', anchor: { key: row.key, seq: row.seq ?? destination.after, offset: y - top } };
+        if (sent.exact) mode = { kind: 'reader', anchor: { key: row.key, seq: sourceSeq(row) ?? destination.after, offset: y - top } };
       }
     } else if (mode.kind === 'landing' && mode.target.at === 'top') { top = 0; if (g.settled) mode = { kind: 'reader' }; }
     else if (mode.kind === 'landing' && mode.target.at === 'end') { top = max; if (g.settled) mode = { kind: 'following' }; }
@@ -233,13 +237,13 @@ export function place(scroll: Scroll, g: Geometry): Placement {
         const align = target?.align ?? 'anchor';
         const offset = align === 'lead' ? g.lead : align === 'end' ? g.viewport - g.bottomInset - g.layout.heights[at] : anchor.offset;
         const position = Math.max(0, Math.min(max, rowTop(at) - offset));
-        const key = g.view.rows[at].key, seq = g.view.rows[at].seq ?? anchor.seq;
+        const key = g.view.rows[at].key, seq = sourceSeq(g.view.rows[at]) ?? anchor.seq;
         if (target || key === anchor.key && Math.abs(position - g.top) > .01) top = position;
         if (target && g.settled) {
           let held = at;
           while (held < g.view.rows.length - 1 && decoration(g.view.rows[held])) held++;
           const row = g.view.rows[held];
-          mode = { kind: 'reader', anchor: anchor.holdEnd ? anchor : { key: row.key, seq: row.seq ?? seq, offset: rowTop(held) - position } };
+          mode = { kind: 'reader', anchor: anchor.holdEnd ? anchor : { key: row.key, seq: sourceSeq(row) ?? seq, offset: rowTop(held) - position } };
         }
         else if (!target && key !== anchor.key) { top = undefined; mode = { kind: 'reader', anchor: { key, seq, offset: rowTop(at) - g.top } }; }
         else if (!target && seq !== anchor.seq) mode = { kind: 'reader', anchor: { ...anchor, seq } };

@@ -3,12 +3,12 @@ import { unitsOf } from '../reveal.ts';
 import { annotations } from '../annotations.ts';
 import { pathToken } from '../../path-token.ts';
 import { inboxRow, node, setText, type Ctx, type RowView } from './dom.ts';
-import { indexedProse, type Row } from '../../rows.ts';
-import type { WireItem } from '../../koa-records.ts';
+import type { Row } from './view.ts';
+import type { Annotation } from '../../koa-records.ts';
 import { dateLabel } from '../../../webview/ui/topic-row.ts';
 import { dateAttributes } from '../../../webview/ui/date-label.ts';
 
-type Annotations = Extract<WireItem, { kind: 'annotations' }>;
+type Annotations = Annotation[];
 type Kind = 'assistant' | 'user' | 'agent' | 'plain' | 'output';
 type Reveal = { tail?: { block: Tail; view: HTMLElement } };
 export type TextMemo = {
@@ -91,7 +91,7 @@ export function prose(ctx: Ctx, key: string | undefined, source: string, final: 
 
 function show(ctx: Ctx, key: string | undefined, memo: TextMemo, source: string, final: boolean, changed: number) {
   const { reveal } = memo;
-  const annotated = memo.annotations ? annotations(source, memo.annotations.annotations, ctx.host.editor) : undefined;
+  const annotated = memo.annotations ? annotations(source, memo.annotations, ctx.host.editor) : undefined;
   if (!reveal) memo.view.querySelector<HTMLElement>('.caret')?.remove();
   const blocks = memo.render(source, final, annotated?.marks, changed);
   let first = 0;
@@ -193,20 +193,15 @@ export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView 
     update(next) {
       if (next.kind !== 'text') return;
       row = next;
-      const item = ctx.item(row.seq);
-      const text = indexedProse(item, row.index), key = row.seq + ':' + row.index;
-      if (!item || text === undefined) return;
-      const final = item.final || item.kind === 'assistant' && row.index < item.blocks.length - 1;
-      const message = prose(ctx, key, text, final, ctx.annotations(row.seq, row.index), 'assistant');
-      const earlier = item.kind === 'assistant' ? item.blocks.slice(0, row.index).some(other => other.type === 'text' && other.text.trim())
-        : item.kind === 'work' && item.role === 'mixed' && item.parts.some(part => part.type === 'text' && part.index < row.index);
+      const { item, index, text, final, at, annotations } = row, key = item + ':' + index;
+      const message = prose(ctx, key, text, final, annotations.length ? annotations : undefined, 'assistant');
       const today = ctx.host.today();
       if (row.preview) message.querySelector('.message-time')?.remove();
-      else if (!earlier) messageTime(message, item.at, today);
+      else if (row.first) messageTime(message, at, today);
       if (el.firstChild !== message) el.replaceChildren(message);
-      if (row.preview && !earlier) messageTime(el, item.at, today, true);
+      if (row.preview && row.first) messageTime(el, at, today, true);
       else el.querySelector(':scope>.message-time')?.remove();
-      el.dataset.seq = String(row.seq);
+      el.dataset.seq = String(item);
       const memo = ctx.texts.get(key);
       if (memo) revealTail(memo);
       inbox.paint(row, message);

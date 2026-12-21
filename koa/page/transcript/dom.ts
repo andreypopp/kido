@@ -1,6 +1,7 @@
-import type { Done, Row } from '../../rows.ts';
+import type { Done } from '../../rows.ts';
+import type { Row } from './view.ts';
 import type { TextMemo } from './row-text.ts';
-import type { Ref, RunsReply, RunsOperation, State, Step, WireItem } from '../../koa-records.ts';
+import type { Ref, RunsReply, RunsOperation, State, Step } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 
 export const element = (id: string) => { const found = document.getElementById(id); if (!found) throw Error('Missing element: ' + id); return found; };
@@ -85,14 +86,11 @@ export type Host = {
 };
 export type Ctx = {
   host: Host;
-  item(seq: number): WireItem | undefined;
-  next(seq: number): number | undefined;
   detailScope(): string;
   refCurrent(ref: Ref): boolean;
   details(ref: Ref): readonly Step[] | undefined;
   load(refs: readonly Ref[]): Promise<void>;
   readRuns(request: Exclude<RunsOperation, { type: 'details' }>): Promise<RunsReply>;
-  annotations(seq: number, block: number): Extract<WireItem, { kind: 'annotations' }> | undefined;
   folds: Map<string, boolean>;
   fences: Set<string>;
   openers: Map<string, { view: HTMLElement; open(): void }>;

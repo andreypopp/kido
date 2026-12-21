@@ -1,108 +1,117 @@
-import type { PageRecord, Patch, Session, WireItem } from '../koa-records.ts';
-import type { RootSelection, TopicId } from '../records.ts';
-import type { items } from '../koa-api.ts';
+import type { RowScope, RowsPage, RowsRequest, RowsTop, ScopeHistory, Session } from '../koa-records.ts';
+import { applyPage, beginPage, cancelPage, type RowModel } from '../row-client.ts';
+import { rowScopeKey } from '../row-wire.ts';
 
+type PageCall = (request: Session & RowsRequest, signal: AbortSignal) => Promise<RowsPage | RowsTop>;
+type Request = { controller: AbortController; model: RowModel; spec: RowsRequest; id: number; done: Promise<void>; anchor?: number };
 
-type Snapshot = Extract<PageRecord, { type: 'reset' }>;
-type Buffered = Patch | Extract<PageRecord, { type: 'item' }>;
-type Coverage = { covered: number; more: boolean; stopped?: number };
-type HistoryScope = RootSelection | { type: 'agent' };
-type Load = { type: 'inbox'; before: number } | { type: 'page'; before: number; scope: Exclude<HistoryScope, { type: 'all' }> };
-export function itemsRequest(load: Load, binding: Session): Parameters<typeof items>[0] {
-  return { ...binding, before: load.before, ...(load.type === 'inbox' ? { topic: 'all', inbox: true } : load.scope.type === 'agent' ? {} : { topic: load.scope.topic }) };
-}
-const scopeKey = (scope: HistoryScope) => scope.type === 'topic' ? 'topic:' + scope.topic : scope.type;
-export type HistoryCoverage = { base: Coverage; byKey: Map<string, Coverage>; inboxLoaded: boolean };
-export const historyCoverage = (snapshot?: Snapshot): HistoryCoverage => ({
-  base: { covered: snapshot?.items.length ? snapshot.items.reduce((lowest, item) => Math.min(lowest, item.seq), Infinity) : 0, more: !!snapshot?.items.length && snapshot.more },
-  byKey: new Map(), inboxLoaded: false,
-});
-export const coveredHistory = (coverage: HistoryCoverage, scope: HistoryScope): Coverage => coverage.byKey.get(scopeKey(scope)) ?? coverage.base;
-export function extendHistory(coverage: HistoryCoverage, scope: HistoryScope, result: Awaited<ReturnType<typeof items>>, before: number) {
-  coverage.byKey.set(scopeKey(scope), { covered: result.from, more: result.more, ...(result.more && result.from >= before ? { stopped: result.from } : {}) });
-}
-export function stopHistory(coverage: HistoryCoverage, scope: HistoryScope) {
-  const known = coveredHistory(coverage, scope);
-  coverage.byKey.set(scopeKey(scope), { ...known, stopped: known.covered });
-}
-export function reopenHistory(coverage: HistoryCoverage, destination?: TopicId) {
-  coverage.inboxLoaded = false;
-  if (destination) coverage.byKey.delete('topic:' + destination);
-}
-type Request = { controller: AbortController; load: Load; epoch: string; patches: Buffered[]; done: Promise<void>; anchor?: { seq: number; generation: number } };
 export function createTranscriptHistory(deps: {
-  epoch(): string; binding(): Session; job(): boolean; scope(): HistoryScope;
-  page(request: Parameters<typeof items>[0], signal: AbortSignal): ReturnType<typeof items>;
+  model(): RowModel; binding(): Session; scope(): RowScope | undefined; page: PageCall;
   viewport(): { scrollHeight: number; clientHeight: number; scrollTop: number };
-  has(seq: number): boolean; accept(items: readonly WireItem[]): void; apply(record: Buffered): void;
-  history(): void; rendered(): Promise<void>; error(error: unknown): void; changed(): void; failed(generation: number): void;
+  rendered(): Promise<void>; error(error: unknown): void; changed(): void; failed(generation: number): void;
 }) {
-  let coverage = historyCoverage(), request: Request | undefined, attemptedInbox = false;
-  const key = () => scopeKey(deps.scope());
-  const read = (key: string) => coverage.byKey.get(key) ?? coverage.base;
-  const loadable = (range: Coverage) => !deps.job() && range.more;
-  function drop() { request?.controller.abort(); request = undefined; }
+  const requests = new Set<Request>(), stopped = new WeakMap<object, 'failed' | 'stalled'>();
+  let failedTop = new WeakSet<object>();
+  const scopeEntry = (model: RowModel, scope: RowScope | undefined) => scope && model.scopes.get(rowScopeKey(scope));
+  const entry = () => scopeEntry(deps.model(), deps.scope());
+  const current = (mine: Request) => scopeEntry(mine.model, mine.spec.scope)?.pending?.id === mine.id;
   function cancel() {
-    drop(); attemptedInbox = false;
-    deps.changed();
+    for (const mine of requests) { cancelPage(mine.model, mine.spec.scope, mine.id); mine.controller.abort(); }
+    requests.clear(); failedTop = new WeakSet(); deps.changed();
+  }
+  function update(model = deps.model(), binding = deps.binding(), changes: readonly ScopeHistory[] = []) {
+    const shown = model === deps.model() ? deps.scope() : undefined;
+    for (const { scope, history } of changes) if (history.type === 'stale') {
+      const entry = scopeEntry(model, scope);
+      if (entry) failedTop.delete(entry);
+    }
+    for (const mine of requests) if (mine.model === model && !current(mine)) { mine.controller.abort(); requests.delete(mine); }
+    const visible = shown && rowScopeKey(shown);
+    for (const [key, scope] of model.scopes) if (scope.stale && !scope.pending && !failedTop.has(scope)
+      && (key === visible || scope.list.from < scope.owned)) {
+      start(model, binding, { type: 'top', scope: scope.list.scope });
+    }
+  }
+  function ensure() {
+    const scope = entry();
+    if (scope?.list.more && !scope.pending && !stopped.has(scope) && scope.list.rows.every(row => row.kind === 'waiting' || row.kind === 'card')) void earlier();
   }
   function fill() {
-    if (deps.scope().type === 'all') {
-      if (!request && !attemptedInbox && !coverage.inboxLoaded && coverage.base.more) {
-        attemptedInbox = true;
-        return start({ type: 'inbox', before: coverage.base.covered });
-      }
-      return;
-    }
-    const range = read(key());
-    if (!loadable(range) || range.stopped === range.covered || request) return;
-    const scroll = deps.viewport(); if (scroll.scrollHeight <= scroll.clientHeight || scroll.scrollTop < 80) void earlier();
+    update();
+    const scope = entry(), scroll = deps.viewport();
+    if (scope?.list.more && !scope.pending && !stopped.has(scope) && (scroll.scrollHeight <= scroll.clientHeight || scroll.scrollTop < 80)) void earlier();
+    else ensure();
   }
   function earlier() {
-    const scope = deps.scope(), range = read(scopeKey(scope));
-    if (scope.type === 'all' || !loadable(range)) return;
-    return request?.done ?? start({ type: 'page', scope, before: range.covered });
+    const scope = entry(), model = deps.model();
+    if (!scope?.list.more || stopped.get(scope) === 'stalled') return;
+    stopped.delete(scope);
+    if (scope.pending) return [...requests].find(mine => mine.model === model && mine.id === scope.pending?.id)?.done;
+    if (scope.stale) return;
+    return start(model, deps.binding(), { type: 'page', scope: scope.list.scope, before: scope.list.from }).done;
   }
-  function start(spec: Load) {
-    const mine = request = { controller: new AbortController(), load: spec, epoch: deps.epoch(), patches: [], done: Promise.resolve() };
-    return mine.done = load(mine);
+  function start(model: RowModel, binding: Session, spec: RowsRequest) {
+    const mine: Request = { controller: new AbortController(), model, spec, id: beginPage(model, spec), done: Promise.resolve() };
+    requests.add(mine);
+    mine.done = load(mine, binding);
+    return mine;
   }
-  async function load(mine: Request) {
-    const spec = mine.load;
+  async function load(mine: Request, binding: Session) {
+    const { model, spec } = mine;
     try {
-      const result = await deps.page(itemsRequest(spec, deps.binding()), mine.controller.signal).catch(() => { throw Error('Could not load earlier messages'); });
-      if (request === mine && result.epoch === mine.epoch && result.epoch === deps.epoch()) {
-        if (spec.type === 'page' && result.more && result.from >= spec.before) {
-          coverage.byKey.set(scopeKey(spec.scope), { covered: spec.before, more: false });
-          throw Error('Could not load earlier messages');
+      const answer = await deps.page({ ...binding, ...spec }, mine.controller.signal);
+      if (!current(mine)) return;
+      if (answer.epoch !== model.epoch) {
+        const scope = scopeEntry(model, spec.scope);
+        if (scope) {
+          if (spec.type === 'top') failedTop.add(scope);
+          else stopped.set(scope, 'failed');
         }
-        deps.history();
-        if (spec.type === 'page') extendHistory(coverage, spec.scope, result, spec.before);
-        deps.accept(result.items);
-        for (const patch of mine.patches) {
-          if (patch.type === 'patch' || deps.has(patch.item.seq)) deps.apply(patch);
-          if (request !== mine) return;
-        }
-        if (spec.type === 'inbox') coverage.inboxLoaded = true;
-        if (mine.anchor && result.from >= spec.before && !deps.has(mine.anchor.seq)) deps.failed(mine.anchor.generation);
-        await deps.rendered();
+        cancelPage(model, spec.scope, mine.id);
+        if (mine.anchor !== undefined && model === deps.model()) deps.failed(mine.anchor);
+        return;
       }
-    } catch (error) { if (request === mine) { if (spec.type === 'page') stopHistory(coverage, spec.scope); if (mine.anchor) deps.failed(mine.anchor.generation); deps.error(error); } }
-    finally { if (request === mine) { request = undefined; deps.history(); deps.changed(); } }
+      if (answer.type === 'page' && spec.type === 'page' && answer.more && answer.from >= spec.before) {
+        const scope = scopeEntry(model, spec.scope);
+        if (scope) stopped.set(scope, 'stalled');
+        throw Error('Could not load earlier messages');
+      }
+      if (!applyPage(model, mine.id, answer)) throw Error('Could not load earlier messages');
+      if (model === deps.model()) { deps.changed(); await deps.rendered(); }
+    } catch {
+      if (current(mine)) {
+        const scope = scopeEntry(model, spec.scope);
+        if (scope) {
+          if (spec.type === 'top') failedTop.add(scope);
+          else if (!stopped.has(scope)) stopped.set(scope, 'failed');
+        }
+        cancelPage(model, spec.scope, mine.id);
+        if (model === deps.model()) {
+          if (mine.anchor !== undefined) deps.failed(mine.anchor);
+          deps.error(Error('Could not load earlier messages'));
+        }
+      }
+    } finally {
+      if (!current(mine) && requests.delete(mine) && model === deps.model()) deps.changed();
+      if (!mine.controller.signal.aborted) update(model, binding);
+    }
+  }
+  function pending() {
+    const scope = entry();
+    return !!scope && (!!scope.pending || [...requests].some(mine => mine.model === deps.model() && rowScopeKey(mine.spec.scope) === rowScopeKey(scope.list.scope)));
   }
   return {
-    get more() { return deps.scope().type !== 'all' && loadable(read(key())); }, get stopped() { const range = read(key()); return range.stopped === range.covered; }, get covered() { return read(key()).covered; }, get pending() { return request !== undefined; }, cancel, earlier, fill,
-    use(next: HistoryCoverage) { drop(); coverage = next; attemptedInbox = false; },
-    newTopic(topic: TopicId) { coverage.byKey.set(scopeKey({ type: 'topic', topic }), { covered: 0, more: false }); },
-    reopen(destination?: TopicId) {
-      attemptedInbox = false;
-      if (request?.load.type === 'inbox' || destination && request?.load.type === 'page' && scopeKey(request.load.scope) === 'topic:' + destination)
-        drop();
-      reopenHistory(coverage, destination);
+    get more() { const scope = entry(); return !!scope?.list.more && stopped.get(scope) !== 'stalled'; },
+    get stopped() { const scope = entry(); return !!scope && stopped.has(scope); },
+    get covered() { return entry()?.list.from ?? 0; }, get pending() { return pending(); },
+    cancel, update, ensure, earlier, fill,
+    anchor(generation: number) {
+      const scope = entry(), model = deps.model();
+      void earlier();
+      const mine = scope && [...requests].find(mine => mine.model === model && mine.id === scope.pending?.id);
+      if (mine) mine.anchor = generation;
+      else if (!scope?.pending) deps.failed(generation);
     },
-    anchor(seq: number, generation: number) { if (read(key()).stopped === read(key()).covered) { deps.failed(generation); return; } void earlier(); if (request) request.anchor = { seq, generation }; else deps.failed(generation); },
-    buffer(record: Buffered) { request?.patches.push(record); },
-    outside(seq: number) { return seq < read(key()).covered; },
-    unloaded(seq: number) { const range = read(key()); return deps.scope().type !== 'all' && range.more && range.stopped !== range.covered && seq < range.covered; },
+    unloaded(seq: number) { const scope = entry(); return !!scope?.list.more && !stopped.has(scope) && seq < scope.list.from; },
   };
 }

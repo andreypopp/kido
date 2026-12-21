@@ -43,7 +43,7 @@ test('item fixtures produce the published row protocol vectors', async () => {
   const wide: WireItem = { kind: 'notify', seq: 4, revision: 1, final: true, at: 6000, level: 'warning', text: { text: 'Wide notice', cut: 0 } };
   const actual: typeof expected = [];
   function vector(name: string) {
-    const harness = createRowHarness({ rows: true }), steps: VectorStep[] = [];
+    const harness = createRowHarness(), steps: VectorStep[] = [];
     actual.push({ name, steps });
     return {
       send(record: PageRecord, threads?: WireItem[], only?: RowRecord['type']) {
@@ -108,12 +108,12 @@ test('single-topic adapter scopes a reset before its first root state', () => {
 });
 const replay = fileURLToPath(new URL("./testdata/replay.ts", import.meta.url));
 
-async function start(t: TestContext, name: string, module = 'selftest', rows = false) {
+async function start(t: TestContext, name: string, module = 'selftest') {
   const dir = await mkdtemp(join(tmpdir(), "koa-replay-test-"));
   let shutdown: (() => unknown) | undefined;
   t.after(async () => { try { await shutdown?.(); } finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); } });
   const scope = { after(hook: () => unknown) { shutdown = hook; } };
-  const { base } = await serveChild(scope, dir, ["--experimental-import-text", replay, "--ko-browser", ...(rows ? ['--rows'] : []), module, name, dir], { env: { HOME: dir, OPEN_LOG: join(dir, "urls") }, label: "replay" });
+  const { base } = await serveChild(scope, dir, ["--experimental-import-text", replay, "--ko-browser", module, name, dir], { env: { HOME: dir, OPEN_LOG: join(dir, "urls") }, label: "replay" });
   const json = async (path: string, body?: object) => {
     const isCall = body !== undefined && !path.includes('/');
     const response = isCall ? await rpc(base, 'koa-api/' + path, body)
@@ -128,11 +128,18 @@ async function start(t: TestContext, name: string, module = 'selftest', rows = f
     assert.ok(response.body);
     return { ...sse(Readable.from(response.body)), abort: () => controller.abort() };
   };
-  return { base, json, events, status: () => json("replay/status"), dir };
+  const feed = async () => {
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const response = await fetch(rpcUrl(base, 'koa-events/feed', [null, null]), { signal: controller.signal });
+    assert.equal(response.status, 200); assert.ok(response.body);
+    return sse<RowFeedRecord>(Readable.from(response.body));
+  };
+  return { base, json, events, feed, status: () => json("replay/status"), dir };
 }
 
 test('row replay serves the boot window and translates an older items answer', async t => {
-  const app = await start(t, 'testKoaWebviewOlderHistoryKeepsTheReaderAnchor', 'scroll-follow', true);
+  const app = await start(t, 'testKoaWebviewOlderHistoryKeepsTheReaderAnchor', 'scroll-follow');
   const events = await app.events();
   await events.until(ofType('state'));
   assert.deepEqual(events.state.records.map(record => record.type), ['hello', 'state']);
@@ -181,18 +188,18 @@ test('replay consumes a named subscription in order and sends its updates only t
 
 test("a held reply waits for its release, then pushes its after records; a disconnect is no mismatch", async t => {
   const app = await start(t, "hold");
-  const feed = await app.events();
-  await feed.until(ofType("state"));
+  const feed = await app.feed();
+  await feed.until(record => record.type === 'state');
   const held = new AbortController();
   const pending = fetch(app.base + "@rpc/koa-api/sessionsList", { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": buildId() }, body: JSON.stringify([{ sessionId: "s1", scope: "all" }]), signal: held.signal });
   await pollUntil(async () => (await app.status()).body.pending.length === 1, 5000, "the held reply");
   assert.equal((await app.json("replay/release", { name: "other" })).status, 409);
   assert.deepEqual((await app.status()).body, { step: 1, total: 2, mismatches: 1, last: "no held reply named other", pending: ["rows"] });
-  assert.equal(feed.state.records.some(ofType("item")), false);
+  assert.equal(feed.state.records.some(record => record.type === 'rows'), false);
   held.abort();
   await assert.rejects(pending);
   assert.equal((await app.json("replay/release", { name: "rows" })).status, 200);
-  await feed.until(ofType("item", record => record.item.seq === 1));
+  await feed.until(record => record.type === 'rows' && record.changes.some(change => change.rows.some(row => 'item' in row && row.item === 1)));
   assert.deepEqual((await app.status()).body, { step: 1, total: 2, mismatches: 1, last: "no held reply named other", pending: [] });
   assert.equal((await app.json("abort", { target: "turn" })).status, 200);
   assert.equal((await app.status()).body.mismatches, 1);
@@ -200,21 +207,23 @@ test("a held reply waits for its release, then pushes its after records; a disco
 
 test("a real upload goes through prompt, the queue and its take-back", async t => {
   const app = await start(t, "queue");
-  const feed = await app.events();
-  await feed.until(ofType("state"));
+  const feed = await app.feed();
+  await feed.until(record => record.type === 'state');
   const response = await upload(app.base, new File(['hello'], 'note.txt', { type: 'text/plain' }));
   assert.equal(response.status, 200);
   const created = await response.json();
   const detach = () => rpc(app.base, 'koa-api/detach', { id: created.id });
   const prompt = { topic: fixtureTopic, sessionId: "s1", text: "later", mode: "prompt", attachments: [created.id] };
   assert.equal((await app.json("prompt", prompt)).body.disposition, "queued");
-  const queue = await feed.until(ofType("state", record => record.queue.steering.length === 1));
+  const queue = await feed.until((record): record is Extract<RowFeedRecord, { type: 'state' }> => record.type === 'state' && record.queue.steering.length === 1);
   assert.equal(queue.queue.steering[0]?.attachments[0]?.id, created.id);
   assert.equal(queue.queue.steering[0]?.attachments[0]?.path, created.path);
   assert.equal((await detach()).status, 500);
   assert.equal((await app.json("queueRemove", { topic: fixtureTopic, sessionId: "s1", id: "q1" })).status, 200);
-  const back = await feed.until(ofType("item", record => record.item.seq === 1));
-  assert.equal(back.item.kind === "user" && back.item.attachments[0]?.id, created.id);
+  const back = await feed.until((record): record is Extract<RowFeedRecord, { type: 'rows' }> => record.type === 'rows'
+    && record.changes.some(change => change.rows.some(row => row.kind === 'user' && row.item === 1)));
+  const returned = back.changes.flatMap(change => change.rows).find(row => row.kind === 'user' && row.item === 1);
+  assert.equal(returned?.kind === 'user' && returned.attachments[0]?.id, created.id);
   assert.equal((await app.json("prompt", prompt)).body.disposition, "started");
   assert.deepEqual((await app.status()).body, { step: 3, total: 3, mismatches: 0, pending: [] });
   assert.equal((await detach()).status, 500);
@@ -286,12 +295,12 @@ test("a step's file is served from the path in its block, and follows a patch", 
 
 test("a next that arrives before the page's earlier request waits for it; a mismatch names itself in the status", async t => {
   const app = await start(t, "wait");
-  const feed = await app.events();
-  await feed.until(ofType("state"));
+  const feed = await app.feed();
+  await feed.until(record => record.type === 'state');
   const next = app.json("replay/next", {});
   assert.equal((await app.json("abort", { target: "turn" })).status, 200);
   assert.equal((await next).status, 200);
-  await feed.until(ofType("item", record => record.item.seq === 1));
+  await feed.until(record => record.type === 'rows' && record.through === 1);
   assert.equal((await app.json("abort", { target: "turn" })).status, 500);
   const status = (await app.status()).body;
   assert.equal(status.mismatches, 1);
@@ -300,14 +309,14 @@ test("a next that arrives before the page's earlier request waits for it; a mism
 
 test("a next that waits for a prompt with an upload pushes its records after the prompt's", async t => {
   const app = await start(t, "sequence");
-  const feed = await app.events();
-  await feed.until(ofType("state"));
+  const feed = await app.feed();
+  await feed.until(record => record.type === 'state');
   const response = await upload(app.base, new File(['hello'], 'note.txt', { type: 'text/plain' }));
   assert.equal(response.status, 200);
   const created = await response.json();
   const next = app.json("replay/next", {});
   assert.equal((await app.json("prompt", { topic: fixtureTopic, sessionId: "s1", text: "go", mode: "prompt", attachments: [created.id] })).status, 200);
   assert.equal((await next).status, 200);
-  await feed.until(ofType("item", record => record.item.seq === 12));
-  assert.deepEqual(feed.state.records.filter(ofType("item")).map(record => record.item.seq), [10, 11, 12]);
+  await feed.until(record => record.type === 'rows' && record.through === 12);
+  assert.deepEqual(feed.state.records.flatMap(record => record.type === 'rows' ? [record.through] : []), [10, 11, 12]);
 });

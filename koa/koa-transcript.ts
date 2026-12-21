@@ -15,7 +15,7 @@ import { imageInfo, imageExtensions } from "./koa-image.ts";
 import { pathArg, through, type Annotation } from "./koa-records.ts";
 import { isAgentFailure } from "./records.ts";
 import { decodePrompt } from "./prompt.ts";
-import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult, FeedCursor, RowCursor, RowScope } from "./koa-records.ts";
+import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult, FeedCursor, RowCursor, RowScope, RowWorkScope, MovedTurn } from "./koa-records.ts";
 import { send, follow, expire, closeFeeds, broadcastRecord, type Subscriber } from "./koa-feed.ts";
 import { agentRef, agentDetails } from './koa-delivery.ts';
 import type { AgentRef, JobPlace, AgentOutcome, JobRef, JobEnd, NoticeDetails, StreamDetails } from "./records.ts";
@@ -411,7 +411,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   };
   const inboxItems = (before: number) => history ? published(history.inbox(head(before), new Map(unreadRecord?.topics.map(row => [row.topic, row])))) : [];
   const refreshThreads = () => { if (stage && history) stage.threads(inboxItems(stage.floor)); };
-  const emitRows = (sendChanges = true) => {
+  const emitRows = (sendChanges = true, moved?: MovedTurn) => {
     if (!stage) return;
     const rootHistory = history, active = stage;
     const filing = rootHistory && (() => rootHistory.filing(active.seqs()));
@@ -419,7 +419,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       const seq = scope.type === 'topic' ? rootHistory?.lastVisible(scope.topic, before) : items[Math.min(before, items.length) - 1]?.seq;
       return seq === undefined ? undefined : head(seq);
     };
-    const start = rowTimes && performance.now(), records = active.flush(filing, past);
+    const start = rowTimes && performance.now(), records = active.flush(filing, past, { moved });
     let scopes = active.projectedScopes, verification = active.verifyMs, scopeTimes = active.scopeTimes;
     const publish = (batch: typeof records) => {
       if (sendChanges && rowSubscribers.size) for (const record of batch) broadcastRecord(rowSubscribers, JSON.stringify(record), counters);
@@ -534,7 +534,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       && left?.length === right?.length && (left?.every((ref, index) => ref === right?.[index]) ?? true)
       && (a.state.type !== "done" || b.state.type === "done" && a.state.error === b.state.error);
   };
-  const flush = (notify = true): void => {
+  const flush = (notify = true, moved?: MovedTurn): void => {
     if (flushTimer) clearTimeout(flushTimer);
     flushTimer = null;
     for (const [seq, held] of pending) {
@@ -637,13 +637,14 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     dirty.clear();
     notifyTurnTopics();
     updateUnread(true);
+    if (moved) emitRows(true, moved);
     if (activityBefore.size) {
       let changed = false;
       for (const [id, at] of activityBefore) changed ||= at !== history?.maxima.get(id);
       activityBefore.clear();
       if (changed) activityChanged?.();
     }
-    emitRows();
+    if (!moved) emitRows();
   };
   const applyMessage = (message: AgentMessage, phase: "start" | "update" | "end" | "branch", ended?: number, attachments: Attachment[] = [], send?: { id: string; text: string }): Item | undefined => {
     const branch = phase === "branch";
@@ -857,11 +858,12 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const textTime = (index: number, edge: "started" | "ended", at: number): void => {
     if (assistant !== undefined) { pendingTimes.push({ seq: assistant, index, edge, at }); schedule(); }
   };
-  const append = (value: { kind: 'notify'; sendId?: string; topic?: TopicId; level: NotifyLevel; text: Text } | { kind: 'command'; sendId?: string; topic?: TopicId; result: CommandResult } | Pick<Extract<Item, { kind: 'retopic' }>, 'kind' | 'ranges' | 'topic'>, beforeItem?: () => void): void => {
+  const append = (value: { kind: 'notify'; sendId?: string; topic?: TopicId; level: NotifyLevel; text: Text } | { kind: 'command'; sendId?: string; topic?: TopicId; result: CommandResult } | Pick<Extract<Item, { kind: 'retopic' }>, 'kind' | 'ranges' | 'topic'>,
+    beforeItem?: () => void, moved?: MovedTurn): void => {
     flush();
     beforeItem?.();
     const item: Item = { seq: items.length, revision: 0, at: Date.now(), final: !(value.kind === 'command' && value.result.type === 'compaction' && value.result.state.type === 'running'), ...value };
-    items.push(item); publish(item); flush();
+    items.push(item); publish(item); flush(true, moved);
   };
   const notify = (text: string, level: NotifyLevel, topic?: TopicId, sendId?: string): void => append({ kind: 'notify', ...(sendId ? { sendId } : {}), ...(topic ? { topic } : {}), level, text: cap(text, MAX_WEBVIEW_RESULT_BYTES) });
   const state = (record: State): void => {
@@ -967,6 +969,10 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       const { answer, common } = stage.page(scope, before, b);
       if (common || upper === items.length) return { epoch, ...answer };
     }
+  };
+  const workDetails = (scope: RowWorkScope, keys: readonly string[]) => {
+    flush();
+    return stage?.workDetails(scope, keys);
   };
   const rowsTop = (scope: RowScope) => {
     flush();
@@ -1129,8 +1135,9 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     retopic(seq: number, topic: TopicId, move: () => void) {
       flush();
       const row = items[seq], tool = row?.kind === 'assistant' && row.post ? tools.get(row.post.call) : undefined;
-      const active = stage, source = active && seq < active.floor && row ? itemTopic(row) : undefined;
-      const scope = source && source !== topic ? { type: 'topic' as const, topic: source } : undefined;
+      const active = stage, source = row && itemTopic(row), to = bound ? resolveTopic(bound, topic) : topic;
+      const moved = source && source !== to ? { from: source, to, seq } : undefined;
+      const scope = moved && active && seq < active.floor ? { type: 'topic' as const, topic: moved.from } : undefined;
       const affected = new Set(scope ? history?.segmentTopics(seq) : []);
       const lo = scope ? history?.countedNear(scope.topic, seq, -1) : undefined;
       const upper = scope ? history?.countedNear(scope.topic, seq, 2) : undefined;
@@ -1153,9 +1160,8 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
         }
         const result = active.correct(before, rowWindow(scope, lo, upper, false));
         if (rowMoves && result) rowMoves[result]++;
-
-      });
+      }, moved);
     },
-    open, openRows, historyEntries, page, rowsPage, rowsTop, command, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
+    open, openRows, historyEntries, page, rowsPage, rowsTop, workDetails, command, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
     expire(parent: string) { expire(subscribers, parent); expire(rowSubscribers, parent); }, message, textTime, annotation, appendEntry, recordSavedResult, rebuild, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size + rowSubscribers.size, rowTimes, rowMoves }; } };
 }

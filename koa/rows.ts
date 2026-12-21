@@ -56,6 +56,7 @@ export type Projection = {
 };
 export type Done = Extract<Bash, { phase: 'completed' }>;
 export const runKey = (source: Source) => 'r' + source.seq + (source.kind === 'block' ? '.' + source.index : '');
+export const runFold = (key: RowKey) => 'run:' + (key.includes('.') ? key.slice(1).replace('.', ':') : key.slice(1) + ':item');
 export const refKey = (ref: Ref) => ref.seq + ':' + ref.revision + ':' + (ref.part ?? 'all');
 export function sourceRef(item: WireItem | undefined, source: Source): Ref | undefined {
   if (item?.kind === 'digest') return { seq: item.seq, revision: item.revision };
@@ -70,7 +71,8 @@ export function indexedProse(item: WireItem | undefined, index: number): string 
     const part = item.parts.find(part => part.index === index); return part?.type === 'text' ? part.text : undefined;
   }
 }
-export const decoration = (row: Row) => row.kind === 'title' || row.kind === 'reply' || row.kind === 'unread' || row.kind === 'ending';
+export const decoration = (row: { kind: Row['kind'] | 'warning' }): row is { kind: 'title' | 'reply' | 'unread' | 'ending' } =>
+  row.kind === 'title' || row.kind === 'reply' || row.kind === 'unread' || row.kind === 'ending';
 
 export function lastWorkTopic(items: readonly WireItem[]) {
   let joined: TopicId | undefined;

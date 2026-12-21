@@ -2369,7 +2369,7 @@ async function takeKoaSnapshot(name: string, appearance: string, scenario: Scena
 const followingChecks = `window.koaFollowCheck=(${followMonitor.toString()})();window.koaFollowSample=()=>{const scroll=document.querySelector('#scroll'),slot=document.querySelector('#tail-slot'),dock=document.querySelector('#dock');if(!scroll||!dock)return;const ending=slot??[...document.querySelectorAll('#items .transcript-run')].at(-1);const bounds=dock.getBoundingClientRect(),rows=[...document.querySelectorAll('#items>[data-seq]')].flatMap(root=>[...root.querySelectorAll('.msg.ko-prose,.transcript-run,.cmdrun,.nrow,.user')].map((row,index)=>{const rect=row.getBoundingClientRect();return {key:(root.dataset.key??root.dataset.seq)+':'+index,top:rect.top,bottom:rect.bottom}}));const reveals=document.querySelectorAll('.reveal').length,exemption=window.koaFollowExemption??(window.koaPriorReveals>reveals?'completion':undefined);window.koaFollowExemption=undefined;window.koaPriorReveals=reveals;koaFollowCheck({scope:document.body.dataset.sessionId+':'+document.querySelector('#path')?.textContent,viewport:scroll.clientHeight,width:scroll.clientWidth,dock:bounds.top,following:window.koaFollowEnabled===true,covered:!!document.querySelector('#presentation')||!ending,max:scroll.scrollHeight-scroll.clientHeight,rows,bottomSpace:bounds.top-(ending?.getBoundingClientRect().bottom??bounds.top),exemption})};document.addEventListener('click',event=>{if(event.target.closest('.ko-run-line,button.ko-more'))window.koaFollowExemption='fold'},true);`;
 const followingTick = "window.koaTickRequests=0;const followRequest=requestAnimationFrame;window.requestAnimationFrame=callback=>{if(callback.name==='frame')koaTickRequests++;return followRequest(time=>{callback(time);if(callback.name==='frame')koaFollowSample()})};";
 const pickView = (id: string) => `const link=document.createElement('a');link.className='ko-mention';link.dataset.view=${JSON.stringify(id)};document.body.append(link);link.click();link.remove();`;
-const fixtureStateSource = `(()=>{const Source=EventSource;window.fixtureSources=new Map();window.EventSource=class{constructor(url,...args){const id=JSON.parse(new URL(url,location.href).searchParams.get('a'))[0];if(id==='slide-child'||id==='pending-child'){const stream=new EventTarget();stream.close=()=>{};stream.dispatchEvent=event=>{stream.onmessage?.(event);return true};fixtureSources.set(id,stream);return stream}const stream=new Source(url,...args);if(id!==null)fixtureSources.set(id,stream);else{window.scrollSource=stream;stream.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.koaFixtureState=record})}return stream}}})();`;
+const fixtureStateSource = `(()=>{const Source=EventSource;window.fixtureSources=new Map();window.EventSource=class{constructor(url,...args){const id=JSON.parse(new URL(url,location.href).searchParams.get('a'))[0];if(id==='slide-child'||id==='pending-child'){const stream=new EventTarget();stream.close=()=>{};stream.dispatchEvent=event=>{for(const projected of koaFixtureFeed(id,event))stream.onmessage?.(projected);return true};fixtureSources.set(id,stream);return stream}const stream=new Source(url,...args);if(id!==null)fixtureSources.set(id,stream);else{window.scrollSource=stream;stream.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.koaFixtureState=record})}return stream}}})();`;
 async function scrollPage(module: string, key: string, condition = "", follow = false, setup = ""): Promise<Page> {
   const initial = paneFocus + `window.koaFollowEnabled=${follow};` + "const ClockDate=Date;window.Date=class extends ClockDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};" + (['ExplicitRowExtents', 'ViewSwitchAtomic', 'Pending', 'SendFollows', 'SendSlide', 'PaintAtomic'].includes(key) ? '' : 'window.requestAnimationFrame=callback=>setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=clearTimeout;') + fixtureStateSource;
   const web = await context.start(browser, module, key, replayRoot(), { width: 680, height: 557 }, [initial + setup, followingChecks + followingTick, ...(['SendFollows', 'SendSlide', 'WorkLine'].includes(key) ? [] : [hideLatest])]);
@@ -3533,7 +3533,7 @@ async function testKoaWebviewWorkLine() {
   await capture('mixed', "document.querySelectorAll('.koa-work-step').length===7&&document.querySelector('.koa-chip-steps').textContent.includes('compacting')&&document.querySelector('.koa-chip-steps').textContent.includes('!git status --short')");
   await chip.click();
   await web.setViewportSize({ width: 400, height: 420 });
-  await push(`${state({ turn: { since: at(59000), from: 3, topics: [] } })};push({type:'reset',epoch:'work-compaction',more:false,items:${JSON.stringify([...items.slice(0, 3), { ...compacting, seq: 3 }])}})`);
+  await push(`${state({ compaction: 'running', turn: { since: at(59000), from: 3, topics: [] } })};push({type:'reset',epoch:'work-compaction',more:false,items:${JSON.stringify([...items.slice(0, 3), { ...compacting, seq: 3 }])}})`);
   await capture('compaction', "document.querySelector('.koa-chip-word')?.textContent==='compacting'");
   await web.setViewportSize({ width: 760, height: 420 });
   const late = (state: 'running' | 'done') => item(4, [{ type: 'thinking', text: 'The suite needs a build first', started: at(0), ended: at(3000) }, state === 'running' ? running('l1', 'make e2e', 3000) : done('l1', 'bash', { command: 'make e2e' }, 3000, 50000)], state === 'running' ? { final: false, stop: '' } : {}), post = item(5, [{ type: 'text', text: 'The suite runs; meanwhile the stop path is clear.' }], { stop: 'stop' });
@@ -3805,13 +3805,13 @@ async function testKoaWebviewPaintRestore() {
     const historyGate=Promise.withResolvers();window.releaseHistory=historyGate.resolve;
     window.restoreRequests=[];
     window.fetch=async(path,options)=>{const {pathname}=new URL(path,location.href);window.restoreRequests.push(pathname);
-      if(pathname==='/@rpc/koa-api/items')await historyGate.promise;return originalFetch(path,options)};
+      if(pathname==='/@rpc/koa-api/rows')await historyGate.promise;return originalFetch(path,options)};
     function sample(){const items=document.querySelector('#items'),s=document.querySelector('#scroll'),target=document.querySelector('#items>[data-key="u6"]');
       if(items?.querySelector('[data-seq]')&&getComputedStyle(items).visibility!=='hidden')restoreFrames.push([document.querySelector('#transcript').dataset.topicColour,
         target?target.getBoundingClientRect().top-s.getBoundingClientRect().top:null]);frame=requestAnimationFrame(sample)}
     window.stopRestoreFrames=()=>{cancelAnimationFrame(frame);return restoreFrames};frame=requestAnimationFrame(sample)`;
   const web = await context.start(browser, 'scroll-follow', 'PaintRestore', replayRoot(), { width: 1080, height: 620 }, [paneFocus, setup]);
-  await webviewUntil(web, 'restoreRequests.includes("/@rpc/koa-api/items")');
+  await webviewUntil(web, 'restoreRequests.includes("/@rpc/koa-api/rows")');
   await webviewJS(web, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
   equal(await webviewJS(web, 'restoreRequests.includes("/view")'), false, 'The topic restores without a view request');
   equal(await webviewJS(web, 'JSON.stringify(restoreFrames)'), '[]', 'No message paints before its anchor loads');
@@ -4586,6 +4586,9 @@ echo release
                 const prefix = width < 750 ? "narrow-agents-" : "agents-"
                 async function size(height: number) { await web.setViewportSize({ width, height }); }
                 async function openRuns(firstStep = false) {
+                    await webviewUntil(web, "!document.querySelector('#older').hidden||!!document.querySelector('.transcript-run')");
+                    await webviewJS(web, "(()=>{const older=document.querySelector('#older');if(!older.hidden)older.click()})()");
+                    await webviewUntil(web, "document.querySelector('#older').hidden");
                     await openWorkedRuns(web);
                     if (firstStep) await webviewJS(web, "(()=>{const line=document.querySelector('.step>.ko-run-line');if(line?.getAttribute('aria-expanded')==='false')line.click()})()")
                 }

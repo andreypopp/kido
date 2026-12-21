@@ -87,6 +87,7 @@ export type Step = {
   post?: PostTarget;
   job?: JobRef;
   agent?: { direction: 'in' | 'out'; ref: AgentRef; relation?: Relation };
+  move?: { topic?: TopicId };
   file: boolean; images: ImageRef[]; large: boolean;
   body?: { text: string; style: 'output' | 'plain' };
   parts: StepPart[];
@@ -99,7 +100,7 @@ export type WireRun = { key: string; seq: number; summary: WireRunSummary; parts
 export type WireRow = { key: string; seq: number } & (
   | { kind: 'user'; item: number; at: number; text: string; images: ImageRef[]; attachments: Attachment[]; topic?: TopicId; sendId?: string; counted: boolean }
   | { kind: 'waiting'; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' }
-  | { kind: 'text'; item: number; index: number; at: number; text: string; final: boolean; topic?: TopicId; post?: { at: number }; counted: boolean; annotations: Annotation[] }
+  | { kind: 'text'; item: number; index: number; at: number; text: string; first: boolean; final: boolean; topic?: TopicId; post?: { at: number }; counted: boolean; annotations: Annotation[] }
   | (WireRun & { kind: 'run'; split?: { at: number; rows: [WireRun, WireRun]; live?: string } })
   | { kind: 'notice'; item: number; notice: NoticeData; sendId?: string }
   | { kind: 'bash'; item: number; at: number; command: string; excludeFromContext: boolean; result: BashResult; topic?: TopicId; sendId?: string }
@@ -109,15 +110,18 @@ export type RowLive = { row?: string; history: number[] };
 export type RowList = { scope: RowScope; from: number; more: boolean; rows: WireRow[]; live?: RowLive };
 export type RowChange = { scope: RowScope; from: number; to?: number; rows: WireRow[]; live?: RowLive };
 export type Thread = { topic: TopicId; rows: WireRow[] };
-export type WorkStep = { key: string; start: number; name: string; summary: string; post?: PostTarget; state: { type: 'live' } | { type: 'ended'; ms?: number; failed: boolean } };
-export type RowWork = { scope: RowScope | { type: 'inbox' }; topic?: TopicId; steps: WorkStep[] };
+export type WorkStep = { key: string; revision: number; start: number; name: string; summary: string; post?: PostTarget; state: { type: 'live' } | { type: 'ended'; ms?: number; failed: boolean } };
+export type RowWorkScope = RowScope | { type: 'inbox' } | { type: 'session' };
+type RowWorkValue = { topic?: TopicId; steps: WorkStep[] };
+export type RowWork = { scope: RowWorkScope } & RowWorkValue;
 export type ScopeHistory = { scope: RowScope; history: { type: 'gone' } | { type: 'reopen'; from: number; more: boolean } | { type: 'stale'; from: number } | { type: 'own'; from: number; more: boolean } | { type: 'live'; live?: RowLive } };
+export type MovedTurn = { from: TopicId; to: TopicId; seq: number };
 export type RowRecord =
   | { type: 'reset'; epoch: string; version: number; through: number; lists: RowList[]; threads: Thread[]; work: RowWork[] }
-  | { type: 'rows'; version: number; through: number; changes: RowChange[]; scopes: ScopeHistory[] }
+  | { type: 'rows'; version: number; through: number; changes: RowChange[]; scopes: ScopeHistory[]; moved?: MovedTurn }
   | { type: 'text'; version: number; key: string; suffix: string }
   | { type: 'threads'; version: number; threads: Thread[] }
-  | ({ type: 'work'; version: number } & RowWork)
+  | { type: 'work'; version: number; scope: RowWorkScope; value?: RowWorkValue }
   | { type: 'resume'; epoch: string; version: number };
 export type RowCursor = { epoch: string; version: number };
 export type RowFeedRecord = Exclude<PageRecord, { type: 'reset' | 'resume' | 'item' | 'patch' }> | RowRecord;
@@ -126,9 +130,11 @@ export type RowsTop = { type: 'top'; epoch: string; version: number; change: Row
 export type RowsPage = { type: 'page'; before: number; epoch: string; version: number; from: number; more: boolean; change: RowChange };
 export type Ref = { seq: number; revision: number; part?: number };
 export type RunsOperation = { refs: Ref[] } & ({ type: 'details' } | { type: 'find'; query: string } | { type: 'copy' });
-export type RunsRequest = RunsOperation & { sessionId: string | undefined; view?: string; epoch: string; topic?: TopicId | 'all' };
+export type RunsRequest = Session & { epoch: string } & (RunsOperation & { topic?: TopicId | 'all' }
+  | { type: 'work'; scope: RowWorkScope; keys: string[] });
 export type RunsReply = { epoch: string } & (
   | { type: 'details'; groups: { ref: Ref; steps: Step[] }[] }
+  | { type: 'work'; version: number; steps: Step[] }
   | { type: 'find'; counts: number[] }
   | { type: 'copy'; groups: { seq: number; text: string }[][] }
 );

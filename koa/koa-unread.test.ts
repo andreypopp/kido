@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseTopicId } from './records.ts';
-import type { WireItem } from './koa-records.ts';
+import type { WireRow } from './koa-records.ts';
 import { isUnread, readPosts, rootLedger, seenReport, settleSeen } from './page/transcript/unread.ts';
 
 const id = (value: string) => { const topic = parseTopicId(value); assert.ok(topic); return topic; };
 const A = id('aaaaaaaa'), B = id('bbbbbbbb'), C = id('cccccccc');
-const post = (topic: typeof A, at: number): WireItem => ({ kind: 'assistant', seq: at, at, topic, revision: 0, final: true, post: { call: 'post' + at }, blocks: [{ type: 'text', text: 'Reply' }], stop: 'stop', error: '' });
+const post = (topic: typeof A, at: number): Extract<WireRow, { kind: 'text' }> => ({ kind: 'text', key: 't' + at + '.0', seq: at,
+  item: at, index: 0, at, topic, first: true, final: true, post: { at }, text: 'Reply', counted: true, annotations: [] });
 
 test('read times are inclusive, use the later time, and apply only to posts with a row', () => {
   const ledger = rootLedger('root', 'session');
@@ -14,7 +15,7 @@ test('read times are inclusive, use the later time, and apply only to posts with
   assert.deepEqual([4, 5].map(at => isUnread(ledger, 'one', post(A, at))), [false, true]);
   assert.equal(isUnread(ledger, 'one', post(B, 8)), false);
   assert.equal(isUnread(ledger, 'two', post(A, 8)), false);
-  assert.equal(isUnread(ledger, 'one', { kind: 'user', seq: 8, at: 8, topic: A, revision: 0, final: true, text: 'Question', images: [], attachments: [] }), false);
+  assert.equal(isUnread(ledger, 'one', { kind: 'user', key: 'u8', seq: 8, item: 8, at: 8, topic: A, counted: true, text: 'Question', images: [], attachments: [] }), false);
   readPosts(ledger, 'one', [post(A, 6)]);
   ledger.record = { ...ledger.record, epoch: 'two' };
   assert.deepEqual([5, 6, 7].map(at => isUnread(ledger, 'two', post(A, at))), [false, false, true]);

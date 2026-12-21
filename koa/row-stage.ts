@@ -1,10 +1,11 @@
 import { lowerBound } from './seq-index.ts';
-import { through, type PageRecord, type RowChange, type RowList, type RowLive, type RowRecord, type RowScope, type ScopeHistory, type RowsPage, type RowWork, type RootState, type State, type Thread, type WireItem, type WireRow, type WorkStep } from './koa-records.ts';
+import { through, type PageRecord, type MovedTurn, type RowChange, type RowList, type RowLive, type RowRecord, type RowScope, type RowWorkScope, type ScopeHistory, type RowsPage, type RowWork, type RootState, type State, type Thread, type WireItem, type WireRow, type WorkStep } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 import { canonicalItem, canonicalize, createStore, installStore, patchStore, putItem, retopic, sorted } from './row-store.ts';
 import { appendText, encodeRows, endRow, highestSource, noticeRow, rowCut, rowScopeKey, textRows, userRow, waitingRow, type ListKey, type RowCache } from './row-wire.ts';
 import { lastWorkTopic, movingItem, noticeKey, project, queuedRows, textKey, threadCandidates, type Done } from './rows.ts';
 import { filedPlacement, fileSegments, filingRole, firstRunPart, openWork, postTopic, runParts, sourceKey, topicMembership, visibleText, type Filing, type Open, type Segment } from './runs.ts';
+import { workOf } from './row-client.ts';
 import { stepsOf, workStep } from './steps.ts';
 
 type StageState = Pick<State, 'queue' | 'bash'> & Partial<Pick<RootState, 'topics' | 'first'>> & { turn?: { from: number; topics: TopicId[] } };
@@ -43,7 +44,8 @@ function sameLive(a: RowLive | undefined, b: RowLive | undefined): boolean {
   return a?.row === b?.row && a?.history.length === b?.history.length && (a?.history.every((seq, i) => seq === b?.history[i]) ?? true);
 }
 
-function owned(list: Omit<RowList, 'live'> & { live?: string }, end: number): RowList {
+function owned(list: Omit<RowList, 'live'> & { live?: string }, end: number, sessionStart: boolean): RowList {
+  if (sessionStart) return { ...list, from: 0, live: list.live === undefined ? undefined : { row: list.live, history: [] } };
   const cut = list.rows.findIndex((_row, index, rows) => rowCut(rows, index));
   const from = cut < 0 ? end : list.rows[cut].seq;
   const rows = cut < 0 ? list.rows.flatMap(row => endRow(row, from) ?? []) : list.rows.slice(cut);
@@ -64,11 +66,13 @@ function commonPageTail(delta: RowChange | undefined, rows: readonly WireRow[]):
 
 export function createStage({ verify = false, startVersion = 0, measure = false }: { verify?: boolean; startVersion?: number; measure?: boolean } = {}) {
   const store = createStore();
-  const lists = new Map<ListKey, { list: RowList; cache: RowCache; leading: boolean; live: LiveKeys; tail?: number; work?: { value: RowWork; stamp: string } }>();
+  const lists = new Map<ListKey, { list: RowList; cache: RowCache; leading: boolean; live: LiveKeys; tail?: number; work?: WorkEntry }>();
   let lastWorkScopes = new Set<ListKey>(), workDirty = false, aliasRevision = 0;
   type Fact = { scope: ReturnType<typeof topicMembership>; at: number; stamp: string; open: number };
   let facts = new Map<number, Fact>(), projectedState: StageState | undefined;
   let currentInboxWork: RowWork | undefined;
+  type WorkEntry = { value: RowWork; stamp: string; sources: Open['steps'] };
+  let sessionWork: WorkEntry | undefined;
   const corrections: RowChange[] = [], reopened = new Set<ListKey>();
   type TextSlot = { type: 'list'; key: ListKey; index: number } | { type: 'thread'; index: number; thread: number };
   const texts = new Map<string, TextSlot[]>();
@@ -81,19 +85,35 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
   let scopeTimes: { scope: RowScope; ms: number; rows: number; cut?: number }[] = [];
   let suffixes: { item: number; key: string; suffix: string }[] = [], threadsDirty = true;
   const floor = () => store.floor ?? 0;
+  let sessionStart = false;
+  const handedOff = new Set<string>();
+  const handoff = (item: WireItem) => {
+    if (item.kind !== 'bash') return;
+    const card = state.bash.find(card => card.phase === 'completed' && !handedOff.has(card.id)
+      && card.sendId === item.sendId && (item.sendId !== undefined || card.started <= item.at && card.command === item.command));
+    if (card) handedOff.add(card.id);
+  };
   const install = (epoch: string, window: Window) => {
-    installStore(store, epoch, aliases.size ? window.items.map(item => canonicalItem(item, aliases)) : window.items);
+    installStore(store, epoch, window.items);
     more = store.floor !== undefined && window.more;
+    if (window.more || floor() !== 0) sessionStart = false;
+    else {
+      const items = sorted(store);
+      sessionStart = items.every((item, at) => item.seq === (at ? through(items[at - 1]) + 1 : 0));
+    }
   };
   const apply = (record: Input) => {
     switch (record.type) {
       case 'reset':
         if (record.epoch !== store.epoch) { version = startVersion; projectedThrough = -1; }
         install(record.epoch, record);
-        lists.clear(); facts.clear(); lastWorkScopes.clear(); projectedState = undefined; corrections.length = 0; reopened.clear(); currentInboxWork = undefined; texts.clear(); threads = []; candidates = undefined; suffixes = []; dirty = true; threadsDirty = true; inputsChanged = true;
+        handedOff.clear();
+        if (state.bash.some(card => card.phase === 'completed')) for (const item of record.items) handoff(item);
+        lists.clear(); facts.clear(); lastWorkScopes.clear(); projectedState = undefined; corrections.length = 0; reopened.clear(); currentInboxWork = undefined; sessionWork = undefined; texts.clear(); threads = []; candidates = undefined; suffixes = []; dirty = true; threadsDirty = true; inputsChanged = true;
         break;
       case 'item':
         if (through(record.item) < floor() && !store.items.has(record.item.seq)) break;
+        if (record.item.seq > projectedThrough && !store.items.has(record.item.seq)) handoff(record.item);
         putItem(store, canonicalItem(record.item, aliases));
         if (record.item.kind === 'retopic') retopic(store, record.item);
         dirty = true;
@@ -111,6 +131,7 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
       }
       case 'unread': unread = record; threadsDirty = true; inputsChanged = true; break;
       case 'state': {
+        for (const id of handedOff) if (!record.bash.some(card => card.id === id)) handedOff.delete(id);
         const next: StageState = { queue: record.queue, bash: record.bash,
           turn: record.turn && { from: record.turn.from, topics: 'topics' in record ? record.turn.topics : [] },
           ...('topics' in record && { topics: record.topics, first: record.first }) };
@@ -163,11 +184,15 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
     });
   };
   const scopes = (): RowScope[] => state.topics ? state.topics.map(({ id }) => ({ type: 'topic', topic: id })) : [{ type: 'agent' }];
-  const cardsFor = (scope: RowScope) => state.bash.filter((card): card is Done => card.phase === 'completed' && (scope.type === 'agent' || card.topic === scope.topic));
+  const cardsFor = (scope: RowScope) => state.bash.filter((card): card is Done => card.phase === 'completed' && !handedOff.has(card.id) && (scope.type === 'agent' || card.topic === scope.topic));
   const closedAt = (cards: Done[]) => cards.length ? Math.max(...cards.map(card => card.ended)) : undefined;
-  const toWorkSteps = (steps: Parameters<typeof stepsOf>[1]) => stepsOf(seq => store.items.get(seq), steps).map(workStep);
+  const toWorkSteps = (sources: Parameters<typeof stepsOf>[1]) => sources.flatMap(source => {
+    const item = store.items.get(source.seq);
+    return item ? stepsOf(() => item, [source]).map(step => workStep(step, item.revision)) : [];
+  });
   const workKeys = () => new Set<ListKey>(!state.turn ? [] : state.topics ? state.turn.topics : ['agent']);
-  const hasWork = (work: RowWork) => work.topic !== undefined || work.steps.length > 0;
+  const workEntries = (): RowWork[] => [...[...lists.values()].flatMap(({ work }) => work ? [work.value] : []),
+    ...(currentInboxWork ? [currentInboxWork] : []), ...(sessionWork ? [sessionWork.value] : [])];
   const projectScope = (scope: RowScope, items: readonly WireItem[], filing: Filing, open?: (closed: number | undefined) => Open, cache?: RowCache,
     prefix?: { list: RowList; cut: number; index: number; live: LiveKeys; ownsBefore: boolean }) => {
     const topic = scope.type === 'topic' ? scope.topic : undefined;
@@ -188,7 +213,7 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
       work: view.work };
   };
   const inboxWork = (items: readonly WireItem[]): RowWork => ({ scope: { type: 'inbox' }, topic: state.turn === undefined ? undefined : lastWorkTopic(items), steps: [] });
-  const flush = (indexedFiling?: () => Filing, past?: Past, rewindow = false): RowRecord[] => {
+  const flush = (indexedFiling?: () => Filing, past?: Past, { rewindow, moved }: { rewindow?: true; moved?: MovedTurn } = {}): RowRecord[] => {
     projectedScopes = 0; verifyMs = 0; scopeTimes = [];
     let filing: Filing | undefined;
     const filingFor = (items: readonly WireItem[]) => indexedFiling?.() ?? fileSegments(items);
@@ -213,7 +238,7 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
     suffixes = [];
     const history: ScopeHistory[] = [];
     const changes: RowChange[] = corrections.splice(0).map(delta => ({ ...delta, live: lists.get(rowScopeKey(delta.scope))?.list.live }));
-    const work: RowWork[] = [], gone: RowScope[] = [];
+    const work: Omit<Extract<RowRecord, { type: 'work' }>, 'type' | 'version'>[] = [], gone: RowScope[] = [];
     let reindex = false, throughChanged = false;
     if (dirty || workDirty) {
       const projectDirty = dirty;
@@ -368,12 +393,12 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
           }
           continue;
         }
-        const leading = old && (lowest < old.list.from || noCut);
+        const leading = old && (lowest < old.list.from || !sessionStart && noCut);
         const start = measure ? performance.now() : undefined;
         const stateRowsChanged = wideDecorations || decorations.has(key);
         const onlyRuns = changed.length > 0 && !wideCandidate && !candidates.has(key);
         const onlyTurn = changedTurn && !changed.length && turns.has(key);
-        if (old && noCut && !stateRowsChanged && !rewindow && (onlyRuns || onlyTurn || notice && !old.leading && !cardsFor(scope).length)) {
+        if (old && noCut && !sessionStart && !stateRowsChanged && !rewindow && (onlyRuns || onlyTurn || notice && !old.leading && !cardsFor(scope).length)) {
           const show = notice && (scope.type === 'agent' || scope.topic === state.first || own.has(scope.topic));
           const from = show ? notice.seq : end;
           const rows = old.list.rows.map(row => ({ ...row, seq: from }));
@@ -396,7 +421,7 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
         }))?.seq;
         const prefix = old && typeof cut === 'number' && cut > floor() ? { list: old.list, cut, index: lowerBound(old.list.rows.length, i => old.list.rows[i].seq, cut), live: old.live, ownsBefore: scope.type === 'topic' && (own.get(scope.topic) ?? Infinity) < cut } : undefined;
         const { list: projected, live } = projectScope(scope, items, currentFiling, open, cache, prefix);
-        const list = owned(projected, end);
+        const list = owned(projected, end, sessionStart);
         const historical = old?.list.live?.history;
         if (historical?.length) list.live = { row: list.live?.row, history: historical };
         liveUpdated.add(key);
@@ -447,26 +472,41 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
         lastOpen = allOpen(items.at(-1));
         inputsChanged = false;
       }
-      const currentWorkScopes = workKeys();
+      const interests = workKeys(), currentWorkScopes = new Set<ListKey>();
+      const readWork = (scope: RowWorkScope, opened: Open, stamp: string, previous: WorkEntry | undefined): WorkEntry => {
+        if (previous?.stamp === stamp) return previous;
+        const value = { topic: nextWork?.topic, steps: workSteps(opened) };
+        work.push({ scope, value });
+        return { value: { scope, ...value }, stamp, sources: opened.steps };
+      };
+      const stamp = (value: Open) => aliasRevision + ':' + nextWork?.topic + ':' + value.steps.map(source =>
+        sourceKey(source) + ':' + store.items.get(source.seq)?.revision).join(';');
+      const common = opened && stamp(opened);
+      if (opened && common !== undefined && state.topics) sessionWork = readWork({ type: 'session' }, opened, common, sessionWork);
+      else if (sessionWork) { work.push({ scope: sessionWork.value.scope }); sessionWork = undefined; }
+      if (open) {
+        const candidates = new Set(interests);
+        for (const card of state.bash) if (card.phase === 'completed' && card.topic) candidates.add(card.topic);
+        for (const key of candidates) {
+          const entry = lists.get(key);
+          if (!entry) continue;
+          const scope = entry.list.scope, scoped = open(closedAt(cardsFor(scope))), signature = scoped === opened && common !== undefined ? common : stamp(scoped);
+          if (!interests.has(key) && signature === sessionWork?.stamp) continue;
+          entry.work = readWork(scope, scoped, signature, entry.work);
+          currentWorkScopes.add(key);
+        }
+      }
       for (const key of lastWorkScopes) if (!currentWorkScopes.has(key)) {
         const old = lists.get(key);
-        if (old?.work) { work.push({ scope: old.list.scope, steps: [] }); old.work = undefined; }
-      }
-      for (const key of currentWorkScopes) {
-        const entry = lists.get(key);
-        if (!entry) continue;
-        const scope = entry.list.scope, opened = open?.(closedAt(cardsFor(scope))), topic = nextWork?.topic;
-        const stamp = aliasRevision + ':' + topic + ':' + opened?.steps.map(source => sourceKey(source) + ':' + store.items.get(source.seq)?.revision).join(';');
-        if (entry.work?.stamp === stamp) continue;
-        const current = { scope, topic, steps: workSteps(opened) };
-        if (hasWork(current)) { entry.work = { value: current, stamp }; work.push(current); }
-        else if (entry.work) { entry.work = undefined; work.push(current); }
+        if (old?.work) { work.push({ scope: old.list.scope }); old.work = undefined; }
       }
       lastWorkScopes = currentWorkScopes;
       const inbox = state.topics && state.turn ? !currentFiling && currentInboxWork ? currentInboxWork : inboxWork(items) : undefined;
-      const inboxWithWork = inbox && hasWork(inbox) ? inbox : undefined;
-      if (inboxWithWork?.topic !== currentInboxWork?.topic) work.push(inboxWithWork ?? { scope: { type: 'inbox' }, steps: [] });
-      currentInboxWork = inboxWithWork;
+      if (!!inbox !== !!currentInboxWork || inbox?.topic !== currentInboxWork?.topic) {
+        if (inbox) work.push({ scope: inbox.scope, value: { topic: inbox.topic, steps: inbox.steps } });
+        else if (currentInboxWork) work.push({ scope: currentInboxWork.scope });
+      }
+      currentInboxWork = inbox;
       throughChanged = throughSeq !== projectedThrough;
       projectedThrough = throughSeq;
     }
@@ -477,8 +517,9 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
     }
     reopened.clear();
     lifecycle.push(...history);
-    if (changes.length || lifecycle.length || throughChanged)
-      records.push({ type: 'rows', version: ++version, through: projectedThrough, changes: changes.map(delta => ({ ...delta, live: lists.get(rowScopeKey(delta.scope))?.list.live })), scopes: lifecycle });
+    if (changes.length || lifecycle.length || throughChanged || moved)
+      records.push({ type: 'rows', version: ++version, through: projectedThrough, changes: changes.map(delta => ({ ...delta, live: lists.get(rowScopeKey(delta.scope))?.list.live })),
+        scopes: lifecycle, ...(moved && { moved }) });
     for (const next of work) records.push({ type: 'work', ...next, version: ++version });
     if (threadsDirty) {
       threadsDirty = false;
@@ -501,22 +542,23 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
     if (verify && (filing || records.length || store.changed.size)) {
       const start = performance.now(), items = sorted(store);
       filing ??= filingFor(items);
-      const interests = workKeys();
+      const subject = { work: new Map(workEntries().map(entry => [rowScopeKey(entry.scope), entry])) };
       for (const scope of scopes()) {
         const key = rowScopeKey(scope), expected = projectScope(scope, items, filing);
         const actual = lists.get(key)?.list;
-        const expectedList = owned(expected.list, actual?.from ?? projectedThrough + 1);
+        const expectedList = owned(expected.list, actual?.from ?? projectedThrough + 1, sessionStart);
         if (actual?.live?.history.length) expectedList.live = { row: expectedList.live?.row, history: actual.live.history };
         if (JSON.stringify(actual) !== JSON.stringify(expectedList)) {
           const first = expectedList.rows.findIndex((row, i) => JSON.stringify(actual?.rows[i]) !== JSON.stringify(row));
           throw Error(`Row stage list differs at ${key}: row ${first} ${actual?.rows[first]?.key ?? '-'} -> ${expectedList.rows[first]?.key ?? '-'}, lengths ${actual?.rows.length ?? 0}/${expectedList.rows.length}, live ${actual?.live?.row ?? '-'} -> ${expectedList.live?.row ?? '-'}, coverage ${actual?.from}/${actual?.more} -> ${expectedList.from}/${expectedList.more}, changed ${[...store.changed].slice(0, 8).join(',')}, projected ${projectedScopes}`);
         }
-        const current = { scope, topic: expected.work?.topic, steps: toWorkSteps(expected.work?.steps ?? []) };
-        const target = interests.has(key) && hasWork(current) ? current : undefined;
-        if (JSON.stringify(lists.get(key)?.work?.value) !== JSON.stringify(target)) throw Error('Row stage work differs at ' + key);
+        const current = workOf(subject, scope);
+        const facts = current && { topic: current.topic, steps: current.steps };
+        const target = expected.work && { topic: expected.work.topic, steps: toWorkSteps(expected.work.steps) };
+        if (JSON.stringify(facts) !== JSON.stringify(target)) throw Error('Row stage work differs at ' + key);
       }
-      const inbox = state.topics ? inboxWork(items) : undefined;
-      if (JSON.stringify(currentInboxWork) !== JSON.stringify(inbox && hasWork(inbox) ? inbox : undefined)) throw Error('Row stage Inbox work differs');
+      const inbox = state.topics && state.turn ? inboxWork(items) : undefined;
+      if (JSON.stringify(currentInboxWork) !== JSON.stringify(inbox)) throw Error('Row stage Inbox work differs');
       if (JSON.stringify(threads) !== JSON.stringify(encodeThreads())) throw Error('Row stage threads differ');
       verifyMs = performance.now() - start;
     }
@@ -553,7 +595,15 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
       candidates = items;
     }, flush,
     reset(): Extract<RowRecord, { type: 'reset' }> { return { type: 'reset', epoch: store.epoch, version, through: projectedThrough, lists: [...lists.values()].map(({ list }) => list), threads,
-      work: [...[...lists.values()].flatMap(({ work }) => work ? [work.value] : []), ...(currentInboxWork ? [currentInboxWork] : [])] }; },
+      work: workEntries() }; },
+    workDetails(scope: RowWorkScope, keys: readonly string[]) {
+      const key = rowScopeKey(scope);
+      const entry = key === 'session' ? sessionWork : key !== 'inbox' ? lists.get(key)?.work ?? sessionWork : undefined;
+      if (!entry) return;
+      const available = new Map(stepsOf(seq => store.items.get(seq), entry.sources).map(step => [step.key, step]));
+      const steps = keys.flatMap(key => available.get(key) ?? []);
+      if (steps.length === keys.length) return { version, steps };
+    },
     historyList, ownedFrom: (scope: RowScope) => lists.get(rowScopeKey(scope))?.list.from,
     top(scope: RowScope, window: PageWindow, before: number, atStart = window.from === 0) {
       const list = historyList(scope, window);
@@ -574,7 +624,7 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
       dirty = true; inputsChanged = true;
       projectedState = undefined;
       for (const entry of lists.values()) entry.cache.clear();
-      return flush(indexedFiling, past, true);
+      return flush(indexedFiling, past, { rewindow: true });
     },
   };
 }

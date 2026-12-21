@@ -1,4 +1,4 @@
-import type { RowChange, RowList, RowRecord, RowsPage, RowsRequest, RowsTop, ScopeHistory, RowWork, Thread, WireRow } from './koa-records.ts';
+import type { RowChange, RowList, RowRecord, RowScope, RowWorkScope, RowsPage, RowsRequest, RowsTop, ScopeHistory, RowWork, Thread, WireRow } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 import { appendText, endRow, rowScopeKey, type ListKey, type ScopeKey } from './row-wire.ts';
 
@@ -16,23 +16,38 @@ export function threadRows(thread: Thread, unread: (row: Extract<WireRow, { kind
 
 type Event = { type: 'change'; change: RowChange } | ScopeHistory['history'] | Extract<RowRecord, { type: 'text' }>;
 type Scope = { list: RowList; owned: number; stale: boolean };
-type Pending = { id: number; request: RowsRequest; version: number; initial: Scope; events: { version: number; event: Event }[] };
+type Pending = { id: number; request: RowsRequest; version: number; initial: Scope; events: { version: number; event: Event }[]; answer?: RowsPage | RowsTop };
 export type RowModel = {
   scopes: Map<ListKey, Scope & { pending?: Pending }>;
-  threads: Map<TopicId, Thread>;
+  threads: ReadonlyMap<TopicId, Thread>;
+  held: Set<ListKey>;
   work: Map<ScopeKey, RowWork>;
   epoch?: string;
   version: number;
+  through: number;
   nextRequest: number;
 };
 
+export const createRowModel = (): RowModel => ({ scopes: new Map(), threads: new Map(), held: new Set(), work: new Map(), version: 0, through: -1, nextRequest: 0 });
+
+export function workOf(model: Pick<RowModel, 'work'>, scope: RowWorkScope): RowWork | undefined {
+  return model.work.get(rowScopeKey(scope)) ?? model.work.get('session');
+}
+
 export function beginPage(model: RowModel, request: RowsRequest): number {
-  const scope = model.scopes.get(rowScopeKey(request.scope)), id = ++model.nextRequest;
+  const key = rowScopeKey(request.scope), scope = model.scopes.get(key), id = ++model.nextRequest;
+  model.held.delete(key);
   if (scope) {
     const { list, owned, stale } = scope;
     scope.pending = { id, request, version: model.version, initial: { list, owned, stale }, events: [] };
   }
   return id;
+}
+
+export function cancelPage(model: RowModel, scope: RowScope, id: number): void {
+  const key = rowScopeKey(scope), entry = model.scopes.get(key);
+  if (entry?.pending?.id !== id) return;
+  delete entry.pending; model.held.delete(key);
 }
 
 function replace(rows: WireRow[], change: RowChange, from: number): WireRow[] {
@@ -45,7 +60,11 @@ function applyEvent(scope: Scope, event: Event): void {
   switch (event.type) {
     case 'gone': case 'reopen': break;
     case 'live': scope.list = { ...list, live: event.live }; break;
-    case 'text': scope.list = { ...list, rows: appendText(list.rows, event) }; break;
+    case 'text': {
+      const rows = appendText(list.rows, event);
+      if (rows !== list.rows) scope.list = { ...list, rows };
+      break;
+    }
     case 'change': {
       const { change } = event;
       if (change.to !== undefined && change.to <= list.from && change.from < list.from) break;
@@ -59,7 +78,7 @@ function applyEvent(scope: Scope, event: Event): void {
       scope.owned = event.from;
       scope.list = { ...list, rows, from: list.from === owned ? Math.min(event.from, rows[0]?.seq ?? event.from) : list.from,
         more: list.from === owned && event.type === 'own' ? event.more : list.more };
-      if (event.type === 'stale') scope.stale ||= rows.some(row => row.seq < event.from);
+      if (event.type === 'stale') scope.stale = true;
       break;
     }
   }
@@ -67,6 +86,7 @@ function applyEvent(scope: Scope, event: Event): void {
 
 export function applyRows(model: RowModel, record: RowRecord): void {
   model.version = record.version;
+  if ('through' in record) model.through = record.through;
   const update = (key: ListKey, event: Event) => {
     const scope = model.scopes.get(key);
     if (!scope) return;
@@ -76,14 +96,15 @@ export function applyRows(model: RowModel, record: RowRecord): void {
   switch (record.type) {
     case 'reset':
       model.epoch = record.epoch;
-      model.scopes.clear(); model.work.clear(); model.threads.clear();
+      model.scopes.clear(); model.work.clear(); model.held.clear();
       for (const list of record.lists) model.scopes.set(rowScopeKey(list.scope), { list, owned: list.from, stale: false });
-      for (const thread of record.threads) model.threads.set(thread.topic, thread);
+      model.threads = new Map(record.threads.map(thread => [thread.topic, thread]));
       for (const work of record.work) model.work.set(rowScopeKey(work.scope), work);
       break;
     case 'rows':
       for (const { scope, history } of record.scopes) {
         const key = rowScopeKey(scope), old = model.scopes.get(key);
+        if (history.type === 'gone' || history.type === 'reopen') model.held.delete(key);
         switch (history.type) {
           case 'gone': model.scopes.delete(key); model.work.delete(key); break;
           case 'reopen': if (old) model.scopes.set(key, { owned: history.from, stale: false,
@@ -102,40 +123,49 @@ export function applyRows(model: RowModel, record: RowRecord): void {
         update(key, { type: 'change', change });
       }
       break;
-    case 'text':
+    case 'text': {
       for (const key of model.scopes.keys()) update(key, record);
-      for (const [topic, thread] of model.threads) model.threads.set(topic, { ...thread, rows: appendText(thread.rows, record) });
+      let changed: Map<TopicId, Thread> | undefined;
+      for (const [topic, thread] of model.threads) {
+        const rows = appendText(thread.rows, record);
+        if (rows !== thread.rows) (changed ??= new Map(model.threads)).set(topic, { ...thread, rows });
+      }
+      if (changed) model.threads = changed;
       break;
+    }
     case 'threads':
-      model.threads.clear();
-      for (const thread of record.threads) model.threads.set(thread.topic, thread);
+      model.threads = new Map(record.threads.map(thread => [thread.topic, thread]));
       break;
     case 'work': {
       const key = rowScopeKey(record.scope);
-      if (record.topic === undefined && !record.steps.length) model.work.delete(key);
-      else model.work.set(key, record);
+      if (record.value) model.work.set(key, { scope: record.scope, ...record.value });
+      else model.work.delete(key);
       break;
     }
     case 'resume': break;
   }
+  for (const key of model.held) {
+    const pending = model.scopes.get(key)?.pending;
+    if (pending?.answer && pending.answer.version <= model.version) applyPage(model, pending.id, pending.answer);
+  }
 }
 
-export function applyPage(model: RowModel, id: number, answer: RowsPage | RowsTop): void {
+export function applyPage(model: RowModel, id: number, answer: RowsPage | RowsTop): boolean {
   const { version, change } = answer, key = rowScopeKey(change.scope), pending = model.scopes.get(key)?.pending;
   if (!pending || pending.id !== id || answer.epoch !== model.epoch || version < pending.version || answer.type !== pending.request.type
-    || answer.type === 'page' && (pending.request.type !== 'page' || answer.before !== pending.request.before)) return;
+    || answer.type === 'page' && (pending.request.type !== 'page' || answer.before !== pending.request.before)) return false;
+  if (version > model.version) { pending.answer = answer; model.held.add(key); return true; }
+  model.held.delete(key);
   const scope = { ...pending.initial };
   for (const buffered of pending.events) if (buffered.version <= version) applyEvent(scope, buffered.event);
   const { list } = scope;
-  const from = answer.type === 'page' ? answer.from : list.from;
+  const from = answer.type === 'page' ? answer.from : list.from < scope.owned ? list.from : Math.min(list.from, change.from);
   const itemRows = list.rows.filter(row => !endRow(row));
   const rows = replace(itemRows, change, Math.max(from, change.from));
   rows.push(...list.rows.flatMap(row => endRow(row, rows.at(-1)?.seq ?? scope.owned) ?? []));
-  scope.list = { ...list, from, more: answer.type === 'page' ? answer.more : list.more, rows };
+  scope.list = { ...list, from, more: answer.type === 'page' ? answer.more : from > 0 && list.more, rows };
   if (answer.type === 'top') scope.stale = false;
-  else for (const buffered of pending.events) if (buffered.version <= version && buffered.event.type === 'stale') {
-    scope.stale ||= rows.some(row => row.seq < scope.owned);
-  }
   for (const buffered of pending.events) if (buffered.version > version) applyEvent(scope, buffered.event);
   model.scopes.set(key, scope);
+  return true;
 }

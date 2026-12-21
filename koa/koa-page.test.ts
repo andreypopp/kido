@@ -32,14 +32,18 @@ import { revealHeight, type Unit } from "./page/reveal.ts";
 import { project, type Projection, type Row } from "./rows.ts";
 import { arrange, span, type Layout } from "./page/transcript/layout.ts";
 import { fileSegments, fileStep, filingRole, startFiling, selectTopicRows, shownInTopic, placeInTopic, runs, openWork, sourceKey, type Source } from "./runs.ts";
-import { exportParts, findSegments } from './page/find.ts';
+import { rowSegments } from './page/transcript/find.ts';
 import { work } from './koa-run-feed.ts';
 import { createStore, installStore, patchStore, putItem, sorted } from './row-store.ts';
 import type { Block, Digest, FullItem, TopicChild, WireItem, Work } from "./koa-records.ts";
 import { createTopics, topicKids } from './page/topics.ts';
 import { topicMark } from '../webview/ui/topic-row.ts';
-import { createTranscriptHistory, historyCoverage } from './page/transcript-history.ts';
-import { parseTopicId, parseRootSelection, type RootSelection, type TopicId } from './records.ts';
+import { createTranscriptHistory } from './page/transcript-history.ts';
+import { encodeRows } from './row-wire.ts';
+import { present, type InboxVisit, type SendPlacement } from './page/transcript/view.ts';
+import { applyRows, createRowModel } from './row-client.ts';
+import type { RowScope, RowsPage, RowsRequest, WireRow } from './koa-records.ts';
+import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
 import { type JobRef } from "./records.ts";
 import { answer, current, quote } from "./page/answers.ts";
 import { composerLanguage } from "./page/composer.ts";
@@ -200,14 +204,12 @@ test('a conditional post step and its error keep separate sources but one addres
   assert.equal(visible.summary.failed, true);
   const hidden = shownInTopic(work, A), visibleItem = shownInTopic(work, B);
   assert.deepEqual(agentView([hidden]).rows.map(row => row.key), ['n1', 'end']);
-  const context = (item: WireItem) => ({ owners: agentView([item]).owners, fold: 15, cwd: '/tmp', topicName: () => 'Topic' });
-  for (const [item, expected] of [[hidden, ['Provider failed']], [visibleItem, []]] as const) {
-    assert.deepEqual(findSegments(item, context(item)).map(part => part.text), expected);
-    assert.deepEqual(exportParts(item, context(item)).map(part => part.text), expected);
-  }
+  const context = { fold: 15, cwd: '/tmp', topicName: () => 'Topic' };
+  const segments = (item: WireItem) => shownView([item], { type: 'agent' }).rows.flatMap(row => rowSegments(row, context)).map(part => part.text);
+  assert.deepEqual(segments(hidden), ['Provider failed']);
+  assert.deepEqual(segments(visibleItem), []);
   const mixed: Work = { ...work, role: 'mixed', parts: [{ type: 'text', index: 0, text: 'Reply' }], error: 'Mixed failure' };
-  assert.deepEqual(findSegments(mixed, context(mixed)).map(part => part.text), ['Reply', 'Mixed failure']);
-  assert.deepEqual(exportParts(mixed, context(mixed)).map(part => part.text), ['Reply', 'Mixed failure']);
+  assert.deepEqual(segments(mixed), ['Reply', 'Mixed failure']);
 });
 
 test('a compact tail keeps its run and detail address before the post', () => {
@@ -338,45 +340,25 @@ test('root history selections have distinct all and topic codecs', () => {
   assert.equal(parseTopicId('all'), undefined);
   assert.equal(parseRootSelection('invalid'), undefined);
 });
-test('Inbox history hydrates below the reset without moving the topic cursor, and ignores a canceled reply', async () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
-  let scope: RootSelection = { type: 'all' };
-  const user = (seq: number, topic: TopicId): WireItem => ({ kind: 'user', seq, topic, revision: 1, at: seq, final: true, text: topic, images: [], attachments: [] });
-  type Page = Parameters<typeof createTranscriptHistory>[0]['page'];
-  const loaded: number[] = [], requests: Parameters<Page>[0][] = [];
-  let release: (reply: Awaited<ReturnType<Page>>) => void = () => {};
-  const page: Page = request => { requests.push(request); return new Promise(resolve => { release = resolve; }); };
-  const history = createTranscriptHistory({ page, epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => scope,
-    viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => loaded.includes(seq), accept: rows => loaded.push(...rows.map(row => row.seq)),
-    apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
-  history.use(historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [user(200, A)] }));
-  const canceled = history.fill(); history.cancel(); scope = { type: 'topic', topic: A };
-  release({ epoch: 'e', from: 200, more: false, items: [user(50, B)] });
-  await canceled; assert.deepEqual(loaded, []);
-  scope = { type: 'all' };
-  const sparse = history.fill();
-  release({ epoch: 'e', from: 200, more: false, items: [user(50, B)] });
-  await sparse; await history.fill(); assert.deepEqual(loaded, [50]); assert.equal(history.more, false);
-  scope = { type: 'topic', topic: A }; assert.equal(history.covered, 200); assert.equal(history.more, true);
-  assert.deepEqual(requests.map(({ topic, inbox, before }) => [topic, inbox, before]), [['all', true, 200], ['all', true, 200]]);
+test('Inbox does not request history and a canceled topic page cannot change its cursor', async () => {
+  const topic = topicId('aaaaaaaa'), scope = { type: 'topic', topic } as const, model = createRowModel();
+  let selected: RowScope | undefined, calls = 0;
+  let release: (reply: RowsPage) => void = () => {};
+  const history = createTranscriptHistory({ model: () => model, binding: () => ({ sessionId: 's' }), scope: () => selected,
+    page: () => { calls++; return new Promise(resolve => { release = resolve; }); },
+    viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }),
+    rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
+  applyRows(model, { type: 'reset', epoch: 'e', version: 0, through: 200, lists: [{ scope, from: 200, more: true, rows: [] }], threads: [], work: [] });
+  history.fill();
+  assert.equal(calls, 0);
+  selected = scope;
+  const canceled = history.earlier();
+  history.cancel();
+  release({ type: 'page', epoch: 'e', version: 0, from: 50, before: 200, more: false, change: { scope, from: 50, rows: [] } });
+  await canceled;
+  assert.equal(history.covered, 200);
 });
-test('a failed sparse request waits for the next Inbox visit', async () => {
-  let calls = 0, failures = 0, scope: RootSelection = { type: 'all' };
-  const coverage = historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [
-    { kind: 'user', seq: 10, revision: 1, at: 1, final: true, text: 'recent', images: [], attachments: [] },
-  ] });
-  const page: Parameters<typeof createTranscriptHistory>[0]['page'] = async () => { if (++calls === 1) throw Error('failed'); return { epoch: 'e', from: 10, more: false, items: [] }; };
-  const history = createTranscriptHistory({ page, epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => scope,
-    viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: () => false, accept() {}, apply() {}, history() {},
-    rendered: async () => {}, error() { failures++; }, changed() {}, failed() {} });
-  history.use(coverage);
-  await history.fill(); await history.fill();
-  assert.deepEqual([calls, failures, coverage.inboxLoaded], [1, 1, false]);
-  history.cancel(); scope = { type: 'topic', topic: topicId('aaaaaaaa') };
-  history.cancel(); scope = { type: 'all' };
-  await history.fill(); await history.fill();
-  assert.deepEqual([calls, failures, coverage.inboxLoaded], [2, 1, true]);
-});
+
 test('topic projection starts at its first own row, hides other posts and shares model steps', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const rows: WireItem[] = [
@@ -523,14 +505,46 @@ test('topic selection remembers sessions and resolves merged or dropped choices'
   assert.deepEqual(topics.memory(), [['one', { type: 'topic', topic: B }], ['two', { type: 'all' }]]);
   assert.deepEqual(topics.state('one', [], []), { selection: { from: { type: 'topic', topic: B }, to: { type: 'all' } }, moves: [{ from: B, to: undefined }] });
 });
-for (const fails of [true,false]) test(`automatic history stops at a failed or stalled cursor (${fails})`, async () => {
-  const A=topicId('aaaaaaaa');let calls=0;
-  const page = async () => { calls++; if (fails) throw Error('failed'); return {epoch:'e',from:10,more:true,items:[]}; };
-  const history=createTranscriptHistory({ page, epoch:()=> 'e',binding: () => ({ sessionId: 's' }), job: () => false,scope:()=> ({type:'topic',topic:A}),viewport:()=>({scrollHeight:100,clientHeight:100,scrollTop:0}),has:()=>false,accept(){},apply(){},history(){},rendered:async()=>{},error(){},changed(){},failed(){}});
-  history.use(historyCoverage({type:'reset',epoch:'e',more:true,items:[{kind:'user',seq:10,revision:0,at:1,final:true,topic:A,text:'A',images:[],attachments:[]}]}));
-  await history.earlier(); history.fill(); assert.equal(calls, 1);
-  await history.earlier(); assert.equal(calls, fails ? 2 : 1);
+for (const fails of [true, false]) test(`automatic history stops at a failed or stalled cursor (${fails})`, async () => {
+  const scope = { type: 'topic', topic: topicId('aaaaaaaa') } as const, model = createRowModel();
+  let calls = 0, failures = 0;
+  const history = createTranscriptHistory({ model: () => model, binding: () => ({ sessionId: 's' }), scope: () => scope,
+    page: async () => {
+      calls++;
+      if (fails) throw Error('failed');
+      return { type: 'page', epoch: 'e', version: 0, from: 10, before: 10, more: true, change: { scope, from: 10, rows: [] } };
+    },
+    viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }),
+    rendered: async () => {}, error() { failures++; }, changed() {}, failed() {} });
+  applyRows(model, { type: 'reset', epoch: 'e', version: 0, through: 10, lists: [{ scope, from: 10, more: true, rows: [] }], threads: [], work: [] });
+  await history.earlier(); history.fill();
+  assert.deepEqual([calls, failures, history.stopped], [1, 1, true]);
 });
+test('a failed top refresh waits for a new stale event or visit', async () => {
+  const scope = { type: 'topic', topic: topicId('aaaaaaaa') } as const, model = createRowModel();
+  let calls = 0, failed = 0;
+  const history = createTranscriptHistory({
+    model: () => model, scope: () => scope, binding: () => ({ sessionId: 's' }),
+    page: async request => { assert.equal(request.type, 'top'); calls++; throw Error('failed'); },
+    viewport: () => ({ scrollHeight: 500, clientHeight: 100, scrollTop: 120 }),
+    rendered: async () => {}, error() { failed++; }, changed() {}, failed() {},
+  });
+  const stale = (version: number) => {
+    const scopes = [{ scope, history: { type: 'stale', from: 10 } }] as const;
+    applyRows(model, { type: 'rows', version, through: 10, scopes: [...scopes], changes: [] });
+    history.update(model, { sessionId: 's' }, scopes);
+    return history.earlier();
+  };
+  applyRows(model, { type: 'reset', epoch: 'e', version: 0, through: 10, lists: [{ scope, from: 10, more: true, rows: [] }], threads: [], work: [] });
+  await stale(1);
+  history.fill(); history.fill();
+  assert.deepEqual([calls, failed], [1, 1]);
+  await stale(2);
+  assert.deepEqual([calls, failed], [2, 2]);
+  history.cancel(); history.fill(); await history.earlier();
+  assert.deepEqual([calls, failed], [3, 3]);
+});
+
 test('typed notifications own their topic and raw wide notices need an own row or live since', () => {
   const A=topicId('aaaaaaaa'),B=topicId('bbbbbbbb');
   const rows:WireItem[]=[{kind:'notify',topic:A,seq:0,revision:0,at:1,final:true,level:'info',text:{text:'typed',cut:0}},{kind:'command',topic:A,seq:1,revision:0,at:1,final:true,result:{type:'export',path:'/tmp/file'}},{kind:'notify',seq:2,revision:0,at:1,final:true,level:'info',text:{text:'wide',cut:0}}];
@@ -539,23 +553,29 @@ test('typed notifications own their topic and raw wide notices need an own row o
   assert.deepEqual(selectTopicRows(rows.slice(2),()=>undefined,B),[]);
   assert.deepEqual(selectTopicRows(rows.slice(2),()=>undefined,B,2).map(row=>row.seq),[2]);
 });
-test('topic history preserves coverage after a move and loads an already stored row', async () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'); let selected = B;
-  const row: WireItem = { kind: 'user', seq: 10, revision: 1, at: 1, final: true, topic: B, text: 'old B', images: [], attachments: [] };
-  const store = new Map<number, WireItem>(), requests: { before: number; topic?: TopicId | 'all' }[] = []; let shown: number[] = [];
-  const replies = [{ epoch: 'e', from: 200, more: false, items: [] }, { epoch: 'e', from: 10, more: false, items: [row] }];
-  const page: Parameters<typeof createTranscriptHistory>[0]['page'] = async request => { requests.push(request); const reply = replies.shift(); assert.ok(reply); return reply; };
-  const history = createTranscriptHistory({ page, epoch: () => 'e', binding: () => ({ sessionId: 's' }), job: () => false, scope: () => ({ type: 'topic', topic: selected }),
-    viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => store.has(seq),
-    accept: rows => { for (const item of rows) store.set(item.seq, item); shown = selectTopicRows([...store.values()].filter(item => item.seq >= history.covered), row => row.kind === 'annotations' ? row.reply.seq : undefined, selected).map(item => item.seq); },
-    apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {},
-  });
-  history.use(historyCoverage({ type: 'reset', epoch: 'e', more: true, items: [{ ...row, seq: 200, topic: A }] }));
-  await history.earlier(); assert.deepEqual(history.more, false); assert.deepEqual(history.covered, 200);
-  store.set(10, row); history.reopen(B); assert.deepEqual(history.more, true); assert.deepEqual(history.covered, 200);
-  await history.earlier(); assert.deepEqual(requests.map(request => request.before), [200, 200]);
-  assert.ok(requests.every(request => request.topic === B));
-  assert.deepEqual(shown, [10]); selected = A; assert.deepEqual(history.covered, 200);
+test('topic history reopens at the feed floor without changing another topic', async () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), model = createRowModel();
+  let selected: RowScope = { type: 'topic', topic: B };
+  const requests: RowsRequest[] = [];
+  const history = createTranscriptHistory({ model: () => model, binding: () => ({ sessionId: 's' }), scope: () => selected,
+    page: async request => {
+      if (request.type !== 'page') throw Error('Expected a page request');
+      requests.push(request);
+      const from = requests.length === 1 ? 199 : 10;
+      return { type: 'page', epoch: 'e', version: model.version, from, before: request.before, more: false, change: { scope: request.scope, from, rows: [] } };
+    },
+    viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }),
+    rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
+  applyRows(model, { type: 'reset', epoch: 'e', version: 0, through: 200,
+    lists: [A, B].map(topic => ({ scope: { type: 'topic', topic }, from: 200, more: true, rows: [] })), threads: [], work: [] });
+  await history.earlier();
+  assert.equal(history.covered, 199);
+  applyRows(model, { type: 'rows', version: 1, through: 200, changes: [], scopes: [{ scope: selected, history: { type: 'reopen', from: 200, more: true } }] });
+  await history.earlier();
+  assert.equal(history.covered, 10);
+  assert.deepEqual(requests.map(request => request.type === 'page' && request.before), [200, 200]);
+  selected = { type: 'topic', topic: A };
+  assert.equal(history.covered, 200);
 });
 test('Markdown previews strip first-line syntax and use the first fenced code line', () => {
   for (const [source, expected] of [
@@ -1080,7 +1100,8 @@ test('arrange keeps measured heights by row key across projections', () => {
   const items: WireItem[] = [{ kind: 'user', seq: 0, topic: A, revision: 0, at: 0, final: true, text: 'a', images: [], attachments: [] }, { ...assistant([text('reply')]), seq: 1 }, { ...assistant([text('more')]), seq: 2 }];
   const spacing = { block: 14, compact: 2, title: 16, reply: 8, lead: 14 };
   const heights = new Map([['u0', { px: 30, exact: true }], ['t1.0', { px: 20, exact: true }]]);
-  const first = arrange(agentView(items.slice(0, 2)), heights, () => 99, spacing, () => false), second = arrange(agentView(items), heights, () => 99, spacing, () => false);
+  const first = arrange(shownView(items.slice(0, 2), { type: 'agent' }), heights, () => 99, spacing, () => false);
+  const second = arrange(shownView(items, { type: 'agent' }), heights, () => 99, spacing, () => false);
   assert.deepEqual([...first.tops.slice(0, 2)], [...second.tops.slice(0, 2)], 'a new row below moves no row above');
   assert.equal(second.tops[2], 30 + 14 + 20 + 14, 'the unmeasured row starts after the measured rows and their gaps');
 });
@@ -1233,12 +1254,56 @@ test('a notice inside the open segment goes to the work line with its steps', ()
   const view = agentView(rows, { turn: 0 });
   assert.deepEqual([view.rows.map(row => row.key), view.work?.steps.map(sourceKey)], [['u0', 'end'], ['1:0', '2:item']]);
 });
+function shownView(items: readonly WireItem[], scope: RowScope, line?: number) {
+  const projection = agentView(items, { scope, first: true });
+  const model = createRowModel(), encoded = encodeRows(projection, new Map(), 0);
+  applyRows(model, { type: 'reset', epoch: 'e', version: 0, through: items.at(-1)?.seq ?? -1, threads: [], work: [],
+    lists: [{ scope, from: 0, more: false, rows: encoded.rows }] });
+  return present(model, scope, { type: 'child', unread: new Set() }, [], line, () => undefined, { waiting: new Set(), users: new Map() }, undefined);
+}
+
+test('Inbox keeps the earlier user preview until the next visit when a queue entry lands', () => {
+  const topic = topicId('aaaaaaaa'), model = createRowModel(), scope = { type: 'inbox', topics: [{ id: topic, unread: 0 }] } as const;
+  const prompt = { id: 'later', text: 'Next', attachments: [], topic };
+  const old: Extract<WireRow, { kind: 'user' }> = { kind: 'user', seq: 1, item: 1, key: 'u1', at: 1, text: 'Previous', attachments: [], images: [], counted: true, topic };
+  const deliver = { ...old, key: 'slater', seq: 2, item: 2, sendId: prompt.id, text: prompt.text };
+  const read = (visit: InboxVisit) => present(model, scope, { type: 'child', unread: new Set() }, [], undefined, () => undefined, visit, undefined)
+    .rows.map(row => row.key);
+  const visit = { waiting: new Set<string>(), users: new Map() };
+  applyRows(model, { type: 'threads', version: 1, threads: [{ topic, rows: [old, { kind: 'waiting', key: 'slater', seq: 1, prompt, mode: 'steer' }] }] });
+  assert.deepEqual(read(visit), ['title:' + topic, 'u1', 'slater', 'reply:' + topic]);
+  applyRows(model, { type: 'threads', version: 2, threads: [{ topic, rows: [deliver] }] });
+  assert.deepEqual(read(visit), ['title:' + topic, 'u1', 'reply:' + topic]);
+  assert.deepEqual(read({ waiting: new Set(), users: new Map() }), ['title:' + topic, 'slater', 'reply:' + topic]);
+});
+
+test('a pending send keeps known keys above it through acknowledgement and delivery', () => {
+  const scope = { type: 'agent' } as const, model = createRowModel();
+  const run: Extract<WireRow, { kind: 'run' }> = { kind: 'run', key: 'r1', seq: 1, parts: [], sends: [], summary: { failed: false, aborted: false } };
+  const earlier: WireRow = { kind: 'notice', seq: 0, item: 0, key: 'n0', notice: { key: 'n0', at: 0, name: 'note', content: { type: 'text', text: 'New' } } };
+  const waiting = { keys: new Set(['r1']), type: 'local', local: { kind: 'local-user', at: 5, prompt: { id: 'id', text: 'Hi', attachments: [] } } } satisfies SendPlacement;
+  applyRows(model, { type: 'reset', epoch: 'e', version: 0, through: 1, threads: [], work: [],
+    lists: [{ scope, from: 0, more: false, rows: [run] }] });
+  applyRows(model, { type: 'rows', version: 1, through: 4, scopes: [], changes: [{ scope, from: 0,
+    rows: [earlier, { ...run, summary: { time: { type: 'elapsed', ms: 8 }, failed: false, aborted: false } }] }] });
+  const read = (placement: SendPlacement = waiting) => present(model, scope, { type: 'child', unread: new Set() }, [placement], undefined,
+    () => undefined, { waiting: new Set(), users: new Map() }, undefined);
+  const host: SendPlacement = { type: 'host', keys: waiting.keys, id: 'id' };
+  assert.deepEqual(read().rows.map(row => row.key), ['r1', 'sid', 'n0', 'end']);
+  applyRows(model, { type: 'rows', version: 2, through: 4, scopes: [], changes: [{ scope, from: 4,
+    rows: [{ kind: 'waiting', seq: 4, key: 'sid', mode: 'steer', prompt: waiting.local.prompt }] }] });
+  assert.deepEqual(read(host).rows.map(row => [row.key, row.kind]), [['r1', 'run'], ['sid', 'waiting'], ['n0', 'notice'], ['end', 'ending']]);
+  applyRows(model, { type: 'rows', version: 3, through: 5, scopes: [], changes: [{ scope, from: 4,
+    rows: [{ kind: 'user', seq: 5, item: 5, key: 'sid', sendId: 'id', at: 5, text: 'Hi', attachments: [], images: [], counted: true }] }] });
+  assert.deepEqual(read(host).rows.map(row => [row.key, row.kind]), [['r1', 'run'], ['sid', 'user'], ['n0', 'notice'], ['end', 'ending']]);
+});
+
 test('the new-messages line has no height and sits in the middle of the gap', () => {
   const A = topicId('aaaaaaaa'), spacing = { block: 14, compact: 2, title: 16, reply: 8, lead: 14 };
   const items: WireItem[] = [workUser(0, A), workItem(1, [{ type: 'text', text: 'one' }], true, A), workItem(2, [{ type: 'text', text: 'two' }], true, A)];
-  const input = { items, queue: { steering: [], followUp: [] }, scope: { type: 'topic' as const, topic: A }, first: true, covered: 0, cards: [], warnings: new Set<number>(), turn: undefined, job: false };
-  const heights = new Map(), plain = arrange(project({ ...input, line: undefined }), heights, () => 40, spacing, () => false);
-  const lined = project({ ...input, line: 2 }), layout = arrange(lined, heights, () => 40, spacing, () => false), at = lined.index.get('new') ?? -1;
+  const scope = { type: 'topic', topic: A } as const;
+  const heights = new Map(), plain = arrange(shownView(items, scope), heights, () => 40, spacing, () => false);
+  const lined = shownView(items, scope, 2), layout = arrange(lined, heights, () => 40, spacing, () => false), at = lined.index.get('new') ?? -1;
   assert.equal(layout.total, plain.total);
   assert.deepEqual([...layout.tops].filter((_, index) => index !== at), [...plain.tops]);
   assert.equal(layout.heights[at], 0);

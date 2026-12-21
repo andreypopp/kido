@@ -63,7 +63,27 @@ export class Context {
     this.browserContext = context;
     const locale = "for(const method of ['toLocaleTimeString','toLocaleDateString']){const native=Date.prototype[method];Date.prototype[method]=function(locale,options){return native.call(this,locale,{...options,timeZone:'America/Los_Angeles'})}};Date.prototype.toDateString=function(){return this.toLocaleDateString('en-US')};";
     const rpc = `window.koaCall=(name,request)=>fetch('/@rpc/koa-api/'+name,{method:'POST',headers:{'Content-Type':'application/json','X-App-Build':${JSON.stringify(buildId())}},body:JSON.stringify([request])});`;
-    await context.addInitScript({ content: [locale, rpc, this.themeScript("light"), ...scripts].join(";\n") });
+    const fixtureFeed = `(() => {
+      const Source = EventSource;
+      window.koaFixtureFeed = (view, event) => {
+        if (!(event instanceof MessageEvent) || event.type !== 'message') return [event];
+        const record = JSON.parse(event.data);
+        if ('version' in record) return [event];
+        const request = new XMLHttpRequest();
+        request.open('POST', '/replay/project', false);
+        request.setRequestHeader('Content-Type', 'application/json');
+        request.send(JSON.stringify({view, record}));
+        if (request.status !== 200) throw Error('Replay projection failed: ' + request.responseText);
+        return JSON.parse(request.responseText).map(value => new MessageEvent('message', {data: JSON.stringify(value)}));
+      };
+      window.EventSource = class extends Source {
+        dispatchEvent(event) {
+          const [view] = JSON.parse(new URL(this.url).searchParams.get('a'));
+          return koaFixtureFeed(view, event).map(value => super.dispatchEvent(value)).every(Boolean);
+        }
+      };
+    })()`;
+    await context.addInitScript({ content: [locale, rpc, fixtureFeed, this.themeScript("light"), ...scripts].join(";\n") });
     const page = await context.newPage();
     const errors: Error[] = [];
     page.on('pageerror', error => errors.push(error));

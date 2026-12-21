@@ -2,16 +2,17 @@ import { url } from '../../../webview/app/client.ts';
 import { dateAttributes } from '../../../webview/ui/date-label.ts';
 import { stepFile } from '../../koa-files.ts';
 import { sessionOf } from '../../koa-records.ts';
-import { noticeOf, noticeText, sessionFields } from '../../steps.ts';
+import { noticeText, sessionFields } from '../../steps.ts';
 import type { NoticeData } from '../../koa-records.ts';
 import { dots } from '../working.ts';
-import type { QueuedPrompt, WireItem } from '../../koa-records.ts';
+import type { QueuedPrompt, WireRow } from '../../koa-records.ts';
 import { inboxRow, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, messageTime, decoratePaths, timeNode, timestamp } from './row-text.ts';
 import { fold, bareRun, thumbnails } from './row-run.ts';
-import type { Done, Row } from '../../rows.ts';
+import type { Done } from '../../rows.ts';
+import { sourceSeq, type Row } from './view.ts';
 
-type BashValue = Extract<WireItem, { kind: 'bash' }> | Done;
+type BashValue = Extract<WireRow, { kind: 'bash' }> | Done;
 
 export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false): HTMLElement {
   const { key, at, level, content } = data, text = noticeText(data), result = content.type === 'command' ? content.result : undefined;
@@ -91,12 +92,12 @@ export function commandRun(ctx: Ctx, value: BashValue, key: string) {
   return { view, update };
 }
 
-function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'user' }> | QueuedPrompt,
+function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireRow, { kind: 'user' }> | QueuedPrompt,
   slots: Map<string, HTMLButtonElement>, time: number | HTMLElement, preview: boolean) {
-  const sent = 'seq' in item ? item : undefined;
+  const sent = 'item' in item ? item : undefined;
   band.className = 'row msg user ko-band ko-band-width-measure ' + (typeof time === 'number' ? 'ko-band-tint-accent ko-band-bar-accent' : 'waiting');
   if (!preview) band.dataset.topicColour = ctx.host.topicColour(item.topic);
-  const message = prose(ctx, sent ? sent.seq + ':user' : undefined, item.text, true, undefined, 'user');
+  const message = prose(ctx, sent ? sent.item + ':user' : undefined, item.text, true, undefined, 'user');
   const text = node('div', undefined, 't');
   let first = message.firstElementChild ? message : undefined;
   if (first) text.append(message);
@@ -111,7 +112,7 @@ function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'u
       if (file.kind !== 'file') continue;
       const line = document.createDocumentFragment(), row = node('div'); row.append(node('code', file.path, 'ko-path')); line.append(row);
       first ??= row;
-      if (sent && ctx.host.state().pathEditor) decoratePaths(ctx, line, { seq: sent.seq, index });
+      if (sent && ctx.host.state().pathEditor) decoratePaths(ctx, line, { seq: sent.item, index });
       fragment.append(line);
     }
     attached.append(fragment); text.append(attached);
@@ -133,10 +134,8 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
     const state = ctx.host.state(), day = ctx.host.today().getTime();
     switch (row.kind) {
       case 'user': {
-        const item = ctx.item(row.seq);
-        if (item?.kind !== 'user' || !fresh(item, [ctx.host.topicColour(item.topic), state.pathEditor, ctx.host.epoch(), state.sessionId,
-          row.preview, day].join())) return false;
-        userRow(ctx, el, item, slots, item.at, !!row.preview);
+        if (!fresh(row, [ctx.host.topicColour(row.topic), state.pathEditor, ctx.host.epoch(), state.sessionId, row.preview, day].join())) return false;
+        userRow(ctx, el, row, slots, row.at, !!row.preview);
         return true;
       }
       case 'local-user': {
@@ -167,19 +166,15 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         userRow(ctx, el, prompt, slots, stamp, !!row.preview);
         return true;
       }
-      case 'notice': {
-        const item = ctx.item(row.seq), warning = row.warning ? ctx.host.warning(row.seq) : undefined;
-        if (!fresh(item, JSON.stringify([warning, day]))) return false;
-        const data = row.warning ? warning === undefined || !item ? undefined : { key: 'path:' + row.seq, at: item.at, level: 'warning' as const,
-          name: 'notify' as const, content: { type: 'text' as const, text: warning } } : item && noticeOf(item);
-        el.replaceChildren(...(data ? [noticeRow(ctx, data)] : []));
+      case 'notice': case 'warning': {
+        if (!fresh(row.notice, String(day))) return false;
+        el.replaceChildren(noticeRow(ctx, row.notice));
         return true;
       }
       case 'bash': case 'card': {
-        const value = row.kind === 'bash' ? ctx.item(row.seq) : ctx.host.card(row.id), item = value && 'kind' in value ? value.kind === 'bash' ? value
-          : undefined : value;
+        const item = row.kind === 'bash' ? row : ctx.host.card(row.id);
         if (!item || !fresh(item, String(day))) return false;
-        if (!card) { card = commandRun(ctx, item, row.kind === 'bash' ? 'bash:' + row.seq : 'live-bash:' + row.id); el.replaceChildren(card.view);
+        if (!card) { card = commandRun(ctx, item, row.kind === 'bash' ? 'bash:' + row.item : 'live-bash:' + row.id); el.replaceChildren(card.view);
           } else card.update(item);
         return true;
       }
@@ -213,8 +208,7 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
         el.setAttribute('aria-label', 'Reply to ' + ctx.host.topicName(row.topic));
         ctx.host.reply(el, row); return true;
       case 'unread': if (el.firstChild) return false; el.append(node('div', 'new messages', 'ko-unread')); return true;
-      case 'log': return false;
-      case 'ending': return false;
+      case 'log': case 'ending': return false;
     }
   };
   return {
@@ -222,7 +216,8 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
     update(next) {
       if (next.kind === 'text' || next.kind === 'run') return;
       row = next;
-      if (row.seq !== undefined) el.dataset.seq = String(row.seq);
+      const seq = sourceSeq(row);
+      if (seq === undefined) delete el.dataset.seq; else el.dataset.seq = String(seq);
       if (render()) ctx.mark(el);
       inbox.paint(row, el.firstElementChild instanceof HTMLElement ? el.firstElementChild : undefined);
     },

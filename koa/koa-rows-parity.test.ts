@@ -13,20 +13,43 @@ import { captureFeed } from './koa-feed-fixture.ts';
 import { transcript } from './koa-transcript.ts';
 import { foldTopics, MESSAGE, TOPIC, topicList, firstTopic, stepTopics, topicSnapshot } from './koa-topics.ts';
 import { through, type PageRecord, type Patch, type RowFeedRecord, type RowList, type RowRecord, type RowScope, type RowsPage, type RowsTop, type RootState, type State, type WireItem, type WireRow, type Work } from './koa-records.ts';
-import { coveredHistory, extendHistory, historyCoverage, reopenHistory } from './page/transcript-history.ts';
+import type { items } from './koa-api.ts';
+import type { RootSelection } from './records.ts';
+
+type Snapshot = Extract<PageRecord, { type: 'reset' }>;
+type Coverage = { covered: number; more: boolean; stopped?: number };
+type HistoryScope = RootSelection | { type: 'agent' };
+const scopeKey = (scope: HistoryScope) => scope.type === 'topic' ? 'topic:' + scope.topic : scope.type;
+export type HistoryCoverage = { base: Coverage; byKey: Map<string, Coverage>; inboxLoaded: boolean };
+export const historyCoverage = (snapshot?: Snapshot): HistoryCoverage => ({
+  base: { covered: snapshot?.items.length ? snapshot.items.reduce((lowest, item) => Math.min(lowest, item.seq), Infinity) : 0, more: !!snapshot?.items.length && snapshot.more },
+  byKey: new Map(), inboxLoaded: false,
+});
+export const coveredHistory = (coverage: HistoryCoverage, scope: HistoryScope): Coverage => coverage.byKey.get(scopeKey(scope)) ?? coverage.base;
+export function extendHistory(coverage: HistoryCoverage, scope: HistoryScope, result: Awaited<ReturnType<typeof items>>, before: number) {
+  coverage.byKey.set(scopeKey(scope), { covered: result.from, more: result.more, ...(result.more && result.from >= before ? { stopped: result.from } : {}) });
+}
+export function reopenHistory(coverage: HistoryCoverage, destination?: TopicId) {
+  coverage.inboxLoaded = false;
+  if (destination) coverage.byKey.delete('topic:' + destination);
+}
 import { canonicalItem, canonicalize, createStore, installStore, patchStore, putItem, retopic, sorted } from './row-store.ts';
 import { createStage } from './row-stage.ts';
-import { applyPage, applyRows, beginPage, threadRows, type RowModel } from './row-client.ts';
+import { applyPage, applyRows, beginPage, createRowModel, threadRows, workOf, type RowModel } from './row-client.ts';
 import { encodeRows, endRow, liveKey, rowCut, rowScopeKey, userRow, type ListKey } from './row-wire.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { lastWorkTopic, project, type Done } from './rows.ts';
 import { fileSegments, postTopic, type Filing } from './runs.ts';
 import { stepsOf, workStep } from './steps.ts';
+import { present } from './page/transcript/view.ts';
+import { resolveMark } from './page/transcript/mark.ts';
+import { movedTurn } from './testdata/row-harness.ts';
 import { stateIdle } from './testdata/scenario-parts.ts';
 import type { Scenarios } from './testdata/scenario.ts';
 import { seededPicker } from './testdata/seeded-picker.ts';
 import { trailingRows, trailingTopic, trailingOther } from './testdata/trailing.ts';
 
+const rowModel = createRowModel;
 const empty = { steering: [], followUp: [] };
 const A = trailingTopic, B = trailingOther;
 const rootState = (dir: string): RootState & { type: 'state' } => ({ ...stateIdle(dir), topics: [{ id: A, archived: false, colour: 0 }, { id: B, archived: false, colour: 1 }], first: A });
@@ -35,7 +58,6 @@ function reduceRecord(model: RowModel, record: RowFeedRecord) {
     case 'reset': case 'rows': case 'text': case 'threads': case 'work': case 'resume': applyRows(model, record); break;
   }
 }
-const rowModel = (): RowModel => ({ scopes: new Map(), threads: new Map(), work: new Map(), version: 0, nextRequest: 0 });
 const json = (value: unknown) => JSON.stringify(value);
 function sameRows(actual: readonly WireRow[], expected: readonly WireRow[], label: string) {
   const describe = (row: WireRow | undefined) => row && { key: row.key, kind: row.kind, seq: row.seq,
@@ -65,6 +87,7 @@ function sessionEntry(entries: SessionEntry[], entry: Entry): SessionEntry {
 function reference() {
   const store = createStore();
   let state: State | undefined, coverage = historyCoverage(), unread: Extract<PageRecord, { type: 'unread' }> | undefined;
+  let sessionStart = false;
   let waiting = new Set<string>(), aliases = new Map<TopicId, TopicId>(), inbox: readonly WireItem[] = [];
   const accepted = { inbox: 0, inboxFiling: 0, inboxFull: 0, filing: 0, fullOwn: 0, fullOther: 0, fullWhole: 0, inboxScopes: new Set<string>() };
   let paged: RowScope | undefined;
@@ -88,7 +111,18 @@ function reference() {
         break;
       }
       case 'unread': unread = record; break;
-      case 'reset': installStore(store, record.epoch, record.items.map(item => canonicalItem(item, aliases))); coverage = historyCoverage(record); buffered.length = 0; waiting = new Set(); inbox = []; paged = undefined; loaded.clear(); break;
+      case 'reset': {
+        installStore(store, record.epoch, record.items);
+        coverage = historyCoverage(record);
+        let next = 0;
+        sessionStart = !record.more && sorted(store).every(item => {
+          if (item.seq !== next) return false;
+          next = through(item) + 1;
+          return true;
+        });
+        buffered.length = 0; waiting = new Set(); inbox = []; paged = undefined; loaded.clear();
+        break;
+      }
       case 'item':
         if (!store.items.has(record.item.seq) && through(record.item) < coverage.base.covered) buffered.push(record);
         else accept(record.item);
@@ -106,7 +140,7 @@ function reference() {
     return !!seen && item.at > seen.at;
   };
   return {
-    apply, accepted,
+    apply, accepted, store,
     page(scope: RowScope, page: { epoch: string; from: number; more: boolean; items: WireItem[] }, before: number) {
       paged = scope; loaded.add(rowScopeKey(scope));
       extendHistory(coverage, scope, page, before);
@@ -138,7 +172,7 @@ function reference() {
         const windowRows = full?.(scope, floor).rows ?? encodeRows(project({ ...input, items: window, covered: floor }), store.annotations, floor).rows;
         const cut = windowRows.find((_row, at) => rowCut(windowRows, at));
         const last = window.at(-1), end = last ? through(last) + 1 : floor;
-        const from = loaded.has(key) ? covered : cut?.seq ?? end;
+        const from = loaded.has(key) ? covered : sessionStart ? 0 : cut?.seq ?? end;
         const published = (encoded: ReturnType<typeof encodeRows>) => {
           const rows = encoded.rows.flatMap(row => row.seq >= from ? [row]
             : row.kind === 'waiting' || row.kind === 'card' ? [{ ...row, seq: from }] : []);
@@ -184,10 +218,15 @@ function reference() {
             accepted.inboxScopes.add(key);
           }
         }
-        const work = model.work.get(key);
-        const expectedWork = scope.type === 'agent' || root?.turn?.topics.includes(scope.topic) ? view.work : undefined;
+        const work = workOf(model, scope);
+        const expectedWork = view.work;
+        assert.equal(!!work, !!expectedWork, `${label} ${key} work presence`);
         assert.equal(work?.topic, expectedWork?.topic, `${label} ${key} work topic`);
-        assert.equal(json(work?.steps ?? []), json(stepsOf(seq => store.items.get(seq), expectedWork?.steps ?? []).map(workStep)), `${label} ${key} work`);
+        const steps = stepsOf(seq => store.items.get(seq), expectedWork?.steps ?? []).flatMap(step => {
+          const item = store.items.get(step.source.seq);
+          return item ? [workStep(step, item.revision)] : [];
+        });
+        assert.equal(json(work?.steps ?? []), json(steps), `${label} ${key} work`);
         count += expected.length;
       }
       if (root && !only) {
@@ -204,7 +243,7 @@ function reference() {
           sameRows(shown ?? [], expected, `${label} Inbox ${topic}`);
           count += expected.length;
         }
-        assert.equal(model.work.get('inbox')?.topic, base.turn === undefined ? undefined : lastWorkTopic(items), `${label} Inbox work`);
+        assert.equal(workOf(model, { type: 'inbox' })?.topic, base.turn === undefined ? undefined : lastWorkTopic(items), `${label} Inbox work`);
       }
       return count;
     },
@@ -223,6 +262,7 @@ function pair(name: string) {
   return { vector, model, compare: ref.compare,
     step(value: PageRecord, pending?: number, inbox?: WireItem[]) {
       if (value.type !== 'reset' && value.type !== 'item' && value.type !== 'patch' && value.type !== 'unread' && value.type !== 'state') return;
+      const moved = movedTurn(value, seq => ref.store.items.get(seq));
       const invalid = ref.apply(value);
       if (invalid) {
         assert.throws(() => stage.apply(value), new RegExp(`Row stage patch ${invalid}`));
@@ -230,7 +270,7 @@ function pair(name: string) {
       }
       stage.apply(value);
       if (inbox) { ref.inbox(inbox); stage.threads(inbox); }
-      const records = stage.flush();
+      const records = stage.flush(undefined, undefined, { moved });
       if (value.type === 'reset') record(stage.reset());
       if (value.type !== 'reset') for (const next of records) record(next);
       ref.compare(model, `${name} ${value.type}`, pending);
@@ -382,6 +422,19 @@ test('row protocol vectors', () => {
   else assert.equal(readFileSync(file, 'utf8'), output);
 });
 
+test('the session start is a cut even when its first row is a run', () => {
+  const stage = createStage({ verify: true });
+  const work: WireItem = { kind: 'assistant', seq: 0, at: 1, revision: 1, final: true, stop: 'toolUse', error: '',
+    blocks: [{ type: 'thinking', text: 'Work' }] };
+  stage.apply(rootState('/tmp/window-start'));
+  stage.apply({ type: 'reset', epoch: 'start', more: false, items: [work] });
+  stage.flush();
+  assert.deepEqual(stage.reset().lists.find(list => rowScopeKey(list.scope) === A)?.rows.map(row => row.key), ['r0']);
+  stage.apply({ type: 'reset', epoch: 'partial', more: true, items: [{ ...work, seq: 10 }] });
+  stage.flush();
+  assert.deepEqual(stage.reset().lists.find(list => rowScopeKey(list.scope) === A)?.rows, []);
+});
+
 test('a wide warning gives a no-cut first topic its cut without projection', () => {
   const stage = createStage({ verify: true });
   stage.apply({ ...rootState('/tmp/window-warning'), first: A });
@@ -485,7 +538,7 @@ test('ending an A-only turn restates wide steps in B', () => {
 
 test('a leading digest opens history in an empty scope', () => {
   const stage = createStage({ verify: true }), state = rootState('/tmp/leading-digest');
-  stage.apply(state); stage.apply({ type: 'reset', epoch: 'digest', items: [], more: false }); stage.flush();
+  stage.apply(state); stage.apply({ type: 'reset', epoch: 'digest', items: [], more: true }); stage.flush();
   stage.apply({ type: 'item', item: { kind: 'digest', seq: 0, at: 1, revision: 1, final: true, source: 'compaction', lead: 'Digest' } });
   stage.flush();
   const list = stage.reset().lists.find(list => rowScopeKey(list.scope) === A);
@@ -554,7 +607,9 @@ test('removing the first post changes the other topic’s run summary', () => {
   assert.deepEqual(time([work, first, last]), { type: 'span', start: 1000, end: 1500 });
   stage.apply({ type: 'patch', seq: 1, baseRevision: 1, revision: 2, final: true, stop: '', error: '', blocks: [{ index: 0, block: { type: 'text', text: '' } }] });
   const records = stage.flush();
-  assert.ok(records.some(record => record.type === 'rows' && record.scopes.some(entry => entry.history.type === 'stale' && entry.scope.type === 'topic' && entry.scope.topic === A)));
+  const updated = records.flatMap(record => record.type === 'rows' ? record.changes : []).find(change => rowScopeKey(change.scope) === A);
+  const run = updated?.rows.find(row => row.kind === 'run');
+  assert.deepEqual(run?.summary.time, { type: 'span', start: 1000, end: 3000 });
   assert.deepEqual(time([work, { ...first, blocks: [{ type: 'text', text: '' }] }, last]), { type: 'span', start: 1000, end: 3000 });
 });
 
@@ -699,12 +754,81 @@ test('a history answer replays a newer change to its newly loaded rows', () => {
 
 test('a pending page replays text suffixes on the returned rows', () => {
   const model = rowModel(), scope: RowScope = { type: 'agent' };
-  const text: WireRow = { key: 't0.0', kind: 'text', seq: 0, item: 0, index: 0, at: 1, text: 'Old', final: false, counted: false, annotations: [] };
+  const text: WireRow = { key: 't0.0', kind: 'text', seq: 0, item: 0, index: 0, at: 1, text: 'Old', first: true, final: false, counted: false, annotations: [] };
   applyRows(model, { type: 'reset', epoch: 'race', version: 4, through: 2, lists: [{ scope, from: 2, more: true, rows: [] }], threads: [], work: [] });
   const id = beginPage(model, { type: 'page', scope, before: 2 });
   applyRows(model, { type: 'text', version: 5, key: text.key, suffix: ' text' });
   applyPage(model, id, { type: 'page', before: 2, epoch: 'race', version: 4, from: 0, more: false, change: { scope, from: 0, to: 2, rows: [text] } });
   assert.deepEqual(model.scopes.get('agent')?.list?.rows, [{ ...text, text: 'Old text' }]);
+});
+
+test('a page ahead of the stream includes the suffix only once', () => {
+  const model = rowModel(), scope: RowScope = { type: 'agent' };
+  const row: WireRow = { key: 't0.0', kind: 'text', seq: 0, item: 0, index: 0, at: 1, text: 'abc', first: true, final: false, counted: false, annotations: [] };
+  applyRows(model, { type: 'reset', epoch: 'race', version: 4, through: 2, lists: [{ scope, from: 2, more: true, rows: [] }], threads: [], work: [] });
+  const id = beginPage(model, { type: 'page', scope, before: 2 });
+  applyPage(model, id, { type: 'page', before: 2, epoch: 'race', version: 5, from: 0, more: false, change: { scope, from: 0, to: 2, rows: [row] } });
+  applyRows(model, { type: 'text', version: 5, key: row.key, suffix: 'c' });
+  assert.deepEqual(model.scopes.get('agent')?.list.rows, [row]);
+});
+
+test('a bash row owns its cut and only hands off one completed card', () => {
+  const stage = createStage({ verify: true }), state = rootState('/tmp/bash-cut');
+  const scope = { type: 'topic', topic: A } as const;
+  const result = { exit: 0, cancelled: false, truncated: false, output: { text: 'ok', cut: 0 } };
+  const bash = ['one', 'two'].map((id, index) => ({ id, phase: 'completed' as const, topic: A, command: id, started: index,
+    ended: index + 1, excludeFromContext: false, result }));
+  stage.apply({ ...state, bash });
+  stage.apply({ type: 'reset', epoch: 'bash-cut', items: [], more: false });
+  stage.flush();
+  const keys = () => stage.reset().lists.find(list => rowScopeKey(list.scope) === rowScopeKey(scope))?.rows.map(row => row.key);
+  assert.deepEqual(keys(), ['cone', 'ctwo']);
+  const item: WireItem = { kind: 'bash', topic: A, seq: 0, revision: 1, at: 1, final: true, command: 'one', excludeFromContext: false, result };
+  stage.apply({ type: 'item', item }); stage.flush();
+  assert.deepEqual(keys(), ['b0', 'ctwo']);
+  stage.apply({ type: 'item', item: { ...item, revision: 2 } }); stage.flush();
+  assert.deepEqual(keys(), ['b0', 'ctwo']);
+});
+
+test('a topic outside the turn uses the session work', () => {
+  const stage = createStage({ verify: true }), state = rootState('/tmp/work-fallback');
+  const user: WireItem = { kind: 'user', seq: 0, at: 1, revision: 1, final: true, topic: A, text: 'Start', images: [], attachments: [] };
+  const thinking: WireItem = { kind: 'assistant', seq: 1, at: 2, revision: 1, final: false, stop: '', error: '', blocks: [{ type: 'thinking', text: 'Plan' }] };
+  const prompt = { id: 'later', text: 'Next', attachments: [], topic: A };
+  const working: RootState & { type: 'state' } = { ...state, turn: { since: 1, from: 0, topics: [A] }, queue: { steering: [prompt], followUp: [] } };
+  const scopeA = { type: 'topic', topic: A } as const, scopeB = { type: 'topic', topic: B } as const;
+  stage.apply(working);
+  stage.apply({ type: 'reset', epoch: 'session-work', items: [user], more: false });
+  stage.flush();
+  const model = rowModel();
+  applyRows(model, stage.reset());
+  assert.deepEqual(workOf(model, scopeB)?.steps, []);
+  stage.apply({ type: 'item', item: thinking });
+  stage.flush().forEach(record => applyRows(model, record));
+  assert.deepEqual(workOf(model, scopeB)?.steps.map(step => step.key), ['1:0']);
+  const view = () => present(model, scopeA, { type: 'child', unread: new Set() }, [], undefined, () => undefined,
+    { waiting: new Set(), users: new Map() }, undefined);
+  const before = view(), mark = { key: 'slater', seq: 0 };
+  assert.deepEqual(resolveMark(before, mark, before), mark);
+  stage.apply({ ...working, dialogs: [{ method: 'confirm', id: 'open', title: 'Continue', message: 'Continue?' }] });
+  stage.flush().forEach(record => applyRows(model, record));
+  assert.deepEqual(resolveMark(view(), mark, before), mark);
+});
+
+test('standalone compaction publishes the open work of the root', () => {
+  const stage = createStage({ verify: true });
+  const state = rootState('/tmp/standalone-compaction');
+  const user: WireItem = { kind: 'user', seq: 0, at: 1, revision: 1, final: true, topic: A, text: 'Compact', images: [], attachments: [] };
+  const command: WireItem = { kind: 'command', seq: 1, at: 1234, revision: 1, final: false,
+    result: { type: 'compaction', state: { type: 'running' } } };
+  stage.apply({ ...state, compaction: 'running', turn: { since: 1234, from: 1, topics: [] } });
+  stage.apply({ type: 'reset', epoch: 'standalone', items: [user, command], more: false });
+  stage.flush();
+  const reset = stage.reset(), scope = { type: 'session' } as const;
+  assert.deepEqual(reset.work.flatMap(work => work.steps.map(step => [work.scope, step.name, step.revision])), [[scope, 'compacting', 1]]);
+  const detail = stage.workDetails(scope, ['1:item']);
+  assert.deepEqual([detail?.version, detail?.steps[0]?.source], [reset.version, { kind: 'item', seq: 1 }]);
+  assert.equal(stage.workDetails(scope, ['unknown']), undefined);
 });
 
 test('an answer from a reset epoch cannot satisfy a new page', () => {
@@ -751,7 +875,7 @@ test('a moving history ref or ready step takes precedence over an owned live row
   const work: WireItem = { kind: 'assistant', seq: 1, at: 1, revision: 1, final: false, stop: '', error: '',
     blocks: [{ type: 'thinking', text: 'Work', started: 1 }] };
   const digest: WireItem = { kind: 'digest', seq: 1, at: 1, revision: 1, final: true, source: 'compaction', lead: 'Work' };
-  const text: WireRow = { key: 't2.0', kind: 'text', seq: 2, item: 2, index: 0, at: 2, text: 'Owned', final: false, counted: true, annotations: [] };
+  const text: WireRow = { key: 't2.0', kind: 'text', seq: 2, item: 2, index: 0, at: 2, text: 'Owned', first: true, final: false, counted: true, annotations: [] };
   for (const [item, kind] of [[work, 'step'], [digest, 'ref']] as const) {
     const model = rowModel();
     const projected = project({ items: [item], scope, covered: 0, queue: empty, cards: [], first: true, job: false, turn: undefined, line: undefined, warnings: new Set() });
@@ -885,7 +1009,11 @@ test('a move below loaded history corrects its source, or reopens it after rewin
   host.rebuild(entries, 'moves'); host.state({ ...stateIdle(path), ...topicSnapshot(topics) });
   const stream = captureFeed({ open: host.openRows }, (raw): RowFeedRecord => JSON.parse(raw));
   t.after(stream.close);
-  const model = rowModel(), drain = () => { for (const record of stream.drain()) reduceRecord(model, record); };
+  const model = rowModel(), drain = () => {
+    const records = stream.drain();
+    for (const record of records) reduceRecord(model, record);
+    return records.flatMap(record => record.type === 'rows' && record.moved ? [record.moved] : []);
+  };
   drain();
   const initial = model.scopes.get(A)?.list?.from; assert.ok(initial && initial > 2);
   for (const topic of [A, B, C]) {
@@ -899,7 +1027,10 @@ test('a move below loaded history corrects its source, or reopens it after rewin
   const keys = (topic: TopicId, from = 0) => [...users].filter(([seq, owner]) => seq >= from && owner === topic).map(([seq]) => 'u' + seq);
   const actual = (topic: TopicId) => model.scopes.get(topic)?.list?.rows.map(row => row.key);
   for (const topic of [A, B, C]) assert.deepEqual(actual(topic), keys(topic));
-  host.retopic(3, B, () => { assign(B, 4); }); users.set(3, B); drain();
+  host.retopic(129, B, () => { assign(B, 130); }); users.set(129, B);
+  assert.deepEqual(drain(), [{ from: A, to: B, seq: 129 }]);
+  host.retopic(3, B, () => { assign(B, 4); }); users.set(3, B);
+  assert.deepEqual(drain(), [{ from: A, to: B, seq: 3 }]);
   assert.deepEqual(actual(A), keys(A));
   assert.deepEqual(actual(B), keys(B, initial));
   assert.deepEqual(host.metrics?.rowMoves, { corrected: 1, reopened: 0 });
@@ -946,9 +1077,22 @@ test('moving an old closing post reopens the third topic in its folded segment',
   const initial = stream.drain().find(event => event.type === 'reset');
   assert.ok(initial?.lists.some(list => rowScopeKey(list.scope) === C && list.from > post.seq), json({ seq: post.seq, lists: initial?.lists.map(list => [rowScopeKey(list.scope), list.from, list.rows.length]), items: host.items().length }));
   assert.ok([...host.filing(host.items().map(item => item.seq))?.folded ?? []].some(segment => segment.end.type === 'posts' && segment.end.messages.map(edge => edge.topic).join() === [A, C].join()));
+  const model = rowModel(), scope = { type: 'topic', topic: C } as const;
+  assert.ok(initial); applyRows(model, initial);
+  const before = model.scopes.get(C)?.list.from; assert.notEqual(before, undefined);
+  if (before === undefined) throw Error('Missing list for third topic');
+  const page = { type: 'page', scope, before } as const;
+  applyPage(model, beginPage(model, page), host.rowsPage(scope, before));
+  assert.ok(model.scopes.get(C)?.list.rows.some(row => row.seq < before));
+  const pending = beginPage(model, page);
   host.retopic(post.seq, B, () => stepTopics(topics, add({ type: 'custom', customType: MESSAGE, data: { type: 'post', call: 'post-0', topic: B, at: 10 } })));
-  const reopened = stream.drain().flatMap(event => event.type === 'rows' ? event.scopes.flatMap(entry => entry.history.type === 'reopen' ? [rowScopeKey(entry.scope)] : []) : []);
+  const records = stream.drain();
+  records.forEach(record => reduceRecord(model, record));
+  const reopened = records.flatMap(event => event.type === 'rows' ? event.scopes.flatMap(entry => entry.history.type === 'reopen' ? [rowScopeKey(entry.scope)] : []) : []);
   assert.ok(reopened.includes(C), 'the third topic must reopen');
+  assert.equal(model.scopes.get(C)?.list.from, before);
+  assert.equal(model.scopes.get(C)?.list.rows.some(row => row.seq < before), false);
+  assert.equal(applyPage(model, pending, host.rowsPage(scope, before)), false);
 });
 
 test('a top refresh preserves a queued prompt across a no-cut frontier move', () => {

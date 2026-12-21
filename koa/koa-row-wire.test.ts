@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Annotation, BashResult, WireItem, Work } from './koa-records.ts';
 import { createStore, installStore } from './row-store.ts';
-import { encodeRows } from './row-wire.ts';
+import { stepsForItem } from './steps.ts';
+import { encodeRows, textRows } from './row-wire.ts';
 import { project, type Projection, type SendPlacement } from './rows.ts';
 import { trailingRows, trailingTopic } from './testdata/trailing.ts';
 
@@ -45,21 +46,31 @@ test('wire rows carry item content, ready work and sealed references in display 
     { seq: 1, revision: 1 }, { seq: 3, revision: 1 }, { seq: 4, revision: 1 },
     ['thinking', { kind: 'block', seq: 5, index: 0 }, 'Check', false],
   ]);
-  assert.deepEqual(text, { kind: 'text', key: 't5.1', seq: 5, item: 5, index: 1, at: 1800, text: 'Ready', final: false, topic, post: { at: 1800 }, counted: true, annotations });
+  assert.deepEqual(text, { kind: 'text', key: 't5.1', seq: 5, item: 5, index: 1, at: 1800, text: 'Ready', first: true, final: false, topic, post: { at: 1800 }, counted: true, annotations });
   assert.deepEqual(notice, { kind: 'notice', key: 'n7', seq: 7, item: 7, sendId: 'notify', notice: { key: 'notice:7', at: 1000, name: 'notify', level: 'error', content: { type: 'text', text: 'Error' } } });
   assert.deepEqual(bash, { kind: 'bash', key: 'sbash', seq: 8, item: 8, at: 1000, command: 'true', excludeFromContext: true, result, topic, sendId: 'bash' });
   assert.deepEqual(waiting, { kind: 'waiting', key: 'slater', seq: 8, prompt, mode: 'steer' });
   assert.deepEqual(after, { kind: 'card', key: 'scard', seq: 8, id: 'after', sendId: 'card' });
 });
 
+test('prose keeps the item timestamp on its first visible block and finalizes earlier blocks', () => {
+  const item: Extract<WireItem, { kind: 'assistant' }> = { kind: 'assistant', seq: 2, at: 1, revision: 1, final: false, stop: '', error: '',
+    blocks: [{ type: 'text', text: ' ' }, { type: 'text', text: 'First' }, { type: 'text', text: 'Last' }] };
+  const flags = (row: typeof item) => textRows(row, new Map()).map(({ index, first, final }) => [index, first, final]);
+  assert.deepEqual(flags(item), [[1, true, true], [2, false, false]]);
+  assert.deepEqual(flags({ ...item, final: true }), [[1, true, true], [2, false, true]]);
+  assert.deepEqual(textRows(item, new Map(), 2, 2).map(row => row.first), [false]);
+});
+
 test('a final agent step is a ref and an unfinished agent step stays ready', () => {
   const agent: WireItem = { kind: 'agent', direction: 'in', seq: 0, at: 1000, revision: 1, final: true,
-    from: { name: 'child' }, text: { text: 'Result', cut: 0 }, inbound: { form: 'report', relation: 'child' } };
+    from: { name: 'child' }, text: { text: 'Result', cut: 0 }, inbound: { form: 'message', relation: 'child' }, movable: true, topic };
   const view = project({ ...projection, items: [agent, { ...agent, seq: 1, final: false }] });
   const row = encodeRows(view, new Map(), 0).rows[0];
   assert.equal(row?.kind, 'run');
-  assert.deepEqual(row.parts.map(part => part.type === 'ref' ? part : { type: part.type, kind: part.step.kind, final: part.step.final }),
-    [{ type: 'ref', ref: { seq: 0, revision: 1 } }, { type: 'step', kind: 'agent', final: false }]);
+  assert.deepEqual(row.parts.map(part => part.type === 'ref' ? part : { type: part.type, kind: part.step.kind, final: part.step.final, move: part.step.move }),
+    [{ type: 'ref', ref: { seq: 0, revision: 1 } }, { type: 'step', kind: 'agent', final: false, move: { topic } }]);
+  assert.deepEqual(stepsForItem(agent)[0]?.move, { topic });
 });
 
 test('a moved message keeps its item address and takes the preceding place', () => {

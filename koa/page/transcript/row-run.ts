@@ -1,7 +1,6 @@
 import { dateAttributes } from '../../../webview/ui/date-label.ts';
-import { stepsOf } from '../../steps.ts';
 import { relationWords, type AgentRef, type JobRef } from '../../records.ts';
-import { sessionOf, type Attachment, type ImageRef, type Ref, type Step, type StepLabel } from '../../koa-records.ts';
+import { sessionOf, type Attachment, type ImageRef, type Ref, type Step, type StepLabel, type WireRun } from '../../koa-records.ts';
 import { postPrefix } from '../find.ts';
 import { url } from '../../../webview/app/client.ts';
 import { attachment, image, stepFile } from '../../koa-files.ts';
@@ -9,8 +8,8 @@ import { displayPath } from '../../path-token.ts';
 import { disclosure, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, mentionOf, timestamp } from './row-text.ts';
 import { noticeRow } from './row-plain.ts';
-import { refKey, sourceRef, type Row, type RunSummary } from '../../rows.ts';
-import { sourceKey, type Source } from '../../runs.ts';
+import { runFold } from '../../rows.ts';
+import { refsOf, runSteps, type Row } from './view.ts';
 
 type StepMarks = {
   key: string; links: string; cwd: string; child: HTMLElement; sum: HTMLElement; name?: HTMLElement;
@@ -269,9 +268,9 @@ function patchStep(ctx: Ctx, marks: StepMarks, step: Step, links: string, slots:
   if (ctx.folds.get(step.key)) marks.show?.();
 }
 
-function patchRunLine(marks: RunMarks, summary: RunSummary) {
+function patchRunLine(marks: RunMarks, summary: WireRun['summary']) {
   marks.names.className = 'names worked' + (summary.failed ? ' ko-run-error' : '');
-  const elapsed = summary.elapsed ?? (summary.span && summary.span.end - summary.span.start);
+  const time = summary.time, elapsed = time?.type === 'elapsed' ? time.ms : time && time.end - time.start;
   const duration = elapsed === undefined ? undefined : worked(elapsed);
   const label = (duration ? 'Worked for ' + duration : 'Worked') + (summary.aborted ? ' · aborted' : '');
   if (label === marks.label) return;
@@ -299,7 +298,7 @@ function runView(ctx: Ctx, key: string, changed: () => void, refs: () => readonl
     ctx.texts.delete(record.key); ctx.texts.delete(record.key + ':post');
     record.child.remove();
   };
-  const patch = (summary: RunSummary, steps: () => Step[], relayout: boolean) => {
+  const patch = (summary: WireRun['summary'], steps: () => Step[], relayout: boolean) => {
     patchRunLine(marks, summary);
     if (!opened.update()) {
       for (const record of marks.steps) remove(record);
@@ -318,7 +317,11 @@ function runView(ctx: Ctx, key: string, changed: () => void, refs: () => readonl
           remove(record); record = undefined;
         }
         record ??= stepMarks(ctx, step); patchStep(ctx, record, step, links, slots);
-        if (step.kind === 'agent' && step.source.kind === 'item') record.child.dataset.turnSeq = String(step.source.seq);
+        if (step.kind === 'agent' && step.source.kind === 'item') {
+          record.child.dataset.turnSeq = String(step.source.seq);
+          record.child.toggleAttribute('data-movable', step.move !== undefined);
+          if (step.move?.topic) record.child.dataset.topic = step.move.topic; else delete record.child.dataset.topic;
+        }
         return record;
       });
       for (const old of known.values()) remove(old);
@@ -330,11 +333,9 @@ function runView(ctx: Ctx, key: string, changed: () => void, refs: () => readonl
   return { view, patch, dispose: opened.dispose };
 }
 
-export const runFold = (source: Source) => 'run:' + sourceKey(source);
-
 export function runRow(ctx: Ctx, row: Extract<Row, { kind: 'run' }>): RowView {
   const el = node('div');
-  const run = runView(ctx, runFold(row.owner), () => self.update(row, false), () => row.refs);
+  const run = runView(ctx, runFold(row.key), () => self.update(row, false), () => refsOf(row));
   el.append(run.view);
   const self: RowView = {
     el,
@@ -342,17 +343,7 @@ export function runRow(ctx: Ctx, row: Extract<Row, { kind: 'run' }>): RowView {
       if (next.kind !== 'run') return;
       row = next;
       el.dataset.seq = String(row.seq);
-      run.patch(row.summary, () => {
-        const seen = new Set<string>();
-        return row.steps.flatMap(source => {
-          const ref = sourceRef(ctx.item(source.seq), source);
-          if (!ref) return stepsOf(seq => ctx.item(seq), [source]);
-          const key = refKey(ref);
-          if (seen.has(key)) return [];
-          seen.add(key);
-          return ctx.details(ref) ?? [];
-        });
-      }, relayout);
+      run.patch(row.summary, () => runSteps(row, ctx.details), relayout);
       ctx.mark(el);
     },
     dispose: run.dispose,

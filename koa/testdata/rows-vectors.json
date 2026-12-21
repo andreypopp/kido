@@ -102,6 +102,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "Ready",
+                  "first": true,
                   "final": false,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -150,6 +151,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "Ready",
+                  "first": true,
                   "final": false,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -247,6 +249,7 @@
               "index": 0,
               "at": 2000,
               "text": "Ready",
+              "first": true,
               "final": false,
               "topic": "aaaaaaaa",
               "post": {
@@ -300,6 +303,7 @@
               "index": 0,
               "at": 2000,
               "text": "Ready now.",
+              "first": true,
               "final": false,
               "topic": "aaaaaaaa",
               "post": {
@@ -396,9 +400,46 @@
       },
       {
         "record": {
+          "type": "work",
+          "scope": {
+            "type": "session"
+          },
+          "value": {
+            "steps": []
+          },
+          "version": 3
+        }
+      },
+      {
+        "record": {
+          "type": "work",
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "value": {
+            "steps": []
+          },
+          "version": 4
+        }
+      },
+      {
+        "record": {
+          "type": "work",
+          "scope": {
+            "type": "inbox"
+          },
+          "value": {
+            "steps": []
+          },
+          "version": 5
+        }
+      },
+      {
+        "record": {
           "type": "reset",
           "epoch": "rows-vectors",
-          "version": 4,
+          "version": 5,
           "through": 1,
           "lists": [
             {
@@ -428,7 +469,7 @@
                 "type": "topic",
                 "topic": "bbbbbbbb"
               },
-              "from": 2,
+              "from": 0,
               "more": false,
               "rows": []
             }
@@ -466,6 +507,7 @@
               "steps": [
                 {
                   "key": "1:0",
+                  "revision": 0,
                   "start": 1000,
                   "name": "thinking",
                   "summary": "Check the release notes.",
@@ -483,6 +525,26 @@
               },
               "topic": "aaaaaaaa",
               "steps": []
+            },
+            {
+              "scope": {
+                "type": "session"
+              },
+              "topic": "aaaaaaaa",
+              "steps": [
+                {
+                  "key": "1:0",
+                  "revision": 0,
+                  "start": 1000,
+                  "name": "thinking",
+                  "summary": "Check the release notes.",
+                  "state": {
+                    "type": "ended",
+                    "ms": 1000,
+                    "failed": false
+                  }
+                }
+              ]
             }
           ]
         }
@@ -490,7 +552,7 @@
       {
         "record": {
           "type": "rows",
-          "version": 5,
+          "version": 6,
           "through": 1,
           "changes": [
             {
@@ -531,18 +593,20 @@
               }
             }
           ],
-          "scopes": [
-            {
-              "scope": {
-                "type": "topic",
-                "topic": "bbbbbbbb"
-              },
-              "history": {
-                "type": "stale",
-                "from": 2
-              }
-            }
-          ]
+          "scopes": []
+        }
+      },
+      {
+        "record": {
+          "type": "work",
+          "scope": {
+            "type": "session"
+          },
+          "value": {
+            "topic": "aaaaaaaa",
+            "steps": []
+          },
+          "version": 7
         }
       },
       {
@@ -552,15 +616,17 @@
             "type": "topic",
             "topic": "aaaaaaaa"
           },
-          "topic": "aaaaaaaa",
-          "steps": [],
-          "version": 6
+          "value": {
+            "topic": "aaaaaaaa",
+            "steps": []
+          },
+          "version": 8
         }
       },
       {
         "record": {
           "type": "rows",
-          "version": 7,
+          "version": 9,
           "through": 2,
           "changes": [
             {
@@ -578,6 +644,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -593,24 +660,13 @@
               }
             }
           ],
-          "scopes": [
-            {
-              "scope": {
-                "type": "topic",
-                "topic": "bbbbbbbb"
-              },
-              "history": {
-                "type": "stale",
-                "from": 3
-              }
-            }
-          ]
+          "scopes": []
         }
       },
       {
         "record": {
           "type": "threads",
-          "version": 8,
+          "version": 10,
           "threads": [
             {
               "topic": "aaaaaaaa",
@@ -635,6 +691,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -702,6 +759,66 @@
           },
           "from": 0,
           "more": false,
+          "rows": []
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
           "rows": [
             {
               "kind": "user",
@@ -722,7 +839,7 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 2,
+          "from": 0,
           "more": false,
           "rows": []
         }
@@ -783,7 +900,7 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 2,
+          "from": 0,
           "more": false,
           "rows": []
         }
@@ -844,7 +961,68 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 2,
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": [
+            {
+              "kind": "user",
+              "key": "u0",
+              "seq": 0,
+              "item": 0,
+              "at": 1000,
+              "text": "Check the release",
+              "images": [],
+              "attachments": [],
+              "topic": "aaaaaaaa",
+              "counted": true
+            },
+            {
+              "kind": "run",
+              "key": "r1",
+              "seq": 1,
+              "summary": {
+                "time": {
+                  "type": "span",
+                  "start": 1000,
+                  "end": 2000
+                },
+                "failed": false,
+                "aborted": false
+              },
+              "parts": [
+                {
+                  "type": "ref",
+                  "ref": {
+                    "seq": 1,
+                    "revision": 1
+                  }
+                }
+              ],
+              "sends": []
+            }
+          ],
+          "live": {
+            "row": "r1",
+            "history": []
+          }
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
           "more": false,
           "rows": []
         }
@@ -902,6 +1080,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -921,7 +1100,7 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 3,
+          "from": 0,
           "more": false,
           "rows": []
         }
@@ -979,6 +1158,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -998,7 +1178,7 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 3,
+          "from": 0,
           "more": false,
           "rows": []
         }
@@ -1132,6 +1312,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -1147,7 +1328,7 @@
                 "type": "topic",
                 "topic": "bbbbbbbb"
               },
-              "from": 3,
+              "from": 0,
               "more": false,
               "rows": []
             }
@@ -1176,6 +1357,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -1440,6 +1622,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -1455,7 +1638,7 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 3,
+          "from": 0,
           "more": false,
           "rows": []
         }
@@ -1620,6 +1803,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -1635,7 +1819,7 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 3,
+          "from": 0,
           "more": false,
           "rows": []
         }
@@ -1876,6 +2060,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -1891,7 +2076,7 @@
                 "type": "topic",
                 "topic": "bbbbbbbb"
               },
-              "from": 4,
+              "from": 0,
               "more": false,
               "rows": []
             }
@@ -1920,6 +2105,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -2140,6 +2326,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -2155,7 +2342,7 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 4,
+          "from": 0,
           "more": false,
           "rows": []
         }
@@ -2346,6 +2533,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -2361,7 +2549,7 @@
                 "type": "topic",
                 "topic": "bbbbbbbb"
               },
-              "from": 4,
+              "from": 0,
               "more": false,
               "rows": []
             }
@@ -2390,6 +2578,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -2513,18 +2702,7 @@
               ]
             }
           ],
-          "scopes": [
-            {
-              "scope": {
-                "type": "topic",
-                "topic": "bbbbbbbb"
-              },
-              "history": {
-                "type": "stale",
-                "from": 5
-              }
-            }
-          ]
+          "scopes": []
         }
       }
     ],
@@ -2679,6 +2857,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -2694,7 +2873,7 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 4,
+          "from": 0,
           "more": false,
           "rows": []
         }
@@ -2816,6 +2995,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -2831,7 +3011,7 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 5,
+          "from": 0,
           "more": false,
           "rows": []
         }
@@ -2906,6 +3086,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -2929,6 +3110,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -2989,6 +3171,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -3035,6 +3218,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "bbbbbbbb",
                   "post": {
@@ -3068,7 +3252,12 @@
                 "from": 2
               }
             }
-          ]
+          ],
+          "moved": {
+            "from": "aaaaaaaa",
+            "to": "bbbbbbbb",
+            "seq": 2
+          }
         }
       },
       {
@@ -3091,6 +3280,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "bbbbbbbb",
                   "post": {
@@ -3125,6 +3315,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -3186,6 +3377,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -3240,6 +3432,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -3268,6 +3461,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -3305,6 +3499,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -3351,6 +3546,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "bbbbbbbb",
               "post": {
@@ -3388,6 +3584,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "bbbbbbbb",
               "post": {
@@ -3416,6 +3613,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -3444,6 +3642,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -3575,6 +3774,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -3767,6 +3967,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -4002,6 +4203,7 @@
               "index": 0,
               "at": 2000,
               "text": "The release notes are ready.",
+              "first": true,
               "final": true,
               "topic": "aaaaaaaa",
               "post": {
@@ -4500,6 +4702,7 @@
                   "index": 0,
                   "at": 2001,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -4568,6 +4771,7 @@
                   "index": 0,
                   "at": 2000,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -4584,6 +4788,7 @@
                   "index": 0,
                   "at": 2001,
                   "text": "The release notes are ready.",
+                  "first": true,
                   "final": true,
                   "topic": "aaaaaaaa",
                   "post": {
@@ -4835,7 +5040,7 @@
                 "type": "topic",
                 "topic": "bbbbbbbb"
               },
-              "from": 1,
+              "from": 0,
               "more": false,
               "rows": []
             }
@@ -5020,7 +5225,7 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 1,
+          "from": 0,
           "more": false,
           "rows": []
         }
@@ -5065,7 +5270,7 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 1,
+          "from": 0,
           "more": false,
           "rows": []
         }
@@ -5110,7 +5315,7 @@
             "type": "topic",
             "topic": "bbbbbbbb"
           },
-          "from": 1,
+          "from": 0,
           "more": false,
           "rows": []
         }

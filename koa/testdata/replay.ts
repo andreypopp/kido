@@ -16,7 +16,7 @@ const respond = (response: ServerResponse, status: number, body: string, type = 
 };
 import { fileBlob } from '../koa-file.ts';
 import { stepFileAt } from '../koa-editor.ts';
-import { pathArg, type Attachment, type FeedCursor, type PageRecord, type QueuedPrompt, type RowCursor, type RowFeedRecord, type RowsRequest, type RunsRequest, type Session, type WireItem } from "../koa-records.ts";
+import { pathArg, type Attachment, type FeedCursor, type PageRecord, type RowCursor, type RowFeedRecord, type RowsRequest, type RunsRequest, type Session } from "../koa-records.ts";
 import { findOnPath } from "../../webview/app/path.ts";
 import { errorText, isRecord } from "../text.ts";
 import { calls } from "../koa-calls.ts";
@@ -28,9 +28,8 @@ import { createRowHarness, itemAnswer, itemRequest } from './row-harness.ts';
 const argv = process.argv.slice(2);
 const presentation = argv[0] !== "--ko-browser" ? "pane" : argv[1] === "--headless" ? "headless" : "browser";
 const args = argv.slice(presentation === "pane" ? 0 : presentation === "headless" ? 2 : 1);
-const rows = args[0] === '--rows';
-const [module, method, dir, extra] = rows ? args.slice(1) : args;
-if (!module || !method || !dir || extra !== undefined) throw Error("usage: replay.ts [--ko-browser [--headless]] [--rows] <module> <test-method> <asset-dir>");
+const [module, method, dir, extra] = args;
+if (!module || !method || !dir || extra !== undefined) throw Error('usage: replay.ts [--ko-browser [--headless]] <module> <test-method> <asset-dir>');
 const loaded: { scenarios: Scenarios } = await import(new URL(`./scenarios/${module}.ts`, import.meta.url).href);
 const build = loaded.scenarios[method];
 if (!build) throw Error(`${module} has no scenario ${method}`);
@@ -60,40 +59,27 @@ const serial = <T>(run: () => Promise<T>): Promise<T> => { const result = tail.t
 const changed = (ms: number) => new Promise<void>(resolve => { const timer = setTimeout(resolve, ms); waiting.add(() => { clearTimeout(timer); resolve(); }); });
 const held = new Map<string, () => void>();
 const subscribers = new Map<Subscriber, { view: string | null; stream: 'events' | 'feed' }>();
-const views = new Map<string | null, { harness: ReturnType<typeof createRowHarness>; items: Map<number, WireItem>; queued: QueuedPrompt[] }>();
-const eventRecord = (record: PageRecord) => !rows || record.type !== 'reset' && record.type !== 'resume' && record.type !== 'item' && record.type !== 'patch';
+const views = new Map<string | null, { harness: ReturnType<typeof createRowHarness> }>();
+const eventRecord = (record: PageRecord) => record.type !== 'reset' && record.type !== 'resume' && record.type !== 'item' && record.type !== 'patch';
 const topicHost = createTopicHost();
 
-const push = (records: PageRecord[], target: string | null = null) => {
+const project = (target: string | null, record: PageRecord) => {
   let view = views.get(target);
-  if (!view) { view = { harness: createRowHarness({ rows }), items: new Map(), queued: [] }; views.set(target, view); }
-  const { items, harness } = view;
+  if (!view) { view = { harness: createRowHarness() }; views.set(target, view); }
+  if (target === null) topicHost.accept(record);
+  return view.harness.apply(record);
+};
+const push = (records: PageRecord[], target: string | null = null) => {
   for (const record of records) {
-    if (target === null) topicHost.accept(record);
-    if (record.type === "reset") { items.clear(); for (const item of record.items) items.set(item.seq, item); }
-    else if (record.type === "state") view.queued = [...record.queue.steering, ...record.queue.followUp];
-    else if (record.type === "item") items.set(record.item.seq, record.item);
-    else if (record.type === "patch") {
-      const item = items.get(record.seq);
-      if (item?.kind === "assistant") {
-        const blocks = [...item.blocks];
-        for (const change of record.blocks) {
-          const block = blocks[change.index];
-          if ("block" in change) blocks[change.index] = change.block;
-          else if (block && block.type !== "tool") blocks[change.index] = { ...block, text: block.text + change.suffix };
-        }
-        items.set(record.seq, { ...item, blocks });
-      }
-    }
-    const projected = harness.apply(record).map(value => JSON.stringify(value));
+    const projected = project(target, record).map(value => JSON.stringify(value));
     for (const [subscriber, { view, stream }] of subscribers) if (view === target) {
-      if (stream === 'events' && eventRecord(record)) send(subscriber, JSON.stringify(record), 'live');
-      else if (stream === 'feed') for (const json of projected) send(subscriber, json, 'live');
+      if (eventRecord(record)) send(subscriber, JSON.stringify(record), 'live');
+      if (stream === 'feed') for (const json of projected) send(subscriber, json, 'live');
     }
   }
 };
 const pathAt = (view: string | null, seq: number, block: number) => {
-  const item = views.get(view)?.items.get(seq);
+  const item = views.get(view)?.harness.store.items.get(seq);
   if (item?.kind === "assistant") return pathArg(item.blocks[block]);
   if (item?.kind === "command" && item.result.type === "export" && block === 0) return item.result.path;
 };
@@ -108,27 +94,27 @@ async function* subscribe(stream: 'events' | 'feed', view: string | null, cursor
   try {
     await serial(async () => {
       if (signal.aborted) return;
-      if (stream === 'feed') {
+      const step = steps[index];
+      if (view !== null && step?.on === 'events' && step.view === view) {
         subscribers.set(queue.subscriber, { view, stream });
-        const reset = views.get(view)?.harness.reset();
+        index++; push(step.records, view); advanced();
+        return;
+      }
+      const harness = views.get(view)?.harness;
+      if (view !== null && !harness) {
+        mismatches++; last = `expected ${step ? describe(step) : 'no subscription'}, got events(${view})`;
+        throw new Error(last);
+      }
+      subscribers.set(queue.subscriber, { view, stream });
+      const state = view === null ? topicHost.root ?? harness?.state : harness?.state;
+      if (state) send(queue.subscriber, JSON.stringify(state), 'reset');
+      if (harness?.unread) send(queue.subscriber, JSON.stringify(harness.unread), 'reset');
+      if (stream === 'feed') {
+        const reset = harness?.reset();
         if (reset) {
           const record = cursor && 'version' in cursor && cursor.epoch === reset.epoch && cursor.version === reset.version
             ? { type: 'resume', epoch: reset.epoch, version: reset.version } satisfies RowFeedRecord : reset;
           send(queue.subscriber, JSON.stringify(record), 'reset');
-        }
-      } else if (view !== null) {
-        const step = steps[index];
-        if (step?.on !== 'events' || step.view !== view) {
-          mismatches++; last = `expected ${step ? describe(step) : 'no subscription'}, got events(${view})`;
-          throw new Error(last);
-        }
-        subscribers.set(queue.subscriber, { view, stream });
-        index++; push(step.records, view); advanced();
-      } else {
-        subscribers.set(queue.subscriber, { view, stream });
-        if (!cursor?.epoch) for (const record of open.filter(eventRecord)) {
-          const current = record.type === 'state' && record.view.type === 'root' && topicHost.root?.sessionId === record.sessionId ? topicHost.root : record;
-          send(queue.subscriber, JSON.stringify(current), 'reset');
         }
       }
     });
@@ -140,6 +126,14 @@ async function* subscribe(stream: 'events' | 'feed', view: string | null, cursor
 const control = async (request: IncomingMessage, response: ServerResponse, path: string) => {
   if (path === "/replay/status" && request.method === "GET") { respond(response, 200, JSON.stringify({ step: index, total: steps.length, mismatches, ...(last === undefined ? {} : { last }), pending: [...held.keys()] })); return; }
   const post = request.method === 'POST' && request.headers['content-type'] === 'application/json';
+  if (path === '/replay/project' && post && presentation === 'headless') {
+    const { view, record } = await json(request) as { view: string | null; record: PageRecord };
+    await serial(async () => {
+      const projected = project(view, record);
+      respond(response, 200, JSON.stringify(eventRecord(record) ? [record, ...projected] : projected));
+    });
+    return;
+  }
   if (path === "/replay/next" && post) {
     const until = Date.now() + 5000;
     for (;;) {
@@ -187,15 +181,19 @@ async function call(fn: string, value: unknown, signal: AbortSignal, request?: R
     }
     const target = isRecord(value) && typeof value.view === 'string' && value.view !== '' && value.view !== topicHost.root?.view.id ? value.view : null;
     const view = views.get(target), step = steps[index];
-    if (rows && view && request?.type === 'top') return { result: Promise.resolve(view.harness.rows(request)) };
-    if (rows && view && fn === 'runs' && (!step || step.on === 'next' || step.on === 'events' || step.on.fn !== fn)) {
-      return { result: Promise.resolve(view.harness.runs(value as RunsRequest)) };
+    if (view && request?.type === 'top') return { result: Promise.resolve(view.harness.rows(request)) };
+    if (view && (!step || step.on === 'next' || step.on === 'events' || step.on.fn !== fn)) {
+      if (fn === 'runs') return { result: Promise.resolve(view.harness.runs(value as RunsRequest)) };
+      if (request?.type === 'page') {
+        const window = view.harness.completeWindow();
+        if (window && window.from < request.before) return { result: Promise.resolve(view.harness.rows(request, window)) };
+      }
     }
     if (!step || step.on === 'next' || step.on === 'events' || step.on.fn !== fn || step.on.body && !step.on.body(value)) {
       const text = `expected ${step ? describe(step) : "no request"}, got ${fn} ${JSON.stringify(value)}`;
       mismatches++; last = text; throw new Error(text);
     }
-    const queued = view?.queued ?? [];
+    const queue = view?.harness.state?.queue, queued = queue ? [...queue.steering, ...queue.followUp] : [];
     const ids = isRecord(value) && Array.isArray(value.attachments) ? value.attachments.filter(id => typeof id === "string") : [];
     let uploads: Attachment[] = [];
     if (fn === "prompt") uploads = (await attached.prepare(ids)).files;
@@ -236,8 +234,8 @@ async function call(fn: string, value: unknown, signal: AbortSignal, request?: R
   return result.result;
 }
 
-const replayCalls = Object.fromEntries(Object.entries(calls).map(([fn]) => [fn, { values: 1, run: (value: unknown, signal: AbortSignal) => call(fn, value, signal) }]));
-if (rows) replayCalls.rows = { values: 1, run: (value: unknown, signal: AbortSignal) => {
+const replayCalls = Object.fromEntries(Object.entries(calls).filter(([fn]) => fn !== 'items').map(([fn]) => [fn, { values: 1, run: (value: unknown, signal: AbortSignal) => call(fn, value, signal) }]));
+replayCalls.rows = { values: 1, run: (value: unknown, signal: AbortSignal) => {
   const { view, sessionId, ...request } = value as Session & RowsRequest;
   return call('items', { view, sessionId, ...itemRequest(request) }, signal, request);
 } };
@@ -259,7 +257,7 @@ const rpc = dispatcher({ 'koa-files': {
   },
 }, 'koa-api': { calls: { ...replayCalls, ...fileCalls }, streams: {}, bytes: {} }, 'koa-events': { calls: {}, streams: {
   events: { values: 2, run: (view: string | null, cursor: FeedCursor | null, signal: AbortSignal) => subscribe('events', view, cursor, signal) },
-  ...(rows && { feed: { values: 2, run: (view: string | null, cursor: RowCursor | null, signal: AbortSignal) => subscribe('feed', view, cursor, signal) } }),
+  feed: { values: 2, run: (view: string | null, cursor: RowCursor | null, signal: AbortSignal) => subscribe('feed', view, cursor, signal) },
 }, bytes: {} } }, pageBuild);
 
 const server = createServer((request, response) => { handle(request, response).catch(error => { process.stderr.write(`replay: ${errorText(error)}\n`); if (!response.headersSent) respond(response, 500, JSON.stringify({ error: errorText(error) })); }); });

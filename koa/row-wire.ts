@@ -13,10 +13,12 @@ export function userRow(item: Extract<WireItem, { kind: 'user' }>, seq = item.se
 
 export function textRows(item: WireItem, annotations: Store['annotations'], seq = item.seq, index?: number): Extract<WireRow, { kind: 'text' }>[] {
   const indexes = index !== undefined ? [index] : item.kind === 'assistant' ? item.blocks.flatMap((block, i) => visibleText(block) ? [i] : []) : [];
-  const { at, final } = item, topic = 'topic' in item ? item.topic : undefined;
+  const { at } = item, topic = 'topic' in item ? item.topic : undefined;
+  const firstText = item.kind === 'assistant' ? item.blocks.findIndex(visibleText)
+    : item.kind === 'work' && item.role === 'mixed' ? item.parts.find(part => part.type === 'text')?.index : undefined;
   return indexes.flatMap(index => {
-    const text = indexedProse(item, index);
-    return text === undefined ? [] : [{ kind: 'text', key: textKey(item.seq, index), seq, item: item.seq, index, at, text, final, topic,
+    const text = indexedProse(item, index), final = item.final || item.kind === 'assistant' && index < item.blocks.length - 1;
+    return text === undefined ? [] : [{ kind: 'text', key: textKey(item.seq, index), seq, item: item.seq, index, at, text, first: firstText === undefined || index === firstText, final, topic,
       ...(postTopic(item) && { post: { at } }), counted: countedMessage(item), annotations: annotations.get(item.seq)?.get(index)?.annotations ?? [] }];
   });
 }
@@ -38,7 +40,7 @@ export function highestSource(row: Extract<WireRow, { kind: 'run' }>): number | 
 
 export function rowCut(rows: readonly WireRow[], index: number, highest = highestSource): boolean {
   const row = rows[index], prior = rows[index - 1];
-  if (row?.kind !== 'user' && row?.kind !== 'text' && row?.kind !== 'notice') return false;
+  if (row?.kind !== 'user' && row?.kind !== 'text' && row?.kind !== 'notice' && row?.kind !== 'bash') return false;
   const source = prior?.kind === 'run' ? highest(prior) : undefined;
   return source === undefined || source < row.seq;
 }
@@ -145,7 +147,7 @@ export function encodeRows(view: View, annotations: Store['annotations'], from: 
 }
 
 export type ListKey = TopicId | 'agent';
-export type ScopeKey = ListKey | 'inbox';
+export type ScopeKey = ListKey | 'inbox' | 'session';
 export function rowScopeKey(scope: RowScope): ListKey;
 export function rowScopeKey(scope: RowWork['scope']): ScopeKey;
 export function rowScopeKey(scope: RowWork['scope']): ScopeKey { return scope.type === 'topic' ? scope.topic : scope.type; }

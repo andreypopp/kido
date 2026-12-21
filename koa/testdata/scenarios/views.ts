@@ -25,7 +25,8 @@ const viewState = (dir: string, path: Node[], extra: Partial<StateData> = {}): P
   const common = { ...base, sessionId: viewed.id, name: viewed === root ? 'koa reference' : viewed.name, ...extra, type: 'state' as const };
   const view = { id: viewed.id, path: path.map(node => ({ id: node.id, name: node.name, type: 'agent' as const })) };
   if (viewed === root) return { ...common, turn: common.turn && { ...common.turn, topics: [fixtureTopic] }, view: { ...view, type: 'root' as const } };
-  return { ...common, view: { ...view, type: 'subagent' } };
+  const { topics, merged, first, children, ...child } = common;
+  return { ...child, view: { ...view, type: 'subagent' } };
 };
 const switchTo = (dir: string, path: Node[], epoch: string, items: WireItem[], extra: Partial<StateData> = {}): Step => ({
   on: 'events', view: path[path.length - 1].id, records: [viewState(dir, path, extra), reset(epoch, items)],

@@ -1,6 +1,6 @@
 import type { TopicId } from '../../records.ts';
-import type { PageRecord, WireItem } from '../../koa-records.ts';
-import { countedMessage, postTopic } from '../../runs.ts';
+import type { PageRecord, WireRow } from '../../koa-records.ts';
+export const postTopic = (row: Extract<WireRow, { kind: 'text' }>) => row.post ? row.topic : undefined;
 
 export type Unread = Extract<PageRecord, { type: 'unread' }>;
 export type RootLedger = {
@@ -15,21 +15,22 @@ export const rootLedger = (view: string, sessionId: string | undefined): RootLed
   type: 'root', view, sessionId, pending: new Map(), line: { type: 'waiting' },
 });
 
-export function isUnread(ledger: Ledger, epoch: string, item: WireItem): boolean {
-  if (ledger.type === 'child') return (item.kind === 'assistant' || item.kind === 'work') && ledger.unread.has(item.seq) && countedMessage(item);
+export function isUnread(ledger: Ledger, epoch: string, item: WireRow): boolean {
+  if (item.kind !== 'text') return false;
+  if (ledger.type === 'child') return ledger.unread.has(item.item) && item.counted;
   const topic = postTopic(item), row = topic && ledger.record?.epoch === epoch ? ledger.record.topics.get(topic) : undefined;
-  return !!row && item.at > Math.max(row.at, ledger.pending.get(row.topic) ?? row.at);
+  return !!row && !!item.post && item.post.at > Math.max(row.at, ledger.pending.get(row.topic) ?? row.at);
 }
 
-export function readPosts(ledger: Ledger, epoch: string, items: Iterable<WireItem>, topic?: TopicId): boolean {
+export function readPosts(ledger: Ledger, epoch: string, items: Iterable<Extract<WireRow, { kind: 'text' }>>, topic?: TopicId): boolean {
   let changed = false;
   for (const item of items) {
     if (!isUnread(ledger, epoch, item)) continue;
-    if (ledger.type === 'child') ledger.unread.delete(item.seq);
+    if (ledger.type === 'child') ledger.unread.delete(item.item);
     else {
       const id = postTopic(item);
-      if (!id || topic !== undefined && topic !== id) continue;
-      ledger.pending.set(id, item.at);
+      if (!id || !item.post || topic !== undefined && topic !== id) continue;
+      ledger.pending.set(id, item.post.at);
     }
     changed = true;
   }

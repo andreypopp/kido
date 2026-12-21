@@ -2,11 +2,11 @@ import { markdownLine } from './markdown-line.ts';
 import { failedBlock, failedJob, liveSource, runParts, sourceKey, type Source } from './runs.ts';
 import { pathArg, toolArgs, type AgentCall, type Block, type NoticeData, type Step, type StepLabel, type StepPart, type WireAssistant, type WireItem, type WorkStep } from './koa-records.ts';
 
-export function workStep(step: Step): WorkStep {
+export function workStep(step: Step, revision: number): WorkStep {
   const { time, agent, post, label, detail, live, failed } = step;
   const state: WorkStep['state'] = live ? { type: 'live' } : { type: 'ended', ms: time.type === 'span' ? time.ms : undefined, failed };
   const start = time.type === 'span' ? time.start : time.at;
-  const named = (name: string, summary: string) => ({ key: step.key, start, name, summary, state });
+  const named = (name: string, summary: string) => ({ key: step.key, revision, start, name, summary, state });
   if (agent) return named('@' + agent.ref.name, detail || label);
   if (post) {
     return { ...named('post', post.type === 'name' ? post.name : 'New topic'), post };
@@ -193,7 +193,9 @@ export function stepsOf(lookup: (seq: number) => WireItem | undefined, sources: 
       detail: info.detail, delta: info.delta, job: info.job,
       failed: !!(info.failed || block && failedBlock(block)), aborted: !!info.aborted, live: liveSource(item, source),
       time: block ? { type: 'span', start: block.started ?? item.at, ms } : { type: 'at', at: item.at },
-      final: item.final, post: tool?.post, agent, file: !!pathArg(block, value.args), images, large: !!images.length && tool?.name === 'read',
+      final: item.final, post: tool?.post, agent,
+      ...(item.kind === 'agent' && item.movable && { move: { topic: item.topic } }),
+      file: !!pathArg(block, value.args), images, large: !!images.length && tool?.name === 'read',
       body: block?.type === 'output' || block?.type === 'thinking' && !block.redacted
         ? { text: block.text, style: block.type === 'output' ? 'output' : 'plain' } : undefined,
       parts: stepParts(value, info, images.length > 0),

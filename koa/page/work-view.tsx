@@ -5,10 +5,9 @@ import { Popup } from '../../webview/ui/popup.tsx';
 import { duration, worked } from './transcript/row-run.ts';
 import { phase } from './working.ts';
 import { Dots, WorkChip } from './work-chip.tsx';
-import type { WorkStep } from '../koa-records.ts';
 import type { WorkLine } from './work.ts';
 
-const Steps = memo(function Steps({ steps }: { steps: readonly WorkStep[] }) {
+const Steps = memo(function Steps({ steps }: { steps: ReturnType<WorkLine['steps']> }) {
   return <div className="koa-work-viewport"><div>{steps.map(step => <div key={step.key} className={'ko-row koa-work-step' + (step.state.type === 'ended' && step.state.failed ? ' failed' : '')} onMouseDown={event => event.preventDefault()}>
     <span className="koa-work-name">{step.name}</span><span className="koa-work-summary">{step.summary}</span>
     {step.state.type === 'live' ? <Dots /> : <span className="ko-time">{duration(step.state.ms)}</span>}
@@ -19,7 +18,7 @@ export function mountWork(host: HTMLElement) {
   const root = createRoot(host);
   host.hidden = true;
   let shown: WorkLine | undefined, view: string | undefined, opener: HTMLButtonElement | undefined, time = '';
-  let steps: readonly WorkStep[] = [];
+  let steps: ReturnType<WorkLine['steps']> = [];
   const close = () => {
     if (!opener) return false;
     opener = undefined;
@@ -60,6 +59,5 @@ export function mountWork(host: HTMLElement) {
       if (next !== time) { time = next; paint(); }
     },
     close,
-    isOpen: () => !!opener,
   };
 }

@@ -1,10 +1,10 @@
-import type { Row, RowKey, View } from '../../rows.ts';
+import { sourceSeq, type Row, type RowKey, type View } from './view.ts';
 
 export type Height = { px: number; exact: boolean; lead?: number; trail?: number };
 export type Layout = { tops: Float64Array; heights: Float64Array; total: number };
 export type Spacing = { block: number; compact: number; title: number; reply: number; lead: number };
 
-const lineRow = (row: Row) => row.kind === 'run' || row.kind === 'notice' || row.kind === 'bash' || row.kind === 'card';
+const lineRow = (row: Row) => row.kind === 'run' || row.kind === 'notice' || row.kind === 'warning' || row.kind === 'bash' || row.kind === 'card';
 const blockRow = (row: Row | undefined) => !!row && row.kind !== 'title' && row.kind !== 'reply' && row.kind !== 'ending';
 const flat = (row: Row | undefined) => row?.kind === 'unread';
 
@@ -37,7 +37,8 @@ export function gap(view: View, at: number, spacing: Spacing, open: (row: Row) =
   const after = above && Math.max(bottom(up), edges(above).trail), before = below && Math.max(top(at), edges(below).lead);
   if (after === undefined) return before ?? 0;
   if (before === undefined || !below) return after;
-  if (below.kind === 'reply' || above.seq !== undefined && above.seq === below.seq) return Math.max(after, before);
+  const aboveSeq = sourceSeq(above);
+  if (below.kind === 'reply' || aboveSeq !== undefined && aboveSeq === sourceSeq(below)) return Math.max(after, before);
   return after + before;
 }
 

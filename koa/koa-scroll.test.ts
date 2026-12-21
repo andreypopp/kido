@@ -1,24 +1,35 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { project, type View } from "./rows.ts";
+import { project } from "./rows.ts";
+import { encodeRows, userRow } from "./row-wire.ts";
+import { applyRows, createRowModel } from "./row-client.ts";
+import { present, type View } from "./page/transcript/view.ts";
 import { arrange, type Height, type Layout } from "./page/transcript/layout.ts";
 import { anchorAt, place, reduce, remember, scopeKey, scrollInitial, type Geometry, type Scope, type Scroll, type ScrollInput } from "./page/transcript/scroll.ts";
 import { markAnchor, resolveMark, walkMark } from './page/transcript/mark.ts';
 import { readable } from "./page/transcript/unread.ts";
 import { parseTopicId, type TopicId } from "./records.ts";
-import type { WireItem } from "./koa-records.ts";
+import type { RowScope, WireItem } from "./koa-records.ts";
 
 const topic = (value: string): TopicId => { const id = parseTopicId(value); assert.ok(id); return id; };
 const A = topic('aaaaaaaa');
 const spacing = { block: 10, compact: 2, title: 16, reply: 8, lead: 14 };
-const user = (seq: number): WireItem => ({ kind: 'user', seq, revision: 0, at: 0, final: true, text: 'question ' + seq, images: [], attachments: [] });
+const user = (seq: number): Extract<WireItem, { kind: 'user' }> => ({ kind: 'user', seq, revision: 0, at: 0, final: true, text: 'question ' + seq, images: [], attachments: [] });
 const reply = (seq: number, text = 'answer ' + seq): WireItem => ({ kind: 'assistant', seq, revision: 0, at: 0, final: true, stop: 'stop', error: '', blocks: [{ type: 'text', text }] });
 const agent: Scope = { view: 'v', sessionId: 's', type: 'view' };
 type World = { view: View; layout: Layout; heights: Map<string, Height> };
 function world(items: WireItem[], heights = new Map<string, Height>(), size: (key: string) => number = key => key.startsWith('u') ? 40 : 100): World {
-  const view = project({ items, queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), turn: undefined, job: false });
+  const view = rowView(items, { type: 'agent' });
   for (const row of view.rows) if (!heights.has(row.key)) heights.set(row.key, { px: size(row.key), exact: true });
   return { view, layout: arrange(view, heights, () => 50, spacing, () => false), heights };
+}
+function rowView(items: WireItem[], scope: RowScope, line?: number) {
+  const reference = project({ items, queue: { steering: [], followUp: [] }, scope, first: false, covered: 0, cards: [], line: undefined,
+    warnings: new Set(), turn: undefined, job: false });
+  const model = createRowModel(), encoded = encodeRows(reference, new Map(), 0);
+  applyRows(model, { type: 'reset', epoch: 'e', version: 0, through: items.at(-1)?.seq ?? -1,
+    lists: [{ scope, from: 0, more: false, rows: encoded.rows }], threads: [], work: [] });
+  return present(model, scope, { type: 'child', unread: new Set() }, [], line, () => undefined, { waiting: new Set(), users: new Map() }, undefined);
 }
 const viewport = 300, lead = 14;
 function geometry(w: World, top: number, extra: Partial<Geometry> = {}): Geometry {
@@ -31,8 +42,9 @@ const items = (count: number) => Array.from({ length: count }, (_, seq) => seq %
 test('the mark walks visible messages, skips work and steps through a tall message', () => {
   const w = world(items(4));
   const rows: View['rows'] = [w.view.rows[0],
-    { kind: 'run', key: 'run', seq: 0, owner: { kind: 'item', seq: 0 }, steps: [], summary: { failed: false, aborted: false }, refs: [] },
-    { kind: 'bash', key: 'bash', seq: 0 }, { kind: 'notice', key: 'notice', seq: 0 }, { kind: 'title', key: 'title', topic: A, unread: 0 },
+    { kind: 'run', key: 'run', seq: 0, parts: [], sends: [], summary: { failed: false, aborted: false } },
+    { kind: 'bash', key: 'bash', seq: 0, item: 0, at: 0, command: '', excludeFromContext: false, result: { output: { text: '', cut: 0 }, cancelled: false, truncated: false } },
+    { kind: 'notice', key: 'notice', seq: 0, item: 0, notice: { key: 'notice', at: 0, name: 'note', content: { type: 'text', text: '' } } }, { kind: 'title', key: 'title', topic: A, unread: 0 },
     { kind: 'reply', key: 'reply', topic: A }, { kind: 'unread', key: 'unread', seq: 0 }, { kind: 'ending', key: 'ending' }, ...w.view.rows.slice(1)];
   const view = { ...w.view, rows, index: new Map(rows.map((row, at) => [row.key, at])) };
   const layout = { tops: Float64Array.from([0, 30, 35, 40, 45, 50, 55, 60, 70, 120, 480]), heights: Float64Array.from([20, 5, 5, 5, 5, 5, 5, 5, 30, 350, 20]), total: 500 };
@@ -75,7 +87,7 @@ test('a waiting mark keeps its key on delivery and advances from its borrowed se
   const before = withRows([...w.view.rows, waiting, next]);
   const mark = { key: waiting.key, seq: 2 };
   assert.deepEqual(resolveMark(before, mark, before), mark);
-  assert.deepEqual(resolveMark(withRows([...w.view.rows, { kind: 'user', key: waiting.key, seq: 3 }, next]), mark, before), { ...mark, seq: 3 });
+  assert.deepEqual(resolveMark(withRows([...w.view.rows, { ...userRow(user(3)), key: waiting.key }, next]), mark, before), { ...mark, seq: 3 });
   assert.deepEqual(resolveMark(withRows([...w.view.rows, next]), mark, before), { key: next.key, seq: 2 });
   assert.equal(resolveMark(w.view, mark, before), undefined);
 });
@@ -357,7 +369,7 @@ test('switching away and back retains a pending send landing', () => {
 
 test('an anchor never names the unread line, live or saved', () => {
   const list = items(10).map(item => ({ ...item, topic: A }));
-  const view = project({ items: list, queue: { steering: [], followUp: [] }, scope: { type: 'topic', topic: A }, first: false, covered: 0, cards: [], line: 5, warnings: new Set(), turn: undefined, job: false });
+  const view = rowView(list, { type: 'topic', topic: A }, 5);
   const heights = new Map<string, Height>(view.rows.map(row => [row.key, { px: 40, exact: true }])), layout = arrange(view, heights, () => 40, spacing, () => false);
   const line = view.index.get('new') ?? -1;
   assert.ok(line >= 0);

@@ -24,7 +24,7 @@ import type { RootStatus } from "../webview/index.ts";
 
 import { complete, findFd } from "./koa-complete.ts";
 import { stepSegments, FOLD, lowered, matchesIn } from './page/find.ts';
-import { shownInTopic, type Source } from './runs.ts';
+import { shownInTopic } from './runs.ts';
 import { stepsForItem } from './steps.ts';
 import type { Step } from './koa-records.ts';
 import { piPackage } from "./koa-child.ts";
@@ -645,7 +645,17 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       async runs({ agent, valid }, value, signal) {
         const bad = () => { throw new Error('Invalid run address'); };
         const stale = () => { throw refuse('The transcript changed', { kind: 'stale' }); };
-        const { type, epoch } = value;
+        const { type, epoch } = value, feed = agent.view.feed;
+        if (epoch !== feed.epoch) return stale();
+        if (type === 'work') {
+          const { scope, keys } = value;
+          if (!scope || !Array.isArray(keys) || keys.some(key => typeof key !== 'string') || new Set(keys).size !== keys.length) return bad();
+          if (agent.parent ? scope.type !== 'agent' : scope.type !== 'session' && scope.type !== 'inbox'
+            && (scope.type !== 'topic' || !parseTopicId(scope.topic))) return bad();
+          const details = feed.workDetails(scope, keys);
+          if (!details || !valid() || epoch !== feed.epoch) return stale();
+          return { type, epoch, ...details };
+        }
         const state = agent.view.state;
         const selected = value.topic === 'all' ? 'all' : parseTopicId(value.topic);
         if (value.topic !== undefined && !selected) return bad();
@@ -660,8 +670,6 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           seen.add(key);
           refs.push({ seq: ref.seq, revision: ref.revision, part: ref.part });
         }
-        const feed = agent.view.feed;
-        if (epoch !== feed.epoch) return stale();
         const snapshot = agent.parent ? undefined : agent.view.topicsState();
         const topics = snapshot?.topics ?? [], aliases = new Map(snapshot?.merged);
         const resolve = (topic: NonNullable<ReturnType<typeof parseTopicId>>) => {
@@ -671,7 +679,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         const visibility = selected === 'all'
           ? type === 'details' ? undefined : new Set(topics.filter(topic => !topic.archived).map(topic => topic.id))
           : selected && resolve(selected);
-        const context = { owners: new Map<string, Source>(), fold: FOLD, cwd: displayPath(state.cwd, state.home), topicName: (id: NonNullable<ReturnType<typeof parseTopicId>>) => topics.find(topic => topic.id === resolve(id))?.name ?? 'New topic' };
+        const context = { fold: FOLD, cwd: displayPath(state.cwd, state.home), topicName: (id: NonNullable<ReturnType<typeof parseTopicId>>) => topics.find(topic => topic.id === resolve(id))?.name ?? 'New topic' };
         const counts: number[] = [], groups: { seq: number; text: string }[][] = [], details: { ref: Ref; steps: Step[] }[] = [];
         const needle = type === 'find' ? lowered(value.query) : '';
         const data = feed.iterateRuns(epoch, refs);

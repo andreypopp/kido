@@ -1,5 +1,5 @@
 import { rowAt, type Layout } from './layout.ts';
-import type { Row, View } from '../../rows.ts';
+import { sourceSeq, type Row, type View } from './view.ts';
 import type { Alignment, Anchor } from './scroll.ts';
 
 export type Mark = Pick<Anchor, 'key' | 'seq'>;
@@ -9,29 +9,30 @@ export const isMarkStop = (row: Row) => row.kind === 'user' || row.kind === 'tex
   || row.kind === 'local-user' || row.kind === 'reply';
 export function markOf(view: View, at: number): Mark {
   const row = view.rows[at];
-  while (at > 0 && view.rows[at].seq === undefined) at--;
-  return { key: row.key, seq: view.rows[at].seq };
+  while (at > 0 && sourceSeq(view.rows[at]) === undefined) at--;
+  return { key: row.key, seq: sourceSeq(view.rows[at]) };
 }
 
 export function resolveMark(view: View, mark: Mark, prior: View): Mark | undefined {
   const at = view.index.get(mark.key);
   if (at !== undefined && isMarkStop(view.rows[at])) return markOf(view, at);
   const old = prior.index.get(mark.key);
-  const borrowed = old !== undefined && prior.rows[old].seq === undefined, seq = mark.seq;
+  const borrowed = old !== undefined && sourceSeq(prior.rows[old]) === undefined, seq = mark.seq;
   let start = 0;
   if (borrowed) {
     let before = old - 1;
-    while (before >= 0 && prior.rows[before].seq === undefined) before--;
+    while (before >= 0 && sourceSeq(prior.rows[before]) === undefined) before--;
     const point = before < 0 ? undefined : view.index.get(prior.rows[before].key);
     if (point !== undefined) start = point + 1;
     else if (seq !== undefined) {
-      start = view.rows.findIndex(row => row.seq !== undefined && row.seq > seq);
+      start = view.rows.findIndex(row => (sourceSeq(row) ?? -Infinity) > seq);
       if (start < 0) return;
     }
   }
   for (let next = start; next < view.rows.length; next++) {
     const row = view.rows[next];
-    if (isMarkStop(row) && (seq === undefined || borrowed || row.seq !== undefined && row.seq >= seq)) return markOf(view, next);
+    const source = sourceSeq(row);
+    if (isMarkStop(row) && (seq === undefined || borrowed || source !== undefined && source >= seq)) return markOf(view, next);
   }
 }
 
