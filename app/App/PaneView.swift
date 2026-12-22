@@ -45,7 +45,7 @@ struct SurfaceGeometry {
 }
 
 final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValidation {
-    func validateMenuItem(_ item: NSMenuItem) -> Bool { acceptsKeyInput && canPerformMenuItem(item) }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool { acceptsKeyInput && !isHiddenOrHasHiddenAncestor && canPerformMenuItem(item) }
 
     func canPerformMenuItem(_ item: NSMenuItem) -> Bool {
         guard CommandScope(item).isAvailable else { return false }

@@ -424,10 +424,10 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func renderBrowser(focused: Bool) {
-        placeholder.cancel()
-        placeholder.isHidden = true
         browser.isHidden = false
         if focused { window?.makeFirstResponder(browser) }
+        placeholder.cancel()
+        placeholder.isHidden = true
     }
 
     private func updateLoadingDeadline() {

@@ -651,7 +651,7 @@ import PaneGeometry
         let web = view.browser
         let placeholder = try XCTUnwrap(view.subviews.compactMap { $0 as? PagePlaceholder }.first)
         let spinner = try XCTUnwrap(placeholder.subviews.compactMap { $0 as? NSProgressIndicator }.first)
-        XCTAssertTrue(window.makeFirstResponder(web))
+        XCTAssertTrue(window.makeFirstResponder(pane.inputResponder))
         _ = try await webviewJS(web, "window.retainedDemo = 'unchanged'")
         let started = ProcessInfo.processInfo.systemUptime
         view.update(path: "/", serving: false)
@@ -688,7 +688,7 @@ import PaneGeometry
         for dark in [false, true] {
             if dark { try await darken() }
             try client?.select(KO_SELECT_PANE, pane.pane)
-            window.makeFirstResponder(web)
+            window.makeFirstResponder(pane.inputResponder)
             try await presented()
             try await wait("page has focused paper") { !pane.shiftedBackground }
             let focused = String(decoding: try JSONEncoder().encode(WebviewTheme.data(pane).theme["--ko-bg"]), as: UTF8.self)
@@ -840,7 +840,7 @@ import PaneGeometry
     func testWebviewFontBinding() async throws {
         let pane = try await webviewStart()
         let web = try XCTUnwrap(pane.webviewView?.browser)
-        window.makeFirstResponder(web)
+        window.makeFirstResponder(pane.inputResponder)
         XCTAssertTrue(pane.webviewFocused)
         let before = pane.font
         let steps: [(String, UInt16, NSEvent.ModifierFlags, Float)] = [
@@ -1064,7 +1064,7 @@ import PaneGeometry
         let pane = try XCTUnwrap(terminal?.displayedPanes.first)
         try await wait("webview loaded") { pane.webviewView?.browser.isLoading == false && pane.webviewView?.browser.url != nil }
         let web = try XCTUnwrap(pane.webviewView?.browser)
-        window.makeFirstResponder(web)
+        window.makeFirstResponder(pane.inputResponder)
         _ = try await webviewJS(web, "(()=>{document.body.tabIndex=0;document.body.focus();window.blockInterrupt=true;window.interruptKeys=0;document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='c'){window.interruptKeys++;if(window.blockInterrupt)e.preventDefault()}});return true})()")
         for blocked in [true, false] {
             let keys = pane.visualKeyEvents, releases = pane.visualKeyUps
@@ -1103,7 +1103,7 @@ import PaneGeometry
         let web = try XCTUnwrap(pane.webviewView?.browser)
         XCTAssertEqual(web.configuration.writingToolsBehavior, .none)
         try await webviewUntil(web, "document.querySelector('input') !== null")
-        window.makeFirstResponder(web)
+        window.makeFirstResponder(pane.inputResponder)
         _ = try await webviewJS(web, "(()=>{const editor=document.createElement('textarea');document.body.append(editor);editor.focus();return true})()")
         let selector = NSSelectorFromString("allowsWritingToolsAffordance")
         // Call WebKit's getter to confirm the same editor state triggers https://bugs.webkit.org/show_bug.cgi?id=327446

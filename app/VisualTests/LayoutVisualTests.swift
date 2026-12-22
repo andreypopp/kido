@@ -168,7 +168,7 @@ import XCTest
         if viaPage { try await wait("the page", within: 15) { first.webviewView?.browser.isLoading == false && first.webviewView?.browser.url != nil } }
         activate()
         owner.window.makeKeyAndOrderFront(nil)
-        owner.window.makeFirstResponder(first.webviewView?.browser ?? first)
+        owner.window.makeFirstResponder(first.inputResponder)
         if viaPage, let position = owner.projection.placements[float] {
             owner.perform(.jump(position))
         } else {

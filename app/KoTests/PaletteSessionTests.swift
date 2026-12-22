@@ -52,6 +52,23 @@ import XCTest
         XCTAssertNotNil(row.check())
     }
 
+    func testPaletteCloseFocusesThePaneSelectedWhileItWasOpen() throws {
+        let dir = try serverWithWindows([2])
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        let owner = try XCTUnwrap(app.open(.local, start: false))
+        defer { app.closePalette(); app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        owner.connection.testServerDir = dir
+        owner.start()
+        wait("the first pane has the focus") { PaneView.owner(owner.window.firstResponder)?.pane == PaneID(number: 1) }
+        app.togglePalette()
+        try XCTUnwrap(owner.testClient).select(KO_SELECT_PANE, PaneID(number: 2))
+        wait("the second pane is selected") { owner.testModel?.selection.pane == PaneID(number: 2) }
+        app.closePalette()
+        XCTAssertEqual(PaneView.owner(owner.window.firstResponder)?.pane, PaneID(number: 2))
+    }
+
     func testMovePaneWindowAndPlaceSteps() throws {
         let dir = try serverWithWindows([2, 1, 2])
         let board = NSPasteboard(name: .init(UUID().uuidString))

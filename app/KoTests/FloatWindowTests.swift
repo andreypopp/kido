@@ -41,21 +41,6 @@ import XCTest
         return (owner, try XCTUnwrap(owner.testClient))
     }
 
-    private func waitAsync(_ description: String, _ predicate: @escaping @MainActor () -> Bool) async {
-        let done = expectation(description: description)
-        var finished = false
-        func finish() { if !finished { finished = true; done.fulfill() } }
-        @MainActor func poll() {
-            if finished { return }
-            if predicate() { finish() } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.002) { poll() } }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-            if !finished { if !predicate() { XCTFail("Timed out: \(description)") }; finish() }
-        }
-        poll()
-        await fulfillment(of: [done], timeout: 6)
-    }
-
     private func floats(_ client: KoClient) -> [KoSchema.Float] {
         (try? client.model())?.layout.layout.openSessions.first?.floats ?? []
     }
@@ -234,6 +219,30 @@ import XCTest
         await waitAsync("the main window's focus regains input and is key") {
             owner.testModel?.selection.pane == first && owner.window.isKeyWindow && owner.window.firstResponder === pane.inputResponder
         }
+    }
+
+    func testSidebarCommandsNameTheSelectedFloat() throws {
+        let (owner, client) = try shown(twoFloats)
+        owner.sidebar.focusSidebar(nil)
+        for id in [PaneID(number: 2), PaneID(number: 1)] {
+            try client.select(KO_SELECT_PANE, id)
+            wait("\(id) is selected") { owner.testModel?.selection.pane == id }
+            XCTAssertTrue(owner.sidebar.list.containsFocus)
+            XCTAssertEqual(owner.sidebar.list.commandTarget()?.pane, id)
+        }
+    }
+
+    func testSidebarCommandsNameNoPaneForAFloatOfAnotherWindow() throws {
+        let (owner, _) = try shown(twoFloats)
+        let other = privateOwner(host: .local, connection: owner.connection, runtime: owner.runtime, start: false)
+        addTeardownBlock { @MainActor in other.close() }
+        other.start()
+        wait("the second window connects") { other.testBanner.isHidden && other.testSession?.activePane != nil }
+        WindowOwner.reconcileFloats([owner, other])
+        XCTAssertEqual(other.sidebar.list.commandTarget()?.pane, PaneID(number: 1))
+        try XCTUnwrap(other.testClient).select(KO_SELECT_PANE, PaneID(number: 2))
+        wait("the second window selects the float") { other.testModel?.selection.pane == PaneID(number: 2) }
+        XCTAssertNil(other.sidebar.list.commandTarget())
     }
 
     func testFloatAgainRestoresTheLastFrameAndCellSize() throws {

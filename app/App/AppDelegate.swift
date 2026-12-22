@@ -1448,9 +1448,11 @@ import SidebarFeed
     private func restorePanelFocus(_ saved: (owner: WindowOwner, responder: NSResponder?)? = nil) {
         guard let focus = saved ?? paletteFocus, focus.owner.alive else { return }
         if !background { focus.owner.window.makeKeyAndOrderFront(nil) }
-        if let view = focus.responder as? NSView, let host = view.window, focus.owner.owns(host), !view.isHiddenOrHasHiddenAncestor {
+        let pane = PaneView.owner(focus.responder)
+        if let view = focus.responder as? NSView, let host = view.window, focus.owner.owns(host), !view.isHiddenOrHasHiddenAncestor,
+           pane == nil || pane === focus.owner.selectedPane {
             if !background { host.makeKey() }
-            Sidebar.grantFocus(in: focus.owner.window) { host.makeFirstResponder(view) }
+            Sidebar.grantFocus(in: focus.owner.window) { if !host.makeFirstResponder(view) { focus.owner.focusSelected() } }
         } else { focus.owner.focusSelected() }
     }
     @objc private func quitItem() { quit("the Quit menu item") }

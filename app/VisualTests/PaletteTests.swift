@@ -1466,13 +1466,18 @@ import PaneGeometry
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init("palette-" + UUID().uuidString))))
         let app = AppDelegate(runtime: runtime)
         let owner = try XCTUnwrap(app.open(.local, start: false))
-        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 0), font: 13, input: { _ in }))
-        owner.sidebar.content.addSubview(pane)
+        let dir = try koServerDir()
+        _ = try await KoServer.launch(dir: dir)
+        try await koPut(dir, #"[{"name":"main","windows":[{"name":"w","tree":\#(koPane())}]}]"#)
+        owner.connection.testServerDir = dir
+        owner.start()
+        try await wait("the pane is shown") { owner.testBanner.isHidden && owner.testSession?.activePane != nil }
+        let pane = try XCTUnwrap(owner.testSession?.activePane)
         let previous = NSApp.mainMenu, delegate = NSApp.delegate
         NSApp.mainMenu = app.mainMenu()
         NSApp.delegate = app
         defer {
-            app.closePalette(); pane.dispose(); pane.removeFromSuperview(); owner.close()
+            app.closePalette(); owner.close()
             NSApp.mainMenu = previous; NSApp.delegate = delegate
         }
         for modifiers: NSEvent.ModifierFlags in [.command, [.command, .shift]] {

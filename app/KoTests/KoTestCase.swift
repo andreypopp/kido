@@ -50,6 +50,21 @@ final class Recorder {
         }
     }
 
+    func waitAsync(_ description: String, _ predicate: @escaping @MainActor () -> Bool) async {
+        let done = expectation(description: description)
+        var finished = false
+        func finish() { if !finished { finished = true; done.fulfill() } }
+        @MainActor func poll() {
+            if finished { return }
+            if predicate() { finish() } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.002) { poll() } }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            if !finished { if !predicate() { XCTFail("Timed out: \(description)") }; finish() }
+        }
+        poll()
+        await fulfillment(of: [done], timeout: 6)
+    }
+
     func ownerCaughtUp(_ owner: WindowOwner, _ client: KoClient) {
         wait("the owner has installed the client's layout and selection") {
             guard let model = owner.testModel, let theirs = try? client.model() else { return false }

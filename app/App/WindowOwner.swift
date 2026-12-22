@@ -124,6 +124,14 @@ class OwnerWindow: NSWindow {
     // responder, through this method.
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         if !Sidebar.allowsFirstResponder(responder, in: self) { return false }
+        if let pane = PaneView.owner(responder) {
+            if pane.isHiddenOrHasHiddenAncestor {
+                note("focus refused pane=\(pane.pane) hidden")
+                return false
+            }
+            // WebKit asks for its web view when a page's script focuses an element.
+            if nested == 0, let browser = pane.webviewView?.browser, responder === browser, !pane.webviewFocused { return false }
+        }
         let old = firstResponder, owner = PaneView.owner(old)
         nested += 1
         let accepted = super.makeFirstResponder(responder)
@@ -639,7 +647,7 @@ private class AlertEscape: NSView {
         }
         sidebar.list.releaseFocus = { [weak self] in self?.perform(.releaseSideFocus, focus: .pane) }
         sidebar.list.onIntent = { [weak self] in self?.cancelInitialFocus(); self?.supersedeIntent() }
-        sidebar.list.commandTarget = { [weak self] in self?.session?.activePane }
+        sidebar.list.commandTarget = { [weak self] in self?.selectedPane }
         sidebar.list.runtimeSection.start = { [weak self] in self?.startRuntime($0) }
         sidebar.list.runtimeSection.stop = { [weak self] in self?.shutDownRuntime($0) }
         sidebar.list.runtimeSection.open = { [weak self] key in
@@ -2096,7 +2104,7 @@ private class AlertEscape: NSView {
                 if let source, source != shownWindow { showWindow(source) }
                 return
             }
-            guard let pane = selectedPane(by: edit, edited), let location = edited.snapshot.layout.locate(pane) else { return }
+            guard let pane = Kido.selectedPane(by: edit, edited), let location = edited.snapshot.layout.locate(pane) else { return }
             let window: WindowID?
             switch location.place {
             case .tiled(let tiled): window = tiled.id
@@ -2322,6 +2330,7 @@ private class AlertEscape: NSView {
             Task { [weak self] in
                 do {
                     let posted = try await connection.closeRoot(destination, pane: pane)
+                    note("close message sent pane=\(pane)")
                     connection.finishClose(key, id: intent, state: posted.state)
                 } catch {
                     if (error as? KoError)?.code == KO_ERR_REFUSED {
@@ -2575,9 +2584,12 @@ private class AlertEscape: NSView {
             }
             focusTarget = nil
         }
-        if let selected = koModel?.selection.pane, session?.pane(selected)?.window is FloatWindow {
-            session?.focusPane(selected)
-        } else { session?.focusActive() }
+        if let selectedPane, selectedPane.window is FloatWindow { session?.focusPane(selectedPane.pane) } else { session?.focusActive() }
+    }
+
+    var selectedPane: PaneView? {
+        guard let koModel, let selected = koModel.selection.pane, case .float? = koModel.layout.layout.locate(selected)?.place else { return session?.activePane }
+        return session?.pane(selected).flatMap { $0.window is FloatWindow ? $0 : nil }
     }
 
 

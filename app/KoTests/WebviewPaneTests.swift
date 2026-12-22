@@ -85,17 +85,16 @@ import XCTest
         try check(view.browser, dir, chrome)
     }
 
-    private func webviewOwner(split: Bool = false) throws -> WindowOwner {
+    private func webviewOwner(page: String = "<body>Ready</body>", layout: (_ page: String, _ terminal: String) -> String = { page, _ in #""windows":[{"tree":\#(page)}]"# }) throws -> WindowOwner {
         let dir = try stateDir(), socket = dir + "/document.sock"
-        let document = try DocumentServer(path: socket, reply: .success)
+        let document = try DocumentServer(path: socket, reply: .success, page: page)
         try document.start()
         addTeardownBlock { document.stop() }
         _ = try server(at: dir)
         let argv = try String(decoding: JSONEncoder().encode([tools.ko, "webview", "serve", "--socket", socket]), as: UTF8.self)
         let page = #"{"pane":{"new":{"command":{"type":"page","argv":\#(argv)}}}}"#
         let terminal = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#
-        let tree = split ? #"{"split":"v","children":[\#(page),\#(terminal)]}"# : page
-        try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[{"tree":\#(tree)}]}]}}"#, dir: dir)
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages",\#(layout(page, terminal))}]}}"#, dir: dir)
         let board = NSPasteboard(name: .init(UUID().uuidString))
         let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
         owner.connection.testServerDir = dir
@@ -103,6 +102,9 @@ import XCTest
         owner.start()
         return owner
     }
+
+    private let split = { (page: String, terminal: String) in #""windows":[{"tree":{"split":"v","children":[\#(page),\#(terminal)]}}]"# }
+    private let focusingPage = "<input><script>const input = document.querySelector('input'); input.focus(); window.focus(); addEventListener('load', () => input.focus())</script>"
 
     private func pageLoaded(_ owner: WindowOwner) -> Bool {
         guard let browser = owner.testSession?.pane(PaneID(number: 1))?.webviewView?.browser else { return false }
@@ -128,8 +130,7 @@ import XCTest
             wait("the page selection completes") { owner.testModel?.selection.pane == original && owner.testNavigationIdle }
             main.testInput(true)
             let pane = try XCTUnwrap(session.pane(original))
-            let browser = try XCTUnwrap(pane.webviewView?.browser)
-            XCTAssertTrue(main.makeFirstResponder(browser))
+            XCTAssertTrue(main.makeFirstResponder(pane.inputResponder))
             XCTAssertTrue(OwnerWindow.focusedPane === pane)
             let selected = owner.testSelectedEvents
             if key == "+" {
@@ -157,6 +158,95 @@ import XCTest
             XCTAssertTrue(owner.sidebar.list.visualRows.contains { $0.focused && $0.target?.pane == terminal.pane },
                           "\(key): the sidebar marks the new terminal as selected")
         }
+    }
+
+    private func makeKey(_ owner: WindowOwner) async throws -> OwnerWindow {
+        let window = try XCTUnwrap(owner.window as? OwnerWindow)
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        addTeardownBlock { @MainActor in NSApp.setActivationPolicy(policy) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        await waitAsync("the page loads in the key window") { self.pageLoaded(owner) && NSApp.keyWindow === window }
+        return window
+    }
+
+    private func jump(_ owner: WindowOwner, to pane: PaneID) async throws -> PaneView {
+        owner.perform(.jump(try XCTUnwrap(owner.projection.placements[pane])))
+        await waitAsync("\(pane) has the focus") {
+            owner.testNavigationIdle && owner.testModel?.selection.pane == pane && PaneView.owner(owner.window.firstResponder)?.pane == pane
+        }
+        return try XCTUnwrap(owner.testSession?.pane(pane))
+    }
+
+    private func reload(_ page: PaneView) async throws {
+        let view = try XCTUnwrap(page.webviewView), documents = view.visualDocuments
+        page.reloadPage()
+        await waitAsync("the page reloads") { view.visualDocuments > documents }
+        let active = try await view.browser.evaluateJavaScript("document.activeElement.tagName") as? String
+        XCTAssertEqual(active, "INPUT", "the page's script focused its input")
+    }
+
+    private func key(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], in window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                       context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+    }
+
+    func testHiddenPageScriptDoesNotTakeFocusOrCommands() async throws {
+        let owner = try webviewOwner(page: focusingPage, layout: { page, terminal in #""windows":[{"tree":\#(page)},{"tree":\#(terminal)}]"# })
+        let window = try await makeKey(owner)
+        let session = try XCTUnwrap(owner.testSession), page = PaneID(number: 1), terminal = PaneID(number: 2)
+        let pagePane = try XCTUnwrap(session.pane(page))
+        _ = try await jump(owner, to: terminal)
+        XCTAssertTrue(pagePane.isHiddenOrHasHiddenAncestor)
+        let menu = NSApp.mainMenu
+        NSApp.mainMenu = AppDelegate(runtime: owner.runtime).mainMenu()
+        defer { NSApp.mainMenu = menu }
+        var closed: [PaneID] = []
+        session.paneCommand = { command, pane in if case .close = command { closed.append(pane) } }
+        let close = try key("w", 13, .command, in: window)
+        func named() -> [PaneID?] {
+            closed = []
+            XCTAssertTrue(window.performKeyEquivalent(with: close))
+            return [PaneView.owner(window.firstResponder)?.pane, session.activePane?.pane,
+                    owner.sidebar.list.visualRows.first { $0.focused }?.target?.pane] + closed
+        }
+        try await reload(pagePane)
+        XCTAssertEqual(named(), Array(repeating: terminal, count: 4), "first responder, shown window, sidebar row and Close Pane after the reload")
+        owner.perform(.jump(try XCTUnwrap(owner.projection.placements[page])))
+        XCTAssertEqual(named(), Array(repeating: terminal, count: 4), "before the server answers the selection")
+        var answered: [PaneID?] = []
+        await waitAsync("the server answers the selection") {
+            guard owner.testModel?.selection.pane == page else { return false }
+            answered = named()
+            return true
+        }
+        XCTAssertEqual(answered, Array(repeating: page, count: 4), "in the turn of the answer")
+        let browser = try XCTUnwrap(pagePane.webviewView?.browser)
+        XCTAssertTrue(window.firstResponder === browser)
+        window.sendEvent(try key("x", 7, in: window))
+        var typed: String?
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while typed != "x", Date() < deadline { typed = try await browser.evaluateJavaScript("document.activeElement.value") as? String }
+        XCTAssertEqual(typed, "x", "the input that the hidden page focused gets the keys")
+    }
+
+    func testShownPageTakesFocusFromAClickAndNotFromItsScript() async throws {
+        let owner = try webviewOwner(page: focusingPage, layout: split)
+        let window = try await makeKey(owner)
+        let page = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 1)))
+        let terminal = try await jump(owner, to: PaneID(number: 2))
+        XCTAssertFalse(page.isHiddenOrHasHiddenAncestor)
+        try await reload(page)
+        XCTAssertTrue(window.firstResponder === terminal, "the page's script does not take the focus")
+        let browser = try XCTUnwrap(page.webviewView?.browser)
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: browser.convert(NSPoint(x: browser.bounds.midX, y: browser.bounds.midY), to: nil),
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        _ = page.visualEventMonitor?(click)
+        XCTAssertTrue(window.firstResponder === browser)
+        await waitAsync("the click selects the page") { owner.testNavigationIdle && owner.testModel?.selection.pane == page.pane }
+        try await reload(page)
+        XCTAssertTrue(window.firstResponder === browser, "a page that has the focus keeps it through its reload")
     }
 
     private var contextMenuOpened: XCTestExpectation?
@@ -194,7 +284,7 @@ import XCTest
     private func checkWebviewContextMenu(menuKey: Bool) async throws {
         contextMenuKey = menuKey
         contextMenuTookKey = false
-        let owner = try webviewOwner(split: true)
+        let owner = try webviewOwner(layout: split)
         let window = try XCTUnwrap(owner.window as? OwnerWindow)
         let policy = NSApp.activationPolicy()
         NSApp.setActivationPolicy(.regular)
@@ -208,7 +298,7 @@ import XCTest
         let page = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 1)))
         let browser = try XCTUnwrap(page.webviewView?.browser)
         let terminal = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 2)))
-        XCTAssertTrue(window.makeFirstResponder(browser))
+        XCTAssertTrue(window.makeFirstResponder(page.inputResponder))
         XCTAssertTrue(OwnerWindow.keyWindow === window)
         _ = try await browser.evaluateJavaScript("""
             document.body.style.margin = '0';
@@ -700,8 +790,10 @@ private final class DocumentServer: @unchecked Sendable {
     var reply: Reply { get { queue.sync { response } } set { queue.sync { response = newValue } } }
     var requests: Int { queue.sync { count } }
     var heldCount: Int { queue.sync { held.count } }
-    init(path: String, reply: Reply) throws {
+    private let page: String
+    init(path: String, reply: Reply, page: String = "<body>Ready</body>") throws {
         response = reply
+        self.page = page
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .unix(path: path)
         listener = try NWListener(using: parameters)
@@ -735,7 +827,7 @@ private final class DocumentServer: @unchecked Sendable {
         case .held: held.append(connection)
         case .http, .transport, .success:
             let status = reply == .http ? "502 Bad Gateway" : "200 OK"
-            let body = reply == .http ? "{\"kind\":\"io\"}" : reply == .transport ? "<body>Partial" : "<body>Ready</body>"
+            let body = reply == .http ? "{\"kind\":\"io\"}" : reply == .transport ? "<body>Partial" : page
             let length = body.utf8.count + (reply == .transport ? 100 : 0)
             let bytes = Data("HTTP/1.1 \(status)\r\nContent-Type: text/html\r\nContent-Length: \(length)\r\nConnection: close\r\n\r\n\(body)".utf8)
             connection.send(content: bytes, completion: .contentProcessed { _ in connection.cancel() })

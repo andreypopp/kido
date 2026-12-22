@@ -147,8 +147,8 @@ import WebKit
             try await wait("B webview") {
                 self.selected(owner) == windows[1].focus && owner.testSession?.activePane?.webviewView?.browser.isLoading == false && owner.testSession?.activePane?.webviewView?.browser.url != nil
             }
-            let web = try XCTUnwrap(owner.testSession?.activePane?.webviewView?.browser)
-            XCTAssertTrue(owner.window.makeFirstResponder(web))
+            let page = try XCTUnwrap(owner.testSession?.activePane)
+            XCTAssertTrue(owner.window.makeFirstResponder(page.inputResponder))
             XCTAssertTrue(owner.canGo(.back))
             if input == "menu" {
                 let shell = try XCTUnwrap(NSApp.mainMenu?.items.first { $0.title == "Shell" }?.submenu)

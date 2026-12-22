@@ -470,7 +470,9 @@ an outage that the user saw a while ago left no trace (2026-11-06).
 The lines that are always written record changes, never each key: a
 `/client` welcome (fresh or resume) and loss, each view's restore,
 link up, link loss and close with its message, each selection sent and
-received, each first-responder change of a pane, each change of a
+received, each first-responder change of a pane, each focus request
+refused because its pane is hidden, each close message sent to a
+pane's program, each change of a
 pane's alternate screen, the system's sleep and wake, the screens'
 sleep and wake, the session's resign and activation, and the screen
 lock and unlock (the distributed notifications
@@ -1549,10 +1551,32 @@ no pane takes typing. A window that becomes key while the session
 applies a server change (a closing key float hands key to its main
 window) selects nothing: the server's selection wins over the stale
 responder. The palette's dismissal restores its saved
-responder only while that view is visible, else the selected pane, as
-after a jump. The connection banner clears the first responder when it
+responder only while that view is visible and, when it belongs to a
+pane, that pane is still the selected one; else the selected pane gets
+the focus, as after a jump. The connection banner clears the first responder when it
 shows; when a connection is ready and the banner was showing, the
 selected pane gets the focus again in the same way.
+
+Only a user action or a selection moves the focus between panes.
+`OwnerWindow.makeFirstResponder`, which every focus change passes, holds
+two rules, so no caller checks them. A pane that is not shown (its ko
+window is hidden, or another pane is zoomed) never becomes first
+responder. A page does not take the focus from its script: when a script
+focuses an element, WebKit asks the window for its web view, also for a
+hidden page, and Koa's page does this at each load. The app itself
+always asks for the pane's `inputResponder`, which passes the focus on
+to the web view, so a direct request for the web view of a page without
+the focus comes from WebKit and is refused. The page keeps its
+`document.activeElement`, so the composer that it focused gets the keys
+when the user selects the pane. A page that has the focus keeps it
+through its own reload.
+
+A pane command acts on the first responder's pane, and in sidebar focus
+on the selected pane, a float too. Between the press of a key that
+selects another window and the server's `selected` answer, the shown
+window, the focused row and the first responder all still name the old
+pane, so a command in that time acts on the pane that the user sees; the
+answer changes all three in one run-loop turn.
 
 One click on a pane in a window that is not key, or in an inactive app,
 activates the window and focuses that pane, as in Ghostty's own app
@@ -3439,7 +3463,9 @@ select, and Escape releases side focus and returns to the pane, also
 without a connection. While the table is first responder, docked or
 floating, a pane menu command (Command-W, Command-T, the splits, pane
 selection, zoom) first leaves the sidebar as Escape does and then acts on
-the active pane, as it would without sidebar focus; the menu's
+the selected pane (`WindowOwner.selectedPane`: a float, else the active
+pane), as it would without sidebar focus. When the selected float is in
+another Kido window, the command is not available. The menu's
 nil-target action otherwise finds no responder there. Right and Left
 open and fold a row with a fold mark and do nothing on another row ([Folded
 children](#folded-children)). Down from the last pane row goes to the Runtimes header when the
