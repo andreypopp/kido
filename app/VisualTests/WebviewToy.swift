@@ -1,6 +1,5 @@
 import Foundation
 import Network
-import CryptoKit
 
 final class WebviewToy: @unchecked Sendable {
     private let listener: NWListener
@@ -176,14 +175,11 @@ final class WebviewToy: @unchecked Sendable {
                 body(connection, Data(data[end.upperBound...]), length)
                 return
             }
-            if let key = text.components(separatedBy: "\r\n").first(where: { $0.lowercased().hasPrefix("sec-websocket-key:") })?.split(separator: ":", maxSplits: 1).last {
+            if let response = webSocketUpgrade(text) {
                 if text.hasPrefix("GET /delayed ") { delayed.append(connection); return }
                 opened.insert(ObjectIdentifier(connection))
-                let input = key.trimmingCharacters(in: .whitespaces) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-                let accept = Data(Insecure.SHA1.hash(data: Data(input.utf8))).base64EncodedString()
-                let response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
                 let remainder = Data(data[end.upperBound...])
-                connection.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] error in
+                connection.send(content: response, completion: .contentProcessed { [weak self] error in
                     if error == nil { self?.frame(connection, remainder) }
                 })
             } else {

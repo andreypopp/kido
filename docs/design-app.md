@@ -2336,7 +2336,7 @@ what differs for a pane with no terminal.
 pane, below the copy label and the find bar, over the pane's whole
 bounds. The surface keeps its view and its feed under the page, so
 `leave` shows current terminal content with no snapshot. The owner's
-hello declares `webview` as `show` when `app.webview.enabled` is on,
+hello declares `webview` as `inspect` when `app.webview.enabled` is on,
 else `none`; a reload that changes `enabled`
 reconnects the owner, so the server's `supported` stays true only while a
 client shows pages. With `enabled: false` a pane in webview mode shows its
@@ -2556,7 +2556,8 @@ are never under the page. The page does not keep the terminal's cell
 grid: the grid's remainder at the chrome's edges would show as an empty
 strip beside the page. A focus change does not resize the page.
 Edit → Reload Page (⌘R) reloads the focused pane's page; it is enabled
-only while the pane shows a page.
+only while the pane shows a page. Edit → Resume Page is enabled only while
+the focused pane's page is paused ("Page inspection").
 
 **Find.** Command-F opens the pane's find bar, which drives
 `WKWebView.find(_:configuration:)` with wrapping. `WKFindResult` gives
@@ -2677,6 +2678,128 @@ Option alternate of Close Pane (Option-Command-W), a palette entry
 and an Option-click on a close control. It always asks, because the
 program can hold a draft that the app cannot see, then sends the
 delete.
+
+### Page inspection
+
+The app answers the asks of an agent for a page view (protocol.md,
+section 19; the design is in
+[design-webview.md](design-webview.md#page-inspection)). Every ask is
+answered: there is no consent and no setting.
+
+**The report.** `WebviewPaneView.pageView` derives the view from the
+document, the browser's size, the background and the pause, and
+`SessionView.reportPages` sends what differs from its last report,
+once in a turn of the main queue. The size is the browser's, cut to
+whole points, as WebKit cuts its viewport. A Welcome makes the app
+report every view again.
+
+**An answer** (`app/App/PageAnswer.swift`) is one connection for one
+ask. It sends `ready` when the page has loaded or failed, or 5 s after
+the connection opened, and when the inspector answered or was refused.
+A picture is made whole before `ready`, because the server ends one
+that makes no progress: `takeSnapshot` over the pane's paper, which
+the web view itself does not paint, at 1 pixel for each point. It is
+public API, so it works in a pause, beside a session and with no
+inspector. The messages for the caller wait in the answer while the
+core refuses them. More than 64 MiB of them, or of messages on their
+way to WebKit, end the session with 1009, which bounds a flood.
+
+**The inspector** (`app/App/PageInspector.swift`) is WebKit's private
+`_WKInspector`, and only that file names its selectors. The app tests
+each selector at its start and writes one log line. When one is
+missing, or the front end does not answer in 2 s, `ready` says that
+the inspector is not available in this macOS, and why; the list and
+the picture still work. After `connect`, a document-start script in
+the inspector's own web view stops WebKit's front end, which docks
+itself into the page at a pause, and keeps only its channel. WebKit
+sends its first messages, the page's target included, before the
+script reports that it is ready. The script reads a message only when
+it starts as one that starts or ends a pause.
+
+- WebKit gives an inspector only to a view that had developer extras
+  at its start, so each page view has them. They add Inspect Element
+  to the page's menu; the app removes it unless `app.webview.inspector`
+  is on, and always while a session is open.
+- The user's own Web Inspector is the same inspector. While it is
+  open, `ready` says so, and the app leaves it alone.
+- After the page's process dies, WebKit sends nothing, `isConnected`
+  stays true, and a close does nothing until the page has its next
+  process. So the app loads the page first and then ends the session,
+  and an attach first closes a connection that is still open.
+- `connect` opens the front end in WebKit's reply, and a close before
+  it does not stop that. A session that ends in this time keeps the
+  script until the front end answers and closes then; else WebKit
+  would open its own inspector at the user's page.
+- The page's process answers a close with one more close. A session
+  that connected before that answer would lose WebKit's order to keep
+  its inspector hidden, and WebKit would dock it into the user's page.
+  So the next session waits until the page's process has answered a
+  script that the app sent after the close, also in the case above.
+  The wait is part of that session's 2 s.
+
+**A pause** has one state machine (`app/App/PagePause.swift`). The
+look, the times and the places are in
+`app/design/page-panes/NOTES.md`, "A paused page".
+
+- *The shield.* WebKit does not hold the input of a paused page. In a
+  pause outside an input event it applies the default actions at once
+  and tells the page nothing: a click moves the focus, and a key or a
+  paste changes the field with no `input` event. In a pause inside a
+  click it delivers later clicks after the resume. So from the moment
+  the app knows of the pause until the page runs, a view over the
+  browser takes the mouse and the drops, and the browser drops keys,
+  text and the edit commands. The browser stays first responder, so
+  no focus rule changes. The wash is this view's fill.
+- *The user outranks the agent.* Resume, find, Command-O, a pick of a
+  record and a close of the pane end the session with `resumed`, then
+  run once when the page runs (`WebviewPaneView.whenRunning`), also
+  when its view goes first. A session that pauses the page in that
+  time ends too. The page
+  runs up to about 250 ms after the close of its inspector, and WebKit
+  refuses scripts until then; the app waits at most 1 s. A reload ends
+  the pause and keeps the session.
+- *The app's own scripts.* WebKit refuses them in a pause. The theme
+  and the events of the page's WebSockets go through one ordered queue
+  while a session is open or the page is paused, and it waits for the
+  end of the pause. In a pause, a socket that has more than 256 events
+  or 1 MiB in it closes with 1006, as in the shim. A page that runs
+  has no such bound.
+- *A look* that pauses the page ends at once with `paused`. The end of
+  the window's connection ends every session, so no pause outlives it.
+
+**A page with no view.** An ask for a page that this client has not
+loaded loads it (`SessionView.answer`): in the pane's own hidden view
+when a window has one, else in a pane that `SessionView` parks: hidden,
+in no window, with the pane's store and theme, at the size of its
+cells. The window that shows the pane later takes the same view, and a
+pane whose page has an open answer is parked when its window goes.
+After the answer it is a hidden page under `keep_hidden`: a page with
+an open answer does not count there, and a page that the user never saw
+is released first, so an agent's look does not release the user's
+pages. Until the page is shown, such a load sends no selection, size or
+location, takes no focus, selects no record in the page and gives the
+sidebar none.
+
+A page in no window, as every hidden page, reports `visibilityState`
+`hidden` and **runs no animation frames**, and its timers are slower.
+A page that draws only in an animation frame is blank or old in its
+picture, although it is correct on the screen. The picture's
+`shown` tells the agent which case it has.
+
+**Known limits.**
+
+- Input that arrives between the real pause and the app's knowledge of
+  it reaches WebKit.
+- A message of a page's WebSocket is lost when the session ends while
+  the page is paused and the app does not know it yet. The queue is
+  not used for every message, because WebKit can suspend a page that
+  is not on the screen and then answers no script, so the messages
+  would gather with no bound.
+- A key that is down when the pause starts gives the page no keyup.
+- A page that is paused when the user first shows it does not get the
+  record that the user wanted, because WebKit refuses the script.
+- A page that the user saw and that is then parked counts as never
+  seen, so `keep_hidden` releases it early.
 
 ## Threads
 
@@ -4870,6 +4993,16 @@ which a clipboard read waits for the user. The images come from WebKit's
 view. Geolocation answers only in an ordered window, so that check
 orders the window far off screen. The Command-key check drives
 `OwnerWindow.performKeyEquivalent` with the web view as first responder.
+
+`KoTests/PageInspectorTests` pins the private inspector and the calls of
+`ko page` against a real page and a real server, with a raw WebSocket as the
+caller (`PageCaller`). WebKit types only into the key window of an active app,
+so the input test activates the test app in the VM; the process-end test kills
+the page's own WebContent process. `PagePauseTests` records the states of
+`app/design/page-panes/paused.html`. It sets the pause itself, and puts
+WebKit's picture of the page under the wash, because an unordered window does
+not composite a web view. The VM's image moves to each macOS release before
+Kido's next release, because the inspector is private API.
 
 See [dev-koa.md](dev-koa.md#choose-the-test-boundary) for koa's tests and their boundary with the app's tests.
 

@@ -42,14 +42,43 @@ extension WebviewPaneView {
 private final class WebviewBrowser: WKWebView {
     #if KIDO_VISUAL
     private(set) var visualKeyEvents = 0
-    override func performKeyEquivalent(with event: NSEvent) -> Bool { visualKeyEvents += 1; return super.performKeyEquivalent(with: event) }
     #endif
     var interrupt: (down: NSEvent, up: NSEvent?)?
+    private var swallowed: Set<UInt16> = []
+    var shielded = false {
+        didSet {
+            guard shielded != oldValue, window?.firstResponder === self, let context = super.inputContext else { return }
+            if shielded { context.discardMarkedText(); context.deactivate() } else { context.activate() }
+        }
+    }
+
+    override var inputContext: NSTextInputContext? { shielded ? nil : super.inputContext }
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        (!shielded || item.action == #selector(NSText.copy(_:))) && super.validateUserInterfaceItem(item)
+    }
+    override func validRequestor(forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?) -> Any? {
+        shielded && returnType != nil ? nil : super.validRequestor(forSendType: sendType, returnType: returnType)
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        #if KIDO_VISUAL
+        visualKeyEvents += 1
+        #endif
+        return !shielded && super.performKeyEquivalent(with: event)
+    }
+    override func flagsChanged(with event: NSEvent) { if !shielded { super.flagsChanged(with: event) } }
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        guard let page = nextResponder as? WebviewPaneView, page.inspected || page.pane?.runtime.values.webview.inspector != true else { return }
+        menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierInspectElement" }
+    }
 
     override func keyDown(with event: NSEvent) {
         #if KIDO_VISUAL
         visualKeyEvents += 1
         #endif
+        if shielded { swallowed.insert(event.keyCode); return }
+        swallowed.remove(event.keyCode)
         if !event.isARepeat, PaneView.isWebviewInterrupt(event) { interrupt = (event, nil) }
         else if !event.isARepeat || (interrupt?.down.keyCode != event.keyCode && (nextResponder as? WebviewPaneView)?.pane?.webviewInterruptKey != event.keyCode) { interrupt = nil }
         super.keyDown(with: event)
@@ -60,6 +89,7 @@ private final class WebviewBrowser: WKWebView {
         if pane?.webviewInterruptKey == event.keyCode { pane?.keyUp(with: event) }
         else if interrupt?.down.keyCode == event.keyCode { interrupt?.up = event }
         else { pane?.keyUp(with: event) }
+        guard swallowed.remove(event.keyCode) == nil, !shielded else { return }
         super.keyUp(with: event)
     }
 
@@ -90,6 +120,21 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     #endif
     private let bridge: WebviewBridge
     private let placeholder = PagePlaceholder()
+    private let shield = PageShield()
+    let inspector: PageInspector
+    private lazy var pause = PagePause(probe: { [weak self] answer in
+        guard let self else { return }
+        browser.callAsyncJavaScript("return true", arguments: [:], in: nil, in: .page) { [weak self] result in
+            var runs = if case .success = result { true } else { false }
+            #if KIDO_VISUAL
+            if self?.visualHoldsProbe == true { runs = false }
+            #endif
+            answer(runs)
+        }
+    }, changed: { [weak self] in
+        self?.showPause()
+        self?.deliver()
+    })
     private struct PendingDocument {
         let navigation: WKNavigation
         let generation: String
@@ -113,6 +158,8 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         didSet {
             if document.loading != oldValue.loading { updateLoadingDeadline() }
             renderDocument()
+            answers.forEach { $0.documentChanged() }
+            changed()
         }
     }
     private var page: String?
@@ -191,13 +238,118 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         let delivery: (Delivery) -> Void
     }
 
-    private(set) var reportedRecord: ShownRecord? {
+    private(set) var answers: [PageAnswer] = []
+    private var session: PageAnswer? { answers.first(where: \.isSession) }
+    fileprivate var inspected: Bool { session != nil }
+
+    var pageView: KoSchema.PageView {
+        let document: KoSchema.PageDocument = switch document {
+        case .waiting where !serving: .notServing
+        case .waiting, .loading, .loaded(_, .committed): .loading
+        case .loaded(_, .finished): .loaded
+        case .failed(let reason): .failed(.init(reason: reason))
+        }
+        let size = browser.bounds.size
+        return .init(dark: pane?.runtime.background.isDark == true, document: document, height: Int(size.height), paused: session?.paused == true, width: Int(size.width))
+    }
+
+    private func changed() { pane?.pageChanged() }
+
+    func answer(_ ask: KoPageAsk, client: KoClient, over: @escaping (PageAnswer) -> Void) throws -> PageAnswer {
+        // The server gave the view to a new session, so the old one is over there.
+        if ask.kind.isSession { session?.end(.released) }
+        let answer = try PageAnswer(ask, page: self, client: client, over: over)
+        answers.append(answer)
+        return answer
+    }
+
+    func answerEnded(_ answer: PageAnswer) {
+        answers.removeAll { $0 === answer }
+        if answer.isSession { pause.sessionEnded() }
+        changed()
+    }
+
+    var resumable: Bool { pause.resumable }
+    private var held: Bool { session?.paused == true || pause.ending }
+
+    func pauseChanged() {
+        // The user outranks the agent.
+        if session?.paused == true, pause.userWaits { session?.end(.resumed) }
+        pause.page(paused: session?.paused == true)
+        changed()
+    }
+
+    // Runs `body` once the page runs; a pause ends first, as the user's Resume ends it.
+    func whenRunning(_ body: @escaping () -> Void) {
+        if pause.resumable { session?.end(.resumed) }
+        pause.whenRunning(body)
+    }
+
+    private func showPause() {
+        (browser as? WebviewBrowser)?.shielded = pause.shielded
+        if shield.isHidden == pause.shielded {
+            // AppKit gives a drop to the front view that has the drop's type, so the shield has all of the browser's.
+            shield.registerForDraggedTypes(browser.registeredDraggedTypes)
+            shield.isHidden = !pause.shielded
+        }
+        shield.paper = pause.marked ? pane?.paperColor : nil
+        var name = pause.marked ? session?.caller.flatMap { pane?.rowTitle($0) } ?? "ko" : nil
+        #if KIDO_VISUAL
+        if name != nil, let visualPausedBy { name = visualPausedBy }
+        #endif
+        pane?.showPaused(by: name)
+    }
+
+    #if KIDO_VISUAL
+    private var visualPausedBy: String?
+    var visualHoldsProbe = false
+    func visualPause(by name: String) {
+        visualPausedBy = name
+        pause.visualMark(true)
+    }
+    func visualRun() {
+        visualPausedBy = nil
+        pause.visualMark(false)
+    }
+    var visualHeldMessages: Int { events.count { if case .socket = $0 { true } else { false } } }
+    private(set) var visualDeliveries = 0
+    #endif
+
+    // A page that lives only for an inspection shows the user no record.
+    var reportedRecord: ShownRecord? { presented ? pageRecord : nil }
+    private(set) var presented = false
+    private var pageRecord: ShownRecord? {
         didSet {
             let (resize, pick) = reshow.waits
-            if let pick, reportedRecord == pick.record { cover(resize: resize, pick: nil, signalled: true) }
-            if reportedRecord != nil || oldValue != nil { pane?.recordReported(reportedRecord) }
+            if let pick, pageRecord == pick.record { cover(resize: resize, pick: nil, signalled: true) }
+            if presented, pageRecord != nil || oldValue != nil { pane?.recordReported(pageRecord) }
         }
     }
+
+    // The first show does for the user what the load for an inspection left out.
+    func present(_ shown: Bool) {
+        guard shown != presented else { return }
+        let wanted: ShownRecord? = if shown, case .loaded(_, .finished) = document, pane?.recordPick() == nil { pane?.wantedRecord() } else { nil }
+        presented = shown
+        if pageRecord != nil { pane?.recordReported(reportedRecord) }
+        reportLocation()
+        if let wanted, wanted != pageRecord { select(wanted, pick: nil) }
+    }
+
+    private func reportLocation() {
+        guard presented, locationReport == nil, case .page? = pane?.paneContent else { return }
+        let report = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.locationReport = nil
+                guard !self.stopped, let pane = self.pane, self.allowed(self.browser.url), let url = self.browser.url else { return }
+                try? self.client?.page(pane: pane.pane, url: url)
+            }
+        }
+        locationReport = report
+        DispatchQueue.main.async(execute: report)
+    }
+
     private var locationObservation: NSKeyValueObservation?
     private var locationReport: DispatchWorkItem?
 
@@ -211,6 +363,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         config.writingToolsBehavior = .none
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.mediaTypesRequiringUserActionForPlayback = .all
+        PageInspector.prepare(config)
         config.setURLSchemeHandler(bridge, forURLScheme: "ko")
         config.userContentController.add(bridge, contentWorld: .page, name: "koSocket")
         config.userContentController.add(bridge, contentWorld: .page, name: "koPreview")
@@ -218,6 +371,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         config.userContentController.add(bridge, contentWorld: .page, name: "koRecord")
         config.userContentController.add(bridge, contentWorld: .page, name: "koComposer")
         browser = WebviewBrowser(frame: .zero, configuration: config)
+        inspector = PageInspector(browser)
         super.init(frame: .zero)
         // WebKit's base background overwrites the layer colour before the page paints.
         browser.setValue(false, forKey: "drawsBackground")
@@ -228,22 +382,13 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
             MainActor.assumeIsolated {
                 guard let self, !self.stopped else { return }
                 if case .loaded(_, .finished) = self.document { self.reportShownRecord() }
-                guard self.locationReport == nil, case .page? = self.pane?.paneContent else { return }
-                let report = DispatchWorkItem { [weak self] in
-                    MainActor.assumeIsolated {
-                        guard let self else { return }
-                        self.locationReport = nil
-                        guard !self.stopped, let pane = self.pane, self.allowed(self.browser.url), let url = self.browser.url else { return }
-                        try? self.client?.page(pane: pane.pane, url: url)
-                    }
-                }
-                self.locationReport = report
-                DispatchQueue.main.async(execute: report)
+                self.reportLocation()
             }
         }
         browser.uiDelegate = self
         browser.allowsLinkPreview = false
         addSubview(browser)
+        addSubview(shield)
         placeholder.isHidden = true
         placeholder.action = { [weak self] in self?.reload() }
         addSubview(placeholder)
@@ -327,6 +472,8 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         super.layout()
         let resized = browser.frame.size != bounds.size
         browser.frame = bounds
+        shield.frame = bounds
+        if resized { changed() }
         switch reshow {
         case .shown: break
         case .unhidden, .resizing, .picking, .resizingAndPicking:
@@ -456,8 +603,10 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func close() {
         guard !stopped else { return }
+        answers.forEach { $0.end(.released) }
+        pause.close()
         stopped = true
-        reportedRecord = nil
+        pageRecord = nil
         locationObservation?.invalidate()
         locationObservation = nil
         locationReport?.cancel()
@@ -471,8 +620,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         for fetch in tasks.values { fetch.transfer?.cancel() }
         tasks = [:]
         pending = []
-        for socket in sockets.values { socket.cancel() }
-        sockets = [:]
+        dropSockets()
         bridge.owner = nil
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koSocket", contentWorld: .page)
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koPreview", contentWorld: .page)
@@ -601,7 +749,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard case .loaded(let active, .committed) = document, active === navigation else { return }
         document = .loaded(active, .finished)
         let pick = pane?.recordPick()
-        let command: ShownRecord? = if let pick { pick.record == initialRecord ? nil : pick.record } else { initialRecord == nil ? pane?.wantedRecord() : nil }
+        let command: ShownRecord? = if let pick { pick.record == initialRecord ? nil : pick.record } else { initialRecord == nil && presented ? pane?.wantedRecord() : nil }
         if initialRecord != nil {
             initialRecord = nil
             installScripts()
@@ -616,12 +764,12 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     private func reportShownRecord() {
         guard let url = browser.url, allowed(url) else { return }
-        reportedRecord = ShownRecord(location: url)
+        pageRecord = ShownRecord(location: url)
     }
 
     func applyRecordPick(_ record: ShownRecord, revealTimeout: TimeInterval) -> Bool {
         guard !stopped, case .loaded(_, .finished) = document else { return false }
-        let matches = reportedRecord == record
+        let matches = pageRecord == record
         let (resize, pick) = reshow.waits
         if matches {
             if pick != nil { cover(resize: resize, pick: nil, signalled: true) }
@@ -633,7 +781,10 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
             cover(resize: resize, pick: .init(record: record, timeout: timeout))
             DispatchQueue.main.asyncAfter(deadline: .now() + revealTimeout, execute: timeout)
         }
-        select(record, pick: pane?.recordPick())
+        whenRunning { [weak self] in
+            guard let self, !stopped else { return }
+            select(record, pick: pane?.recordPick())
+        }
         return matches
     }
 
@@ -652,9 +803,13 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard !stopped else { return }
-        reportedRecord = nil
+        pageRecord = nil
+        dropSockets()
         document = .waiting(.retained)
         load()
+        // The load starts the page's next process, and WebKit closes an inspector only with one.
+        session?.end(.processEnded)
+        inspector.processEnded()
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -671,12 +826,18 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard let pendingDocument, pendingDocument.navigation === navigation else { return }
         generation = pendingDocument.generation
-        reportedRecord = nil
+        pageRecord = nil
         composerAction = nil
         document = .loaded(pendingDocument.navigation, .committed)
         if ownsFocus { window?.makeFirstResponder(browser) }
+        dropSockets()
+    }
+
+    private func dropSockets() {
         for socket in sockets.values { socket.cancel() }
         sockets = [:]
+        events = []
+        delivering = 0
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -773,7 +934,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         if let visualFeedScript { controller.addUserScript(WKUserScript(source: visualFeedScript, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)) }
         #endif
         controller.addUserScript(WKUserScript(source: Self.socketScript.replacingOccurrences(of: "__KO_DOCUMENT__", with: pendingDocument?.generation ?? generation), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
-        controller.addUserScript(WKUserScript(source: theme, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        controller.addUserScript(WKUserScript(source: themeScript(), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
         if let id = initialRecord?.hookArgument, let data = try? JSONEncoder().encode(id) {
             let id = String(decoding: data, as: UTF8.self)
             controller.addUserScript(WKUserScript(source: "window.ko.initialRecord=\(id)", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
@@ -787,11 +948,13 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         layer?.backgroundColor = pane.paperColor.cgColor
         renderDocument()
         browser.isInspectable = pane.runtime.values.webview.inspector
+        showPause()
         let next = themeScript()
         guard next != theme else { return }
         theme = next
         installScripts()
-        browser.evaluateJavaScript(next + ";window.dispatchEvent(new Event('ko-theme'))", completionHandler: nil)
+        changed()
+        if !events.dropFirst(delivering).contains(where: { if case .theme = $0 { true } else { false } }) { run(.theme) }
     }
 
     static func contentFrame(chrome: CGRect, top: CGFloat, stripeTop: CGFloat?) -> CGRect {
@@ -837,9 +1000,57 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     private func dispatch(_ id: Int, generation: String, _ event: [String: Any]) {
         guard generation == self.generation, !stopped else { return }
-        let data = try! JSONSerialization.data(withJSONObject: event)
-        let json = String(data: data, encoding: .utf8)!
-        browser.evaluateJavaScript("window.__koSocketEvent('\(generation)',\(id),\(json))", completionHandler: nil)
+        let bytes = (event["data"] as? String).map { $0.utf8.count / 4 * 3 } ?? 0
+        run(.socket(id, script: socketEvent(id, event), bytes: bytes))
+        guard held else { return }
+        let own = events.compactMap { if case .socket(id, _, let bytes) = $0 { bytes } else { nil } }
+        guard own.count > Self.maxHeldEvents || own.reduce(0, +) > Self.maxHeldBytes else { return }
+        sockets.removeValue(forKey: id)?.cancel()
+        events = events.prefix(delivering) + events.dropFirst(delivering).filter { if case .socket(id, _, _) = $0 { false } else { true } }
+        run(.socket(id, script: socketEvent(id, ["type": "close", "code": 1006, "reason": "Receive queue full", "clean": false]), bytes: 0))
+    }
+
+    private func socketEvent(_ id: Int, _ event: [String: Any]) -> String {
+        "window.__koSocketEvent('\(generation)',\(id),\(String(decoding: try! JSONSerialization.data(withJSONObject: event), as: UTF8.self)))"
+    }
+
+    // The app's own scripts for the page, in order. WebKit refuses a script in a pause.
+    private enum PageEvent { case theme, socket(Int, script: String, bytes: Int) }
+    private static let maxHeldEvents = 256
+    private static let maxHeldBytes = 1 << 20
+    private var events: [PageEvent] = []
+    private var delivering = 0
+
+    private func script(_ event: PageEvent) -> String {
+        switch event {
+        case .theme: theme + ";window.dispatchEvent(new Event('ko-theme'))"
+        case .socket(_, let script, _): script
+        }
+    }
+
+    private func run(_ event: PageEvent) {
+        guard inspected || held || !events.isEmpty else { return browser.evaluateJavaScript(script(event), completionHandler: nil) }
+        events.append(event)
+        deliver()
+    }
+
+    // Each event's own error stays in its try, so a failed script means a paused page that ran none of them.
+    private func deliver() {
+        guard delivering == 0, !events.isEmpty, !stopped, !held else { return }
+        delivering = events.count
+        #if KIDO_VISUAL
+        visualDeliveries += 1
+        #endif
+        let generation = generation
+        browser.evaluateJavaScript(events.map { "try{\(script($0))}catch(e){reportError(e)}" }.joined(separator: "\n") + "\n0") { [weak self] _, error in
+            guard let self, generation == self.generation else { return }
+            if error == nil { events.removeFirst(delivering) }
+            delivering = 0
+            if error == nil { return deliver() }
+            // With no document there is no page to wait for, and the next commit drops the queue.
+            guard case .loaded = document else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.deliver() }
+        }
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {

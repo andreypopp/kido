@@ -301,6 +301,12 @@ and wraps the messages.
   resolved before the pause; one that is pending can wait until the
   resume, so the time limit of the command is its bound.
 
+**Kido.app's side** is in
+[design-app.md](design-app.md#page-inspection): the private inspector
+and its absence, the pause, and a page with no view. No animation
+frame runs in a page that is not on the screen, so a page that draws
+only in one can be blank in its picture.
+
 **What a page prints is untrusted input for the agent.** A script runs
 with the page's rights, in koa's page as the user. That gives a host
 caller nothing new, because it can already type into every pane; a
@@ -313,5 +319,6 @@ The e2e suite checks the real webview bridge. Kido.app's
 including the open-ended fetch-body constraint (design-koa.md,
 "Requests and delivery"). The e2e tests of page inspection use raw
 `/client` connections and a fake page that answers WIP; they do not
-show that WebKit answers in the same way. See [dev-koa.md](dev-koa.md) for the SDK
+show that WebKit answers in the same way; Kido.app's
+`PageInspectorTests` does. See [dev-koa.md](dev-koa.md) for the SDK
 and page tests and the replay fixtures.

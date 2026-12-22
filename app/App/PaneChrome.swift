@@ -39,8 +39,13 @@ final class PaneChrome: NSView {
     enum Kind { case tiled, floating }
     var kind = Kind.tiled
     var toolbarFrame: CGRect {
-        let width = PaneToolbar.width(for: kind)
-        return NSRect(x: max(0, bounds.width - 8 - width), y: subviews.contains { $0 is PaneFind } ? content.minY + 48 : 8, width: min(width, bounds.width), height: 32)
+        let width = PaneToolbar.width(for: kind), find = subviews.contains { $0 is PaneFind }
+        var frame = NSRect(x: max(0, bounds.width - 8 - width), y: find ? content.minY + 48 : 8, width: min(width, bounds.width), height: 32)
+        if let paused = subviews.lazy.compactMap({ $0 as? PausedCapsule }).first {
+            if find { if paused.row == .second { frame.origin.y = content.minY + 88 } }
+            else if frame.insetBy(dx: -8, dy: 0).intersects(paused.frame) { frame.origin.y = content.minY + 48 }
+        }
+        return frame
     }
     var hotZone: CGRect {
         CGRect(x: toolbarFrame.minX - 24, y: toolbarFrame.minY,

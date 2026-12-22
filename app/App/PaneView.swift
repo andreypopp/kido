@@ -58,6 +58,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         case #selector(copySelectionItem(_:)), #selector(NSText.copy(_:)): hasSelection
         case #selector(NSText.selectAll(_:)), #selector(NSText.paste(_:)): copyMode == nil
         case #selector(reloadPage(_:)): webviewView != nil
+        case #selector(resumePage(_:)): webviewView?.resumable == true
         case #selector(toggleCopyMode(_:)): if case .terminal = paneContent { !webviewFocused } else { false }
         case #selector(runCommand(_:)):
             if case .forceClose? = item.representedObject as? PaneCommand {
@@ -94,6 +95,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     var recordReported: (ShownRecord?) -> Void = { _ in }
     var wantedRecord: () -> ShownRecord? = { nil }
     var recordPick: () -> WebviewPaneView.RecordPick? = { nil }
+    var pageChanged: () -> Void = {}
     var onSelect: () -> Void = {}
     var onCellChange: () -> Void = {}
     var onFontChange: (Float) -> Void = { _ in }
@@ -101,8 +103,21 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     var onCommand: (PaneCommand) -> Void = { _ in }
     var floatState: () -> PaneFloatState? = { nil }
     var canZoom: () -> Bool = { false }
-    var onFindChange: () -> Void = {}
-    var find: PaneFind? { didSet { needsLayout = true; onFindChange() } }
+    var rowTitle: (PaneID) -> String = { $0.description }
+    var onCapsuleChange: () -> Void = {}
+    var find: PaneFind? { didSet { needsLayout = true; onCapsuleChange() } }
+    private(set) var pausedCapsule: PausedCapsule? { didSet { needsLayout = true; onCapsuleChange() } }
+
+    func showPaused(by name: String?) {
+        guard let name else {
+            guard let capsule = pausedCapsule else { return }
+            capsule.removeFromSuperview()
+            pausedCapsule = nil
+            return
+        }
+        if let pausedCapsule { pausedCapsule.name = name }
+        else { pausedCapsule = PausedCapsule(self, runtime: runtime, name: name) { [weak self] in self?.resumePage() } }
+    }
     var canPrompt: () -> Bool = { false }
     var selectionQuote: String? { hasSelection ? readSelection() : nil }
     var promptMenuTitle: String {
@@ -2028,9 +2043,9 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         guard let pageHost else { return false }
         return responder.isDescendant(of: pageHost)
     }
-    var chromeViews: [NSView] { [pageHost].compactMap { $0 } + [copyLabel, reconnectCapsule, runtimePill] + [find].compactMap { $0 } }
+    var chromeViews: [NSView] { [pageHost].compactMap { $0 } + [copyLabel, reconnectCapsule, runtimePill] + [find, pausedCapsule].compactMap { $0 } }
 
-    func updateSurface(_ surface: KoSchema.Surface, dataStore: @autoclosure () -> WKWebsiteDataStore = .nonPersistent()) {
+    func updateSurface(_ surface: KoSchema.Surface, dataStore: @autoclosure () -> WKWebsiteDataStore = .nonPersistent(), hidden: Bool = false) {
         let path: String
         let serving: Bool
         switch (paneContent, surface) {
@@ -2062,7 +2077,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
             serving = value.serving
         case (.terminal, .page), (.page, .terminal): return
         }
-        guard let client, !isHiddenOrHasHiddenAncestor || webviewView != nil else { return }
+        guard let client, hidden || !isHiddenOrHasHiddenAncestor || webviewView != nil else { return }
         if webviewView == nil {
             endCopy()
             unmarkText()
@@ -2070,9 +2085,17 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
             let view = WebviewPaneView(pane: self, client: client, dataStore: dataStore())
             switch paneContent { case .terminal(let terminal): terminal.page = view; terminal.backing.isHidden = true; case .page(let page): page.presentation = .webview(view) }
             installPageHost(view)
+            if hidden { layoutPage() }
         }
+        if !isHiddenOrHasHiddenAncestor { webviewView?.present(true) }
         webviewView?.updateTheme()
         webviewView?.update(path: path, serving: serving)
+    }
+
+    func layoutPage() {
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        webviewView?.layoutSubtreeIfNeeded()
     }
 
     private func installPageHost(_ view: NSView) {
@@ -2095,6 +2118,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         }
         if case .terminal(let terminal) = paneContent { terminal.webviewInterruptKey = nil }
         needsLayout = true
+        pageChanged()
         if focused { window?.makeFirstResponder(self) }
     }
     enum CopyMode { case entering(DispatchWorkItem), cursor, selecting, lines(anchor: (x: Int, y: Int), cursor: (x: Int, y: Int)) }
@@ -2214,12 +2238,20 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         switch paneContent { case .terminal(let terminal): terminal.feed.withLock { $0.freeze != .off }; case .page: false }
     }
     @objc func reloadPage(_ sender: Any? = nil) { webviewView?.reload() }
+    @objc func resumePage(_ sender: Any? = nil) { webviewView?.whenRunning {} }
+
+    private func whenPageRuns(_ body: @escaping () -> Void) {
+        if let webviewView { webviewView.whenRunning(body) } else { body() }
+    }
 
     @objc func showFind(_ sender: Any? = nil) {
         if case .entering = copyMode { return }
-        snapScroll()
-        openFind(navigate: false)
-        window?.makeFirstResponder(find?.field)
+        whenPageRuns { [weak self] in
+            guard let self, !isHiddenOrHasHiddenAncestor else { return }
+            snapScroll()
+            openFind(navigate: false)
+            window?.makeFirstResponder(find?.field)
+        }
     }
 
     private func openFind(navigate: Bool) {
@@ -2240,7 +2272,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
             if let content = current as? FloatContent {
                 return content.subviews.compactMap { $0 as? PaneView }.first { $0.pane == content.pane }
             }
-            view = (current as? PaneFind)?.pane ?? (current as? WebviewPaneView)?.pane ?? (current as? PagePlaceholder)?.pane ?? current.superview
+            view = (current as? PaneCapsule)?.pane ?? (current as? WebviewPaneView)?.pane ?? (current as? PagePlaceholder)?.pane ?? current.superview
         }
         return nil
     }
@@ -2343,15 +2375,16 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         let contentOrigin = transparentPaper ? .zero : (parent as? PaneChrome)?.content.origin ?? .zero
         let capsule = min(420, max(200, chrome.width - 16))
         find?.frame = NSRect(x: chrome.width - 8 - capsule, y: contentOrigin.y + 8, width: capsule, height: 32)
+        pausedCapsule?.place(paneWidth: chrome.width, y: contentOrigin.y, find: find?.frame)
         let copy = copyLabel.subviews[0]
         copy.frame = NSRect(origin: NSPoint(x: 7, y: 4), size: copy.fittingSize)
         let copyWidth = copy.frame.width + 14
         let copyEnd = copyLabel.isHidden ? 8 : 8 + copyWidth + 6
         let reconnectSize = reconnectCapsule.isHidden ? nil : reconnectLabel.fittingSize
         let reconnectWidth = reconnectSize.map { ceil($0.width) + 14 } ?? 0
-        let obstacles = parent.subviews.filter { ($0 is PaneFind || ($0 is PaneToolbar && toolbarShown)) && !$0.isHidden }
+        let obstacles = parent.subviews.filter { ($0 is PaneFind || $0 is PausedCapsule || ($0 is PaneToolbar && toolbarShown)) && !$0.isHidden }
         let right = obstacles.map { $0.frame.minX - 6 }.min() ?? chrome.width - 8
-        let y: CGFloat = !obstacles.isEmpty && right - copyEnd < max(72, reconnectWidth) ? 48 : 8
+        let y: CGFloat = !obstacles.isEmpty && right - copyEnd < max(72, reconnectWidth) ? (pausedCapsule?.row == .second ? 88 : 48) : 8
         copyLabel.frame = NSRect(x: contentOrigin.x + 8, y: contentOrigin.y + y, width: copyWidth, height: 22)
         if let reconnectSize {
             reconnectCapsule.frame = NSRect(x: contentOrigin.x + copyEnd, y: contentOrigin.y + y, width: reconnectWidth, height: 22)
@@ -2362,6 +2395,8 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         runtimePill.isHidden = runtimeMark == nil || find != nil || toolbarShown
             || (!copyLabel.isHidden && runtimePill.frame.minX < copyLabel.frame.maxX + 8)
             || (!reconnectCapsule.isHidden && runtimePill.frame.minX < reconnectCapsule.frame.maxX + 8)
+            || pausedCapsule.map { runtimePill.frame.minX < $0.frame.maxX + 8 } == true
+        if let paneChrome = parent as? PaneChrome, let toolbar = parent.subviews.first(where: { $0 is PaneToolbar }) { toolbar.frame = paneChrome.toolbarFrame }
     }
 
     private var visibleReconnectText: String? { reconnectCapsule.isHidden ? nil : reconnectLabel.stringValue }
@@ -3137,12 +3172,14 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     }
 
     @objc func promptSelectionItem(_ sender: Any?) {
-        if let webview = webviewView, webview.composerAction != nil {
+        whenPageRuns { [weak self] in
+            guard let self else { return }
+            guard let webview = webviewView, webview.composerAction != nil else { return openPrompt() }
             webview.quoteSelection { [weak self] record, quote in
                 guard let self, canPrompt() else { return }
                 onPrompt(self, quote, .init(pane: pane, record: record))
             }
-        } else { openPrompt() }
+        }
     }
 
     func openPrompt() {

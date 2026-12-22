@@ -20,7 +20,7 @@ enum CommandScope {
              #selector(Sidebar.toggleSidebar(_:)), #selector(Sidebar.focusSidebar(_:)), #selector(NSWindow.toggleFullScreen(_:)):
             self = .mainWindow
         case #selector(PaneView.runCommand(_:)), #selector(PaneView.showFind(_:)), #selector(PaneView.findNext(_:)),
-             #selector(PaneView.findPrevious(_:)), #selector(PaneView.toggleCopyMode(_:)), #selector(PaneView.reloadPage(_:)),
+             #selector(PaneView.findPrevious(_:)), #selector(PaneView.toggleCopyMode(_:)), #selector(PaneView.reloadPage(_:)), #selector(PaneView.resumePage(_:)),
              #selector(PaneView.promptSelectionItem(_:)), #selector(NSText.copy(_:)), #selector(NSText.paste(_:)),
              #selector(NSText.cut(_:)), #selector(NSText.selectAll(_:)):
             self = .pane

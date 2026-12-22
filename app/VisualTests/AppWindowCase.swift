@@ -157,7 +157,7 @@ import XCTest
         window.contentView = session
         _ = try await KoServer.launch(dir: directory.path)
         try await koPut(directory.path, #"[{"name":"visual","windows":\#(windows ?? #"[{"name":"zsh","tree":\#(koPane(pane))}]"#),"floats":\#(floats)}]"#)
-        let client = try KoClient.connect(endpoint: .unix(directory.path + "/socket"), hello: KoHello(viewport: KoSize(cols: 80, rows: 24, cell: nil), webview: runtime.values.webview.enabled ? .show : .none)) { [weak self] event in
+        let client = try KoClient.connect(endpoint: .unix(directory.path + "/socket"), hello: KoHello(viewport: KoSize(cols: 80, rows: 24, cell: nil), webview: runtime.values.webview.enabled ? .inspect : .none)) { [weak self] event in
             self?.handle(event)
         }
         self.client = client
@@ -223,6 +223,7 @@ import XCTest
         case .programFailed, .failed, .mismatch, .viewRestored, .viewClosed, .viewLink: break
         case .clipboardWrite(_, let contents): (window.delegate as? WindowOwner)?.writeClipboard(contents)
         case .clipboardRead(let read): session.pane(read.pane)?.receiveClipboardRead(read)
+        case .pageAsk(let ask): if let client { session.answer(ask, client: client) }
         }
     }
 

@@ -102,14 +102,14 @@ final class PaneFind: PaneCapsule, NSTextFieldDelegate {
 
     func search(navigate: Bool = true) {
         autoNavigate = navigate
-        if pane?.webviewView != nil { findInWebview(backwards: false) } else { restartGhostty() }
+        if let webview = pane?.webviewView { webview.whenRunning { [weak self] in self?.findInWebview(backwards: false) } } else { restartGhostty() }
     }
 
     @objc func next() { move(1) }
     @objc func previous() { move(-1) }
 
     private func move(_ delta: Int) {
-        if pane?.webviewView != nil { findInWebview(backwards: delta < 0); return }
+        if let webview = pane?.webviewView { webview.whenRunning { [weak self] in self?.findInWebview(backwards: delta < 0) }; return }
         guard total > 0 else { return }
         if total == 1, let start, pane?.copyMode != nil { pane?.copyMove("", to: start); return }
         pane?.resetScroll()

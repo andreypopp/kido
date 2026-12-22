@@ -1295,7 +1295,7 @@ private class AlertEscape: NSView {
                case .closed(let closed) = connection.model?.layout.layout.sessionEntry(selection.session) {
                 openingSessions.greeting(session: closed.id, name: closed.name)
             }
-            let hello = KoHello(device: Foundation.Host.current().localizedName, remote: host != .local, viewport: KoSize(cols: 80, rows: 24, cell: nil), webview: runtime.values.webview.enabled ? .show : .none, selection: selection)
+            let hello = KoHello(device: Foundation.Host.current().localizedName, remote: host != .local, viewport: KoSize(cols: 80, rows: 24, cell: nil), webview: runtime.values.webview.enabled ? .inspect : .none, selection: selection)
             let client = try KoClient.connect(endpoint: endpoint, hello: hello, fetches: host.imageFetches) { [weak self] event in
                 guard let self, accepts(generation) else { return }
                 handle(event)
@@ -1404,7 +1404,7 @@ private class AlertEscape: NSView {
         view.paneDragWindows = { [weak self] pane in
             Set(self?.moveSession(pane)?.windows.filter { $0.effectiveZoom == nil }.map(\.id) ?? [])
         }
-        view.paneDragTitle = { [weak self] in self?.projection.items[$0]?.item.rowTitle ?? $0.description }
+        view.rowTitle = { [weak self] in self?.projection.items[$0]?.item.rowTitle ?? $0.description }
         view.springLoadWindow = { [weak self] in self?.showWindow($0) }
         view.reorder = reorder
         view.edit = { [weak self] edit, key in self?.editor?.submit(edit, key: key) }
@@ -1468,6 +1468,7 @@ private class AlertEscape: NSView {
             #endif
             navigationPhase = .idle
             session?.resetSizeReport()
+            session?.resetPageReport()
             stoppingRuntimes = []
             updateRuntimeSection()
             note("client \(id) joined \(fresh ? "fresh" : "resume") host=\(host.label) owner=\(ownerID)")
@@ -1556,6 +1557,8 @@ private class AlertEscape: NSView {
                 focusTarget = pane.map { .pane(.init(session: session, window: window, pane: $0)) } ?? .window(session, window)
                 sidebar.list.leave()
             }
+        case .pageAsk(let ask):
+            if let client = attachment.client { session?.answer(ask, client: client) }
         case .failed(let code, let message):
             note("client lost host=\(host.label) owner=\(ownerID) code=\(code.rawValue): \(message)")
             openingSessions.disconnected()
@@ -1804,7 +1807,7 @@ private class AlertEscape: NSView {
         }
         if let target = completedInitial?.target, case .pane(let position, let record?, _) = target.intent {
             pendingRecordPick = .init(key: .init(instance: target.instance, pane: position.pane), record: record)
-            if session?.views.lazy.compactMap({ $0.webview(position.pane) }).first?.applyRecordPick(record, revealTimeout: 1) == true {
+            if session?.webview(position.pane)?.applyRecordPick(record, revealTimeout: 1) == true {
                 pendingRecordPick = nil
             }
         }
@@ -2263,6 +2266,11 @@ private class AlertEscape: NSView {
             log: host == .local ? URL(fileURLWithPath: connection.serverDir).appendingPathComponent("log") : nil))
     }
 
+    private func whenPageRuns(_ target: CloseTarget, of connection: Connection, _ body: @escaping () -> Void) {
+        guard self.connection === connection, case .pane(let id) = target, let page = session?.webview(id) else { return body() }
+        page.whenRunning(body)
+    }
+
     func confirmClose(_ target: CloseTarget, name: String, force: Bool = false) {
         guard let instance = snapshot?.serverInstance else { note("close dropped \(target): no server"); return }
         let closing = connection.closeProjection
@@ -2274,7 +2282,7 @@ private class AlertEscape: NSView {
         }
         let generation = generation
         let host: FloatWindow? = if case .pane(let id) = target { session?.pane(id)?.window as? FloatWindow } else { nil }
-        confirmClose(target, name: name, scope: closeScope(projection, target: target, delegating: false), host: host) { [weak self] in
+        confirmClose(target, name: name, scope: closeScope(projection, target: target, delegating: false), of: connection, host: host) { [weak self] in
             guard let self else { note("close dropped \(target): owner released"); return }
             sendCommand("Close", generation: generation, instance: instance, failure: "Pane command failed", sending: { note("close sent \(target)") }) { client in
                 switch target {
@@ -2311,11 +2319,11 @@ private class AlertEscape: NSView {
             if force, children > 0 { alert.informativeText += children == 1 ? " Its 1 child pane closes too." : " Its \(children) child panes close too." }
             alert.addButton(withTitle: "Force Close").keyEquivalent = "\r"
             alert.addButton(withTitle: pending && !force ? "Wait" : "Cancel").keyEquivalent = "\u{1b}"
-            prepareAlert(alert, on: host) { response in if response == .alertFirstButtonReturn { delete() } }
+            prepareAlert(alert, on: host) { [weak self] response in if response == .alertFirstButtonReturn { self?.whenPageRuns(target, of: connection, delete) } }
             return
         }
         guard item.acceptsRootClose else {
-            confirmClose(target, name: name, scope: closeScope(projection, target: target, delegating: false), host: host, perform: delete)
+            confirmClose(target, name: name, scope: closeScope(projection, target: target, delegating: false), of: connection, host: host, perform: delete)
             return
         }
         let send = { [weak self] in
@@ -2323,7 +2331,7 @@ private class AlertEscape: NSView {
             let projection = connection.closeProjection
             guard let item = projection.items[pane]?.item else { return }
             guard item.acceptsRootClose else {
-                confirmClose(target, name: name, scope: closeScope(projection, target: target, delegating: false), host: host, perform: delete)
+                confirmClose(target, name: name, scope: closeScope(projection, target: target, delegating: false), of: connection, host: host, perform: delete)
                 return
             }
             guard let intent = connection.beginClose(key) else { return }
@@ -2337,22 +2345,22 @@ private class AlertEscape: NSView {
                         guard connection.refuseClose(key, id: intent), let self, alive, connection.validates(destination) else { return }
                         let projection = connection.closeProjection
                         guard projection.items[pane] != nil else { return }
-                        confirmClose(target, name: name, scope: closeScope(projection, target: target, delegating: false), host: host, perform: delete)
+                        confirmClose(target, name: name, scope: closeScope(projection, target: target, delegating: false), of: connection, host: host, perform: delete)
                     } else { connection.finishClose(key, id: intent, state: nil) }
                 }
             }
         }
-        confirmClose(target, name: name, scope: closeScope(projection, target: target), host: host, perform: send)
+        confirmClose(target, name: name, scope: closeScope(projection, target: target), of: connection, host: host, perform: send)
     }
 
     static let deleteClosedSessionBody = "This removes the saved session and its windows. It cannot be undone."
 
-    func confirmClose(_ target: CloseTarget, name: String, scope: CloseScope, host: FloatWindow? = nil, perform: @escaping () -> Void) {
+    func confirmClose(_ target: CloseTarget, name: String, scope: CloseScope, of connection: Connection, host: FloatWindow? = nil, perform: @escaping () -> Void) {
         guard alive else { note("close dropped \(target): owner closed"); return }
         guard preparedAlert == nil else { note("close dropped \(target): alert prepared"); return }
         guard sheet == nil else { note("close dropped \(target): sheet attached"); return }
         supersedeIntent()
-        guard scope.ask else { perform(); return }
+        guard scope.ask else { return whenPageRuns(target, of: connection, perform) }
         note("close asked \(target)")
         let noun = switch target { case .pane: "pane"; case .window: "window"; case .session: "session" }
         let alert = NSAlert()
@@ -2373,7 +2381,7 @@ private class AlertEscape: NSView {
         }
         confirm.keyEquivalent = "\r"
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        prepareAlert(alert, on: host) { response in if response == .alertFirstButtonReturn { perform() } }
+        prepareAlert(alert, on: host) { [weak self] response in if response == .alertFirstButtonReturn { self?.whenPageRuns(target, of: connection, perform) } }
     }
 
     private func confirmCommand(_ verb: String, title: String, host: FloatWindow? = nil, warning: String?, failure: String, sending: @escaping () -> Void = {}, completed: @escaping () -> Void = {}, send: @escaping @Sendable (KoClient) throws -> Void) {
@@ -2628,6 +2636,7 @@ private class AlertEscape: NSView {
         initial = nil
         reorder.state.reset()
         editor = nil
+        session?.endAnswers()
         attachment.client?.close()
         attachment = .absent
         if keepingSnapshot {

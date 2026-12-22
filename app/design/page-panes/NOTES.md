@@ -177,3 +177,85 @@ the status.
 The mockup was looked at in light only. The texts of the web view's load
 failures, the server log's path and the tab's close control were not
 read in the code.
+
+## A paused page (2026-12-22; the user chose form B, "What you Recommend"; the details are the designer's)
+
+For `docs/design-app.md`, "Page inspection". `paused.html` beside
+this file has the three forms and the states, each in light and in
+dark; its page captures are kodiff in a browser, in `paused-img/`.
+
+An agent's session holds the page at a breakpoint: the page's
+scripts do not run, so the page does not react. This is the state of
+one page view (one web view of this app), not of the pane: the
+sidebar's row, the tab and the other clients show nothing. It is not
+an error and not a request to the user, so nothing of it is red or
+orange, and no notice card shows.
+
+**The form is B: the capsule and the wash** (the user, 2026-12-22):
+the user sees that the page does not react before a click fails.
+Refused: A, the capsule alone; C, the wash and a card in the pane's
+centre with a sentence and a button.
+
+**The capsule.** The family of the hover toolbar and find
+(`app/design/pane/NOTES.md`, "Capsule (shared)": 32 pt high, 12 pt
+radius, 3 pt content inset, the family's fill, edge and contact
+shadow). From the left:
+
+- The glyph `pause.fill`, 11 pt, secondary tint, in a slot 22 pt
+  wide.
+- The text, 13 pt system, label colour: "Paused by " in regular
+  weight, then NAME in medium weight. NAME is the title of the
+  caller's pane, or "ko".
+- 8 pt, the family's separator, 4 pt.
+- **Resume**: a text button, 26 pt high, 8 pt of padding at each
+  side, 8 pt radius, 13 pt medium in the accent colour. Under the
+  pointer it has the family's fill (label at 12%). Its tooltip: "The
+  page runs again, and NAME's inspection ends."
+
+**Its place.** Centred on the pane's width, 8 pt under the content's
+top; in a float under the top padding, as find is. It is at most the
+pane's width less 16 pt. It lies over the page and moves nothing:
+the web view keeps its frame.
+
+**Its cuts.** NAME is cut at its end. "Paused by" and Resume are
+never cut. When NAME has less than 40 pt, the text is "Paused". The
+text's tooltip is the whole sentence.
+
+**With the other chrome.**
+
+- The hover toolbar goes to the line below (y = 48) when its frame
+  comes within 8 pt of the capsule, as it does under find. So the
+  toolbar never covers Resume.
+- Find opens only on a running page (decision 8: find ends the
+  pause). When find is open and the page pauses, the capsule keeps
+  its place if it stays 8 pt clear of find; else it takes the line
+  below (y = 48), and the toolbar the line under both (y = 88).
+- The runtime pill hides when it would meet the capsule. The
+  breadcrumb treats the capsule as an occupant of its line.
+
+**The wash.** The pane's paper (the shifted paper in a pane
+without focus) at 45% over the whole web view, under the capsule.
+It is the wash of a float that is not active; a paused page in such
+a float has one wash, not two. The wash is the app's view, so it is
+never in a picture that the agent takes.
+
+**The focus.** The capsule and the wash are the same in a pane with
+and without the focus; the capsule keeps its full strength, because
+it holds the one control of this state.
+
+**The time.** The mark (capsule and wash) follows the pause 400 ms
+late, in both directions: a pause shorter than 400 ms shows nothing,
+and an agent that steps (a resume, then the next pause within
+400 ms) keeps the mark with no blink. Resume, the session's end and
+the user's action that ends the pause (decision 8) remove it at
+once. No animation.
+
+**The input.** A click on the paused page gives the pane the focus
+and does nothing more. Keys and clicks do not reach the page, and
+they are not delivered when the page runs again. Resume is not a
+stop of the key loop; the palette has "Resume Page" for the focused
+pane while it is paused (the designer's proposal).
+
+**A session on a page that runs** shows nothing (the plan's rule;
+the designer agrees): the page works for the user as always, and
+agents will look at pages often.

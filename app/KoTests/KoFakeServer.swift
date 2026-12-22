@@ -1,5 +1,4 @@
 import Darwin
-import CryptoKit
 import Foundation
 
 final class KoFakeServer: @unchecked Sendable {
@@ -9,12 +8,7 @@ final class KoFakeServer: @unchecked Sendable {
     init(directory: String, version: String?, refusal: String? = nil) throws {
         socket = directory + "/socket"
         listener = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        withUnsafeMutableBytes(of: &address.sun_path) { path in
-            socket.utf8CString.withUnsafeBytes { path.copyMemory(from: $0) }
-        }
-        let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        let bound = withSocketAddress(socket) { [listener] in bind(listener, $0, $1) }
         guard bound == 0, listen(listener, 8) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let fields = try version.map { try JSONDecoder().decode([String: String].self, from: Data($0.utf8)) }
         let listener = listener
@@ -31,10 +25,8 @@ final class KoFakeServer: @unchecked Sendable {
                 let head = lines.joined(separator: "\r\n").lowercased()
                 if let refusal {
                     guard head.hasPrefix("get /client ") else { close(connection); continue }
-                    let key = lines.first { $0.lowercased().hasPrefix("sec-websocket-key:") }?.dropFirst("sec-websocket-key:".count).trimmingCharacters(in: .whitespaces) ?? ""
-                    let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
-                    let upgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
-                    _ = write(connection, upgrade, upgrade.utf8.count)
+                    guard let upgrade = webSocketUpgrade(lines.joined(separator: "\r\n")) else { close(connection); continue }
+                    _ = upgrade.withUnsafeBytes { write(connection, $0.baseAddress, $0.count) }
                     _ = read(connection, &request, request.count)
                     let body = try! JSONEncoder().encode(["type": "refused", "message": refusal])
                     precondition(body.count < 126)

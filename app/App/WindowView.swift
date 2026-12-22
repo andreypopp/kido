@@ -58,7 +58,6 @@ final class WindowView: NSView {
     private func displayed(_ id: PaneID) -> RetainedPane? { displayedPaneIDs.contains(id) ? retainedPaneViews[id] : nil }
     var retainedCount: Int { retainedPaneViews.count }
     var retainedPanes: [PaneView] { retainedPaneViews.values.map(\.view) }
-    func webview(_ id: PaneID) -> WebviewPaneView? { retainedPaneViews[id]?.view.webviewView }
     func contains(_ pane: PaneView) -> Bool { retainedPaneViews[pane.pane]?.view === pane }
     var hostWindows: [FloatWindow] { retainedPaneViews.values.compactMap(\.host) }
     private var floatWindows: [PaneID: FloatWindow] { Dictionary(uniqueKeysWithValues: displayedPaneIDs.compactMap { id in retainedPaneViews[id]?.host.map { (id, $0) } }) }
@@ -329,6 +328,7 @@ final class WindowView: NSView {
         let layoutPanes = shown.layout.root.panes.filter { pane in
             pane.layer == .tiled ? !isHidden : session?.ownsFloats() != false
         }
+        for pane in layoutPanes { adoptParked(pane.id) }
         let existing = retainedPaneViews.mapValues(\.view)
         var views: [PaneID: PaneView] = [:]
         for pane in layoutPanes { views[pane.id] = existing[pane.id] ?? makePane(pane.id) }
@@ -630,38 +630,26 @@ final class WindowView: NSView {
     }
 
     private func makePane(_ id: PaneID) -> PaneView? {
-        guard let surface = session?.surface(id),
-              let view = PaneView(runtime: runtime, pane: id, font: session?.font ?? 0, host: session?.host ?? .local, surface: surface) else { return nil }
+        guard let view = session?.makePane(id) else { return nil }
         bindPane(view)
         return view
     }
 
     private func bindPane(_ view: PaneView) {
         let id = view.pane
-        view.onURL = { [weak self] in self?.session?.onURL($0) }
-        view.recordReported = { [weak self] record in self?.session?.recordReported(id, record) }
-        view.wantedRecord = { [weak self] in self?.session?.wantedRecord(id) }
-        view.recordPick = { [weak self] in self?.session?.recordPick(id) }
-        view.canPrompt = { [weak self] in self?.session?.canPrompt() == true }
-        view.onPrompt = { [weak self] pane, quote, preselect in self?.session?.onPrompt(pane, quote, preselect) }
         view.onSelect = { [weak self] in
             guard let self else { return }
             session?.selectPane(id)
             if id == active { raisedFor = nil; raiseActiveFloat() }
         }
         view.cursorHost = self
-        view.onCommand = { [weak self] command in self?.session?.paneCommand(command, id) }
-        view.floatState = { [weak self] in self?.session?.floatState(id) }
-        view.canZoom = { [weak self] in self?.session?.canZoom(id) == true }
         view.onAlternateChange = { [weak self] in self?.place() }
-        view.onFindChange = { [weak self] in self?.place(); self?.invalidateCursorRects() }
-        view.onCellChange = { [weak self] in self?.session?.cellChanged() }
-        view.onFontChange = { [weak self] in self?.session?.fontChanged($0) }
-        view.onFontAction = { [weak self] in self?.session?.changeFont($0) ?? false }
-        view.onFontKey = { [weak self] in self?.session?.fontKey($0) ?? false }
-        view.outageBannerVisible = { [weak self] in self?.session?.outageBannerVisible() == true }
-        view.pageTitle = { [weak self] in self?.session?.paneTitle(id) ?? "" }
-        view.pageMetric = { [weak self] in (self?.session?.font ?? 0, self?.session?.cell ?? .zero) }
+        view.onCapsuleChange = { [weak self] in self?.place(); self?.invalidateCursorRects() }
+    }
+
+    private func adoptParked(_ id: PaneID) {
+        guard retainedPaneViews[id] == nil, let parked = session?.unpark(id) else { return }
+        adopt(id, view: parked.view, chrome: parked.chrome)
     }
 
     private func box(_ frame: CGRect, border: CGFloat, fill: NSColor) -> NSBox {
@@ -796,6 +784,7 @@ final class WindowView: NSView {
     func adoptFloatHosts(_ state: (hosts: [PaneID: FloatWindow], memory: [PaneID: FloatMemory])) {
         remembered.merge(state.memory) { _, next in next }
         for (id, host) in state.hosts {
+            adoptParked(id)
             if retainedPaneViews[id] == nil {
                 guard let view = makePane(id) else { host.detach(); continue }
                 if let client = session?.client { view.attach(client) }
@@ -1360,7 +1349,7 @@ final class WindowView: NSView {
     private func updateChip(at point: NSPoint, source: PaneID) {
         let chip: NSWindow
         if let chipWindow { chip = chipWindow } else {
-            let view = DragChip(title: session?.paneDragTitle(source) ?? source.description, theme: runtime.chromeTheme)
+            let view = DragChip(title: session?.rowTitle(source) ?? source.description, theme: runtime.chromeTheme)
             let size = view.frame.size
             chip = GhostWindow(contentView: view)
             chip.setContentSize(size)

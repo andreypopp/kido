@@ -1,7 +1,6 @@
 import AppKit
 import KoClientKit
 import KoModel
-import Network
 import WebKit
 import XCTest
 @testable import Kido
@@ -85,24 +84,6 @@ import XCTest
         try check(view.browser, dir, chrome)
     }
 
-    private func webviewOwner(page: String = "<body>Ready</body>", layout: (_ page: String, _ terminal: String) -> String = { page, _ in #""windows":[{"tree":\#(page)}]"# }) throws -> WindowOwner {
-        let dir = try stateDir(), socket = dir + "/document.sock"
-        let document = try DocumentServer(path: socket, reply: .success, page: page)
-        try document.start()
-        addTeardownBlock { document.stop() }
-        _ = try server(at: dir)
-        let argv = try String(decoding: JSONEncoder().encode([tools.ko, "webview", "serve", "--socket", socket]), as: UTF8.self)
-        let page = #"{"pane":{"new":{"command":{"type":"page","argv":\#(argv)}}}}"#
-        let terminal = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#
-        try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages",\#(layout(page, terminal))}]}}"#, dir: dir)
-        let board = NSPasteboard(name: .init(UUID().uuidString))
-        let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
-        owner.connection.testServerDir = dir
-        addTeardownBlock { @MainActor in owner.close(); board.releaseGlobally() }
-        owner.start()
-        return owner
-    }
-
     private let split = { (page: String, terminal: String) in #""windows":[{"tree":{"split":"v","children":[\#(page),\#(terminal)]}}]"# }
     private let focusingPage = "<input><script>const input = document.querySelector('input'); input.focus(); window.focus(); addEventListener('load', () => input.focus())</script>"
 
@@ -162,11 +143,7 @@ import XCTest
 
     private func makeKey(_ owner: WindowOwner) async throws -> OwnerWindow {
         let window = try XCTUnwrap(owner.window as? OwnerWindow)
-        let policy = NSApp.activationPolicy()
-        NSApp.setActivationPolicy(.regular)
-        addTeardownBlock { @MainActor in NSApp.setActivationPolicy(policy) }
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        activate(window)
         await waitAsync("the page loads in the key window") { self.pageLoaded(owner) && NSApp.keyWindow === window }
         return window
     }
@@ -286,11 +263,7 @@ import XCTest
         contextMenuTookKey = false
         let owner = try webviewOwner(layout: split)
         let window = try XCTUnwrap(owner.window as? OwnerWindow)
-        let policy = NSApp.activationPolicy()
-        NSApp.setActivationPolicy(.regular)
-        defer { NSApp.setActivationPolicy(policy) }
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        activate(window)
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in
             MainActor.assumeIsolated { pageLoaded(owner) && NSApp.keyWindow === window && window.isKeyWindow }
         }, object: nil)
@@ -604,17 +577,6 @@ import XCTest
         XCTAssertEqual(placeholder.layer?.backgroundColor, pane.paperColor.cgColor)
     }
 
-    private func javascript(_ browser: WKWebView, _ script: String) throws -> Any {
-        let completed = expectation(description: "JavaScript completes")
-        var result: Result<Any, Error>?
-        browser.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { answer in
-            result = answer
-            completed.fulfill()
-        }
-        wait(for: [completed], timeout: 5)
-        return try XCTUnwrap(result).get()
-    }
-
     private enum Scenario { case failure(DocumentServer.Reply), keys, location }
 
     private func document(_ scenario: Scenario, pageOnly: Bool = false) throws {
@@ -776,63 +738,4 @@ import XCTest
             XCTAssertEqual(try javascript(view.browser, "return document.body.textContent") as? String, "Ready")
         }
     }
-}
-
-private final class DocumentServer: @unchecked Sendable {
-    enum Reply { case http, transport, success, held }
-    private let listener: NWListener
-    private let queue = DispatchQueue(label: "webview-document-test")
-    private var response: Reply
-    private var count = 0
-    private var connections: [NWConnection] = []
-    private var held: [NWConnection] = []
-    private var startResult: Result<Void, Error>?
-    var reply: Reply { get { queue.sync { response } } set { queue.sync { response = newValue } } }
-    var requests: Int { queue.sync { count } }
-    var heldCount: Int { queue.sync { held.count } }
-    private let page: String
-    init(path: String, reply: Reply, page: String = "<body>Ready</body>") throws {
-        response = reply
-        self.page = page
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .unix(path: path)
-        listener = try NWListener(using: parameters)
-    }
-    func start() throws {
-        let ready = DispatchSemaphore(value: 0)
-        listener.stateUpdateHandler = { [self] state in
-            switch state {
-            case .ready: startResult = .success(())
-            case .failed(let error): startResult = .failure(error)
-            default: return
-            }
-            listener.stateUpdateHandler = nil
-            ready.signal()
-        }
-        listener.newConnectionHandler = { [self] connection in
-            connections.append(connection)
-            connection.start(queue: queue)
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] _, _, _, _ in
-                count += 1
-                respond(connection, response)
-            }
-        }
-        listener.start(queue: queue)
-        guard ready.wait(timeout: .now() + 5) == .success else { listener.cancel(); throw URLError(.timedOut) }
-        guard let result = queue.sync(execute: { startResult }) else { throw URLError(.cannotConnectToHost) }
-        try result.get()
-    }
-    private func respond(_ connection: NWConnection, _ reply: Reply) {
-        switch reply {
-        case .held: held.append(connection)
-        case .http, .transport, .success:
-            let status = reply == .http ? "502 Bad Gateway" : "200 OK"
-            let body = reply == .http ? "{\"kind\":\"io\"}" : reply == .transport ? "<body>Partial" : page
-            let length = body.utf8.count + (reply == .transport ? 100 : 0)
-            let bytes = Data("HTTP/1.1 \(status)\r\nContent-Type: text/html\r\nContent-Length: \(length)\r\nConnection: close\r\n\r\n\(body)".utf8)
-            connection.send(content: bytes, completion: .contentProcessed { _ in connection.cancel() })
-        }
-    }
-    func release() { queue.sync { for connection in held { respond(connection, .success) }; held = [] } }
-    func stop() { queue.sync { listener.stateUpdateHandler = nil; listener.newConnectionHandler = nil; listener.cancel(); connections.forEach { $0.cancel() }; connections = []; held = [] } }
 }

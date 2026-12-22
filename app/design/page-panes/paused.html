@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page panes: a page that an agent paused</title>
+<style>
+body{margin:0;background:#8a8a8a;font:13px system-ui,sans-serif;color:#fff}
+h1{margin:0;padding:12px 18px;background:#eee;color:#222;font:600 13px/18px system-ui}
+h1 span{font-weight:400;color:#555}
+h2{margin:22px 18px 2px;font:600 15px/20px system-ui}
+.note{margin:0 18px 10px;font:12px/17px system-ui;max-width:860px;color:#f2f2f2}
+.row{margin:0 18px 16px;display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap}
+.tile{flex:none}
+.cap{font:12px/16px system-ui;margin:0 18px 6px;max-width:860px}.cap b{font-size:13px}
+/* A tile is the pane area of a Kido window: the pane in its 1 CSS px = 1 pt size. */
+.p{--bg:#FFF9EC;--fg:#424242;--label:rgba(0,0,0,.85);--sec:rgba(0,0,0,.5);--acc:#007AFF;--edge:16%;--sep:17%;--sh:0 1px 2px rgba(0,0,0,.08);
+  position:relative;overflow:hidden;background:var(--bg);color:var(--label);border-radius:10px;box-shadow:0 2px 14px rgba(0,0,0,.35)}
+.p.dark{--bg:#171717;--fg:#C9C9C9;--label:rgba(255,255,255,.85);--sec:rgba(255,255,255,.55);--acc:#0A84FF;--edge:14%;--sep:20%;--sh:0 1px 3px rgba(0,0,0,.30)}
+.p img{display:block;position:absolute;left:0;top:0;width:100%}
+.p.float{border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.4),0 0 0 .5px rgba(0,0,0,.3)}
+.p.float img{top:22px}
+.grab{position:absolute;left:50%;top:9px;width:36px;height:4px;margin-left:-18px;border-radius:2px;background:color-mix(in srgb,var(--fg) 22%,var(--bg))}
+/* The unfocused pane's shifted paper: 3% toward black (light) or white (dark), here as a veil over the capture. */
+.shift{position:absolute;inset:0;background:rgba(0,0,0,.03)}.dark .shift{background:rgba(255,255,255,.03)}
+/* The wash: the pane's paper at 45% over the whole page. */
+.wash{position:absolute;inset:0;background:var(--bg);opacity:.45}
+.float .wash{top:22px}
+/* The capsule family of app/design/pane/NOTES.md, "Capsule (shared)". */
+.c{position:absolute;top:8px;height:32px;box-sizing:border-box;padding:3px;border-radius:12px;display:flex;align-items:center;white-space:nowrap;
+  background:color-mix(in srgb,var(--fg) 8%,var(--bg));box-shadow:0 0 0 .5px color-mix(in srgb,var(--fg) var(--edge),transparent),var(--sh);font:13px/16px system-ui}
+.c.mid{left:50%;transform:translateX(-50%);max-width:calc(100% - 16px)}
+.c.y48{top:48px}.float .c{top:30px}
+.pg{flex:none;width:22px;height:26px;display:flex;align-items:center;justify-content:center;gap:3px}
+.pg i{width:3px;height:10px;border-radius:1px;background:var(--sec)}
+.tx{min-width:0;overflow:hidden;text-overflow:ellipsis;padding-right:8px}
+.tx b{font-weight:500}
+.sp{flex:none;width:.5px;height:14px;background:color-mix(in srgb,var(--fg) var(--sep),transparent)}
+.rs{flex:none;margin-left:4px;height:26px;padding:0 8px;border-radius:8px;font:500 13px/26px system-ui;color:var(--acc)}
+.rs.hov{background:color-mix(in srgb,var(--label) 12%,transparent)}
+/* The hover toolbar and find, drawn only for their frames. */
+.tb{right:8px;width:171px;gap:0}
+.tb u{flex:none;width:26px;height:26px;display:flex;align-items:center;justify-content:center}
+.tb u::before{content:'';width:13px;height:10px;border:1.3px solid var(--sec);border-radius:2.5px;box-sizing:border-box}
+.tb .sp{margin:0 4px}
+.fd{right:8px;color:var(--sec)}
+.fd .q{flex:1;padding-left:26px}.fd u{flex:none;width:26px;text-align:center;text-decoration:none;font-size:14px}
+/* Alternative C: a card of the notice family in the pane's centre. */
+.card{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:236px;padding:14px 16px 14px;border-radius:12px;text-align:center;
+  background:color-mix(in srgb,var(--fg) 8%,var(--bg));box-shadow:0 0 0 .5px color-mix(in srgb,var(--fg) var(--edge),transparent),0 8px 24px rgba(0,0,0,.18)}
+.dark .card{box-shadow:0 0 0 .5px color-mix(in srgb,var(--fg) var(--edge),transparent),0 8px 24px rgba(0,0,0,.5)}
+.card .t{font:600 13px/18px system-ui}.card .l{font:12px/17px system-ui;color:var(--sec);margin-top:3px}
+.card .b{display:inline-block;margin-top:12px;font:12px/22px system-ui;padding:0 12px;border-radius:6px;border:.5px solid color-mix(in srgb,var(--fg) 22%,var(--bg));background:color-mix(in srgb,var(--fg) 5%,var(--bg))}
+</style>
+<h1>Page panes: a page that an agent paused <span>· Kido.app · rules: NOTES.md beside this file, "A paused page" · each state in light and in dark</span></h1>
+<div id="root"></div>
+<script>
+const cap = (name, o = {}) => `<div class="c mid${o.y48 ? ' y48' : ''}"><span class="pg"><i></i><i></i></span><span class="tx">${name === null ? 'Paused' : `Paused by <b>${name}</b>`}</span><span class="sp"></span><span class="rs${o.hover ? ' hov' : ''}">Resume</span></div>`;
+const toolbar = y => `<div class="c tb${y ? ' y48' : ''}"><u></u><u></u><u></u><u></u><u></u><span class="sp"></span><u></u></div>`;
+const find = w => `<div class="c fd" style="width:${w}px"><span class="q">Find in Page</span><u>‹</u><u>›</u><u>×</u></div>`;
+const card = name => `<div class="card"><div class="t">Paused by ${name}</div><div class="l">The page does not react until it resumes.</div><span class="b">Resume</span></div>`;
+// [caption, image, width, height, inner html, classes]
+const pane = (img, w, h, inner, cls = '') => t => `<div class="p ${t} ${cls}" style="width:${w}px;height:${h}px">${cls.includes('float') ? '<span class="grab"></span>' : ''}<img src="paused-img/${img}-${t === 'dark' ? 'dark' : 'light'}.png" style="width:${{ normal: 420, narrow: 250, float: 380 }[img]}px">${inner}</div>`;
+const S = [
+  ['The alternatives', 'One agent, @ko, holds this page at a breakpoint. The three forms differ in how strongly they say that the page does not react.', [
+    ['A. A capsule at the top centre. The page keeps its full strength.', pane('normal', 420, 300, cap('@ko'))],
+    ['B. The same capsule, and the pane\'s paper at 45% over the page (the wash of a float that is not active). The user chose this form, 2026-12-22.', pane('normal', 420, 300, '<div class="wash"></div>' + cap('@ko'))],
+    ['C. The wash, and a card in the centre with a sentence and a button.', pane('normal', 420, 300, '<div class="wash"></div>' + card('@ko'))],
+  ]],
+  ['The states, in form B', 'The capsule is the toolbar\'s and find\'s family (32 pt). It is centred on the pane, 8 pt under its top. Form A is the same without the wash.', [
+    ['1. A long name in a normal pane (420 pt).', pane('normal', 420, 300, '<div class="wash"></div>' + cap('@kido-app-design'))],
+    ['2. A narrow pane (250 pt): the name is cut at its end; "Paused by" and Resume are never cut.', pane('narrow', 250, 300, '<div class="wash"></div>' + cap('@kido-app-design'))],
+    ['3. A command with no agent pane: "ko". The pointer is on Resume.', pane('normal', 420, 300, '<div class="wash"></div>' + cap('ko', { hover: true }))],
+    ['4. The pane has no focus: its paper is shifted, as always. The capsule and the wash do not change.', pane('normal', 420, 300, '<div class="shift"></div><div class="wash"></div>' + cap('@ko'))],
+    ['5. A float: the capsule is measured from the content\'s top, as find is.', pane('float', 380, 240, '<div class="wash"></div>' + cap('@ko'), 'float')],
+    ['6. The pointer is in the toolbar\'s zone: the toolbar goes to the line below, as it does under find.', pane('normal', 420, 300, '<div class="wash"></div>' + cap('@ko') + toolbar(true))],
+    ['7. Find was open when the page paused, and the capsule does not fit beside it: the capsule takes the line below.', pane('normal', 420, 300, '<div class="wash"></div>' + find(404) + cap('@ko', { y48: true }))],
+    ['8. A pane under 190 pt: no name.', pane('narrow', 170, 300, '<div class="wash"></div>' + cap(null))],
+  ]],
+  ['An agent inspects the page, and the page runs', 'No mark. The page works for the user as always.', [
+    ['9. A session without a pause: nothing.', pane('normal', 420, 300, '')],
+  ]],
+];
+root.innerHTML = S.map(([title, note, tiles]) => `<h2>${title}</h2><p class="note">${note}</p>` + tiles.map(([c, f]) => `<p class="cap">${c}</p><div class="row"><div class="tile">${f('')}</div><div class="tile">${f('dark')}</div></div>`).join('')).join('');
+</script>

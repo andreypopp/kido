@@ -11,6 +11,7 @@ public enum KoEvent: Equatable {
     case mismatch(code: ko_code, server: KoSchema.Version, own: KoSchema.Version)
     case clipboardWrite(pane: PaneID, contents: [KoClipboardContent])
     case clipboardRead(KoClipboardRead)
+    case pageAsk(KoPageAsk)
     case programFailed(KoSchema.ProgramFailure)
     case viewRestored(view: UnsafeMutableRawPointer?, generation: UInt64, result: ko_restore_result)
     case viewClosed(view: UnsafeMutableRawPointer?, code: ko_code, message: String)
@@ -29,6 +30,26 @@ public struct KoClipboardRead: Equatable {
         self.mimes = mimes
         self.list = list
     }
+}
+
+public struct KoPageAsk: Equatable, Sendable {
+    public enum Kind: Sendable {
+        case picture, look, debug
+        public var isSession: Bool { self != .picture }
+
+        fileprivate init?(_ kind: Int32) {
+            switch Int(kind) {
+            case KO_PAGE_ASK_PICTURE: self = .picture
+            case KO_PAGE_ASK_LOOK: self = .look
+            case KO_PAGE_ASK_DEBUG: self = .debug
+            default: return nil
+            }
+        }
+    }
+    public let pane: PaneID
+    public let ask: UInt64
+    public let kind: Kind
+    public let caller: PaneID?
 }
 
 public enum KoImage {
@@ -303,6 +324,12 @@ private final class UploadReader: @unchecked Sendable {
         guard code == KO_OK else { throw KoError(code: code) }
     }
 
+    // Nil when this client no longer has a web view of the pane.
+    public func pageView(pane: PaneID, view: KoSchema.PageView?) throws {
+        let json = try view.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+        try handle.call { try check(ko_client_page_view($0, pane.description, json)) }
+    }
+
     func webviewFetch(pane: PaneID, request: URLRequest, callbacks: inout ko_webview_fetch_callbacks) throws -> OpaquePointer {
         var out: OpaquePointer?
         let headers = (request.allHTTPHeaderFields ?? [:]).map { (strdup($0.key)!, strdup($0.value)!) }
@@ -325,6 +352,13 @@ private final class UploadReader: @unchecked Sendable {
     func webviewWebSocket(pane: PaneID, path: String, callbacks: inout ko_webview_ws_callbacks) throws -> OpaquePointer {
         var out: OpaquePointer?
         let code = try handle.call { ko_client_webview_ws_open($0, pane.description, path, nil, 0, &callbacks, &out) }
+        guard code == KO_OK, let out else { throw KoError(code: code) }
+        return out
+    }
+
+    fileprivate func pageAnswer(pane: PaneID, ask: UInt64, callbacks: inout ko_webview_ws_callbacks) throws -> OpaquePointer {
+        var out: OpaquePointer?
+        let code = try handle.call { ko_client_page_answer_open($0, pane.description, ask, &callbacks, &out) }
         guard code == KO_OK, let out else { throw KoError(code: code) }
         return out
     }
@@ -368,7 +402,9 @@ private final class UploadReader: @unchecked Sendable {
             guard let pane = PaneID(ko: String(cString: read.pane)) else { break }
             sink(.clipboardRead(KoClipboardRead(pane: pane, id: read.id, mimes: (0..<read.count).map { String(cString: read.mimes![$0]!) }, list: read.list)))
         case KO_EVENT_PAGE_ASK:
-            break
+            let ask = event.page_ask
+            guard let pane = PaneID(ko: String(cString: ask.pane)), let kind = KoPageAsk.Kind(ask.kind) else { break }
+            sink(.pageAsk(KoPageAsk(pane: pane, ask: ask.ask, kind: kind, caller: optional(ask.caller).flatMap(PaneID.init(ko:)))))
         case KO_EVENT_ALERT:
             let alert = event.alert
             guard alert.kind == KO_ALERT_PROGRAM_FAILED, let body = alert.body else { break }
@@ -678,14 +714,33 @@ private func webviewPath(_ url: URL) throws -> String {
     nonisolated(unsafe) private var handle: OpaquePointer?
     private let opened: () -> Void
     private let message: (Data, Bool) -> Void
+    private let drained: () -> Void
     private let ended: (UInt16, String, Bool) -> Void
 
     public init(client: KoClient, pane: PaneID, url: URL, opened: @escaping () -> Void,
          message: @escaping (Data, Bool) -> Void, ended: @escaping (UInt16, String, Bool) -> Void) throws {
         self.opened = opened
         self.message = message
+        drained = {}
         self.ended = ended
-        var callbacks = ko_webview_ws_callbacks(open: { user, _, _, _ in
+        var callbacks = callbacks()
+        callbacks.drained = nil
+        handle = try client.webviewWebSocket(pane: pane, path: webviewPath(url), callbacks: &callbacks)
+    }
+
+    // The answer to a page ask. A send that throws KO_ERR_REFUSED can be sent again after `drained`.
+    public init(client: KoClient, pane: PaneID, ask: UInt64, opened: @escaping () -> Void, message: @escaping (Data, Bool) -> Void,
+                drained: @escaping () -> Void, ended: @escaping (UInt16, String, Bool) -> Void) throws {
+        self.opened = opened
+        self.message = message
+        self.drained = drained
+        self.ended = ended
+        var callbacks = callbacks()
+        handle = try client.pageAnswer(pane: pane, ask: ask, callbacks: &callbacks)
+    }
+
+    private func callbacks() -> ko_webview_ws_callbacks {
+        ko_webview_ws_callbacks(open: { user, _, _, _ in
             let socket = Unmanaged<KoWebviewSocket>.fromOpaque(user!).takeUnretainedValue()
             MainActor.assumeIsolated { socket.phase = .open; socket.opened() }
         }, message: { user, bytes, count, binary in
@@ -695,8 +750,10 @@ private func webviewPath(_ url: URL) throws -> String {
             let socket = Unmanaged<KoWebviewSocket>.fromOpaque(user!).takeUnretainedValue()
             let text = reason.map { String(cString: $0) } ?? ""
             MainActor.assumeIsolated { socket.cancel(); socket.ended(code, text, result == KO_OK) }
-        }, drained: nil, user: Unmanaged.passUnretained(self).toOpaque())
-        handle = try client.webviewWebSocket(pane: pane, path: webviewPath(url), callbacks: &callbacks)
+        }, drained: { user in
+            let socket = Unmanaged<KoWebviewSocket>.fromOpaque(user!).takeUnretainedValue()
+            MainActor.assumeIsolated { socket.drained() }
+        }, user: Unmanaged.passUnretained(self).toOpaque())
     }
 
     public var bufferedAmount: Int { handle.map { Int(ko_webview_ws_buffered_amount($0)) } ?? 0 }

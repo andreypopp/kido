@@ -163,11 +163,8 @@ extension PreviewPixels {
                                    space: space, bitmapInfo: CGBitmapInfo(rawValue: (alpha ? CGImageAlphaInfo.last : .none).rawValue),
                                    provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
             else { throw CocoaError(.fileWriteUnknown) }
-            let encoded = NSMutableData()
-            guard let png = CGImageDestinationCreateWithData(encoded, UTType.png.identifier as CFString, 1, nil) else { throw CocoaError(.fileWriteUnknown) }
-            CGImageDestinationAddImage(png, cg, nil)
-            guard CGImageDestinationFinalize(png) else { throw CocoaError(.fileWriteUnknown) }
-            data = encoded as Data
+            guard let png = cg.png else { throw CocoaError(.fileWriteUnknown) }
+            data = png
             name = "image-\(id).png"
         }
         return try stopped.withLock { stopped in
@@ -185,6 +182,15 @@ extension PreviewPixels {
     }
 
     nonisolated private static func remove(_ url: URL) { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+}
+
+extension CGImage {
+    nonisolated var png: Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, self, nil)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
 }
 
 extension PaneView.TerminalContent {

@@ -148,7 +148,7 @@ struct PaletteEntry {
         case newWindow, newAgent, closeWindow, historyBack, historyForward
         case splitRight, splitDown, closePane, forceClosePane, zoom, float, move
         case connectLocal, connectRemote, sidebar, focusSidebar, showCurrentSession, showCurrentLocation, showAllWindows, fullscreen
-        case find, copyMode, prompt, resetClipboard, themes
+        case find, copyMode, prompt, resumePage, resetClipboard, themes
     }
 
     @MainActor static func commands(_ menu: NSMenu, owner: WindowOwner?, responder: NSResponder?, path: [String] = []) -> [PaletteEntry] {
@@ -256,6 +256,7 @@ struct PaletteEntry {
         case #selector(PaneView.showFind(_:)): (.find, .pane)
         case #selector(PaneView.toggleCopyMode(_:)): (.copyMode, .pane)
         case #selector(PaneView.promptSelectionItem(_:)): (.prompt, .pane)
+        case #selector(PaneView.resumePage(_:)): (.resumePage, .pane)
         case #selector(AppDelegate.resetClipboardPermissions): (.resetClipboard, .window)
         case #selector(AppDelegate.showThemes): (.themes, .always)
         default: nil

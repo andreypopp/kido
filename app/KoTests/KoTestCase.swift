@@ -15,9 +15,10 @@ final class Recorder {
 
 @MainActor class KoTestCase: XCTestCase {
     private var serverProcesses: [String: [Process]] = [:]
-    func ko(_ arguments: [String], dir: String, output: Bool = false, environment: [String: String] = [:], cwd: URL? = nil) throws -> Process {
+    func ko(_ arguments: [String], dir: String, output: Bool = false, errors: FileHandle? = nil, environment: [String: String] = [:], cwd: URL? = nil) throws -> Process {
         let process = Process()
         if output { process.standardOutput = Pipe() }
+        if let errors { process.standardError = errors }
         process.currentDirectoryURL = cwd
         process.executableURL = URL(fileURLWithPath: tools.ko)
         let split = arguments.firstIndex(of: "--") ?? arguments.endIndex
@@ -128,14 +129,14 @@ final class Recorder {
     }
 
     // Runs a blocking call off the main queue while the main run loop goes on.
-    func offMain<T: Sendable>(_ description: String, _ work: @escaping @Sendable () throws -> T) throws -> T {
+    func offMain<T: Sendable>(_ description: String, within seconds: TimeInterval = 5, _ work: @escaping @Sendable () throws -> T) throws -> T {
         let done = Latch()
         nonisolated(unsafe) var result: Result<T, Error>?
         DispatchQueue.global(qos: .userInteractive).async {
             result = Result { try work() }
             done.set()
         }
-        wait(description) { done.isSet }
+        wait(description, within: seconds) { done.isSet }
         return try XCTUnwrap(result).get()
     }
 
@@ -179,19 +180,22 @@ final class Recorder {
 
 }
 
+// Nil when the path is too long for a socket.
+func withSocketAddress<T>(_ path: String, _ body: (UnsafePointer<sockaddr>, socklen_t) -> T) -> T? {
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let path = path.utf8CString
+    guard path.count <= MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+    withUnsafeMutableBytes(of: &address.sun_path) { target in path.withUnsafeBytes { target.copyMemory(from: $0) } }
+    return withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { body($0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+}
+
 func serverHasListener(_ dir: String) -> Bool {
     let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
     guard descriptor >= 0 else { return true }
     defer { close(descriptor) }
     guard fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0 else { return true }
-    var address = sockaddr_un()
-    address.sun_family = sa_family_t(AF_UNIX)
-    let path = (dir + "/socket").utf8CString
-    guard path.count <= MemoryLayout.size(ofValue: address.sun_path) else { return true }
-    withUnsafeMutableBytes(of: &address.sun_path) { target in
-        path.withUnsafeBytes { target.copyMemory(from: $0) }
-    }
-    let result = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+    guard let result = withSocketAddress(dir + "/socket", { Darwin.connect(descriptor, $0, $1) }) else { return true }
     return result == 0 || (errno != ECONNREFUSED && errno != ENOENT)
 }
 

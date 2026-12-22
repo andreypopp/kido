@@ -12,11 +12,143 @@ final class SessionView: NSView {
         didSet {
             if client !== oldValue {
                 webviewStores.removeAll()
+                reportedPages = [:]
+                disposeParked { _ in true }
                 for pane in retainedPanes { pane.releaseWebview() }
             }
         }
     }
     private var webviewStores: [PaneID: WKWebsiteDataStore] = [:]
+    private var reportedPages: [PaneID: KoSchema.PageView] = [:]
+    private var pageReportQueued = false
+    private var unclosedAnswers: [PageAnswer] = []
+    // The panes whose page lives while no WindowView has them, hidden and in no window.
+    private var parked: [PaneID: (view: PaneView, chrome: PaneChrome, placed: Bool)] = [:]
+
+    func resetPageReport() {
+        reportedPages = [:]
+        reportPages()
+    }
+
+    func reportPages() {
+        guard !pageReportQueued else { return }
+        pageReportQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            pageReportQueued = false
+            guard let client, client.rendersWebview else { return }
+            let views = Dictionary(uniqueKeysWithValues: retainedPanes.compactMap { pane in pane.webviewView.map { (pane.pane, $0.pageView) } })
+            for pane in Set(views.keys).union(reportedPages.keys) where views[pane] != reportedPages[pane] {
+                do { try client.pageView(pane: pane, view: views[pane]); reportedPages[pane] = views[pane] }
+                catch { debug("page view of \(pane) not reported: \(error)") }
+            }
+        }
+    }
+
+    func answer(_ ask: KoPageAsk, client: KoClient) {
+        guard client === self.client, let view = webview(ask.pane) ?? loadPage(ask.pane, client: client) else {
+            return note("page ask \(ask.ask) has no view of \(ask.pane)")
+        }
+        do {
+            unclosedAnswers.append(try view.answer(ask, client: client) { [weak self] answer in
+                self?.unclosedAnswers.removeAll { $0 === answer }
+                self?.updateWebview()
+            })
+            note("page ask \(ask.ask) kind=\(ask.kind) pane=\(ask.pane) caller=\(ask.caller?.description ?? "ko")")
+        } catch {
+            note("page ask \(ask.ask) not answered: \(error)")
+            updateWebview()
+        }
+    }
+
+    func endAnswers() {
+        guard !unclosedAnswers.isEmpty else { return }
+        unclosedAnswers.forEach { $0.end(.released) }
+        unclosedAnswers = []
+        updateWebview()
+    }
+
+    private func loadPage(_ id: PaneID, client: KoClient) -> WebviewPaneView? {
+        let pane: PaneView
+        if let retained = retainedPanes.first(where: { $0.pane == id }) { pane = retained }
+        else {
+            guard let made = makePane(id) else { return nil }
+            made.attach(client)
+            park(made, PaneChrome(pane: id, runtime: runtime))
+            pane = made
+        }
+        guard let value = surface(id) else { return nil }
+        pane.updateSurface(value, dataStore: webviewStore(id), hidden: true)
+        updateWebview()
+        return pane.webviewView
+    }
+
+    private func park(_ view: PaneView, _ chrome: PaneChrome) {
+        view.onSelect = {}
+        view.cursorHost = nil
+        view.onAlternateChange = {}
+        view.onCapsuleChange = {}
+        view.isHidden = true
+        chrome.isHidden = true
+        chrome.subviews.first { $0 is PaneToolbar }?.removeFromSuperview()
+        view.webviewView?.present(false)
+        parked[view.pane] = (view, chrome, !chrome.frame.isEmpty)
+        placeParked(view.pane)
+    }
+
+    func unpark(_ id: PaneID) -> (view: PaneView, chrome: PaneChrome)? { parked.removeValue(forKey: id).map { ($0.view, $0.chrome) } }
+
+    // AppKit lays out no view that is in no window.
+    private func placeParked(_ id: PaneID) {
+        guard let (view, chrome, placed) = parked[id] else { return }
+        if !placed, let cell, let place = (try? client?.model())?.layout.layout.locate(id)?.place {
+            let layout = switch place { case .tiled(let window): Layout(window); case .float(let float): Layout(floats: [float], active: nil) }
+            if let cells = layout.root.panes.first(where: { $0.id == id })?.geometry {
+                chrome.frame = CGRect(x: 0, y: 0, width: CGFloat(cells.width) * cell.width, height: CGFloat(cells.height) * cell.height)
+                chrome.content = chrome.bounds
+                view.frame = chrome.bounds
+            }
+        }
+        for overlay in view.chromeViews where overlay.superview !== chrome { chrome.addSubview(overlay) }
+        view.layoutPage()
+    }
+
+    private func parkAnswering(_ window: WindowView) {
+        for pane in window.retainedPanes where pane.webviewView?.answers.isEmpty == false {
+            if let slot = window.take(pane.pane) { park(slot.view, slot.chrome) }
+        }
+    }
+
+    private func disposeParked(_ gone: (PaneView) -> Bool) {
+        for (id, slot) in parked where gone(slot.view) {
+            parked[id] = nil
+            slot.view.dispose()
+        }
+    }
+
+    func makePane(_ id: PaneID) -> PaneView? {
+        guard let view = surface(id).flatMap({ PaneView(runtime: runtime, pane: id, font: font, host: host, surface: $0) }) else { return nil }
+        view.onURL = { [weak self] in self?.onURL($0) }
+        view.recordReported = { [weak self] record in self?.recordReported(id, record) }
+        view.wantedRecord = { [weak self] in self?.wantedRecord(id) }
+        view.recordPick = { [weak self] in self?.recordPick(id) }
+        view.pageChanged = { [weak self] in self?.reportPages() }
+        view.rowTitle = { [weak self] in self?.rowTitle($0) ?? $0.description }
+        view.canPrompt = { [weak self] in self?.canPrompt() == true }
+        view.onPrompt = { [weak self] pane, quote, preselect in self?.onPrompt(pane, quote, preselect) }
+        view.onCommand = { [weak self] command in self?.paneCommand(command, id) }
+        view.floatState = { [weak self] in self?.floatState(id) }
+        view.canZoom = { [weak self] in self?.canZoom(id) == true }
+        view.onCellChange = { [weak self] in self?.cellChanged() }
+        view.onFontChange = { [weak self] in self?.fontChanged($0) }
+        view.onFontAction = { [weak self] in self?.changeFont($0) ?? false }
+        view.onFontKey = { [weak self] in self?.fontKey($0) ?? false }
+        view.outageBannerVisible = { [weak self] in self?.outageBannerVisible() == true }
+        view.pageTitle = { [weak self] in self?.paneTitle(id) ?? "" }
+        view.pageMetric = { [weak self] in (self?.font ?? 0, self?.cell ?? .zero) }
+        return view
+    }
+
     var host = Host.local
     var surface: (PaneID) -> KoSchema.Surface? = { _ in nil }
     var paneTitle: (PaneID) -> String = { _ in "" }
@@ -49,13 +181,16 @@ final class SessionView: NSView {
             let ids = Set(hidden.map(\.pane))
             hiddenWebview.removeAll { !ids.contains($0) }
             hiddenWebview.append(contentsOf: hidden.map(\.pane).filter { !hiddenWebview.contains($0) })
-            let release = Set(hiddenWebview.prefix(max(0, hiddenWebview.count - runtime.values.webview.keepHidden)))
+            let pages = Dictionary(uniqueKeysWithValues: hidden.compactMap { pane in pane.webviewView.map { (pane.pane, $0) } })
+            let idle = hiddenWebview.filter { pages[$0]?.answers.isEmpty == true }
+            let unseen = idle.filter { pages[$0]?.presented == false }, seen = idle.filter { pages[$0]?.presented == true }
+            let release = Set((unseen + seen).prefix(max(0, idle.count - runtime.values.webview.keepHidden)))
             for pane in live {
-                if release.contains(pane.pane) { pane.releaseWebview() }
-                else { updateSurface(pane) }
+                if release.contains(pane.pane) { pane.releaseWebview() } else { updateSurface(pane) }
             }
             hiddenWebview.removeAll { release.contains($0) }
             for view in views { view.releaseUnusedPanes() }
+            disposeParked { $0.webviewView == nil }
         }
     }
     var outageBannerVisible: () -> Bool = { false }
@@ -113,7 +248,7 @@ final class SessionView: NSView {
     var paneDrop: (NSPoint, PaneID, WindowID?) -> PaneDropPlace = { _, _, _ in .refuses }
     var paneDragMarks: (PaneDragMarks?) -> Void = { _ in }
     var paneDragWindows: (PaneID) -> Set<WindowID> = { _ in [] }
-    var paneDragTitle: (PaneID) -> String = { $0.description }
+    var rowTitle: (PaneID) -> String = { $0.description }
     var springLoadDelay: TimeInterval = 0.6
     var springLoadWindow: (WindowID) -> Void = { _ in }
     private(set) var updating = false
@@ -157,6 +292,7 @@ final class SessionView: NSView {
     }
 
     func close() {
+        disposeParked { _ in true }
         for view in views { view.close() }
         webviewStores.removeAll()
         windows = [:]
@@ -185,10 +321,6 @@ final class SessionView: NSView {
         let previousUpdate = updating
         updating = true
         defer { finishUpdate(previousUpdate) }
-        if !webviewStores.isEmpty {
-            let live = Set(sessions.flatMap { $0.windows.flatMap(\.panes) + $0.floats.map(\.pane) })
-            webviewStores = webviewStores.filter { live.contains($0.key) }
-        }
         let marked = self.marks
         self.marks = marks
         let changed = Set(marked.keys).union(marks.keys).filter { marked[$0] != marks[$0] }
@@ -244,8 +376,16 @@ final class SessionView: NSView {
             }
         }
         floatLayers = floatLayers.filter { id, layer in sessions.contains { $0.id == id } && layer.hasFloatState }
-        for (id, gone) in old where windows[id] == nil { gone.close() }
-        for (id, gone) in oldLayers where floatLayers[id] == nil { gone.close() }
+        let gone = old.filter { windows[$0.key] == nil }.map(\.value) + oldLayers.filter { floatLayers[$0.key] == nil }.map(\.value)
+        for view in gone {
+            parkAnswering(view)
+            view.close()
+        }
+        if !webviewStores.isEmpty || !parked.isEmpty {
+            let live = Set(sessions.flatMap { $0.windows.flatMap(\.panes) + $0.floats.map(\.pane) })
+            webviewStores = webviewStores.filter { live.contains($0.key) }
+            disposeParked { !live.contains($0.pane) }
+        }
         recent.removeAll { windows[$0] == nil }
         if !changed.isEmpty { views.forEach { $0.marksChanged(changed, banded: Set(marked.keys) != Set(marks.keys)) } }
         if let focused, pane(focused.pane) === focused, focused.window !== focusedWindow, wasKey {
@@ -335,6 +475,7 @@ final class SessionView: NSView {
             guard hot > Self.budget, view !== shown else { continue }
             debug("evict \(id): \(count) of \(hot) hot surfaces")
             hot -= count
+            parkAnswering(view)
             view.evict()
         }
     }
@@ -368,8 +509,10 @@ final class SessionView: NSView {
     func retryImages() { retainedPanes.forEach { $0.retryImages() } }
 
     var retainedPanes: [PaneView] {
-        views.flatMap(\.retainedPanes).sorted { $0.pane.number < $1.pane.number }
+        (views.flatMap(\.retainedPanes) + parked.values.map(\.view)).sorted { $0.pane.number < $1.pane.number }
     }
+
+    func webview(_ id: PaneID) -> WebviewPaneView? { retainedPanes.first { $0.pane == id }?.webviewView }
 
     private func forEachPane(_ body: (PaneView) -> Void) { retainedPanes.forEach(body) }
 
@@ -446,6 +589,7 @@ final class SessionView: NSView {
             reportedCellPixels = next
             retainedPanes.forEach { $0.webviewView?.updateTheme() }
             views.forEach { $0.cellChanged() }
+            parked.keys.forEach(placeParked)
         }
     }
 }

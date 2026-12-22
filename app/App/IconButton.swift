@@ -64,7 +64,7 @@ final class IconButton: MouseButton {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override var acceptsFirstResponder: Bool { press != nil || super.acceptsFirstResponder }
     override var isEnabled: Bool { didSet { alphaValue = isEnabled ? 1 : Chrome.disabledIconAlpha } }
-    private var radius: CGFloat { hoverStyle == .close ? 4 : hoverStyle == .text ? 6 : 8 }
+    private var radius: CGFloat { hoverStyle == .close ? 4 : 8 }
     override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill() }
     @objc private func invokeAction() { invoke() }
     override func mouseDown(with event: NSEvent) {

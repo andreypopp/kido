@@ -501,7 +501,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         pane.autoresizingMask = [.width, .height]
         chrome.addSubview(pane)
         pane.chromeViews.forEach { chrome.addSubview($0) }
-        pane.onFindChange = { [weak pane, weak chrome] in
+        pane.onCapsuleChange = { [weak pane, weak chrome] in
             if let find = pane?.find, let chrome { chrome.addSubview(find) }
         }
         owner.window.setFrameOrigin(NSPoint(x: -10000, y: -10000))

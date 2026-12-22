@@ -179,6 +179,7 @@ import SidebarFeed
         #endif
         guard let runtime = GhosttyRuntime(pasteboard: pasteboard) else { fatalError("libghostty failed to initialise") }
         configureRuntime(runtime)
+        _ = PageInspector.support
         NSApp.mainMenu = mainMenu()
         connection(for: .local).start()
         routes.ready(isDefaultLaunch: isDefaultLaunch == true && ordinaryLaunchEvent) { [weak self] in _ = self?.open($0, cause: $1) }
@@ -990,6 +991,7 @@ import SidebarFeed
         ]
         edit.addItem(withTitle: "Find", action: nil, keyEquivalent: "").submenu = find
         edit.addItem(item("Reload Page", #selector(PaneView.reloadPage(_:)), "r", .command))
+        edit.addItem(item("Resume Page", #selector(PaneView.resumePage(_:)), "", []))
         edit.addItem(item("Prompt with Selection…", #selector(PaneView.promptSelectionItem(_:)), "o", .command))
         edit.addItem(item("Copy Mode", #selector(PaneView.toggleCopyMode(_:)), "c", [.command, .shift]))
         edit.addItem(item("Reset Clipboard and Upload Permissions", #selector(resetClipboardPermissions), "", []))
@@ -1139,7 +1141,7 @@ import SidebarFeed
             note("close sent \(object)")
             connection.delete(object, in: target) { error in if let error { owner.notice("Could not close the item", error) } }
         }
-        owner.confirmClose(object, name: name, scope: scope, perform: perform)
+        owner.confirmClose(object, name: name, scope: scope, of: connection, perform: perform)
     }
 
     @objc func showThemes() {
