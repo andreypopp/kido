@@ -31,6 +31,38 @@ import XCTest
         return (session, view, window)
     }
 
+    func testTerminalContentKeepsItsRuntimeAfterThePane() throws {
+        weak var runtime: GhosttyRuntime?
+        weak var pane: PaneView?
+        var content: PaneView.Content?
+        try autoreleasepool {
+            let live = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
+            let view = try XCTUnwrap(PaneView(runtime: live, pane: PaneID(number: 99), font: 13))
+            runtime = live
+            pane = view
+            content = view.paneContent
+        }
+        wait("the pane is released") { pane == nil }
+        mainQueueDrained()
+        withExtendedLifetime(content) { XCTAssertNotNil(runtime, "a live surface keeps its runtime") }
+        content = nil
+        wait("the runtime goes with the last surface") { runtime == nil }
+    }
+
+    func testMetricKeepsItsRuntime() throws {
+        weak var runtime: GhosttyRuntime?
+        var metric: SessionMetric?
+        try autoreleasepool {
+            let live = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
+            runtime = live
+            metric = try XCTUnwrap(SessionMetric(runtime: live, scale: 1))
+        }
+        mainQueueDrained()
+        withExtendedLifetime(metric) { XCTAssertNotNil(runtime, "a live surface keeps its runtime") }
+        metric = nil
+        wait("the runtime goes with the last surface") { runtime == nil }
+    }
+
     func testColdWindowReportsWithoutPanes() throws {
         let (session, view, _) = try cold()
         XCTAssertFalse(view.hot)

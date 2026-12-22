@@ -112,7 +112,10 @@ PREFIX=$HOME/koa-install`, then its `koa --help --pi /nonexistent`),
 and kodiff's (`make -C kodiff install PREFIX=$HOME/kodiff-install`,
 then its `kodiff --help`). Its `app` job builds Kido.app and runs the app's
 `make test GUEST=0` and `make ko-test GUEST=0` on the runner (design-app.md, "Testing"), not `make
-visual` (known-issues-app.md, "Visual tests do not run in CI"). Visual
+visual` (known-issues-app.md, "Visual tests do not run in CI"). When
+`ko-test` fails there, the job uploads its `.xcresult`, which holds the
+crash report of a test host that ended: `xcrun xcresulttool export
+attachments` extracts it. Visual
 snapshots are recorded and checked only in the guest, never on the host:
 the host's macOS build is not the reference. `make visual` prints one
 `visual: PHASE XmYs` line to stderr for the build, the VM wait, the

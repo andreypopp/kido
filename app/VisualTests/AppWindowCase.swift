@@ -316,7 +316,7 @@ import XCTest
     func webviewSnapshot(_ pane: PaneView, _ name: String, file: StaticString = #filePath, testName: String = #function, afterCapture: (() -> Void)? = nil) async throws -> (chrome: NSBitmapImageRep, page: NSBitmapImageRep) {
         let webview = try XCTUnwrap(pane.webviewView)
         let host = webview.window, responder = host?.firstResponder
-        defer { host?.makeFirstResponder(responder) }
+        defer { host?.makeFirstResponder(PaneView.owner(responder)?.inputResponder ?? responder) }
         let image = try await WebviewCapture.page(webview.browser)
         afterCapture?()
         let overlay = NSImageView(frame: webview.browser.frame)

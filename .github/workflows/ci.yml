@@ -307,3 +307,13 @@ jobs:
       - name: Test ko integration
         timeout-minutes: 15
         run: make -C app ko-test GUEST=0
+
+      - name: Upload the ko-test evidence
+        timeout-minutes: 5
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ko-test-evidence
+          path: app/build/xcode.noindex/derived-ko-test/Logs/Test/*.xcresult
+          if-no-files-found: ignore
+          retention-days: 7

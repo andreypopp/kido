@@ -16,11 +16,13 @@ import KoModel
         }
     }
 
+    private let runtime: GhosttyRuntime
     private let host = NSView(frame: .zero)
-    nonisolated(unsafe) private let surface: ghostty_surface_t
+    private let surface: ghostty_surface_t
     private var scale: CGFloat
 
     init?(runtime: GhosttyRuntime, scale: CGFloat) {
+        self.runtime = runtime
         self.scale = scale
         host.wantsLayer = true
         var config = ghostty_surface_config_new()
@@ -35,7 +37,7 @@ import KoModel
         ghostty_surface_set_occlusion(surface, false)
     }
 
-    deinit { ghostty_surface_free(surface) }
+    isolated deinit { ghostty_surface_free(surface) }
 
     var cell: CGSize? {
         guard let pixels = cellPixels else { return nil }

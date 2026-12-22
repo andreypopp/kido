@@ -123,6 +123,8 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         init(host: Host, pane: PaneID) { self.host = host; self.pane = pane }
     }
     @MainActor final class TerminalContent {
+        // Ghostty's threads call the runtime unretained until ghostty_surface_free returns.
+        private let runtime: GhosttyRuntime
         nonisolated(unsafe) let surface: ghostty_surface_t
         nonisolated let context: CallbackContext
         nonisolated fileprivate let outputUpdate = OSAllocatedUnfairLock(initialState: OutputState())
@@ -157,6 +159,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         private var visualFrames: [UInt64: (ghostty_render_presentation_status_e) -> Void] = [:]
         #endif
         init?(runtime: GhosttyRuntime, font: Float, scale: CGFloat, context: CallbackContext) {
+            self.runtime = runtime
             self.context = context
             var config = ghostty_surface_config_new()
             let this = Unmanaged.passUnretained(context).toOpaque()

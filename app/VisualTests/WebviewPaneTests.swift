@@ -1166,7 +1166,10 @@ import PaneGeometry
         try await wait("webview selected") { self.terminal?.active == pane.pane }
         window.makeFirstResponder(pane.inputResponder)
         for dark in [false, true] {
-            if dark { try await darken() }
+            if dark {
+                XCTAssertTrue(OwnerWindow.focusedPane === pane, "webview owns focus before the appearance change: \(String(describing: window.firstResponder))")
+                try await darken()
+            }
             terminal?.updateFocusTreatment()
             XCTAssertTrue(OwnerWindow.focusedPane === pane, "webview owns focus: \(String(describing: window.firstResponder))")
             let host = try XCTUnwrap(pane.webviewView)
