@@ -2051,11 +2051,13 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     snapshot.rows.filter((row) => which === "all" || (which === "peers" ? row.relationship === "peer" : row.relationship === "own"));
 
   if (!host.self.parent) {
+    pi.on('tool_execution_start', ({ toolName }) => {
+      if (toolName === 'post_message' && userReply === 'needed') userReply = 'posted';
+    });
     pi.on('turn_end', ({ message, toolResults }) => {
       if (message.role !== 'assistant') return;
       for (const [block, call] of message.content.entries()) {
         if (call.type !== 'toolCall' || call.name !== 'post_message') continue;
-        if (userReply === 'needed') userReply = 'posted';
         if (typeof call.arguments.message !== 'string' || !toolResults.some(result => result.toolCallId === call.id && result.isError === false)) continue;
         const markdown = call.arguments.message;
         pi.events.emit('koa:post', { reply: { at: message.timestamp, block, length: Array.from(markdown).length }, markdown });

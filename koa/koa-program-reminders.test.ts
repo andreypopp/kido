@@ -8,13 +8,15 @@ import { A, branch, send, waitForTurns } from './testdata/topic-program.ts';
 
 const reminder = 'You ended your turn without post_message';
 
-for (const outcome of ['recovers', 'still silent', 'posts', 'aborts'] as const) test(`root post reminder: ${outcome}`, async t => {
+const script = `export default function(pi) { pi.registerTool({ name: 'script', label: 'Script', description: 'Run a script.', parameters: { type: 'object', properties: {} }, execute: async (id, params, signal, onUpdate, ctx) => (await ctx.executeTool('post_message', { topic: '${A}', message: 'Visible answer' })).result }); }`;
+
+for (const outcome of ['recovers', 'still silent', 'posts', 'script posts', 'invalid post', 'aborts'] as const) test(`root post reminder: ${outcome}`, async t => {
   const post = postTool(A, 'Visible answer');
-  const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
-    outcome === 'posts' ? { tools: [post] } : outcome === 'aborts' ? { gate: 'abort', text: 'Not sent' } : { text: 'Plain answer' },
+  const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, extensions: { 'script.ts': script }, replies: [
+    outcome === 'posts' ? { tools: [post] } : outcome === 'script posts' ? { tools: [{ name: 'script', args: {} }] } : outcome === 'invalid post' ? { tools: [{ name: 'post_message', args: { topic: A } }] } : outcome === 'aborts' ? { gate: 'abort', text: 'Not sent' } : { text: 'Plain answer' },
     ...(outcome === 'recovers' ? [{ when: reminder, tools: [post] }, { when: reminder, text: '' }]
       : outcome === 'still silent' ? [{ when: reminder, text: 'Still plain' }]
-      : outcome === 'posts' ? [{ text: '' }] : []),
+      : outcome === 'posts' || outcome === 'script posts' || outcome === 'invalid post' ? [{ text: '' }] : []),
   ] });
   const cursor = app.count();
   assert.equal((await send(app, 'A question')).status, 200);
@@ -31,5 +33,5 @@ for (const outcome of ['recovers', 'still silent', 'posts', 'aborts'] as const) 
   assert.ok(notices.every(entry => entry.type === 'custom_message' && !entry.display));
   assert.equal(app.provider.requests.length, outcome === 'recovers' ? 3 : outcome === 'aborts' ? 1 : 2);
   const posts = visibleRows(app.readRows()).flatMap(row => row.kind === 'text' && row.post ? [row.item] : []);
-  assert.equal(new Set(posts).size, outcome === 'recovers' || outcome === 'posts' ? 1 : 0);
+  assert.equal(new Set(posts).size, outcome === 'aborts' || outcome === 'still silent' || outcome === 'invalid post' ? 0 : 1);
 });

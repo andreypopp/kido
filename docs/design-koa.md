@@ -2978,7 +2978,11 @@ A post does not end the turn: the agent can post several messages,
 into different topics, in one turn.
 
 If a root turn contains chat input, including a steer, koa expects a
-`post_message` call after the last user message. At the end of the
+`post_message` call after the last user message. Every call that
+starts counts: a direct call, a call from a script (codemode's
+`tools.post_message`, a nested call), and a call that fails. koa sees
+it in pi's `tool_execution_start` event, which pi sends before it
+validates the arguments and also for a nested call. At the end of the
 turn, if there was no such call, koa starts one more turn with a
 hidden reminder. The reminder does not count as user input and
 cannot cause another reminder by itself. A turn with only slash or
