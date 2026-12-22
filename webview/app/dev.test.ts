@@ -70,18 +70,26 @@ fs.watch = (path, listener) => watch(path, (event, name) => {
     setImmediate(() => process.stderr.write("check released\\n"));
   }
 });
-const execFile = childProcess.execFile;
-childProcess.execFile = (file, args, options, done) => {
+const { spawn } = childProcess;
+childProcess.spawn = (file, args, options) => {
+  const child = spawn(file, args, options);
+  if (args[0] !== "--build") return child;
   const baseline = fs.readFileSync("page.ts", "utf8").includes('"second"');
-  return execFile(file, args, options, (error, stdout, stderr) => {
-    if (!stdout.includes("overlappingExport")) {
-      done(error, stdout, stderr);
-      if (baseline && !error) process.stdout.write("baseline checked\\n");
-      return;
+  let stdout = "";
+  child.stdout.on("data", text => { stdout += text; });
+  const emit = child.emit.bind(child);
+  child.emit = (event, ...args) => {
+    if (event !== "close") return emit(event, ...args);
+    if (stdout.includes("overlappingExport")) {
+      release = () => emit(event, ...args);
+      process.stdout.write("check held\\n");
+      return true;
     }
-    release = () => done(error, stdout, stderr);
-    process.stdout.write("check held\\n");
-  });
+    emit(event, ...args);
+    if (baseline && args[0] === 0) process.stdout.write("baseline checked\\n");
+    return true;
+  };
+  return child;
 };
 syncBuiltinESMExports();
 `),
@@ -202,28 +210,26 @@ test("watch rebuilds the page after an OpenAPI schema edit", async t => {
   assert.ok(html.includes(`const __APP_SCHEMA__ = "${version}";`));
 });
 
-test("watch shutdown waits for the canceled type checker", async t => {
+test("watch shutdown ends a type checker that ignores SIGTERM", async t => {
   const cwd = await scratch(t);
   await Promise.all([
     writeFile(join(cwd, "package.json"), "{}"),
     writeFile(join(cwd, "page.ts"), 'document.title = "Fixture";'),
     writeFile(join(cwd, "hook.mjs"), `import childProcess from 'node:child_process';
-import { EventEmitter } from 'node:events';
 import { writeFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-let exited = false;
-childProcess.execFile = (_file, _args, { signal }) => {
-  const child = new EventEmitter();
-  signal.addEventListener('abort', async () => {
-    await readFile('page.ts');
-    exited = true;
-    child.emit('close');
-  }, { once: true });
-  process.stdout.write('checker started\\n');
+const { spawn } = childProcess;
+let end = 'active';
+childProcess.spawn = (file, args, options) => {
+  if (args[0] !== '--build') return spawn(file, args, options);
+  const child = spawn(process.execPath, ['-e', \`process.on('SIGTERM', () => {});
+process.stdin.resume().on('end', () => process.exit());
+process.stdout.write('ready');\`], { ...options, stdio: 'pipe' });
+  child.stdout.once('data', () => process.stdout.write('checker started\\n'));
+  child.once('close', (code, signal) => { end = String(signal ?? code); });
   return child;
 };
-process.on('exit', () => writeFileSync('checker-status', exited ? 'closed' : 'active'));
+process.on('exit', () => writeFileSync('checker-status', end));
 syncBuiltinESMExports();`),
   ]);
   {
@@ -232,7 +238,7 @@ syncBuiltinESMExports();`),
       { cwd, env: { XDG_CACHE_HOME: cwd } });
     await child.stdout(/^checker started$/);
   }
-  assert.equal(await readFile(join(cwd, "checker-status"), "utf8"), "closed");
+  assert.equal(await readFile(join(cwd, "checker-status"), "utf8"), "SIGKILL");
 });
 
 test("a watch rebuilds on an imported text edit and freezes its handoff", async t => {

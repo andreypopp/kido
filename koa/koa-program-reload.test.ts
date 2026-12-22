@@ -209,13 +209,7 @@ test('watch restarts koa on the current session after a server edit', async t =>
   const slots = join(cache, 'koapp');
   const [key] = await readdir(slots);
   assert.ok(key);
-  const watch = join(slots, key, 'watch');
-  const remaining = await readdir(watch);
-  if (remaining.length) {
-    const entries = await readdir(watch, { recursive: true }).catch(error => String(error));
-    process.stderr.write(`Watch cleanup left entries in ${watch}: ${JSON.stringify(entries)}\n${app.stderr()}\n`);
-  }
-  assert.deepEqual(remaining, []);
+  assert.deepEqual(await readdir(join(slots, key, 'watch')), []);
 });
 
 test("/restart without koa on PATH keeps serving", async t => {

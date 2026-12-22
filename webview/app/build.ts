@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -546,15 +546,16 @@ export async function checkApp(o: AppOptions, { modules, browserInputs, serverIn
     updateFile(browserConfig, quote({ ...browser, references: [{ path: serverConfig }] })),
   ]);
   signal?.throwIfAborted();
-  const checked = Promise.withResolvers<string>();
-  const child = execFile(join(runtime, "node_modules/.bin/tsc"),
+  // TypeScript 7.0.2 catches SIGTERM and finishes the check.
+  const child = spawn(join(runtime, "node_modules/.bin/tsc"),
     ["--build", browserConfig, "--pretty", "false", ...(o.runtime === "external" ? ["--force"] : [])],
-    { cwd: o.root, timeout: 60000, signal }, (error, stdout) => {
-      if (error && !stdout.trim()) checked.reject(error);
-      else checked.resolve(stdout.trim());
-    });
-  const closed = Promise.withResolvers<void>();
-  child.once("close", () => closed.resolve());
+    { cwd: o.root, timeout: 60000, signal, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"] });
+  let output = "", stderr = "", failure: Error | undefined;
+  child.stdout.setEncoding("utf8").on("data", text => { output += text; });
+  child.stderr.setEncoding("utf8").on("data", text => { stderr += text; });
+  child.once("error", error => { failure = error; });
+  const closed = Promise.withResolvers<number | NodeJS.Signals | null>();
+  child.once("close", (code, killed) => closed.resolve(code ?? killed));
   let deadline: ReturnType<typeof setTimeout>;
   const canceled = () => {
     clearTimeout(deadline);
@@ -563,12 +564,11 @@ export async function checkApp(o: AppOptions, { modules, browserInputs, serverIn
   deadline = setTimeout(() => closed.reject(new Error("Type checker did not exit")), 62000);
   signal?.addEventListener("abort", canceled, { once: true });
   if (signal?.aborted) canceled();
-  void checked.promise.catch(() => {});
-  let output: string;
   try {
-    await closed.promise;
+    const end = await closed.promise;
     signal?.throwIfAborted();
-    output = await checked.promise;
+    output = output.trim();
+    if (end !== 0 && !output) throw failure ?? new Error(`Type checker ended with ${end}: ${stderr.trim()}`);
   } finally { clearTimeout(deadline); signal?.removeEventListener("abort", canceled); }
   if (output) {
     const diagnostics: { item: Diagnostic; line?: number }[] = [];
