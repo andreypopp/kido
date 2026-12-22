@@ -830,7 +830,10 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         composerAction = nil
         document = .loaded(pendingDocument.navigation, .committed)
         if ownsFocus { window?.makeFirstResponder(browser) }
+        // The page can have committed with the user scripts of the theme before.
+        let themeWaits = events.contains(where: \.isTheme)
         dropSockets()
+        if themeWaits { run(.theme) }
     }
 
     private func dropSockets() {
@@ -954,7 +957,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         theme = next
         installScripts()
         changed()
-        if !events.dropFirst(delivering).contains(where: { if case .theme = $0 { true } else { false } }) { run(.theme) }
+        if !events.dropFirst(delivering).contains(where: \.isTheme) { run(.theme) }
     }
 
     static func contentFrame(chrome: CGRect, top: CGFloat, stripeTop: CGFloat?) -> CGRect {
@@ -1015,7 +1018,10 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     // The app's own scripts for the page, in order. WebKit refuses a script in a pause.
-    private enum PageEvent { case theme, socket(Int, script: String, bytes: Int) }
+    private enum PageEvent {
+        case theme, socket(Int, script: String, bytes: Int)
+        var isTheme: Bool { if case .theme = self { true } else { false } }
+    }
     private static let maxHeldEvents = 256
     private static let maxHeldBytes = 1 << 20
     private var events: [PageEvent] = []

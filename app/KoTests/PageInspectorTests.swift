@@ -632,6 +632,42 @@ import XCTest
         XCTAssertEqual(got(view), expected)
     }
 
+    func testOnlyAChangedThemeReachesThePage() throws {
+        let (owner, _) = try pageOwner(Self.socketPage)
+        let view = try webview(owner), pane = try XCTUnwrap(view.pane)
+        func themes() throws -> Int? { try javascript(view.browser, "return themes") as? Int }
+        let before = try XCTUnwrap(themes())
+        for _ in 0..<50 { view.updateTheme() }
+        XCTAssertEqual(try themes(), before)
+        XCTAssertEqual(try themes(), before)
+        pane.shiftedBackground.toggle()
+        XCTAssertEqual(try themes(), before + 1)
+        XCTAssertEqual(try themes(), before + 1)
+    }
+
+    func testAThemeThatWaitsAtACommitReachesTheNewDocument() throws {
+        PagePause.limit = 30
+        defer { PagePause.limit = 1 }
+        let (owner, dir) = try pageOwner(Self.socketPage)
+        let view = try webview(owner), pane = try XCTUnwrap(view.pane)
+        wait("the socket opens") { got(view) == "open" }
+        let caller = try paused(owner, dir)
+        view.visualHoldsProbe = true
+        try XCTUnwrap(view.answers.first).end(.released)
+        wait("the session closes") { caller.close != nil }
+        pane.shiftedBackground.toggle()
+        wait("the page runs") { got(view) == "open" }
+        _ = try javascript(view.browser, "window.old = true; return true")
+        view.reload()
+        wait("the new document") { (try? self.javascript(view.browser, "return window.old !== true && window.got !== undefined")) as? Bool == true }
+        wait("its socket's open waits") { view.visualHeldMessages == 1 }
+        XCTAssertEqual(try javascript(view.browser, "return themes") as? Int, 0)
+        view.visualHoldsProbe = false
+        // The open event is behind the theme in the queue.
+        wait("the queue reaches the new document") { got(view) == "open" }
+        XCTAssertEqual(try javascript(view.browser, "return themes") as? Int, 1)
+    }
+
     func testAThemeThatMeetsAnUnknownPauseArrivesAfterIt() throws {
         let (owner, dir) = try pageOwner(Self.socketPage)
         let view = try webview(owner), pane = try XCTUnwrap(view.pane)

@@ -31,7 +31,9 @@ import AppKit
     }
 
     static func script(_ pane: PaneView) -> String {
-        let json = String(data: try! JSONEncoder().encode(data(pane)), encoding: .utf8)!
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let json = String(data: try! encoder.encode(data(pane)), encoding: .utf8)!
         return "(()=>{const ko=Object.assign(window.ko??={},\(json));ko.preview=(url)=>window.__koPreview(new URL(url,location.href).href);ko.focus=(pane)=>window.__koFocus(pane);ko.reportRecord=()=>window.__koReportRecord();window.ko=ko;const apply=()=>{for(const [k,v] of Object.entries(ko.theme))document.documentElement.style.setProperty(k,v)};if(document.documentElement)apply();else {const observer=new MutationObserver(()=>{if(document.documentElement){apply();observer.disconnect()}});observer.observe(document,{childList:true,subtree:true})}})()"
     }
 

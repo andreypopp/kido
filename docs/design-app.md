@@ -2590,7 +2590,8 @@ follow the same paper. WebKit's own base background is off
 (`drawsBackground`, a private property set before the view is attached
 and before any navigation): it draws the system's control background,
 white in light mode, until the page paints, which flashed white on a
-pane switch. A change of the script's text replaces the
+pane switch. The script's text has sorted keys, so equal themes are
+equal text, and only a changed theme reaches the page: it replaces the
 user scripts and runs one `evaluateJavaScript` that sets the properties
 again and dispatches `ko-theme` on `window`. `--ko-font-family` is a CSS
 font list: the quoted family name, then `monospace`.
