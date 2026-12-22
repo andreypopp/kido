@@ -315,7 +315,14 @@ fn client_split_dividers_input_mouse_wheel_and_zoom() {
 
 fn split_prompt_server() -> Server {
     let s = start(&[]);
-    std::fs::write(s.dir.join(".profile"), "PS1='SPLIT> '\n").unwrap();
+    // macOS's /etc/profile puts /usr/bin first, where python3 is an xcrun stub that takes seconds
+    // when its cache is cold.
+    let path = quote(&std::env::var("PATH").unwrap());
+    std::fs::write(
+        s.dir.join(".profile"),
+        format!("PS1='SPLIT> '\nPATH={path}\n"),
+    )
+    .unwrap();
     s
 }
 
@@ -1014,16 +1021,16 @@ fn client_history_and_alternate_screen() {
     o.detached();
 }
 
-const WINCH_COUNTER: &str = r#"import os,signal
+// A blocked SIGWINCH stays pending until sigwait. macOS discards it without a handler.
+const WINCH_COUNTER: &str = r#"import signal
+signal.signal(signal.SIGWINCH,lambda *args: None)
+signal.pthread_sigmask(signal.SIG_BLOCK,[signal.SIGWINCH])
+print('WINCH-READY',flush=True)
 n=0
-def changed(*args):
- global n
+while True:
+ signal.sigwait([signal.SIGWINCH])
  n+=1
  open(COUNTER,'w').write(str(n))
-signal.signal(signal.SIGWINCH,changed)
-open(COUNTER,'w').write('0')
-print('WINCH-READY',flush=True)
-while True: signal.pause()
 "#;
 
 #[test]
@@ -1031,9 +1038,9 @@ fn client_winch_and_outer_modes() {
     let s = start(&[]);
     let counter = s.dir.join("winch");
     let program = WINCH_COUNTER.replace("COUNTER", &format!("{:?}", text_of(&counter)));
-    s.pane(&format!("exec python3 -c {}", quote(&program)));
+    let pane = s.pane(&format!("exec python3 -c {}", quote(&program)));
+    s.screen_has(&pane, "WINCH-READY");
     let o = Outer::new(&s.dir, Keys::Extended);
-    o.wait("WINCH handler", || counter.exists());
     o.line("printf '\\033[?1003h\\033[?1006h\\033[?1004h\\033[?2004h\\033[?25l'");
     o.wait("pre-existing outer modes", || {
         let modes = format!(",{},", o.modes());
