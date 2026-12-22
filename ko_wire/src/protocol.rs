@@ -318,6 +318,7 @@ pub enum ErrorKind {
     Refused,
     NoAgent,
     MultipleAgents,
+    Inspected,
     Gone,
     Io,
     PreconditionFailed,
@@ -335,6 +336,7 @@ impl ErrorKind {
             ErrorKind::Refused
             | ErrorKind::NoAgent
             | ErrorKind::MultipleAgents
+            | ErrorKind::Inspected
             | ErrorKind::VtMismatch(_) => Status::Conflict,
             ErrorKind::Gone => Status::Gone,
             ErrorKind::Io => Status::Internal,

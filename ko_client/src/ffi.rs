@@ -96,7 +96,10 @@ impl Code {
     fn of(kind: &ErrorKind) -> Code {
         match kind {
             ErrorKind::Invalid => Code::Invalid,
-            ErrorKind::Refused | ErrorKind::NoAgent | ErrorKind::MultipleAgents => Code::Refused,
+            ErrorKind::Refused
+            | ErrorKind::NoAgent
+            | ErrorKind::MultipleAgents
+            | ErrorKind::Inspected => Code::Refused,
             ErrorKind::Gone => Code::Gone,
             ErrorKind::Io | ErrorKind::Unavailable => Code::Io,
             ErrorKind::PreconditionFailed => Code::Conflict,

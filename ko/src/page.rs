@@ -24,6 +24,7 @@ use ko_wire::protocol::page_view::{
 use crate::{Target, fail, target};
 
 const CONSOLE_SECONDS: u32 = 10;
+const HOLDER_WAIT: Duration = Duration::from_secs(3);
 
 /// Look at the page of a pane, run a script in it, and debug it.
 ///
@@ -312,7 +313,7 @@ fn held(target: &Target, view: &View) -> Result<Option<(ClientId, UnixStream)>, 
     Ok(live.pop())
 }
 
-fn open(target: &Target, view: &View, kind: SessionKind) -> Result<Session, String> {
+fn open(target: &Target, view: &View, kind: SessionKind) -> Result<Session, Error> {
     let session = Session::open(
         &target.dir,
         target.caller.clone(),
@@ -321,8 +322,8 @@ fn open(target: &Target, view: &View, kind: SessionKind) -> Result<Session, Stri
         kind,
     )
     .map_err(|error| match error {
-        Error::Closed(close) => closed(close, view.pane, view.client),
-        error => error.to_string(),
+        Error::Closed(close) => Error::Failed(closed(close, view.pane, view.client)),
+        error => error,
     })?;
     let pane = view.pane;
     let broken = session.ready.view.document.broken(pane);
@@ -340,21 +341,25 @@ fn open(target: &Target, view: &View, kind: SessionKind) -> Result<Session, Stri
     match failed {
         Some(message) => {
             describe(&session.view, &session.ready);
-            Err(message)
+            Err(Error::Failed(message))
         }
         None => Ok(session),
     }
 }
 
 fn look(name: &str, target: &Target, view: &View, ask: Ask) -> ExitCode {
-    let session = match held(target, view) {
-        Ok(Some((_, stream))) => return through(name, &stream, &ask),
-        Ok(None) => open(target, view, SessionKind::Look),
-        Err(message) => Err(message),
-    };
-    let session = match session {
-        Ok(session) => session,
-        Err(message) => return fail(name, message),
+    let deadline = Instant::now() + HOLDER_WAIT.min(Duration::from_secs(ask.seconds.into()));
+    let session = loop {
+        match held(target, view) {
+            Ok(Some((_, stream))) => return through(name, &stream, &ask),
+            Ok(None) => {}
+            Err(message) => return fail(name, message),
+        }
+        match open(target, view, SessionKind::Look) {
+            Ok(session) => break session,
+            Err(Error::Inspected(_)) if retry_before(deadline) => {}
+            Err(error) => return fail(name, error),
+        }
     };
     describe(&session.view, &session.ready);
     let client = session.view.client;
@@ -378,7 +383,14 @@ fn debug(target: &Target, view: &View, idle: u32) -> ExitCode {
     let run = || -> Result<ExitCode, String> {
         let text = |error: io::Error| error.to_string();
         let sockets = sockets(target, view.pane)?;
-        let session = open(target, view, SessionKind::Debug)?;
+        let deadline = Instant::now() + HOLDER_WAIT;
+        let session = loop {
+            match open(target, view, SessionKind::Debug) {
+                Err(Error::Inspected(_))
+                    if matches!(held(target, view), Ok(None)) && retry_before(deadline) => {}
+                opened => break opened.map_err(|error| error.to_string())?,
+            }
+        };
         let signals = Signals::install(&[Signal::Term, Signal::Int, Signal::Hup]).map_err(text)?;
         let client = session.view.client;
         let listener = sockets.bind(client).map_err(text)?;

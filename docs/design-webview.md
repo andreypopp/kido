@@ -290,7 +290,14 @@ and wraps the messages.
   surrogate pair or a very deep tree, passes through. It skips a
   message whose envelope does not decode, and says so on stderr.
 - While a holder has a view, `console` and `eval` for that pane go
-  through it, because the view has one session.
+  through it, because the view has one session. An agent also starts
+  them right after the holder, and then the server knows the session
+  before the socket exists. So on `inspected` they look for the socket
+  and ask again, for at most 3 s, or `--for` when that is shorter; a
+  session with no socket gives the refusal after it. `debug` waits in
+  the same way, because a short `console` or `eval` can be first; it is
+  refused at once when a holder answers, whose session does not end by
+  itself.
 - `console` in a held session sends `Console.disable`, then
   `Console.enable`: WebKit replays its kept messages only when the
   domain goes from off to on. The replay goes to the asker and not to

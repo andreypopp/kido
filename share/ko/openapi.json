@@ -1836,6 +1836,18 @@
           {
             "properties": {
               "kind": {
+                "const": "inspected",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
                 "const": "gone",
                 "type": "string"
               }

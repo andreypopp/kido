@@ -957,6 +957,7 @@ public enum KoSchema {
         case refused(ErrorRefused)
         case noAgent(ErrorNoAgent)
         case multipleAgents(ErrorMultipleAgents)
+        case inspected(ErrorInspected)
         case gone(ErrorGone)
         case io(ErrorIo)
         case preconditionFailed(ErrorPreconditionFailed)
@@ -972,6 +973,7 @@ public enum KoSchema {
             case "refused": self = .refused(try ErrorRefused(from: decoder))
             case "no_agent": self = .noAgent(try ErrorNoAgent(from: decoder))
             case "multiple_agents": self = .multipleAgents(try ErrorMultipleAgents(from: decoder))
+            case "inspected": self = .inspected(try ErrorInspected(from: decoder))
             case "gone": self = .gone(try ErrorGone(from: decoder))
             case "io": self = .io(try ErrorIo(from: decoder))
             case "precondition_failed": self = .preconditionFailed(try ErrorPreconditionFailed(from: decoder))
@@ -996,6 +998,9 @@ public enum KoSchema {
                 try value.encode(to: encoder)
             case .multipleAgents(let value):
                 try container.encode("multiple_agents", forKey: .kind)
+                try value.encode(to: encoder)
+            case .inspected(let value):
+                try container.encode("inspected", forKey: .kind)
                 try value.encode(to: encoder)
             case .gone(let value):
                 try container.encode("gone", forKey: .kind)
@@ -1026,6 +1031,7 @@ public enum KoSchema {
             case .refused(let value): value.message
             case .noAgent(let value): value.message
             case .multipleAgents(let value): value.message
+            case .inspected(let value): value.message
             case .gone(let value): value.message
             case .io(let value): value.message
             case .preconditionFailed(let value): value.message
@@ -1038,6 +1044,13 @@ public enum KoSchema {
     }
 
     public struct ErrorGone: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorInspected: Codable, Equatable, Sendable {
         public var message: String
         public init(message: String) {
             self.message = message

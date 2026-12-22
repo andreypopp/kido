@@ -21,9 +21,9 @@ use ko_wire::protocol::binary::{self, Kind};
 use ko_wire::protocol::page_view::{
     InspectClose, InspectEvent, InspectReady, MAX_INSPECT_MESSAGE, PageViewListing, SessionKind,
 };
-use ko_wire::protocol::{self, CloseCode, CloseReason, EXEC_CHUNK};
+use ko_wire::protocol::{self, CloseCode, CloseReason, EXEC_CHUNK, ErrorKind};
 
-use crate::api;
+use crate::api::{self, ReplyError};
 use crate::bounded;
 use crate::wire::{self, Caller, Link, Next};
 use wip::{Message, Wip};
@@ -143,6 +143,7 @@ pub enum End {
 pub enum Error {
     Io(io::Error),
     Failed(String),
+    Inspected(String),
     Closed(Option<InspectClose>),
 }
 
@@ -155,7 +156,7 @@ impl From<io::Error> for Error {
 impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Failed(message) => out.write_str(message),
+            Error::Failed(message) | Error::Inspected(message) => out.write_str(message),
             Error::Io(error) => error.fmt(out),
             Error::Closed(_) => out.write_str("the session closed"),
         }
@@ -189,8 +190,12 @@ impl Session {
             session: Some(session),
             ask: None,
         };
-        let mut link = api::open(dir, caller, &route)
-            .map_err(|error| Error::Failed(api::describe(dir, error)))?;
+        let mut link = api::open(dir, caller, &route).map_err(|error| match error {
+            ReplyError::Refused(error) if error.kind == ErrorKind::Inspected => {
+                Error::Inspected(error.message)
+            }
+            error => Error::Failed(api::describe(dir, error)),
+        })?;
         let mut event = || match link.receive()? {
             Next::Text(text) => protocol::decode::<InspectEvent>(text.as_bytes())
                 .map_err(|error| Error::Failed(error.to_string())),

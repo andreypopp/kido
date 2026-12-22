@@ -153,9 +153,10 @@ impl State {
                     let holder = session
                         .caller
                         .map_or_else(|| "a caller outside a pane".to_owned(), |id| id.to_string());
-                    return Err(refused(format!(
-                        "{client}'s view of {pane} is inspected by {holder}"
-                    )));
+                    return Err(Error::new(
+                        ErrorKind::Inspected,
+                        format!("{client}'s view of {pane} is inspected by {holder}"),
+                    ));
                 }
             }
         }

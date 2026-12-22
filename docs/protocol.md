@@ -2132,8 +2132,8 @@ with at most `EXEC_CHUNK` of data and `more` on each piece but the
 last of a message. A message is one message of the WebKit Inspector
 Protocol, which the server passes on and never reads. The ends join
 the pieces and refuse a message over `MAX_INSPECT_MESSAGE` with 1009.
-A view has one session at a time; the second caller is `refused` with
-the holder's name.
+A view has one session at a time; the second caller is refused with
+the error `inspected` (409), whose message has the holder's name.
 
 **The end.** `InspectClose` names each reason with its close code. The
 caller's close, its pane's removal and its lost connection end the

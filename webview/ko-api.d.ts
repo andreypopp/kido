@@ -1102,6 +1102,9 @@ export interface components {
             kind: "multiple_agents";
         } | {
             /** @constant */
+            kind: "inspected";
+        } | {
+            /** @constant */
             kind: "gone";
         } | {
             /** @constant */

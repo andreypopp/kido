@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -379,6 +379,7 @@ fn lines(run: &Run) -> Vec<Value> {
         .collect()
 }
 
+#[derive(Debug)]
 struct Started {
     child: Child,
     out: PathBuf,
@@ -532,8 +533,34 @@ fn a_debug_session_serves_separate_commands_in_and_out_of_a_pause() {
     poll("the view is free", || {
         entry(&s, &pane, &id).get("session").is_none()
     });
+    let mut held = spawned(&s, "debug", &["debug", &pane]);
+    poll("the server has the session", || {
+        entry(&s, &pane, &id).get("session").is_some()
+    });
+    let mut waiting = [
+        spawned(&s, "eval", &["eval", &pane, "return document.title"]),
+        spawned(&s, "console", &["console", &pane]),
+    ];
+    let inspected_by = format!("{id}'s view of {pane} is inspected by a caller outside a pane");
+    assert_eq!(
+        failed(&page(&s, &["eval", &pane, "return 1", "--for", "1"])),
+        format!("ko page eval: {inspected_by}")
+    );
+    for look in &mut waiting {
+        assert_eq!(look.child.wait(Duration::ZERO), None, "{look:?}");
+    }
     inspected(&s, vec![app], || {
-        let mut held = debug(&s, "debug", &pane, &[]);
+        for look in &mut waiting {
+            assert_eq!(look.child.wait(DEADLINE), Some(Exit::Exited(0)), "{look:?}");
+            assert_eq!(
+                std::fs::read_to_string(&look.err).unwrap(),
+                format!("{id} {VIEW}\n")
+            );
+        }
+        let [title, messages] = waiting.map(|look| std::fs::read_to_string(look.out).unwrap());
+        assert_eq!(title, "\"Kido\"\n");
+        assert_eq!(messages.lines().count(), 2, "{messages}");
+        assert_eq!(held.child.wait(Duration::ZERO), None, "the session is held");
         assert_eq!(early.child.wait(DEADLINE), Some(Exit::Exited(0)));
         assert_eq!(
             [&early.err, &early.out].map(|file| std::fs::read_to_string(file).unwrap()),
@@ -651,7 +678,8 @@ fn a_debug_session_serves_separate_commands_in_and_out_of_a_pause() {
         );
         assert_eq!(lines(&eval("return document.title")), [json!("Kido")]);
 
-        let mut slow = UnixStream::connect(&sockets(&s)[0]).unwrap();
+        let socket = sockets(&s).remove(0);
+        let mut slow = UnixStream::connect(&socket).unwrap();
         slow.write_all(b"{\"seconds\":10,\"command\":{\"type\":\"send\",\"call\":{\"method\":\"Test.big\"}}}\n")
             .unwrap();
         let mut view = [0; 1];
@@ -669,10 +697,7 @@ fn a_debug_session_serves_separate_commands_in_and_out_of_a_pause() {
         drop(slow);
 
         let second = page(&s, &["debug", &pane]);
-        assert_eq!(
-            failed(&second),
-            format!("ko page debug: {id}'s view of {pane} is inspected by a caller outside a pane")
-        );
+        assert_eq!(failed(&second), format!("ko page debug: {inspected_by}"));
         held.child.signal(Signal::Term).unwrap();
         assert_eq!(held.child.wait(DEADLINE), Some(Exit::Exited(0)));
         poll("the stopped session leaves the view", || {
@@ -701,6 +726,25 @@ fn a_debug_session_serves_separate_commands_in_and_out_of_a_pause() {
                 ("Page.loadEventFired".to_owned(), 1),
             ])
         );
+
+        let mut look = s
+            .dial_ws(&format!("/page_views/{pane}/inspect"), None, 101)
+            .unwrap();
+        look.event("ready");
+        // Only a refused debug looks for a holder, and that removes the socket of a dead one.
+        drop(UnixListener::bind(&socket).unwrap());
+        let mut later = spawned(&s, "later", &["debug", &pane]);
+        poll("the look's view refuses the debug session", || {
+            !socket.exists()
+        });
+        assert_eq!(later.child.wait(Duration::ZERO), None, "{later:?}");
+        drop(look);
+        poll("the debug session is ready after the look", || {
+            std::fs::read_to_string(&later.err).unwrap() == format!("{id} {VIEW}\n")
+        });
+        assert_eq!(methods(&send(&[enable])), ["reply"]);
+        later.child.signal(Signal::Term).unwrap();
+        assert_eq!(later.child.wait(DEADLINE), Some(Exit::Exited(0)));
     });
 }
 
