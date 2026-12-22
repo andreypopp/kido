@@ -355,12 +355,13 @@ seam for a WebRTC ticket service later.
 Each unit has one manager. The branch merges into `main` after the
 closing demo.
 
-**The gate.** Unit 1 is also the live test: a real microphone, the
-echo, interruptions, the user's own voice and accent. In 2 of 10
-interruptions of `voicelive`'s runs, the model answered and then
-spoke 4 to 8 s more with no transcript, once on another subject.
-Units 2 to 4 start only after the user has tried unit 1 and wants
-to continue.
+Units 2 and 3 run beside unit 1, under one manager in their own
+worktree; unit 4 follows when units 1 to 3 are done. The user's
+first trial is after unit 4, with spoken replies (user decision:
+the user does not judge interruptions and echo after unit 1). The
+measured fault stays the reason for unit 1's audio stop and audio
+log: in 2 of 10 interruptions the model answered and then spoke 4
+to 8 s more with no transcript.
 
 1. **Kido.app talks, and prompts an agent** (`app/`). Move
    `VoiceLive` into `app/Packages/`. The library changes its
@@ -381,12 +382,14 @@ to continue.
    limit any more; it gets the renewal, the reconnect and the pause
    of section 6. `app.log` gets a line at each start and end of
    output audio, with its level and no words, beside the caption
-   lines, so speech with no transcript is visible. The user can try it at once: speak to a
-   koa or pi pane, and the text arrives as a prompt (in koa with no
-   topic: koa's small model files it); the reply shows in the pane.
+   lines, so speech with no transcript is visible. The unit's
+   result: speech to a koa or pi pane arrives as a prompt (in koa
+   with no topic: koa's small model files it), and the reply shows
+   in the pane.
    Tests: the package's tests with a scripted `VoiceModel` and a
    silent `VoiceAudio` (several requests, a late result, the renewal,
-   a loss, a pause and resume with a held result, the cut); `KoTests` for the target function, the request
+   a loss, a pause and resume with a held result, the cut);
+   `KoTests` for the target function, the request
    text from captions (user words only, none means no send) and the
    focus at the first word. No test opens a socket to OpenAI or a
    microphone: the app's tests construct the session with the fakes.
@@ -404,7 +407,7 @@ to continue.
    `KoClientKit`, the context stream that follows the focus, the
    requests, the source prefix, the lost stream, the Inbox's
    `location`. Tests: `KoTests` against `KoFakeServer` with scripted
-   streams. The user can then hear koa's posts.
+   streams. The user's first trial follows: koa's posts are spoken.
 5. **The interface** (`app/`, the mark in `koa/page/`), after the
    mockups: the control, the target label, the strip, the notices,
    the cost. Visual tests for each mockup state, with the fake
