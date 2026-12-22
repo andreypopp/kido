@@ -111,7 +111,9 @@ test('bash pairs occupy topics but an unpaired command does not', () => {
 });
 test('the naming model has a deadline and returns a normalized name', async () => {
   assert.equal(parseTopicAnswer('"Short subject."'), 'Short subject');
-  assert.equal(await nameTopic({ complete: async () => 'A useful subject' }, 'input', new AbortController().signal, 1000), 'A useful subject');
+  let content: unknown;
+  assert.equal(await nameTopic({ complete: async context => { content = context.messages[0]?.content; return 'A useful subject'; } }, 'input', new AbortController().signal, 1000), 'A useful subject');
+  assert.match(String(content), /^<text>\ninput\n<\/text>\n\nAnswer with a topic name[^\n]*nothing else\.$/);
   await assert.rejects(nameTopic({ complete: async () => new Promise(() => {}) }, 'input', new AbortController().signal, 1), /timed out/);
 });
 

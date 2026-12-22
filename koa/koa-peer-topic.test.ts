@@ -179,6 +179,8 @@ test('a peer without an outbound call uses bounded recent message and sender con
     const messages = request.body.messages; assert.ok(Array.isArray(messages));
     const user = messages.find(message => message.role === 'user'); assert.ok(typeof user?.content === 'string');
     assert.ok(Buffer.byteLength(user.content) <= 16 * 1024);
+    assert.match(user.content, /^<message>\nFrom [^\n]*:\nUnsolicited update\n<\/message>\n\n<topics>\n1\. /);
+    assert.match(user.content, /\n<\/topics>\n\n<history>\nEarlier messages [\s\S]*\n<\/history>\n\nAnswer with the number from 1 to 30 of the topic [^\n]*nothing else\.$/);
     assert.match(user.content, /^30\. Topic \d+$/m);
     assert.match(user.content, /user: Sample 29\/1[^\n]*\nuser: Sample 29\/2[^\n]*\nuser: Sample 29\/3/);
     assert.doesNotMatch(user.content, /Sample 29\/0/);
