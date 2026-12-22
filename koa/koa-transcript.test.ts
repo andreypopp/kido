@@ -654,6 +654,47 @@ test('each streamed post starts its own activity after earlier thinking and user
   view.rebuild(entries, 'session'); assert.deepEqual(times(), live);
 });
 
+test('a post from inside another tool call rebuilds from its record where the live post sat, and a direct post keeps one row', t => {
+  const A = parseTopicId('aaaaaaaa'); assert.ok(A);
+  let clock = 3; t.mock.method(Date, 'now', () => clock);
+  const entries: SessionEntry[] = [{ type: 'custom', id: 'made', parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic: A, change: { type: 'made' } } }];
+  const topics = foldTopics(entries), view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  const lines = openRows(view, topics); t.after(lines.close);
+  const add = (entry: SessionEntry) => { entry.parentId = entries.at(-1)?.id ?? null; entries.push(entry); stepTopics(topics, entry); return entry; };
+  const script = { ...assistant(''), timestamp: 2, stopReason: 'toolUse' as const, content: [{ type: 'toolCall' as const, id: 'script', name: 'codemode', arguments: { code: 'await tools.post_message(...)' } }] };
+  view.message(script, 'start'); view.message(script, 'end', 2);
+  add({ type: 'message', id: 'script', parentId: null, timestamp: new Date(2).toISOString(), message: script });
+  clock = 2.5; view.notify('During the script', 'info'); clock = 3;
+  const at = view.postAt('script/5') ?? Date.now();
+  view.appendEntry(add({ type: 'custom', id: 'posted', parentId: null, timestamp: new Date(3).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'script/5', topic: A, at, message: 'From a script' } }));
+  view.post('script/5', A, 'From a script', at);
+  const result = { role: 'toolResult' as const, toolCallId: 'script', toolName: 'codemode', content: [{ type: 'text' as const, text: 'done' }], isError: false, timestamp: 4 };
+  view.message(result, 'end');
+  add({ type: 'message', id: 'result', parentId: null, timestamp: new Date(4).toISOString(), message: result });
+  clock = 5; const after = { ...assistant('After'), timestamp: 5 };
+  view.message(after, 'start'); view.message(after, 'end', 5);
+  add({ type: 'message', id: 'after', parentId: null, timestamp: new Date(5).toISOString(), message: after });
+  clock = 6; const direct = { ...assistant(''), timestamp: 6, stopReason: 'toolUse' as const, content: [{ type: 'toolCall' as const, id: 'direct', name: 'post_message', arguments: { topic: A, message: 'Direct' } }] };
+  view.message(direct, 'start'); view.message(direct, 'end', 6);
+  add({ type: 'message', id: 'direct', parentId: null, timestamp: new Date(6).toISOString(), message: direct });
+  view.appendEntry(add({ type: 'custom', id: 'direct-posted', parentId: null, timestamp: new Date(7).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'direct', topic: A, at: 6, message: 'Direct' } }));
+  view.post('direct', A, 'Direct', 6);
+  const directResult = { role: 'toolResult' as const, toolCallId: 'direct', toolName: 'post_message', content: [{ type: 'text' as const, text: 'Posted' }], isError: false, timestamp: 8 };
+  view.message(directResult, 'end');
+  add({ type: 'message', id: 'direct-result', parentId: null, timestamp: new Date(8).toISOString(), message: directResult });
+  const rows = () => readItems(view).map(item => item.kind === 'assistant' ? { seq: item.seq, at: item.at, post: item.post, text: item.blocks.map(block => block.type === 'tool' ? block.name : block.text) } : { seq: item.seq, kind: item.kind, at: item.at });
+  const live = rows();
+  const inTopic = () => view.rowsPage({ type: 'topic', topic: A }, 99).change.rows.flatMap(row => row.kind === 'text' && row.topic === A ? [[row.item, row.text]] : []);
+  assert.deepEqual(live[1], { seq: 1, kind: 'notify', at: 2.5 });
+  assert.deepEqual(live[2], { seq: 2, at: 3, post: { call: 'script/5' }, text: ['From a script'] });
+  assert.deepEqual(readItems(view).flatMap(item => item.kind === 'assistant' && item.post ? [item.post.call] : []), ['script/5', 'direct']);
+  assert.deepEqual(inTopic(), [[2, 'From a script'], [5, 'Direct']]);
+  view.rebuild(entries, 'session');
+  assert.deepEqual(rows(), live);
+  assert.deepEqual(inTopic(), [[2, 'From a script'], [5, 'Direct']]);
+  assert.deepEqual([...view.newestPosts()], [[A, 6]]);
+});
+
 test('text timing edges keep assistant updates in their scheduled batch', t => {
   const dir = directory(t), topics = foldTopics([]);
   const view = transcript({ dir, flushMs: 50, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());

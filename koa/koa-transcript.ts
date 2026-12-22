@@ -1,4 +1,4 @@
-import { messageTopic, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type BashExecution, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
+import { messageTopic, messageTopicEntry, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type BashExecution, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
 import { refuse } from './koa-program.ts';
 import { createStage } from './row-stage.ts';
 import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
@@ -745,10 +745,11 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     if (notify) publish(item);
     if (notify) flush();
   };
-  type Saved = { type: 'annotation'; at: number; entry: SessionEntry } | { type: 'message'; message: AgentMessage };
+  type Saved = { type: 'annotation'; at: number; entry: SessionEntry } | { type: 'message'; message: AgentMessage } | { type: 'post'; at: number; call: string; message: string };
   const saved = (entry: SessionEntry): Saved[] => {
     if (entry.type === 'custom') {
-      const decoded = decodeAnnotation(entry);
+      const decoded = decodeAnnotation(entry), record = bound && messageTopicEntry(entry);
+      if (record?.type === 'post' && record.message !== undefined) return [{ type: 'post', at: record.at, call: record.call, message: record.message }];
       return decoded ? [{ type: 'annotation', at: decoded.at, entry }] : [];
     }
     return sessionEntryToContextMessages(entry).map(message => ({ type: 'message', message }));
@@ -760,10 +761,17 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     recordSavedResult(message);
     applyMessage(message, phase, undefined, [], send);
   };
+  const savedPost = (call: string, text: string): boolean => {
+    const stored = bound && postMessage(bound, call);
+    if (!stored || tools.has(call) || posts.has(call)) return false;
+    post(call, stored.topic, text, stored.at);
+    return true;
+  };
   const appendEntry = (entry: SessionEntry, send?: { id: string; text: string }): Item[] => {
     const start = items.length;
     for (const value of saved(entry)) {
       if (value.type === 'annotation') annotation(value.entry);
+      else if (value.type === 'post') { if (savedPost(value.call, value.message)) flush(); }
       else applySavedMessage(value.message, 'end', send);
     }
     return items.slice(start);
@@ -786,16 +794,16 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     tools.clear(); posts.clear(); postStarts.clear(); completedCalls.clear();
     try {
       const events = branch.flatMap(saved);
-      const replayMessages = events.filter(event => event.type === 'message');
-      replayCalls = new Set(replayMessages.flatMap(({ message }) => message.role === 'toolResult' && !message.isError ? [message.toolCallId] : []));
+      const replayMessages = events.filter(event => event.type === 'message' || event.type === 'post');
+      replayCalls = new Set(replayMessages.flatMap(event => event.type === 'message' && event.message.role === 'toolResult' && !event.message.isError ? [event.message.toolCallId] : []));
       const extra = [
         ...notices.map(notice => ({ type: 'notice' as const, at: notice.at, notice })),
         ...events.filter(event => event.type === 'annotation'),
       ].sort((a, b) => a.at - b.at);
       let next = 0;
-      const replay = replayMessages.flatMap(event => {
-        const start = next;
-        while (next < extra.length && extra[next].at < event.message.timestamp) next++;
+      const replay = replayMessages.flatMap((event): (typeof event | (typeof extra)[number])[] => {
+        const start = next, at = event.type === 'post' ? event.at : event.message.timestamp;
+        while (next < extra.length && extra[next].at < at) next++;
         return [...extra.slice(start, next), event];
       });
       replay.push(...extra.slice(next));
@@ -805,6 +813,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
             applySavedMessage(event.message, 'branch');
             break;
           }
+          case 'post': savedPost(event.call, event.message); break;
           case 'notice': items.push({ ...event.notice, seq: items.length, revision: 0 }); break;
           case 'annotation': annotation(event.entry, false); break;
         }

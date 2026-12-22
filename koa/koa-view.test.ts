@@ -66,7 +66,7 @@ test('posts make named topics, restore archives, move alone and set the root sid
   assert.deepEqual(view.moveMessage(view.feed.epoch, 0, other), { type: 'changed' });
   const moved = manager.getBranch().at(-1);
   assert.ok(moved?.type === 'custom');
-  assert.deepEqual(moved.data, { type: 'post', call: 'first', at: view.feed.items()[0].at, topic: other });
+  assert.deepEqual(moved.data, { type: 'post', call: 'first', at: view.feed.items()[0].at, message: 'Posted first\nMore', topic: other });
   let clock = Date.now() + 1000; t.mock.method(Date, 'now', () => clock);
   const started = clock;
   const streamed = { ...output, timestamp: started, content: [{ type: 'toolCall' as const, id: 'streamed', name: 'post_message', arguments: { message: 'First words', topic } }] };

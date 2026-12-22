@@ -10,7 +10,7 @@ import { adjustWeight, lowerBound, seek, setKey, weights, type Order } from './s
 export const MESSAGE = 'koa.message', TOPIC = 'koa.topic', BASH = 'koa.bash', AGENT = 'koa.agent', JOB = 'koa.job';
 export type JobTopic = { job: string; topic: TopicId };
 type JobStart = { topic?: TopicId; at?: number; counted?: { topic: TopicId; at: number } };
-type MessageTopic = MessageKey & { topic: TopicId; at: number };
+type MessageTopic = (Exclude<MessageKey, { type: 'post' }> | { type: 'post'; call: string; message?: string }) & { topic: TopicId; at: number };
 export type TopicEdit = { topic: TopicId; change: { type: 'made' } | { type: 'dropped' } | { type: 'name'; name: TopicName; by: 'user' | 'model' | 'command' } | { type: 'archive'; archived: boolean } | { type: 'merge'; into: TopicId } };
 export type BashExecution = Extract<Extract<SessionEntry, { type: 'message' }>['message'], { role: 'bashExecution' }>;
 type BashMarker = { at: number; topic: TopicId; sendId?: string; start?: number; execution?: BashExecution };
@@ -55,9 +55,9 @@ export function messageTopic(topics: Topics, key: Exclude<MessageKey, { type: 'p
   return message && resolveTopic(topics, message.topic);
 }
 export function deliveryCount(topics: Topics, at: number): number { return topics[state].deliveries.get(at) ?? 0; }
-export function postMessage(topics: Topics, call: string): { topic: TopicId; at: number } | undefined {
+export function postMessage(topics: Topics, call: string): { topic: TopicId; at: number; message?: string } | undefined {
   const message = topics[state].messages.get(messageKey({ type: 'post', call }));
-  return message && { topic: resolveTopic(topics, message.topic), at: message.at };
+  return message?.type === 'post' ? { topic: resolveTopic(topics, message.topic), at: message.at, ...(message.message !== undefined && { message: message.message }) } : undefined;
 }
 export function userCount(topics: Topics, at: number): number { return topics[state].users.get(at) ?? 0; }
 export function messageTopicEntry(entry: SessionEntry): MessageTopic | undefined {
@@ -67,7 +67,7 @@ export function messageTopicEntry(entry: SessionEntry): MessageTopic | undefined
   const topic = parseTopicId(value.topic);
   if (!topic) return;
   if ((value.type === 'user' || value.type === 'delivery') && typeof value.index === 'number' && Number.isSafeInteger(value.index) && value.index >= 0) return { type: value.type, topic, at: value.at, index: value.index };
-  if (value.type === 'post' && typeof value.call === 'string' && value.call) return { type: 'post', topic, at: value.at, call: value.call };
+  if (value.type === 'post' && typeof value.call === 'string' && value.call) return { type: 'post', topic, at: value.at, call: value.call, ...(typeof value.message === 'string' && { message: value.message }) };
 }
 function topicEdit(value: unknown): TopicEdit | undefined {
   if (!isRecord(value) || !isRecord(value.change)) return;

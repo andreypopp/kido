@@ -580,7 +580,7 @@ export function createView(options: ViewOptions) {
       const topic = workTopic(text, ref), row = lookupTopic(topic);
       const at = feed.postAt(call) ?? Date.now();
       if (seen.floor === undefined) appendSeen({ type: 'floor', at: newestPostAt(seen, call) });
-      appendTopic(MESSAGE, { type: 'post', call, topic, at });
+      appendTopic(MESSAGE, { type: 'post', call, topic, at, message });
       feed.post(call, topic, message, at);
       const line = sidebarLine(message);
       if (line) { lastText = line; status(root.value, line); }
@@ -650,7 +650,8 @@ export function createView(options: ViewOptions) {
       const row = lookupTopic(target); if (!row) return { type: 'unknown' };
       const message = feed.messageAt(seq);
       if (!message) return { type: 'refused', reason: 'row' };
-      const source = message.type === 'post' ? postMessage(topics, message.call)?.topic : messageTopic(topics, message);
+      const stored = message.type === 'post' ? postMessage(topics, message.call) : undefined;
+      const source = message.type === 'post' ? stored?.topic : messageTopic(topics, message);
       if (source === row.id) return { type: 'unchanged' };
       if (message.type === 'post' && source) {
         const from = seenAt(seen, topics, source), into = seenAt(seen, topics, row.id);
@@ -658,7 +659,7 @@ export function createView(options: ViewOptions) {
           appendSeen({ type: 'topics', times: [{ topic: row.id, at: message.at }] });
         }
       }
-      feed.retopic(seq, row.id, () => appendTopic(MESSAGE, { ...message, topic: row.id })); publish();
+      feed.retopic(seq, row.id, () => appendTopic(MESSAGE, { ...message, ...(stored?.message !== undefined && { message: stored.message }), topic: row.id })); publish();
       return { type: 'changed' };
     },
     get topics(): Topics { return topics; },

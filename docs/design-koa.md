@@ -2965,11 +2965,17 @@ block and `post` naming its call, placed after the model's item. So
 the page handles it as it handles prose: rendering, the reveal,
 `text` records with a suffix, unread, the counted message of a history page,
 find, copy and quote. Its call stays a `tool` block with `post` and
-its topic. The text is stored once, as the call's `message` argument;
-the topic is the call's `koa.message` entry. A rebuild makes a post
-item for a call that has a result with no error and an entry. A post
-does not end the turn: the agent can post several messages, into
-different topics, in one turn.
+its topic. The call's `koa.message` entry holds its topic, its time
+and its text. A rebuild makes a post item for a `post_message` call
+that has a result with no error and an entry, from the call's
+arguments, because that path also streams the post while the
+arguments arrive. A post that a script makes, such as a codemode
+`tools.post_message`, has no `post_message` block of its own: the
+rebuild makes its item from the entry, where the entry is in the
+session, and only when the call has no tool block and no item yet,
+so a post never gets two items. An entry with no text makes no item.
+A post does not end the turn: the agent can post several messages,
+into different topics, in one turn.
 
 If a root turn contains chat input, including a steer, koa expects a
 `post_message` call after the last user message. At the end of the
