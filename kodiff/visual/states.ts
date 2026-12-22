@@ -9,7 +9,8 @@ import { initial, type Review } from "../review.ts";
 const directory = "../build/kodiff-visual/output";
 await rm(directory, { recursive: true, force: true });
 await mkdir("visual/__Snapshots__", { recursive: true });
-const pixels = new References("visual/__Snapshots__", directory, process.env.RECORD === "1");
+const lines: string[] = [];
+const pixels = new References("visual/__Snapshots__", directory, process.env.RECORD === "1", lines);
 const selected = (process.env.ONLY ?? "").split(/\s+/).filter(Boolean);
 const captured = new Set<string>();
 let errors = 0;
@@ -76,7 +77,7 @@ try {
           await page.getByRole("textbox", { name: "Comment for the agent" }).fill("waiting is read before the clients get their last frame.");
         }
         if (state === "hidden-open") await page.getByRole("button", { name: "Open the tree" }).click();
-        if (state === "stuck") {
+        if (state === "stuck" || state === "thread") {
           await page.locator("#diff").evaluate(node => { node.scrollTop = 520; });
           await page.locator('#diff-head[data-scrolled] .fh[data-file="3"]').waitFor();
         }
@@ -106,16 +107,13 @@ try {
       }
       if (state === "deleted") { await page.getByRole("button", { name: "Delete", exact: true }).first().focus(); await page.keyboard.press("Enter"); await page.getByRole("button", { name: "Undo", exact: true }).waitFor(); }
       if (state === "thread") {
-        const button = page.locator('.comment-band[data-comment-id="first"]').getByRole("button", { name: "Delete", exact: true });
-        if (colorScheme === "light") {
-          await button.evaluate(node => node.scrollIntoView({ block: "center", inline: "nearest" }));
-          await ready(page);
-        }
-        await button.hover();
+        await ready(page);
+        await page.locator('.comment-band[data-comment-id="first"]').getByRole("button", { name: "Delete", exact: true }).hover();
       }
       if (!["hover", "thread"].includes(state)) await page.mouse.move(0, 0);
       await ready(page);
       pixels.verify(await deadline(name, 15, snapshot(page)), name, "kodiff", state);
+      console.log(lines.splice(0).join("\n") || `PASS ${state}/${name}`);
       } catch (error) { errors++; console.log(`FAIL ${name}: ${error instanceof Error ? error.stack : error}`); }
       finally { await page.close(); }
     }

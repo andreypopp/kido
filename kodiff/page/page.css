@@ -59,7 +59,7 @@ button:focus-visible{outline:var(--s-1) solid var(--accent);outline-offset:round
 .file-header-row{height:var(--h-header)}
 #diff{--side:var(--indent);flex:1;min-width:0;margin-top:calc(var(--ko-header-height) - var(--h-header));scroll-padding-top:var(--h-header);overflow:auto;overscroll-behavior:contain;outline:none;container-type:inline-size;contain:strict;overflow-anchor:none;will-change:scroll-position}
 #diff diffs-container{contain:layout paint style;overflow:clip}
-:is(#diff-head,#tree)[data-scrolled]::after{content:"";position:absolute;inset:auto 0 0;z-index:1;pointer-events:none;transform:translateY(calc(100% - 1px))}
+:is(#diff-head,#tree)[data-scrolled]::after{content:"";opacity:1;transition:none;position:absolute;inset:auto 0 0;z-index:1;pointer-events:none;transform:translateY(calc(100% - 1px))}
 #diff-head:has([data-kodiff-cursor="header"]){--edge-line:transparent}
 #tree[data-scrolled]::after{inset:0 var(--line-thin) auto 0;transform:none}
 .fold{background:none;border:0;padding:0;flex:none}
