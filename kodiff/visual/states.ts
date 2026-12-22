@@ -108,7 +108,7 @@ try {
       if (state === "deleted") { await page.getByRole("button", { name: "Delete", exact: true }).first().focus(); await page.keyboard.press("Enter"); await page.getByRole("button", { name: "Undo", exact: true }).waitFor(); }
       if (state === "thread") {
         await ready(page);
-        await page.locator('.comment-band[data-comment-id="first"]').getByRole("button", { name: "Delete", exact: true }).hover();
+        await page.locator('.comment-band[data-comment-id="first"]').getByRole("button", { name: "Delete", exact: true }).hover({ scroll: "none" });
       }
       if (!["hover", "thread"].includes(state)) await page.mouse.move(0, 0);
       await ready(page);
