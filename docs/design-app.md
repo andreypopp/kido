@@ -3079,9 +3079,10 @@ the pane is the focused pane and its report names one of its records,
 that record row is the focused row and the pane row is not; otherwise
 the pane row is, as for every pane, and the path to the marked record
 shows ([Folded children](#folded-children)). The pane stays the
-focused pane: the tab and the title do not change. While the report
-is not the root and the pane's `inbox` is open, a click or Return on
-the pane row shows the root again.
+focused pane: the tab and the title do not change. While the pane has
+no report or its report is not the root, and the pane's `inbox` is
+open, a click or Return on the pane row picks the root: a cold page
+then opens the root, not its saved topic.
 
 A page reports the record of its view in its location (`record=`,
 docs/design-koa.md, "Views"): absent is no record, the empty id is

@@ -15,6 +15,8 @@ import KoModel
     let unnamed = sidebarRows(snapshot, expanded: [id], shown: [snapshot.client.pane: .unnamed])
     #expect(unnamed.filter(\.focused).map(\.id) == [id])
     #expect(unnamed.first?.recordActivation == .root)
+    // A cold page has no shown record: the pane row still picks the Inbox, else the load restores the saved topic.
+    #expect(rows.first?.recordActivation == .root)
 
     let removed = makeSnapshot([pane(0, lifecycle: koaAgent(), records: [.idle(.init(id: "a", selectable: true))])])
     let stale = sidebarRows(removed, expanded: [id], shown: [snapshot.client.pane: .record("b")])

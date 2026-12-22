@@ -337,8 +337,8 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
             case .unselected: isClient = false
             }
             let records = (item.pane.status?.programStatus.records ?? []).filter { !$0.id.isEmpty }
-            let shown = shown[item.id] ?? .root
-            let markedRecord: String? = if isClient, case .record(let id) = shown, records.contains(where: { $0.id == id }) { id } else { nil }
+            let shown = shown[item.id]
+            let markedRecord: String? = if isClient, case .record(let id)? = shown, records.contains(where: { $0.id == id }) { id } else { nil }
             let row = SidebarRow(id: .pane(session, item.id), kind: .pane(target, shown != .root && item.pane.inbox == true ? .record : .pane), indent: 0,
                                  title: item.rowTitle, label: item.pane.rootRecord?.label, second: item.second,
                                  runtime: item.runtime,
