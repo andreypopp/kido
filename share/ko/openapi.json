@@ -3909,6 +3909,12 @@
         ],
         "type": "object"
       },
+      "PromptTopic": {
+        "maxLength": 200,
+        "minLength": 1,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
+        "type": "string"
+      },
       "PutLayout": {
         "properties": {
           "layout": {
@@ -4418,6 +4424,9 @@
           },
           "text": {
             "type": "string"
+          },
+          "topic": {
+            "$ref": "#/components/schemas/PromptTopic"
           }
         },
         "required": [
@@ -5467,6 +5476,9 @@
           },
           "text": {
             "type": "string"
+          },
+          "topic": {
+            "$ref": "#/components/schemas/PromptTopic"
           }
         },
         "required": [

@@ -501,6 +501,62 @@ fn a_prompt_targets_only_published_promptable_records() {
         });
         assert_eq!((code(&sent), sent.stderr.as_str()), (0, ""), "{n}");
     }
+    let topic_command = |target: &str, topic: &str| {
+        ko_command(
+            &s,
+            Some(&from),
+            &["prompt", "--target", target, "--topic", topic],
+        )
+    };
+    let topic_prompt = |target: &str, topic: &str| {
+        let (env, argv) = topic_command(target, topic);
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        run_ko(&s.scratch, &env, &argv, "topic prompt")
+    };
+    let command = topic_command(&pane, "  Release \u{a0} notes ");
+    let scratch = &s.scratch;
+    let sent = thread::scope(|scope| {
+        let sending = scope.spawn(move || {
+            let (env, argv) = command;
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            run_ko(scratch, &env, &argv, "topic prompt")
+        });
+        let message = received(&mut stream);
+        assert_eq!(
+            (&message["kind"], &message["record"], &message["topic"]),
+            (&json!("user"), &json!(""), &json!("Release notes"))
+        );
+        ack(&mut stream, message["id"].as_str().unwrap());
+        sending.join().unwrap()
+    });
+    assert_eq!((code(&sent), sent.stderr.as_str()), (0, ""));
+    let bad = topic_prompt(&pane, "a\tb");
+    assert_eq!(code(&bad), 124, "a control character is no topic");
+    let kid = topic_prompt(&format!("{pane}/agents/kid"), "t");
+    assert_eq!(
+        (code(&kid), kid.stderr),
+        (
+            1,
+            format!("ko prompt: record agents/kid of {pane} takes no topic\n")
+        )
+    );
+    let pi = pane_in(
+        &s,
+        &from,
+        program(
+            "printf '\\033]7501;state=idle:app=pi\\007'; exec cat",
+            json!({}),
+        ),
+    );
+    rooted(&s, &pi);
+    let other = topic_prompt(&pi, "t");
+    assert_eq!(
+        (code(&other), other.stderr),
+        (
+            1,
+            format!("ko prompt: {pi} is not a koa agent, so it takes no topic\n")
+        )
+    );
     let body = json!({"from":from,"id":"record-user-1","target":{"pane":pane,"record":"agents/kid"},"text":"as the user"});
     let waiting = s.send_request("POST", "/prompt", &s.headers(), body.to_string().as_bytes());
     let message = received(&mut stream);
@@ -527,6 +583,16 @@ fn a_prompt_targets_only_published_promptable_records() {
         "queued"
     );
     assert!(!s.screen(&pane).contains("never pasted"));
+    let body = json!({"from":from,"id":"topic-queued-1","target":{"pane":pane,"record":""},"text":"topic never pasted","topic":"t"});
+    let queued = s.exchange("POST", "/prompt", &s.headers(), body.to_string().as_bytes());
+    assert_eq!(
+        (
+            queued.0,
+            serde_json::from_slice::<Value>(&queued.1).unwrap()["via"]["state"].clone()
+        ),
+        (200, json!("queued")),
+        "a prompt with a topic is never a paste"
+    );
     assert_eq!(
         s.exchange(
             "POST",

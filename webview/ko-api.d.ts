@@ -1601,6 +1601,7 @@ export interface components {
             pane: components["schemas"]["PaneId"];
             record: components["schemas"]["StatusId"];
         };
+        PromptTopic: string;
         PutLayout: {
             layout: components["schemas"]["DraftLayout"];
             revision: number;
@@ -1751,6 +1752,7 @@ export interface components {
             id: components["schemas"]["MessageId"];
             target?: components["schemas"]["PromptTarget"];
             text: string;
+            topic?: components["schemas"]["PromptTopic"];
         };
         /**
          * @description The sender of a message, as the server knows it. The session and the name are those of a
@@ -2037,6 +2039,7 @@ export interface components {
             /** @description The record of the pane to prompt; the root record names the pane's own agent. */
             record: components["schemas"]["StatusId"];
             text: string;
+            topic?: components["schemas"]["PromptTopic"];
         };
         VarCondition: {
             name: components["schemas"]["VarName"];

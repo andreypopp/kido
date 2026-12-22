@@ -5,11 +5,15 @@ use std::process::ExitCode;
 use ko_client::api::ReplyError;
 use ko_client::prompt;
 use ko_wire::ids::MessageId;
-use ko_wire::protocol::{ErrorKind, PromptTarget, SendPrompt};
+use ko_wire::protocol::{ErrorKind, PromptTarget, PromptTopic, SendPrompt};
 
 use crate::{Target, complain, fail};
 
-pub(crate) fn prompt(server: Option<PathBuf>, target: Option<PromptTarget>) -> ExitCode {
+pub(crate) fn prompt(
+    server: Option<PathBuf>,
+    target: Option<PromptTarget>,
+    topic: Option<PromptTopic>,
+) -> ExitCode {
     let mut text = String::new();
     if let Err(error) = io::stdin().read_to_string(&mut text) {
         return fail("prompt", error);
@@ -32,6 +36,7 @@ pub(crate) fn prompt(server: Option<PathBuf>, target: Option<PromptTarget>) -> E
         id,
         target,
         text,
+        topic,
     };
     let Err(failure) = prompt::send(&dir, Some(caller), &request) else {
         return ExitCode::SUCCESS;

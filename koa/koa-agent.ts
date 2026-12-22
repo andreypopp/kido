@@ -1611,8 +1611,8 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
   const trimErrorMessage = (msg: string): string => (msg.length > 400 ? `${msg.slice(0, 400)}…` : msg);
 
   const childTopic = (session: string | undefined) => !host.self.parent && session ? childBySession(session)?.topic : undefined;
-  const deliver = (text: string): void => {
-    host.deliver({ type: 'user', text }, () => {
+  const deliver = (text: string, topic?: string): void => {
+    host.deliver({ type: 'user', text, ...(topic !== undefined ? { topic } : {}) }, () => {
       queuedInput.push({ type: 'user', text, work: true });
       workStarted();
     });
@@ -1666,7 +1666,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     switch (m.kind) {
       case "user":
         if (m.text) {
-          deliver(m.text);
+          deliver(m.text, m.topic);
         }
         return;
       case "message":

@@ -97,7 +97,7 @@ export type JobsView = {
 
 type Records = Pick<ReturnType<typeof createPublisher>, "active" | "changed" | "drain">;
 
-export type Delivery = { type: 'user'; text: string } | { type: 'custom'; message: Parameters<AgentSession['sendCustomMessage']>[0]; mode: 'steer' | 'followUp' };
+export type Delivery = { type: 'user'; text: string; topic?: string } | { type: 'custom'; message: Parameters<AgentSession['sendCustomMessage']>[0]; mode: 'steer' | 'followUp' };
 
 export type AgentHost = {
   readonly self: Agent;
@@ -501,7 +501,17 @@ export function createTree(options: TreeOptions): Tree {
           if (!alive(target, owner) || signal.aborted) return 'none';
           if (delivery.type === 'user') {
             sent();
-            const result = await submitPrompt(view.hooks.notify, owner, delivery.text, { source: 'extension', expandPromptTemplates: false, ...(owner.isStreaming ? { streamingBehavior: 'followUp' } : {}) });
+            const topic = delivery.topic === undefined ? undefined : view.promptTopic(delivery.topic);
+            const entry = topic && view.prompts.add(delivery.text, [], undefined, topic);
+            let result: Awaited<ReturnType<typeof submitPrompt>>;
+            try {
+              result = await submitPrompt(view.hooks.notify, owner, delivery.text, { source: 'extension', expandPromptTemplates: false, ...(owner.isStreaming ? { streamingBehavior: 'followUp' } : {}),
+                ...(entry ? { accepted: disposition => { if (disposition === 'started') view.prompts.started(entry); }, queued: message => { view.prompts.queued(entry, 'followUp', message); view.publish(); } } : {}) });
+            } catch (error) {
+              if (topic) view.dropEmptyTopic(topic);
+              throw error;
+            }
+            if (result === 'handled' && topic) view.dropEmptyTopic(topic);
             return result === 'handled' ? 'none' : 'run';
           }
           if (emittingSettled(owner) && await view.waitForSettled() === 'stopped') return 'none';
@@ -689,10 +699,10 @@ export function createTree(options: TreeOptions): Tree {
         return "ack";
       };
       inbox = openInbox(facts.ko, facts.pane, facts.env, {
-        user: async (record, text) => {
+        user: async (record, text, topic) => {
           const agent = record === '' ? root : byRecord(record);
           if (!agent) return 'refuse';
-          return agent.view.serial(() => deliver(agent, { kind: 'user', text }));
+          return agent.view.serial(() => deliver(agent, { kind: 'user', text, ...(agent === root && topic !== undefined ? { topic } : {}) }));
         },
         message: (target, message) => deliver(target === undefined ? root : find(target), message),
         close: record => {

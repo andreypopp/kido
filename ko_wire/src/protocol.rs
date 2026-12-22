@@ -2782,6 +2782,63 @@ pub struct Candidate {
     pub title: String,
 }
 
+/// The topic of a koa agent that a prompt goes to: a topic id, the name or an old name of a topic,
+/// or the name of a new topic. Runs of whitespace become one space, and the ends are trimmed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PromptTopic(String);
+
+impl PromptTopic {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for PromptTopic {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let space = |c: char| (c.is_whitespace() || c == '\u{feff}') && !c.is_control();
+        let mut topic = String::with_capacity(text.len());
+        for word in text.split(space).filter(|word| !word.is_empty()) {
+            if !topic.is_empty() {
+                topic.push(' ');
+            }
+            topic.push_str(word);
+        }
+        if topic.chars().any(char::is_control) {
+            Err("a prompt topic has no control characters")
+        } else if !(1..=200).contains(&topic.chars().count()) {
+            Err("a prompt topic has 1 to 200 characters")
+        } else {
+            Ok(Self(topic))
+        }
+    }
+}
+
+impl std::str::FromStr for PromptTopic {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::try_from(text.to_owned())
+    }
+}
+
+impl From<PromptTopic> for String {
+    fn from(topic: PromptTopic) -> Self {
+        topic.0
+    }
+}
+
+impl JsonSchema for PromptTopic {
+    fn schema_name() -> Cow<'static, str> {
+        "PromptTopic".into()
+    }
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({"type":"string","minLength":1,"maxLength":200,"pattern":r"^[^\u0000-\u001f\u007f-\u009f]+$"})
+    }
+}
+
 /// A prompt for an agent. Without a target it goes to the one live agent of the window of `from`.
 /// A target's pane must be a live agent of the session of `from`. It can be `from` only for the user;
 /// a pane caller never prompts itself.
@@ -2794,6 +2851,10 @@ pub struct SendPrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<PromptTarget>,
     pub text: String,
+    /// The topic of a koa agent's root record to file the prompt in. A prompt with a topic goes
+    /// through the message stream, never as a paste.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<PromptTopic>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2951,6 +3012,9 @@ pub struct UserPrompt {
     pub text: String,
     /// The record of the pane to prompt; the root record names the pane's own agent.
     pub record: StatusId,
+    /// The topic of the koa agent to file the prompt in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<PromptTopic>,
 }
 
 impl Content {
@@ -3328,8 +3392,25 @@ mod tests {
         for text in ["pane_3/", "3/x"] {
             assert!(text.parse::<PromptTarget>().is_err());
         }
+        for (text, topic) in [(" a \u{a0} b\u{3000}", "a b"), ("Ü", "Ü")] {
+            assert_eq!(text.parse::<PromptTopic>().unwrap().as_str(), topic);
+        }
+        assert_eq!(
+            "é".repeat(200).parse::<PromptTopic>().unwrap().as_str(),
+            "é".repeat(200)
+        );
+        for text in [
+            "",
+            " \u{2003} ",
+            "a\tb",
+            "a\u{85}b",
+            "a\u{7f}",
+            &"x".repeat(201),
+        ] {
+            assert!(text.parse::<PromptTopic>().is_err(), "{text:?}");
+        }
         same::<SendPrompt>(
-            r#"{"from":"pane_1","id":"abcdefgh","target":{"pane":"pane_2","record":"agents/kid"},"text":"hi\nthere"}"#,
+            r#"{"from":"pane_1","id":"abcdefgh","target":{"pane":"pane_2","record":"agents/kid"},"text":"hi\nthere","topic":"Release notes"}"#,
         );
         same::<Sent>(r#"{"via":{"type":"paste"}}"#);
         same::<Sent>(r#"{"via":{"type":"message","state":"acked","seq":3,"duplicate":true}}"#);
@@ -3340,7 +3421,7 @@ mod tests {
             r#"{"seq":1,"id":"abcdefgh","from":{"type":"pane","pane":"pane_3","name":"w"},"relation":"sibling_descendant","kind":"steer","text":"x"}"#,
         );
         same::<Message>(
-            r#"{"seq":2,"id":"abcdefgh","from":{"type":"user"},"kind":"user","text":"x","record":"agents/kid"}"#,
+            r#"{"seq":2,"id":"abcdefgh","from":{"type":"user"},"kind":"user","text":"x","record":"agents/kid","topic":"t-1"}"#,
         );
         same::<webview::AttachStub>(
             r#"{"type":"attach","args":["x"],"cwd":"/tmp","env":{"MARK":"y"},"pid":42}"#,

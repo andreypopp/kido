@@ -155,6 +155,9 @@ enum Command {
         /// Send to this other live agent pane in the caller's session, or to its record (pane_3/agents/reviewer).
         #[arg(long, value_name = "PANE[/RECORD]", value_parser = <protocol::PromptTarget as std::str::FromStr>::from_str)]
         target: Option<protocol::PromptTarget>,
+        /// Send to this topic of the koa agent, by id or name. A name that matches no topic makes a new topic.
+        #[arg(long, value_name = "TOPIC", value_parser = <protocol::PromptTopic as std::str::FromStr>::from_str)]
+        topic: Option<protocol::PromptTopic>,
     },
     /// Show or serve a webview page in this pane.
     Webview(webview::WebviewArgs),
@@ -881,7 +884,7 @@ fn main() -> ExitCode {
         Command::Run(args) => run::run(*args, cli.server),
         Command::Panes(args) => panes(args, cli.server),
         Command::Layout(args) => layout(args, cli.server),
-        Command::Prompt { target } => prompt::prompt(cli.server, target),
+        Command::Prompt { target, topic } => prompt::prompt(cli.server, target, topic),
         Command::Webview(args) => webview::run(args, cli.server),
     }
 }

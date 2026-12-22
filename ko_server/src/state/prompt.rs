@@ -3,7 +3,7 @@ use ko_pane_wire::frame::{Key, KeyAction, KeyCode};
 use super::*;
 use crate::authority::{self, acts_as};
 use crate::pane::Pane;
-use crate::pane_kind::{self, Kind};
+use crate::pane_kind::{self, Kind, LocalKind};
 use crate::server::Origin;
 use ko_wire::api::routes;
 use ko_wire::ids::StatusId;
@@ -169,7 +169,29 @@ impl State {
             Ok(target) => target,
             Err(failure) => return Some(Err(failure)),
         };
+        if request.topic.is_some() {
+            if !target.record.is_root() {
+                return Some(Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "record {} of {} takes no topic",
+                        target.record.as_str(),
+                        target.pane
+                    ),
+                )));
+            }
+            let koa = self
+                .live_agent(target.pane)
+                .is_some_and(|(_, kind)| matches!(kind.local(), Some(LocalKind::KoaAgent { .. })));
+            if !koa {
+                return Some(Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!("{} is not a koa agent, so it takes no topic", target.pane),
+                )));
+            }
+        }
         let inbox = !target.record.is_root()
+            || request.topic.is_some()
             || self.panes.find(target.pane).is_some_and(|pane| {
                 pane.inbox().stream().is_some() || pane.inbox().seen(&request.id).is_some()
             });
@@ -181,6 +203,7 @@ impl State {
                 content: Content::User(UserPrompt {
                     text: request.text,
                     record: target.record,
+                    topic: request.topic,
                 }),
                 reply: Reply::Prompt,
             };

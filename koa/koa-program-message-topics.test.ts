@@ -408,3 +408,64 @@ test('removing a page prompt preserves a queued extension prompt', async t => {
   assert.doesNotMatch(JSON.stringify(app.provider.requests[1].body.messages), /Page prompt removed/);
 });
 
+
+test('a ko prompt with a topic files its message in that topic like the composer', async t => {
+  const T1 = 'eeeeeeee', T2 = 'ffffffff';
+  const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } },
+    extensions: { 'swallow.ts': `export default function(pi) { pi.on('input', event => { if (event.text !== 'swallowed') return; pi.appendEntry('fixture.swallowed', {}); return { action: 'handled' }; }); }` },
+    replies: [{ when: 'busy turn', gate: 'busy', text: 'Busy done' },
+      ...Array.from({ length: 16 }, () => ({ text: 'Done' }))],
+    setup: async ({ cwd, sessions }) => {
+      const manager = SessionManager.create(cwd, sessions);
+      for (const [at, id, name] of [[1, A, 'Alpha'], [2, B, 'Beta'], [3, 'cccccccc', 'Secret archived'], [4, T1, 'Twin'], [5, T2, 'Twin']] as const) {
+        manager.appendCustomEntry(TOPIC, { topic: id, change: { type: 'made' } });
+        manager.appendCustomEntry(TOPIC, { topic: id, change: { type: 'name', name, by: 'user' } });
+        manager.appendCustomEntry(MESSAGE, { type: 'user', topic: id, at, index: 0 });
+        manager.appendMessage({ role: 'user', timestamp: at, content: name + ' context' });
+        if (at === 3) manager.appendCustomEntry(TOPIC, { topic: id, change: { type: 'archive', archived: true } });
+      }
+      const file = manager.getSessionFile(); assert.ok(file); return ['--session', file];
+    },
+  });
+  const edits = (topic: unknown) => branch(app).flatMap(entry => entry.type === 'custom' && entry.customType === TOPIC && isRecord(entry.data) && entry.data.topic === topic && isRecord(entry.data.change) ? [entry.data.change] : []);
+  const filed = (text: string) => branch(app).flatMap(entry => {
+    if (entry.type !== 'message' || entry.message.role !== 'user' || !JSON.stringify(entry.message.content).includes(text)) return [];
+    const at = entry.message.timestamp;
+    return branch(app).flatMap(saved => saved.type === 'custom' && saved.customType === MESSAGE && isRecord(saved.data) && saved.data.type === 'user' && saved.data.at === at ? [saved.data.topic] : []);
+  });
+  const prompt = async (id: string, text: string, topic: string) => {
+    const count = app.count();
+    await app.feed({ id, kind: 'user', record: '', text, topic });
+    await app.until(ofType('state', record => !record.turn && app.provider.requests.some(request => JSON.stringify(request.body.messages).includes(text))), count);
+    await pollUntil(() => filed(text).length > 0, 5000, `${text} filed`);
+    return filed(text);
+  };
+  await app.feed({ id: 'handled-archived', kind: 'user', record: '', text: 'swallowed', topic: 'Secret archived' });
+  await app.feed({ id: 'handled-new', kind: 'user', record: '', text: 'swallowed', topic: 'Never used' });
+  const unused = () => branch(app).flatMap(entry => entry.type === 'custom' && entry.customType === TOPIC && isRecord(entry.data) && isRecord(entry.data.change) && entry.data.change.name === 'Never used' ? [entry.data.topic] : [])[0];
+  await pollUntil(() => edits(unused()).at(-1)?.type === 'dropped', 5000, 'the unused topic dropped');
+  assert.equal(branch(app).filter(entry => entry.type === 'custom' && entry.customType === 'fixture.swallowed').length, 2);
+  assert.deepEqual(edits('cccccccc').at(-1), { type: 'archive', archived: true });
+  assert.deepEqual(await prompt('topic-name', 'by name', 'alpha'), [A]);
+  assert.deepEqual(await prompt('topic-id', 'by id', B), [B]);
+  assert.deepEqual(await prompt('topic-archived', 'restore me', 'Secret archived'), ['cccccccc']);
+  assert.deepEqual(edits('cccccccc').at(-1), { type: 'archive', archived: false });
+  assert.deepEqual(await prompt('topic-twin', 'ambiguous', 'Twin'), [T2]);
+  const [fresh] = await prompt('topic-new', 'fresh', '  Release   notes ');
+  assert.deepEqual(edits(fresh), [{ type: 'made' }, { type: 'name', name: 'Release notes', by: 'user' }]);
+  const [unknown] = await prompt('topic-unknown', 'unknown id', 'dddddddd');
+  assert.ok(unknown && unknown !== 'dddddddd');
+  assert.deepEqual(edits(unknown), [{ type: 'made' }, { type: 'name', name: 'dddddddd', by: 'user' }]);
+  const count = app.count();
+  await app.feed({ id: 'busy-0001', kind: 'user', record: '', text: 'busy turn', topic: 'Alpha' });
+  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('busy turn')), 5000, 'busy turn started');
+  await app.feed({ id: 'queued-0001', kind: 'user', record: '', text: 'queued while busy', topic: 'Beta' });
+  await app.until(ofType('state', record => record.queue.followUp.some(entry => entry.text === 'queued while busy' && entry.topic === B)), count);
+  app.provider.release('busy');
+  await app.until(ofType('state', record => !record.turn && app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('queued while busy'))), count);
+  await pollUntil(() => filed('queued while busy').length > 0, 5000, 'queued prompt filed');
+  assert.deepEqual(filed('queued while busy'), [B]);
+  assert.deepEqual(filed('busy turn'), [A]);
+  const rows = await projection(app, B);
+  assert.ok(users(rows.rows).some(row => row.text === 'queued while busy' && row.topic === B));
+});

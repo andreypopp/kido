@@ -1314,10 +1314,15 @@ that delivers:
   picks the calling pane or a pane outside that scope, and never
   reads the focus.
 
+A body with a `topic` names a topic of a koa agent. Its target must
+be the root record of a live koa agent pane, else it is `invalid`; it
+is never pasted, so without a stream it is queued.
+
 The first that applies delivers:
 
 - A pane with an open message stream, or whose queue knows the
-  body's `id` (a repeat), and every non-root record target, gets the
+  body's `id` (a repeat), every non-root record target, and every
+  body with a `topic`, gets the
   text as a message of kind `user` with the body's `id` and the
   target's record (section 7, "Messages"), stamped with the caller's
   identity; the reply carries the message's state and `seq`. A record
@@ -1338,7 +1343,8 @@ record in published order, titled with the record's title, else its id.
 
 `ko prompt` sends its own pane as `from` and an id that it mints,
 once. With `--target PANE[/RECORD]`, it sends that target; without
-that option, the server picks the one agent shown with the caller, as above. It exits with 0 sent (acked, delivered or queued), 1
+that option, the server picks the one agent shown with the caller, as above. `--topic TOPIC`
+sends the body's `topic`. It exits with 0 sent (acked, delivered or queued), 1
 empty text or an error, 4 `no_agent`, 5 `multiple_agents`.
 
 ## 12. Flow of an app window

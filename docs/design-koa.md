@@ -2622,8 +2622,17 @@ them at any time, also inside a run. What the types do not say:
   its place among the agent rows of that timestamp, as a user's
   message has. A `ko prompt` is a user message and uses the user key.
 - The newest entry of a message wins, so a move is a second entry.
-- A message with no chat (`ko prompt`, another agent's message with
-  no topic) gets its entry from the small model or its fallback
+- A `ko prompt --topic TOPIC` has a chat: it is filed as a prompt of
+  that topic's composer, with no small model. The topic resolves
+  when the prompt is delivered, as `post_message` resolves a topic
+  (id, name, old name), and an ambiguous name takes the fallback's
+  order (archived last, newest activity first). A known archived
+  topic is restored. Any other name, also an id that names no topic,
+  makes a new topic with that name, named by the user, so the small
+  model never renames it. koa never refuses a prompt for its topic,
+  so `ko prompt` stays a plain send.
+- A message with no chat (`ko prompt` without `--topic`, another
+  agent's message with no topic) gets its entry from the small model or its fallback
   ("The small model"), after pi has it: delivery does not wait. Until
   the entry, its row is session-wide and its turn's set is empty. A
   koa that ends between the delivery and the answer leaves that one

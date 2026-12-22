@@ -15,7 +15,7 @@ function recorder() {
   let stops = 0;
   return {
     log, closes, stops: () => stops,
-    dispatch: { user: async (record: string, text: string) => { log.push({ to: record, message: { kind: "user", text } }); return "ack" as const; }, message: async (to: string | undefined, m: InProcessMessage) => { log.push({ to, message: m }); return to === "gone" ? "refuse" as const : "ack" as const; }, close: (record: string) => { closes.push(record); return "ack" as const; }, stop: () => { stops++; } },
+    dispatch: { user: async (record: string, text: string, topic: string | undefined) => { log.push({ to: record, message: { kind: "user", text, ...(topic !== undefined ? { topic } : {}) } }); return "ack" as const; }, message: async (to: string | undefined, m: InProcessMessage) => { log.push({ to, message: m }); return to === "gone" ? "refuse" as const : "ack" as const; }, close: (record: string) => { closes.push(record); return "ack" as const; }, stop: () => { stops++; } },
   };
 }
 
@@ -36,6 +36,8 @@ test("a user text is plain, only a user can close a record, and a stop with a ta
   const user = { type: "user" } as const;
   assert.equal(await handleMessage(api({ seq: 1, id: "user-id-0001", kind: "user", text: "typed", record: "agents/kid", from: user }), r.dispatch), "ack");
   assert.deepEqual(r.log[0], { to: "agents/kid", message: { kind: "user", text: "typed" } });
+  assert.equal(await handleMessage(api({ seq: 3, id: "user-topic-01", kind: "user", text: "filed", record: "", topic: "Release notes", from: user }), r.dispatch), "ack");
+  assert.deepEqual(r.log[1], { to: "", message: { kind: "user", text: "filed", topic: "Release notes" } });
   assert.equal(await handleMessage(api({ seq: 2, id: "user-no-record", kind: "user", text: "lost", from: user }), r.dispatch), "refuse");
   assert.equal(await handleMessage(api({ seq: 6, id: "close-id-001", kind: "close", text: "agents/kid", from: user }), r.dispatch), "ack");
   assert.equal(await handleMessage(api({ seq: 7, id: "close-id-002", kind: "close", text: "agents/kid", from: pane, relation: "sibling" }), r.dispatch), "refuse");

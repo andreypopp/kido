@@ -471,12 +471,12 @@ export function createView(options: ViewOptions) {
     if (lookupTopic(topic)?.archived) editTopic({ topic, change: { type: 'archive', archived: false } });
     return topic;
   };
-  const workTopic = (text: string, ref: ReturnType<typeof resolveTopicRef>, use: 'restore' | 'resolve' = 'restore'): TopicId => {
+  const workTopic = (text: string, ref: ReturnType<typeof resolveTopicRef>, use: 'restore' | 'resolve' = 'restore', by: 'user' | 'model' = 'model'): TopicId => {
     if (ref.type === 'known') return use === 'restore' ? restoreTopic(ref.topic) : ref.topic;
     if (ref.type !== 'new') throw Error(`${ref.type === 'ambiguous' ? 'Ambiguous' : 'Unknown'} topic: ${text}\n${allTopics(topics).map(row => topicLabel(topics, row.id)).join('\n')}`);
     let topic = newTopicId();
     while (hasTopic(topics, topic) || resolveTopic(topics, topic) !== topic) topic = newTopicId();
-    ensureTopic(topic); editTopic({ topic, change: { type: 'name', name: ref.name, by: 'model' } }); publish(); return topic;
+    ensureTopic(topic); editTopic({ topic, change: { type: 'name', name: ref.name, by } }); publish(); return topic;
   };
   const classifyInput = (key: Extract<MessageKey, { index: number }>, text: string, from?: AgentRef & { relation?: Relation }) => {
     const occupied = () => messageTopic(topics, key);
@@ -556,6 +556,11 @@ export function createView(options: ViewOptions) {
     },
     dropEmptyTopic(topic: TopicId) { if (!listedTopics().topics.some(row => row.id === resolveTopic(topics, topic))) editTopic({ topic, change: { type: 'dropped' } }); },
     workTopic(text: string, use?: 'resolve') { return workTopic(text, resolveTopicRef(topics, text), use); },
+    promptTopic(text: string): TopicId | undefined {
+      const ref = fallbackTopic(topics, text), name = parseTopicName(text);
+      if (ref.type === 'known') return workTopic(text, ref, 'resolve', 'user');
+      return name && workTopic(text, { type: 'new', name }, 'resolve', 'user');
+    },
     fileJob(job: string, topic: TopicId) { appendTopic(JOB, { job, topic } satisfies JobTopic); publish(); },
     workStarted(topic: TopicId) { if (lookupTopic(topic)?.archived) { restoreTopic(topic); publish(); } },
     jobTopic(command: string, assign: (topic: TopicId) => void): TopicId | undefined {

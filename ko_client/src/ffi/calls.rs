@@ -223,6 +223,7 @@ pub unsafe extern "C" fn ko_client_prompt(
         id: message,
         target: Some(target),
         text: text.to_owned(),
+        topic: None,
     });
     let (code, bytes) = call(&client, |socket, id, cancel| {
         wire::request(
