@@ -17,6 +17,8 @@ The contracts and owners are:
 - [protocol.md](protocol.md), section 16: the escape, support query,
   serve stream, proxy route and webview commands; sections 6 and 7:
   the page pane's row, events, commands and close.
+- [protocol.md](protocol.md), section 19: the page views, the picture
+  and the inspector session.
 - [design-app.md](design-app.md#webview-panes): the native view,
   sandbox, keys, find, theme, previews and hidden-page retention, and
   the page pane's states, close and failure notice.
@@ -238,10 +240,78 @@ app's look, which is accepted, because the float's title bar names
 the pane. Browser development has different security gates
 and must not be treated as a native sandbox test.
 
+## Page inspection
+
+An agent that opens or builds a page cannot see what the pane shows:
+a blank page, a script error and a wrong layout are invisible to it.
+Page inspection lets it look at the real view and debug it.
+protocol.md, section 19, gives the behaviour of the routes.
+
+**The target is one client's view.** The row knows only that a program
+serves; what a page shows is a fact of one web view, and two clients
+can show the same pane at two sizes. So every answer names its view,
+and a session ends with it instead of moving to another client.
+
+**The server is a relay.** It joins the caller's and the client's
+connections and never reads an inspector message, so WebKit's protocol
+is known only to the two ends. The client answers an ask on its own
+connection, because `/client` has a limit of 1 MiB for each message
+and carries the user's selection.
+
+**The agent speaks the WebKit Inspector Protocol (WIP),** which is
+what the web view has. The Chrome DevTools Protocol would need a
+second protocol table that follows WebKit.
+
+**`ko page`.** `ko page --help` is the agent's manual. `ko_client`'s
+`page.rs` runs the session and `page/wip.rs` follows the page's target
+and wraps the messages.
+
+- `list` and `picture` are one request. `console` and `eval` open a
+  look for one command.
+- `ko page debug` holds a debug session, because an agent's shell
+  command ends and a session must not. `ko page send` reaches it over
+  a unix socket of mode `0600`, in the private directory
+  `$XDG_RUNTIME_DIR/ko-page` or `/tmp/ko-page-UID`. The socket's name
+  is a hash of the server's directory and the pane, then the client. A
+  loopback port would be open to every local process.
+  `send` waits for that socket within its `--for` time, because an
+  agent sends right after it started the holder in the background, and
+  the server does not know the session in the first moment either.
+- The holder keeps the events that no `send` printed yet, at most
+  1,000 and 4 MiB, and says how many it dropped. It ends after
+  `--idle` with no command, on a signal, and with the session; each
+  end closes the inspector, so a paused page runs again. Its socket
+  file goes before the session closes, so the next holder can bind.
+- One command cannot end the session of the others. The holder drops a
+  command that does not send its request, or takes no output, for 5 s;
+  the events that it already gave to that command are lost.
+- What the page sends stays its own text. The holder reads only the
+  envelope of a message, so a value that serde refuses, such as a cut
+  surrogate pair or a very deep tree, passes through. It skips a
+  message whose envelope does not decode, and says so on stderr.
+- While a holder has a view, `console` and `eval` for that pane go
+  through it, because the view has one session.
+- `console` in a held session sends `Console.disable`, then
+  `Console.enable`: WebKit replays its kept messages only when the
+  domain goes from off to on. The replay goes to the asker and not to
+  the unread events, and the domain is off again after it when it was
+  off before.
+- `eval` in a pause runs a plain function, because an `await` can need
+  the page to run. WebKit gives the value of a promise that was
+  resolved before the pause; one that is pending can wait until the
+  resume, so the time limit of the command is its bound.
+
+**What a page prints is untrusted input for the agent.** A script runs
+with the page's rights, in koa's page as the user. That gives a host
+caller nothing new, because it can already type into every pane; a
+runtime caller reaches only the pages of its own runtime.
+
 ## Verification
 
 The e2e suite checks the real webview bridge. Kido.app's
 `WebviewPaneTests` checks the sandbox and WebKit constraints,
 including the open-ended fetch-body constraint (design-koa.md,
-"Requests and delivery"). See [dev-koa.md](dev-koa.md) for the SDK
+"Requests and delivery"). The e2e tests of page inspection use raw
+`/client` connections and a fake page that answers WIP; they do not
+show that WebKit answers in the same way. See [dev-koa.md](dev-koa.md) for the SDK
 and page tests and the replay fixtures.

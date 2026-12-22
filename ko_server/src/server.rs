@@ -547,6 +547,7 @@ pub(crate) mod tests {
             stop_escalation: crate::config::STOP_ESCALATION,
             page_escalation: crate::config::PAGE_ESCALATION,
             clipboard_wait: crate::config::CLIPBOARD_WAIT,
+            page_ask_wait: crate::config::PAGE_ASK_WAIT,
             message_ack: crate::config::MESSAGE_ACK,
             view_queue: crate::config::ViewQueue::default(),
             runtimes: crate::config::RuntimesConfig {

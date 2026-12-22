@@ -15,6 +15,8 @@ pub mod layout;
 #[cfg(any(all(target_vendor = "apple", feature = "tls"), test, verus_keep_ghost))]
 mod links;
 pub mod model;
+#[cfg(feature = "page")]
+pub mod page;
 pub mod prompt;
 pub mod remote;
 #[cfg(any(all(target_vendor = "apple", feature = "tls"), verus_keep_ghost))]

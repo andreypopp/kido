@@ -174,6 +174,9 @@ are the verified stream path
 (its page, its serve stream and its requests in flight) and
 `state/webview.rs` the proxy and the serve stream (protocol.md,
 section 16), with the wire types in `ko_wire`'s `protocol/webview.rs`;
+`page_view.rs` holds the choice of a page view and the records of the
+asks, the pictures and the inspector sessions, and `state/inspect.rs`
+their routes and the relay (protocol.md, section 19);
 `state/forward.rs` the port forward's connect and splice (protocol.md,
 section 18), over the verified machine of `state/forward/machine.rs`;
 `state/media.rs` the image fetches, the clipboard and the search, and
@@ -203,7 +206,8 @@ no server code: `protocol.rs` (the wire types), `ids.rs`, `vars.rs`
 incremental response reader that `ko_client`'s upstream also uses,
 for `ko webview serve` and the C ABI), `ws.rs` (the record parser, the
 upgrade and the frame reader), `protocol/binary.rs` (the header of the
-exec session's and the serve stream's binary data messages), `exec_wire.rs` (the exec session's frames), `api.rs`, `route.rs` and `schema.rs`
+binary data messages of the exec session, the serve stream and the
+page inspection), `exec_wire.rs` (the exec session's frames), `api.rs`, `route.rs` and `schema.rs`
 (the routes and the OpenAPI document), `ssh.rs`, `local.rs` (the state
 directory and the socket path) and the build id. `api.rs` declares
 every route in one `routes!` block (the macro is in `route.rs`). The

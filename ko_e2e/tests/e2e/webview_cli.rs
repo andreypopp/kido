@@ -129,7 +129,7 @@ fn webview_cli_streams_irregular_chunks_without_a_later_write() {
         assert_eq!(s.read_reply(later), (200, b"later".to_vec()));
         let before = std::fs::read_to_string(&output).unwrap();
         let mut capable = s.ws("/client");
-        capable.send(&json!({"type":"hello","name":"fault-test","webview":true,"focused":false,"sizing":{"type":"disabled"}}));
+        capable.send(&json!({"type":"hello","program":"ko","device":"fault-test","remote":false,"webview":"inspect","focused":false,"sizing":{"type":"disabled"}}));
         capable.welcome();
         poll("supported survives request fault", || {
             std::fs::read_to_string(&output).unwrap()
@@ -438,7 +438,7 @@ fn webview_cli_escapes_and_unix_http_websocket_bridge() {
     });
     let mut capable = s.ws("/client");
     capable.send(
-        &json!({"type":"hello","name":"webview","webview":true,"focused":false,"sizing":{"type":"disabled"}}),
+        &json!({"type":"hello","program":"ko","device":"webview","remote":false,"webview":"inspect","focused":false,"sizing":{"type":"disabled"}}),
     );
     capable.welcome();
     poll("bridge's supported change", || {

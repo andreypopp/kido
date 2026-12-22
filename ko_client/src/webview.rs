@@ -575,24 +575,8 @@ impl Serve {
     pub fn open(poll: &mut Poll, dir: &Path, caller: Caller, path: &Path) -> io::Result<Self> {
         let pane = caller.pane;
         let route = Route::WebviewServe { id: pane };
-        let mut server = match api::stream(dir, Some(caller), &route) {
-            Ok(Ok(link)) => link,
-            Ok(Err(response)) => {
-                return Err(io::Error::other(api::describe(
-                    dir,
-                    api::response_error(&response),
-                )));
-            }
-            Err(api::Error::Server(failure)) => {
-                return Err(io::Error::other(api::describe(
-                    dir,
-                    api::ReplyError::Server(failure),
-                )));
-            }
-            Err(api::Error::Websocket | api::Error::NotWebsocket) => {
-                return Err(invalid("not a WebSocket route"));
-            }
-        };
+        let mut server = api::open(dir, Some(caller), &route)
+            .map_err(|error| io::Error::other(api::describe(dir, error)))?;
         let source = server.watch(poll)?;
         Ok(Self {
             server,

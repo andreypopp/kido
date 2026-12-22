@@ -7,6 +7,7 @@ use crate::authority::{self, Denial, Headers, acts_as};
 use crate::client::Client;
 use crate::conn::{Conn, Payload, Phase, Request as Incoming};
 use crate::link::{Link, Role};
+use crate::page_view::{PictureStage, SessionStage, Stage};
 use crate::pane_proc::{Life, Refusal};
 use crate::runtime::exec::Session;
 use crate::server::Origin;
@@ -58,7 +59,7 @@ where
     ));
 }
 
-fn error(conn: &mut Conn, kind: ErrorKind, message: impl Into<String>) {
+pub(crate) fn error(conn: &mut Conn, kind: ErrorKind, message: impl Into<String>) {
     let status = kind.status();
     conn.out.send(http::error_reply(
         &Error::new(kind, message),
@@ -402,6 +403,47 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
                 reply::<routes::PostMessage>(&mut state.conns[index], result);
             }
         }
+        Request::ListPageViews { pane } => {
+            let result = state.list_page_views(&origin, pane);
+            reply::<routes::ListPageViews>(&mut state.conns[index], result);
+        }
+        Request::PagePicture { pane, client } => {
+            if let Err(Error { kind, message }) =
+                state.ask_page_view(poll, index, (pane, client, caller), |timer| {
+                    Stage::Picture(PictureStage::Asked { timer })
+                })
+            {
+                error(&mut state.conns[index], kind, message);
+            }
+        }
+        Request::InspectPage {
+            pane,
+            client: named,
+            session,
+            ask,
+        } => {
+            let Some(response) = handshake(state, index, &head) else {
+                return;
+            };
+            let result = match ask {
+                None => state.ask_page_view(poll, index, (pane, named, caller), |timer| {
+                    Stage::Session {
+                        kind: session.unwrap_or(protocol::page_view::SessionKind::Look),
+                        stage: SessionStage::Asked { timer, response },
+                    }
+                }),
+                Some(_) if named.is_some() || session.is_some() => Err(Error::new(
+                    ErrorKind::Invalid,
+                    "ask takes no client or session",
+                )),
+                Some(ask) => {
+                    state.answer_page_ask(poll, index, (pane, ask), (caller, client), response)
+                }
+            };
+            if let Err(Error { kind, message }) = result {
+                error(&mut state.conns[index], kind, message);
+            }
+        }
         Request::WebviewServe { id } => {
             if let Err(Error { kind, message }) =
                 state.admit_stream(caller, id, crate::state::Stream::Webview)
@@ -738,7 +780,12 @@ fn ok_or_missing<E: Endpoint<Reply = Empty>>(conn: &mut Conn, found: bool, what:
     }
 }
 
-fn finish(state: &mut State, poll: &mut Poll, conn: Token, reply: impl FnOnce(&mut Conn)) {
+pub(crate) fn finish(
+    state: &mut State,
+    poll: &mut Poll,
+    conn: Token,
+    reply: impl FnOnce(&mut Conn),
+) {
     let Some(index) = state.conns.iter().position(|found| found.token == conn) else {
         return;
     };
@@ -1102,7 +1149,7 @@ mod tests {
         );
         let hello = r#"["hello",["t","pane_1",true,{"cols":7,"rows":7},false]]"#;
         let _array_hello = server.connect(&[upgrade("/client"), text(hello)].concat());
-        let size_hello = r#"{"type":"hello","webview":false,"name":"t","pane":"pane_1","focused":false,"sizing":{"type":"windows","viewport":[80,24],"windows":[]}}"#;
+        let size_hello = r#"{"type":"hello","webview":"none","program":"ko","device":"t","remote":false,"pane":"pane_1","focused":false,"sizing":{"type":"windows","viewport":[80,24],"windows":[]}}"#;
         let _array_size = server.connect(&[upgrade("/client"), text(size_hello)].concat());
         let key = r#"{"type":"input","input":["key",["press",20,0,97,"a",false]]}"#;
         let _array_key = server.connect(&[upgrade("/panes/pane_1/view"), text(key)].concat());
@@ -1133,7 +1180,7 @@ mod tests {
             pane: ko_wire::ids::PaneId::new(1),
             title: "x".repeat(400_000),
         });
-        let hello = r#"{"type":"hello","webview":false,"name":"t","focused":false,"sizing":{"type":"disabled"}}"#;
+        let hello = r#"{"type":"hello","webview":"none","program":"ko","device":"t","remote":false,"focused":false,"sizing":{"type":"disabled"}}"#;
         let client = server.connect(&[upgrade("/client"), text(hello)].concat());
         let registered = server.state.registered(ClientId::new(1));
         let closed_at = (1..400).find(|_| {
@@ -1169,8 +1216,8 @@ mod tests {
     fn message() -> impl Strategy<Value = Vec<u8>> {
         prop_oneof![
             4 => prop::sample::select(vec![
-                r#"{"type":"hello","webview":false,"name":"t","focused":true,"sizing":{"type":"disabled"}}"#,
-                r#"{"type":"hello","webview":false,"name":"t","pane":"pane_1","focused":false,"sizing":{"type":"windows","viewport":{"cols":4097,"rows":24},"windows":[]}}"#,
+                r#"{"type":"hello","webview":"none","program":"ko","device":"t","remote":false,"focused":true,"sizing":{"type":"disabled"}}"#,
+                r#"{"type":"hello","webview":"none","program":"ko","device":"t","remote":false,"pane":"pane_1","focused":false,"sizing":{"type":"windows","viewport":{"cols":4097,"rows":24},"windows":[]}}"#,
                 r#"{"type":"select","request":1,"pane":"pane_1"}"#,
                 r#"{"type":"select","request":1,"pane":"pane_99"}"#,
                 r#"{"type":"size","sizing":{"type":"windows","viewport":{"cols":50,"rows":10,"cell_px":{"width":8,"height":16}},"windows":[]}}"#,
@@ -1383,7 +1430,7 @@ mod tests {
             format!(",{extra}")
         };
         format!(
-            r#"{{"type":"hello","webview":false,"name":"t","selection":{{"id_space":"{id_space}"{extra}}},"focused":{focused},"sizing":{{"type":"windows","viewport":{{"cols":{cols},"rows":{rows}}},"windows":[]}}}}"#
+            r#"{{"type":"hello","webview":"none","program":"ko","device":"t","remote":false,"selection":{{"id_space":"{id_space}"{extra}}},"focused":{focused},"sizing":{{"type":"windows","viewport":{{"cols":{cols},"rows":{rows}}},"windows":[]}}}}"#
         )
     }
 

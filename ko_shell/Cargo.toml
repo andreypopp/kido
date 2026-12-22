@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 ko_wire = { path = "../ko_wire" }
-ko_client = { path = "../ko_client" }
+ko_client = { path = "../ko_client", features = ["page"] }
 ko_config = { path = "../ko_config" }
 ko_pane_wire = { path = "../ko_pane_wire" }
 ko_server = { path = "../ko_server" }

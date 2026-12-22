@@ -56,6 +56,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/page_views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The views of pages: one entry for each pane that has a page and each client that can show it. A pane on a runtime connection gets the page views of its own runtime. */
+        get: operations["ListPageViews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/page_views/{pane}/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A session with the inspector of one client's view of the pane's page. The binary messages use the framing in docs/protocol.md section 1 and carry WebKit Inspector Protocol messages, which the server does not read. The caller gets view, then ready, then pieces; it sends only pieces. session is look when it is absent. The answering side is the client that got a page_ask event: it gives only ask, with its Ko-Client header, and sends ready first. */
+        get: operations["InspectPage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/page_views/{pane}/picture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A PNG of one client's view of the pane's page, 1 pixel for each CSS pixel. Without client, the server chooses the view: a shown one, then a loaded one, then one that the client loads for this request. The headers Ko-Page-Client, Ko-Page-Shown, Ko-Page-Width, Ko-Page-Height and Ko-Page-Dark name the view. */
+        get: operations["PagePicture"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/panes": {
         parameters: {
             query?: never;
@@ -580,6 +631,10 @@ export interface components {
         };
         /** @description an argv that starts with an absolute program path */
         Argv: string[];
+        /** @description The number of a page_ask event. */
+        AskId: number;
+        /** @enum {string} */
+        AskKind: "picture" | "look" | "debug";
         AttachHost: {
             path: string;
             /** @constant */
@@ -737,6 +792,13 @@ export interface components {
             /** @constant */
             type: "clipboard_read";
         } | {
+            ask: components["schemas"]["AskId"];
+            caller?: components["schemas"]["PaneId"];
+            kind: components["schemas"]["AskKind"];
+            pane: components["schemas"]["PaneId"];
+            /** @constant */
+            type: "page_ask";
+        } | {
             body: string;
             pane: components["schemas"]["PaneId"];
             title?: string;
@@ -771,6 +833,8 @@ export interface components {
             type: "runtime_deleted";
         };
         ClientId: string;
+        /** @enum {string} */
+        ClientProgram: "kido" | "kido_ios" | "ko";
         ClientRequest: ({
             /** @constant */
             type: "hello";
@@ -779,6 +843,11 @@ export interface components {
             path: components["schemas"]["PageLocation"];
             /** @constant */
             type: "page";
+        } | {
+            pane: components["schemas"]["PaneId"];
+            /** @constant */
+            type: "page_view";
+            view?: components["schemas"]["PageView"];
         } | {
             pane?: components["schemas"]["PaneId"];
             request: components["schemas"]["NavigationId"];
@@ -1130,11 +1199,15 @@ export interface components {
         /** @description The serial that the pane's terminal stamped on the frame. */
         Generation: number;
         Hello: {
+            /** @description The name of the client's machine for a person. */
+            device: string;
             focused: boolean;
-            name: string;
+            program: components["schemas"]["ClientProgram"];
+            /** @description The client reaches the server over a network. */
+            remote: boolean;
             selection?: components["schemas"]["RememberedSelection"];
             sizing: components["schemas"]["Sizing"];
-            webview: boolean;
+            webview: components["schemas"]["WebviewSupport"];
         };
         /** @enum {string} */
         History: "none" | "all";
@@ -1170,6 +1243,32 @@ export interface components {
             type: "text";
         };
         InputResult: components["schemas"]["PasteResult"] | components["schemas"]["Empty"];
+        /** @description The one text of the answering side. It comes before the pieces. */
+        InspectAnswer: {
+            /** @constant */
+            type: "ready";
+        } & components["schemas"]["InspectReady"];
+        /** @description The texts for the caller: the chosen view, then ready. */
+        InspectEvent: ({
+            /** @constant */
+            type: "view";
+        } & components["schemas"]["PageViewListing"]) | ({
+            /** @constant */
+            type: "ready";
+        } & components["schemas"]["InspectReady"]);
+        /** @description The view when its document is finished or failed, and whether its inspector answers. */
+        InspectReady: {
+            inspector: components["schemas"]["Inspector"];
+            view: components["schemas"]["PageView"];
+        };
+        Inspector: {
+            /** @constant */
+            type: "available";
+        } | {
+            reason: string;
+            /** @constant */
+            type: "unavailable";
+        };
         Instance: string;
         Key: {
             action: components["schemas"]["KeyAction"];
@@ -1427,7 +1526,57 @@ export interface components {
         Page: {
             path: components["schemas"]["WebviewPath"];
         };
+        PageDocument: {
+            /** @constant */
+            type: "not_serving";
+        } | {
+            /** @constant */
+            type: "loading";
+        } | {
+            reason: string;
+            /** @constant */
+            type: "failed";
+        } | {
+            /** @constant */
+            type: "loaded";
+        };
         PageLocation: string;
+        PageSession: {
+            caller?: components["schemas"]["PaneId"];
+            kind: components["schemas"]["SessionKind"];
+        };
+        /** @description One client's web view of a pane, in CSS pixels. */
+        PageView: {
+            dark: boolean;
+            document: components["schemas"]["PageDocument"];
+            height: number;
+            /** @description The page's script stands at a breakpoint. */
+            paused: boolean;
+            width: number;
+        };
+        /** @description The view that one client has, or can load, of the page of a pane. */
+        PageViewListing: {
+            client: components["schemas"]["ClientId"];
+            /** @description The name of the client's machine for a person. */
+            device: string;
+            /** @description The pane is the current pane of the client, and the client has the focus. */
+            focused: boolean;
+            /** @description The client answers the picture and inspect routes. */
+            inspect: boolean;
+            /**
+             * @description The server's clock, in nanoseconds, at the client's hello or its last focus, selection,
+             *     switch or view input.
+             */
+            last_active: number;
+            pane: components["schemas"]["PaneId"];
+            program: components["schemas"]["ClientProgram"];
+            /** @description The client reaches the server over a network. */
+            remote: boolean;
+            session?: components["schemas"]["PageSession"];
+            /** @description The client's current window shows the pane. */
+            shown: boolean;
+            view?: components["schemas"]["PageView"];
+        };
         PaneDead: {
             dead: components["schemas"]["Dead"];
             pane: components["schemas"]["PaneId"];
@@ -1847,6 +1996,11 @@ export interface components {
             state: "closed";
         } & components["schemas"]["ClosedSession"]);
         SessionId: string;
+        /**
+         * @description A look cannot pause the page: its client ends the session when the page pauses.
+         * @enum {string}
+         */
+        SessionKind: "look" | "debug";
         /** @description A session id, or the name of a session. */
         SessionRef: components["schemas"]["SessionId"] | components["schemas"]["Name"];
         Shell: {
@@ -2145,6 +2299,8 @@ export interface components {
         ][];
         WebviewPath: string;
         WebviewStatus: 101 | number;
+        /** @description What a client does with the page of a pane. */
+        WebviewSupport: "none" | "show" | "inspect";
         Welcome: {
             client: components["schemas"]["ClientId"];
             id_space: components["schemas"]["IdSpace"];
@@ -2305,6 +2461,152 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Snapshot"];
+                };
+            };
+            /** @description The common error body. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ListPageViews: {
+        parameters: {
+            query?: {
+                /** @example pane_1 */
+                pane?: components["schemas"]["PaneId"];
+            };
+            header?: {
+                /** @example pane_1 */
+                "Ko-Pane"?: components["schemas"]["PaneId"];
+                /** @example 0123456789abcdef0123456789abcdef */
+                "Ko-Pane-Token"?: components["schemas"]["PaneToken"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageViewListing"][];
+                };
+            };
+            /** @description The common error body. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    InspectPage: {
+        parameters: {
+            query?: {
+                /** @example client_1 */
+                client?: components["schemas"]["ClientId"];
+                /** @example debug */
+                session?: components["schemas"]["SessionKind"];
+                /** @example 7 */
+                ask?: components["schemas"]["AskId"];
+            };
+            header?: {
+                /** @example pane_1 */
+                "Ko-Pane"?: components["schemas"]["PaneId"];
+                /** @example 0123456789abcdef0123456789abcdef */
+                "Ko-Pane-Token"?: components["schemas"]["PaneToken"];
+            };
+            path: {
+                /** @example pane_1 */
+                pane: components["schemas"]["PaneId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Switching Protocols */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The common error body. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    PagePicture: {
+        parameters: {
+            query?: {
+                /** @example client_1 */
+                client?: components["schemas"]["ClientId"];
+            };
+            header?: {
+                /** @example pane_1 */
+                "Ko-Pane"?: components["schemas"]["PaneId"];
+                /** @example 0123456789abcdef0123456789abcdef */
+                "Ko-Pane-Token"?: components["schemas"]["PaneToken"];
+            };
+            path: {
+                /** @example pane_1 */
+                pane: components["schemas"]["PaneId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
                 };
             };
             /** @description The common error body. */

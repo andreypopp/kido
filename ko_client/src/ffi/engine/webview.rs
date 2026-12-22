@@ -267,7 +267,7 @@ impl Open {
             if shared.cancel.is_set() || self.task.cancelled() {
                 break;
             }
-            post_webview(shared, &self.task, WebviewEvent::ForwardDrained)
+            post_webview(shared, &self.task, WebviewEvent::Drained)
                 .map_err(|()| (Code::Refused, "webview callback queue is full".to_owned()))?;
         }
         Ok(())
@@ -330,7 +330,7 @@ impl Open {
                     Event::Upgraded(_) if self.task.forward() => continue,
                     Event::Upgraded(head) => {
                         if !self.task.opened() {
-                            return Ok(true);
+                            return Ok(self.task.cancelled());
                         }
                         WebviewEvent::Response {
                             status: head.status,

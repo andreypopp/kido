@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ids::{ClientId, PaneId, SessionId, VarName, WindowId};
+use crate::protocol::page_view::{
+    AskId, InspectAnswer, InspectEvent, PageViewListing, SessionKind,
+};
 use crate::protocol::{
     Candidate, ClientEvent, ClientRequest, DeleteVars, DownRuntime, Empty, ExecClientControl,
     ExecServerControl, HistoryDef, Images, Input, InputResult, LayoutPanes, Listing, Message,
@@ -16,7 +19,7 @@ use crate::protocol::{
     SendMessage, SendPrompt, Sent, ServerVersion, Snapshot, StatusReport, StopPane, StreamRequest,
     VarValue, ViewEvent, ViewRequest, VisitClient, VisitServer,
 };
-use crate::route::{Invalid, Param, RawBody, StreamBody, binary, pixels, routes, text};
+use crate::route::{Invalid, Param, RawBody, StreamBody, binary, pixels, png, routes, text};
 
 use crate::protocol::webview::Rest;
 
@@ -347,7 +350,7 @@ fn named<'a, T>(
     decode(value.into_deserializer()).map_err(|_| Invalid::message(message))
 }
 
-fn name_of(
+pub(crate) fn name_of(
     encode: impl FnOnce(serde_json::value::Serializer) -> serde_json::Result<Value>,
 ) -> String {
     match encode(serde_json::value::Serializer) {
@@ -549,6 +552,38 @@ impl Param for Generation {
     }
 }
 
+impl Param for AskId {
+    const EXAMPLE: &'static str = "7";
+
+    fn parse(value: &str) -> Result<AskId, Invalid> {
+        natural(value, u64::MAX).map(AskId::new)
+    }
+
+    fn render(&self) -> String {
+        self.number().to_string()
+    }
+
+    fn schema(generator: &mut SchemaGenerator) -> Schema {
+        generator.subschema_for::<AskId>()
+    }
+}
+
+impl Param for SessionKind {
+    const EXAMPLE: &'static str = "debug";
+
+    fn parse(value: &str) -> Result<SessionKind, Invalid> {
+        named(value, "invalid session kind", SessionKind::deserialize)
+    }
+
+    fn render(&self) -> String {
+        name_of(|serializer| self.serialize(serializer))
+    }
+
+    fn schema(generator: &mut SchemaGenerator) -> Schema {
+        generator.subschema_for::<SessionKind>()
+    }
+}
+
 impl Param for Needle {
     const EXAMPLE: &'static str = "needle";
 
@@ -731,6 +766,41 @@ routes! {
     WebviewPatch { method: PROXY(PATCH), path: /panes/{id: PaneId}/webview/{path: Rest}, body: RawBody, reply: binary, errors: { 429, 502, 503 } }
     /// Delete a resource of the pane's page. Requires a live Ko-Client.
     WebviewDelete { method: PROXY(DELETE), path: /panes/{id: PaneId}/webview/{path: Rest}, body: RawBody, reply: binary, errors: { 429, 502, 503 } }
+    /// The views of pages: one entry for each pane that has a page and each client that can show
+    /// it. A pane on a runtime connection gets the page views of its own runtime.
+    ListPageViews {
+        method: GET,
+        path: /page_views,
+        query: { pane: Option<PaneId> },
+        caller: optional,
+        reply: Vec<PageViewListing>,
+    }
+    /// A PNG of one client's view of the pane's page, 1 pixel for each CSS pixel. Without client,
+    /// the server chooses the view: a shown one, then a loaded one, then one that the client
+    /// loads for this request. The headers Ko-Page-Client, Ko-Page-Shown, Ko-Page-Width,
+    /// Ko-Page-Height and Ko-Page-Dark name the view.
+    PagePicture {
+        method: GET,
+        path: /page_views/{pane: PaneId}/picture,
+        query: { client: Option<ClientId> },
+        caller: optional,
+        reply: png,
+        errors: { 409, 410, 503 },
+    }
+    /// A session with the inspector of one client's view of the pane's page. The binary messages
+    /// use the framing in docs/protocol.md section 1 and carry WebKit Inspector Protocol
+    /// messages, which the server does not read. The caller gets view, then ready, then pieces;
+    /// it sends only pieces. session is look when it is absent. The answering side is the client
+    /// that got a page_ask event: it gives only ask, with its Ko-Client header, and sends ready
+    /// first.
+    InspectPage {
+        method: WS,
+        path: /page_views/{pane: PaneId}/inspect,
+        query: { client: Option<ClientId>, session: Option<SessionKind>, ask: Option<AskId> },
+        caller: optional,
+        send: InspectAnswer | binary,
+        recv: InspectEvent | binary,
+    }
     /// The messages that other panes and the user send to a pane, one text message each, in the
     /// order of the pane's queue. The receiver answers each with an ack or a refuse. Only the pane
     /// itself may open the stream, and a pane has one stream at most.

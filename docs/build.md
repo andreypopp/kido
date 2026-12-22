@@ -288,7 +288,9 @@ a budget makes a large growth a decision, not an accident. Each cargo build
 of a slice runs with `DEVELOPER_DIR`, as the `xcrun` steps do, so
 that the `cc` crate and BoringSSL's cmake find the slice's SDK, and
 with `ko_client`'s feature `tls`, which only this build and
-`ko_client`'s own tests enable. The verifier links Security.framework
+`ko_client`'s own tests enable. The feature `page` (the session of `ko
+page`) is for the CLI only: it turns on serde_json's `raw_value`, which
+adds code to every codec of the archive. The verifier links Security.framework
 and CoreFoundation, and `ko` must link neither: CoreFoundation adds
 `__CF_USER_TEXT_ENCODING` to the environment of its process, which
 an exec session must not get.

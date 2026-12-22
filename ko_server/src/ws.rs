@@ -316,12 +316,11 @@ impl Ws {
         self.send_message(out, Message::Binary(data));
     }
 
-    pub(crate) fn forward_close(
+    pub(crate) fn close_for(
         &mut self,
         out: &mut Output,
-        close: ko_wire::protocol::ForwardClose,
+        (code, reason): (CloseCode, &'static str),
     ) {
-        let (code, reason) = close.frame();
         self.close_with(out, code.into(), reason);
     }
 

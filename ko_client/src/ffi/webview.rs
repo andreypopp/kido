@@ -4,6 +4,7 @@ use super::*;
 use crate::forward::{SendError, Sending};
 use ko_wire::api::Route;
 use ko_wire::protocol::CloseCode;
+use ko_wire::protocol::page_view::AskId;
 use ko_wire::protocol::webview::Headers;
 use std::ops::Range;
 use std::sync::Weak;
@@ -16,7 +17,7 @@ pub type WebviewBodyFn = unsafe extern "C" fn(*mut c_void, *const u8, usize);
 pub type WebviewEndFn = unsafe extern "C" fn(*mut c_void, Code, *const c_char);
 pub type WebviewMessageFn = unsafe extern "C" fn(*mut c_void, *const u8, usize, bool);
 pub type WebviewCloseFn = unsafe extern "C" fn(*mut c_void, Code, u16, *const c_char);
-type ForwardNotifyFn = unsafe extern "C" fn(*mut c_void);
+type NotifyFn = unsafe extern "C" fn(*mut c_void);
 type ForwardCloseFn = unsafe extern "C" fn(*mut c_void, Code, ForwardEnd);
 
 #[repr(C)]
@@ -33,10 +34,10 @@ pub enum ForwardEnd {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct ForwardCallbacks {
-    pub open: Option<ForwardNotifyFn>,
+    pub open: Option<NotifyFn>,
     pub data: Option<WebviewBodyFn>,
-    pub eof: Option<ForwardNotifyFn>,
-    pub drained: Option<ForwardNotifyFn>,
+    pub eof: Option<NotifyFn>,
+    pub drained: Option<NotifyFn>,
     pub close: Option<ForwardCloseFn>,
     pub user: *mut c_void,
 }
@@ -68,6 +69,7 @@ pub struct WebviewSocketCallbacks {
     pub open: Option<WebviewResponseFn>,
     pub message: Option<WebviewMessageFn>,
     pub close: Option<WebviewCloseFn>,
+    pub drained: Option<NotifyFn>,
     pub user: *mut c_void,
 }
 #[derive(Debug)]
@@ -81,12 +83,13 @@ pub(super) enum Callbacks {
         open: WebviewResponseFn,
         message: WebviewMessageFn,
         close: WebviewCloseFn,
+        drained: Option<NotifyFn>,
     },
     Forward {
-        open: ForwardNotifyFn,
+        open: NotifyFn,
         data: WebviewBodyFn,
-        eof: ForwardNotifyFn,
-        drained: ForwardNotifyFn,
+        eof: NotifyFn,
+        drained: NotifyFn,
         close: ForwardCloseFn,
     },
 }
@@ -96,6 +99,14 @@ impl Callbacks {
             Self::Fetch { .. } => TaskKind::Fetch,
             Self::Socket { .. } => TaskKind::Socket,
             Self::Forward { .. } => TaskKind::Forward,
+        }
+    }
+
+    fn drains(&self) -> bool {
+        match self {
+            Self::Fetch { .. } => false,
+            Self::Socket { drained, .. } => drained.is_some(),
+            Self::Forward { .. } => true,
         }
     }
 }
@@ -202,7 +213,7 @@ impl Task {
 pub(super) enum WebviewEvent {
     ForwardOpen,
     ForwardEof,
-    ForwardDrained,
+    Drained,
     ForwardClose(Code, ForwardEnd),
     Response {
         status: u16,
@@ -226,10 +237,7 @@ impl WebviewEvent {
             Self::Response { headers, .. } => headers.iter().fold(0usize, |sum, (name, value)| {
                 sum.saturating_add(name.len()).saturating_add(value.len())
             }),
-            Self::ForwardOpen
-            | Self::ForwardEof
-            | Self::ForwardDrained
-            | Self::ForwardClose(..) => 0,
+            Self::ForwardOpen | Self::ForwardEof | Self::Drained | Self::ForwardClose(..) => 0,
             Self::Body(bytes) => bytes.len(),
             Self::Message { data, .. } => data.len(),
             Self::End(_, text) | Self::Close { reason: text, .. } => text.as_bytes().len(),
@@ -333,7 +341,14 @@ impl WebviewDelivery {
                     data(user, bytes.as_ptr(), bytes.len())
                 }
                 (Callbacks::Forward { eof, .. }, WebviewEvent::ForwardEof) => eof(user),
-                (Callbacks::Forward { drained, .. }, WebviewEvent::ForwardDrained) => drained(user),
+                (Callbacks::Forward { drained, .. }, WebviewEvent::Drained)
+                | (
+                    Callbacks::Socket {
+                        drained: Some(drained),
+                        ..
+                    },
+                    WebviewEvent::Drained,
+                ) => drained(user),
                 (Callbacks::Socket { message, .. }, WebviewEvent::Message { data, binary }) => {
                     message(user, data.as_ptr(), data.len(), bool::from(*binary))
                 }
@@ -404,7 +419,7 @@ impl WebviewHandle {
         if !self.shared.open() {
             return Code::Closed;
         }
-        let charge = if self.task.forward() {
+        let charge = if self.task.callbacks.drains() {
             None
         } else {
             let bytes = len.saturating_add(14);
@@ -509,6 +524,7 @@ unsafe fn request_of(
 }
 fn opened(
     client: &Client,
+    slots: &Arc<Mutex<Budget>>,
     request: Request,
     callbacks: Callbacks,
     user: User,
@@ -532,7 +548,7 @@ fn opened(
     if !shared.open() || !shared.up.load(Ordering::SeqCst) {
         return Code::Closed;
     }
-    let Some(slot) = Slot::acquire(&shared.task_slots) else {
+    let Some(slot) = Slot::acquire(slots) else {
         return Code::Refused;
     };
     if !commands.reserve(bytes) {
@@ -544,7 +560,7 @@ fn opened(
     };
     let handle_id = reservation.0;
     let id = handle_id as u64;
-    let sending = Sending::new(callbacks.kind() == TaskKind::Forward);
+    let sending = Sending::new(callbacks.drains());
     let task = Arc::new(Task {
         id,
         _slot: slot,
@@ -629,6 +645,7 @@ pub unsafe extern "C" fn ko_client_webview_fetch(
     };
     opened(
         &client,
+        &client.shared.task_slots,
         request,
         Callbacks::Fetch {
             response,
@@ -693,11 +710,66 @@ pub unsafe extern "C" fn ko_client_webview_ws_open(
     };
     opened(
         &client,
+        &client.shared.task_slots,
         request,
         Callbacks::Socket {
             open,
             message,
             close,
+            drained: callbacks.drained,
+        },
+        User(callbacks.user),
+        out,
+    )
+}
+/// # Safety
+/// The client, pane, callbacks and output pointer follow ko_client.h.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ko_client_page_answer_open(
+    client_: *const Client,
+    pane: *const c_char,
+    ask: u64,
+    callbacks: *const WebviewSocketCallbacks,
+    out: *mut *mut WebviewHandle,
+) -> Code {
+    if out.is_null() {
+        return Code::Argument;
+    }
+    // SAFETY: out points to writable storage by contract.
+    unsafe { out.write(std::ptr::null_mut()) };
+    let client = client_call!(client_);
+    let scope = ();
+    // SAFETY: pane is NUL-terminated and callbacks is null or a readable record by contract.
+    let (pane, callbacks) = unsafe { (text_of(pane, &scope), callbacks.as_ref()) };
+    let (Some(Ok(pane)), Some(callbacks)) = (pane.map(str::parse), callbacks) else {
+        return Code::Argument;
+    };
+    let (Some(open), Some(message), Some(close), Some(drained)) = (
+        callbacks.open,
+        callbacks.message,
+        callbacks.close,
+        callbacks.drained,
+    ) else {
+        return Code::Argument;
+    };
+    opened(
+        &client,
+        &client.shared.answer_slots,
+        Request {
+            route: Route::InspectPage {
+                pane,
+                client: None,
+                session: None,
+                ask: Some(AskId::new(ask)),
+            },
+            headers: Headers::default(),
+            body: Vec::new(),
+        },
+        Callbacks::Socket {
+            open,
+            message,
+            close,
+            drained: Some(drained),
         },
         User(callbacks.user),
         out,
@@ -719,7 +791,7 @@ pub unsafe extern "C" fn ko_webview_ws_send(
         return Code::Argument;
     };
     let handle = webview_call!(handle, TaskKind::Socket);
-    if len > protocol::EXEC_CHUNK {
+    if len > protocol::EXEC_CHUNK || (len == 0 && handle.task.callbacks.drains()) {
         return Code::Invalid;
     }
     let message = match FrameKind::from(binary).into_message(data.to_vec()) {
@@ -794,6 +866,7 @@ pub unsafe extern "C" fn ko_client_forward_open(
     };
     opened(
         &client,
+        &client.shared.task_slots,
         Request {
             route: Route::Forward { port },
             headers: Headers::default(),
@@ -903,6 +976,7 @@ pub(super) mod tests {
                 open,
                 message,
                 close,
+                drained: None,
             },
             user: User(std::ptr::null_mut()),
             shared: Weak::new(),

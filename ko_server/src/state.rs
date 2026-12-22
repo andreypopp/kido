@@ -41,13 +41,14 @@ use ko_wire::protocol::{
     LayoutPanes, Limits, Listing, PaneDead, PasteResult, PutLayout, Pwd, Row, Selection, Snapshot,
     StatusChange, Title, VarCondition, ViewEvent, ViewRequest, Welcome,
 };
-use ko_wire::protocol::{binary, webview::ServeIn};
+use ko_wire::protocol::{binary, page_view::WebviewSupport, webview::ServeIn};
 use ko_wire::vars::Refusal as VarRefusal;
 
 const SERVER_MAX_TOTAL: usize = 16 << 20;
 
 mod exec_ops;
 pub(crate) mod forward;
+mod inspect;
 mod media;
 mod messages;
 mod pane_ops;
@@ -146,6 +147,7 @@ pub(crate) struct State {
     leaks: Leaks,
     next_object: u32,
     clipboard: clipboard::Reads,
+    inspects: crate::page_view::Inspects,
     spare: Vec<Vec<Event>>,
     ticked: Vec<(PaneId, Event)>,
     withheld: BTreeSet<PaneId>,
@@ -169,7 +171,8 @@ pub(crate) fn client_of(conn: &Conn) -> Option<&Client> {
         | Role::Visit(_)
         | Role::Forward(_)
         | Role::WebviewServe(_)
-        | Role::WebviewProxy { .. } => None,
+        | Role::WebviewProxy { .. }
+        | Role::Inspect { .. } => None,
     }
 }
 
@@ -183,7 +186,8 @@ fn view_of(conn: &Conn) -> Option<&View> {
         | Role::Visit(_)
         | Role::Forward(_)
         | Role::WebviewServe(_)
-        | Role::WebviewProxy { .. } => None,
+        | Role::WebviewProxy { .. }
+        | Role::Inspect { .. } => None,
     }
 }
 
@@ -247,6 +251,15 @@ fn missing() -> protocol::Error {
     protocol::Error::new(protocol::ErrorKind::Missing, "pane not found")
 }
 
+fn own_client(
+    (caller, client): (Option<PaneId>, Option<ClientId>),
+    refusal: &str,
+) -> Result<ClientId, protocol::Error> {
+    client
+        .filter(|_| caller.is_none())
+        .ok_or_else(|| protocol::Error::new(protocol::ErrorKind::Refused, refusal))
+}
+
 fn dead(pane: PaneId) -> protocol::Error {
     protocol::Error::new(protocol::ErrorKind::Gone, format!("{pane} is dead"))
 }
@@ -296,6 +309,7 @@ impl State {
             leaks,
             next_object: 0,
             clipboard: clipboard::Reads::default(),
+            inspects: crate::page_view::Inspects::default(),
             spare: Vec::new(),
             ticked: Vec::new(),
             withheld: BTreeSet::new(),
@@ -1170,6 +1184,7 @@ impl State {
         let runtime = self.panes.find(id).and_then(|pane| pane.runtime().cloned());
         self.pane_ended(poll, id);
         self.clipboard.drop_where(poll, |read| read.pane == id);
+        self.inspect_pane_removed(poll, id);
         if let Some(timer) = self
             .panes
             .find_mut(id)
@@ -1858,6 +1873,7 @@ impl State {
                     || self.message_due(poll, due.timer)
                     || self.image_due(poll, due.timer)
                     || self.clipboard_due(poll, due.timer)
+                    || self.inspect_due(poll, due.timer)
                 {
                 } else if self.conns.iter().any(|conn| conn.timer == due.timer) {
                     self.ping(poll, due.timer);
@@ -1910,6 +1926,7 @@ impl State {
             }
             self.pump_exec(poll, index);
             self.webview_ready(poll, index);
+            self.inspect_ready(poll, index);
         }
         if ready.read {
             match self.conns[index].phase {
@@ -1991,20 +2008,24 @@ impl State {
         while let Some(conn) = self.conns.get(index) {
             let token = conn.token;
             let Some(role) = conn.role() else { break };
-            if !role.reads() {
+            if !role.reads() || self.reads_paused(index) {
                 break;
             }
             match role {
                 Role::WebviewProxy { pane, req } => {
                     let (pane, req) = (*pane, *req);
-                    if self.webview_paused(index)
-                        || !self.webview_proxy_message(poll, index, pane, req, &mut reads)
-                    {
+                    if !self.webview_proxy_message(poll, index, pane, req, &mut reads) {
                         break;
                     }
                     continue;
                 }
-                Role::WebviewServe(_) if self.webview_paused(index) => break,
+                Role::Inspect { ask, side } => {
+                    let (ask, side) = (*ask, *side);
+                    if !self.inspect_message(poll, index, (ask, side), &mut reads) {
+                        break;
+                    }
+                    continue;
+                }
                 Role::Forward(_) => {
                     if !self.forward_message(poll, index, &mut reads) {
                         break;
@@ -2050,7 +2071,10 @@ impl State {
                     self.visit_text(poll, index, text.as_bytes());
                     self.runtimes_changed(poll);
                 }
-                (Role::WebviewProxy { .. } | Role::Forward(_), Next::Text(_)) => break,
+                (
+                    Role::WebviewProxy { .. } | Role::Inspect { .. } | Role::Forward(_),
+                    Next::Text(_),
+                ) => break,
             }
         }
         if let Some(conn) = self.conns.get_mut(index) {
@@ -2059,11 +2083,64 @@ impl State {
         self.pump_exec(poll, index);
     }
 
+    fn reads_paused(&self, index: usize) -> bool {
+        let backed_up = |token| {
+            self.index(token)
+                .is_some_and(|index| self.conns[index].out.backed_up())
+        };
+        let Some(conn) = self.conns.get(index) else {
+            return false;
+        };
+        match conn.role() {
+            Some(Role::WebviewServe(pane)) => self
+                .panes
+                .find(*pane)
+                .and_then(|pane| pane.webview().serving.as_ref())
+                .is_some_and(|serving| serving.waits.values().any(|wait| backed_up(wait.conn))),
+            Some(Role::WebviewProxy { pane, .. }) => {
+                conn.out.backed_up()
+                    || self
+                        .panes
+                        .find(*pane)
+                        .and_then(|pane| pane.webview().stream())
+                        .is_some_and(backed_up)
+            }
+            Some(Role::Inspect { ask, side }) => {
+                conn.out.backed_up()
+                    || self
+                        .inspects
+                        .peer(*ask, *side)
+                        .and_then(|token| self.index(token))
+                        .is_none_or(|index| self.conns[index].out.backed_up())
+            }
+            Some(
+                Role::Client(_)
+                | Role::View(_)
+                | Role::Search(_)
+                | Role::Messages(_)
+                | Role::Exec(_)
+                | Role::Visit(_)
+                | Role::Forward(_),
+            )
+            | None => false,
+        }
+    }
+
+    fn reads_pongs(&self, index: usize) -> bool {
+        match self.conns.get(index).and_then(Conn::role) {
+            Some(Role::WebviewProxy { .. } | Role::Inspect { .. }) => !self.reads_paused(index),
+            Some(role) => role.reads(),
+            None => false,
+        }
+    }
+
     fn webview_supported(&self) -> bool {
-        self.conns
-            .iter()
-            .filter_map(client_of)
-            .any(|client| client.active.as_ref().is_some_and(|active| active.webview))
+        self.conns.iter().filter_map(client_of).any(|client| {
+            client
+                .active
+                .as_ref()
+                .is_some_and(|active| active.webview != WebviewSupport::None)
+        })
     }
 
     fn webview_supported_changed(&mut self, poll: &mut Poll, before: bool) {
@@ -2234,6 +2311,19 @@ impl State {
                 return;
             }
             Change::Page { pane, path } => return self.webview_location(poll, index, pane, path),
+            Change::PageView { pane, view } => {
+                if let Some(active) = &mut client.active {
+                    match view {
+                        Some(view) if self.panes.find(pane).is_some() => {
+                            active.views.insert(pane, view);
+                        }
+                        _ => {
+                            active.views.remove(&pane);
+                        }
+                    }
+                }
+                return;
+            }
             Change::Nothing => return self.refocus(poll),
             Change::Answer { id: read, served } => {
                 return self.clipboard_answered(poll, id, read, served);
@@ -2310,7 +2400,7 @@ impl State {
         let Some((Role::View(view), wire)) = self.conns[index].role_mut() else {
             return;
         };
-        let pane = view.pane;
+        let (pane, client) = (view.pane, view.client);
         match request {
             Err(_) => {
                 wire.ws.reject(wire.out, crate::ws::Rejection::Invalid);
@@ -2323,6 +2413,7 @@ impl State {
             }
             Ok(ViewRequest::Input { input }) => {
                 self.record_input(pane, InputSource::View, &input);
+                self.client_used(client);
                 let (sent, events) =
                     self.input(poll, pane, &input, |paste| Owner::ViewPaste(token, paste));
                 if let Some((Role::View(view), mut wire)) = self.conns[index].role_mut() {
@@ -2369,11 +2460,12 @@ impl State {
             self.exec_fail(poll, index, "no upload input for 60 seconds".to_owned());
             return;
         }
+        let pongs = self.reads_pongs(index);
         if let Conn {
             out,
             phase: Phase::Ws(link),
             ..
-        } = conn
+        } = &mut self.conns[index]
         {
             let now = Instant::now();
             let reads = link.role.reads();
@@ -2381,7 +2473,7 @@ impl State {
                 out.shut();
                 return;
             }
-            if let Ping::After(left) = link.ws.ping(out, now, reads) {
+            if let Ping::After(left) = link.ws.ping(out, now, pongs) {
                 let _ = poll.start(timer, left, None);
                 self.pump_exec(poll, index);
             }
@@ -2407,6 +2499,7 @@ impl State {
             self.forget_stops(poll, conn.token);
             self.messages.forget(conn.token);
             self.webview_closed(poll, &conn);
+            self.inspect_conn_closed(poll, conn.token);
             if let Phase::Handling(crate::conn::Handling::Exec(session)) = conn.phase {
                 self.exec_gone(poll, conn.token, *session);
                 continue;
@@ -2430,8 +2523,9 @@ impl State {
                             }
                         }
                         self.clipboard_forget(poll, |read| read.client == client.id);
+                        self.inspect_client_left(poll, client.id);
                     }
-                    Role::WebviewServe(_) | Role::WebviewProxy { .. } => {}
+                    Role::WebviewServe(_) | Role::WebviewProxy { .. } | Role::Inspect { .. } => {}
                     Role::Search(search) => self.cancel_search(poll, search),
                     Role::Messages(pane) => self.stream_closed(poll, pane, conn.token),
                     Role::Exec(session) => self.exec_gone(poll, conn.token, session),
@@ -2459,6 +2553,7 @@ impl State {
         for index in 0..self.conns.len() {
             self.settle_forward(poll, index);
             let mut interest = self.webview_interest(index);
+            let pongs = self.reads_pongs(index);
             let Some(conn) = self.conns.get_mut(index) else {
                 break;
             };
@@ -2468,7 +2563,7 @@ impl State {
             {
                 let now = Instant::now();
                 link.ws.reads_changed(interest.reads(), now);
-                if let Ping::After(left) = link.ws.ping(&mut conn.out, now, link.role.reads()) {
+                if let Ping::After(left) = link.ws.ping(&mut conn.out, now, pongs) {
                     let _ = poll.start(conn.timer, left, None);
                     self.pump_exec(poll, index);
                     interest = self.webview_interest(index);

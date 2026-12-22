@@ -85,7 +85,7 @@ fn webview_proxy_http_auth_streaming_and_failures() {
     assert_eq!(s.read_reply(response), (200, b"ok".to_vec()));
     let mut capable = s.ws("/client");
     capable.send(
-        &json!({"type":"hello","name":"webview","webview":true,"focused":false,"sizing":{"type":"disabled"}}),
+        &json!({"type":"hello","program":"ko","device":"webview","remote":false,"webview":"inspect","focused":false,"sizing":{"type":"disabled"}}),
     );
     capable.welcome();
     assert_eq!(stream.event("supported")["supported"], true);

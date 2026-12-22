@@ -651,6 +651,18 @@ impl State {
             | Route::PromptResolve { .. }
             | Route::SendPrompt { .. } => Ok(()),
             Route::GetPane { id } => self.shown_to(runtime, caller, *id),
+            Route::ListPageViews { pane: None } => Ok(()),
+            Route::ListPageViews { pane: Some(id) }
+            | Route::PagePicture { pane: id, .. }
+            | Route::InspectPage {
+                pane: id,
+                ask: None,
+                ..
+            } => self
+                .panes
+                .is_in(*id, runtime)
+                .then_some(())
+                .ok_or_else(|| State::hidden(caller, *id, runtime)),
             Route::ClearHistory { id } | Route::Input { id } | Route::Screen { id, .. } => self
                 .terminal_access(runtime, Some(caller), *id)
                 .then_some(())

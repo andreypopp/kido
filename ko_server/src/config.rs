@@ -32,6 +32,7 @@ pub struct Config {
     pub stop_escalation: Duration,
     pub(crate) page_escalation: Duration,
     pub clipboard_wait: Duration,
+    pub(crate) page_ask_wait: Duration,
     pub message_ack: Duration,
     pub view_queue: ViewQueue,
     pub runtimes: RuntimesConfig,
@@ -75,6 +76,7 @@ impl Default for ViewQueue {
 pub const STOP_ESCALATION: Duration = Duration::from_secs(5);
 pub(crate) const PAGE_ESCALATION: Duration = Duration::from_millis(250);
 pub const CLIPBOARD_WAIT: Duration = Duration::from_secs(8);
+pub(crate) const PAGE_ASK_WAIT: Duration = Duration::from_secs(8);
 pub const MESSAGE_ACK: Duration = Duration::from_secs(2);
 
 fn limits(server: &Server) -> Limits {
@@ -151,6 +153,7 @@ pub fn scratch(dir: &Path, pane_exe: PathBuf) -> Config {
         stop_escalation: STOP_ESCALATION,
         page_escalation: PAGE_ESCALATION,
         clipboard_wait: CLIPBOARD_WAIT,
+        page_ask_wait: PAGE_ASK_WAIT,
         message_ack: MESSAGE_ACK,
         view_queue: ViewQueue::default(),
         runtimes: RuntimesConfig {
@@ -340,6 +343,8 @@ impl Config {
             page_escalation: PAGE_ESCALATION,
             clipboard_wait: positive("KO_CLIPBOARD_TIMEOUT_MS")
                 .map_or(CLIPBOARD_WAIT, Duration::from_millis),
+            page_ask_wait: positive("KO_PAGE_ASK_TIMEOUT_MS")
+                .map_or(PAGE_ASK_WAIT, Duration::from_millis),
             message_ack: positive("KO_MESSAGE_ACK_MS").map_or(MESSAGE_ACK, Duration::from_millis),
             view_queue: ViewQueue {
                 cap_bytes: positive("KO_VIEW_QUEUE_BYTES")

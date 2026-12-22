@@ -1,10 +1,10 @@
 #![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -22,12 +22,10 @@ use ko_sys::signal::{Signal, Signals};
 use ko_sys::spawn::{self, Env};
 use ko_sys::{retry::retry, sock};
 use ko_wire::api::Route;
-use ko_wire::ids::SessionId;
 use ko_wire::protocol::webview::{ATTACH_LINE_MAX, AttachHost, AttachStub};
 use ko_wire::protocol::{self, LayoutPanes, Surface};
-use sha2::{Digest, Sha256};
 
-use crate::enter::{private_dir, user_dir};
+use crate::enter::{PrepareError, name, own_dir};
 
 #[derive(Debug)]
 pub struct Attach {
@@ -55,7 +53,7 @@ pub struct Exit {
 pub enum Failure {
     Layout(String),
     NoSession,
-    NotPrivate(PathBuf),
+    Directory(PrepareError),
     Start(String),
     Peer,
     Admission(String),
@@ -70,11 +68,7 @@ impl fmt::Display for Failure {
         match self {
             Self::Layout(message) => out.write_str(message),
             Self::NoSession => out.write_str("the pane is not in an open session"),
-            Self::NotPrivate(dir) => write!(
-                out,
-                "{} is not a private directory of this user",
-                dir.display()
-            ),
+            Self::Directory(error) => error.fmt(out),
             Self::Start(log) => write!(out, "the shared program did not start{log}"),
             Self::Peer => out.write_str("the shared program is not owned by this user"),
             Self::Admission(log) => write!(out, "the shared program ended before admission{log}"),
@@ -92,23 +86,6 @@ impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
         Self::Io(error)
     }
-}
-
-fn name(server: &Path, session: SessionId, key: &str) -> String {
-    let mut hash = Sha256::new();
-    for field in [
-        server.as_os_str().as_encoded_bytes(),
-        session.to_string().as_bytes(),
-        key.as_bytes(),
-    ] {
-        hash.update((field.len() as u64).to_be_bytes());
-        hash.update(field);
-    }
-    let mut name = String::with_capacity(32);
-    for byte in hash.finalize().iter().take(16) {
-        let _ = write!(name, "{byte:02x}");
-    }
-    name
 }
 
 fn log_tail(file: &File) -> String {
@@ -157,7 +134,7 @@ struct Connected {
     child: Option<Program>,
 }
 
-fn retry_before(deadline: Instant) -> bool {
+pub fn retry_before(deadline: Instant) -> bool {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return false;
@@ -339,15 +316,12 @@ pub fn run(attach: &Attach) -> Result<Exit, Failure> {
             .ok_or(Failure::NoSession)?;
         (session.id, matches!(pane.row.surface, Surface::Page { .. }))
     };
-    let dir = user_dir("ko-app", attach.xdg_runtime_dir.as_deref(), sock::uid());
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
-    if !private_dir(&dir) {
-        return Err(Failure::NotPrivate(dir));
-    }
-    let stem = dir.join(name(&attach.dir.canonicalize()?, session, &attach.key));
+    let dir = own_dir("ko-app", attach.xdg_runtime_dir.as_deref()).map_err(Failure::Directory)?;
+    let stem = dir.join(name(&[
+        attach.dir.canonicalize()?.as_os_str().as_encoded_bytes(),
+        session.to_string().as_bytes(),
+        attach.key.as_bytes(),
+    ]));
     let socket = stem.with_extension("sock");
     let lock = stem.with_extension("lock");
     let log = stem.with_extension("log");
@@ -663,26 +637,10 @@ mod tests {
     }
 
     #[test]
-    fn attach_name_includes_each_field() {
-        let a = "session_1".parse().unwrap();
-        let b = "session_2".parse().unwrap();
-        let base = name(Path::new("/a"), a, "k");
-        assert_eq!(base.len(), 32);
-        for other in [
-            name(Path::new("/b"), a, "k"),
-            name(Path::new("/a"), b, "k"),
-            name(Path::new("/a"), a, "l"),
-        ] {
-            assert_ne!(base, other);
-        }
-        assert_ne!(name(Path::new("ab"), a, "c"), name(Path::new("a"), a, "bc"));
-    }
-
-    #[test]
     fn attach_refuses_a_directory_readable_by_others() {
         let dir = crate::test_support::scratch("attach-dir");
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(!private_dir(&dir));
+        assert!(!crate::enter::private_dir(&dir));
         fs::remove_dir(dir).unwrap();
     }
 }

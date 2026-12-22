@@ -44,7 +44,7 @@ import XCTest
             """.write(toFile: patch, atomically: true, encoding: .utf8)
             _ = try serverWithPane("export PATH='\(pathEnv)'; exec '\(kodiff)' < '\(patch)'", at: dir)
         }
-        let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
+        let client = try connect(dir, hello: KoHello(webview: .show)) { _ in }
         var pagePath: String?
         wait("kodiff registers and serves its page") {
             guard let row = (try? client.model())?.pane(PaneID(number: 1)) else { return false }
@@ -475,7 +475,7 @@ import XCTest
         let argv = try String(decoding: JSONEncoder().encode([tools.ko, "webview", "serve", "--socket", socket]), as: UTF8.self)
         let tree = #"{"tree":{"pane":{"new":{"command":{"type":"page","argv":\#(argv)}}}}}"#
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[\#(tree),\#(tree)]}]}}"#, dir: dir)
-        let client = try connect(dir, hello: KoHello(webview: true), panes: 2) { _ in }
+        let client = try connect(dir, hello: KoHello(webview: .show), panes: 2) { _ in }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
         let session = SessionView(runtime: runtime)
         defer { session.close() }
@@ -555,7 +555,7 @@ import XCTest
         XCTAssertEqual(try onPage(replacement, read) as? String, "missing")
         _ = try onPage(replacement, write)
         replacement.releaseWebview()
-        let secondClient = try connect(dir, hello: KoHello(webview: true), panes: 2) { _ in }
+        let secondClient = try connect(dir, hello: KoHello(webview: .show), panes: 2) { _ in }
         session.client = secondClient
         replacement.attach(secondClient)
         session.updateSurface(replacement)
@@ -565,7 +565,7 @@ import XCTest
     func testPlaceholderStartsBlankThenSpins() throws {
         let dir = try server()
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[{"tree":{"pane":{"new":{"command":{"type":"page","argv":["/bin/sleep","60"]}}}}}]}]}}"#, dir: dir)
-        let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
+        let client = try connect(dir, hello: KoHello(webview: .show)) { _ in }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
         let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0, surface: .page(.init(page: .init(path: "/"), serving: false))))
         let view = WebviewPaneView(pane: pane, client: client, dataStore: .nonPersistent())
@@ -631,7 +631,7 @@ import XCTest
         } else {
             _ = try serverWithPane("'\(tools.ko)' webview enter; exec '\(tools.ko)' webview serve --socket '\(socket)'", at: dir)
         }
-        let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
+        let client = try connect(dir, hello: KoHello(webview: .show)) { _ in }
         wait("the bridge serves") {
             guard let row = (try? client.model())?.pane(PaneID(number: 1)) else { return false }
             switch row.surface {

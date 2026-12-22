@@ -378,7 +378,7 @@ class Ko:
         window = next(window["id"] for session in document["layout"]["sessions"] for window in session["windows"] if window["tree"] == {"pane": pane})
         sizing = WebSocket(self.dir, self.vt, "/client")
         size = {"cols": PANE_COLS, "rows": ROWS, "cell_px": {"width": 8, "height": 16}}
-        sizing.send({"type": "hello", "name": "bench", "pane": pane, "focused": True, "sizing": {"type": "windows", "viewport": size, "windows": [{"window": window, "size": size}]}})
+        sizing.send({"type": "hello", "program": "ko", "device": "bench", "remote": False, "webview": "none", "focused": True, "sizing": {"type": "windows", "viewport": size, "windows": [{"window": window, "size": size}]}})
         sizing.receive()
         sizing.receive()
         self.sizing = sizing, window

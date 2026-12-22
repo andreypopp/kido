@@ -740,7 +740,9 @@ impl Engine<'_> {
         {
             let greeting = locked(&shared.hello);
             Hello {
-                name: greeting.name.clone(),
+                program: greeting.program,
+                device: greeting.device.clone(),
+                remote: greeting.remote,
                 webview: greeting.webview,
                 focused: greeting.focused,
                 sizing: greeting.sizing.clone(),

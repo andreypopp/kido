@@ -147,15 +147,12 @@ impl State {
             body,
             head,
         } = request;
-        if caller.is_some() || client.is_none() {
-            return Err(Error::new(
-                ErrorKind::Refused,
-                "webview resources require a live client and no pane identity",
-            )
-            .into());
-        }
+        own_client(
+            (caller, client),
+            "webview resources require a live client and no pane identity",
+        )?;
         let found = self.live(pane)?;
-        if found.terminal().is_some() && found.page().is_none() {
+        if !found.has_page() {
             return Err(Error::new(ErrorKind::Missing, "pane has no webview page").into());
         }
         let Some(serving) = &found.webview().serving else {
@@ -287,35 +284,9 @@ impl State {
         }
     }
 
-    pub(super) fn webview_paused(&self, index: usize) -> bool {
-        let Some(conn) = self.conns.get(index) else {
-            return false;
-        };
-        match conn.role() {
-            Some(Role::WebviewServe(pane)) => self.panes.find(*pane).is_some_and(|pane| {
-                pane.webview().serving.as_ref().is_some_and(|serving| {
-                    serving.waits.values().any(|wait| {
-                        self.index(wait.conn)
-                            .is_some_and(|index| self.conns[index].out.backed_up())
-                    })
-                })
-            }),
-            Some(Role::WebviewProxy { pane, .. }) => {
-                conn.out.backed_up()
-                    || self
-                        .panes
-                        .find(*pane)
-                        .and_then(|pane| pane.webview().stream())
-                        .and_then(|token| self.index(token))
-                        .is_some_and(|index| self.conns[index].out.backed_up())
-            }
-            _ => false,
-        }
-    }
-
     pub(super) fn webview_interest(&self, index: usize) -> Interest {
         let conn = &self.conns[index];
-        if self.webview_paused(index) {
+        if self.reads_paused(index) {
             Interest::of(false, conn.out.waiting())
         } else {
             conn.interest()
@@ -758,9 +729,9 @@ mod tests {
             role: Role::Client(crate::client::Client::new("client_100".parse().unwrap())),
         }));
         rig.state.conns.push(client_conn);
-        for supported in [true, false, true, false, true] {
+        for supported in ["show", "none", "show", "none", "show"] {
             let mut client = crate::client::Client::new("client_100".parse().unwrap());
-            client.receive(protocol::decode(format!(r#"{{"type":"hello","name":"webview","webview":{supported},"focused":false,"sizing":{{"type":"disabled"}}}}"#).as_bytes()).unwrap()).unwrap();
+            client.receive(protocol::decode(format!(r#"{{"type":"hello","program":"kido","device":"mac","remote":false,"webview":"{supported}","focused":false,"sizing":{{"type":"disabled"}}}}"#).as_bytes()).unwrap()).unwrap();
             let conn = find(&mut rig.state.conns, client_token).unwrap();
             let (role, _) = conn.role_mut().unwrap();
             *role = Role::Client(client);

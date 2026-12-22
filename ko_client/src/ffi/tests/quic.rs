@@ -326,8 +326,10 @@ fn connect(fixture: &Fixture, endpoint: Endpoint) -> ClientGuard {
         endpoint,
         Greeting {
             selection: None,
-            name: "quic-test".to_owned(),
-            webview: false,
+            program: ClientProgram::Kido,
+            device: "quic-test".to_owned(),
+            remote: false,
+            webview: WebviewSupport::None,
             focused: false,
             sizing: protocol::Sizing::Disabled,
         },

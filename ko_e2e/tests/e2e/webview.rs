@@ -66,7 +66,7 @@ fn webview_supported_query_follows_client_capability() {
     s.screen_has(&pane, "FIRST");
     let mut client = s.ws("/client");
     client.send(
-        &json!({"type":"hello","name":"webview","webview":true,"focused":false,"sizing":{"type":"disabled"}}),
+        &json!({"type":"hello","program":"ko","device":"webview","remote":false,"webview":"inspect","focused":false,"sizing":{"type":"disabled"}}),
     );
     client.welcome();
     s.text(&pane, "x");

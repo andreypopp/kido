@@ -17,6 +17,8 @@ mod layout;
 mod messages;
 mod outer;
 mod page;
+mod page_cli;
+mod page_views;
 mod panes;
 mod prompt;
 mod protocol;

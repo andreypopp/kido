@@ -841,7 +841,7 @@ fn stream_client() -> ExitCode {
     let mut previous = String::new();
     let mut known = BTreeSet::new();
     let own = env("KO_FAKE_CLIENT_LAYOUTS");
-    let reconnect = !own.is_empty() && Path::new(&format!("{own}.{}", hello.name)).exists();
+    let reconnect = !own.is_empty() && Path::new(&format!("{own}.{}", hello.device)).exists();
     let mut fed = if reconnect {
         fs::read_to_string(env("KO_FAKE_CLIENT_FEED")).map_or(0, |feed| feed.lines().count())
     } else {
@@ -874,7 +874,7 @@ fn stream_client() -> ExitCode {
                 && let Ok(mut file) = OpenOptions::new()
                     .create(true)
                     .append(true)
-                    .open(format!("{own}.{}", hello.name))
+                    .open(format!("{own}.{}", hello.device))
             {
                 let _ = file.write_all(format!("{line}\n").as_bytes());
             }

@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { components } from "../webview/ko-api.d.ts";
@@ -96,7 +97,7 @@ export function agentAccess(from: string | undefined, editorPane?: string) {
           else if (!pane) for (const id of latest) seen.add(id);
         }
       });
-      child.stdin.write(JSON.stringify({ type: "hello", name: "kodiff-editor", focused: false, webview: false, sizing: { type: "disabled" } } satisfies Schema["ClientRequest"]) + "\n");
+      child.stdin.write(JSON.stringify({ type: "hello", program: "ko", device: hostname(), remote: false, focused: false, webview: "none", sizing: { type: "disabled" } } satisfies Schema["ClientRequest"]) + "\n");
       const close = async () => {
         clearTimeout(timer); signal.removeEventListener("abort", abort);
         lines.close(); child.stdin.end(); child.kill();

@@ -113,7 +113,7 @@ export function createFloat(options: { host: CommandEnv; label: string; changed(
     const watch = { child: openStream("ko", "/client", options.host.env, "pipe", options.host.cwd), deaths: new Map<string, Api["Cause"]>(), seen: new Set<string>(), latest: new Set<string>() };
     let welcomed = false;
     const timer = later(() => { watch.child.kill(); reject(new Error("ko did not answer the observer")); }, KO_TIMEOUT_MS);
-    watch.child.stdin?.write(JSON.stringify({ type: "hello", name: `koa-${options.label.toLowerCase().replace(/ /g, "-")}`, focused: false, webview: false, sizing: { type: "disabled" } } satisfies Api["ClientRequest"]) + "\n");
+    watch.child.stdin?.write(JSON.stringify({ type: "hello", program: "ko", device: `koa-${options.label.toLowerCase().replace(/ /g, "-")}`, remote: false, focused: false, webview: "none", sizing: { type: "disabled" } } satisfies Api["ClientRequest"]) + "\n");
     watch.child.stdout?.on("data", lineReader({ partial: Buffer.alloc(0) }, line => {
       let event: Api["ClientEvent"];
       try { event = JSON.parse(line); } catch { return; }

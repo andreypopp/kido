@@ -14,6 +14,8 @@ pub enum Kind {
     Request { req: u64, more: bool },
     Response { req: u64, more: bool },
     Frame { req: u64, kind: FrameKind },
+    Inspect { more: bool },
+    Picture { more: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,8 @@ impl Kind {
                 req,
                 kind: FrameKind::Binary,
             } => (7, Some(req)),
+            Self::Inspect { more } => (if more { 0x88 } else { 8 }, None),
+            Self::Picture { more } => (if more { 0x89 } else { 9 }, None),
         };
         let header = STDIO_HEADER.saturating_add(if req.is_some() { size_of::<u64>() } else { 0 });
         let mut bytes = Vec::with_capacity(data.len().saturating_add(header));
@@ -74,6 +78,8 @@ pub fn decode(bytes: &[u8]) -> Result<(Kind, &[u8]), Error> {
         1 => (Kind::Stdin, data),
         2 => (Kind::Stdout, data),
         3 => (Kind::Stderr, data),
+        8 | 0x88 => (Kind::Inspect { more: tag == 0x88 }, data),
+        9 | 0x89 => (Kind::Picture { more: tag == 0x89 }, data),
         4 | 0x84 => {
             let (req, data) = request()?;
             (
@@ -122,7 +128,7 @@ mod tests {
         for bytes in [
             &[][..],
             &[0],
-            &[8],
+            &[10],
             &[0x81],
             &[0x86; 9],
             &[0x87; 9],
@@ -133,7 +139,7 @@ mod tests {
         }
     }
 
-    fn kinds(req: u64, more: bool) -> [Kind; 7] {
+    fn kinds(req: u64, more: bool) -> [Kind; 9] {
         [
             Kind::Stdin,
             Kind::Stdout,
@@ -148,6 +154,8 @@ mod tests {
                 req,
                 kind: FrameKind::Binary,
             },
+            Kind::Inspect { more },
+            Kind::Picture { more },
         ]
     }
 

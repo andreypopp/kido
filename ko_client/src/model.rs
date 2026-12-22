@@ -4,6 +4,7 @@ use std::time::Instant;
 use ko_config::values::RuntimeName;
 use ko_pane_wire::frame::Limits;
 use ko_wire::ids::{ClientId, IdSpace, Instance, PaneId, SessionId, VarName, WindowId};
+use ko_wire::protocol::page_view::{AskId, AskKind};
 use ko_wire::protocol::{
     self, ClientEvent, ClientRequest, ClientRuntime, ClipboardContent, ClipboardLocation, Hello,
     LayoutPanes, Listing, Live, Local, Row, Selection, Snapshot,
@@ -52,6 +53,12 @@ pub enum Notice {
         location: ClipboardLocation,
         mimes: Vec<String>,
         list: bool,
+    },
+    PageAsk {
+        pane: PaneId,
+        ask: AskId,
+        kind: AskKind,
+        caller: Option<PaneId>,
     },
 }
 
@@ -557,6 +564,19 @@ impl Model {
                     location,
                     mimes,
                     list,
+                });
+            }
+            ClientEvent::PageAsk {
+                pane,
+                ask,
+                kind,
+                caller,
+            } => {
+                return Applied::Notice(Notice::PageAsk {
+                    pane,
+                    ask,
+                    kind,
+                    caller,
                 });
             }
             ClientEvent::PaneRuntime { pane, runtime } => {

@@ -126,6 +126,20 @@
         },
         "type": "array"
       },
+      "AskId": {
+        "description": "The number of a page_ask event.",
+        "maximum": 18446744073709551615,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "AskKind": {
+        "enum": [
+          "picture",
+          "look",
+          "debug"
+        ],
+        "type": "string"
+      },
       "AttachHost": {
         "oneOf": [
           {
@@ -779,6 +793,34 @@
             "type": "object"
           },
           {
+            "description": "A caller asks for this client's view of the pane. The client answers with one connection\nto the inspect route with this ask.",
+            "properties": {
+              "ask": {
+                "$ref": "#/components/schemas/AskId"
+              },
+              "caller": {
+                "$ref": "#/components/schemas/PaneId"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/AskKind"
+              },
+              "pane": {
+                "$ref": "#/components/schemas/PaneId"
+              },
+              "type": {
+                "const": "page_ask",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "pane",
+              "ask",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
             "properties": {
               "body": {
                 "type": "string"
@@ -928,6 +970,14 @@
         "pattern": "^client_(0|[1-9][0-9]*)$",
         "type": "string"
       },
+      "ClientProgram": {
+        "enum": [
+          "kido",
+          "kido_ios",
+          "ko"
+        ],
+        "type": "string"
+      },
       "ClientRequest": {
         "oneOf": [
           {
@@ -964,6 +1014,26 @@
               "type",
               "pane",
               "path"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The client's web view of the pane changed. An absent view means that it has none.",
+            "properties": {
+              "pane": {
+                "$ref": "#/components/schemas/PaneId"
+              },
+              "type": {
+                "const": "page_view",
+                "type": "string"
+              },
+              "view": {
+                "$ref": "#/components/schemas/PageView"
+              }
+            },
+            "required": [
+              "type",
+              "pane"
             ],
             "type": "object"
           },
@@ -2167,11 +2237,19 @@
       },
       "Hello": {
         "properties": {
+          "device": {
+            "description": "The name of the client's machine for a person.",
+            "type": "string"
+          },
           "focused": {
             "type": "boolean"
           },
-          "name": {
-            "type": "string"
+          "program": {
+            "$ref": "#/components/schemas/ClientProgram"
+          },
+          "remote": {
+            "description": "The client reaches the server over a network.",
+            "type": "boolean"
           },
           "selection": {
             "$ref": "#/components/schemas/RememberedSelection"
@@ -2180,11 +2258,13 @@
             "$ref": "#/components/schemas/Sizing"
           },
           "webview": {
-            "type": "boolean"
+            "$ref": "#/components/schemas/WebviewSupport"
           }
         },
         "required": [
-          "name",
+          "program",
+          "device",
+          "remote",
           "webview",
           "focused",
           "sizing"
@@ -2344,6 +2424,115 @@
           },
           {
             "$ref": "#/components/schemas/Empty"
+          }
+        ]
+      },
+      "InspectAnswer": {
+        "description": "The one text of the answering side. It comes before the pieces.",
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InspectReady"
+              }
+            ],
+            "properties": {
+              "type": {
+                "const": "ready",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "InspectEvent": {
+        "description": "The texts for the caller: the chosen view, then ready.",
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PageViewListing"
+              }
+            ],
+            "properties": {
+              "type": {
+                "const": "view",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InspectReady"
+              }
+            ],
+            "properties": {
+              "type": {
+                "const": "ready",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "InspectReady": {
+        "description": "The view when its document is finished or failed, and whether its inspector answers.",
+        "properties": {
+          "inspector": {
+            "$ref": "#/components/schemas/Inspector"
+          },
+          "view": {
+            "$ref": "#/components/schemas/PageView"
+          }
+        },
+        "required": [
+          "view",
+          "inspector"
+        ],
+        "type": "object"
+      },
+      "Inspector": {
+        "oneOf": [
+          {
+            "properties": {
+              "type": {
+                "const": "available",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "type": {
+                "const": "unavailable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "reason"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -3347,11 +3536,170 @@
         ],
         "type": "object"
       },
+      "PageDocument": {
+        "oneOf": [
+          {
+            "description": "The pane's program does not serve its page.",
+            "properties": {
+              "type": {
+                "const": "not_serving",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "loading",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "type": {
+                "const": "failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "loaded",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "PageLocation": {
         "maxLength": 2048,
         "minLength": 1,
         "pattern": "^/[\\x20-\\x22\\x24-\\x7e]*$",
         "type": "string"
+      },
+      "PageSession": {
+        "properties": {
+          "caller": {
+            "$ref": "#/components/schemas/PaneId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SessionKind"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "PageView": {
+        "description": "One client's web view of a pane, in CSS pixels.",
+        "properties": {
+          "dark": {
+            "type": "boolean"
+          },
+          "document": {
+            "$ref": "#/components/schemas/PageDocument"
+          },
+          "height": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "paused": {
+            "description": "The page's script stands at a breakpoint.",
+            "type": "boolean"
+          },
+          "width": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document",
+          "width",
+          "height",
+          "dark",
+          "paused"
+        ],
+        "type": "object"
+      },
+      "PageViewListing": {
+        "description": "The view that one client has, or can load, of the page of a pane.",
+        "properties": {
+          "client": {
+            "$ref": "#/components/schemas/ClientId"
+          },
+          "device": {
+            "description": "The name of the client's machine for a person.",
+            "type": "string"
+          },
+          "focused": {
+            "description": "The pane is the current pane of the client, and the client has the focus.",
+            "type": "boolean"
+          },
+          "inspect": {
+            "description": "The client answers the picture and inspect routes.",
+            "type": "boolean"
+          },
+          "last_active": {
+            "description": "The server's clock, in nanoseconds, at the client's hello or its last focus, selection,\nswitch or view input.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pane": {
+            "$ref": "#/components/schemas/PaneId"
+          },
+          "program": {
+            "$ref": "#/components/schemas/ClientProgram"
+          },
+          "remote": {
+            "description": "The client reaches the server over a network.",
+            "type": "boolean"
+          },
+          "session": {
+            "$ref": "#/components/schemas/PageSession"
+          },
+          "shown": {
+            "description": "The client's current window shows the pane.",
+            "type": "boolean"
+          },
+          "view": {
+            "$ref": "#/components/schemas/PageView"
+          }
+        },
+        "required": [
+          "pane",
+          "client",
+          "program",
+          "device",
+          "remote",
+          "inspect",
+          "shown",
+          "focused",
+          "last_active"
+        ],
+        "type": "object"
       },
       "PaneDead": {
         "properties": {
@@ -4805,6 +5153,14 @@
         "pattern": "^session_(0|[1-9][0-9]*)$",
         "type": "string"
       },
+      "SessionKind": {
+        "description": "A look cannot pause the page: its client ends the session when the page pauses.",
+        "enum": [
+          "look",
+          "debug"
+        ],
+        "type": "string"
+      },
       "SessionRef": {
         "anyOf": [
           {
@@ -5903,6 +6259,26 @@
           }
         ]
       },
+      "WebviewSupport": {
+        "description": "What a client does with the page of a pane.",
+        "oneOf": [
+          {
+            "const": "none",
+            "description": "It has no web views.",
+            "type": "string"
+          },
+          {
+            "const": "show",
+            "description": "It shows pages.",
+            "type": "string"
+          },
+          {
+            "const": "inspect",
+            "description": "It shows pages and answers page_ask events.",
+            "type": "string"
+          }
+        ]
+      },
       "Welcome": {
         "properties": {
           "client": {
@@ -6170,6 +6546,262 @@
               }
             },
             "description": "Conflict"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The common error body."
+          }
+        }
+      }
+    },
+    "/page_views": {
+      "get": {
+        "description": "The views of pages: one entry for each pane that has a page and each client that can show it. A pane on a runtime connection gets the page views of its own runtime.",
+        "operationId": "ListPageViews",
+        "parameters": [
+          {
+            "example": "pane_1",
+            "in": "query",
+            "name": "pane",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PaneId"
+            }
+          },
+          {
+            "example": "pane_1",
+            "in": "header",
+            "name": "Ko-Pane",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PaneId"
+            }
+          },
+          {
+            "example": "0123456789abcdef0123456789abcdef",
+            "in": "header",
+            "name": "Ko-Pane-Token",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PaneToken"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PageViewListing"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The common error body."
+          }
+        }
+      }
+    },
+    "/page_views/{pane}/inspect": {
+      "get": {
+        "description": "A session with the inspector of one client's view of the pane's page. The binary messages use the framing in docs/protocol.md section 1 and carry WebKit Inspector Protocol messages, which the server does not read. The caller gets view, then ready, then pieces; it sends only pieces. session is look when it is absent. The answering side is the client that got a page_ask event: it gives only ask, with its Ko-Client header, and sends ready first.",
+        "operationId": "InspectPage",
+        "parameters": [
+          {
+            "example": "pane_1",
+            "in": "path",
+            "name": "pane",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PaneId"
+            }
+          },
+          {
+            "example": "client_1",
+            "in": "query",
+            "name": "client",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ClientId"
+            }
+          },
+          {
+            "example": "debug",
+            "in": "query",
+            "name": "session",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SessionKind"
+            }
+          },
+          {
+            "example": "7",
+            "in": "query",
+            "name": "ask",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AskId"
+            }
+          },
+          {
+            "example": "pane_1",
+            "in": "header",
+            "name": "Ko-Pane",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PaneId"
+            }
+          },
+          {
+            "example": "0123456789abcdef0123456789abcdef",
+            "in": "header",
+            "name": "Ko-Pane-Token",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PaneToken"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Switching Protocols"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The common error body."
+          }
+        },
+        "x-ko-websocket": {
+          "recv": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InspectEvent"
+              },
+              {
+                "contentMediaType": "application/octet-stream"
+              }
+            ]
+          },
+          "send": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InspectAnswer"
+              },
+              {
+                "contentMediaType": "application/octet-stream"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "/page_views/{pane}/picture": {
+      "get": {
+        "description": "A PNG of one client's view of the pane's page, 1 pixel for each CSS pixel. Without client, the server chooses the view: a shown one, then a loaded one, then one that the client loads for this request. The headers Ko-Page-Client, Ko-Page-Shown, Ko-Page-Width, Ko-Page-Height and Ko-Page-Dark name the view.",
+        "operationId": "PagePicture",
+        "parameters": [
+          {
+            "example": "pane_1",
+            "in": "path",
+            "name": "pane",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PaneId"
+            }
+          },
+          {
+            "example": "client_1",
+            "in": "query",
+            "name": "client",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ClientId"
+            }
+          },
+          {
+            "example": "pane_1",
+            "in": "header",
+            "name": "Ko-Pane",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PaneId"
+            }
+          },
+          {
+            "example": "0123456789abcdef0123456789abcdef",
+            "in": "header",
+            "name": "Ko-Pane-Token",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PaneToken"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {
+                "schema": {
+                  "contentMediaType": "image/png",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           },
           "default": {
             "content": {

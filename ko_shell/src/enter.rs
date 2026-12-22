@@ -1,5 +1,5 @@
 use std::ffi::OsStr;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
@@ -12,6 +12,7 @@ use ko_config::values::{RuntimeName, RuntimeTag};
 use ko_server::config::{nvim_data_of, nvim_data_with, path_with, terminal, terminfo_of};
 use ko_wire::ids::{PaneId, PaneToken};
 use ko_wire::ssh;
+use sha2::{Digest, Sha256};
 
 use crate::bin_dir;
 
@@ -187,12 +188,39 @@ pub(crate) fn private_dir(dir: &Path) -> bool {
     })
 }
 
-pub fn prepare(remote: &RemoteDir) -> Result<(), PrepareError> {
+pub(crate) fn own_dir(name: &str, xdg_runtime_dir: Option<&str>) -> Result<PathBuf, PrepareError> {
+    let dir = user_dir(name, xdg_runtime_dir, ko_sys::sock::uid());
+    make_dir(&dir)?;
+    if !private_dir(&dir) {
+        return Err(PrepareError::NotPrivate(dir));
+    }
+    Ok(dir)
+}
+
+fn make_dir(dir: &Path) -> Result<(), PrepareError> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(&remote.dir)
-        .map_err(|error| PrepareError::Create(remote.dir.clone(), error))?;
+        .create(dir)
+        .map_err(|error| PrepareError::Create(dir.to_owned(), error))
+}
+
+/// A file name for the fields, short enough for a socket path.
+pub(crate) fn name(fields: &[&[u8]]) -> String {
+    let mut hash = Sha256::new();
+    for field in fields {
+        hash.update((field.len() as u64).to_be_bytes());
+        hash.update(field);
+    }
+    let mut name = String::with_capacity(32);
+    for byte in hash.finalize().iter().take(16) {
+        let _ = write!(name, "{byte:02x}");
+    }
+    name
+}
+
+pub fn prepare(remote: &RemoteDir) -> Result<(), PrepareError> {
+    make_dir(&remote.dir)?;
     for dir in remote.base.iter().chain(std::iter::once(&remote.dir)) {
         if !private_dir(dir) {
             return Err(PrepareError::NotPrivate(dir.clone()));
@@ -441,5 +469,19 @@ mod tests {
     fn a_missing_directory_has_the_message_without_the_os_number() {
         let error = fs::metadata("/nonexistent/ko-enter").unwrap_err();
         assert_eq!(os_message(&error), "No such file or directory");
+    }
+
+    #[test]
+    fn a_name_includes_each_field() {
+        let base = name(&[b"/a", b"session_1", b"k"]);
+        assert_eq!(base.len(), 32);
+        for other in [
+            name(&[b"/b", b"session_1", b"k"]),
+            name(&[b"/a", b"session_2", b"k"]),
+            name(&[b"/a", b"session_1", b"l"]),
+            name(&[b"/as", b"ession_1", b"k"]),
+        ] {
+            assert_ne!(base, other);
+        }
     }
 }

@@ -69,7 +69,7 @@ pub(crate) fn call<T: Serialize + DeserializeOwned>(
         .map_err(|error| ReplyError::Server(Failure::Failed(error.to_string())))
 }
 
-pub(crate) fn response_error(response: &Response) -> ReplyError {
+pub fn response_error(response: &Response) -> ReplyError {
     match protocol::decode::<protocol::Error>(&response.body) {
         Ok(error) => ReplyError::Refused(error),
         Err(_) => ReplyError::Server(Failure::Failed(
@@ -243,6 +243,17 @@ pub fn stream(
         limit,
     )
     .map_err(|error| Error::Server(failure(error)))
+}
+
+pub(crate) fn open(dir: &Path, caller: Option<Caller>, route: &Route) -> Result<Link, ReplyError> {
+    match stream(dir, caller, route) {
+        Ok(Ok(link)) => Ok(link),
+        Ok(Err(response)) => Err(response_error(&response)),
+        Err(Error::Server(failure)) => Err(ReplyError::Server(failure)),
+        Err(Error::Websocket | Error::NotWebsocket) => Err(ReplyError::Server(Failure::Failed(
+            "not a WebSocket route".to_owned(),
+        ))),
+    }
 }
 
 pub fn patch_pane(

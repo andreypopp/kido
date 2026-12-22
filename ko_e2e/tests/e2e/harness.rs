@@ -244,7 +244,7 @@ pub(crate) fn test_env(dir: &Path) -> Vec<Vec<u8>> {
 pub(crate) struct Child {
     pid: Pid,
     reaped: Arc<Mutex<bool>>,
-    exited: Receiver<Exit>,
+    exited: Mutex<Receiver<Exit>>,
     ended: Option<Exit>,
 }
 
@@ -277,7 +277,7 @@ impl Child {
         Child {
             pid,
             reaped,
-            exited,
+            exited: Mutex::new(exited),
             ended: None,
         }
     }
@@ -297,7 +297,7 @@ impl Child {
 
     pub(crate) fn wait(&mut self, within: Duration) -> Option<Exit> {
         if self.ended.is_none() {
-            self.ended = self.exited.recv_timeout(within).ok();
+            self.ended = self.exited.lock().unwrap().recv_timeout(within).ok();
         }
         self.ended
     }
@@ -1203,8 +1203,10 @@ impl Server {
         let mut ws = self.ws("/client");
         let mut body = json!({
             "type": "hello",
-            "name": "test",
-            "webview": false,
+            "program": "ko",
+            "device": "test",
+            "remote": false,
+            "webview": "none",
             "focused": hello.focused,
             "sizing": {"type": "windows", "viewport": hello.size, "windows": hello.windows.iter().map(|window| json!({"window": window, "size": hello.size})).collect::<Vec<_>>() },
         });

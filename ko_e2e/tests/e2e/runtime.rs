@@ -279,7 +279,7 @@ impl Deref for Rt {
     }
 }
 
-fn serve(config: &str, env: &[(&str, &str)]) -> Rt {
+pub(crate) fn serve(config: &str, env: &[(&str, &str)]) -> Rt {
     serve_in(Dir::new("ko-"), config, env)
 }
 

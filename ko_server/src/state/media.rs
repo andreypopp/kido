@@ -167,7 +167,7 @@ impl State {
         });
     }
 
-    fn viewers(&self, pane: PaneId) -> Vec<(Viewer, usize)> {
+    pub(super) fn viewers(&self, pane: PaneId) -> Vec<(Viewer, usize)> {
         let Some((session, spot)) = self.document.layout().locate(pane) else {
             return Vec::new();
         };
@@ -193,7 +193,7 @@ impl State {
             .collect()
     }
 
-    fn tell(&mut self, index: usize, text: String) {
+    pub(super) fn tell(&mut self, index: usize, text: String) {
         if let Some((Role::Client(_), wire)) = self.conns.get_mut(index).and_then(Conn::role_mut) {
             wire.ws.send(wire.out, text);
         }

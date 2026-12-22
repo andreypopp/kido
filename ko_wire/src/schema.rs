@@ -103,6 +103,7 @@ fn message(generator: &mut SchemaGenerator, content: Content) -> Value {
         Content::Json(schema) => schema(generator).to_value(),
         Content::Text => json!({"type": "string"}),
         Content::Binary => json!({"contentMediaType": "application/octet-stream"}),
+        Content::Png => json!({"contentMediaType": "image/png"}),
         Content::Pixels(schema) => schema(generator).to_value(),
     }
 }
@@ -219,6 +220,9 @@ fn operation(generator: &mut SchemaGenerator, route: &RouteInfo) -> Value {
                         "application/octet-stream"
                     };
                     responses.insert("200".to_owned(), json!({"description":Status::Ok.reason(),"content":{(media):{"schema":{"type":"string"}}}}));
+                }
+                Some(Content::Png) => {
+                    responses.insert("200".to_owned(), json!({"description":Status::Ok.reason(),"content":{"image/png":{"schema":{"type":"string","contentMediaType":"image/png"}}}}));
                 }
                 None => {}
             }

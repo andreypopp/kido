@@ -22,7 +22,7 @@ enum WebviewSeen {
     Close(Code, u16, String),
     ForwardOpen,
     ForwardEof,
-    ForwardDrained,
+    Drained,
     ForwardClose(Code, ForwardEnd),
 }
 struct WebviewProbe {
@@ -149,6 +149,7 @@ fn socket(client: *mut Client, probe: &WebviewProbe, path: &CStr) -> *mut Webvie
         open: Some(response),
         message: Some(message),
         close: Some(socket_close),
+        drained: None,
         user: std::ptr::from_ref(probe).cast_mut().cast(),
     };
     let mut handle = std::ptr::null_mut();
@@ -187,7 +188,7 @@ fn webview_fetch_streams_headers_query_body_and_client_identity() {
     let (release, gate) = channel();
     let gate = Mutex::new(gate);
     let server=serve("webview-stream",client_script(|socket,hello| {
-        assert_eq!(serde_json::from_str::<Value>(&hello).unwrap()["webview"],true);
+        assert_eq!(serde_json::from_str::<Value>(&hello).unwrap()["webview"],"inspect");
         welcomed(socket);wait_for_hangup(socket);
     }).raw(move |request,stream| {
         if !request.target.contains("/webview") {return false;}
@@ -214,8 +215,10 @@ fn webview_fetch_streams_headers_query_body_and_client_identity() {
         &server,
         Some(Greeting {
             selection: None,
-            name: "app".to_owned(),
-            webview: true,
+            program: ClientProgram::Kido,
+            device: "app".to_owned(),
+            remote: false,
+            webview: WebviewSupport::Inspect,
             focused: false,
             sizing: protocol::Sizing::Disabled,
         }),
@@ -404,7 +407,7 @@ fn forward_marker_pause_drain_eof_and_cancel() {
         webview_record(user, WebviewSeen::ForwardEof);
     }
     extern "C" fn drained(user: *mut c_void) {
-        webview_record(user, WebviewSeen::ForwardDrained);
+        webview_record(user, WebviewSeen::Drained);
         let handle = CLOSE_ON_DRAIN.swap(0, Ordering::SeqCst);
         if handle != 0 {
             close(std::ptr::without_provenance_mut(handle));
@@ -564,7 +567,7 @@ fn forward_marker_pause_drain_eof_and_cancel() {
     assert!(refused > 0, "paused peer must apply backpressure");
     drain.send(accepted).unwrap();
     for _ in 0..refused {
-        assert_eq!(next(&events), WebviewSeen::ForwardDrained);
+        assert_eq!(next(&events), WebviewSeen::Drained);
     }
     // SAFETY: handle is live and is not being cancelled.
     unsafe {
@@ -659,7 +662,7 @@ fn forward_marker_pause_drain_eof_and_cancel() {
     assert!(accepted < 63);
     CLOSE_ON_DRAIN.store(client.addr(), Ordering::SeqCst);
     final_drain.send(()).unwrap();
-    assert_eq!(next(&events), WebviewSeen::ForwardDrained);
+    assert_eq!(next(&events), WebviewSeen::Drained);
     fixture.flush();
     cancel_forward(handle);
     assert!(events.try_recv().is_err());
@@ -787,4 +790,165 @@ fn webview_websocket_types_buffered_amount_close_and_cancel() {
     }
     fixture.flush();
     assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn a_page_answer_sends_after_each_refusal_and_survives_calls_inside_callbacks() {
+    use std::sync::atomic::AtomicUsize;
+    static HANDLE: AtomicUsize = AtomicUsize::new(0);
+    static ON_DRAIN: AtomicUsize = AtomicUsize::new(0);
+    const SEND: usize = 1;
+    const CANCEL: usize = 2;
+    fn push(handle: *mut WebviewHandle, bytes: &[u8]) -> Code {
+        // SAFETY: the handle is live and bytes are readable during the call.
+        unsafe { ko_webview_ws_send(handle, bytes.as_ptr(), bytes.len(), true) }
+    }
+    extern "C" fn drained(user: *mut c_void) {
+        webview_record(user, WebviewSeen::Drained);
+        let handle = std::ptr::without_provenance_mut(HANDLE.load(Ordering::SeqCst));
+        match ON_DRAIN.load(Ordering::SeqCst) {
+            SEND => assert_eq!(push(handle, b"after"), Code::Ok),
+            CANCEL => cancel_socket(handle),
+            _ => {}
+        }
+    }
+    fn fill(handle: *mut WebviewHandle) -> (usize, usize) {
+        let piece = vec![9; protocol::EXEC_CHUNK];
+        let sent = (0..64).filter(|_| push(handle, &piece) == Code::Ok).count();
+        (sent, 64 - sent)
+    }
+    fn hold(socket: &mut Ws, count: &Receiver<usize>) {
+        for _ in 0..count.recv_timeout(WAIT).unwrap() {
+            assert_eq!(socket.read().unwrap().len(), protocol::EXEC_CHUNK);
+        }
+    }
+    let (first, first_count) = channel();
+    let (second, second_count) = channel();
+    let (reached, upgrading) = channel();
+    let server = serve(
+        "page-answer",
+        client_script(|socket, _| {
+            welcomed(socket);
+            for expected in [
+                r#"{"type":"page_view","pane":"pane_9","view":{"document":{"type":"not_serving"},"width":0,"height":0,"dark":false,"paused":true}}"#,
+                r#"{"type":"page_view","pane":"pane_1"}"#,
+            ] {
+                assert_eq!(
+                    serde_json::from_str::<Value>(&text_messages(socket, 1)[0]).unwrap(),
+                    serde_json::from_str::<Value>(expected).unwrap()
+                );
+            }
+            send(
+                socket,
+                r#"{"type":"page_ask","pane":"pane_9","ask":7,"kind":"debug"}"#,
+            );
+            wait_for_hangup(socket);
+        })
+        .raw(move |request, stream| {
+            if !request.target.ends_with("ask=9") {
+                return false;
+            }
+            reached.send(()).unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+            true
+        })
+        .view(move |socket, _| {
+            assert_eq!(socket.read().unwrap(), Message::text("ready"));
+            send_binary(socket, vec![8; protocol::EXEC_CHUNK + 1]);
+            hold(socket, &first_count);
+            assert_eq!(socket.read().unwrap(), Message::binary(b"after".to_vec()));
+            wait_for_hangup(socket);
+        })
+        .view(move |socket, _| {
+            hold(socket, &second_count);
+            wait_for_hangup(socket);
+        }),
+    );
+    let fixture = Fixture::new();
+    let client = fixture.connect(&server);
+    assert!(matches!(fixture.next(), Seen::Welcome(..)));
+    assert!(matches!(fixture.next(), Seen::Layout(..)));
+    let report = |pane: &CStr, view: *const c_char| {
+        // SAFETY: the client is live; pane and view are null or NUL-terminated.
+        unsafe { ko_client_page_view(client, pane.as_ptr(), view) }
+    };
+    let odd = c"{\"document\":{\"type\":\"not_serving\"},\"width\":0,\"height\":0,\"dark\":false,\"paused\":true}";
+    assert_eq!(report(c"tab_1", std::ptr::null()), Code::Argument);
+    assert_eq!(report(c"pane_1", c"{}".as_ptr()), Code::Argument);
+    assert_eq!(report(c"pane_9", odd.as_ptr()), Code::Ok);
+    assert_eq!(report(c"pane_1", std::ptr::null()), Code::Ok);
+    assert_eq!(fixture.next(), Seen::PageAsk("pane_9".into(), 7, 3, None));
+
+    let (probe, events) = webview_probe(&fixture, || {});
+    let mut callbacks = WebviewSocketCallbacks {
+        open: Some(response),
+        message: Some(message),
+        close: Some(socket_close),
+        drained: None,
+        user: std::ptr::from_ref(probe.as_ref()).cast_mut().cast(),
+    };
+    let answer = |callbacks: &WebviewSocketCallbacks, ask| {
+        let mut handle = std::ptr::without_provenance_mut(1);
+        // SAFETY: the inputs are live and the probe outlives the socket.
+        let code = unsafe {
+            ko_client_page_answer_open(client, c"pane_1".as_ptr(), ask, callbacks, &mut handle)
+        };
+        (code, handle)
+    };
+    assert_eq!(
+        answer(&callbacks, 7),
+        (Code::Argument, std::ptr::null_mut())
+    );
+    callbacks.drained = Some(drained);
+
+    let (code, handle) = answer(&callbacks, 7);
+    assert_eq!(code, Code::Ok);
+    HANDLE.store(handle.addr(), Ordering::SeqCst);
+    assert!(matches!(next(&events), WebviewSeen::Response(101, _)));
+    assert_eq!(
+        // SAFETY: the handle and text are live.
+        unsafe { ko_webview_ws_send(handle, b"ready".as_ptr(), 5, false) },
+        Code::Ok
+    );
+    assert_eq!(
+        next(&events),
+        WebviewSeen::Message(vec![8; protocol::EXEC_CHUNK + 1], true)
+    );
+    assert_eq!(push(handle, b""), Code::Invalid);
+    let (sent, refused) = fill(handle);
+    assert!(refused > 0);
+    ON_DRAIN.store(SEND, Ordering::SeqCst);
+    first.send(sent).unwrap();
+    for _ in 0..refused {
+        assert_eq!(next(&events), WebviewSeen::Drained);
+    }
+    fixture.flush();
+    cancel_socket(handle);
+    let heads = server.heads("GET", "/page_views/pane_1/inspect?ask=7");
+    assert_eq!(header(&heads[0], "Ko-Client"), Some("client_7"));
+
+    ON_DRAIN.store(CANCEL, Ordering::SeqCst);
+    let (_, handle) = answer(&callbacks, 8);
+    HANDLE.store(handle.addr(), Ordering::SeqCst);
+    assert!(matches!(next(&events), WebviewSeen::Response(101, _)));
+    let (sent, refused) = fill(handle);
+    assert!(refused > 1);
+    second.send(sent).unwrap();
+    assert_eq!(next(&events), WebviewSeen::Drained);
+    fixture.flush();
+    assert!(events.try_recv().is_err());
+
+    let (_, handle) = answer(&callbacks, 9);
+    upgrading.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        // SAFETY: the handle and reason are live.
+        unsafe { ko_webview_ws_close(handle, 1000, c"".as_ptr()) },
+        Code::Ok
+    );
+    assert!(matches!(
+        next(&events),
+        WebviewSeen::Close(Code::Closed, ..)
+    ));
+    cancel_socket(handle);
+    close(client);
 }

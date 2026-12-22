@@ -186,8 +186,10 @@ agent to use and remembers it; `:KSetAgent` changes it
 
 `ko --help` lists the commands: the server, `ko api` for one request
 to the server, `ko prompt`, `ko panes`, `ko layout`,
-`ko shell`, `ko ssh`, and `ko webview`, with which a program in a pane
-shows its own HTML page in Kido.app (docs/design-webview.md).
+`ko shell`, `ko ssh`, `ko webview`, with which a program in a pane
+shows its own HTML page in Kido.app, and `ko page`, with which an
+agent takes a picture of such a page and debugs it
+(docs/design-webview.md).
 
 `koapp` (`webview/app/bin/koapp`, a development tool of this
 checkout) builds and starts a TypeScript app whose page shows in a

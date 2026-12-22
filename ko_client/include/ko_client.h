@@ -214,6 +214,7 @@ enum {
     KO_EVENT_CLIPBOARD_READ = 11,
     /* Uses view_closed: KO_OK means up; another code means lost, with an automatic reopen. */
     KO_EVENT_VIEW_LINK = 12,
+    KO_EVENT_PAGE_ASK = 13,
 };
 
 typedef struct ko_welcome {
@@ -333,6 +334,21 @@ typedef struct ko_view_restored {
     ko_restore_result result;
 } ko_view_restored;
 
+enum { KO_PAGE_ASK_PICTURE = 1, KO_PAGE_ASK_LOOK = 2, KO_PAGE_ASK_DEBUG = 3 };
+
+/*
+ * A caller asks for this client's view of `pane`. Answer with ko_client_page_answer_open and `ask`
+ * within 8 seconds; the server refuses a later answer. `caller` is the pane that asks, or NULL for a
+ * caller outside a pane. The strings are valid during the callback. Only a client with
+ * KO_WEBVIEW_INSPECT gets the event.
+ */
+typedef struct ko_page_ask {
+    const char *pane;
+    uint64_t ask;
+    int kind;
+    const char *caller;
+} ko_page_ask;
+
 /* The view is over, in one of the cases of the view rules at the top. */
 typedef struct ko_view_closed {
     void *view;
@@ -358,6 +374,7 @@ typedef struct ko_event {
         ko_mismatch mismatch;
         ko_clipboard_write clipboard_write;
         ko_clipboard_read clipboard_read;
+        ko_page_ask page_ask;
     };
 } ko_event;
 
@@ -419,8 +436,10 @@ typedef int (*ko_restore_fn)(void *user, const ko_snapshot *snapshot);
  * What the client tells the server in its hello. `sizes_windows` says that its
  * window takes part in sizing. The core sends the latest viewport and focus in
  * each later hello, with no window claims. Report displayed windows after Welcome.
- * This flag stays fixed. `webview` says that the client can show webviews. `name` is NUL-terminated and tells the server's log which client
- * this is; NULL means "app". `selection` remembers a session in its id space;
+ * This flag stays fixed. `remote` says that the client reaches the server over a network, also when
+ * the endpoint is the local end of an SSH forward. `program` names the app. `webview` says whether
+ * the client shows page views, and whether it also answers KO_EVENT_PAGE_ASK. `device` is the name
+ * of the machine for a person, NUL-terminated; NULL means the host name. `selection` remembers a session in its id space;
  * NULL means no selection. A closed session named here opens only when its
  * id space matches the server's. Later hellos use the model's scoped selection.
  * The record and its strings stay readable for this call.
@@ -430,13 +449,18 @@ typedef struct ko_kept_session {
     const char *session;
 } ko_kept_session;
 
+enum { KO_PROGRAM_KIDO = 1, KO_PROGRAM_IOS = 2 };
+enum { KO_WEBVIEW_NONE = 0, KO_WEBVIEW_SHOW = 1, KO_WEBVIEW_INSPECT = 2 };
+
 typedef struct ko_hello {
     uint16_t cols;
     uint16_t rows;
     bool focused;
     bool sizes_windows;
-    bool webview;
-    const char *name;
+    bool remote;
+    int program;
+    int webview;
+    const char *device;
     const ko_kept_session *selection;
 } ko_hello;
 
@@ -696,6 +720,14 @@ ko_code ko_client_focus(const ko_client *client, bool focused);
 ko_code ko_client_page(const ko_client *client, const char *pane, const char *path);
 
 /*
+ * Reports this client's web view of `pane`. `view` is PageView of share/ko/openapi.json as
+ * JSON, at most 64 KiB, or NULL when the client no longer has the view. Report each change, and
+ * every view again after each KO_EVENT_WELCOME. An invalid pane id or view returns
+ * KO_ERR_ARGUMENT. KO_OK means queued: the server ignores a pane that is gone.
+ */
+ko_code ko_client_page_view(const ko_client *client, const char *pane, const char *view);
+
+/*
  * Answers the clipboard read `id` of a KO_EVENT_CLIPBOARD_READ. `contents` NULL refuses the read;
  * an array (also of `count` 0) answers it with exactly those representations, and `available`
  * (NULL or `available_count` strings) names the types the clipboard holds, for a `list` read. The call copies them
@@ -782,6 +814,7 @@ typedef struct ko_webview_ws_callbacks {
     ko_webview_response_fn open;
     ko_webview_message_fn message;
     ko_webview_close_fn close;
+    void (*drained)(void *user);
     void *user;
 } ko_webview_ws_callbacks;
 
@@ -819,7 +852,7 @@ ko_code ko_webview_fetch_cancel(ko_webview_fetch *fetch);
 /*
  * Opens a WebSocket on the webview proxy route. It has the same ownership,
  * copying, queue, cancellation and reconnect rules as a fetch. All callbacks
- * are required. Open runs after a valid 101 reply. Messages retain their text
+ * but drained are required. Open runs after a valid 101 reply. Messages retain their text
  * or binary type. A failed upgrade calls close without open. Close reports
  * KO_OK and the peer's code and reason for a clean close, or a non-KO_OK result
  * and code 1011 for a transport failure. A message over 64 KiB ends with 1009.
@@ -831,6 +864,22 @@ ko_code ko_webview_fetch_cancel(ko_webview_fetch *fetch);
  * but does not consume the handle; cancel is still required after close's
  * callback. Close codes follow RFC 6455 and reasons use at most 123 UTF-8 bytes.
  * These calls return at once, except cancel, which joins the I/O request.
+ *
+ * drained runs once for each send that KO_ERR_REFUSED refused, when the send
+ * queue fell below half of its limits (1 MiB, 1023 sends); send again only then.
+ * A refused send is counted together with its refusal, so its drained is not lost
+ * when the queue empties at once. A close or a lost connection ends the socket with
+ * close and without the drained that are left. drained runs on the serial queue as
+ * the other callbacks do: never at the same time as one of them, and never after
+ * cancel returned. With drained, a close before open drops the connection and close
+ * reports KO_ERR_CLOSED; without it, a close before open returns KO_ERR_CLOSED.
+ * With drained, an empty send returns KO_ERR_INVALID.
+ * Without drained, all sockets also share the client's limit of queued requests.
+ *
+ * Send, close, buffered_amount and cancel may run inside each callback of the
+ * socket, and so may ko_client_page_view, ko_client_page_answer_open,
+ * ko_client_webview_ws_open and ko_client_close. After a cancel or a client close
+ * inside a callback, the handle's other queued callbacks do not run.
  */
 ko_code ko_client_webview_ws_open(const ko_client *client, const char *pane,
                                const char *path, const ko_webview_header *headers,
@@ -840,6 +889,42 @@ ko_code ko_webview_ws_send(const ko_webview_ws *socket, const uint8_t *data, siz
 ko_code ko_webview_ws_close(const ko_webview_ws *socket, uint16_t code, const char *reason);
 size_t ko_webview_ws_buffered_amount(const ko_webview_ws *socket);
 ko_code ko_webview_ws_cancel(ko_webview_ws *socket);
+
+/* The first byte of each binary message of ko_client_page_answer_open. */
+enum {
+    KO_PAGE_PIECE_INSPECT = 0x08,
+    KO_PAGE_PIECE_PICTURE = 0x09,
+    KO_PAGE_PIECE_MORE = 0x80,
+};
+
+/*
+ * Answers the KO_EVENT_PAGE_ASK `ask` of `pane` on a new connection and returns a socket of
+ * ko_client_webview_ws_open, with the same calls, ownership, threads and rules. All callbacks,
+ * also drained, are required (else KO_ERR_ARGUMENT). KO_OK means only that the request
+ * is queued: an ask that ended, an unknown pane and another client's ask give close without
+ * open, and the client link continues. Nothing opens the socket again after a reconnect.
+ * This call and ko_client_page_view take no lock that a callback holds and return at once: both may
+ * run inside any callback of the client's queue, also the one that delivers the ask. Answers have
+ * their own limit of 128 open sockets, so fetches and page sockets do not take their place;
+ * KO_ERR_REFUSED means that this limit or the queue of requests is full.
+ *
+ * After open, send one text within the server's ask limit (8 s): InspectAnswer of
+ * share/ko/openapi.json, with the view and whether the inspector answers. Then binary
+ * messages, the pieces: one byte KO_PAGE_PIECE_INSPECT or KO_PAGE_PIECE_PICTURE, with
+ * KO_PAGE_PIECE_MORE set when the next piece continues the same message, then the
+ * data. A piece that the app sends has at most 65535 bytes of data, because send takes 64 KiB;
+ * a piece that it receives has at most 65536.
+ *
+ * For KO_PAGE_ASK_PICTURE, send the PNG in picture pieces; the server closes with 1000 after the
+ * last. For a session, inspect pieces go both ways, each message one JSON text of
+ * the inspector, at most 64 MiB; refuse more with close code 1009. End a session with close and
+ * a reason of docs/protocol.md; the peer's end arrives as the code and the reason of close.
+ * The core reads no more while 16 messages or 1 MiB wait for the queue, and the server
+ * then stops the other side.
+ */
+ko_code ko_client_page_answer_open(const ko_client *client, const char *pane, uint64_t ask,
+                                   const ko_webview_ws_callbacks *callbacks,
+                                   ko_webview_ws **out);
 
 typedef struct ko_forward ko_forward;
 typedef enum {

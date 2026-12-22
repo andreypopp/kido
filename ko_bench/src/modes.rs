@@ -344,8 +344,10 @@ pub(crate) fn snapshot(lines: &str) -> Result<(), String> {
             cell_px: Some(CellPx::DEFAULT),
         };
         let hello = ClientRequest::Hello(Hello {
-            name: "bench".to_owned(),
-            webview: false,
+            program: protocol::page_view::ClientProgram::Ko,
+            device: "bench".to_owned(),
+            remote: false,
+            webview: protocol::page_view::WebviewSupport::None,
             selection: None,
             focused: true,
             sizing: protocol::Sizing::Windows {

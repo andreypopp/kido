@@ -12,13 +12,9 @@ use ko_config::values::RuntimeName;
 use ko_server::config::variable;
 use ko_shell::enter::{self, Enter, Mode, PageCommand, TokenSource};
 use ko_shell::session::{self, End};
-use ko_wire::ids::{InvalidId, PaneId};
+use ko_wire::ids::PaneId;
 
 use crate::{Target, assignment, complain, invoked, say, target};
-
-fn pane_id(text: &str) -> Result<PaneId, String> {
-    text.parse().map_err(|error: InvalidId| error.to_string())
-}
 
 #[derive(Debug, Args)]
 pub(crate) struct EnterArgs {
@@ -27,7 +23,7 @@ pub(crate) struct EnterArgs {
     #[arg(long, value_name = "PATH", conflicts_with = "prepare")]
     socket: Option<PathBuf>,
     /// The pane that the program belongs to.
-    #[arg(long, value_name = "PANE", value_parser = pane_id, add = ArgValueCompleter::new(crate::complete::panes), required_unless_present_any = ["prepare", "exec", "watch"], conflicts_with_all = ["prepare", "exec", "watch"])]
+    #[arg(long, value_name = "PANE", value_parser = crate::id::<PaneId>, add = ArgValueCompleter::new(crate::complete::panes), required_unless_present_any = ["prepare", "exec", "watch"], conflicts_with_all = ["prepare", "exec", "watch"])]
     pane: Option<PaneId>,
     /// A private file with the pane's token, which ko enter reads and removes. Without it,
     /// the token is KO_PANE_TOKEN in the environment.

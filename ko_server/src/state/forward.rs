@@ -93,7 +93,7 @@ impl State {
         let attempt = match machine::admit(count, FORWARD_CAP) {
             Ok(attempt) => attempt,
             Err(close) => {
-                wire.ws.forward_close(wire.out, close);
+                wire.ws.close_for(wire.out, close.frame());
                 return;
             }
         };
@@ -103,7 +103,7 @@ impl State {
         let timer = poll.timer();
         if poll.start(timer, Duration::from_secs(5), None).is_err() {
             poll.free(timer);
-            wire.ws.forward_close(wire.out, ForwardClose::Io);
+            wire.ws.close_for(wire.out, ForwardClose::Io.frame());
             return;
         }
         match connect(attempt, port) {
@@ -113,7 +113,7 @@ impl State {
             }
             Err(close) => {
                 poll.free(timer);
-                wire.ws.forward_close(wire.out, close);
+                wire.ws.close_for(wire.out, close.frame());
             }
         }
     }
@@ -128,7 +128,7 @@ impl State {
                 && let Some((resources, close)) = forward.0.due()
             {
                 release(poll, resources);
-                wire.ws.forward_close(wire.out, close);
+                wire.ws.close_for(wire.out, close.frame());
                 return true;
             }
         }
@@ -212,7 +212,7 @@ impl State {
         })();
         if let Err(close) = result {
             forward.dispose(poll);
-            wire.ws.forward_close(wire.out, close);
+            wire.ws.close_for(wire.out, close.frame());
         } else if !wire.out.is_open() {
             forward.dispose(poll);
         } else if resume {
@@ -260,7 +260,7 @@ impl State {
                     .is_some_and(|(socket, _)| socket.shutdown(Shutdown::Write).is_ok());
                 if let Some((resources, close)) = forward.0.shutdown(success) {
                     release(poll, resources);
-                    wire.ws.forward_close(wire.out, close);
+                    wire.ws.close_for(wire.out, close.frame());
                     return false;
                 }
                 return true;
@@ -274,7 +274,7 @@ impl State {
             Input::Close(close) => close,
         };
         forward.dispose(poll);
-        wire.ws.forward_close(wire.out, close);
+        wire.ws.close_for(wire.out, close.frame());
         false
     }
 

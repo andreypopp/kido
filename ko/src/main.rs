@@ -29,6 +29,7 @@ use ko_wire::protocol::{self, Cause, Row};
 use ko_wire::schema;
 
 mod complete;
+mod page;
 mod prompt;
 mod run;
 mod runtime;
@@ -161,6 +162,7 @@ enum Command {
     },
     /// Show or serve a webview page in this pane.
     Webview(webview::WebviewArgs),
+    Page(page::PageArgs),
 }
 
 #[derive(Debug, Args)]
@@ -271,6 +273,10 @@ pub(crate) fn target(server: Option<PathBuf>) -> Target {
 
 pub(crate) fn complain(message: impl std::fmt::Display) {
     let _ = writeln!(io::stderr().lock(), "{message}");
+}
+
+pub(crate) fn id<T: std::str::FromStr<Err: std::fmt::Display>>(text: &str) -> Result<T, String> {
+    text.parse().map_err(|error: T::Err| error.to_string())
 }
 
 pub(crate) fn assignment(text: &str) -> Result<(String, String), String> {
@@ -886,5 +892,6 @@ fn main() -> ExitCode {
         Command::Layout(args) => layout(args, cli.server),
         Command::Prompt { target, topic } => prompt::prompt(cli.server, target, topic),
         Command::Webview(args) => webview::run(args, cli.server),
+        Command::Page(args) => page::run(args, cli.server),
     }
 }

@@ -332,7 +332,7 @@ fn a_welcome_with_variables_over_a_mebibyte_arrives_whole_and_a_variable_write_m
     );
     let mut ws = s.ws("/client");
     ws.send(&json!({
-        "type": "hello", "webview": false, "name": "test", "focused": false,
+        "type": "hello", "webview": "none", "program": "ko", "device": "test", "remote": false, "focused": false,
         "sizing": {"type": "disabled"}
     }));
     let layout = ws.event("layout");

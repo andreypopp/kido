@@ -86,11 +86,13 @@ verify() {
 	done
 	# One run for each crate: the requested crate builds last in its run, so the last result
 	# and the last time of its log are its own. The first run also builds vstd; that is not counted.
-	local total=0 crate result
+	local total=0 crate result features
 	for crate in "${crates[@]}"; do
 		log="$dir/$crate.log"
 		status=0
-		"$CARGO" verus verify --locked -p "$crate" -- --time-expanded >"$log" 2>&1 || status=$?
+		features=
+		if [ "$crate" = ko_client ]; then features=page; fi
+		"$CARGO" verus verify --locked -p "$crate" --features "$features" -- --time-expanded >"$log" 2>&1 || status=$?
 		if [ "$status" != 0 ]; then
 			cat "$log" >&2
 			return "$status"

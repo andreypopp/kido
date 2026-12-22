@@ -279,14 +279,19 @@ does not pass unseen.
 
 `GET /client` upgrades to the client connection, one per native window
 or terminal client process. The client's first message is its hello:
-name, what it currently shows, focus and its sizing: `disabled`, or
-the viewport and the windows that it displays with their sizes. It also reports whether it can show webviews (`webview`, section 16). The server answers with the
+its program, the name of its machine for a person (`device`), whether
+it reaches the server over a network (`remote`), what it currently
+shows, focus and its sizing: `disabled`, or the viewport and the
+windows that it displays with their sizes. `webview` says whether it
+shows pages (section 16) and whether it also answers page asks
+(section 19). The app passes `remote`, because it reaches an ssh host
+through a local unix socket. The server answers with the
 `Welcome` event, which carries the client's id, the terminal
 limits and the runtimes with their link states (section 15), then the
 full layout document with every pane's row (section 7), then events
 (section 6). Later the client sends a selection, a relative switch, a size
-report, a focus change, a clipboard answer or a page pane's location
-(section 16), all on this connection.
+report, a focus change, a clipboard answer, a page pane's location
+(section 16) or a page view (section 19), all on this connection.
 A size has at least one column and row and at most
 `MAX_DIMENSION` (`ko_pane_wire/src/frame.rs`) of each; the server refuses
 a hello or a size outside that range, and a report that names a window
@@ -1752,8 +1757,8 @@ terminal's other replies and has the terminator of the query. It
 names the actions and the current `supported`.
 
 **Supported.** Each hello declares `webview` (section 3): whether the client
-can show webviews. `supported` is true while at least one connected client
-declared it. It is a fact of the server, not of a pane: it does not
+shows webviews. `supported` is true while at least one connected client
+declared `show` or `inspect`. It is a fact of the server, not of a pane: it does not
 say that a client shows the pane. The coordinator sends each
 `ko-pane` the new value when it changes, and gives a new `ko-pane`
 the current value in `init` (section 14). `ko-pane` keeps it only for
@@ -2055,3 +2060,102 @@ open; the next one gets the upgrade and a close with `limit`.
 of the link, so that a forward that its reader pauses stops no other
 forward, view or `/client` (design-ko.md, "Remote"). The C ABI is in
 `ko_client/include/ko_client.h`.
+
+## 19. Page views
+
+An agent sees and debugs the page of a pane through one client's web
+view of it. A **page view** is the pair of a client and a pane: each
+client has its own web view, so size, theme, scroll and script state
+differ from client to client. `ko_wire/src/protocol/page_view.rs`
+holds the types, and `ko page` (`ko/src/page.rs`) is the CLI over the
+routes. [design-webview.md](design-webview.md#page-inspection) gives
+the design.
+
+**The report.** A client that shows pages sends `page_view` with the
+pane and its view at each change, and with no view when it has no web
+view of the pane. The server keeps the newest report with the client
+and drops it with the client and with the pane. A report for a pane
+that does not exist is ignored. Reports are not replayed: after each
+`Welcome` the client sends every view again.
+
+**The list**, `GET /page_views`, optionally of one `pane`: one entry
+for each pane that has a page and each client whose hello has
+`webview` other than `none`. A client that did not load the page is
+listed with no `view`. The server derives `shown`, `focused` and
+`session` when it answers. `last_active` moves with the client's
+hello, focus, selection, switch and view input; typing in a page does
+not reach the server and does not move it.
+
+**The choice.** A named client is used or refused, never replaced.
+With no name the candidates are the clients with `inspect`: a view
+that is shown comes first, then a view that is loaded, then a client
+that did not load the page; in each group a focused view first, then
+the later `last_active`. A `debug` session gets no default among two
+or more loaded views, because a pause hurts the user of the wrong one:
+it is `refused` with the list. Each answer names the view.
+
+**The ask.** A picture or a session makes the server send the chosen
+client a `page_ask` event with an ask number, the kind (`picture`,
+`look` or `debug`) and the caller's pane. The client answers on one
+more connection, `GET /page_views/{pane}/inspect?ask=N` with its
+`Ko-Client`, so nothing delays its `/client`. Its first message is the
+text `ready`: its view, and whether the inspector answers. The client
+has 8 s to join and 8 s more for `ready` (`KO_PAGE_ASK_TIMEOUT_MS`
+shortens both for tests), else the caller's request is `unavailable`.
+A client that joins and then closes before it answered gives
+`unavailable` with its own reason.
+Only the asked client can answer, once: a pane identity and another
+client are `refused`, an ask that ended is `gone`, and `ask` together
+with `client` or `session` is `invalid`.
+
+**The picture**, `GET /page_views/{pane}/picture`, optionally of one
+`client`: a chunked PNG, 1 pixel for each CSS pixel, with the view in
+the `Ko-Page-*` headers. The client sends the PNG in `picture` pieces
+and each becomes a chunk. The server holds the head until the first
+piece, so a failure before it has a status. A page that is not
+`loaded` is `refused` with the reason. When neither side makes
+progress for one ask limit, the request ends: before the head with
+`unavailable`, after it with a cut response that has no last chunk. A
+view has at most 4 pictures in flight. A picture is not a session: it
+works beside one and in a pause.
+
+**The session**, `GET /page_views/{pane}/inspect`, a WebSocket with an
+optional `client` and `session` (`look`, the default, or `debug`). The
+caller's upgrade waits for the client's, so a failed ask is an HTTP
+error. The caller gets the text `view`, the chosen entry of the list,
+then `ready`, then binary pieces; it sends only pieces, and none
+before `ready`: an earlier one closes the session with `protocol`. The
+server reads the caller from the join, so its end is known at once,
+also while the client still attaches its inspector. A piece is a
+binary message with the header of section 1, of the tag `inspect`,
+with at most `EXEC_CHUNK` of data and `more` on each piece but the
+last of a message. A message is one message of the WebKit Inspector
+Protocol, which the server passes on and never reads. The ends join
+the pieces and refuse a message over `MAX_INSPECT_MESSAGE` with 1009.
+A view has one session at a time; the second caller is `refused` with
+the holder's name.
+
+**The end.** `InspectClose` names each reason with its close code. The
+caller's close, its pane's removal and its lost connection end the
+session on the client's side; the client's close, its disconnect and
+the pane's removal end it on the caller's side. A session never moves
+to another client: a reconnected client has a new id. A client ends a
+`look` when its page pauses.
+
+**Back-pressure.** The server stops reading one side while the other
+side's queue is over its cap, and stops reading the client's picture
+while the caller's output is over it. A side that reads nothing loses
+its connection as in section 4. While the server does not read a side
+of a session or a page WebSocket, it expects no pong from it, because
+it could not read one: a healthy side does not lose its connection to
+a slow peer. A serve stream keeps its pong limit in a pause, which is
+its only bound when a page's reader stops. An idle session has no
+limit.
+
+**The caller.** Every caller on the host reaches every page view. On a
+runtime connection, the list, the picture and the caller's side of a
+session reach only the panes of that runtime, a visiting pane
+included; a descendant of the caller on the host is not enough,
+because a script in its page is a way to the host. The runtime gate
+does not name `inspect` with an `ask`, and a pane identity cannot
+answer one, so a runtime caller cannot stand in for a client.

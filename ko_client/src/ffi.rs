@@ -36,6 +36,7 @@ use std::time::Duration;
 use ko_pane_wire::frame::{self, History, ServedBuf};
 use ko_sys::event::Wake;
 use ko_wire::ids::{ClientId, PaneId, WindowId};
+use ko_wire::protocol::page_view::{AskKind, ClientProgram, PageView, WebviewSupport};
 use ko_wire::protocol::{
     self, ClientRequest, ClipboardContent, ClipboardLocation, Direction, ErrorKind, Input, Over,
     Selection, Switch, Text, Version,
@@ -168,6 +169,15 @@ pub struct ClipboardWrite {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+pub struct PageAsk {
+    pub pane: *const c_char,
+    pub ask: u64,
+    pub kind: c_int,
+    pub caller: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
 pub struct ClipboardRead {
     pub pane: *const c_char,
     pub id: u64,
@@ -218,6 +228,7 @@ const EVENT_ALERT: c_int = 6;
 const EVENT_VIEW_RESTORED: c_int = 7;
 const EVENT_VIEW_CLOSED: c_int = 8;
 const EVENT_VIEW_LINK: c_int = 12;
+const EVENT_PAGE_ASK: c_int = 13;
 const EVENT_MISMATCH: c_int = 9;
 const EVENT_CLIPBOARD_WRITE: c_int = 10;
 const EVENT_CLIPBOARD_READ: c_int = 11;
@@ -242,6 +253,7 @@ pub union Body {
     pub mismatch: Mismatch,
     pub clipboard_write: ClipboardWrite,
     pub clipboard_read: ClipboardRead,
+    pub page_ask: PageAsk,
 }
 
 #[repr(C)]
@@ -281,8 +293,10 @@ pub struct HelloIn {
     pub rows: u16,
     pub focused: bool,
     pub sizes_windows: bool,
-    pub webview: bool,
-    pub name: *const c_char,
+    pub remote: bool,
+    pub program: c_int,
+    pub webview: c_int,
+    pub device: *const c_char,
     pub selection: *const KeptSessionIn,
 }
 
@@ -353,6 +367,7 @@ impl Posted {
                         .saturating_add(std::mem::size_of_val(mime))
                         .saturating_add(mime.len())
                 }),
+                Notice::PageAsk { .. } => 0,
             },
             Self::Failed(_, message)
             | Self::View(_, ViewEvent::Closed(_, message) | ViewEvent::Link(_, message)) => {
@@ -529,8 +544,10 @@ impl TryFrom<Size> for protocol::Size {
 #[derive(Debug)]
 struct Greeting {
     selection: Option<protocol::RememberedSelection>,
-    name: String,
-    webview: bool,
+    program: ClientProgram,
+    device: String,
+    remote: bool,
+    webview: WebviewSupport,
     focused: bool,
     sizing: protocol::Sizing,
 }
@@ -567,6 +584,7 @@ struct Shared {
     commands: Mutex<Commands>,
     view_slots: Arc<Mutex<Budget>>,
     task_slots: Arc<Mutex<Budget>>,
+    answer_slots: Arc<Mutex<Budget>>,
     hello: Mutex<Greeting>,
     watchdog: Duration,
     client: Mutex<Option<ClientId>>,
@@ -975,6 +993,30 @@ extern "C" fn deliver(context: *mut c_void) {
                         },
                     });
                 }
+                Notice::PageAsk {
+                    pane,
+                    ask,
+                    kind,
+                    caller,
+                } => {
+                    let pane = string(&pane.to_string());
+                    let caller = caller.map(|caller| string(&caller.to_string()));
+                    return call(Event {
+                        kind: EVENT_PAGE_ASK,
+                        body: Body {
+                            page_ask: PageAsk {
+                                pane: pane.as_ptr(),
+                                ask: ask.number(),
+                                kind: match kind {
+                                    AskKind::Picture => 1,
+                                    AskKind::Look => 2,
+                                    AskKind::Debug => 3,
+                                },
+                                caller: pointer(&caller),
+                            },
+                        },
+                    });
+                }
             };
             let pane = string(&pane.to_string());
             call(Event {
@@ -1239,11 +1281,11 @@ unsafe fn connect(
     };
     let scope = ();
     // SAFETY: ko_client.h requires hello and its strings to remain readable for this call.
-    let (hello, name, selection) = unsafe {
+    let (hello, device, selection) = unsafe {
         let hello = hello.as_ref().copied();
-        let name = hello
-            .filter(|hello| !hello.name.is_null())
-            .map(|hello| text_of(hello.name, &scope));
+        let device = hello
+            .filter(|hello| !hello.device.is_null())
+            .map(|hello| text_of(hello.device, &scope));
         let selection = hello
             .filter(|hello| !hello.selection.is_null())
             .map(|hello| {
@@ -1253,27 +1295,39 @@ unsafe fn connect(
                     text_of(selection.session, &scope),
                 )
             });
-        (hello, name, selection)
+        (hello, device, selection)
     };
     let hello = hello.unwrap_or(HelloIn {
         cols: 80,
         rows: 24,
         focused: false,
         sizes_windows: false,
-        webview: false,
-        name: std::ptr::null(),
+        remote: false,
+        program: 1,
+        webview: 0,
+        device: std::ptr::null(),
         selection: std::ptr::null(),
     });
     let (Some(cols), Some(rows)) = (frame::Dim::new(hello.cols), frame::Dim::new(hello.rows))
     else {
         return Code::Argument;
     };
-    let name = match name {
-        None => "app",
-        Some(Some(name)) => name,
+    let device = match device {
+        None => ko_sys::host::name().unwrap_or_default(),
+        Some(Some(device)) => device.to_owned(),
         Some(None) => return Code::Argument,
-    }
-    .to_owned();
+    };
+    let program = match hello.program {
+        1 => ClientProgram::Kido,
+        2 => ClientProgram::KidoIos,
+        _ => return Code::Argument,
+    };
+    let webview = match hello.webview {
+        0 => WebviewSupport::None,
+        1 => WebviewSupport::Show,
+        2 => WebviewSupport::Inspect,
+        _ => return Code::Argument,
+    };
     let selection = match selection {
         None => None,
         Some((Some(id_space), Some(session))) => match (id_space.parse(), session.parse()) {
@@ -1292,8 +1346,10 @@ unsafe fn connect(
     unsafe { dispatch_retain(queue) };
     let hello = Greeting {
         selection,
-        name,
-        webview: hello.webview,
+        program,
+        device,
+        remote: hello.remote,
+        webview,
         focused: hello.focused,
         sizing: if hello.sizes_windows {
             protocol::Sizing::Windows {
@@ -1366,6 +1422,7 @@ fn start(
         }),
         view_slots: Arc::new(Mutex::new(Budget::new(128, 0))),
         task_slots: Arc::new(Mutex::new(Budget::new(128, 0))),
+        answer_slots: Arc::new(Mutex::new(Budget::new(128, 0))),
         hello: Mutex::new(hello),
         watchdog,
         client: Mutex::new(None),
@@ -1829,6 +1886,43 @@ pub unsafe extern "C" fn ko_client_page(
 
 /// # Safety
 ///
+/// `client` is a live handle; `pane` is a NUL-terminated string; `view` is null or one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ko_client_page_view(
+    client_: *const Client,
+    pane: *const c_char,
+    view: *const c_char,
+) -> Code {
+    let client = client_call!(client_);
+    let scope = ();
+    // SAFETY: ko_client.h requires these strings to remain readable for this call.
+    let (pane, view) = unsafe {
+        (
+            text_of(pane, &scope),
+            (!view.is_null()).then(|| text_of(view, &scope)),
+        )
+    };
+    let Some(Ok(pane)) = pane.map(str::parse) else {
+        return Code::Argument;
+    };
+    let view = match view {
+        None => None,
+        Some(Some(text)) if text.len() <= protocol::EXEC_CHUNK => {
+            match protocol::decode::<PageView>(text.as_bytes()) {
+                Ok(view) => Some(view),
+                Err(_) => return Code::Argument,
+            }
+        }
+        Some(_) => return Code::Argument,
+    };
+    request(
+        &client,
+        Command::Request(ClientRequest::PageView { pane, view }),
+    )
+}
+
+/// # Safety
+///
 /// `client` is a live handle. `panes` is null with `count` 0, or points to
 /// `count` NUL-terminated strings.
 #[unsafe(no_mangle)]
@@ -2142,6 +2236,7 @@ mod tests {
         Alert(c_int, String, Option<String>, Option<String>),
         ClipboardWrite(String, c_int, Vec<(String, Vec<u8>)>),
         ClipboardRead(String, u64, c_int, Vec<String>, bool),
+        PageAsk(String, u64, c_int, Option<String>),
         Failed(Code, String),
         Mismatch(Code, String, String),
         Restored(u64, Restored),
@@ -2323,6 +2418,13 @@ mod tests {
                     read.list,
                 )
             }
+            EVENT_PAGE_ASK => {
+                // SAFETY: this arm matches the event kind for this union member.
+                let ask = unsafe { event.body.page_ask };
+                // SAFETY: the callback keeps these strings readable and NUL-terminated.
+                let (pane, caller) = unsafe { (owned(ask.pane), optional(ask.caller)) };
+                Seen::PageAsk(pane, ask.ask, ask.kind, caller)
+            }
             _ => {
                 // SAFETY: this arm matches the event kind for this union member.
                 let failure = unsafe { event.body.failure };
@@ -2402,8 +2504,10 @@ mod tests {
         ) -> *mut Client {
             let hello = hello.unwrap_or(Greeting {
                 selection: None,
-                name: "app".to_owned(),
-                webview: false,
+                program: ClientProgram::Kido,
+                device: "app".to_owned(),
+                remote: false,
+                webview: WebviewSupport::None,
                 focused: false,
                 sizing: protocol::Sizing::Disabled,
             });
@@ -3088,7 +3192,7 @@ mod tests {
         assert_eq!(
             hello,
             json!({
-                "type": "hello", "webview": false, "name": "app", "focused": false,
+                "type": "hello", "webview": "none", "program": "kido", "device": "app", "remote": false, "focused": false,
                 "sizing": {"type": "disabled"}
             }),
             "a client without a hello struct neither sizes windows nor has focus"
@@ -4363,8 +4467,10 @@ mod tests {
             &server,
             Some(Greeting {
                 selection: None,
-                name: "app".to_owned(),
-                webview: false,
+                program: ClientProgram::Kido,
+                device: "app".to_owned(),
+                remote: false,
+                webview: WebviewSupport::None,
                 focused: false,
                 sizing: protocol::Sizing::Windows {
                     viewport: protocol::Size(frame::Size::DEFAULT),
@@ -4420,9 +4526,11 @@ mod tests {
                         ..Selection::default()
                     },
                 }),
-                name: "app".to_owned(),
+                program: ClientProgram::Kido,
+                device: "app".to_owned(),
+                remote: false,
                 focused: false,
-                webview: false,
+                webview: WebviewSupport::None,
                 sizing: protocol::Sizing::Disabled,
             }),
             crate::wire::WATCHDOG,
@@ -4461,8 +4569,10 @@ mod tests {
                         ..Selection::default()
                     },
                 }),
-                name: "app".to_owned(),
-                webview: false,
+                program: ClientProgram::Kido,
+                device: "app".to_owned(),
+                remote: false,
+                webview: WebviewSupport::None,
                 focused: false,
                 sizing: protocol::Sizing::Disabled,
             }),
@@ -4513,8 +4623,10 @@ mod tests {
                     windows: protocol::WindowSizes::default(),
                 },
                 focused: false,
-                webview: false,
-                name: "window_7".to_owned(),
+                webview: WebviewSupport::None,
+                program: ClientProgram::Kido,
+                device: "window_7".to_owned(),
+                remote: false,
             }),
             crate::wire::WATCHDOG,
         );
@@ -4522,7 +4634,7 @@ mod tests {
         assert_eq!(
             (
                 &hello["type"],
-                &hello["name"],
+                &hello["device"],
                 &hello["focused"],
                 &hello["sizing"]["type"],
                 &hello["sizing"]["viewport"]
@@ -5885,27 +5997,45 @@ mod tests {
             ),
             Code::Argument
         );
-        let empty_window = HelloIn {
-            cols: 0,
+        let valid = HelloIn {
+            cols: 80,
             rows: 24,
             focused: false,
             sizes_windows: false,
-            webview: false,
-            name: std::ptr::null(),
+            remote: false,
+            program: 1,
+            webview: 0,
+            device: std::ptr::null(),
             selection: std::ptr::null(),
         };
-        // SAFETY: the socket, the queue and the hello are valid, and out is writable.
-        let code = unsafe {
-            ko_client_connect(
-                &unix_endpoint(path.as_ptr()),
-                fixture.queue.0,
-                Some(record),
-                user,
-                &empty_window,
-                &mut out,
-            )
-        };
-        assert_eq!((code, out.is_null()), (Code::Argument, true));
+        for hello in [
+            HelloIn { cols: 0, ..valid },
+            HelloIn {
+                program: 0,
+                ..valid
+            },
+            HelloIn {
+                program: 3,
+                ..valid
+            },
+            HelloIn {
+                webview: 3,
+                ..valid
+            },
+        ] {
+            // SAFETY: the socket, the queue and the hello are valid, and out is writable.
+            let code = unsafe {
+                ko_client_connect(
+                    &unix_endpoint(path.as_ptr()),
+                    fixture.queue.0,
+                    Some(record),
+                    user,
+                    &hello,
+                    &mut out,
+                )
+            };
+            assert_eq!((code, out.is_null()), (Code::Argument, true), "{hello:?}");
+        }
         // SAFETY: null handles are refused by every call below.
         unsafe {
             assert_eq!(ko_client_close(std::ptr::null_mut()), Code::Argument);

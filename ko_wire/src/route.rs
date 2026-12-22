@@ -233,6 +233,7 @@ pub(crate) enum Content {
     Json(SchemaFn),
     Text,
     Binary,
+    Png,
     Pixels(SchemaFn),
 }
 
@@ -262,6 +263,14 @@ pub struct binary;
 
 impl Media for binary {
     const CONTENT: Content = Content::Binary;
+}
+
+#[allow(non_camel_case_types)]
+#[derive(Debug)]
+pub struct png;
+
+impl Media for png {
+    const CONTENT: Content = Content::Png;
 }
 
 // An image frame: the pixels as a body, or a JSON description of a shared memory object.

@@ -424,7 +424,7 @@ fn saved_id_space_survives_restarts_and_does_not_reuse_deleted_ids() {
     };
     for (token, opens) in [(wrong, false), (space.as_str(), true)] {
         let mut client = server.ws("/client");
-        client.send(&json!({"type": "hello", "name": "scoped", "webview": false, "focused": false, "sizing": {"type": "disabled"}, "selection": {"id_space": token, "session": first["session"]}}));
+        client.send(&json!({"type": "hello", "program": "ko", "device": "scoped", "remote": false, "webview": "none", "focused": false, "sizing": {"type": "disabled"}, "selection": {"id_space": token, "session": first["session"]}}));
         client.event("welcome");
         client.event("layout");
         let selected = client.event("selected");

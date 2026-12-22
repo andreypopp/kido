@@ -49,6 +49,7 @@ pub(crate) fn request_target_bytes(value: &str) -> bool {
 }
 
 pub mod binary;
+pub mod page_view;
 pub mod webview;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2098,8 +2099,12 @@ impl From<ring::Marker> for Marker {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Hello {
-    pub name: String,
-    pub webview: bool,
+    pub program: page_view::ClientProgram,
+    /// The name of the client's machine for a person.
+    pub device: String,
+    /// The client reaches the server over a network.
+    pub remote: bool,
+    pub webview: page_view::WebviewSupport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<RememberedSelection>,
     pub focused: bool,
@@ -2259,6 +2264,12 @@ pub enum ClientRequest {
     Page {
         pane: PaneId,
         path: webview::PageLocation,
+    },
+    /// The client's web view of the pane changed. An absent view means that it has none.
+    PageView {
+        pane: PaneId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<page_view::PageView>,
     },
     Select {
         request: NavigationId,
@@ -2529,6 +2540,16 @@ pub enum ClientEvent {
         mimes: Vec<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         list: bool,
+    },
+    /// A caller asks for this client's view of the pane. The client answers with one connection
+    /// to the inspect route with this ask.
+    PageAsk {
+        pane: PaneId,
+        ask: page_view::AskId,
+        kind: page_view::AskKind,
+        /// Absent for a caller outside a pane.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<PaneId>,
     },
     Notify {
         pane: PaneId,
@@ -3375,9 +3396,9 @@ mod tests {
             same::<PasteResult>(json);
         }
         for json in [
-            r#"{"type":"hello","name":"test","webview":false,"focused":true,"sizing":{"type":"windows","viewport":{"cols":80,"rows":24,"cell_px":{"width":8,"height":16}},"windows":[]}}"#,
-            r#"{"type":"hello","name":"app","webview":false,"selection":{"id_space":"0123456789abcdef0123456789abcdef","pane":"pane_3"},"focused":false,"sizing":{"type":"disabled"}}"#,
-            r#"{"type":"hello","name":"app","webview":false,"selection":{"id_space":"0123456789abcdef0123456789abcdef","session":"session_1","window":"window_2","pane":"pane_3"},"focused":false,"sizing":{"type":"windows","viewport":{"cols":80,"rows":24},"windows":[]}}"#,
+            r#"{"type":"hello","program":"ko","device":"test","remote":false,"webview":"none","focused":true,"sizing":{"type":"windows","viewport":{"cols":80,"rows":24,"cell_px":{"width":8,"height":16}},"windows":[]}}"#,
+            r#"{"type":"hello","program":"ko","device":"app","remote":false,"webview":"none","selection":{"id_space":"0123456789abcdef0123456789abcdef","pane":"pane_3"},"focused":false,"sizing":{"type":"disabled"}}"#,
+            r#"{"type":"hello","program":"ko","device":"app","remote":false,"webview":"none","selection":{"id_space":"0123456789abcdef0123456789abcdef","session":"session_1","window":"window_2","pane":"pane_3"},"focused":false,"sizing":{"type":"windows","viewport":{"cols":80,"rows":24},"windows":[]}}"#,
             r#"{"type":"select","request":1,"pane":"pane_3"}"#,
             r#"{"type":"select","request":1,"session":"session_1"}"#,
             r#"{"type":"switch","request":1,"over":"window","direction":"previous"}"#,
@@ -3553,16 +3574,16 @@ mod tests {
         assert!(CloseReason::try_from("x".repeat(124)).is_err());
         assert!(CloseReason::try_from("é".repeat(61)).is_ok());
         assert!(CloseReason::try_from("é".repeat(62)).is_err());
-        let hello = r#"{"type":"hello","name":"x","webview":false,"focused":true,"sizing":{"type":"windows","viewport":{"cols":1,"rows":1},"windows":[]}}"#;
+        let hello = r#"{"type":"hello","program":"ko","device":"x","remote":false,"webview":"none","focused":true,"sizing":{"type":"windows","viewport":{"cols":1,"rows":1},"windows":[]}}"#;
         assert_eq!(
             decoded::<ClientRequest>(
-                r#"{"type":"hello","name":"x","webview":false,"focused":true,"extra":1,"sizing":{"type":"windows","viewport":{"cols":1,"rows":1},"windows":[]}}"#
+                r#"{"type":"hello","program":"ko","device":"x","remote":false,"webview":"none","focused":true,"extra":1,"sizing":{"type":"windows","viewport":{"cols":1,"rows":1},"windows":[]}}"#
             ),
             Ok(hello.to_owned())
         );
         assert_eq!(
             decoded::<ClientRequest>(
-                r#"{"type":"hello","name":"x","webview":false,"focused":true,"pane":null,"sizing":{"type":"windows","viewport":{"cols":1,"rows":1,"cell_px":null},"windows":[]}}"#
+                r#"{"type":"hello","program":"ko","device":"x","remote":false,"webview":"none","focused":true,"pane":null,"sizing":{"type":"windows","viewport":{"cols":1,"rows":1,"cell_px":null},"windows":[]}}"#
             ),
             Ok(hello.to_owned())
         );
@@ -3804,7 +3825,7 @@ mod tests {
                 r#"{"type":"size","sizing":{"type":"windows","viewport":{"cols":80,"rows":24,"cell_px":[8,16]},"windows":[]}}"#,
             ),
             decoded::<ClientRequest>(
-                r#"{"type":"hello","name":"t","webview":false,"focused":true,"sizing":{"type":"windows","viewport":[80,24],"windows":[]}}"#,
+                r#"{"type":"hello","program":"ko","device":"t","remote":false,"webview":"none","focused":true,"sizing":{"type":"windows","viewport":[80,24],"windows":[]}}"#,
             ),
             decoded::<ViewRequest>(r#"{"type":"resync","history":"all","images":["x"]}"#),
             decoded::<ViewRequest>(r#"{"type":"input","input":["paste",["x",true]]}"#),

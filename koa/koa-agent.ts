@@ -1355,7 +1355,7 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       };
       const child = openStream(ko, "/client", env);
       peerClient = child;
-      const hello: Api["ClientRequest"] = { type: "hello", name: "koa", webview: false, focused: false, sizing: { type: "disabled" } };
+      const hello: Api["ClientRequest"] = { type: "hello", program: "ko", device: os.hostname(), remote: false, webview: "none", focused: false, sizing: { type: "disabled" } };
       child.stdin?.write(JSON.stringify(hello) + "\n");
       child.stdout?.on("data", lineReader({ partial: Buffer.alloc(0) }, (line) => {
         try { receive(JSON.parse(line)); } catch {}

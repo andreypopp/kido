@@ -12,7 +12,7 @@ use ko_sys::spawn::{self, Env};
 use ko_wire::api::Route;
 use ko_wire::protocol::{self, VisitClient, VisitRequest, VisitServer};
 
-use crate::api::{self, Failure, ReplyError};
+use crate::api;
 use crate::runtimes::STILL_STARTING;
 use crate::wire::{self, Caller, Link, Next};
 
@@ -191,19 +191,7 @@ pub fn visit(
     shown: &mut impl FnMut(),
 ) -> Result<i32, String> {
     let route = Route::VisitRuntime { name: name.clone() };
-    let link = match api::stream(dir, Some(caller), &route) {
-        Ok(Ok(link)) => link,
-        Ok(Err(response)) => return Err(api::describe(dir, api::response_error(&response))),
-        Err(api::Error::Server(failure)) => {
-            return Err(api::describe(dir, ReplyError::Server(failure)));
-        }
-        Err(api::Error::Websocket | api::Error::NotWebsocket) => {
-            return Err(api::describe(
-                dir,
-                ReplyError::Server(Failure::Failed("not a WebSocket route".to_owned())),
-            ));
-        }
-    };
+    let link = api::open(dir, Some(caller), &route).map_err(|error| api::describe(dir, error))?;
     let signals = Signals::install(&[Signal::Child, Signal::Hup, Signal::Term, Signal::Int])
         .map_err(wire::text)?;
     let mut poll = Poll::new();

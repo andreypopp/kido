@@ -77,8 +77,7 @@ its drain and its `SSH`; it does not wait for a client's close, which
 only drops the link.
 
 Each connection has its own `KoClient`, the directory client: a hello
-with no viewport (`sizes_windows` false) and the name `directory`,
-never focused, which sends no selection, no size and no seen record,
+with no viewport (`sizes_windows` false) and no webviews, never focused, which sends no selection, no size and no seen record,
 so it changes no pane's size or focus (docs/protocol.md, section 3).
 It sends an edit or a delete only for a direct action of the user on a
 session that no window of this connection must show: a rename, a close
@@ -123,8 +122,8 @@ the tabs are empty until the model has the session. A session that the
 directory no longer lists at the click is a notice and no switch; one
 that ends while the window attaches gives the first session and a
 notice. `WindowOwner.dial` calls
-`ko_client_connect` with a hello (`KoHello`: the owner id as the client
-name, `sizes_windows`), and the core posts its events on the main queue:
+`ko_client_connect` with a hello (`KoHello`: the Mac's name as the
+device, `remote` for each host but Local, `sizes_windows`), and the core posts its events on the main queue:
 welcome, layout, model, selected, failed, mismatch, clipboard write and
 clipboard read (`KoEvent`); the app ignores the core's other alerts.
 The model is a snapshot: a layout, model or selected event marks it
@@ -2337,7 +2336,8 @@ what differs for a pane with no terminal.
 pane, below the copy label and the find bar, over the pane's whole
 bounds. The surface keeps its view and its feed under the page, so
 `leave` shows current terminal content with no snapshot. The owner's
-hello declares `webview: app.webview.enabled`; a reload that changes `enabled`
+hello declares `webview` as `show` when `app.webview.enabled` is on,
+else `none`; a reload that changes `enabled`
 reconnects the owner, so the server's `supported` stays true only while a
 client shows pages. With `enabled: false` a pane in webview mode shows its
 terminal content.

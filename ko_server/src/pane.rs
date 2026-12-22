@@ -310,10 +310,10 @@ impl Pane {
         }
     }
 
-    pub(crate) fn page(&self) -> Option<&ko_wire::protocol::webview::Page> {
+    pub(crate) fn has_page(&self) -> bool {
         match &self.webview.location {
-            crate::webview::Location::Terminal { page } => page.as_ref(),
-            crate::webview::Location::Page { .. } => None,
+            crate::webview::Location::Terminal { page } => page.is_some(),
+            crate::webview::Location::Page { .. } => true,
         }
     }
 

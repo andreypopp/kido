@@ -249,6 +249,7 @@ impl State {
         self.runtimes.forget_wait(poll, conn);
         self.runtimes.remove_token(&key, id);
         self.visit_row(poll, id, None);
+        self.inspect_visit_ended(poll, id, &key);
         for connection in &mut self.conns {
             if matches!(&connection.origin, Origin::Runtime(own) if own == &key)
                 && connection.caller == Some(id)

@@ -1257,6 +1257,65 @@ public enum KoSchema {
 
     public typealias IdSpace = IDSpace
 
+    public enum InspectAnswer: Codable, Equatable, Sendable {
+        case ready(InspectReady)
+        private enum Tag: String, CodingKey { case type = "type" }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Tag.self)
+            switch try container.decode(String.self, forKey: .type) {
+            case "ready": self = .ready(try InspectReady(from: decoder))
+            case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown InspectAnswer \(other)")
+            }
+        }
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Tag.self)
+            switch self {
+            case .ready(let value):
+                try container.encode("ready", forKey: .type)
+                try value.encode(to: encoder)
+            }
+        }
+    }
+
+    public struct InspectReady: Codable, Equatable, Sendable {
+        public var inspector: Inspector
+        public var view: PageView
+        public init(inspector: Inspector, view: PageView) {
+            self.inspector = inspector
+            self.view = view
+        }
+    }
+
+    public enum Inspector: Codable, Equatable, Sendable {
+        case available
+        case unavailable(InspectorUnavailable)
+        private enum Tag: String, CodingKey { case type = "type" }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Tag.self)
+            switch try container.decode(String.self, forKey: .type) {
+            case "available": self = .available
+            case "unavailable": self = .unavailable(try InspectorUnavailable(from: decoder))
+            case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown Inspector \(other)")
+            }
+        }
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Tag.self)
+            switch self {
+            case .available: try container.encode("available", forKey: .type)
+            case .unavailable(let value):
+                try container.encode("unavailable", forKey: .type)
+                try value.encode(to: encoder)
+            }
+        }
+    }
+
+    public struct InspectorUnavailable: Codable, Equatable, Sendable {
+        public var reason: String
+        public init(reason: String) {
+            self.reason = reason
+        }
+    }
+
     public enum Item: Codable, Equatable, Sendable {
         case session(ItemSession)
         case closedSession(ItemClosedSession)
@@ -1785,6 +1844,74 @@ public enum KoSchema {
         public var path: WebviewPath
         public init(path: WebviewPath) {
             self.path = path
+        }
+    }
+
+    public enum PageDocument: Codable, Equatable, Sendable {
+        case notServing
+        case loading
+        case failed(PageDocumentFailed)
+        case loaded
+        private enum Tag: String, CodingKey { case type = "type" }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Tag.self)
+            switch try container.decode(String.self, forKey: .type) {
+            case "not_serving": self = .notServing
+            case "loading": self = .loading
+            case "failed": self = .failed(try PageDocumentFailed(from: decoder))
+            case "loaded": self = .loaded
+            case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown PageDocument \(other)")
+            }
+        }
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Tag.self)
+            switch self {
+            case .notServing: try container.encode("not_serving", forKey: .type)
+            case .loading: try container.encode("loading", forKey: .type)
+            case .failed(let value):
+                try container.encode("failed", forKey: .type)
+                try value.encode(to: encoder)
+            case .loaded: try container.encode("loaded", forKey: .type)
+            }
+        }
+    }
+
+    public struct PageDocumentFailed: Codable, Equatable, Sendable {
+        public var reason: String
+        public init(reason: String) {
+            self.reason = reason
+        }
+    }
+
+    public struct PageView: Codable, Equatable, Sendable {
+        public var dark: Bool
+        public var document: PageDocument
+        public var height: Int
+        public var paused: Bool
+        public var width: Int
+        public init(dark: Bool, document: PageDocument, height: Int, paused: Bool, width: Int) {
+            self.dark = dark
+            self.document = document
+            self.height = height
+            self.paused = paused
+            self.width = width
+        }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.dark = try container.decode(Bool.self, forKey: .dark)
+            self.document = try container.decode(PageDocument.self, forKey: .document)
+            self.height = try container.decode(Int.self, forKey: .height)
+            self.paused = try container.decode(Bool.self, forKey: .paused)
+            self.width = try container.decode(Int.self, forKey: .width)
+            guard 0 <= self.height else { throw DecodingError.dataCorruptedError(forKey: .height, in: container, debugDescription: "height is at least 0, not \(self.height)") }
+            guard 0 <= self.width else { throw DecodingError.dataCorruptedError(forKey: .width, in: container, debugDescription: "width is at least 0, not \(self.width)") }
+        }
+        private enum CodingKeys: String, CodingKey {
+            case dark
+            case document
+            case height
+            case paused
+            case width
         }
     }
 

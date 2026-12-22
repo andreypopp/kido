@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use ko_pane_wire::frame::Size;
 
 use crate::layout::nearest;
+use ko_sys::clock::Mono;
 use ko_wire::ids::{ClientId, PaneId, SessionId, WindowId};
+use ko_wire::protocol::page_view::{ClientProgram, PageView, WebviewSupport};
 use ko_wire::protocol::{
     ClientRequest, ClipboardServed, Direction, Layout, NavigationId, OpenSession, Over, Selection,
     Sizing, Spot, Switch, Window,
@@ -28,7 +30,12 @@ impl From<Current> for Selection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Active {
-    pub(crate) webview: bool,
+    pub(crate) program: ClientProgram,
+    pub(crate) device: String,
+    pub(crate) remote: bool,
+    pub(crate) webview: WebviewSupport,
+    pub(crate) views: BTreeMap<PaneId, PageView>,
+    pub(crate) last_active: Mono,
     pub(crate) current: Option<Current>,
     pub(crate) focused: bool,
     pub(crate) sizing: Sizing,
@@ -50,6 +57,10 @@ pub(crate) enum Change {
     Page {
         pane: PaneId,
         path: ko_wire::protocol::webview::PageLocation,
+    },
+    PageView {
+        pane: PaneId,
+        view: Option<PageView>,
     },
     Resize {
         previous: Sizing,
@@ -105,7 +116,12 @@ impl Client {
         match (&mut self.active, request) {
             (None, ClientRequest::Hello(hello)) => {
                 self.active = Some(Active {
+                    program: hello.program,
+                    device: hello.device,
+                    remote: hello.remote,
                     webview: hello.webview,
+                    views: BTreeMap::new(),
+                    last_active: Mono::now(),
                     current: None,
                     focused: hello.focused,
                     sizing: hello.sizing,
@@ -123,10 +139,12 @@ impl Client {
             {
                 Err("nothing to select")
             }
-            (Some(_), ClientRequest::Select { request, selection }) => {
+            (Some(active), ClientRequest::Select { request, selection }) => {
+                active.last_active = Mono::now();
                 Ok(Change::Select(request, selection))
             }
-            (Some(_), ClientRequest::Switch { request, switch }) => {
+            (Some(active), ClientRequest::Switch { request, switch }) => {
+                active.last_active = Mono::now();
                 Ok(Change::Switch(request, switch))
             }
             (Some(active), ClientRequest::Size { sizing }) => {
@@ -136,6 +154,7 @@ impl Client {
             (Some(active), ClientRequest::Focused { focused }) => {
                 active.focused = focused;
                 Ok(if focused {
+                    active.last_active = Mono::now();
                     Change::Claim
                 } else {
                     Change::Nothing
@@ -145,6 +164,9 @@ impl Client {
                 Ok(Change::Answer { id, served })
             }
             (Some(_), ClientRequest::Page { pane, path }) => Ok(Change::Page { pane, path }),
+            (Some(_), ClientRequest::PageView { pane, view }) => {
+                Ok(Change::PageView { pane, view })
+            }
             (Some(_), ClientRequest::Hello(_)) => Err("hello already received"),
         }
     }
@@ -434,7 +456,12 @@ mod tests {
     fn at(current: Current) -> Client {
         let mut client = Client::new(ClientId::new(1));
         client.active = Some(Active {
-            webview: false,
+            program: ClientProgram::Ko,
+            device: String::new(),
+            remote: false,
+            webview: WebviewSupport::None,
+            views: BTreeMap::new(),
+            last_active: Mono::now(),
             current: None,
             focused: false,
             sizing: Sizing::Windows {
@@ -660,7 +687,12 @@ mod tests {
     #[test]
     fn a_window_is_claimed_by_a_focused_client_or_by_one_that_no_focused_client_shares_it_with() {
         let peer = |window: u64, focused, disabled| Active {
-            webview: false,
+            program: ClientProgram::Ko,
+            device: String::new(),
+            remote: false,
+            webview: WebviewSupport::None,
+            views: BTreeMap::new(),
+            last_active: Mono::now(),
             current: Some(current(1, 3, 3)),
             focused,
             sizing: if disabled {
@@ -727,7 +759,7 @@ mod tests {
             Err("hello must be first")
         );
         let hello: ClientRequest = serde_json::from_str(
-            r#"{"type":"hello","webview":false,"name":"t","selection":{"id_space":"0123456789abcdef0123456789abcdef","window":"window_2"},"focused":false,"sizing":{"type":"windows","viewport":{"cols":8,"rows":8},"windows":[]}}"#,
+            r#"{"type":"hello","webview":"none","program":"ko","device":"t","remote":false,"selection":{"id_space":"0123456789abcdef0123456789abcdef","window":"window_2"},"focused":false,"sizing":{"type":"windows","viewport":{"cols":8,"rows":8},"windows":[]}}"#,
         )
         .unwrap();
         assert_eq!(

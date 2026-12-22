@@ -296,7 +296,7 @@ import SidebarFeed
     private func dialDirectory(_ endpoint: KoEndpoint) {
         let token = generation
         do {
-            let client = try KoClient.connect(endpoint: endpoint, hello: KoHello(name: "directory", focused: false)) { [weak self] event in
+            let client = try KoClient.connect(endpoint: endpoint, hello: KoHello(device: Foundation.Host.current().localizedName, remote: host != .local)) { [weak self] event in
                 guard let self, accepts(token) else { return }
                 directoryEvent(event)
             }

@@ -1295,7 +1295,7 @@ private class AlertEscape: NSView {
                case .closed(let closed) = connection.model?.layout.layout.sessionEntry(selection.session) {
                 openingSessions.greeting(session: closed.id, name: closed.name)
             }
-            let hello = KoHello(name: ownerID, viewport: KoSize(cols: 80, rows: 24, cell: nil), webview: runtime.values.webview.enabled, selection: selection)
+            let hello = KoHello(device: Foundation.Host.current().localizedName, remote: host != .local, viewport: KoSize(cols: 80, rows: 24, cell: nil), webview: runtime.values.webview.enabled ? .show : .none, selection: selection)
             let client = try KoClient.connect(endpoint: endpoint, hello: hello, fetches: host.imageFetches) { [weak self] event in
                 guard let self, accepts(generation) else { return }
                 handle(event)

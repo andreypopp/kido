@@ -226,8 +226,10 @@ fn tls_client(fixture: &Fixture, target: Arc<crate::endpoint::Tls>) -> *mut Clie
         Endpoint::Remote(remote),
         Greeting {
             selection: None,
-            name: "tls".to_owned(),
-            webview: false,
+            program: ClientProgram::Kido,
+            device: "tls".to_owned(),
+            remote: false,
+            webview: WebviewSupport::None,
             focused: false,
             sizing: protocol::Sizing::Disabled,
         },

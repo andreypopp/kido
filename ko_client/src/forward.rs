@@ -150,7 +150,7 @@ pub(crate) struct Send {
 #[derive(Debug)]
 pub(crate) struct Sending {
     admission: Admission,
-    forward: bool,
+    notify: bool,
     serial: u64,
     pending: Vec<Send>,
     buffered: usize,
@@ -224,7 +224,7 @@ impl Sending {
 
     pub(crate) closed spec fn admission(&self) -> Admission { self.admission }
 
-    pub(crate) closed spec fn forwards(&self) -> bool { self.forward }
+    pub(crate) closed spec fn notifies(&self) -> bool { self.notify }
 
     pub(crate) closed spec fn refused(&self) -> usize { self.refused }
 
@@ -235,7 +235,7 @@ impl Sending {
     pub(crate) closed spec fn pending(&self) -> Seq<Send> { self.pending@ }
 
     pub(crate) closed spec fn has_room(&self, bytes: usize) -> bool {
-        self.pending@.len() < (if self.forward { MAX_SENDS - 1 } else { MAX_SENDS as int })
+        self.pending@.len() < (if self.notify { MAX_SENDS - 1 } else { MAX_SENDS as int })
             && self.buffered + bytes <= MAX_SEND_BYTES
     }
 
@@ -277,16 +277,16 @@ impl Sending {
             && (forall|i: int, j: int| #![trigger self.pending@[i], self.pending@[j]]
                 0 <= i < j < self.pending@.len() ==> self.pending@[i].serial != self.pending@[j].serial)
             && (self.admission is Waiting ==> self.pending@.len() == 0)
-            && (self.forward && self.admission is Open ==> self.pending@.len() < MAX_SENDS)
+            && (self.notify && self.admission is Open ==> self.pending@.len() < MAX_SENDS)
     }
 
-    pub(crate) fn new(forward: bool) -> (sending: Self)
+    pub(crate) fn new(notify: bool) -> (sending: Self)
         ensures sending.valid(), sending.admission() is Waiting, sending.refused() == 0,
-            sending.forwards() == forward, sending.serial() == 0, sending.pending().len() == 0,
+            sending.notifies() == notify, sending.serial() == 0, sending.pending().len() == 0,
     {
         Self {
             admission: Admission::Waiting,
-            forward,
+            notify,
             serial: 0,
             pending: Vec::new(),
             buffered: 0,
@@ -296,7 +296,7 @@ impl Sending {
 
     pub(crate) fn opened(&mut self, cancelled: bool) -> (ok: bool)
         requires old(self).valid(),
-        ensures final(self).valid(), final(self).forwards() == old(self).forwards(),
+        ensures final(self).valid(), final(self).notifies() == old(self).notifies(),
             final(self).serial() == old(self).serial(), final(self).pending() == old(self).pending(),
             final(self).refused() == old(self).refused(),
             ok == (old(self).admission() is Waiting && !cancelled),
@@ -323,16 +323,16 @@ impl Sending {
 
     pub(crate) fn close(&mut self) -> (ok: bool)
         requires old(self).valid(),
-        ensures final(self).valid(), final(self).forwards() == old(self).forwards(),
+        ensures final(self).valid(), final(self).notifies() == old(self).notifies(),
             final(self).serial() == old(self).serial(), final(self).pending() == old(self).pending(), final(self).refused() == old(self).refused(),
             ok == (old(self).admission() is Open || old(self).admission() is WriteEnded
-                || (old(self).admission() is Waiting && old(self).forwards())),
+                || (old(self).admission() is Waiting && old(self).notifies())),
             final(self).admission() == if !ok { old(self).admission() }
                 else if old(self).admission() is Waiting { Admission::Aborting }
                 else { Admission::Closing },
     {
         self.admission = match self.admission {
-            Admission::Waiting if self.forward => Admission::Aborting,
+            Admission::Waiting if self.notify => Admission::Aborting,
             Admission::Open | Admission::WriteEnded => Admission::Closing,
             _ => return false,
         };
@@ -341,7 +341,7 @@ impl Sending {
 
     pub(crate) fn ended(&mut self) -> (aborted: bool)
         requires old(self).valid(),
-        ensures final(self).valid(), final(self).forwards() == old(self).forwards(),
+        ensures final(self).valid(), final(self).notifies() == old(self).notifies(),
             final(self).serial() == old(self).serial(), aborted == (old(self).admission() is Aborting),
             final(self).admission() is Ended, final(self).refused() == 0,
             final(self).pending_len() == 0,
@@ -357,8 +357,8 @@ impl Sending {
     fn enqueue(&mut self, bytes: usize) -> (result: Result<u64, SendError>)
         requires old(self).valid(), old(self).pending@.len() < MAX_SENDS,
             !(old(self).admission is Waiting), old(self).buffered + bytes <= MAX_SEND_BYTES,
-            old(self).forward && old(self).admission is Open ==> old(self).pending@.len() + 1 < MAX_SENDS,
-        ensures final(self).valid(), final(self).forwards() == old(self).forwards(), final(self).admission == old(self).admission,
+            old(self).notify && old(self).admission is Open ==> old(self).pending@.len() + 1 < MAX_SENDS,
+        ensures final(self).valid(), final(self).notifies() == old(self).notifies(), final(self).admission == old(self).admission,
             final(self).refused == old(self).refused,
             result is Ok ==> final(self).pending@ == old(self).pending@.push(Self::queued(result->Ok_0, bytes))
                 && final(self).serial == result->Ok_0 && final(self).serial == old(self).serial + 1
@@ -378,26 +378,26 @@ impl Sending {
     }
 
     pub(crate) fn reserve(&mut self, bytes: usize, cancelled: bool) -> (result: Result<u64, SendError>)
-        requires old(self).valid(), old(self).forwards() ==> bytes > 0,
-        ensures final(self).valid(), final(self).forwards() == old(self).forwards(), final(self).admission() == old(self).admission(),
+        requires old(self).valid(), old(self).notifies() ==> bytes > 0,
+        ensures final(self).valid(), final(self).notifies() == old(self).notifies(), final(self).admission() == old(self).admission(),
             (result == Err(SendError::Closed)) == (!(old(self).admission() is Open) || cancelled),
             (result == Err(SendError::Refused)) == (old(self).admission() is Open && !cancelled
-                && !old(self).has_room(bytes) && (!old(self).forwards() || old(self).refused() < usize::MAX)),
+                && !old(self).has_room(bytes) && (!old(self).notifies() || old(self).refused() < usize::MAX)),
             (result is Ok) == (old(self).admission() is Open && !cancelled && old(self).has_room(bytes)
                 && old(self).serial() < u64::MAX),
             result is Ok ==> final(self).pending() == old(self).pending().push(Self::queued(result->Ok_0, bytes))
                 && final(self).serial() == result->Ok_0 && final(self).serial() == old(self).serial() + 1
                 && final(self).queued_bytes() == old(self).queued_bytes() + bytes,
             result is Err ==> final(self).pending() == old(self).pending() && final(self).serial() == old(self).serial(),
-            final(self).refused() == if result == Err(SendError::Refused) && old(self).forwards()
+            final(self).refused() == if result == Err(SendError::Refused) && old(self).notifies()
                 { old(self).refused() + 1 } else { old(self).refused() as int },
     {
         if !matches!(self.admission, Admission::Open) || cancelled {
             return Err(SendError::Closed);
         }
-        let limit = if self.forward { MAX_SENDS - 1 } else { MAX_SENDS };
+        let limit = if self.notify { MAX_SENDS - 1 } else { MAX_SENDS };
         if self.pending.len() >= limit || bytes > MAX_SEND_BYTES - self.buffered {
-            if self.forward {
+            if self.notify {
                 let Some(refused) = self.refused.checked_add(1) else {
                     return Err(SendError::Exhausted);
                 };
@@ -410,16 +410,16 @@ impl Sending {
 
     pub(crate) fn shutdown(&mut self) -> (result: Result<u64, SendError>)
         requires old(self).valid(),
-        ensures final(self).valid(), final(self).forwards() == old(self).forwards(), final(self).refused() == old(self).refused(),
-            (result == Err(SendError::Closed)) == (!old(self).forwards() || !(old(self).admission() is Open)),
-            (result is Ok) == (old(self).forwards() && old(self).admission() is Open && old(self).serial() < u64::MAX),
+        ensures final(self).valid(), final(self).notifies() == old(self).notifies(), final(self).refused() == old(self).refused(),
+            (result == Err(SendError::Closed)) == (!old(self).notifies() || !(old(self).admission() is Open)),
+            (result is Ok) == (old(self).notifies() && old(self).admission() is Open && old(self).serial() < u64::MAX),
             result is Ok ==> final(self).admission() is WriteEnded
                 && final(self).pending() == old(self).pending().push(Self::queued(result->Ok_0, 0))
                 && final(self).serial() == result->Ok_0 && final(self).serial() == old(self).serial() + 1,
             result is Err ==> final(self).admission() == old(self).admission()
                 && final(self).pending() == old(self).pending() && final(self).serial() == old(self).serial(),
     {
-        if !self.forward || !matches!(self.admission, Admission::Open) {
+        if !self.notify || !matches!(self.admission, Admission::Open) {
             return Err(SendError::Closed);
         }
         self.admission = Admission::WriteEnded;
@@ -432,7 +432,7 @@ impl Sending {
 
     fn remove(&mut self, i: usize)
         requires old(self).valid(), i < old(self).pending@.len(),
-        ensures final(self).valid(), final(self).forwards() == old(self).forwards(),
+        ensures final(self).valid(), final(self).notifies() == old(self).notifies(),
             final(self).serial() == old(self).serial(), final(self).admission == old(self).admission,
             final(self).refused == old(self).refused,
             final(self).pending@ == old(self).pending@.update(i as int, old(self).pending@.last()).drop_last(),
@@ -452,7 +452,7 @@ impl Sending {
         requires old(self).valid(), i < old(self).pending@.len(),
             send.bytes <= old(self).pending@[i as int].bytes,
             send.serial == old(self).pending@[i as int].serial,
-        ensures final(self).valid(), final(self).forwards() == old(self).forwards(),
+        ensures final(self).valid(), final(self).notifies() == old(self).notifies(),
             final(self).serial() == old(self).serial(), final(self).admission == old(self).admission,
             final(self).refused == old(self).refused,
             final(self).pending@ == old(self).pending@.update(i as int, send),
@@ -466,14 +466,14 @@ impl Sending {
 
     pub(crate) fn writing(&mut self, serial: u64, range: Option<(u64, u64)>) -> (ok: bool)
         requires old(self).valid(),
-        ensures final(self).valid(), final(self).forwards() == old(self).forwards(),
+        ensures final(self).valid(), final(self).notifies() == old(self).notifies(),
             final(self).serial() == old(self).serial(), final(self).admission() == old(self).admission(),
             final(self).refused() == old(self).refused(), final(self).queued_bytes() <= old(self).queued_bytes(),
             Self::wrote(old(self).pending(), final(self).pending(), serial, range, ok),
     {
         let mut i = 0;
         while i < self.pending.len()
-            invariant self.valid(), self.serial == old(self).serial, self.forward == old(self).forward, self.admission == old(self).admission, self.refused == old(self).refused,
+            invariant self.valid(), self.serial == old(self).serial, self.notify == old(self).notify, self.admission == old(self).admission, self.refused == old(self).refused,
                 i <= self.pending@.len(), self.pending@ == old(self).pending@,
                 forall|j: int| 0 <= j < i ==> (#[trigger] self.pending@[j]).serial != serial,
             decreases self.pending@.len() - i,
@@ -497,7 +497,7 @@ impl Sending {
 
     pub(crate) fn progress(&mut self, written: u64) -> (count: usize)
         requires old(self).valid(),
-        ensures final(self).valid(), final(self).forwards() == old(self).forwards(),
+        ensures final(self).valid(), final(self).notifies() == old(self).notifies(),
             final(self).serial() == old(self).serial(), final(self).admission() == old(self).admission(),
             count == if final(self).below_resume() { old(self).refused() } else { 0 },
             final(self).refused() == old(self).refused() - count,
@@ -509,7 +509,7 @@ impl Sending {
         assert(self.pending@.skip(i as int) =~= Seq::<Send>::empty());
         assert(self.pending@.take(i as int) =~= original);
         while i != 0
-            invariant self.valid(), self.serial == old(self).serial, self.forward == old(self).forward, self.admission == old(self).admission,
+            invariant self.valid(), self.serial == old(self).serial, self.notify == old(self).notify, self.admission == old(self).admission,
                 self.refused == old(self).refused,
                 i <= self.pending@.len(), i <= original.len(),
                 self.pending@.take(i as int) == original.take(i as int),
@@ -606,6 +606,26 @@ mod tests {
         assert_eq!(sending.buffered(), 511);
         assert_eq!(sending.progress(513), 1);
         assert_eq!(sending.progress(514), 0);
+    }
+
+    #[test]
+    fn a_refusal_is_answered_once_when_the_queue_empties_next_and_never_when_it_emptied_before() {
+        let fill = || {
+            let mut sending = Sending::new(true);
+            assert!(sending.opened(false));
+            for serial in 1..=16u64 {
+                assert_eq!(sending.reserve(1 << 16, false), Ok(serial));
+                assert!(sending.writing(serial, Some(((serial - 1) << 16, serial << 16))));
+            }
+            sending
+        };
+        let mut refused_first = fill();
+        assert_eq!(refused_first.reserve(1, false), Err(SendError::Refused));
+        assert_eq!(refused_first.progress(1 << 20), 1);
+        assert_eq!(refused_first.progress(1 << 20), 0);
+        let mut emptied_first = fill();
+        assert_eq!(emptied_first.progress(1 << 20), 0);
+        assert_eq!(emptied_first.reserve(1, false), Ok(17));
     }
 
     #[test]

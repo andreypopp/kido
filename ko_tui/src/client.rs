@@ -456,7 +456,7 @@ impl Client {
             Panel::Hidden
         };
         let sidebar_width = sidebar::width(sidebar::DEFAULT_WIDTH, geometry.cols);
-        let hello = hello(geometry, panel, sidebar_width, true);
+        let hello = hello(geometry, panel, sidebar_width, true, remote.is_some());
         let model = Model::join(&mut link, hello).map_err(|error| match error {
             JoinError::Refused(message) | JoinError::Protocol(message) => message,
             JoinError::Io(error) => text(error),
@@ -1686,6 +1686,7 @@ impl Client {
             Notice::Failed { .. }
             | Notice::ClipboardRead { .. }
             | Notice::Bell(_)
+            | Notice::PageAsk { .. }
             | Notice::Notify { .. } => Ok(()),
         }
     }
@@ -2049,7 +2050,13 @@ impl Client {
     fn reconnect(&mut self, left: Duration, mut restore: Restore) -> Result<(), JoinError> {
         let mut link = Link::connect_within(&self.socket, None, &Route::Client {}, None, left)
             .map_err(|error| JoinError::Protocol(text(error)))?;
-        let mut hello = hello(self.geometry, self.panel, self.sidebar_width, self.focused);
+        let mut hello = hello(
+            self.geometry,
+            self.panel,
+            self.sidebar_width,
+            self.focused,
+            self.remote.is_some(),
+        );
         hello.selection = Some(self.model.remembered_selection());
         let rejoin = self.model.rejoin(&mut link, hello)?;
         let token = link
@@ -2261,10 +2268,12 @@ fn coalesce_drag(events: Vec<Event>) -> Vec<Event> {
     out
 }
 
-fn hello(geometry: Geometry, panel: Panel, width: usize, focused: bool) -> Hello {
+fn hello(geometry: Geometry, panel: Panel, width: usize, focused: bool, remote: bool) -> Hello {
     Hello {
-        name: "ko".to_owned(),
-        webview: false,
+        program: protocol::page_view::ClientProgram::Ko,
+        device: ko_sys::host::name().unwrap_or_default(),
+        remote,
+        webview: protocol::page_view::WebviewSupport::None,
         selection: None,
         focused,
         sizing: protocol::Sizing::Windows {

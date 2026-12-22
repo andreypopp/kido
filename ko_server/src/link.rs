@@ -2,11 +2,13 @@ use ko_pane_wire::frame::Req;
 
 use crate::client::Client;
 use crate::conn::Output;
+use crate::page_view::Side;
 use crate::runtime::exec::Session;
 use crate::state::{forward::Forward, visit_ops::Visit};
 use crate::view::View;
 use crate::ws::Ws;
 use ko_wire::ids::PaneId;
+use ko_wire::protocol::page_view::AskId;
 use vstd::prelude::*;
 
 #[derive(Debug)]
@@ -17,6 +19,7 @@ pub(crate) enum Role {
     Messages(PaneId),
     WebviewServe(PaneId),
     WebviewProxy { pane: PaneId, req: u64 },
+    Inspect { ask: AskId, side: Side },
     Exec(Session),
     Visit(Visit),
     Forward(Forward),
@@ -33,7 +36,8 @@ impl Role {
             | Role::Messages(_)
             | Role::Visit(_)
             | Role::WebviewServe(_)
-            | Role::WebviewProxy { .. } => true,
+            | Role::WebviewProxy { .. }
+            | Role::Inspect { .. } => true,
         }
     }
 }

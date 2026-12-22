@@ -78,16 +78,28 @@ public struct KoKeptSession: Codable, Equatable, Sendable {
     }
 }
 
+public enum KoProgram: Int32, Sendable {
+    case kido = 1, kidoIOS = 2
+}
+
+public enum KoWebviewSupport: Int32, Sendable {
+    case none = 0, show = 1, inspect = 2
+}
+
 public struct KoHello {
     var selection: KoKeptSession?
-    var name: String
+    var program: KoProgram
+    var device: String?
+    var remote: Bool
     var focused: Bool
     var viewport: KoSize?
-    var webview: Bool
+    var webview: KoWebviewSupport
 
-    public init(name: String = "app", focused: Bool = false, viewport: KoSize? = nil, webview: Bool = false, selection: KoKeptSession? = nil) {
+    public init(program: KoProgram = .kido, device: String? = nil, remote: Bool = false, focused: Bool = false, viewport: KoSize? = nil, webview: KoWebviewSupport = .none, selection: KoKeptSession? = nil) {
         self.selection = selection
-        self.name = name
+        self.program = program
+        self.device = device
+        self.remote = remote
         self.focused = focused
         self.viewport = viewport
         self.webview = webview
@@ -226,18 +238,18 @@ private final class UploadReader: @unchecked Sendable {
 
     public init(endpoint: KoEndpoint, hello: KoHello = KoHello(), fetches: Int = 8, sink: @escaping (KoEvent) -> Void) throws {
         self.sink = sink
-        rendersWebview = hello.webview
+        rendersWebview = hello.webview != .none
         imageFetches.maxConcurrentOperationCount = fetches
         imageFetches.qualityOfService = .utility
         let user = Unmanaged.passRetained(self)
         var pointer: OpaquePointer?
         let signer = endpoint.signer
         let code = endpoint.withEndpoint(signer: signer) { endpoint in
-            hello.name.withCString { name in
+            (hello.device ?? "").withCString { device in
                 (hello.selection?.idSpace.description ?? "").withCString { idSpace in
                     (hello.selection?.session.description ?? "").withCString { session in
                         withUnsafePointer(to: ko_kept_session(id_space: idSpace, session: session)) { selection in
-                            var greeting = ko_hello(cols: UInt16(hello.viewport?.cols ?? 80), rows: UInt16(hello.viewport?.rows ?? 24), focused: hello.focused, sizes_windows: hello.viewport != nil, webview: hello.webview, name: name, selection: hello.selection == nil ? nil : selection)
+                            var greeting = ko_hello(cols: UInt16(hello.viewport?.cols ?? 80), rows: UInt16(hello.viewport?.rows ?? 24), focused: hello.focused, sizes_windows: hello.viewport != nil, remote: hello.remote, program: hello.program.rawValue, webview: hello.webview.rawValue, device: hello.device == nil ? nil : device, selection: hello.selection == nil ? nil : selection)
                             return ko_client_connect(endpoint, .main, { user, event in
                                 let client = Unmanaged<KoClient>.fromOpaque(user!).takeUnretainedValue()
                                 let event = event!.pointee
@@ -355,6 +367,8 @@ private final class UploadReader: @unchecked Sendable {
             let read = event.clipboard_read
             guard let pane = PaneID(ko: String(cString: read.pane)) else { break }
             sink(.clipboardRead(KoClipboardRead(pane: pane, id: read.id, mimes: (0..<read.count).map { String(cString: read.mimes![$0]!) }, list: read.list)))
+        case KO_EVENT_PAGE_ASK:
+            break
         case KO_EVENT_ALERT:
             let alert = event.alert
             guard alert.kind == KO_ALERT_PROGRAM_FAILED, let body = alert.body else { break }
@@ -681,7 +695,7 @@ private func webviewPath(_ url: URL) throws -> String {
             let socket = Unmanaged<KoWebviewSocket>.fromOpaque(user!).takeUnretainedValue()
             let text = reason.map { String(cString: $0) } ?? ""
             MainActor.assumeIsolated { socket.cancel(); socket.ended(code, text, result == KO_OK) }
-        }, user: Unmanaged.passUnretained(self).toOpaque())
+        }, drained: nil, user: Unmanaged.passUnretained(self).toOpaque())
         handle = try client.webviewWebSocket(pane: pane, path: webviewPath(url), callbacks: &callbacks)
     }
 
