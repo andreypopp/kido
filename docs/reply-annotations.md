@@ -1,11 +1,12 @@
 # Reply annotations
 
-A pi extension can annotate a reply of the agent: it marks spans of
-the reply's text with a type and that type's data, for example a
+A pi extension can annotate a Markdown text of the agent: it marks spans of
+the text with a type and that type's data, for example a
 question with its options. koa's page renders the annotation types it
 knows and ignores the rest. This document is the contract between a
 producer (any pi extension) and the consumer (koa). A producer reads
-this document and writes the entry; it imports nothing from Kido.
+this document; it imports nothing from Kido. It writes an entry for
+each text reply, and it answers the function for any other text.
 The first producer is `pi-infer-questions`.
 
 ## The entry
@@ -39,9 +40,7 @@ changes, the producer and the consumer change together.
   gives an extension no entry id at `message_end`, and `get_messages`
   carries no entry ids, so the message's own field is the key.
 - `block` is the index of the text block in the message's `content`,
-  among all content blocks (text, thinking and tool calls). In a koa
-  root session, `block` can also index a `post_message` tool call: the
-  text is then the call's `message` argument ("Posts" below).
+  among all content blocks (text, thinking and tool calls).
 - `length` is the length of the text block in Unicode code points, as
   pi stores it, untrimmed. A consumer whose block has another length
   drops the whole entry: the annotation is stale or belongs to another
@@ -53,40 +52,38 @@ whose annotations are all dropped is not accepted and replaces
 nothing. A reply with several text
 blocks gets one entry for each block that has annotations.
 
-## Posts
+## The function
 
-A koa root agent talks to the user through `post_message(topic,
-message)` calls, and its plain text is not a message. So that a
-producer can annotate a post without knowledge of koa's tools, koa
-emits one event on `pi.events` for each post:
+A program can also ask for the annotations of a text that is not a
+reply. It emits one event on `pi.events`:
 
-    channel: "koa:post"
-    data: { reply: { at: number; block: number; length: number };
-            markdown: string }
+    channel: "annotate-markdown"
+    data: { markdown: string;
+            answer(annotations: Promise<Annotation[]>): void }
 
-`reply` is the reply key above, with `block` the index of the
-`post_message` call; `markdown` is the call's `message` argument. koa
-emits it at the end of the turn, once for each call that ran with no
-error. It emits nothing on a replay: a producer finds the posts of a
-loaded session in the branch, as the `message` argument of each
-`post_message` tool call. The message of a post usually has the stop
-reason `toolUse`. A producer treats `markdown` as the text of a text
-block and writes the same entry. The ranges below are offsets into
-`markdown`.
+A producer calls `answer` at once, in its handler, with a promise of
+the annotations of `markdown`. The promise rejects when the analysis
+fails; the caller handles that. The producer appends no entry and does
+not know what the text is. Without a producer, nothing calls `answer`,
+so the caller never waits for it.
+
+koa asks for each post of a root agent (`post_message`) and stores the
+answer itself ([design-koa.md](design-koa.md#reply-annotations)).
 
 ## Ranges
 
-A range is `[start, end)` in Unicode code-point offsets into the text
-block's Markdown source, as pi stores it, untrimmed. Code points, not
+A range is `[start, end)` in Unicode code-point offsets into the
+Markdown source: the text block as pi stores it, or the function's
+`markdown`, untrimmed. Code points, not
 UTF-16 units, because the producer is not necessarily JavaScript. A
 consumer converts once at its edge.
 
-A consumer drops a span that is reversed, that is out of the block's
+A consumer drops a span that is reversed, that is out of the text's
 range, or, for an option, that is not inside its question's range. It
 also drops a question that overlaps a question that starts earlier in
 the text, and an option that overlaps an earlier option of its
 question, so the spans that it renders are disjoint. It keeps the other
-spans of the same entry.
+spans of the same text.
 
 The producer guarantees that a range boundary falls on a character of
 the text, never inside a Markdown delimiter run (`**`, `` ` ``) or a

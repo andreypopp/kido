@@ -23,11 +23,18 @@ import { mintId, contentText, utf8Prefix, isRecord, errorText, cleanLine, type C
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
-function decodeAnnotation(entry: SessionEntry): { at: number; reply: { at: number; block: number; length: number }; annotations: unknown[] } | undefined {
-  if (entry.type !== 'custom' || entry.customType !== 'reply-annotations' || !isRecord(entry.data)) return;
-  const { reply, annotations } = entry.data, at = Date.parse(entry.timestamp);
-  if (!Number.isFinite(at) || !isRecord(reply) || typeof reply.at !== 'number' || !Number.isFinite(reply.at) || typeof reply.block !== 'number' || !Number.isSafeInteger(reply.block) || reply.block < 0 || typeof reply.length !== 'number' || !Number.isSafeInteger(reply.length) || reply.length < 0 || !Array.isArray(annotations)) return;
-  return { at, reply: { at: reply.at, block: reply.block, length: reply.length }, annotations };
+export const POST_ANNOTATIONS = 'koa.annotations';
+type AnnotationTarget = { type: 'text'; at: number; block: number; length: number } | { type: 'post'; call: string };
+function decodeAnnotation(entry: SessionEntry): { at: number; target: AnnotationTarget; annotations: unknown[] } | undefined {
+  if (entry.type !== 'custom' || !isRecord(entry.data)) return;
+  const { reply, call, annotations } = entry.data, at = Date.parse(entry.timestamp);
+  if (!Number.isFinite(at) || !Array.isArray(annotations)) return;
+  switch (entry.customType) {
+    case POST_ANNOTATIONS: return typeof call === 'string' ? { at, target: { type: 'post', call }, annotations } : undefined;
+    case 'reply-annotations':
+      if (!isRecord(reply) || typeof reply.at !== 'number' || !Number.isFinite(reply.at) || typeof reply.block !== 'number' || !Number.isSafeInteger(reply.block) || reply.block < 0 || typeof reply.length !== 'number' || !Number.isSafeInteger(reply.length) || reply.length < 0) return;
+      return { at, target: { type: 'text', at: reply.at, block: reply.block, length: reply.length }, annotations };
+  }
 }
 
 const MAX_WEBVIEW_WINDOW_MESSAGES = 100;
@@ -493,7 +500,8 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
         const topic = stored?.topic ?? (ref?.type === 'known' ? ref.topic : undefined);
         if (topic) {
           next.post = { type: 'topic', topic };
-          if (typeof block.arguments.message === 'string' && (!replayCalls || replayCalls.has(block.id) && stored)) post(block.id, topic, block.arguments.message, stored?.at ?? posts.get(block.id)?.at ?? postStarts.get(block.id) ?? Date.now());
+          const text = stored?.message ?? block.arguments.message;
+          if (typeof text === 'string' && (!replayCalls || replayCalls.has(block.id) && stored)) post(block.id, topic, text, stored?.at ?? posts.get(block.id)?.at ?? postStarts.get(block.id) ?? Date.now());
         } else if (typeof block.arguments.topic === 'string') next.post = { type: 'name', name: cleanLine(block.arguments.topic, MAX_WEBVIEW_ARGS_BYTES) };
       }
       return [next];
@@ -712,13 +720,13 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     const decoded = decodeAnnotation(entry);
     if (!decoded) return;
     flush(notify);
-    const { reply, at } = decoded;
-    const target = items.findLast(item => item.kind === 'assistant' && !item.post && item.at === reply.at);
-    if (target?.kind !== 'assistant') return;
-    const block = target.blocks[reply.block];
-    const post = block?.type === 'tool' && block.name === 'post_message' ? posts.get(block.id) : undefined;
-    const text = post ? post.blocks[0] : block;
-    if (text?.type !== 'text' || Array.from(text.text).length !== reply.length) return;
+    const { target, at } = decoded;
+    const item = target.type === 'post' ? posts.get(target.call) : items.findLast(item => item.kind === 'assistant' && !item.post && item.at === target.at);
+    if (item?.kind !== 'assistant') return;
+    const block = target.type === 'post' ? 0 : target.block, text = item.blocks[block];
+    if (text?.type !== 'text') return;
+    const length = Array.from(text.text).length;
+    if (target.type === 'text' && target.length !== length) return;
     const span = (value: unknown, start: number, end: number): value is [number, number] => Array.isArray(value) && value.length === 2 && value.every(Number.isSafeInteger) && value[0] >= start && value[0] < value[1] && value[1] <= end;
     const disjoint = <T>(spans: T[], range: (value: T) => [number, number]): T[] => {
       let end = 0;
@@ -729,7 +737,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       });
     };
     const annotations = disjoint(decoded.annotations.flatMap((value): Annotation[] => {
-      if (!isRecord(value) || value.type !== 'question' || !span(value.range, 0, reply.length)) return [];
+      if (!isRecord(value) || value.type !== 'question' || !span(value.range, 0, length)) return [];
       const range = value.range;
       switch (value.kind) {
         case 'choice':
@@ -740,9 +748,9 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       }
     }), value => value.range);
     if (!annotations.length) return;
-    const item: Item = { kind: 'annotations', seq: items.length, revision: 0, at, final: true, reply: { seq: post?.seq ?? target.seq, block: post ? 0 : reply.block }, annotations };
-    items.push(item);
-    if (notify) publish(item);
+    const added: Item = { kind: 'annotations', seq: items.length, revision: 0, at, final: true, reply: { seq: item.seq, block }, annotations };
+    items.push(added);
+    if (notify) publish(added);
     if (notify) flush();
   };
   type Saved = { type: 'annotation'; at: number; entry: SessionEntry } | { type: 'message'; message: AgentMessage } | { type: 'post'; at: number; call: string; message: string };

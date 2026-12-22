@@ -2543,13 +2543,22 @@ transcript.
 
 ### Reply annotations
 
-Annotations arrive as custom session entries. The transcript validates
+A text reply's annotations arrive as custom session entries of the
+producer. For a post, koa asks: `post_message` emits
+`annotate-markdown` with the post's text after the post is made, and
+does not wait. The view stores the answer as a `koa.annotations` entry
+with the call id of the post, so a move or a merge of the topic does not
+change it, and a post that a script makes needs no block of its own.
+The view drops an answer that comes after the session changed or after
+the branch lost the post. No producer, a failure or a dropped answer
+means a post with no controls; koa's log has the failure. The
+transcript validates
 them against the active branch and projected reply, and drops invalid
 or stale spans. Annotations are separate final items, so a reply
 stays final when an annotation comes; the stage puts the newest on
 its `text` row. The page uses the newest annotation for a reply block.
-An annotation whose block is a `post_message` call belongs to that
-call's post item, and its length is checked against the post's text.
+The two entries differ only in how they name their text; one path
+validates the spans.
 The producer contract remains in
 [reply-annotations.md](reply-annotations.md).
 
@@ -3060,9 +3069,8 @@ too, in the form of the context's line. A turn that ends with text
 and no post shows only its `output` step; the page adds no hint, and
 the hidden reminder of "The agent's posts" is the one nudge. A
 post gets the question controls of `pi-infer-questions` as a reply
-does: koa's `koa:post` event gives the post's text to the producer,
-and an annotation whose block is the `post_message` call applies to
-the post ([reply-annotations.md](reply-annotations.md#posts)).
+does: koa asks the producer for the annotations of the post's text and
+stores them under the post's call id ("Reply annotations").
 
 ### The agent's view of topics
 
@@ -3729,11 +3737,11 @@ Discovery trusts ko's classified koa-agent status, not a stale variable
 on a shell. Resume liveness also checks a live pane's held session id,
 since a starting root can be absent from status.
 
-The root's `koa:post` event is the one hook that koa offers to other
-extensions: a post is a tool call, so an extension that reads the
-model's text, such as `pi-infer-questions`, does not see it
-otherwise. The contract is in
-[reply-annotations.md](reply-annotations.md#posts).
+The root's `annotate-markdown` event is the one request that koa makes
+of other extensions: a post is a tool call, so an extension that reads
+the model's text, such as `pi-infer-questions`, does not see it. The
+contract is in
+[reply-annotations.md](reply-annotations.md#the-function).
 
 The ko skill is a text import of the bundle; koa writes it to
 `skills/ko/SKILL.md` in its own temporary directory, which goes at

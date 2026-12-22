@@ -4,7 +4,7 @@ import { newTopicId, parseTopicName, normalizeTopicName, relationWords, type Age
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { transcript, appendBashOutput } from "./koa-transcript.ts";
+import { transcript, appendBashOutput, POST_ANNOTATIONS } from "./koa-transcript.ts";
 import { attachments } from "./koa-attach.ts";
 import { prompts } from "./koa-queue.ts";
 import { later } from "./koa-timer.ts";
@@ -591,6 +591,13 @@ export function createView(options: ViewOptions) {
       if (line) { lastText = line; status(root.value, line); }
       publish();
       return `Posted to ${made ? 'new topic' : 'topic'} ${topic}: ${row?.name ?? 'New topic'}${restored ? ' (restored from the archive)' : ''}.`;
+    },
+    annotatePost(call: string, answer: Promise<unknown>) {
+      const owner = options.agent().session;
+      background(answer.then(annotations => {
+        if (!Array.isArray(annotations) || !annotations.length || stopping() || options.agent().session !== owner || !postMessage(topics, call)) return;
+        appendTopic(POST_ANNOTATIONS, { call, annotations });
+      }));
     },
     prepareCommand(topic: TopicId, command: string) {
       ensureTopic(topic);

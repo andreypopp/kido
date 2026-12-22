@@ -2054,22 +2054,17 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
     pi.on('tool_execution_start', ({ toolName }) => {
       if (toolName === 'post_message' && userReply === 'needed') userReply = 'posted';
     });
-    pi.on('turn_end', ({ message, toolResults }) => {
-      if (message.role !== 'assistant') return;
-      for (const [block, call] of message.content.entries()) {
-        if (call.type !== 'toolCall' || call.name !== 'post_message') continue;
-        if (typeof call.arguments.message !== 'string' || !toolResults.some(result => result.toolCallId === call.id && result.isError === false)) continue;
-        const markdown = call.arguments.message;
-        pi.events.emit('koa:post', { reply: { at: message.timestamp, block, length: Array.from(markdown).length }, markdown });
-      }
-    });
     pi.registerTool({
       name: 'post_message', label: 'Post Message',
       description: 'Post a message to the user in a topic. Give its ID or name; a new name makes a topic. A post into an archived topic restores it. A post does not end the turn.',
       parameters: Type.Object({ topic: Type.String({ description: 'The topic ID or name. A new name makes a topic.' }), message: Type.String({ description: 'The message to the user. Must not be empty.' }) }, { additionalProperties: false }),
       async execute(call, params) {
-        try { return reply(host.self.view.post(call, params.topic, params.message)); }
+        const { view } = host.self;
+        let posted: string;
+        try { posted = view.post(call, params.topic, params.message); }
         catch (error) { return { ...reply(errorText(error)), isError: true }; }
+        view.background((async () => pi.events.emit('annotate-markdown', { markdown: params.message, answer: (annotations: Promise<unknown>) => view.annotatePost(call, annotations) }))());
+        return reply(posted);
       },
     });
     pi.registerTool({

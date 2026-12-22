@@ -125,7 +125,7 @@ test('scoped windows agree with the batch projection after seeded topic edits', 
             const postedTo = ids[pick(ids.length)], stored = parseTopicId(postedTo); assert.ok(stored);
             append({ type: 'custom', customType: MESSAGE, data: { type: 'post', call, topic: stored, at } });
             compareWindows(view, topics, ids); view.post(call, stored, args.message, at);
-            append({ type: 'custom', customType: 'reply-annotations', data: { reply: { at, block: 0, length: 5 }, annotations: [{ type: 'question', kind: 'open', range: [0, 5] }] } });
+            append({ type: 'custom', customType: 'koa.annotations', data: { call, annotations: [{ type: 'question', kind: 'open', range: [0, 5] }] } });
             const annotation = entries.at(-1); if (annotation) view.annotation(annotation);
             edit(stored, { type: 'archive', archived: true }); compareWindows(view, topics, ids);
             edit(stored, { type: 'archive', archived: false }); compareWindows(view, topics, ids);
@@ -371,7 +371,7 @@ test('counted wide rows set the cut but do not trim an own reply', t => {
   user(4, undefined, [{ type: 'image', data: 'eA==', mimeType: 'image/png' }]);
   for (let i = 0; i < 99; i++) user(i + 5);
   for (let i = 0; i < 50; i++) view.notify('Discarded wide stretch', 'info');
-  view.annotation({ type: 'custom', id: 'reply', parentId: null, timestamp: new Date(500).toISOString(), customType: 'reply-annotations', data: { reply: { at: 2, block: 0, length: 10 }, annotations: [{ type: 'question', kind: 'open', range: [0, 10] }] } });
+  view.annotation({ type: 'custom', id: 'reply', parentId: null, timestamp: new Date(500).toISOString(), customType: 'koa.annotations', data: { call: 'post', annotations: [{ type: 'question', kind: 'open', range: [0, 10] }] } });
   const atReply = view.items().length;
   user(501, B);
   const feed = openRows(view, topics); t.after(feed.close);
@@ -398,7 +398,7 @@ test('a non-primary topic pages past a gap of counted wide rows', t => {
   entry(MESSAGE, { type: 'post', call: 'post', topic: B, at: 2 }); view.post('post', B, 'Older', 2);
   view.toolDone('post', [], false, 3);
   for (let at = 4; at < 106; at++) user(at, 'Session-wide');
-  view.annotation({ type: 'custom', id: 'reply', parentId: null, timestamp: new Date(106).toISOString(), customType: 'reply-annotations', data: { reply: { at: 2, block: 0, length: 5 }, annotations: [{ type: 'question', kind: 'open', range: [0, 5] }] } });
+  view.annotation({ type: 'custom', id: 'reply', parentId: null, timestamp: new Date(106).toISOString(), customType: 'koa.annotations', data: { call: 'post', annotations: [{ type: 'question', kind: 'open', range: [0, 5] }] } });
   const before = view.items().length;
   user(107, 'Newer', B);
   const feed = openRows(view, topics); t.after(feed.close);
@@ -1160,13 +1160,13 @@ test('stored bash facts survive live conversion and authoritative rebuild', t =>
 
 test('post question annotations select the post topic live and after rebuild', t => {
   const topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
-  const message = { ...assistant(''), stopReason: 'toolUse' as const, content: [{ type: 'text' as const, text: 'Hidden output' }, { type: 'toolCall' as const, id: 'post', name: 'post_message', arguments: { topic, message: 'Proceed?😀' } }] };
+  const message = { ...assistant(''), stopReason: 'toolUse' as const, content: [{ type: 'text' as const, text: 'Hidden output' }, { type: 'toolCall' as const, id: 'post', name: 'post_message', arguments: { topic, message: 'Original argument' } }] };
   const entries: SessionEntry[] = [
     { type: 'custom', id: 'topic', parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } },
     { type: 'message', id: 'assistant', parentId: 'topic', timestamp: new Date(123).toISOString(), message },
-    { type: 'custom', id: 'post', parentId: 'assistant', timestamp: new Date(124).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic, at: 123 } },
+    { type: 'custom', id: 'post', parentId: 'assistant', timestamp: new Date(124).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic, at: 123, message: 'Proceed?😀' } },
     { type: 'message', id: 'result', parentId: 'post', timestamp: new Date(125).toISOString(), message: { role: 'toolResult', toolCallId: 'post', toolName: 'post_message', content: [{ type: 'text', text: 'Posted' }], isError: false, timestamp: 125 } },
-    { type: 'custom', id: 'annotation', parentId: 'result', timestamp: new Date(126).toISOString(), customType: 'reply-annotations', data: { reply: { at: 123, block: 1, length: 9 }, annotations: [{ type: 'question', kind: 'yes_no', range: [0, 8] }] } },
+    { type: 'custom', id: 'annotation', parentId: 'result', timestamp: new Date(126).toISOString(), customType: 'koa.annotations', data: { call: 'post', annotations: [{ type: 'question', kind: 'yes_no', range: [0, 8] }, { type: 'question', kind: 'open', range: [8, 10] }] } },
   ];
   const topics = foldTopics(entries), view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1, topics: () => topics });
   t.after(() => view.close());
@@ -1187,6 +1187,39 @@ test('post question annotations select the post topic live and after rebuild', t
   const live = project();
   view.rebuild(entries, 'session');
   assert.deepEqual(project(), live);
+});
+
+test('post annotations select one of the posts of a script, and an unknown or failed call makes none', t => {
+  const topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
+  const message: ReturnType<typeof assistant> = { ...assistant(''), stopReason: 'toolUse', content: [
+    { type: 'toolCall', id: 'script', name: 'codemode', arguments: {} },
+    { type: 'toolCall', id: 'failed', name: 'post_message', arguments: { topic, message: 'Proceed?' } },
+  ] };
+  const custom = (at: number, customType: string, data: unknown) => ({ type: 'custom' as const, id: `entry-${at}`, parentId: at === 1 ? null : `entry-${at - 1}`, timestamp: new Date(at).toISOString(), customType, data });
+  const failed = { role: 'toolResult' as const, toolCallId: 'failed', toolName: 'post_message', content: [], isError: true, timestamp: 5 };
+  const annotations = [{ type: 'question', kind: 'yes_no', range: [0, 8] }];
+  const entries: SessionEntry[] = [
+    custom(1, TOPIC, { topic, change: { type: 'made' } }),
+    { type: 'message', id: 'entry-2', parentId: 'entry-1', timestamp: new Date(2).toISOString(), message: { ...message, timestamp: 2 } },
+    custom(3, MESSAGE, { type: 'post', call: 'script/1', topic, at: 3, message: 'Continue?' }),
+    custom(4, MESSAGE, { type: 'post', call: 'script/2', topic, at: 4, message: 'Proceed?' }),
+    { type: 'message', id: 'entry-5', parentId: 'entry-4', timestamp: new Date(5).toISOString(), message: failed },
+    ...['script/2', 'script/3', 'failed'].map((call, index) => custom(6 + index, 'koa.annotations', { call, annotations })),
+  ];
+  const topics = foldTopics(entries), view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1, topics: () => topics });
+  t.after(() => view.close());
+  view.message({ ...message, timestamp: 2 }, 'end');
+  view.post('script/1', topic, 'Continue?', 3); view.post('script/2', topic, 'Proceed?', 4);
+  view.message(failed, 'end');
+  for (const entry of entries.slice(5)) view.appendEntry(entry);
+  const check = () => {
+    assert.equal(view.items().filter(item => item.kind === 'annotations').length, 1);
+    const list = rowsSnapshot(view, topics).lists.find(list => list.scope.type === 'topic' && list.scope.topic === topic);
+    assert.deepEqual(list?.rows.flatMap(row => row.kind === 'text' ? [[row.text, row.annotations]] : []), [['Continue?', []], ['Proceed?', annotations]]);
+  };
+  check();
+  view.rebuild(entries, 'session');
+  check();
 });
 
 test('reply annotations resolve live and after replay and validate code points', t => {
