@@ -1235,7 +1235,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 NSLog("Band risk %@ fullscreen=%@: strip=%.1f, item=%.1f, band=%@", hex, String(fullscreen), stripHeight, tabs.bounds.height, NSStringFromRect(band))
                 let image = NSImage(size: crop.size)
                 image.addRepresentation(bitmap)
-                if let failure = verifySnapshot(of: image, as: .pixels, named: "\(hex)-\(fullscreen ? "fullscreen" : "windowed")", record: false) { XCTFail(failure) }
+                checkSnapshot { verifySnapshot(of: image, as: .pixels, named: "\(hex)-\(fullscreen ? "fullscreen" : "windowed")", record: $0) }
             }
             let exited = expectation(description: "fullscreen exited")
             let observer = NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: owner.window, queue: .main) { _ in exited.fulfill() }

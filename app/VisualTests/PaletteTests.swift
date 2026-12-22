@@ -55,7 +55,7 @@ import PaneGeometry
             }
             panel.appearance = palette.appearance
             palette.layoutSubtreeIfNeeded()
-            if let failure = verifySnapshot(of: palette, as: .pixels, named: dark ? "dark" : "light", record: false, file: file, testName: testName) { XCTFail(failure) }
+            checkSnapshot { verifySnapshot(of: palette, as: .pixels, named: dark ? "dark" : "light", record: $0, file: file, testName: testName) }
         }
     }
 
