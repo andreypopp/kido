@@ -532,7 +532,7 @@ delegates as its brief says and does not write code.
   and a `message_agent` that revives an ended agent keep the model
   and thinking level of the saved session; name a model only to
   change it.
-  - A manager: `claude-bridge/claude-opus-5-5`.
+  - A manager: `claude-bridge/claude-opus-5-6`.
   - An implementer, a builder, and investigation or reproduction
     work: `openai-codex/gpt-6.2-sol:low`.
   - Every reviewer (the four simplify reviewers, the correctness
@@ -567,7 +567,7 @@ delegates as its brief says and does not write code.
     `scripts/checks.sh`, `ko-test` or the full visual stage; CI runs
     the rest.
   - The MVP track, only when the user asks for it by name: one
-    implementer on `claude-bridge/claude-opus-5-5` writes the code in
+    implementer on `claude-bridge/claude-opus-5-6` writes the code in
     its own worktree, with no tests, no reviewers and no manager,
     runs one smoke test of the real flow and tells the user how to
     try it. An MVP is never merged. The user can promote it to a
