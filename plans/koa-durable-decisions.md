@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 05:56.
+Last change: 2026-12-23, 05:59.
 
 ## Your decisions
 
@@ -462,6 +462,7 @@ used any more.
 | 50. When a send fails without an answer from koa and you send the same text again, koa runs it once. Today it can run twice. With files there is a limit: after koa moved or crashed, the files are gone. The second try then gives an error, or goes with the text only | koa can have the prompt although the page got no answer | Give each try a new id | Easy |
 | 51. When the disk has less than 4 MiB free while a command runs, a normal end of the command counts as failed, with "output can be missing" and its exit code. koa does not stop the command | The command writes its log itself, so koa cannot see that a write failed. It sees only the free space | Send the output through koa with a pipe. koa then sees each failed write, but a command that outlives koa would block or die | Medium |
 | 53. A new session that nobody used leaves a file of about 170 KB. It is not in the session list, and `--continue` does not open it. Used means a message, a `!` command, a job, a topic, a name or a waiting input | koa makes the file at the start, and a pane that ko brings back names it | Delete the file when koa closes | Easy |
+| 58. At a start koa shows the chat before it loads the plugins. In a large session it can then accept a prompt up to about 0.2 seconds later. This is a choice between two orders in `koa-durable`, not a comparison with today's koa | You can read the chat 0.5 to 0.6 seconds earlier: after about 0.8 and not 1.3 seconds in a small session, and after 0.9 and not 1.5 seconds in one of 80 MB. Measured with an HTTP client, not in Kido.app | Load the plugins first and then show the chat | Easy: no stored data depends on it |
 
 More on 36:
 

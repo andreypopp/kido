@@ -304,7 +304,8 @@ that a listener can rely on:
 - `append` with text for the model starts no run. In a run the text waits
   for the next step, so a tool never waits for it.
 
-**The order of an open.** The extensions bind, the Harness opens, the
+**The order of an open.** After the plugins are loaded ("Binding and
+readiness"), the extensions bind, the Harness opens, the
 tree decides about work from another place (`opened`, "A session in
 another place"), the extensions start (`session_start`), and then the
 tree connects the view, the agent part and the jobs. No model request and no tool starts before
@@ -345,9 +346,8 @@ model that end at the output limit in a tool call are asked again with
 an error for each call, as in pi; the third ends the run with a notice.
 
 **A run that ends without an answer says why.** `agent_settled` has the
-reason as text for the user. The view adds it as a line in the topic of
-the newest input, but only when no answer with the error and no card of a
-compaction shows it. A parent gets the same text as the report of its
+reason as text for the user, and the view shows it once ("Transcript
+model"). A parent gets the same text as the report of its
 subagent. An abort and a reset are no failure.
 
 **A failed automatic compaction does not end the run,** as in pi. Durable
@@ -381,6 +381,14 @@ then apply.
   and withdraws nothing,** because a report that a Stop withdrew could
   not be sent again: the same id gives the old, withdrawn input. After
   the abort the session starts a run for what still waits.
+- **A message that interrupts is stored first,** and then the present run
+  or manual compaction ends (`submit` with `aborts`). In the other order
+  an exit between the two would end the work and lose the message. The
+  abort is the next commit, so the run that ends cannot take the message.
+  koa notes what works before it stores the message. So a duplicate ends
+  nothing, and neither does the message end a run that starts after it. A
+  compaction that starts in the same moment can miss the abort; the
+  message then gets its answer after it.
 - `withdraw` takes back named inputs and returns them with the text as it
   was typed. The page's Stop calls it for the prompts of its topic before
   the abort ("Composer, commands and queue").
@@ -449,14 +457,27 @@ first request.
 
 ### Binding and readiness
 
-The HTTP server and the view exist before the session opens. The tree
-connects the view after the extensions started, but the view already
-takes their dialogs and notices, so a `session_start` handler can ask a
-dialog.
+The HTTP server and the view exist before the session opens. The root
+then opens in this order (`openRoot` and `openAgent` in
+`koa/koa-agents.ts`):
 
-The root shows the rows of its session before the plugins load
-(`view.show(store)` in `openAgent`, `koa/koa-agents.ts`); nothing runs
-before the plugins are bound. The load of the plugins blocks the event
+1. The view shows the rows of the session file (`view.show(store)`), and
+   koa waits a short time for the page. The user can read the chat while
+   the slow part runs.
+2. The trust of the directory, and then the load of the plugins.
+3. "The order of an open". The tree connects the view (`view.attach`)
+   after the extensions started, and the life is then `ready`. The view
+   takes the dialogs and notices of the extensions before that, so a
+   `session_start` handler can ask a dialog.
+4. The subagents that have not ended, and then `resume()` ("Reload,
+   restart and failure").
+
+No request and no tool runs before the plugins are bound, because a
+plugin can be a guard. A switch of session has the same steps, without
+the wait for the page. A subagent has no first step: its rows come with
+`attach`.
+
+The load of the plugins blocks the event
 loop, so at a start or a reload of the program koa waits before it: at
 most 250 ms for the first request of the page, and, when that came, at
 most 1 s until the page's first rows are written. A hidden pane sends no
@@ -491,7 +512,10 @@ still does not resolve fails the agent with pi's error.
 
 The dialogs, notices, statuses
 and editor text of an extension go to the page
-(`dialogApi` in `koa/koa-view.ts`). Custom components reject, and theme
+(`dialogApi` in `koa/koa-view.ts`). After a change of the session, the
+old extension context can open no dialog and set no status or editor
+text. Its notices still show, because they can tell what went wrong.
+Custom components reject, and theme
 switching reports that it is unsupported. The mode of the context is
 `rpc`. Loader and extension-handler errors become notices.
 
@@ -616,7 +640,11 @@ page shows it above the composer: it is about koa and not about the talk,
 so it gets no row, with a topic or without one. For this the call of the
 command waits until the check is good, for at most 25 s. The notice of a
 wait for a dialog is such an answer too. What koa has to say after the
-answer is a notice row, because the call has ended.
+answer is a notice row, because the call has ended. The row has the send
+id of the command. When the answer had no text, the page also shows the
+text of such a row above the composer. It does not have the text of a row
+in a folded run, so it then says that the command has a message in the
+work of this chat.
 
 The id of the new host is a hash of the installed build, the settings,
 `mcp.json`, `models.json` and the files of the extensions (`reloadId` in
@@ -1369,6 +1397,26 @@ new build of the index load again, with a new epoch. A load keeps the
 items that are only in memory: notices, and an answer that still
 streams.
 
+The rows need only the file, not the session. `show(store)` loads them
+and gives the page its one reset. `attach(session)` of the same store
+then adds the events of the session and applies the entries that were
+stored between the two, with no second reset. An `attach` with no
+`show` before it does both steps.
+
+What the page keeps when the session goes:
+
+- **A switch:** the rows, the topics and the unread counts of the old
+  session, until the rows of the next one are there. When the switch
+  fails before that, they go, because the failed view does not belong
+  to the old session.
+- **A session that does not open** after its rows were shown: these
+  rows stay, so the user can still read them. A request for older rows
+  is then an error.
+- **An end after which the work continues** ("Reload, restart and
+  failure"): everything. The state with the life `reloading` is the
+  last record that a connected page gets, so the close of the tree
+  cannot clear the page. The next process sends the rest.
+
 An answer streams from the events and gets its row at its `entry`
 event, which names the same message object. A user's message, a custom
 message and a `!` command show only from their entry. The sidebar line
@@ -1504,7 +1552,19 @@ Notifications and command outcomes have no entry, so they live only in
 memory. A new load of the same session keeps them; another
 session drops them. A completed compaction replaces its running
 outcome at the same position with the saved summary. It does not
-load the transcript again, so scroll anchors remain valid.
+load the transcript again, so scroll anchors remain valid. When an
+entry was stored after the running outcome, as with a prompt in a
+manual compaction, the summary stands at the place of its own entry
+instead, as after a load.
+
+A run that fails has the status `error`, and one notice gives the
+reason, in the topic of the newest input. There is no notice when the
+page shows the reason already: on the errored answer after that input,
+or on the card of the compaction that ended the run. The view reads
+the answer from the rows and not from the events, because a run can
+end while its session opens, and then only the end of the run arrives.
+When the run worked before it failed, the reason is a step of that run.
+A folded run then shows only that it failed.
 
 Each load makes a new epoch. Within an epoch, every published
 change of an item increments its revision; the stage reads the
@@ -1918,7 +1978,9 @@ from the prompt request. The id is the id of the input in the queue and
 is stored in the entry ("The queue of the session"), so it binds the
 send, never its text, place or time. The view keeps the waiting row
 until the row of the entry is there, so no frame shows the message
-twice or not at all.
+twice or not at all. A prompt with no send id, such as one of an
+extension or the task of a subagent, has no waiting row and shows only
+from its entry.
 
 A send can fail with no answer of koa, which can have the prompt. The
 page then puts the text back and keeps the id with the draft
@@ -2935,8 +2997,10 @@ The file limit is the attachment limit.
 
 `koa/koa-image.ts` recognizes image bytes; a claimed MIME type is not
 trusted. Transcript images go to private files and the feed carries
-references, not base64. All session images are retained without an
-eviction budget; the cost is temporary disk. URLs include epoch and
+references, not base64. The images of a session have no eviction
+budget; the cost is temporary disk. They go when the view loads another
+session. When an image cannot be written, only the request for that
+image fails. URLs include epoch and
 image revision because WebKit can retain decoded pixels for a URL
 despite cache headers. Closed tool steps do not create image elements
 until opened.
