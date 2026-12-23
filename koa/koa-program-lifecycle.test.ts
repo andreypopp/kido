@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ofType } from "./koa-agent-fixture.ts";
 import { realFixture, writeSession } from "./koa-program-fixture.ts";
+import { waitRunStep } from './testdata/row-assertions.ts';
 
 import { share } from './koa-build-fixture.ts';
 
@@ -112,11 +113,11 @@ test('a missing session file leaves a failed page and Start again retries it', {
   assert.equal((await app.until(ofType('state', record => record.life.type === 'ready'), cursor)).sessionFile, named);
 });
 
-test('a start that cannot write its temporary files can start again, and a call after a failed start gives the reason', { timeout: 20000 }, async t => {
+test('a call after a failed start gives the reason, and Start again and a prompt work while the temporary directory takes no writes', { timeout: 20000 }, async t => {
   const temporary = await mkdtemp('/tmp/koa-full-');
-  t.after(() => rm(temporary, { recursive: true, force: true }));
-  let saved = '', named = '';
-  const app = await realFixture(t, { replies: [], start: false, env: { TMPDIR: temporary }, setup: async ({ cwd, sessions }) => {
+  let saved = '', named = '', places: string[] = [];
+  t.after(async () => { for (const place of places) await chmod(place, 0o700); await rm(temporary, { recursive: true, force: true }); });
+  const app = await realFixture(t, { replies: [{ tools: [{ name: 'bash', args: { command: 'echo KIWI' } }] }, { text: 'answered' }], start: false, env: { TMPDIR: temporary }, setup: async ({ cwd, sessions }) => {
     saved = await writeSession(cwd, sessions, 1, 'saved'); named = join(sessions, 'named.sqlite');
     return [`--session=${named}`];
   } });
@@ -124,15 +125,15 @@ test('a start that cannot write its temporary files can start again, and a call 
   assert.match(await (await app.call('models')).text(), /There is no session file/);
   await rename(saved, named);
   const [name] = (await readdir(temporary)).filter(name => name.startsWith('koa-')), dir = join(temporary, name);
-  const places = [dir, ...(await readdir(dir)).map(name => join(dir, name))];
+  places = [temporary, dir, ...(await readdir(dir)).map(name => join(dir, name))];
   for (const place of places) await chmod(place, 0o500);
-  const refused = app.count();
-  await app.call('agentStart');
-  for (const place of places) await chmod(place, 0o700);
-  await app.until(ofType('state', record => record.life.type === 'failed'), refused);
+  await assert.rejects(writeFile(join(dir, 'probe'), ''), { code: 'EACCES' });
   const cursor = app.count();
   assert.equal((await app.call('agentStart')).status, 200);
   assert.equal((await app.until(ofType('state', record => record.life.type === 'ready'), cursor)).sessionFile, named);
+  assert.equal((await app.call('prompt', { text: 'go on', mode: 'prompt', attachments: [] })).status, 200);
+  await waitRunStep(app, step => step.body?.text === 'answered');
+  assert.ok(app.provider.requests.some(({ body }) => body.messages.some(({ role, content }) => role === 'tool' && JSON.stringify(content).includes('KIWI'))), 'the tool runs');
 });
 
 test("quit emits the session shutdown once and exits 0", async t => {
