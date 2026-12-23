@@ -127,13 +127,22 @@ export function createView(options: ViewOptions) {
   let root: Root = { value: "idle", message: "" };
   let lastText = "";
   let bashTimer: NodeJS.Timeout | undefined;
+  const composed = () => {
+    const next = options.compose(own());
+    return 'topics' in next ? { ...next, turn: next.turn && { ...next.turn, topics: agentTurn ? [...feed.turnTopicIds(next.turn.from)] : [] } } : next;
+  };
+  // From the detach of a switch to the rows of the next session, a page keeps this state of the old session, with its rows and its unread.
+  let kept: ReturnType<typeof composed> | undefined;
   const publish = (dialogsChanged = false) => {
     turnPublishPending = false; clearTimeout(bashTimer); bashTimer = undefined;
-    if (options.root) syncUnread();
+    if (options.root && !kept) syncUnread();
     options.changed();
-    if (life.type === 'starting' && !dialogsChanged) return;
-    const next = options.compose(own());
-    feed.state('topics' in next ? { ...next, turn: next.turn && { ...next.turn, topics: agentTurn ? [...feed.turnTopicIds(next.turn.from)] : [] } } : next);
+    if ((kept ? life.type !== 'reloading' : life.type === 'starting') && !dialogsChanged) return;
+    feed.state(kept ? { ...kept, life, dialogs: state.dialogs } : composed());
+  };
+  const notices: (() => void)[] = [];
+  const notify = (message: string, level: 'info' | 'warning' | 'error') => {
+    if (kept) notices.push(() => feed.notify(message, level)); else feed.notify(message, level);
   };
   const status = (value: Root["value"] | "clear", message: string) => {
     if (value !== "clear") root = { value, message };
@@ -201,9 +210,11 @@ export function createView(options: ViewOptions) {
     cancelTopicModels(); cancelDialogs();
     const message = errorText(error);
     setLife({ type: "failed", at: Date.now(), message });
+    if (kept) { kept = undefined; clearUnread(); feed.clear(); }
     agentTurn = compaction = undefined; state.statuses = {}; dropBash();
     process.stderr.write(`koa: ${message}\n`);
     status("clear", lastText); publish(true);
+    for (const run of notices.splice(0)) run();
   };
   const contextOf = ({ tokens, window }: Pick<Usage, 'tokens' | 'window'>): Own['context'] => window > 0 ? { tokens, window, percent: tokens === null ? null : tokens / window * 100 } : undefined;
   const sessionStats = async (): Promise<SessionStats> => {
@@ -420,6 +431,7 @@ export function createView(options: ViewOptions) {
     const from = (owner.session.running ? feed.openTurn()?.from : undefined) ?? feed.items().length;
     if (agentTurn) agentTurn = { ...agentTurn, from };
     if (compaction) compaction.turn = { ...compaction.turn, from };
+    if (kept) { kept = undefined; clearUnread(); publish(true); }
     await loading;
     if (superseded()) return;
     lastText = '';
@@ -445,7 +457,9 @@ export function createView(options: ViewOptions) {
     cancelTopicModels(); cancelDialogs(); sessionStop.abort(); sessionStop = new AbortController();
     options.cancelEditor(); attached.reset();
     if (life.type === 'reloading') { status("idle", ""); return; }
-    clearUnread(); topics = noTopics(); feed.clear(); queue = [];
+    if (life.type === 'switching') kept ??= composed();
+    else { kept = undefined; clearUnread(); feed.clear(); }
+    topics = noTopics(); queue = [];
     state.aborted = false; delete state.editor; delete state.context; delete state.model; delete state.thinking; state.levels = [];
     dropBash();
     agentTurn = compaction = undefined; outcome = "done"; lastText = ""; state.statuses = {};
@@ -460,12 +474,13 @@ export function createView(options: ViewOptions) {
     const { id, cwd, file, name } = session.store.facts();
     state.sessionId = id; state.cwd = cwd; state.sessionFile = file; readModel(session); nameAgent(name);
     setQueue(owner, session.queued);
-    publish(true);
+    if (!kept) publish(true);
     await locked(() => load(owner), owner).catch(error => { if (current(owner)) throw error; });
     if (!current(owner)) return;
     if (session.working) startTurn(owner);
     setLife({ type: "ready" });
     options.title(own()); sampleContext(owner); publish();
+    for (const run of notices.splice(0)) run();
   };
   const removeDialog = (id: string, answer: DialogAnswer = { type: 'cancelled' }) => {
     clearTimeout(dialogTimers.get(id)); dialogTimers.delete(id);
@@ -473,8 +488,8 @@ export function createView(options: ViewOptions) {
     const resolve = pending.get(id); pending.delete(id); resolve?.(answer);
     status(root.value, root.message); publish(true);
   };
-  const dialog = <T,>(build: (id: string, timing: { timeout?: number; expires?: number }) => Dialog, opts: { signal?: AbortSignal; timeout?: number } | undefined, map: (answer: DialogAnswer) => T): Promise<T> => new Promise(resolve => {
-    if (opts?.signal?.aborted || stopping()) { resolve(map({ type: 'cancelled' })); return; }
+  const dialog = <T,>(scope: AbortSignal, build: (id: string, timing: { timeout?: number; expires?: number }) => Dialog, opts: { signal?: AbortSignal; timeout?: number } | undefined, map: (answer: DialogAnswer) => T): Promise<T> => new Promise(resolve => {
+    if (scope.aborted || opts?.signal?.aborted || stopping()) { resolve(map({ type: 'cancelled' })); return; }
     const id = randomUUID(), timeout = opts?.timeout;
     const abort = () => removeDialog(id);
     pending.set(id, answer => { opts?.signal?.removeEventListener("abort", abort); resolve(map(answer)); });
@@ -484,15 +499,16 @@ export function createView(options: ViewOptions) {
     status(root.value, root.message); publish(true);
   });
   const text = (answer: DialogAnswer) => answer.type === "value" ? answer.value : undefined;
-  const dialogApi: Dialogs = {
-    select: (title, choices, opts) => dialog((id, timing) => ({ id, title, method: "select", options: choices, ...timing }), opts, text),
-    input: (title, placeholder, opts) => dialog((id, timing) => ({ id, title, method: "input", placeholder, ...timing }), opts, text),
-    confirm: (title, message, opts) => dialog((id, timing) => ({ id, title, method: "confirm", message, ...timing }), opts, answer => answer.type === "confirmed" && answer.confirmed),
-    editor: (title, prefill) => dialog(id => ({ id, title, method: "editor", prefill }), undefined, text),
-    notify: (message, type) => feed.notify(message, type ?? "info"),
-    setStatus: (key, value) => { if (!value) delete state.statuses[key]; else state.statuses[key] = value; publish(); },
-    setEditorText: value => { state.editor = { id: randomUUID(), text: value }; publish(); },
-  };
+  // The session of a scope that ended has no more part in the view.
+  const dialogApi = (scope: AbortSignal): Dialogs => ({
+    select: (title, choices, opts) => dialog(scope, (id, timing) => ({ id, title, method: "select", options: choices, ...timing }), opts, text),
+    input: (title, placeholder, opts) => dialog(scope, (id, timing) => ({ id, title, method: "input", placeholder, ...timing }), opts, text),
+    confirm: (title, message, opts) => dialog(scope, (id, timing) => ({ id, title, method: "confirm", message, ...timing }), opts, answer => answer.type === "confirmed" && answer.confirmed),
+    editor: (title, prefill) => dialog(scope, id => ({ id, title, method: "editor", prefill }), undefined, text),
+    notify: (message, type) => { if (!scope.aborted) notify(message, type ?? "info"); },
+    setStatus: (key, value) => { if (scope.aborted) return; if (!value) delete state.statuses[key]; else state.statuses[key] = value; publish(); },
+    setEditorText: value => { if (scope.aborted) return; state.editor = { id: randomUUID(), text: value }; publish(); },
+  });
   const setModel = async (model: Parameters<Session["setModel"]>[0]) => {
     const owner = bound;
     if (!owner) throw Error('the agent is not started');
@@ -507,8 +523,8 @@ export function createView(options: ViewOptions) {
     return next;
   };
   const hooks = {
-    ui: dialogApi,
-    notify: (message: string, level: "info" | "warning" | "error") => feed.notify(message, level),
+    get ui() { return dialogApi(sessionStop.signal); },
+    notify,
     shutdown: () => options.shutdown(),
   };
   const notice = (owner: Bound, topic: TopicId, name: string, text: string) => follow(owner, owner.session.append('koa.topic-notice', { topic }, `[topic ${topic}: ${name}] ${text}`, false));

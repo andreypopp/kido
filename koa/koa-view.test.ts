@@ -691,13 +691,109 @@ test('an attach that ends after the state of a reload keeps that life', async t 
   await attaching;
   assert.deepEqual([view.life.type, records().length], ['reloading', count]);
 });
+async function switching(t: TestContext) {
+  const { view } = createTestView(t), topicsOf = new Map<string | undefined, string[]>();
+  const session = async (id: string, topic = A) => {
+    assert.ok(topic);
+    const fixture = await sessionFixture(t, { replies: [fauxAssistantMessage(`Answer in ${id}`)] }), { store, session } = fixture, { facts, items } = store, read = Promise.withResolvers<void>(), asked = Promise.withResolvers<void>();
+    t.mock.method(store, 'facts', () => ({ ...facts(), id }));
+    t.mock.method(store, 'items', async () => { asked.resolve(); await read.promise; return items(); });
+    await session.commit([{ type: TOPIC, data: { topic, change: { type: 'made' } } }]);
+    await session.submit(prompt(`Prompt in ${id}`, `Prompt in ${id}`, { topic })); await fixture.until(event => event.type === 'agent_settled');
+    topicsOf.set(id, [topic]);
+    return { session, asked: asked.promise, read: () => { read.resolve(); } };
+  };
+  const one = await session('one', A), two = await session('two', B), three = await session('three', C);
+  one.read(); await view.attach(one.session);
+  const open = async (feed: 'openEvents' | 'openRows') => { const records = await captureFeed<RowFeedRecord>({ open: view.feed[feed] }, JSON.parse); t.after(records.close); return records; };
+  const pages = [await open('openEvents'), await open('openRows')], counts = pages.map(records => records().length);
+  const sent = () => pages.map((records, index) => {
+    const added = records().slice(counts[index]);
+    for (const record of added) if (record.type === 'state' && 'topics' in record && record.life.type !== 'failed') assert.deepEqual(record.topics.map(({ id }) => id), topicsOf.get(record.sessionId), record.sessionId);
+    return added.flatMap(record => record.type === 'state' ? [`${record.sessionId} ${record.life.type}`] : record.type === 'reset' ? ['reset'] : []).filter((text, at, all) => text !== all[at - 1]);
+  });
+  return { view, one, two, three, pages, sent, open, leave: () => { view.life = { type: 'switching' }; view.detach(); } };
+}
+const rowsText = (records: () => RowFeedRecord[]) => JSON.stringify(records().findLast(record => record.type === 'reset'));
+test('a switch keeps the rows of the old session until the one reset of the next', async t => {
+  const { view, one, two, sent, open, leave, pages } = await switching(t), old = view.hooks.ui;
+  leave();
+  assert.deepEqual(sent(), [['one switching'], ['one switching']]);
+  const unread = pages.map(records => records().filter(({ type }) => type === 'unread').length);
+  await one.session.close('switch');
+  const next = view.hooks.ui;
+  old.notify('Late notice', 'info'); old.setStatus('late', 'Late'); view.feed.notify('Late output', 'info', A); view.publish(); assert.equal(await old.confirm('Late', 'dialog'), false);
+  next.notify('Early notice', 'info');
+  const answer = next.confirm('Trust', 'the folder'), shown = view.state.dialogs[0]; assert.ok(shown);
+  for (const records of pages) { const last = records().findLast(record => record.type === 'state'); assert.deepEqual([last?.sessionId, last?.dialogs.map(({ id }) => id)], ['one', [shown.id]]); }
+  view.removeDialog(shown.id, { type: 'confirmed', confirmed: true }); assert.equal(await answer, true);
+  const attaching = view.attach(two.session); await two.asked;
+  assert.deepEqual(sent(), [['one switching'], ['one switching']]);
+  assert.deepEqual(pages.map(records => records().filter(({ type }) => type === 'unread').length), unread);
+  assert.match(rowsText(await open('openRows')), /Prompt in one/);
+  two.read(); await attaching;
+  assert.deepEqual(sent(), [['one switching', 'two switching', 'two ready'], ['one switching', 'two switching', 'reset', 'two ready']]);
+  assert.deepEqual(view.feed.items().map(({ kind }) => kind), ['user', 'assistant', 'notify']);
+  assert.deepEqual(view.state.statuses, {});
+  assert.doesNotMatch(JSON.stringify((await open('openRows'))()), /in one/);
+});
+test('a second switch, before a load or in it, gives the page only whole sessions', async t => {
+  for (const during of [false, true]) {
+    const { view, two, three, sent, leave } = await switching(t);
+    leave();
+    if (during) { const attaching = view.attach(two.session); await two.asked; leave(); two.read(); await attaching; } else leave();
+    three.read(); await view.attach(three.session);
+    assert.deepEqual(sent(), [['one switching', 'three switching', 'three ready'], ['one switching', 'three switching', 'reset', 'three ready']]);
+  }
+});
+test('a switch that fails clears what the page kept, and shows the notices of the next session', async t => {
+  const { view, one, two, sent, open, leave, pages } = await switching(t);
+  leave(); view.hooks.ui.notify('A plugin failed', 'error');
+  two.session.store.items = async () => { throw Error('The disk is gone'); };
+  await assert.rejects(view.attach(two.session), /disk is gone/);
+  view.detach(); view.fail(Error('The disk is gone'));
+  const state = pages[0]().findLast(record => record.type === 'state'); assert.ok(state && 'topics' in state);
+  assert.deepEqual([state.life.type, state.topics, state.queue, view.feed.items().map(({ kind }) => kind)], ['failed', [], { steering: [], followUp: [] }, ['notify']]);
+  assert.ok(sent().every(records => !records.includes('two switching')));
+  await one.session.close('switch');
+  assert.doesNotMatch(JSON.stringify((await open('openRows'))()), /Prompt in one/);
+  view.life = { type: 'starting' }; view.detach();
+  assert.deepEqual(view.feed.items(), []);
+});
+test('a switch that does not begin leaves the session as it was, with its dialogs and its records', async t => {
+  const { view, one, pages, sent } = await switching(t), before = view.life, epoch = view.feed.epoch;
+  view.life = { type: 'switching' }; view.publish();
+  const answer = view.hooks.ui.confirm('Leave?', 'A plugin asks'), [asked] = view.state.dialogs; assert.ok(asked);
+  for (const records of pages) assert.deepEqual(records().findLast(record => record.type === 'state')?.dialogs.map(({ id }) => id), [asked.id]);
+  await one.session.commit([{ type: TOPIC, data: { topic: A ?? null, change: { type: 'name', name: 'Renamed', by: 'user' } } }]); view.hooks.notify('Meanwhile', 'info');
+  view.removeDialog(asked.id, { type: 'confirmed', confirmed: false }); assert.equal(await answer, false);
+  view.life = before; view.publish();
+  assert.deepEqual(sent(), [['one switching', 'one ready'], ['one switching', 'one ready']]);
+  const state = pages[0]().findLast(record => record.type === 'state'); assert.ok(state && 'topics' in state);
+  assert.deepEqual([state.topics.map(({ name }) => name), state.dialogs, view.feed.epoch, view.feed.items().at(-1)?.kind], [['Renamed'], [], epoch, 'notify']);
+});
+test('koa can end in a switch, before the next session and in its load', async t => {
+  for (const loading of [false, true]) {
+    const { view, two, sent, leave } = await switching(t); leave(); view.hooks.notify('Not shown', 'info');
+    const attaching = loading ? view.attach(two.session) : undefined; if (loading) await two.asked;
+    view.close(); two.read(); await attaching;
+    assert.deepEqual(sent(), [['one switching'], ['one switching']]);
+  }
+});
+test('a reload in a switch is the last record of the page, with the topics of the old session', async t => {
+  const { view, two, sent, leave } = await switching(t), last = ['one switching', 'one reloading'];
+  leave(); view.life = { type: 'reloading' }; view.publish();
+  assert.deepEqual(sent(), [last, last]);
+  two.read(); await view.attach(two.session);
+  assert.deepEqual([sent(), view.life.type], [[last, last], 'reloading']);
+});
 test('a detach for another reason clears the page', async t => {
   const fake = await fakeSession(t, made(A), user('In A', 1, { topic: A })), { view } = await attached(t, fake);
   const records = await captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(records.close);
-  view.life = { type: 'switching' }; view.detach();
+  view.life = { type: 'picking' }; view.detach();
   const state = records().findLast(record => record.type === 'state');
   assert.ok(state && 'topics' in state);
-  assert.deepEqual([state.life.type, state.topics, view.feed.items()], ['switching', [], []]);
+  assert.deepEqual([state.life.type, state.topics, view.feed.items()], ['picking', [], []]);
 });
 test('the queue of a page has no prompt of an extension', async t => {
   const reply = gate(fauxAssistantMessage('One')), { session, events, until } = await sessionFixture(t, { replies: [reply.reply, fauxAssistantMessage('Two')] }), { view } = createTestView(t);
