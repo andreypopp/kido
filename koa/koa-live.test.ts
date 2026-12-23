@@ -2,19 +2,20 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { AssistantMessage, AssistantMessageEventStream, Model, SimpleStreamOptions, StopReason, Usage } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, type AssistantMessage, type AssistantMessageEventStream, type Model, type SimpleStreamOptions, type StopReason, type ToolCall, type Usage } from '@earendil-works/pi-ai';
 import { createProvider } from '@earendil-works/pi-ai/models';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type AgentSessionEvent } from '@earendil-works/pi-coding-agent';
 import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage, type ConversationView, type EntryDraft, type InputEntry } from '@earendil-works/pi-durable';
 import type { SessionEvent, StoredEntry } from './koa-contract.ts';
 import { liveEvents } from './koa-live.ts';
-import { noPlugins, prompt, sessionFixture } from './koa-session-fixture.ts';
+import { gate, noPlugins, prompt, sessionFixture } from './koa-session-fixture.ts';
 import { sessionEntry } from './koa-store.ts';
+import { contentText } from './text.ts';
 
 const ctx = BACKGROUND_CONTEXT;
 type Content = AssistantMessage['content'];
-type Step = { content: Content; stop?: StopReason; error?: string; hold?: 'answer' | 'text'; usage?: Partial<Usage> };
+type Step = { content: Content; grows?: { json: string; args: ToolCall['arguments'] }[]; stop?: StopReason; error?: string; hold?: 'answer' | 'text'; usage?: Partial<Usage> };
 type Work = { update(text: string, details: { n: number }): Promise<void>; until(gate: string): Promise<void> };
 type Tool = { name: string; run(work: Work): Promise<string> };
 type Side = {
@@ -54,6 +55,11 @@ function script(steps: Step[], wait: (gate: string) => Promise<void>) {
         const at = (shown: Content[number]) => ({ contentIndex, partial: partial([...done, shown]) });
         if (block.type === 'toolCall') {
           out.push({ type: 'toolcall_start', ...at({ ...block, arguments: {} }) });
+          for (const [n, { json, args }] of (step.grows ?? []).entries()) {
+            const shown = { ...block, arguments: args };
+            out.push({ type: 'toolcall_delta', delta: json, ...at(shown) });
+            if (await cut(`arguments ${n}`)) return fail(at(shown).partial.content, 'aborted', 'Request was aborted');
+          }
           out.push({ type: 'toolcall_delta', delta: JSON.stringify(block.arguments), ...at(block) });
           out.push({ type: 'toolcall_end', toolCall: block, ...at(block) });
         } else {
@@ -300,7 +306,7 @@ test('a session that opens in a tool round continues it', { timeout: 10_000 }, a
   const item = cases['two parallel tools, the second ends first'], side = await onDurable(t, item);
   await item.play(side);
   const at = side.views.findIndex(view => view.entries.at(-1)?.kind === 'pi.tool-result'), live = liveEvents(sessionEntry);
-  const events = [...live.start(side.views[at]), ...side.views.slice(at + 1).flatMap(live.advance)];
+  const events = [...live.start(side.views[at]), ...side.views.slice(at + 1).flatMap(view => live.advance(view))];
   assert.deepEqual(events.filter(event => event.type !== 'message_update').map(event => 'toolCallId' in event ? `${event.type} ${event.toolCallId}` : event.type === 'turn_end' ? `turn_end ${event.toolResults.map(result => result.toolCallId)}` : event.type), [
     'agent_start', 'tool_execution_start a', 'tool_execution_update a', 'tool_execution_end a', 'message_start', 'message_end', 'entry', 'turn_end a,b',
     'message_start', 'message_end', 'entry', 'turn_end ', 'agent_settled',
@@ -314,4 +320,62 @@ test('one view with a whole run in it gives each event of the run', { timeout: 1
   live.start({ ...first, entries: [], docs: {} });
   const whole = lines({ ...side, events: live.advance(last) });
   assert.deepEqual(whole, lines(side).filter(line => !line.startsWith('tool_execution_update')));
+});
+
+test('the arguments of a tool call grow in the updates, and an abort stores the part that came', { timeout: 10_000 }, async t => {
+  const dir = await mkdtemp('/tmp/koa-live-'), { open, wait } = gates();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const post: Content[number] = { type: 'toolCall', id: 'a', name: 'post_message', arguments: { topic: 'Work', message: 'A message that streams' } }, grows: NonNullable<Step['grows']> = [{ json: '{"topic":"Work",', args: { topic: 'Work' } }, { json: '"message":"A mess', args: { topic: 'Work', message: 'A mess' } }];
+  const runtime = await models(dir, { steps: [{ content: [post], grows }], play: async () => {} }, wait);
+  const { session, store, events, until } = await sessionFixture(t, { plan: { models: runtime, plugins: noPlugins(runtime), model: 'script/one' } });
+  const shown = (event: SessionEvent) => event.type === 'message_update' && event.message.role === 'assistant' ? event.message.content.flatMap(block => block.type === 'toolCall' ? [block.arguments] : []) : [];
+  await session.submit(prompt('p'));
+  await until(event => shown(event).some(({ topic }) => topic === 'Work'));
+  open('arguments 0');
+  await until(event => shown(event).some(({ message }) => message === 'A mess'));
+  await session.abort();
+  await until(settled);
+  const seen = events.flatMap(shown).filter(args => 'topic' in args).map(args => JSON.stringify(args));
+  assert.deepEqual([...new Set(seen)], grows.map(({ args }) => JSON.stringify(args)));
+  const answers = (await store.since(0)).flatMap(entry => entry.type === 'message' && entry.message.role === 'assistant' ? [entry.message] : []);
+  assert.deepEqual(answers.map(({ stopReason, content }) => [stopReason, content.map(block => block.type === 'toolCall' && block.arguments)]), [['aborted', [grows[1].args]]]);
+});
+
+test('a hidden custom message during a manual compaction is stored at once and starts no run', { timeout: 10_000 }, async t => {
+  const summary = gate(fauxAssistantMessage('the summary'));
+  const { session, store, events, until, faux } = await sessionFixture(t, { settings: { compaction: { keepRecentTokens: 1 } }, replies: [fauxAssistantMessage('one'), fauxAssistantMessage('two')] });
+  for (const id of ['p', 'q']) { const from = events.length; await session.submit(prompt(id)); await until(settled, from); }
+  faux.setResponses([summary.reply]);
+  const from = events.length, compacted = session.compact();
+  await summary.entered;
+  await session.append('koa.topic-notice', null, 'moved', false);
+  const notices = async () => (await store.since(0)).flatMap(entry => entry.type === 'custom_message' ? [[entry.customType, contentText(entry.content), entry.display]] : []);
+  assert.deepEqual(await notices(), [['koa.topic-notice', 'moved', false]]);
+  assert.ok(!events.slice(from).some(({ type }) => type === 'compaction_end'));
+  summary.open();
+  await compacted;
+  const end = await until(({ type }) => type === 'compaction_end', from);
+  assert.ok(end.type === 'compaction_end' && end.result && !end.aborted && !end.errorMessage);
+  assert.ok(!events.slice(from).some(({ type }) => type === 'agent_start'));
+  assert.equal(faux.state.callCount, 3);
+  assert.equal((await notices()).length, 1);
+});
+
+test('queued prompts keep their send order, and their time is the same after a reopen', { timeout: 10_000 }, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const first = gate(fauxAssistantMessage('one'));
+  const { session, store, events, until, reopen } = await sessionFixture(t, { replies: [first.reply, fauxAssistantMessage('two'), fauxAssistantMessage('three')] });
+  const users = (entries: readonly StoredEntry[]) => entries.flatMap(entry => entry.type === 'message' && entry.message.role === 'user' ? [[contentText(entry.message.content), entry.message.timestamp - 1_000_000]] : []);
+  await session.submit(prompt('p'));
+  await first.entered;
+  for (const [n, id] of ['q', 'r'].entries()) { t.mock.timers.setTime(1_000_100 + n * 100); await session.submit(prompt(id, id, { mode: 'steer' })); }
+  assert.deepEqual(session.queued.map(({ id }) => id), ['q', 'r']);
+  t.mock.timers.setTime(1_000_900);
+  first.open();
+  await until(event => settled(event) && !session.queued.length);
+  // durable gives a queued prompt the time when it enters the conversation.
+  const times = [['p', 0], ['q', 900], ['r', 900]];
+  assert.deepEqual(users(events.flatMap(event => event.type === 'entry' ? [event.entry] : [])), times);
+  assert.deepEqual(users(await store.since(0)), times);
+  assert.deepEqual(users(await (await reopen()).store.since(0)), times);
 });

@@ -1,5 +1,5 @@
 import type { AssistantMessage, AssistantMessageEvent, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
-import type { CompactionStatus, ConversationView, InboxState, LiveState, ToolSlot } from '@earendil-works/pi-durable';
+import type { CompactionStatus, ConversationView, EntryRecord, InboxState, LiveState, ToolSlot } from '@earendil-works/pi-durable';
 import type { SessionEvent, StoredEntry, ToSessionEntry } from './koa-contract.ts';
 
 type Shown = Pick<ToolSlot, 'output' | 'details'>;
@@ -36,7 +36,7 @@ function growth(before: AssistantMessage, after: AssistantMessage, ended: boolea
   });
 }
 
-export function liveEvents(sessionEntry: ToSessionEntry): { start(view: ConversationView): SessionEvent[]; advance(view: ConversationView): SessionEvent[] } {
+export function liveEvents(sessionEntry: ToSessionEntry): { start(view: ConversationView): SessionEvent[]; advance(view: ConversationView, added?: readonly EntryRecord[]): SessionEvent[] } {
   let last = 0, running = false, failed = false;
   let partial: AssistantMessage | undefined, round: Round | undefined, compactions: Compaction[] = [];
   let events: SessionEvent[] = [];
@@ -163,9 +163,9 @@ export function liveEvents(sessionEntry: ToSessionEntry): { start(view: Conversa
       show(view);
       return flush();
     },
-    advance(view) {
+    advance(view, added = view.entries) {
       const live = liveOf(view);
-      for (const record of view.entries) if (record.id > last) {
+      for (const record of added) if (record.id > last) {
         last = record.id;
         // The session writes it after the run, for an abort that left no answer.
         if (record.kind === 'koa.aborted') emit({ type: 'entry', entry: sessionEntry(record) }); else append(sessionEntry(record), live);

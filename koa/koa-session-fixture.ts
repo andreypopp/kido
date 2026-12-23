@@ -14,7 +14,7 @@ import { openStore } from './koa-store.ts';
 
 export type FixtureReply = AssistantMessage | FauxResponseFactory;
 export type FixtureOptions = {
-  replies?: FixtureReply[]; dir?: string; file?: string; extensions?: Extension[]; plugins?: Partial<Plugins>; root?: boolean; settings?: object; models?: FauxModelDefinition[]; tokensPerSecond?: number; waits?: boolean; plan?: Partial<Parameters<OpenSession>[0]>; parts?: Partial<SessionParts>;
+  replies?: FixtureReply[]; dir?: string; file?: string; extensions?: Extension[]; plugins?: Partial<Plugins>; root?: boolean; settings?: object; models?: FauxModelDefinition[]; tokensPerSecond?: number; promptCache?: { short: number }; waits?: boolean; plan?: Partial<Parameters<OpenSession>[0]>; parts?: Partial<SessionParts>;
 };
 
 // A reply that waits until the test opens it. An abort ends the wait.
@@ -46,7 +46,7 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
   const faux = createFauxCore({ ...(options.models ? { models: options.models } : {}), ...(options.tokensPerSecond ? { tokensPerSecond: options.tokensPerSecond } : {}) });
   faux.setResponses(options.replies ?? []);
   const models = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: null, refreshOnCreate: false });
-  models.registerProvider(faux.provider, { api: faux.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'faux', streamSimple: faux.streamSimple, models: faux.models.map(({ id, name, reasoning, input, cost, contextWindow, maxTokens }) => ({ id, name, reasoning, input, cost, contextWindow, maxTokens })) });
+  models.registerProvider(faux.provider, { api: faux.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'faux', streamSimple: faux.streamSimple, models: faux.models.map(({ id, name, reasoning, input, cost, contextWindow, maxTokens }) => ({ id, name, reasoning, input, cost, contextWindow, maxTokens, ...(options.promptCache ? { promptCache: options.promptCache } : {}) })) });
   await models.getAvailable();
   const sandbox = new CodemodeSandbox(), pi = await import('@earendil-works/pi-coding-agent');
   const notices: { message: string; level: string }[] = [];
