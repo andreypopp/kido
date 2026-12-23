@@ -4,22 +4,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Read, Write};
 use std::os::fd::AsFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ko_config::runtime::RuntimeKoa;
 use ko_pane_wire::frame;
 use ko_sys::fd::Want;
-use ko_sys::pid::Waited;
 use ko_sys::signal::{Signal, Signals};
 use ko_sys::spawn::Env;
+use ko_wire::exec_wire;
 use ko_wire::protocol::{self, *};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 const GATE_DEADLINE: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(5);
+const ESCALATION: Duration = Duration::from_millis(250);
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
@@ -963,6 +966,17 @@ fn exec_failed(message: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
+// The ko inside a runtime reports a failed start on its stderr and by its status, and no error frame.
+fn enter_failed(message: &str, status: i32) -> ExitCode {
+    emit_message(&ExecServer::Stderr {
+        data: Text(format!("ko enter: {message}\n").into_bytes()),
+    });
+    emit_message(&ExecServerControl::Exit {
+        ended: Ended::Status { status },
+    });
+    ExitCode::SUCCESS
+}
+
 fn pump_output(
     mut source: impl Read + Send + 'static,
     stderr: bool,
@@ -981,15 +995,6 @@ fn pump_output(
             });
         }
     })
-}
-
-fn find_program(program: &str, path: &str) -> Option<PathBuf> {
-    if program.contains('/') {
-        return Some(PathBuf::from(program));
-    }
-    path.split(':')
-        .map(|dir| Path::new(dir).join(program))
-        .find(|candidate| candidate.is_file())
 }
 
 fn exec_session(name: &str) -> ExitCode {
@@ -1030,8 +1035,32 @@ fn exec_session(name: &str) -> ExitCode {
     }
     variables.extend(request.env.clone());
     variables.insert("KO_RUNTIME".to_owned(), name.to_owned());
-    let Some(found) = find_program(program, &variables["PATH"]) else {
-        return exec_failed(&format!("{program}: No such file or directory"));
+    let start = exec_wire::Start {
+        command: exec_wire::Command::Argv {
+            argv: request.argv.clone(),
+        },
+        cwd: request
+            .cwd
+            .clone()
+            .or_else(|| entry.get("cwd").map(fixture)),
+        env: variables
+            .iter()
+            .map(|(name, value)| Variable {
+                name: name.clone(),
+                value: value.clone(),
+            })
+            .collect(),
+        escalation_ms: 250,
+    };
+    // The ko inside takes a start that does not fit one frame for a broken link and ends silently.
+    if serde_json::to_vec(&start).is_ok_and(|frame| frame.len() > EXEC_CHUNK) {
+        emit_message(&ExecServerControl::Exit {
+            ended: Ended::Status { status: 1 },
+        });
+        return ExitCode::SUCCESS;
+    }
+    let Some(found) = ko_sys::file::program_path(&variables["PATH"], program) else {
+        return enter_failed(&format!("{program}: command not found"), 127);
     };
     let environment: Vec<Vec<u8>> = variables
         .iter()
@@ -1043,6 +1072,20 @@ fn exec_session(name: &str) -> ExitCode {
         .as_ref()
         .map(|cwd| cwd.as_str())
         .or(entry["cwd"].as_str());
+    if let Some(dir) = dir {
+        let problem = match fs::metadata(dir) {
+            Ok(meta) if meta.is_dir() => None,
+            Ok(_) => Some("Not a directory".to_owned()),
+            Err(error) => Some(match error.kind() {
+                std::io::ErrorKind::NotFound => "No such file or directory".to_owned(),
+                std::io::ErrorKind::PermissionDenied => "Permission denied".to_owned(),
+                _ => error.to_string(),
+            }),
+        };
+        if let Some(problem) = problem {
+            return enter_failed(&format!("cwd {dir}: {problem}"), 1);
+        }
+    }
     let (Ok((out_read, out_write)), Ok((err_read, err_write)), Ok((in_read, in_write))) =
         (std::io::pipe(), std::io::pipe(), std::io::pipe())
     else {
@@ -1057,25 +1100,43 @@ fn exec_session(name: &str) -> ExitCode {
     } else {
         null.as_fd()
     };
-    let started = ko_sys::spawn::program(
+    let Ok(signals) = Signals::install(&[Signal::Term]) else {
+        return exec_failed("signals");
+    };
+    let started = ko_sys::spawn::grouped(
         &found,
         &words,
         &[(stdin, 0), (out_write.as_fd(), 1), (err_write.as_fd(), 2)],
         Env::Only(&environment),
         dir.map(Path::new),
     );
-    let pid = match started {
-        Ok(pid) => pid,
-        Err(error) => return exec_failed(&format!("{program}: {error}")),
+    let command = match started {
+        Ok(command) => Arc::new(command),
+        Err(error) => {
+            let status = match error.kind() {
+                std::io::ErrorKind::NotFound => 127,
+                std::io::ErrorKind::PermissionDenied => 126,
+                _ => 1,
+            };
+            return enter_failed(&format!("{program}: {error}"), status);
+        }
     };
     drop((out_write, err_write, in_read));
-    if let Ok(signals) = Signals::install(&[Signal::Term]) {
-        std::thread::spawn(move || {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    std::thread::spawn({
+        let (command, cancelled) = (command.clone(), cancelled.clone());
+        move || {
             let _ = ko_sys::fd::wait(signals.fd(), Want::Read, None, None);
-            let _ = pid.signal(Signal::Kill);
+            cancelled.store(true, Ordering::SeqCst);
+            let _ = command.signal(Signal::Term);
+            let deadline = Instant::now() + ESCALATION;
+            while matches!(command.peek_exit(), Ok(None)) && Instant::now() < deadline {
+                std::thread::sleep(POLL);
+            }
+            let _ = command.signal(Signal::Kill);
             std::process::exit(143);
-        });
-    }
+        }
+    });
     let mut input = Some(in_write);
     std::thread::spawn(move || {
         for line in messages {
@@ -1098,16 +1159,20 @@ fn exec_session(name: &str) -> ExitCode {
         }
     });
     let pumps = [pump_output(out_read, false), pump_output(err_read, true)];
-    let ended = pid.wait();
     for pump in pumps {
         let _ = pump.join();
     }
-    emit_message(&ExecServerControl::Exit {
-        ended: match ended {
-            Ok(Waited::Ended(exit)) => exit.into(),
-            _ => Ended::Status { status: 255 },
-        },
-    });
+    let ended = loop {
+        match command.peek_exit() {
+            Ok(Some(exit)) => break exit.into(),
+            Ok(None) => std::thread::sleep(POLL),
+            Err(_) => break Ended::Status { status: 255 },
+        }
+    };
+    while cancelled.load(Ordering::SeqCst) {
+        std::thread::park();
+    }
+    emit_message(&ExecServerControl::Exit { ended });
     ExitCode::SUCCESS
 }
 
