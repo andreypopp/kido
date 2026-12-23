@@ -154,10 +154,16 @@ there. Rules that the types do not show:
 - The order at an open is `Plugins.bind()`, `Harness.open()`,
   `Bound.start()`. Then the caller subscribes and calls
   `harness.resume()`. `start()` sends `session_start`.
-- The order at a close is the abort (not for `reload` and `lost`), then
-  `Harness.close()`, then `Bound.shutdown()`, which sends
-  `session_shutdown`. The other order ended a live answer with an error,
-  and the next process did not continue it [V].
+- The order at a close, for each reason:
+  1. the abort, but not for `reload` and `lost`;
+  2. `Memory.shutdown()`, which ends its model calls and its writes. A
+     compaction that it was asked for waits, and the next process asks
+     again;
+  3. `Harness.close()`;
+  4. `Bound.shutdown()`, which sends `session_shutdown`. Before step 3 it
+     ended a live answer with an error, and the next process did not
+     continue it [V]. A plugin cannot write an entry in it; none of the
+     user's plugins does [V, from their code].
 - The session compacts after the submit, before the first model request,
   when it was idle for long. So the prompt is already in the file.
 - Settings are read only through `sdk.settings()`. koa never writes the
@@ -165,8 +171,9 @@ there. Rules that the types do not show:
   The blocks of the plugins are always read from the user's file.
 - `drain()` stops the agent before its next model request or tool, and
   accepts inputs into the queue. `holds()` names what it waits for.
-- `StartRun` with a `runtime` runs `argv` there through
-  `runtimeExec()`, in the supervisor.
+- `StartRun` with a `runtime` runs `argv` there. The supervisor is one
+  text that Node gets, with no import from koa, so it does not depend on
+  koa's files after an update. It reads ko's exec stream itself.
 - `Run.stop()` signals only through the supervisor's socket. No pid
   comes from a file.
 - The ids of a run directory and of a child come from the session id
@@ -596,11 +603,11 @@ queued prompt names its upload.
 One package serves both hosts. `src/index.ts` stays the pi extension.
 The default export of `src/durable.ts` is `Memory` of the contract. The
 package's `package.json` names the built file: `"koa": { "extensions":
-["./dist/durable.ts"] }`, beside the `pi` field. koa then finds it as
-`Plugins.memory` and does not load the package's pi extension [I]. It
-gets durable's API as an argument, because a package outside koa's tree
-cannot import `pi-durable` [V]. `agent_start`, `turn_end` and `agent_settled` become
-`beforeRequest`, `afterTools` and `onRunEnd`.
+["./dist/durable.js"] }`, beside the `pi` field. koa then finds it as
+`Plugins.memory` and does not load the package's pi extension. It gets
+durable's API as an argument, because a package outside koa's tree
+cannot import `pi-durable` [V]. `agent_start`, `turn_end` and
+`agent_settled` become `beforeRequest`, `afterTools` and `onRunEnd`.
 
 **The ledger stays entries.** `getBranch()` returns a short list, which
 the adapter keeps. Before each use it reads the entries that are new
@@ -688,7 +695,7 @@ theirs. `durable-ext` builds it. For the trial it holds:
   one version of each npm package, in `~/.pi/agent/npm`. With
   `npm:@andreypopp/pi-infer-questions@0.1.8` here, pi's loader would
   replace the 0.1.7 that today's koa uses [V, from the code].
-- `om-durable` must have its built `dist/durable.ts`.
+- `om-durable` must have its built `dist/durable.js`.
 
 `koa-durable --import FILE` copies one root with a new session id. It
 changes the ids in `om.*` and `koa.message` data and leaves the source

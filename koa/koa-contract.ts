@@ -91,7 +91,7 @@ export type Session = {
   compact(instructions?: string): Promise<void>;
   usage(): Promise<Usage>;
   drain(): Drain;
-  close(reason: CloseReason): Promise<void>;            // abort (not for reload, lost), Harness.close(), Bound.shutdown()
+  close(reason: CloseReason): Promise<void>;            // abort (not for reload, lost), Memory.shutdown(), Harness.close(), Bound.shutdown()
 };
 export type OpenSession = (plan: {
   store: Store; models: ModelRuntime; plugins: Plugins; extensions: Extension[]; installed?: Installed[]; model?: string; root: boolean;
