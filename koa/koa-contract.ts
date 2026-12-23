@@ -3,16 +3,26 @@ import type { ImageContent, Model, Api } from '@earendil-works/pi-ai';
 import type { Extension, Harness, Storage } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { JsonValue } from '@earendil-works/chord/json';
+import type { AgentRef } from './records.ts';
 
 // Store: koa/koa-store.ts
 export type SessionFacts = { id: string; cwd: string; name?: string; parent?: string };
 export type SessionRow = SessionFacts & { file: string; first: string; at: number };
 export type ItemRow = {
-  entry: number; part: number; kind: string; role: 'input' | 'post' | 'joins' | 'work' | 'terminal' | 'inert';
-  topic?: string; at: number; index?: number; call?: string; peer?: string; shown: boolean; starts: boolean;
-  start?: number; end?: number; failed: boolean; aborted: boolean;
+  entry: number; part: number; kind: 'user' | 'assistant' | 'post' | 'agent' | 'job' | 'notice' | 'bash' | 'summary' | 'annotations'; role: 'input' | 'post' | 'joins' | 'work' | 'terminal' | 'inert';
+  topic?: string; at: number; index?: number; call?: string; peer?: AgentRef; shown: boolean; starts: boolean; movable: boolean;
+  start?: number; end?: number; failed: boolean; aborted: boolean; error?: string; sendId?: string;
+  until?: number;                                       // assistant: the newest entry of its tool results
+  text?: number;                                        // post: the koa.message entry with its text; none: the text is in the call
+  reply?: { entry: number; part: number };              // annotations: the item that they belong to
+  sent?: (AgentRef & { tool: 'spawn' | 'message' })[];  // assistant: its successful spawn_agent and message_agent calls
 };
-export type TopicRow = { id: string; entry: number; name?: string; by?: 'user' | 'model' | 'command'; archived: boolean; dropped: boolean; into?: string; seen?: number };
+export type TopicRow = { id: string; entry: number; name?: string; by?: 'user' | 'model' | 'command'; archived: boolean; dropped: boolean; into?: string; seen?: number;
+  aliases?: { name: string; entry: number }[];          // earlier names; of two topics with one alias the higher entry counts
+  receiver?: string;                                    // the topic that got its last moved message
+  active?: number;                                      // the newest start of a job or subagent for it
+  claimed?: number;                                     // import only: it owns the messages of a time before topics; the newest of them
+};
 export type IndexChange = { type: 'rows'; entry: number; items: ItemRow[]; topics: TopicRow[]; floor?: number } | { type: 'rebuilt'; epoch: string };
 export type Store = {
   readonly storage: Storage;                            // for Harness.open()
@@ -24,6 +34,8 @@ export type Store = {
   since(entry: number): Promise<SessionEntry[]>;        // since(0) is all
   custom(): Promise<SessionEntry[]>;                    // of extensions: no pi.*, koa.* or om.*
   ledger(): Promise<SessionEntry[]>;                    // om.* and compactions
+  importedAgents(): Promise<{ name: string; session: string }[]>;
+  repair(): { reason: string; left: number[] } | undefined;   // the last repair of the index; left: entries with a fault
 };
 export type OpenStore = (file: string, create?: SessionFacts) => Promise<Store | { type: 'busy' }>;   // takes the lock; Harness.close() releases it
 export type ListSessions = (dir: string, signal: AbortSignal) => Promise<SessionRow[]>;
