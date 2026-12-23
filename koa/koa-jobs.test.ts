@@ -20,11 +20,11 @@ const LOST = 'This command was interrupted and may still run. Check before you r
 const topic = (id: string) => { const parsed = parseTopicId(id); assert.ok(parsed); return parsed; };
 const TOPIC = topic('00000000');
 
-// Counts the commands that start, and can report every run as lost.
+// Counts the commands that start, and can report another end for every run.
 function supervisor(onStart: () => void) {
   let deaf = 0, quiet = false, crash: PromiseWithResolvers<never> | undefined;
-  const runs: Run[] = [], starts: string[] = [], lost = Promise.withResolvers<RunEnd>();
-  const known = (run: Run): Run => { runs.push(run); return { ...run, ended: Promise.race([run.ended, lost.promise]), onLog: listener => quiet ? () => {} : run.onLog(listener) }; };
+  const runs: Run[] = [], starts: string[] = [], other = Promise.withResolvers<RunEnd>();
+  const known = (run: Run): Run => { runs.push(run); return { ...run, ended: Promise.race([run.ended, other.promise]), onLog: listener => quiet ? () => {} : run.onLog(listener) }; };
   const attachRun: AttachRun = async dir => { if (deaf-- > 0) throw new Error('the supervisor does not answer'); const run = await real.attachRun(dir); return run && known(run); };
   const startRun: StartRun = async plan => {
     if (!existsSync(plan.dir)) starts.push(plan.argv.at(-1) ?? '');
@@ -33,7 +33,7 @@ function supervisor(onStart: () => void) {
     await crash?.promise;
     return run;
   };
-  return { startRun, attachRun, runs, starts, set deaf(next: number) { deaf = next; }, set quiet(next: boolean) { quiet = next; }, held: () => (crash ??= Promise.withResolvers()).promise, holdStart: () => { crash = Promise.withResolvers(); }, crash: () => { crash?.reject(new Error('the process ended')); crash = undefined; }, lose: () => lost.resolve({ type: 'lost' }), end: () => { for (const run of runs) run.stop(0); } };
+  return { startRun, attachRun, runs, starts, set deaf(next: number) { deaf = next; }, set quiet(next: boolean) { quiet = next; }, held: () => (crash ??= Promise.withResolvers()).promise, holdStart: () => { crash = Promise.withResolvers(); }, crash: () => { crash?.reject(new Error('the process ended')); crash = undefined; }, lose: () => other.resolve({ type: 'lost' }), fail: (message: string) => other.resolve({ type: 'failed', message }), end: () => { for (const run of runs) run.stop(0); } };
 }
 
 type Call = [name: string, params: Record<string, string | number | boolean>];
@@ -206,6 +206,20 @@ test('a lost foreground command says that it may still run', async t => {
   await fx.when('start', () => fx.runs.starts.length === 1);
   fx.runs.lose();
   assert.deepEqual((await result()).map(({ text, isError }) => [text, isError]), [[LOST, true]]);
+});
+
+for (const tool of ['bash', '!'] as const) test(`${tool} keeps the output of a command that ends as failed, and says why`, async t => {
+  const fx = await fixture(t), message = 'output can be missing, because the disk was full (exit code 0)', command = `echo kept; ${gate(fx).wait}`, seen = Promise.withResolvers<void>();
+  let streamed = '';
+  const user = tool === '!' ? fx.jobs.command({ id: 'u1', command, data: null, signal: new AbortController().signal, onData: text => { streamed += text; seen.resolve(); } }) : undefined;
+  user?.catch(() => {});
+  const call = user ? undefined : await fx.call(['bash', { command }]);
+  await fx.when('start', () => fx.runs.runs.length === 1);
+  if (call) fx.runs.runs[0]?.onLog(bytes => { if (bytes) seen.resolve(); });
+  await seen.promise;
+  fx.runs.fail(message);
+  if (call) assert.deepEqual((await call.result()).map(({ text, isError }) => [text, isError]), [[`kept\n\n\n${message}`, true]]);
+  else assert.deepEqual([(await user)?.output, (await user)?.exitCode ?? null, streamed], [`kept\n\n${message}\n`, null, `kept\n\n${message}\n`]);
 });
 
 test('bash moves to a job at the limit, which counts from its start over a reload, and announces its end once', async t => {

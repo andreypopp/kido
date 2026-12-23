@@ -238,7 +238,7 @@ class Moved extends Error {
   constructor(job: BackgroundJob) { super('moved to a job'); this.job = job; }
 }
 class Detached extends Error {}
-class Interrupted extends Error { constructor() { super(LOST); } }
+class Interrupted extends Error { constructor(message = LOST) { super(message); } }
 
 export function createJobs(options: JobsOptions): Jobs {
   const { env, runtime, root, library } = options, { pi } = library;
@@ -444,7 +444,7 @@ export function createJobs(options: JobsOptions): Jobs {
   };
   const codeOf = (end: RunEnd, timeout: number | undefined): { exitCode: number | null } => {
     switch (end.type) {
-      case 'failed': throw new Error(end.message);
+      case 'failed': throw new Interrupted(end.message);
       case 'timeout': throw new Error(`timeout:${timeout}`);
       case 'lost': throw new Interrupted();
       default: return { exitCode: exitCode(end, runtime !== undefined) };
@@ -699,7 +699,7 @@ export function createJobs(options: JobsOptions): Jobs {
       const shell: Shell = { run: undefined, seeking: false, left: false, leave() { shell.left = true; left.reject(new Detached()); }, done: done.promise, abort };
       shells.set(id, shell);
       const exec: BashOperations['exec'] = async (line, _cwd, { onData }) => {
-        const dir = options.runDir(bang(id)), lost = (before = ''): { exitCode: null } => { onData(Buffer.from(`${before}${LOST}\n`)); return { exitCode: null }; };
+        const dir = options.runDir(bang(id)), cut = (message: string): { exitCode: null } => { onData(Buffer.from(`${message}\n`)); return { exitCode: null }; };
         if (stored) {
           shell.seeking = true;
           const later = (): void => { if (shell.seeking && !shell.left) stopLater(id).catch(options.warning); };
@@ -712,7 +712,7 @@ export function createJobs(options: JobsOptions): Jobs {
           shell.run = options.startRun({ dir, ...plan });
         }
         const run = await Promise.race([shell.run, left.promise]);
-        if (!run) return lost();
+        if (!run) return cut(LOST);
         const log: Log = { log: run.log, logged: 0, complete: 0, tail: Buffer.alloc(0) };
         const { drain } = follow(run, log, onData);
         const kill = (): void => run.stop(killMs);
@@ -720,7 +720,7 @@ export function createJobs(options: JobsOptions): Jobs {
         if (all.aborted) kill();
         if (commands.get(id)?.stop) abort.abort();
         const end = await Promise.race([run.ended.then(async end => { await drain(); return end; }), left.promise]);
-        return end.type === 'lost' ? lost(log.logged ? '\n' : '') : codeOf(end, undefined);
+        return end.type === 'lost' || end.type === 'failed' ? cut((log.logged ? '\n' : '') + (end.type === 'lost' ? LOST : end.message)) : codeOf(end, undefined);
       };
       try {
         if (!stored) {
