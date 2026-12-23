@@ -783,6 +783,9 @@ Worse:
   it occurs in daily use, that is a stop.
 - #12508 (open): `(doc.x ??= {})[k] = v` in a commit is lost. koa's
   lint refuses this form.
+- koa stores the mode `held` in durable's inbox, which durable's types do
+  not name (decision 40). A test stores such an input and reads it back.
+  It must pass at each update of durable.
 - #12460 (open): no pruning. koa does not fork a package.
 
 ## Decisions

@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 03:37.
+Last change: 2026-12-23, 03:56.
 
 ## Your decisions
 
@@ -299,6 +299,27 @@ notice. That an MCP server starts at its first use is decision 19.
 For decision 31: you decide about a project in pi, which asks when you
 start it there. koa reads the same answer. A subagent in another
 worktree of a trusted project is trusted as today.
+
+## Decisions of the session package
+
+Taken by its manager, `durable-session`.
+
+### 40. koa marks an input that must wait with a word that durable does not know
+
+Durable keeps the waiting inputs of an agent in a list. koa gives an
+input that is not its turn yet the mode `held`. Durable passes over it,
+until koa gives it a mode that durable knows.
+
+- **Why:** durable gives all waiting inputs to one request. Today's koa
+  follows the settings `steeringMode` and `followUpMode`, which can also
+  say "one at a time". Yours both say `all`.
+- **Else:** a second list in koa beside durable's. An input could then
+  get lost between the two.
+- **The risk:** durable does not promise this. Its version is pinned, and
+  a test stores such an input and reads it back. So an update of durable
+  that refuses it fails in the test, not in your session.
+- **To change later:** medium. The clean way is to ask the makers of
+  pi-durable for such a mode.
 
 ## Small changes against today's koa
 
