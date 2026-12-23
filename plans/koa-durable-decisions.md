@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 03:56.
+Last change: 2026-12-23, 04:01.
 
 ## Your decisions
 
@@ -331,11 +331,15 @@ used any more.
 | --- | --- | --- | --- |
 | 33. The logs of commands are in the agent directory. A start of koa removes those of commands that ended more than 7 days ago | A log must survive a reload | Keep them all | Easy |
 | 34. A `!` command that never started, for example because koa ended first, is not started by a later koa. Its topic shows it as cancelled, with a text that it did not run. The model does not see it | A command such as `rm -rf build` must not run days later | Start it when koa comes back | Easy |
-| 35. When a new subagent cannot start, the agent that asked for it gets the error | It can then do something about it | Show a failed subagent | Easy |
+| 35. When a new subagent cannot start, the agent that asked for it gets the error, and the subagent leaves the list. Today it stays there as failed, with Start again | The agent can then do something about it | Show a failed subagent | Easy |
 | 36. New code of an extension and a changed `mcp.json` need a `/reload` or a `/restart`. Today a new session is enough | The agents share the loaded extensions, and those of a pane share the MCP servers | Load them for each session | Medium |
 | 37. In a runtime, a request to the model waits at most 60 seconds for the project's `AGENTS.md` and the like. Then it goes without them, with a notice, and the next request tries again. Today it waits with no limit | A slow runtime does not stop the agent | Wait with no limit | Easy |
 | 38. A tool call that a Stop cuts shows without its arguments: a stopped edit has no file path, and a stopped post has no topic and no mark that it failed. Today's koa shows the same after a reload in most cases, but keeps the arguments when the call was complete at the Stop | durable cannot tell a complete call from a cut one | Show the arguments that arrived, which can be cut | Hard without a change in durable |
 | 39. A message from another agent can show for a moment without its topic and then moves into it. Today this happens only when the small model chooses the topic | The message is stored before its topic is chosen, so it cannot get lost | Choose the topic first and then store | Medium |
+| 41. After `/new`, `/resume`, `/reload` and `/restart`, what you type before the new session is there goes into its field, with its files. Enter does not send in that time, so press it again. A file that you drop on the page in that moment is not taken, and only text, Backspace, Delete and Shift-Enter work | Today's koa can lose such a prompt. It gets the same fix later | Send at the first Enter | Medium |
+| 42. The jobs of an agent go on when ko restarts. Today koa stops them. When you close the pane they stop, as today ("Open" has the exception) | A restart of ko must not end work | Stop them | Easy |
+| 43. When a subagent's session cannot open and you stop it, the commands of its own subagents can still run. The notice says so | Only the file that cannot open has their names | Keep the names in a second place | Medium |
+| 44. When koa starts again during a command and the small process that watches it (decision 17) does not answer for 10 seconds, the command can still run without a row in the job list. The agent is told to check. You may not be able to stop it from koa | koa cannot know if the command still runs | Wait longer, or start it again, which can run it twice | Medium |
 
 More on 36:
 
