@@ -9,7 +9,7 @@ comments and this file do not repeat it.
 ## What to read first
 
 Your brief names your role. Before you start, read the files of your
-role. The top-level session reads them again after a compaction of
+role, also when the brief does not name them. The top-level session reads them again after a compaction of
 its context.
 
 | Role | Files |
@@ -119,6 +119,7 @@ delegates as its brief says and does not write code.
   `make lint`, `scripts/checks.sh` or the app's visual tests do not
   apply to a koa unit.
 - **Your last message is your report. Keep it under 4000 characters**.
-  Start with what you built and the pre-fix failures. A subagent
+  Start with the rule files that you read ("What to read first"), then
+  what you built and the pre-fix failures. A subagent
   reports once for each unit, or when it is blocked, and sends no
   progress messages.

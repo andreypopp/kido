@@ -167,6 +167,48 @@ work. AGENTS.md holds the rules for every agent.
   to `origin/main` before each trivial unit (docs/build.md,
   "Worktrees").
 
+## Briefs
+
+A spawned agent knows only its brief and AGENTS.md. It follows the
+rules of its role only when the brief names the role and the files. So
+the top-level session and each manager start every `spawn_agent` task
+with the line of the role, as it stands here:
+
+- Manager: `You are the manager of <unit>. First read
+  docs/agent-workflow.md, docs/code-rules.md, docs/test-rules.md and
+  docs/review.md. Start each brief that you write with the line of its
+  role in docs/agent-workflow.md, "Briefs".`
+- Planner: `You are the planner of <unit>, read-only. First read
+  docs/code-rules.md and docs/test-rules.md.`
+- Implementer: `You are the implementer of <unit>. First read
+  docs/code-rules.md and docs/test-rules.md.`
+- Reviewer: `You are the <simplification, correctness, ...> reviewer
+  of <unit>, read-only. First read docs/review.md, docs/code-rules.md
+  and docs/test-rules.md.`
+- Investigator: `You investigate <question>, and you change no product
+  code. First read docs/test-rules.md.`
+
+For a koa unit, add docs/dev-koa.md to the line. When the agent starts
+outside a Kido worktree, give the paths as absolute paths and add
+AGENTS.md, because its session does not load it.
+
+Then the brief gives, in this order:
+
+1. The goal, with the user's own words and decisions, and what is out
+   of scope.
+2. The worktree, the branch and the base commit; the files that the
+   agent owns, and what other agents or the user have open there.
+3. The design, or the finding with its evidence (file and line, log,
+   commit), and the docs of the mechanism.
+4. The track ("Size the process"), the checks that this unit runs, and
+   the advisors by name.
+5. What the report must contain.
+
+A brief does not repeat the rules of the files. It names each
+exception from them, with the reason. The report of each agent starts
+with the names of the rule files that it read; when they are missing,
+the agent that spawned it asks before it accepts the work.
+
 ## Releasing
 
 ko, koa, kodiff, kow and Kido.app ship from `main`, each with its own
