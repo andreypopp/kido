@@ -328,6 +328,8 @@ test('removing a page prompt preserves a queued prompt of ko', async t => {
   await app.call('prompt', { topic: A, text: 'working', mode: 'prompt', attachments: [] });
   await pollUntil(() => app.provider.requests.length === 1);
   await app.feed({ id: 'external-1', kind: 'user', record: '', text: 'External prompt kept', topic: A });
+  // A prompt of ko that comes after the first turn is a third request, and the script has no reply for it.
+  await pollUntil(async () => (await app.acks()).some(ack => ack.id === 'external-1' && ack.type === 'ack'));
   await app.call('prompt', { topic: A, text: 'Page prompt removed', mode: 'prompt', attachments: [] });
   const queued = await app.until(ofType('state', record => record.queue.steering.some(row => row.text === 'Page prompt removed')));
   const removed = queued.queue.steering.find(row => row.text === 'Page prompt removed');
@@ -335,6 +337,7 @@ test('removing a page prompt preserves a queued prompt of ko', async t => {
   app.provider.release('hold');
   await app.untilRows(model => [...model.scopes.values()].flatMap(({ list }) => users(list.rows)).find(row => row.text === 'External prompt kept'));
   await settled(app, app.records().indexOf(queued), () => app.provider.requests.length >= 2);
+  assert.match(JSON.stringify(app.provider.requests[1].body.messages), /External prompt kept/);
   assert.doesNotMatch(JSON.stringify(app.provider.requests[1].body.messages), /Page prompt removed/);
 });
 
