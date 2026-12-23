@@ -21,7 +21,9 @@ process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => process.exit(1));
 
 mkdirSync(join(agentDir, 'koa-durable'), { recursive: true });
-for (const name of ['settings.json', 'auth.json', 'models.json', 'models-store.json', 'claude-bridge.json']) {
+// A link, because a token refresh in a copy can log the user out.
+if (existsSync(join(userDir, 'auth.json'))) symlinkSync(join(userDir, 'auth.json'), join(agentDir, 'auth.json'));
+for (const name of ['settings.json', 'models.json', 'models-store.json', 'claude-bridge.json']) {
   if (!existsSync(join(userDir, name))) continue;
   copyFileSync(join(userDir, name), join(agentDir, name));
   chmodSync(join(agentDir, name), 0o600);
