@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 05:07.
+Last change: 2026-12-23, 05:15.
 
 ## Your decisions
 
@@ -237,6 +237,22 @@ when you move a message to another topic.
   error and must give the id.
 - **To change later:** easy.
 
+### 52. After a restart of ko, a page works in the directory of its session
+
+When ko brings a page pane back, koa takes the directory that the session
+file has stored, not the one of the pane. The directory in which you
+start koa counts only when `--session`, `--session-id` or `--import`
+names that session.
+
+If the stored directory is gone, koa refuses the start, names the
+directory and runs nothing. `/resume`, `/reload` and `/restart` refuse it
+too, before anything stops, so your present session goes on.
+
+- **Why:** a turn continues by itself (decision 3). In another directory
+  its commands could change the wrong files.
+- **Else:** use the directory of the pane.
+- **To change later:** easy.
+
 ## Decisions of the plan's author
 
 ### 16. A reload starts a new koa process
@@ -342,9 +358,7 @@ with an option that you typed. Then:
   notice says so. There you take them back or remove them;
 - the session goes on in the new place when you write.
 
-A rule for a restart of ko belongs to this. A page pane then takes the
-directory that the session file has stored. If that directory is gone,
-koa refuses the start and runs nothing.
+Decision 52 is the part of this for the directory after a restart of ko.
 
 - **Why:** a command that was meant for a runtime must never run on your
   Mac by itself.
