@@ -452,6 +452,31 @@ parsed arguments (`Args`). The rules that a user of the app sees:
 - For a rule between options that a specification cannot give, throw
   `UsageError` from the callback: the app exits with 124.
 
+**Commands.** A specification can have `commands`: words that do
+their work in the terminal, without a page.
+
+```ts
+onInit({ commands: {
+  add: { usage: "add WORD", help: "Add a word", async run(args, { env, cwd, write }) {
+    if (args.length !== 1) throw new UsageError("Usage: add WORD");
+    write(`added ${args[0]}\n`);
+    return 0;
+  } },
+} }, async (args, { view }) => { … });
+```
+
+- Only the first word of the command line names a command. The words
+  after it are the `args` of `run`; the runtime does not parse them,
+  except that `--help` or `-h` prints the usage and exits with 0.
+- `run` gives the exit code. A `UsageError` exits with 124. Another
+  error prints `NAME: message` and exits with 1; without a build,
+  there is no `NAME:`.
+- The process serves nothing, asks ko for nothing and runs no
+  `onInit` callback. The signals have their default effect.
+- `--help` of the app lists the commands.
+- A build with `--ko-shared` must also name them with
+  `--ko-command`.
+
 The context (`Init` in `lifecycle.ts`):
 
 - `view` is the `Webview` of the webview SDK (`webview/index.ts`).
@@ -732,6 +757,12 @@ An installed app needs no `koapp`, no `node_modules` (except for
 on `PATH`; in a pane, that is the `PATH` of the ko server, not of
 your login shell. The launcher takes the app's arguments and
 `--ko-browser`. It refuses `--ko-watch`.
+
+`--ko-command=NAME,…` names the commands of the app (`commands` of
+the specification). In a pane, the launcher of a `--ko-shared` app
+gives its arguments to the shared program; with one of these names as
+the first word it runs Node in the terminal instead. `koapp` does not
+compare the names with the specification: a test of the app must.
 
 A build over a running app does not change that app until it
 restarts or calls `refresh()`.

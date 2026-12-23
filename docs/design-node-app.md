@@ -425,6 +425,18 @@ pane identity variables are refused. `--ko-host-file=PATH` names a
 server module that may read the process's facts on purpose, for the
 whole host. Both flags are in the slot's key.
 
+`--ko-command=NAME,…` (`build` only) names the commands of the app
+(`commands` of its specification, `webview/app/args.ts`): work in the
+terminal, without a page. In a pane the launcher of a shared app becomes
+`ko webview attach` before Node starts, so it must know the names: with
+one of them as the first word it runs Node in the terminal instead. Only
+the first word counts, so a positional argument of an app without
+commands never changes its meaning. `start` in
+`webview/app/lifecycle.ts` runs the command before it binds a port or
+asks ko for anything. koapp does not compare the two lists, because the
+specification exists only when the bundle runs. A test of the app must:
+koa's is in `koa/koa-build.test.ts`.
+
 `--ko-plugin=PATH` (`build`, `check` and `run`; it can repeat) is
 the one build hook. PATH is a module whose default export is one
 esbuild plugin; the CLI resolves it against the working directory.

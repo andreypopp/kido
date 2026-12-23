@@ -115,7 +115,8 @@ async function users(): Promise<string[]> {
   const { code, stdout, stderr } = await run('ps', ['-axo', 'pid=,command=']);
   if (code !== 0) throw Error(`ps failed: ${stderr}`);
   for (const line of stdout.split('\n')) {
-    const [, pid, server] = /^\s*(\d+)\s.*?(\S*\/share\/koa-durable\/server\.js)/.exec(line) ?? [];
+    // The program is node, by a path that can have spaces, and only options come before the file.
+    const [, pid, server] = /^\s*(\d+)\s+(?:\/(?:(?! -).)*\/)?node[\w.-]*\s(?:-.*?\s)?(\S*\/share\/koa-durable\/server\.js)(?:\s|$)/.exec(line) ?? [];
     if (pid && server && !/^(\/private)?\/tmp\//.test(server)) found.push(`process ${pid} runs ${server}`);
   }
   for (const name of MOVED) {

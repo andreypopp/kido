@@ -1,7 +1,7 @@
 # koa: its own directories
 
-Status: approved with changes (2026-12-23). The directories and the
-migration are built now, in the trial of `koa-durable`. "At the merge"
+Status: built (2026-12-23) in the trial of `koa-durable`, and the user's
+Mac is migrated. "At the merge"
 has what waits. "(user)" marks the user's own decisions. Today's `koa`
 and standalone pi stay on `~/.pi/agent` and notice nothing.
 

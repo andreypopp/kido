@@ -59,7 +59,7 @@ ifneq ($(MAKECMDGOALS),deps)
 SOURCES := $(filter-out %.test.ts %-fixture.ts koa-fake-provider.ts,$(wildcard *.ts))
 $(SHARE)/build.json: $(SOURCES) $(wildcard page/* page/transcript/*) $(DEPS) koa-shell.sh openapi.json package.json skills/ko/SKILL.md ../webview/document.ts ../webview/index.ts $(wildcard ../webview/ui/* ../webview/app/*.ts) ../webview/theme.css tsconfig.json Makefile
 	rm -rf "$(SHARE)"
-	$(KOAPP) build page/page.ts --out $(OUT) --name $(NAME) $(SHARED) $(EXTERNAL)
+	$(KOAPP) build page/page.ts --out $(OUT) --name $(NAME) --ko-command=install,remove,update,list $(SHARED) $(EXTERNAL)
 endif
 
 install: build

@@ -1,7 +1,8 @@
 type Item = { help: string };
 type Option = Item & { short?: string } & ({ type: "flag" } | { type: "value" | "values"; value: string });
 type Positional = Item & { name: string; type: "one" | "optional" | "rest" };
-export type ArgSpec = { take?: readonly string[]; options?: Record<string, Option>; positionals?: readonly Positional[] };
+export type Command = { usage: string; help: string; run(args: string[], ctx: { env: NodeJS.ProcessEnv; cwd: string; write(text: string): void }): Promise<number> };
+export type ArgSpec = { take?: readonly string[]; options?: Record<string, Option>; positionals?: readonly Positional[]; commands?: Record<string, Command> };
 export type Args<S extends ArgSpec> = {
   [K in keyof S["options"]]: S["options"][K] extends { type: "flag" } ? boolean
     : S["options"][K] extends { type: "values" } ? string[] : string | undefined;
@@ -19,6 +20,12 @@ type Entry = { scope: "app"; name: string; item: Option; values: Values }
 export function usesBrowser(args: readonly string[]) {
   const end = args.indexOf("--");
   return (end === -1 ? args : args.slice(0, end)).includes("--ko-browser");
+}
+
+export function findCommand(specs: readonly ArgSpec[], name: string | undefined) {
+  const [found, second] = specs.flatMap(({ commands = {} }) => name !== undefined && Object.hasOwn(commands, name) ? [commands[name]!] : []);
+  if (second) throw new Error(`Conflicting command name: ${name}`);
+  return found;
 }
 
 export function parse(specs: readonly ArgSpec[], raw: readonly string[]) {
@@ -99,6 +106,8 @@ export function parse(specs: readonly ArgSpec[], raw: readonly string[]) {
       help.push(`  ${key}${item.short ? `, -${item.short}` : ""}${item.type === "flag" ? "" : ` ${item.value}`}  ${item.help}`);
     }
     for (const { name, help: description } of items) help.push(`  ${name}  ${description}`);
+    const commands = specs.flatMap(({ commands = {} }) => Object.values(commands));
+    if (commands.length) help.push("Commands, as the first word:", ...commands.map(({ usage, help }) => `  ${usage}  ${help}`));
     return { type: "help" as const, text: help.join("\n") };
   }
   let i = 0;

@@ -16,6 +16,7 @@ import { send } from "./koa-feed.ts";
 
 
 import { bind, refuse, type Access, type Api, type PickerRpc, type PickerScope, type Program, type Rpc, type Scope } from "./koa-program.ts";
+import { packageCommands } from "./koa-packages.ts";
 import { onInit, UsageError, type StopReason } from "../webview/app/app.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { errorText, cleanLine, isRecord, replaceControlCharacters, utf8Prefix } from "./text.ts";
@@ -105,7 +106,7 @@ export function runPicker<K extends keyof PickerRpc>(name: K, scope: PickerScope
   return program(signalOf(args)).runPicker(name, scope, ...args);
 }
 
-export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD"], options: {
+export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD"], commands: packageCommands, options: {
   resume: { type: "flag", short: "r", help: "Select a session" },
   continue: { type: "flag", short: "c", help: "Continue the latest session" },
   session: { type: "value", value: "FILE", help: "Open a session file" },

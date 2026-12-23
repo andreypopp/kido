@@ -15,7 +15,7 @@ import { cancelled, createAnswers, createSessionEvents, refusedEvents } from './
 import { createPrompt, createRequests } from './koa-extensions-requests.ts';
 import { createTools, type StartServers, type Tools } from './koa-extensions-tools.ts';
 import { registerRouter, routerKey } from './koa-requests.ts';
-import { loadSdk, piCommand, type Sdk } from './koa-sdk.ts';
+import { loadSdk, piCommand, programName, shellCommand, type Sdk } from './koa-sdk.ts';
 import { errorText, isRecord, mintId } from './text.ts';
 
 const SHUTDOWN_MS = 5000, SCOPE_MS = 15_000;
@@ -116,9 +116,9 @@ async function loadSource(sdk: Sdk, path: string, { dirs, cwd }: Pick<Parameters
   } catch (error) { return { path, message: `${name}: ${errorText(error)}` }; }
 }
 
-// A path of the user is not a package that pi can install.
+// A path of the user is not a package to install. koa installs only for all projects.
 const toInstall = (dirs: Dirs, { source, scope }: { source: string; scope: 'user' | 'project' }): string =>
-  /^(?:npm|git|https?|ssh):/.test(source) ? ` To install it: ${piCommand(dirs, 'install', ...(scope === 'project' ? ['-l'] : []), source)}` : '';
+  /^(?:npm|git|https?|ssh):/.test(source) ? ` To install it: ${scope === 'project' ? piCommand(dirs, 'install', '-l', source) : shellCommand(programName, 'install', source)}` : '';
 
 async function loadSources(sdk: Sdk, plan: Parameters<LoadPlugins>[0]): Promise<{ loaded: Source[]; durable: string[]; problems: Problem[] }> {
   const { dirs, cwd } = plan, problems: Problem[] = [], paths: string[] = [], durable = new Set<string>();

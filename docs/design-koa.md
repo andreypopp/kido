@@ -205,6 +205,23 @@ own directory; a value of the user's own stays. A process that pi's
 library or a plugin starts by itself, such as a local MCP server,
 inherits koa's value.
 
+**The packages** (`koa/koa-packages.ts`). `koa install SOURCE`, `remove
+SOURCE`, `update [SOURCE]` and `list` use pi's package manager on koa's
+directory. They are commands of the program and not of the page
+(design-node-app.md, "The build"), so they work outside ko and print
+what npm prints. A start of koa installs nothing: it names a missing
+package, with the command that installs it.
+
+- They change only the packages of the user. The `.pi/settings.json` of a
+  project is not read or written; a package of a project needs pi.
+- A local path is stored absolute. pi stores it relative to the settings,
+  so it would change its meaning when the file moves.
+- One command that changes something runs at a time (`packages.lock` in
+  the state directory). pi's lock on the settings covers one write, and
+  npm has none, so two installs would lose a package. The lock does not
+  stop `pi --agent-dir`.
+- An open koa takes the change at `/reload`.
+
 **The model catalog.** pi refreshes its catalog only in its own
 interface. So each start of a root asks for a refresh in the background,
 for at most 15 s, and none with `PI_OFFLINE`. pi reads a list again only

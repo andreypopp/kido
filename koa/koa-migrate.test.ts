@@ -190,3 +190,15 @@ test('the run after a cut one completes its copy and its database, and leaves a 
   assert.deepEqual(await treeOf(f.koa.config), { 'npm': '755', 'npm/a.js': '644 a' });
   assert.match(output, /^keep .*both\.sqlite .*both\.sqlite-wal/m);
 });
+
+test('only a node that runs the program of koa counts, not a command that names its file', async t => {
+  const f = await fixture(t, { 'AGENTS.md': 'agents' }), server = '/opt/k/share/koa-durable/server.js';
+  await f.processes(`  11 /bin/bash -c node --enable-source-maps ${server}`, `  12 bash -c /opt/bin/node ${server} --x`, `  13 vim ${server}`, `  14 node /x/other.js ${server}`, `  15 node --enable-source-maps ${server}.map`);
+  const { code, output } = await f.migrate();
+  assert.equal(code, 0, output);
+  const real = [`node --enable-source-maps ${server} --ko-browser`, `/opt/homebrew/bin/node --require /opt/k/bin/../share/koa-durable/start.cjs --enable-source-maps /opt/k/bin/../share/koa-durable/server.js`, `/Users/a b/bin/node --require /a b/start.cjs --max-old-space-size=9 ${server} --ko-host=/x`, `node ${server}`];
+  await f.processes(...real.map((command, i) => `  ${21 + i} ${command}`));
+  const refused = await f.migrate();
+  assert.equal(refused.code, 1, refused.output);
+  assert.deepEqual([...refused.output.matchAll(/process (\d+) runs/g)].map(([, pid]) => pid), ['21', '22', '23', '24']);
+});

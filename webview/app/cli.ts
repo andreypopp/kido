@@ -5,7 +5,7 @@ import type { AppInput } from "./build.ts";
 import { formatCheck } from "./dev-diagnostics.ts";
 
 const flags = "[--ko-external PKG]… [--ko-shared[=VAR,…]] [--ko-host-file=PATH]… [--ko-plugin=PATH]…";
-const usage = `Usage: koapp build PAGE --out DIR [--name N] ${flags}\n       koapp check PAGE ${flags}\n       koapp schema PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
+const usage = `Usage: koapp build PAGE --out DIR [--name N] [--ko-command=NAME,…] ${flags}\n       koapp check PAGE ${flags}\n       koapp schema PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
 
 function parseArgs([command, page, ...options]: string[]) {
   if ((command !== "build" && command !== "check" && command !== "schema" && command !== "run") || !page || page.startsWith("-") || !/\.tsx?$/.test(page)) throw new UsageError(usage);
@@ -19,7 +19,7 @@ function parseArgs([command, page, ...options]: string[]) {
   const external: string[] = [], args: string[] = [];
   const values = new Map<string, string>();
   const hostFiles: string[] = [], plugins: string[] = [];
-  let vars: string[] | undefined;
+  let vars: string[] | undefined, commands: string[] | undefined;
   let watch = false, prepared: string | undefined;
   for (let i = 0; i < options.length; i++) {
     const option = options[i];
@@ -43,6 +43,9 @@ function parseArgs([command, page, ...options]: string[]) {
       if (vars) throw new UsageError(usage);
       vars = inline === undefined ? [] : inline.split(",");
       if (!vars.every(value => /^[A-Z_][A-Z0-9_]*$/.test(value) && !["PATH", "KO_PANE", "KO_PANE_TOKEN", "KO_SOCKET"].includes(value))) throw new UsageError(usage);
+    } else if (command === "build" && flag === "--ko-command") {
+      commands = inline?.split(",");
+      if (!commands?.every(value => /^[a-z][a-z0-9-]*$/.test(value))) throw new UsageError(usage);
     } else if (flag === "--ko-host-file") {
       if (!inline) throw new UsageError(usage);
       hostFiles.push(resolve(inline));
@@ -68,7 +71,7 @@ function parseArgs([command, page, ...options]: string[]) {
   if (command === "build") {
     const out = values.get("--out");
     if (!out) throw new UsageError(usage);
-    return { command, app: bundled, out: resolve(out), name: values.get("--name") ?? name } as const;
+    return { command, app: bundled, out: resolve(out), name: values.get("--name") ?? name, commands } as const;
   }
   return { command, app: bundled, name } as const;
 }

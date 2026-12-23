@@ -409,7 +409,7 @@ export async function writeApp(dir: string, { build, server, document, code, ser
   return { document: documentHash([document]), map: mapHash };
 }
 
-export async function installApp({ out, name, shared }: { out: string; name: string; shared?: BuildFlags["shared"] }, assembled: Awaited<ReturnType<typeof assemble>>) {
+export async function installApp({ out, name, shared, commands = [] }: { out: string; name: string; shared?: BuildFlags["shared"]; commands?: readonly string[] }, assembled: Awaited<ReturnType<typeof assemble>>) {
   if (!/^[\w-][\w.-]*$/.test(name)) throw new Error(`Invalid app name: ${name}`);
   const share = join(out, "share", name), bin = join(out, "bin");
   // Node loads this before the imports of server.js, which need the version and gain from the cache.
@@ -434,7 +434,7 @@ case "\${1-}" in
   --ko-host=?*)
     if bytes="$(/usr/sbin/sysctl -n hw.memsize 2>/dev/null)"; then heap=$((bytes / 2097152))
     else heap=$(($(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 2048)); fi
-    run --max-old-space-size="$heap" "$share/server.js" "$@" ;;
+    run --max-old-space-size="$heap" "$share/server.js" "$@" ;;${commands.length ? `\n  ${commands.join("|")}) own "$@" ;;` : ""}
 esac
 ko_accept() { case $1 in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac; [ "\${#1}" -le 64 ] && ko_generation=$1; }
 ko_generation=

@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 import { appPlugin } from '../webview/app/build.ts';
 import { share } from './koa-build-fixture.ts';
+import { packageCommands } from './koa-packages.ts';
 import { programName } from './koa-sdk.ts';
 import pkg from './package.json' with { type: 'json' };
 import { install } from './scripts/install.ts';
@@ -29,6 +30,10 @@ test('the installed launcher attaches with the host variables', async () => {
   const { server } = JSON.parse(await readFile(join(share, 'build.json'), 'utf8'));
   const launcher = await readFile(join(out, 'bin', programName), 'utf8');
   assert.ok(launcher.includes(`exec ko webview attach --key "${server}:XDG_CONFIG_HOME=\${XDG_CONFIG_HOME-}:XDG_STATE_HOME=\${XDG_STATE_HOME-}:XDG_CACHE_HOME=\${XDG_CACHE_HOME-}:HOME=\${HOME-}:PI_OFFLINE=\${PI_OFFLINE-}\${ko_generation:+:generation=$ko_generation}" --host-env XDG_CONFIG_HOME --host-env XDG_STATE_HOME --host-env XDG_CACHE_HOME --host-env HOME --host-env PI_OFFLINE --program ${programName} -- "$@"`));
+});
+test('the launcher runs the commands of koa in the terminal', async () => {
+  const launcher = await readFile(join(out, 'bin', programName), 'utf8');
+  assert.ok(launcher.includes(`\n  ${Object.keys(packageCommands).join('|')}) own "$@" ;;\n`));
 });
 test('an install keeps the files of a running host and removes unused builds later', async t => {
   const dir = await realpath(await mkdtemp('/tmp/koa-install-'));

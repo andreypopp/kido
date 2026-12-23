@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { parse, UsageError, usesBrowser, type Args, type ArgSpec } from "./args.ts";
+import { findCommand, parse, UsageError, usesBrowser, type Args, type ArgSpec, type Command } from "./args.ts";
 import { checkHost, host, remote, type Link, type Problem } from "./host.ts";
-import { checkCommand, loadPage, restartCommand, rpcAdmission, saveGeneration, serve, stopWatching, type AppView, type RestartMode, type RpcTree } from "./server.ts";
+import { appName, checkCommand, loadPage, restartCommand, rpcAdmission, saveGeneration, serve, stopWatching, type AppView, type RestartMode, type RpcTree } from "./server.ts";
 
 export { UsageError, type Args, type ArgSpec, type Problem };
 export type StopReason = "user" | "shutdown" | "restart" | "failed";
@@ -376,11 +376,31 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
   }
 }
 
+// The signals keep their default: a command has no page and no teardown.
+async function runCommand({ usage, help, run }: Command, args: string[], env: NodeJS.ProcessEnv) {
+  let status = 0;
+  try {
+    takeGeneration(env);
+    takePort(env);
+    for (const { spec } of inits) take(spec, env);
+    if (args.includes("--help") || args.includes("-h")) process.stdout.write(`Usage: ${usage}\n${help}\n`);
+    else status = await run(args, { env, cwd: process.cwd(), write: text => { process.stdout.write(text); } });
+  } catch (error) {
+    status = code(error);
+    const name = appName();
+    report(name === undefined || status === 124 ? error : `${name}: ${message(error)}`);
+  }
+  await drain();
+  process.exit(status);
+}
+
 export async function start(raw = process.argv.slice(2), presentation: "app" | "placeholder" = "app"): Promise<void> {
   registering = false;
   const path = raw[0]?.match(/^--ko-host=(.+)$/s)?.[1];
   process.stdout.on("error", () => {});
   process.stderr.on("error", () => {});
+  const command = presentation === "app" ? findCommand(inits.map(({ spec }) => spec), raw[0]) : undefined;
+  if (command) return runCommand(command, raw.slice(1), process.env);
   process.on("uncaughtException", fault);
   process.on("exit", () => { for (const tree of apps()) for (const result of tree.results) invoke(result.exit); });
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {

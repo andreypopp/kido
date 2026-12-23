@@ -480,6 +480,8 @@ export function register(modules: Record<string, Module>, install: Install, docu
   app = { modules, install, document };
 }
 
+export const appName = () => app?.install.type === "bundle" ? app.install.name : undefined;
+
 export function saveGeneration(id: string, env: NodeJS.ProcessEnv, cwd: string) {
   if (app?.install.type !== "bundle") throw new Error("App is not a built bundle");
   const dir = resolve(cwd, env.XDG_STATE_HOME || `${env.HOME ?? ""}/.local/state`, app.install.name);

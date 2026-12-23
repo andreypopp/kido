@@ -111,7 +111,7 @@ function realFile(file: string): string {
 }
 
 // A read of this file by its owner's process releases the lock, so nothing opens it but this function.
-function lockFile(file: string): DatabaseSync | undefined {
+export function lockFile(file: string): DatabaseSync | undefined {
   const lock = new DatabaseSync(file + '.lock', { timeout: 0 });
   try { lock.exec('BEGIN EXCLUSIVE'); return lock; }
   catch (error) {

@@ -58,7 +58,8 @@ export function koaDirs(env: NodeJS.ProcessEnv, home: string): Dirs {
 }
 
 const quoted = (word: string): string => /^[\w@%+=:,./~-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
-export const piCommand = ({ config }: Dirs, ...args: string[]): string => ['pi', '--agent-dir', config, ...args].map(quoted).join(' ');
+export const shellCommand = (...words: string[]): string => words.map(quoted).join(' ');
+export const piCommand = ({ config }: Dirs, ...args: string[]): string => shellCommand('pi', '--agent-dir', config, ...args);
 
 const offline = (): boolean => /^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? '');
 

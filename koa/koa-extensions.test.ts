@@ -489,13 +489,13 @@ test('packages: koa takes the field koa, skips what is not installed and install
   assert.equal(shared.memoryRanTwice, false);
   assert.deepEqual(messages(plugins).sort(), [
     'The package ./moved that the settings name is not installed. koa does not load it.',
-    `The package npm:absent-package that the settings name is not installed. koa does not load it. To install it: pi --agent-dir ${dir} install npm:absent-package`,
-    `The version of npm:pinned@2.0.0 that the settings name is not installed. koa does not load it. To install it: pi --agent-dir ${dir} install npm:pinned@2.0.0`,
+    `The package npm:absent-package that the settings name is not installed. koa does not load it. To install it: koa-durable install npm:absent-package`,
+    `The version of npm:pinned@2.0.0 that the settings name is not installed. koa does not load it. To install it: koa-durable install npm:pinned@2.0.0`,
     'pi-infer-questions 0.1.7 does not find questions in posts. Version 0.1.8 or newer does.',
   ]);
   const offline = messages(await load(dir));
   assert.equal(offline.filter(message => message.startsWith('The package')).length, 2);
-  assert.ok(offline.includes(`The settings name npm:pinned@2.0.0, but version 1.0.0 is installed. koa loads that version, because PI_OFFLINE is set. To install it: pi --agent-dir ${dir} install npm:pinned@2.0.0`));
+  assert.ok(offline.includes(`The settings name npm:pinned@2.0.0, but version 1.0.0 is installed. koa loads that version, because PI_OFFLINE is set. To install it: koa-durable install npm:pinned@2.0.0`));
   assert.deepEqual(readdirSync(join(dir, 'npm/node_modules')), installed);
   assert.equal(existsSync(join(dir, 'npm/package.json')), false);
 });
