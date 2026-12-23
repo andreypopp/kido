@@ -115,6 +115,9 @@ test('a merged trailing run encodes the two runs shown around the unread line', 
   const merged = encoded.rows[1];
   assert.equal(merged.kind, 'run');
   assert.deepEqual(merged.summary, { time: { type: 'elapsed', ms: 1500 }, failed: false, aborted: false });
+  const reopened = encodeRows(project({ ...input, items: [...items, { kind: 'notify', seq: 4, revision: 1, at: 900000, final: true, level: 'info', text: { text: 'reopened', cut: 0 } }] }), new Map(), 0).rows[1];
+  assert.ok(reopened.kind === 'run' && reopened.parts.length === merged.parts.length + 1);
+  assert.deepEqual(reopened.summary, merged.summary, 'an info line gives no time');
   const lined = project({ ...input, line: 2 });
   assert.deepEqual(lined.rows.map(row => row.key), ['u0', 'r1', 'new', 'r2', 't2.0', 'end']);
   const splitView = encodeRows(lined, new Map(), 0);

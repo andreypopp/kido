@@ -1256,6 +1256,16 @@ test('a notice inside the open segment goes to the work line with its steps', ()
   const view = agentView(rows, { turn: 0 });
   assert.deepEqual([view.rows.map(row => row.key), view.work?.steps.map(sourceKey)], [['u0', 'end'], ['1:0', '2:item']]);
 });
+test('an info line gives no time to the run that it joins', () => {
+  const step = (seq: number, started: number, ended: number, more: Partial<Extract<WireItem, { kind: 'assistant' }>> = {}): WireItem => ({ ...base, seq, at: started, kind: 'assistant', stop: 'stop', error: '', ended: ended + 500, blocks: [{ type: 'thinking', text: 'plan', started, ended }], ...more });
+  const times = (items: readonly WireItem[], turn?: number) => agentView(items, { turn }).rows.flatMap(row => row.kind === 'run' ? [[row.steps.length, row.summary.span ?? row.summary.elapsed]] : []);
+  const info = (seq: number, at: number): WireItem => ({ ...base, seq, at, kind: 'notify', level: 'info', text: body }), done = [workUser(0), step(1, 1000, 4000)];
+  assert.deepEqual(times(done), [[1, { start: 1000, end: 4500 }]]);
+  assert.deepEqual(times([...done, info(2, 900000)]), [[2, { start: 1000, end: 4500 }]]);
+  assert.deepEqual(times([...done, info(2, 900000), { ...workUser(3), at: 900001 }, step(4, 900002, 900003)], 3), [[2, { start: 1000, end: 4500 }]], 'while a later turn works');
+  assert.deepEqual(times([info(0, 0), step(1, 1000, 4000)]), [[2, { start: 1000, end: 4500 }]], 'above the first step');
+  assert.deepEqual(times([workUser(0), info(1, 900000)]), [[1, undefined]], 'alone');
+});
 function shownView(items: readonly WireItem[], scope: RowScope, line?: number) {
   const projection = agentView(items, { scope, first: true });
   const model = createRowModel(), encoded = encodeRows(projection, new Map(), 0);

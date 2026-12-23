@@ -1,5 +1,5 @@
 import { selectTopicRows, fileSegments, filingRole, shownInTopic, runs, openWork, visibleText, countedMessage,
-  isInput, firstRunPart, runParts, summarize, postTopic,
+  isInput, isInfoLine, firstRunPart, runParts, summarize, postTopic,
   type Filing, type Open, type Source } from './runs.ts';
 import { noticeOf } from './steps.ts';
 import { through, type Bash, type Ref, type RowScope, type State, type Summary, type QueuedPrompt, type WireItem } from './koa-records.ts';
@@ -297,7 +297,7 @@ export function project(input: Projection): View {
   const runRow = (owner: Source, seq: number, tailOf?: number) => {
     const sources = steps.get(sourceKey(owner));
     if (!sources) return;
-    const summary = summarize(seq => items.get(seq), sources), last = sources.at(-1), at = last && positions.get(last.seq);
+    const summary = summarize(seq => items.get(seq), sources), last = sources.findLast(source => !isInfoLine(items.get(source.seq))), at = last && positions.get(last.seq);
     if (summary.span && sources.every(source => source.kind === 'item' && firstRunPart(items.get(source.seq))?.kind === 'aside')) {
       summary.span = { start: summary.span.start, end: summary.span.start };
     } else if (summary.span && last && at !== undefined) {

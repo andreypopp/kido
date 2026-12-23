@@ -12,10 +12,10 @@ export const piDraft = (message: Message, input: InputData & { [key: string]: Js
 export const compactionDraft = (summary: string, at: number): EntryDraft => ({ kind: 'pi.compaction', head: 'self', data: { reason: 'manual' }, model: [{ role: 'user', content: summary, timestamp: at }] });
 
 export type StoreFixture = Store & {
-  append(...drafts: EntryDraft[]): Promise<StoredEntry[]>;   // one commit and one change; follow() has it when this resolves
+  append(...drafts: EntryDraft[]): Promise<StoredEntry[]>;
   rebuilt(): void;
-  hold(): () => void;                                        // entries() waits until the answer is called
-  readonly asked: readonly number[];                         // each id that entries() got, in order
+  hold(): () => void;
+  readonly asked: readonly number[];
 };
 export async function storeFixture(t: TestContext, ...drafts: EntryDraft[]): Promise<StoreFixture> {
   const store = await open(join(directory(t), 'session.sqlite'), { id: 'session', cwd: '/work' }), { add, close } = await harness(store);

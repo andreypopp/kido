@@ -148,6 +148,8 @@ export function mergePostBuckets(posts: Iterable<{ topic: TopicId; span?: Summar
   return [...buckets].map(([topic, { span }]) => ({ topic, span }));
 }
 
+// An info line of koa, such as "reloaded", is no work, and can come hours after the run that it joins.
+export const isInfoLine = (item: WireItem | undefined) => item?.kind === 'notify' && item.level === 'info';
 export function summarize(item: (seq: number) => WireItem | undefined, sources: readonly Source[]): Summary {
   let summary: Summary = { failed: false, aborted: false };
   let abortedItem = -1, lastText = -1;
@@ -158,7 +160,7 @@ export function summarize(item: (seq: number) => WireItem | undefined, sources: 
   }
   for (const source of sources) {
     const row = item(source.seq);
-    if (!row) continue;
+    if (!row || isInfoLine(row)) continue;
     if (row.kind === 'work') {
       if (source.kind === 'item' && 'error' in row && row.error) {
         summary = combine(summary, { span: { start: row.at, end: row.at }, failed: true, aborted: false });

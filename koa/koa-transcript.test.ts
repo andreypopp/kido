@@ -883,6 +883,16 @@ test('the bodies of a prepared move leave memory when the move ends without its 
   end(); await s.add(...stored(1200, A, 2000)); assert.equal(await again(), true);
 });
 
+for (const root of [true, false]) test(`an info line after a run leaves its time, live and after a load (${root ? 'root' : 'subagent'})`, async t => {
+  const topic = root ? A : undefined; let clock = 5000; t.mock.method(Date, 'now', () => clock);
+  const s = await session(t, { root }, ...root ? made(A) : [], user(1000, A), piDraft(calls(2000, call('one', 'read'))), piDraft(result('one', 'Read', 4000)), piDraft(thinking('Done', 4000))), feed = await followed(s);
+  const times = (rows: readonly WireRow[]) => rows.flatMap(row => row.kind === 'run' ? [row.summary.time] : []), before = times(feed.rows(topic));
+  assert.deepEqual(before, [{ type: 'span', start: 2000, end: 4000 }]);
+  clock = 900000; s.view.notify('session: reopened', 'info');
+  const live = feed.rows(topic); assert.deepEqual(times(live), before); assert.match(JSON.stringify(await runItems(s.view, live)), /session: reopened/);
+  await s.load(); assert.deepEqual(times((await s.reset()).lists[0].rows), before);
+});
+
 test('a compaction summary takes the place of its live row, or its stored place below a prompt that ran inside', async t => {
   for (const inside of [false, true]) {
     const s = await session(t, {}, ...made(A), user(1, A)), feed = await followed(s); feed.rows();
