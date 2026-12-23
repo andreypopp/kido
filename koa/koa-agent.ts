@@ -20,7 +20,7 @@ import { failureText, settledEvent } from './koa-live.ts';
 import { isThinkingLevel, THINKING_LEVELS } from './koa-records.ts';
 import { programName } from './koa-sdk.ts';
 import { conversationOf, customDraft, listedSession } from './koa-store.ts';
-import { AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, topicLabel, storedLine } from './koa-topics.ts';
+import { ABORTED, CUSTOM, EDGE, TOPIC_NOTICE, USER, AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, topicLabel, storedLine } from './koa-topics.ts';
 import { isAgentFailure, parseTopicId, type AgentOutcome, type AgentRef, type InProcessMessage, type MessageDetails, type NoticeDetails, type Relation, type SteerDetails, type TopicId } from './records.ts';
 import { apiCall, apiCallSync, envMs, KO_TIMEOUT_MS, lineReader, openStream, runCommand, type CommandEnv, type Reply } from './runtime-exec.ts';
 import { isRuntimeInfo } from './koa-env.ts';
@@ -224,7 +224,7 @@ export const writeEdge = ({ harness }: Pick<Session, 'harness'>, { id }: Convers
   const written = await tx.doc(Edge, id), at = Date.now();
   if (written.parent === edge.parent) return;
   written.parent = edge.parent;
-  await tx.appendEntry(id, customDraft('koa.edge', { ...edge, at }, at));
+  await tx.appendEntry(id, customDraft(EDGE, { ...edge, at }, at));
 }, background);
 
 
@@ -252,13 +252,13 @@ const modelRef = (session: Session): string | undefined => session.model && `${s
 
 const inputDetails = (entry: StoredEntry): Record<string, unknown> | undefined => entry.type === 'custom_message' && isRecord(entry.details) ? entry.details : undefined;
 const isPostEntry = (entry: StoredEntry): boolean => entry.type === 'message' && entry.message.role === 'assistant' && entry.message.content.some(block => block.type === 'toolCall' && block.name === 'post_message')
-  || entry.type === 'custom' && entry.customType === 'koa.message' && isRecord(entry.data) && entry.data.type === 'post';
+  || entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data) && entry.data.type === 'post';
 const isUserEntry = (entry: StoredEntry): boolean => entry.type === 'message' && entry.message.role === 'user';
 const isMessageEntry = (entry: StoredEntry): boolean => isUserEntry(entry) || entry.type === 'custom_message' && (entry.customType === MESSAGE_CUSTOM_TYPE || entry.customType === STEER_CUSTOM_TYPE);
 const isWorkEntry = (entry: StoredEntry): boolean => isUserEntry(entry) || inputDetails(entry)?.work === true;
 type QueuedEntry = { kind: string; data: Record<string, unknown> };
-const isMessageInput = ({ kind, data }: QueuedEntry): boolean => kind === 'koa.user' || data.customType === MESSAGE_CUSTOM_TYPE || data.customType === STEER_CUSTOM_TYPE;
-const isWorkInput = ({ kind, data }: QueuedEntry): boolean => kind === 'koa.user' || isRecord(data.details) && data.details.work === true;
+const isMessageInput = ({ kind, data }: QueuedEntry): boolean => kind === USER || data.customType === MESSAGE_CUSTOM_TYPE || data.customType === STEER_CUSTOM_TYPE;
+const isWorkInput = ({ kind, data }: QueuedEntry): boolean => kind === USER || isRecord(data.details) && data.details.work === true;
 
 export type AgentPart = {
   readonly extension: Extension; readonly sink: AgentExtension; readonly guidelines: string[];
@@ -832,8 +832,8 @@ export function agentExtension(host: AgentHost): AgentPart {
     else {
       let cursor;
       do {
-        const page = await conversation.entries({}, 50, cursor, background), answer = page.items.find(entry => entry.kind === 'koa.aborted' || AssistantEntry.is(entry));
-        if (answer && (answer.kind === 'koa.aborted' || answer.model?.some(message => message.role === 'assistant' && message.stopReason === 'aborted'))) { setEnding({ type: 'aborted' }); break; }
+        const page = await conversation.entries({}, 50, cursor, background), answer = page.items.find(entry => entry.kind === ABORTED || AssistantEntry.is(entry));
+        if (answer && (answer.kind === ABORTED || answer.model?.some(message => message.role === 'assistant' && message.stopReason === 'aborted'))) { setEnding({ type: 'aborted' }); break; }
         if (answer) { setEnding({ type: 'answer', entry: answer.id, text: answerText(answer) }); break; }
         cursor = page.next;
       } while (cursor);
@@ -856,8 +856,8 @@ export function agentExtension(host: AgentHost): AgentPart {
       if (isString(data.line)) return data.line;
       const line = placed.get(id);
       if (line !== undefined) return line;
-      const topic = kind === 'koa.user' ? messageTopic(topics, id) ?? parseTopicId(data.topic)
-        : kind === 'koa.custom' && data.customType !== 'koa.topic-notice' && isRecord(data.details) ? parseTopicId(data.details.topic) ?? (agentDetails(data.details) ? messageTopic(topics, id) : undefined) : undefined;
+      const topic = kind === USER ? messageTopic(topics, id) ?? parseTopicId(data.topic)
+        : kind === CUSTOM && data.customType !== TOPIC_NOTICE && isRecord(data.details) ? parseTopicId(data.details.topic) ?? (agentDetails(data.details) ? messageTopic(topics, id) : undefined) : undefined;
       return topic && storedLine(topics, topic);
     };
     return entries.flatMap((entry, index) => {

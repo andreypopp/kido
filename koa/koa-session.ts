@@ -14,6 +14,7 @@ import { bashDraft, conversationOf, customDraft, inputEntry, messageDraft, sessi
 import { summaryModels } from './koa-summary.ts';
 import { agentTools, codemodeInstaller, fromPi, promptExtension, type Switched } from './koa-tools.ts';
 import { cacheWarming, type CacheWarmerClass } from './koa-warm.ts';
+import { ABORTED, CUSTOM, SESSION, USER } from './koa-topics.ts';
 import { contentText, errorText, isRecord, isString } from './text.ts';
 
 type Guidance = typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/auth-guidance.js');
@@ -26,7 +27,7 @@ const ABORTS: Record<CloseReason, boolean> = { stop: true, switch: true, quit: t
 const context = BACKGROUND_CONTEXT, CLOSED = 'The session is closed';
 let images: ReturnType<typeof createNodePhotonImages> | undefined;
 // An entry of append() has no input id.
-const isInput = ({ kind, data }: Pick<EntryRecord, 'kind' | 'data'>): boolean => (kind === 'koa.user' || kind === 'koa.custom') && isRecord(data) && isString(data.id);
+const isInput = ({ kind, data }: Pick<EntryRecord, 'kind' | 'data'>): boolean => (kind === USER || kind === CUSTOM) && isRecord(data) && isString(data.id);
 const isDraft = (entry: object): entry is EntryDraft => 'kind' in entry && isString(entry.kind);
 const json = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value));
 // Durable charges a request that a crash cut to the retry settings. The run goes on with any settings, this many times.
@@ -73,7 +74,7 @@ const cutAnswers = (notify: (message: string) => void): Extension => defineExten
 // An abort in a tool, before the first stored text or after a failed compaction leaves no mark in the entries.
 function unmarked(view: ConversationView): boolean {
   for (const entry of view.entries.toReversed()) {
-    if (entry.kind === 'koa.aborted') return false;
+    if (entry.kind === ABORTED) return false;
     const message = entry.model?.[0];
     if (message?.role === 'assistant') return message.stopReason !== 'aborted';
     if (message?.role === 'toolResult' || isInput(entry)) return true;
@@ -514,7 +515,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
           const { items } = await tx.doc(InboxDoc, root.id);
           let head = (await tx.latestHeadMarker(root.id))?.head ?? 0;
           if ((await tx.doc(LiveDoc, root.id)).run) return false;
-          if (marks) await tx.appendEntry(root.id, { kind: 'koa.aborted', data: { at: Date.now() } });
+          if (marks) await tx.appendEntry(root.id, { kind: ABORTED, data: { at: Date.now() } });
           for (const item of doc.inbox()) if (item.mode === 'write' && isDraft(item.entry) && items.some(({ id }) => id === item.id)) {
             const target = typeof item.entry.head === 'number' ? item.entry.head : undefined;
             if (target !== undefined && target < head) tx.settleSubmission(item.id, { status: 'unanswered', reason: 'stale' });
@@ -855,7 +856,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         await settled();
       })()),
       systemPrompt() { const { model } = doc.agent(); return prompt.systemPrompt({ ...toolset.offered(), ...(model ? { model } : {}) }); },
-      async setName(name) { await write(customDraft('koa.session', { name }, Date.now())); },
+      async setName(name) { await write(customDraft(SESSION, { name }, Date.now())); },
       async abort() {
         stopped = true;
         await root.abort(context);

@@ -8,6 +8,7 @@ import type { Compaction } from './koa-extensions-compaction.ts';
 import { json, type Emit, type History, type Link, type Notices, type Plugin, type Source } from './koa-extensions-context.ts';
 import type { Tools } from './koa-extensions-tools.ts';
 import { agentRequests } from './koa-requests.ts';
+import { CUSTOM } from './koa-topics.ts';
 import { contentText, errorText, isRecord } from './text.ts';
 
 // Store.custom() gives back the entries of this type.
@@ -95,7 +96,7 @@ export function createRequests(models: Plugins['models'], { plugins, entries, sa
   const generations = hook(GenerationTask, {
     async beforeRequest(request, api, context) {
       await compaction.settle(api, context);
-      if (requests.routers.size) for (const entry of (await api.entries({}, 50, undefined, context)).items) if (entry.kind === 'koa.custom') for (const { timestamp } of entry.model ?? []) injected.add(timestamp);
+      if (requests.routers.size) for (const entry of (await api.entries({}, 50, undefined, context)).items) if (entry.kind === CUSTOM) for (const { timestamp } of entry.model ?? []) injected.add(timestamp);
       if (!running) {
         running = true;
         await emit({ type: 'agent_start' }, context.abortSignal);

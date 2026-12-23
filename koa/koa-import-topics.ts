@@ -1,6 +1,6 @@
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { agentDetails } from './koa-delivery.ts';
-import { BASH, MESSAGE, TOPIC, topicLine } from './koa-topics.ts';
+import { TOPIC_NOTICE, BASH, MESSAGE, TOPIC, topicLine } from './koa-topics.ts';
 import { normalizeTopicName, parseTopicId, parseTopicName, type TopicId } from './records.ts';
 import { isInputForm } from './runs.ts';
 import { contentText, isRecord } from './text.ts';
@@ -39,7 +39,7 @@ function isListed(topics: PiTopics, topic: TopicId): boolean {
 }
 
 // koa.topic-notice names its topic in its own text.
-export const detailsTopic = (customType: string, details: unknown) => customType !== 'koa.topic-notice' && isRecord(details) ? parseTopicId(details.topic) : undefined;
+export const detailsTopic = (customType: string, details: unknown) => customType !== TOPIC_NOTICE && isRecord(details) ? parseTopicId(details.topic) : undefined;
 export function messageLine(topics: PiTopics, key: MessageKey | undefined, own?: TopicId): { line?: string } {
   const topic = own ?? (key && topics.messages.get(messageKey(key))?.topic);
   if (!topic) return {};

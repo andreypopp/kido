@@ -1,5 +1,5 @@
 import { SEEN, type SeenEdit } from './koa-seen.ts';
-import { noTopics, loadTopics, applyTopics, nameSession, topicSnapshot, topicRow, firstTopic, claimedTopic, claimName, NEW_TOPIC, storedLine, allTopics, hasTopic, topicKnown, canClaimFirstTopic, messageTopic, fallbackTopic, postMessage, newestPostAt, seenAt, MESSAGE, POST_ANNOTATIONS, resolveTopic, TOPIC, JOB, type JobTopic, type TopicEdit, type Topics, type Small, nameTopic, chooseTopic, classifyMessage, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
+import { TOPIC_NOTICE, noTopics, loadTopics, applyTopics, nameSession, topicSnapshot, topicRow, firstTopic, claimedTopic, claimName, NEW_TOPIC, storedLine, allTopics, hasTopic, topicKnown, canClaimFirstTopic, messageTopic, fallbackTopic, postMessage, newestPostAt, seenAt, MESSAGE, POST_ANNOTATIONS, resolveTopic, TOPIC, JOB, nameTopic, chooseTopic, classifyMessage, nameable, resolveTopicRef, topicLabel, type JobTopic, type TopicEdit, type Topics, type Small } from './koa-topics.ts';
 import { newTopicId, parseTopicId, parseTopicName, normalizeTopicName, relationWords, type AgentRef, type Relation, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -578,7 +578,7 @@ export function createView(options: ViewOptions) {
     notify,
     shutdown: () => options.shutdown(),
   };
-  const notice = (owner: Bound, topic: TopicId, name: string, text: string) => follow(owner, owner.session.append('koa.topic-notice', { topic }, `[topic ${topic}: ${name}] ${text}`, false));
+  const notice = (owner: Bound, topic: TopicId, name: string, text: string) => follow(owner, owner.session.append(TOPIC_NOTICE, { topic }, `[topic ${topic}: ${name}] ${text}`, false));
   return {
     feed, attached, state, hooks, own, show, attach, detach,
     unreadCounts: (): ReadonlyMap<TopicId, number> => published,

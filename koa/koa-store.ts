@@ -14,7 +14,7 @@ import { CURRENT_SQLITE_SCHEMA_VERSION, SqliteStorage } from '@earendil-works/pi
 import { openNodeSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type { Input, ListSessions, OpenStore, Problem, Session, SessionRow, StoredEntry, ToSessionEntry } from './koa-contract.ts';
 import { decodeBash, decodeFact, diskError, envelope, hasSession, indexDatabase, messageTime, object, readSession } from './koa-index.ts';
-import type { BashExecution } from './koa-topics.ts';
+import { ABORTED, BASH, CUSTOM, SESSION, USER, type BashExecution } from './koa-topics.ts';
 import { contentText, errorText, isRecord } from './text.ts';
 
 export const customDraft = (customType: string, data: JsonValue, at: number): EntryDraft => ({ kind: customType, data: { at, value: data } });
@@ -29,17 +29,17 @@ function bashText(message: BashExecution): string {
   return parts.join('\n\n');
 }
 export const bashDraft = (message: BashExecution, owner: { topic?: string; sendId?: string } = {}): EntryDraft => ({
-  kind: 'koa.bash', data: copyJson({ ...message, ...owner }, { omitUndefinedProperties: true }),
+  kind: BASH, data: copyJson({ ...message, ...owner }, { omitUndefinedProperties: true }),
   ...(!message.excludeFromContext && { model: [{ role: 'user', content: [{ type: 'text', text: bashText(message) }], timestamp: message.timestamp }] }),
 });
 export const messageDraft = ({ content, ...data }: { customType: string; content: string | (TextContent | ImageContent)[]; display: boolean; details?: JsonValue }, at: number): EntryDraft => ({
-  kind: 'koa.custom', data: copyJson({ at, ...data }, { omitUndefinedProperties: true }), model: [{ role: 'user', content: typeof content === 'string' ? [{ type: 'text', text: content }] : content, timestamp: at }],
+  kind: CUSTOM, data: copyJson({ at, ...data }, { omitUndefinedProperties: true }), model: [{ role: 'user', content: typeof content === 'string' ? [{ type: 'text', text: content }] : content, timestamp: at }],
 });
 export function inputEntry(input: Input, modelText: string, at: number): InputEntry {
   const common = { at, id: input.id, topic: input.topic, line: input.line, sendId: input.sendId };
   return input.type === 'user'
-    ? { kind: 'koa.user', data: copyJson({ ...common, text: input.text === modelText ? undefined : input.text, attachments: input.attachments }, { omitUndefinedProperties: true }) }
-    : { kind: 'koa.custom', data: copyJson({ ...common, customType: input.customType, display: input.display, details: input.details }, { omitUndefinedProperties: true }) };
+    ? { kind: USER, data: copyJson({ ...common, text: input.text === modelText ? undefined : input.text, attachments: input.attachments }, { omitUndefinedProperties: true }) }
+    : { kind: CUSTOM, data: copyJson({ ...common, customType: input.customType, display: input.display, details: input.details }, { omitUndefinedProperties: true }) };
 }
 
 export const COMPACTION_WRAPPER = ['The conversation history before this point was compacted into the following summary:\n\n<summary>\n', '\n</summary>'] as const;
@@ -52,7 +52,7 @@ export const sessionEntry: ToSessionEntry = entry => {
   const { kind, data } = entry, message = entry.model?.[0], custom = envelope(data);
   const base = (at: number) => ({ id: String(entry.id), parentId: null, timestamp: new Date(Math.abs(at) <= 8.64e15 ? at : 0).toISOString() });
   switch (kind) {
-    case 'koa.user': {
+    case USER: {
       if (!message) break;
       const timestamp = messageTime(entry, message);
       return { ...base(timestamp), type: 'message', message: { ...message, timestamp }, ...inputOf(object(data)) };
@@ -69,18 +69,18 @@ export const sessionEntry: ToSessionEntry = entry => {
         return typeof text === 'string' ? [{ type: 'text' as const, text }] : [];
       })] } };
     }
-    case 'koa.aborted': {
+    case ABORTED: {
       const at = object(data)?.at;
       if (typeof at === 'number') return { ...base(at), type: 'message', message: { role: 'assistant', content: [], api: '', provider: '', model: '', stopReason: 'aborted', timestamp: at,
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } };
       break;
     }
-    case 'koa.bash': {
+    case BASH: {
       const bash = decodeBash(data);
       if (bash) return { ...base(bash.timestamp), type: 'message', message: bash };
       break;
     }
-    case 'koa.custom': {
+    case CUSTOM: {
       const facts = object(data);
       if (message?.role === 'user' && facts?.customType === 'branch_summary') return { ...base(messageTime(entry, message)), type: 'branch_summary', fromId: 'root', summary: unwrapped(contentText(message.content), BRANCH_WRAPPER) };
       if (message?.role === 'user' && typeof facts?.customType === 'string') return { ...base(messageTime(entry, message)), type: 'custom_message', customType: facts.customType,
@@ -91,9 +91,9 @@ export const sessionEntry: ToSessionEntry = entry => {
       if (message?.role !== 'user') break;
       return { ...base(message.timestamp), type: 'compaction', summary: unwrapped(contentText(message.content), COMPACTION_WRAPPER), firstKeptEntryId: String(entry.head ?? entry.id), tokensBefore: 0 };
     }
-    case 'koa.session': {
+    case SESSION: {
       const fact = custom && decodeFact(kind, custom.value);
-      if (custom && fact?.kind === 'koa.session') return { ...base(custom.at), type: 'session_info', ...(fact.value.name !== null && { name: fact.value.name }) };
+      if (custom && fact?.kind === SESSION) return { ...base(custom.at), type: 'session_info', ...(fact.value.name !== null && { name: fact.value.name }) };
     }
   }
   return { ...base(custom?.at ?? 0), type: 'custom', customType: kind, data: custom ? custom.value : data };

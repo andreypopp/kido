@@ -1,6 +1,7 @@
 import type { AssistantMessage, AssistantMessageEvent, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
 import type { CompactionStatus, ConversationView, EntryRecord, InboxState, LiveState, RunFailure, RunFailureReason, ToolSlot } from '@earendil-works/pi-durable';
 import type { SessionEvent, StoredEntry, ToSessionEntry } from './koa-contract.ts';
+import { ABORTED } from './koa-topics.ts';
 
 type Shown = Pick<ToolSlot, 'output' | 'details'>;
 type Call = { call: ToolCall } & ({ state: 'waiting' } | { state: 'running'; shown: Shown } | { state: 'done'; result?: ToolResultMessage });
@@ -190,7 +191,7 @@ export function liveEvents(sessionEntry: ToSessionEntry, cancelled: (compaction:
       for (const record of added) if (record.id > last) {
         last = record.id;
         // The session writes it after the run, for an abort that left no answer.
-        if (record.kind === 'koa.aborted') emit({ type: 'entry', entry: sessionEntry(record) }); else append(sessionEntry(record), live);
+        if (record.kind === ABORTED) emit({ type: 'entry', entry: sessionEntry(record) }); else append(sessionEntry(record), live);
       }
       show(view);
       return flush();

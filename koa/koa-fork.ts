@@ -5,6 +5,7 @@ import { AgentDoc, createRegistry, Harness, type Conversation, type Conversation
 import type { ForkSession, SessionFacts, Store } from './koa-contract.ts';
 import { adoptSession, hideAfter, lastKept, type ForkPoint } from './koa-index.ts';
 import { buildSession, checkFile, copyFile, customDraft, openRead, openStore, Self } from './koa-store.ts';
+import { ABORTED, SESSION } from './koa-topics.ts';
 
 const context = BACKGROUND_CONTEXT, PAGE = 100;
 
@@ -38,8 +39,8 @@ async function stop({ storage }: Store, host: Harness, records: readonly Convers
 async function begin(store: Store, current: Conversation, facts: SessionFacts): Promise<EntryId> {
   const turn = (await store.items()).findLast(row => row.kind === 'user' || row.kind === 'assistant' || row.starts), at = Date.now();
   return (await current.commit(async tx => {
-    if (turn && turn.role !== 'terminal') await tx.appendEntry(current.id, { kind: 'koa.aborted', data: { at } });
-    return tx.appendEntry(current.id, customDraft('koa.session', { name: facts.name ?? store.facts().name ?? null }, at));
+    if (turn && turn.role !== 'terminal') await tx.appendEntry(current.id, { kind: ABORTED, data: { at } });
+    return tx.appendEntry(current.id, customDraft(SESSION, { name: facts.name ?? store.facts().name ?? null }, at));
   }, context)).id;
 }
 const becomes = (fork: Conversation) => fork.commit(async tx => { (await tx.doc(Self)).conversation = fork.id; }, context);

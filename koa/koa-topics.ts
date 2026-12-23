@@ -7,6 +7,7 @@ import { utf8Prefix } from './text.ts';
 import { adjustWeight, seek, setKey, type Order } from './seq-index.ts';
 
 export const MESSAGE = 'koa.message', TOPIC = 'koa.topic', BASH = 'koa.bash', AGENT = 'koa.agent', JOB = 'koa.job', POST_ANNOTATIONS = 'koa.annotations';
+export const USER = 'koa.user', CUSTOM = 'koa.custom', ABORTED = 'koa.aborted', SESSION = 'koa.session', EDGE = 'koa.edge', TOPIC_NOTICE = 'koa.topic-notice';
 export type JobTopic = { job: string; topic: TopicId };
 export type TopicEdit = { topic: TopicId; change: { type: 'made'; claimed?: number } | { type: 'dropped' } | { type: 'name'; name: TopicName; by: 'user' | 'model' | 'command' } | { type: 'archive'; archived: boolean } | { type: 'merge'; into: TopicId } };
 export type BashExecution = Extract<Extract<SessionEntry, { type: 'message' }>['message'], { role: 'bashExecution' }>;

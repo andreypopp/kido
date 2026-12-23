@@ -10,7 +10,7 @@ import type { ImportSession } from './koa-contract.ts';
 import { isThinkingLevel, type ThinkingLevel } from './koa-records.ts';
 import { SEEN } from './koa-seen.ts';
 import { bashDraft, BRANCH_WRAPPER, buildSession, COMPACTION_WRAPPER, customDraft, openStore } from './koa-store.ts';
-import { AGENT, JOB, MESSAGE, TOPIC } from './koa-topics.ts';
+import { CUSTOM, POST_ANNOTATIONS, SESSION, USER, AGENT, JOB, MESSAGE, TOPIC } from './koa-topics.ts';
 import { bashOwners, detailsTopic, messageKey, messageLine, messageTopicEntry, noPiTopics, stepPiTopics, type MessageKey } from './koa-import-topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { isRecord } from './text.ts';
@@ -188,7 +188,7 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
           case 'message': {
             const { message } = entry;
             switch (message.role) {
-              case 'user': return owned('user', message.timestamp, line => ({ kind: 'koa.user', data: { at: message.timestamp, ...line }, model: [{ ...message, content: message.content ?? [] }] }));
+              case 'user': return owned('user', message.timestamp, line => ({ kind: USER, data: { at: message.timestamp, ...line }, model: [{ ...message, content: message.content ?? [] }] }));
               case 'assistant': {
                 const content = message.content ?? [], written = await add({ kind: 'pi.assistant', model: [{ ...message, content }] });
                 if (message.stopReason !== 'aborted' && message.stopReason !== 'error') for (const block of content) if (block.type === 'toolCall' && plan.unanswered.has(block.id))
@@ -202,12 +202,12 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
           }
           case 'custom_message': {
             const { customType, display, details } = entry, content = entry.content ?? [], topic = detailsTopic(customType, details);
-            const draft = (line: { line?: string }): EntryDraft => ({ kind: 'koa.custom', data: { at, customType, display, ...(details !== undefined && { details }), ...line },
+            const draft = (line: { line?: string }): EntryDraft => ({ kind: CUSTOM, data: { at, customType, display, ...(details !== undefined && { details }), ...line },
               model: [typeof content === 'string' ? userText(content, at) : { role: 'user', content, timestamp: at }] });
             return display && agentDetails(details) ? owned('delivery', at, draft, topic) : add(draft(messageLine(plan.topics, undefined, topic)));
           }
-          case 'session_info': return add(customDraft('koa.session', { name: entry.name ?? null }, at));
-          case 'branch_summary': return entry.summary ? add({ kind: 'koa.custom', data: { at, customType: 'branch_summary', display: true }, model: [userText(BRANCH_WRAPPER.join(entry.summary), at)] }) : undefined;
+          case 'session_info': return add(customDraft(SESSION, { name: entry.name ?? null }, at));
+          case 'branch_summary': return entry.summary ? add({ kind: CUSTOM, data: { at, customType: 'branch_summary', display: true }, model: [userText(BRANCH_WRAPPER.join(entry.summary), at)] }) : undefined;
           case 'compaction': {
             const kept = places.get(entry.firstKeptEntryId), head = kept?.imported ? kept.before : kept?.after, { details } = entry;
             if (isRecord(details) && details.type === 'om.folded') {
@@ -248,7 +248,7 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
               return fact({ ...value, ...(typeof coversUpToId === 'string' && { coversUpToId: covered(coversUpToId) }),
                 ...(Array.isArray(observations) && { observations: observations.map(row => isRecord(row) && !Array.isArray(row) && Array.isArray(row.sourceEntryIds) ? { ...row, sourceEntryIds: row.sourceEntryIds.map(source) } : row) }) });
             }
-            if (customType === TOPIC ? value.change !== undefined : customType === SEEN || customType === 'koa.annotations' || !OWN_RECORD.test(customType)) return fact(data);
+            if (customType === TOPIC ? value.change !== undefined : customType === SEEN || customType === POST_ANNOTATIONS || !OWN_RECORD.test(customType)) return fact(data);
           }
         }
       };

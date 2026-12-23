@@ -6,6 +6,7 @@ import type { Dialogs, Plugins, Problem, Session } from './koa-contract.ts';
 import { isThinkingLevel, type ThinkingLevel } from './koa-records.ts';
 import type { Sdk } from './koa-sdk.ts';
 import { isKoaType } from './koa-index.ts';
+import { EDGE } from './koa-topics.ts';
 import { errorText, isRecord, mintId } from './text.ts';
 
 export type PiExtension = Awaited<ReturnType<Sdk['loader']['loadExtensionFromFactory']>>;
@@ -126,7 +127,7 @@ function custom(customType: string, data: JsonValue, id: string): SessionEntry {
 // The part of the session that a plugin reads.
 export function createHistory(plan: Pick<BindPlan, 'id' | 'parent'>, link: Link) {
   const history = new Map<string, SessionEntry>();
-  const edge: SessionEntry[] = plan.parent === undefined ? [] : [custom('koa.edge', { owner: plan.id, at: Date.now(), parent: plan.parent }, 'koa.edge')];
+  const edge: SessionEntry[] = plan.parent === undefined ? [] : [custom(EDGE, { owner: plan.id, at: Date.now(), parent: plan.parent }, EDGE)];
   const branch = () => [...edge, ...history.values()];
 
   // The entries of Store.custom() stay; of the others, the newest.

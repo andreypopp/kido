@@ -194,6 +194,7 @@ test("a subagent opens no peer observer", async t => {
   const s = await agentFixture(t);
   await s.spawn("kid", "the task");
   await pollUntil(async () => (await s.data(s.root, "koa.report")).length === 1);
+  await pollUntil(() => s.fx.streamOpens("/client") > 0);
   assert.equal(s.fx.streamOpens("/client"), 1, "the one of the root");
 });
 

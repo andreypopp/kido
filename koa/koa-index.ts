@@ -8,20 +8,20 @@ import type { Message } from '@earendil-works/pi-ai';
 import type { EntryId, EntryRecord } from '@earendil-works/pi-durable';
 import type { IndexChange, ItemRow, SessionFacts, SessionRow, TopicRow } from './koa-contract.ts';
 import { agentDetails, agentRef, noticeDetails, streamDetails } from './koa-delivery.ts';
-import { decodeSeenTimes, type SeenEdit } from './koa-seen.ts';
-import type { BashExecution, TopicEdit } from './koa-topics.ts';
+import { decodeSeenTimes, SEEN, type SeenEdit } from './koa-seen.ts';
+import { ABORTED, AGENT, BASH, CUSTOM, JOB, MESSAGE, POST_ANNOTATIONS, SESSION, TOPIC, USER, type BashExecution, type TopicEdit } from './koa-topics.ts';
 import { normalizeTopicName, parseTopicId, parseTopicName, type AgentRef, type TopicId } from './records.ts';
 import { filingRole, isInputForm, jobFailed, terminalStop } from './runs.ts';
 import { contentText, errorText, isRecord, mintId } from './text.ts';
 
 export type Fact =
-  | { kind: 'koa.session'; value: { name: string | null } }
-  | { kind: 'koa.topic'; value: { topic: TopicId; change: Exclude<TopicEdit['change'], { type: 'made' }> | { type: 'made'; claimed?: number } } }
-  | { kind: 'koa.message'; value: { type: 'entry'; entry: number; topic: TopicId } | { type: 'post'; call: string; message?: string; topic: TopicId; at: number } }
-  | { kind: 'koa.seen'; value: SeenEdit }
-  | { kind: 'koa.job'; value: { job: string; topic: TopicId } }
-  | { kind: 'koa.agent'; value: { session: string; topic: TopicId } }
-  | { kind: 'koa.annotations'; value: { call: string; annotations: JsonValue[] } }
+  | { kind: typeof SESSION; value: { name: string | null } }
+  | { kind: typeof TOPIC; value: { topic: TopicId; change: Exclude<TopicEdit['change'], { type: 'made' }> | { type: 'made'; claimed?: number } } }
+  | { kind: typeof MESSAGE; value: { type: 'entry'; entry: number; topic: TopicId } | { type: 'post'; call: string; message?: string; topic: TopicId; at: number } }
+  | { kind: typeof SEEN; value: SeenEdit }
+  | { kind: typeof JOB; value: { job: string; topic: TopicId } }
+  | { kind: typeof AGENT; value: { session: string; topic: TopicId } }
+  | { kind: typeof POST_ANNOTATIONS; value: { call: string; annotations: JsonValue[] } }
   | { kind: 'reply-annotations'; value: { at: number; block: number; length: number; annotations: JsonValue[] } }
   | { kind: 'koa.import'; value: { source: string; session: string; agents: { name: string; session: string }[]; left: Record<string, number> } };
 
@@ -30,7 +30,7 @@ const isCount = (value: JsonValue | undefined): value is number => typeof value 
 const isTime = (value: JsonValue | undefined): value is number => typeof value === 'number' && Number.isFinite(value);
 // Durable stamps the message of an input when it places it; `data.at` is the time when it was sent.
 export function messageTime({ kind, data }: EntryRecord, message: Message): number {
-  const at = kind === 'koa.user' || kind === 'koa.custom' ? object(data)?.at : undefined;
+  const at = kind === USER || kind === CUSTOM ? object(data)?.at : undefined;
   return isTime(at) ? at : message.timestamp;
 }
 export function envelope(data: JsonValue | undefined): { at: number; value: JsonValue } | undefined {
@@ -42,8 +42,8 @@ export function decodeFact(kind: string, data: JsonValue): Fact | undefined {
   if (!value) return;
   const topic = parseTopicId(value.topic);
   switch (kind) {
-    case 'koa.session': return typeof value.name === 'string' || value.name === null ? { kind, value: { name: value.name } } : undefined;
-    case 'koa.topic': {
+    case SESSION: return typeof value.name === 'string' || value.name === null ? { kind, value: { name: value.name } } : undefined;
+    case TOPIC: {
       const change = object(value.change);
       if (!topic || !change) return;
       switch (change.type) {
@@ -58,20 +58,20 @@ export function decodeFact(kind: string, data: JsonValue): Fact | undefined {
         default: return;
       }
     }
-    case 'koa.message': {
+    case MESSAGE: {
       const { at, entry, call, message } = value;
       if (!topic) return;
       if (value.type === 'entry') return isCount(entry) ? { kind, value: { type: 'entry', entry, topic } } : undefined;
       return value.type === 'post' && isTime(at) && typeof call === 'string' && call ? { kind, value: { type: 'post', call, topic, at, ...(typeof message === 'string' && { message }) } } : undefined;
     }
-    case 'koa.seen': {
+    case SEEN: {
       if (value.type === 'floor') return isCount(value.at) ? { kind, value: { type: 'floor', at: value.at } } : undefined;
       const times = value.type === 'topics' ? decodeSeenTimes(value.times) : undefined;
       return times && { kind, value: { type: 'topics', times } };
     }
-    case 'koa.job': return topic && typeof value.job === 'string' ? { kind, value: { job: value.job, topic } } : undefined;
-    case 'koa.agent': return topic && typeof value.session === 'string' ? { kind, value: { session: value.session, topic } } : undefined;
-    case 'koa.annotations': {
+    case JOB: return topic && typeof value.job === 'string' ? { kind, value: { job: value.job, topic } } : undefined;
+    case AGENT: return topic && typeof value.session === 'string' ? { kind, value: { session: value.session, topic } } : undefined;
+    case POST_ANNOTATIONS: {
       const { call, annotations } = value;
       return typeof call === 'string' && Array.isArray(annotations) ? { kind, value: { call, annotations } } : undefined;
     }
@@ -212,7 +212,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
     switch (message.role) {
       case 'system': await touchSession(at, 1); return;
       case 'user': {
-        if (entry.kind === 'koa.custom') {
+        if (entry.kind === CUSTOM) {
           if (data?.display !== true) return;
           if (data.customType === 'branch_summary') { await insert(plain({ entry: entry.id, kind: 'summary', at, role: 'inert' })); return; }
           const details = object(data.details), agent = agentDetails(details), ended = agent ? undefined : noticeDetails(details), job = ended ?? (agent ? undefined : streamDetails(details));
@@ -291,10 +291,10 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
     insert({ ...plain({ entry, kind: 'annotations', at, role: 'inert' }), shown: false, reply: { entry: target, part } });
   const fact = async (entry: number, at: number, fact: Fact) => {
     switch (fact.kind) {
-      case 'koa.session': await tx.run('UPDATE koa_session SET name = ?', sessionName(fact.value.name)); changes.session = true; return;
+      case SESSION: await tx.run('UPDATE koa_session SET name = ?', sessionName(fact.value.name)); changes.session = true; return;
       case 'koa.import': await tx.run('UPDATE koa_session SET imported = ?', entry); return;
-      case 'koa.job': case 'koa.agent': {
-        const key = fact.kind === 'koa.job' ? `job:${fact.value.job}` : `agent:${fact.value.session}`, { topic: id } = fact.value;
+      case JOB: case AGENT: {
+        const key = fact.kind === JOB ? `job:${fact.value.job}` : `agent:${fact.value.session}`, { topic: id } = fact.value;
         const old = await tx.get<{ topic: string }>('SELECT topic FROM koa_started WHERE key = ?', key);
         await tx.run('INSERT INTO koa_started VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET topic = excluded.topic', key, id, at);
         for (const changed of new Set([id, ...(old ? [old.topic] : [])])) {
@@ -305,7 +305,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         }
         return;
       }
-      case 'koa.seen':
+      case SEEN:
         if (fact.value.type === 'floor') {
           await tx.run('INSERT INTO koa_seen VALUES(1, ?) ON CONFLICT(one) DO UPDATE SET floor = excluded.floor', fact.value.at);
           changes.floor = fact.value.at;
@@ -314,7 +314,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
           if (row) await putTopic({ ...row, seen: time.at });
         }
         return;
-      case 'koa.topic': {
+      case TOPIC: {
         const { topic: id, change } = fact.value;
         if (change.type === 'made') {
           const row: TopicRow = await topic(id) ?? { id, entry, archived: false, dropped: false }, active = await activity(id);
@@ -344,7 +344,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         await putTopic(row);
         return;
       }
-      case 'koa.message': {
+      case MESSAGE: {
         const { value } = fact;
         if (value.type === 'entry') {
           const row = await item(value.entry);
@@ -370,7 +370,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         if (owner) { await summarize(owner); await update(owner.row, owner.draft); }
         return;
       }
-      case 'koa.annotations': {
+      case POST_ANNOTATIONS: {
         const target = (await post(fact.value.call))?.row;
         if (target?.shown && fact.value.annotations.length) await annotated(entry, at, target);
         return;
@@ -386,21 +386,21 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
 
   return async (entry: EntryRecord): Promise<void> => {
     const { id, kind, data } = entry;
-    const customType = kind === 'koa.custom' ? object(data)?.customType : undefined;
+    const customType = kind === CUSTOM ? object(data)?.customType : undefined;
     const list = kind.startsWith('om.') || kind === 'pi.compaction' ? 'ledger'
       : !kind.startsWith('pi.') && !kind.startsWith('koa.') || typeof customType === 'string' && !isKoaType(customType) ? 'extensions' : undefined;
     if (list) await tx.run('INSERT INTO koa_custom VALUES(?, ?)', id, list);
     switch (kind) {
-      case 'pi.user': case 'koa.user': case 'koa.custom': case 'pi.assistant': case 'pi.tool-result': case 'pi.system': await message(entry); return;
+      case 'pi.user': case USER: case CUSTOM: case 'pi.assistant': case 'pi.tool-result': case 'pi.system': await message(entry); return;
       case 'pi.compaction': await insert(plain({ entry: id, kind: 'summary', at: entry.model?.[0]?.timestamp ?? 0, role: 'inert' })); return;
-      case 'koa.aborted': {
+      case ABORTED: {
         const at = object(data)?.at;
         if (!isTime(at)) return;
         await insert({ ...plain({ entry: id, kind: 'assistant', at, role: 'terminal' }), shown: false, aborted: true, until: id }, { ended: true, steps: false, end: at, failed: false, peers: [] });
         await touchSession(at, 1);
         return;
       }
-      case 'koa.bash': {
+      case BASH: {
         const bash = decodeBash(data), owner = object(data), topic = parseTopicId(owner?.topic);
         if (!bash) return;
         await insert({ ...plain({ entry: id, kind: 'bash', at: bash.timestamp, role: 'inert' }), ...(topic && { topic }), ...(typeof owner?.sendId === 'string' && { sendId: owner.sendId }) });
