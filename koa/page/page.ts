@@ -70,7 +70,9 @@ declare global {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 type EditorTarget = { opener: string; key: string; start: number; text: string; combined: boolean; pane?: string };
-type DraftData = { text: string; selection: { anchor: number; head: number }; revision: number; attachments: Attachment[] };
+// A prompt whose send failed without an answer of koa, which can have it: the same text and files go again with the same id, so koa does not run it twice.
+type Resend = { sendId: string; topic?: TopicId; files: string[]; lifetime?: string };
+type DraftData = { text: string; selection: { anchor: number; head: number }; revision: number; attachments: Attachment[]; resend?: Resend };
 type DraftScope = { session: string | undefined; view: string; target: DraftTarget };
 type DraftRecord = Omit<DraftData, 'attachments'> & { scope: DraftScope; attachments: AttachmentState };
 type PageMemory = { scroll: ScrollMemory; topics: [sessionId: string, selection: RootSelection][] };
@@ -111,6 +113,11 @@ function isEditorTarget(value: unknown): value is EditorTarget {
     && typeof value.start === 'number' && Number.isSafeInteger(value.start) && value.start >= 0 && typeof value.text === 'string'
     && typeof value.combined === 'boolean' && (value.pane === undefined || typeof value.pane === 'string');
 }
+function parseResend(value: unknown): Resend | undefined {
+  if (!isRecord(value) || typeof value.sendId !== 'string' || !Array.isArray(value.files) || !value.files.every(file => typeof file === 'string')) return;
+  const topic = parseTopicId(value.topic);
+  return { sendId: value.sendId, files: value.files, ...(topic && { topic }), ...(typeof value.lifetime === 'string' && { lifetime: value.lifetime }) };
+}
 function readStoredDrafts(key: string) {
   const entries = new Map<string, DraftData>();
   let value: unknown;
@@ -128,7 +135,8 @@ function readStoredDrafts(key: string) {
     const clamp = (offset: number) => Math.max(0, Math.min(text.length, offset));
     const anchor = clamp(data.selection.anchor), head = clamp(data.selection.head);
     if (text !== data.text || anchor !== data.selection.anchor || head !== data.selection.head || attachments.length !== data.attachments.length) dirty = true;
-    if (text || attachments.length) entries.set(key, { text, selection: { anchor, head }, revision: data.revision, attachments });
+    const resend = parseResend(data.resend);
+    if (text || attachments.length) entries.set(key, { text, selection: { anchor, head }, revision: data.revision, attachments, ...(resend && { resend }) });
     else dirty = true;
   }
   return { seen: value.seen, entries, editorTarget, dirty, lifetime };
@@ -145,7 +153,7 @@ function persistDrafts(session: string | undefined, ...changed: string[]) {
   const key = draftPrefix + session, { entries, editorTarget, lifetime } = readStoredDrafts(key);
   for (const id of changed) {
     const draft = drafts.get(id), attachments = draft ? uploadLifetime === undefined ? entries.get(id)?.attachments ?? [] : attachmentFiles(draft.attachments) : [];
-    if (draft && (draft.text || attachments.length)) entries.set(id, { text: draft.text, selection: draft.selection, revision: draft.revision, attachments });
+    if (draft && (draft.text || attachments.length)) entries.set(id, { text: draft.text, selection: draft.selection, revision: draft.revision, attachments, ...(draft.resend && { resend: draft.resend }) });
     else entries.delete(id);
   }
   writeStoredDrafts(key, entries, Date.now(), editorTarget, uploadLifetime ?? lifetime);
@@ -210,7 +218,7 @@ function draftRecord(key: string): DraftRecord {
 function writeDraft(key: string, text: string, selection = { anchor: text.length, head: text.length }) {
   const value = draftRecord(key);
   if (value.text === text && value.selection.anchor === selection.anchor && value.selection.head === selection.head) return;
-  if (value.text !== text) value.revision++;
+  if (value.text !== text) { value.revision++; delete value.resend; }
   value.text = text; value.selection = selection;
   persistDrafts(value.scope.session, key);
 }
@@ -1852,7 +1860,11 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const owner = pendingSubmissions();
   if (!canSend(binding)) return;
   const slash = /^\s*\//.test(text), probe = target.type === 'new' && slash;
-  let minted = target.type === 'new' && !probe ? mintTopic() : undefined;
+  // A new koa process has none of the files, so the prompt that it can have is known by its text.
+  const ids = files.map(file => file.id), held = submitted.resend;
+  const resend = held && (held.files.join() === ids.join() || !ids.length && held.lifetime !== uploadLifetime) ? held : undefined;
+  delete submitted.resend;
+  let minted = target.type === 'new' && !probe ? resend?.topic ?? mintTopic() : undefined;
   const sourceEditor = binding.editor, place = binding.place;
   const firstLine = allTopics() ? binding.host.querySelector('.cm-line') : undefined;
   const from = firstLine ? firstTextBox(firstLine).top : undefined;
@@ -1863,7 +1875,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   invalidateTopics();
   const bash = bashCommand(text), user = !slash && !bash;
   const working = state.turn || state.compaction === 'running';
-  const room = { sendId: crypto.randomUUID(), after: transcript.model.through };
+  const room = { sendId: resend?.sendId ?? crypto.randomUUID(), after: transcript.model.through };
   let cleared = false, submissionKey = key;
   const clearDraft = () => {
     if (cleared || submissions.get(origin) !== owner || submitted.revision !== revision) return false;
@@ -1986,6 +1998,11 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     const current = draftKey(inputTarget()) === restoreTarget ? activeBinding().editor.text() : draftText(restoreTarget);
     if (key !== restoreTarget) { draft.sent(files, submitted.attachments); clearDraft(); }
     restoreQueued([{ text: !cleared && current === text || leaves && current ? '' : text, attachments: files }], restoreTarget);
+    const restored = draftRecord(restoreTarget);
+    if (user && !refusal(error) && restored.text === text && attachmentFiles(restored.attachments).map(file => file.id).join() === ids.join()) {
+      restored.resend = { sendId: room.sendId, files: ids, ...(topic && { topic }), ...(uploadLifetime && { lifetime: uploadLifetime }) };
+      persistDrafts(sendingSession, restoreTarget);
+    }
     transcript.sendResult(sendScope, 'failed', room);
     if (draftKey(inputTarget()) === destination) reportError(error); else notice(error instanceof Error ? error.message : String(error));
   }

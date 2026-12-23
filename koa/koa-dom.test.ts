@@ -2433,6 +2433,34 @@ test('a field takes text and files while the session changes, and refuses the se
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(evaluate('JSON.stringify([editor.text(),draft.files.map(file=>file.id)])'), JSON.stringify(['straight after', ['late']]));
 });
+for (const place of ['a topic', 'a new topic'] as const) test(`a second try of a prompt without an answer keeps its id in ${place}, also in a new document, and an edit or a refusal gives a new one`, async () => {
+  const storage = new Map<string, string>(), sent: { sendId: string; topic: string; text: string }[] = [];
+  let failure: Error | undefined = new TransportError('RPC request failed');
+  const open = async () => {
+    const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw', true, storage), evaluate = app.repl();
+    Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: async (path: string, options?: { body?: string }) => { if (path !== '/prompt') return {}; sent.push(JSON.parse(options?.body ?? '{}')); if (failure) throw failure; return { disposition: 'started' }; } });
+    evaluate('for(const record of rootRecords)apply(record)');
+    if (place === 'a new topic') evaluate("showTopic('new')");
+    return { text: () => evaluate('editor.text()'), send: async (text?: string) => { if (text !== undefined) evaluate(`editor.setText(${JSON.stringify(text)})`); await evaluate('send(activeBinding())'); } };
+  };
+  const first = await open();
+  await first.send('go on'); assert.equal(first.text(), 'go on');
+  await first.send();
+  const second = await open();
+  if (place === 'a topic') assert.equal(second.text(), 'go on');
+  await second.send();
+  assert.match(sent[0].sendId, /^[\da-f-]{36}$/);
+  assert.deepEqual([sent.length, new Set(sent.map(({ sendId, topic }) => sendId + topic)).size], [3, 1], 'one prompt');
+  await second.send('go on now');
+  failure = rpcFailure({ message: 'The view changed', data: { kind: 'stale' } });
+  await second.send();
+  assert.deepEqual(sent.slice(-2).map(({ sendId }) => sendId === sent[0].sendId), [false, false]);
+  assert.equal(sent.at(-1)?.sendId, sent.at(-2)?.sendId);
+  await second.send(); failure = undefined; await second.send();
+  assert.equal(new Set(sent.slice(-3).map(({ sendId }) => sendId)).size, 3, 'a refused prompt gets a new id');
+  await second.send('go on now');
+  assert.notEqual(sent.at(-1)?.sendId, sent.at(-2)?.sendId, 'the same text after a sent prompt is a new prompt');
+});
 for (const [koa, shown] of [['comes back', ''], ['stays away', 'Connection lost. Reconnecting…'], ['did not get the command', 'RPC request failed']] as const) test(`a cut answer to /reload keeps the later text, and says what is wrong when koa ${koa}`, async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
   const timers: { callback: () => void; delay: number }[] = [], answer = Promise.withResolvers<object>(), alert = () => evaluate('alertText');

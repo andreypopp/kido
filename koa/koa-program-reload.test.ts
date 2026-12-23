@@ -108,6 +108,23 @@ test("/reload starts the installed program", async t => {
   assert.match(app.stderr(), /installed later/);
 });
 
+test('a prompt that is sent again with its id runs once, also in the next koa', async t => {
+  const dir = await copiedBuild(t);
+  const app = await realFixture(t, { replies: ['an answer', 'silent', 'a second answer', 'silent'].map(text => ({ text })), program: join(dir, 'server.js'), setup: saved, env: onPath(dir) });
+  const prompt = { text: 'mulberry', mode: 'prompt', attachments: [], sendId: randomUUID() };
+  assert.equal((await app.call('prompt', prompt)).status, 200);
+  await waitRunStep(app, step => step.body?.text === 'an answer');
+  await app.until(ofType('state', record => !record.turn && app.provider.requests.length === 2));
+  assert.equal((await app.call('prompt', prompt)).status, 200);
+  assert.equal((await reload(app)).status, 200);
+  const next = await app.next();
+  await next.until(ofType('state', record => record.life.type === 'ready'));
+  assert.equal((await next.call('prompt', prompt)).status, 200);
+  assert.equal(app.provider.requests.length, 2);
+  assert.equal((await next.call('prompt', { ...prompt, sendId: randomUUID() })).status, 200);
+  await pollUntil(() => app.provider.requests.length > 2, 5000, 'the request of a prompt with a new id');
+  assert.equal(app.provider.requests[2].body.messages.filter(({ role, content }) => role === 'user' && JSON.stringify(content) === JSON.stringify([{ type: 'text', text: 'mulberry' }])).length, 2);
+});
 for (const [second, effect] of [['/reload', 'cancels'], ['/restart', 'cuts'], ['the answer', 'continues']] as const) test(`${second} ${effect} a /reload that waits for a dialog`, async t => {
   const dir = await copiedBuild(t);
   const app = await realFixture(t, {
