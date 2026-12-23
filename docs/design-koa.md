@@ -641,10 +641,13 @@ so it gets no row, with a topic or without one. For this the call of the
 command waits until the check is good, for at most 25 s. The notice of a
 wait for a dialog is such an answer too. What koa has to say after the
 answer is a notice row, because the call has ended. The row has the send
-id of the command. When the answer had no text, the page also shows the
-text of such a row above the composer. It does not have the text of a row
-in a folded run, so it then says that the command has a message in the
-work of this chat.
+id of the command, and the page keeps the id of each `/reload` and
+`/restart` that it sent. So it also shows the text of such a row above the
+composer, in place of the text of a wait. It does not have the text of a
+row in a folded run, so it then says that the command has a message in the
+work of this chat. A `/restart` that ends the wait of a `/reload` fails
+under the id of the `/reload`, so the page keeps both; a new `/reload`
+clears the older ids.
 
 The id of the new host is a hash of the installed build, the settings,
 `mcp.json`, `models.json` and the files of the extensions (`reloadId` in
