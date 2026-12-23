@@ -349,6 +349,26 @@ fn refused_program(pane: &CreatePane) -> Option<&'static str> {
     }
 }
 
+// Whether the pane's koa runs on the host, also for a runtime.
+fn koa_on_host(pane: &CreatePane) -> bool {
+    matches!(pane.command, Some(Command::Koa { .. }))
+        && pane.runtime.as_ref().is_none_or(|name| {
+            runtime_entry(name.as_str())
+                .is_none_or(|entry| runtime_info(name.as_str(), &entry).koa == RuntimeKoa::Host)
+        })
+}
+
+// ko's refusal of a directory that a pane on the host cannot start in.
+fn refused_cwd(pane: &CreatePane) -> Option<&'static str> {
+    let on_host = env("KO_RUNTIME").is_empty() && (pane.runtime.is_none() || koa_on_host(pane));
+    match &pane.cwd {
+        Some(Cwd::Path(path)) if on_host && !Path::new(path.as_str()).is_dir() => {
+            Some("cwd must be a directory")
+        }
+        _ => None,
+    }
+}
+
 fn pane_row(table: &[Value], pane: &CreatePane, session: &str, window: &str) -> Value {
     let id = format!("pane_{}", next_pane(table));
     let mut row = json!({
@@ -414,7 +434,7 @@ fn put_layout(body: &str) -> ExitCode {
                         }
                     }
                     PaneRef::New { new } => {
-                        if let Some(message) = refused_program(new) {
+                        if let Some(message) = refused_program(new).or_else(|| refused_cwd(new)) {
                             return Err(message.to_owned());
                         }
                         let (cols, rows) = (float.cols.get(), float.rows.get());
@@ -476,20 +496,26 @@ fn new_pane(body: &str) -> ExitCode {
     if !refusal.is_empty() {
         return http_error(409, ErrorKind::Refused, &refusal);
     }
-    if let Some(message) = refused_program(&request.pane) {
+    let named = match &request.session {
+        Some(SessionRef::Id(id)) => Some(id.to_string()),
+        Some(SessionRef::Name(name)) => Some(name.as_str().to_owned()),
+        None => None,
+    };
+    if let Some(name) = &named
+        && !rows("KO_FAKE_PANES")
+            .iter()
+            .any(|row| text(row, "session") == *name)
+    {
+        return http_error(404, ErrorKind::Missing, &format!("no session {name}"));
+    }
+    if let Some(message) = refused_program(&request.pane).or_else(|| refused_cwd(&request.pane)) {
         return http_error(400, ErrorKind::Invalid, message);
     }
     let caller = env("KO_PANE");
     let placed = with_table(|table| {
         let next = next_pane(table);
         let session_of = |pane: &str| row_of(table, pane).map(|row| text(row, "session"));
-        let session = request
-            .session
-            .as_ref()
-            .map(|session| match session {
-                SessionRef::Id(id) => id.to_string(),
-                SessionRef::Name(name) => name.as_str().to_owned(),
-            })
+        let session = named
             .or_else(|| {
                 request
                     .pane
@@ -501,13 +527,7 @@ fn new_pane(body: &str) -> ExitCode {
         let (pane, window) = (format!("pane_{next}"), format!("window_{next}"));
         let page = match &request.pane.command {
             Some(Command::Page { .. }) => true,
-            Some(Command::Koa { browser: false, .. }) => {
-                request.pane.runtime.as_ref().is_none_or(|name| {
-                    runtime_entry(name.as_str()).is_none_or(|entry| {
-                        runtime_info(name.as_str(), &entry).koa == RuntimeKoa::Host
-                    })
-                })
-            }
+            Some(Command::Koa { browser: false, .. }) => koa_on_host(&request.pane),
             Some(
                 Command::Koa { browser: true, .. } | Command::Argv { .. } | Command::Shell { .. },
             )
@@ -1312,6 +1332,49 @@ fn status_report(pane: &str, body: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+// ko's refusals before a route: the caller must be a pane, a named pane must exist, a caller in a
+// runtime has only some routes, and a pane changes only its own status and variables.
+fn refused_route(method: &str, path: &str, segments: &[&str]) -> Option<ExitCode> {
+    if env("KO_FAKE_PANES").is_empty() {
+        return None;
+    }
+    let (caller, table) = (env("KO_PANE"), rows("KO_FAKE_PANES"));
+    let refused = |message: &str| Some(http_error(409, ErrorKind::Refused, message));
+    if !caller.is_empty() && row_of(&table, &caller).is_none() {
+        return refused("Ko-Pane-Token does not match Ko-Pane");
+    }
+    if let ["", "panes", pane, ..] = segments
+        && row_of(&table, pane).is_none()
+    {
+        return Some(http_error(404, ErrorKind::Missing, "pane not found"));
+    }
+    if !env("KO_RUNTIME").is_empty()
+        && matches!(
+            (method, segments),
+            ("PUT", ["", "layout"])
+                | ("DELETE", ["", "panes", _])
+                | ("STREAM", ["", "client"])
+                | (_, ["", "runtimes", ..])
+        )
+    {
+        let method = method.replace("STREAM", "GET");
+        return refused(&format!(
+            "{method} {path} is not available on a runtime connection"
+        ));
+    }
+    match segments {
+        ["", "panes", pane, what @ ("status" | "vars"), ..]
+            if !caller.is_empty() && *pane != caller =>
+        {
+            let what = what.replace("vars", "variables");
+            refused(&format!(
+                "{caller} may change only its own {what}, not {pane}"
+            ))
+        }
+        _ => None,
+    }
+}
+
 fn api(argv: &[String]) -> ExitCode {
     let mut method = "GET".to_owned();
     let (mut input, mut path, mut stream) = (false, String::new(), false);
@@ -1345,18 +1408,10 @@ fn api(argv: &[String]) -> ExitCode {
     let route = path
         .split_once('?')
         .map_or(path.as_str(), |(route, _)| route);
-    let caller = env("KO_PANE");
-    if !caller.is_empty()
-        && !env("KO_FAKE_PANES").is_empty()
-        && row_of(&rows("KO_FAKE_PANES"), &caller).is_none()
-    {
-        return http_error(
-            409,
-            ErrorKind::Refused,
-            "Ko-Pane-Token does not match Ko-Pane",
-        );
-    }
     let segments: Vec<&str> = route.split('/').collect();
+    if let Some(refusal) = refused_route(&method, &path, &segments) {
+        return refusal;
+    }
     match (method.as_str(), segments.as_slice()) {
         ("STREAM", ["", "panes", pane, "messages"]) if *pane == env("KO_PANE") => {
             return stream_messages(pane);
