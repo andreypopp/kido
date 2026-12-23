@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 05:24.
+Last change: 2026-12-23, 05:28.
 
 ## Your decisions
 
@@ -237,6 +237,43 @@ when you move a message to another topic.
   error and must give the id.
 - **To change later:** easy.
 
+### 46. Work does not go on by itself in another place
+
+koa stores the place of each session: the directory, and whether it works
+on your Mac, with a runtime or inside one. You can open a session with
+unfinished work in another place: with another runtime, or with
+`--session` from another directory. Then:
+
+- the turn ends as interrupted, and a notice names both places;
+- no stored command runs again, and no request goes to the model. koa
+  stops the command that still runs in the old place. Background jobs go
+  on;
+- your waiting prompts stay as rows in the queue above the field, and the
+  notice says how to get them back. koa never sends them by itself;
+- the session goes on in the new place when you write, or when another
+  agent sends it a message;
+- a message without a row, such as the task of a subagent that did not
+  start, goes out of the queue. Its text is in the notice, and for a
+  subagent the agent that started it gets the text.
+
+A crash, a `/reload`, a `/restart` and a page that ko brings back stay in
+the same place, so there the work goes on. Decision 52 is the rule for
+the directory of such a page.
+
+- **Why:** a command that was meant for a runtime must never run on your
+  Mac by itself.
+- **Else:** go on at once, as after each other start (decision 3). For
+  the prompts: move them into the field by themselves. This needs a new
+  field in the page's data, and the phone would then refuse to show koa
+  until it has an update.
+- **Against today:** today's koa never goes on by itself, so it needs no
+  such rule.
+- **Limits:** if koa ends directly after it stopped the turn and before
+  it stopped the old command, that command runs to its end. A session
+  from before this rule has no stored place, so with unfinished work it
+  stops once, also in the same place. A `/reload` does not stop it.
+- **To change later:** easy.
+
 ### 52. After a restart of ko, a page works in the directory of its session
 
 When ko brings a page pane back, koa takes the directory that the session
@@ -356,32 +393,6 @@ worktree of a trusted project is trusted as today. koa works this out
 again from its parent each time the subagent opens. So a trust that you
 withdraw ends at the next `/reload` or `/restart`, for the subagents
 too.
-
-## Decided, but not built yet
-
-### 46. Work does not go on by itself in another place
-
-koa stores the runtime and the directory of each session. You can open a
-session with unfinished work in another runtime, or in another directory
-with an option that you typed. Then:
-
-- no stored command runs again, and no request goes to the model;
-- the turn ends as interrupted, and a notice names both places;
-- waiting prompts stay as rows in the queue above the field, and the
-  notice says so. There you take them back or remove them;
-- the session goes on in the new place when you write.
-
-Decision 52 is the part of this for the directory after a restart of ko.
-
-- **Why:** a command that was meant for a runtime must never run on your
-  Mac by itself.
-- **Else:** go on at once, as after each other start (decision 3). For
-  the prompts: move them into the field by themselves. This needs a new
-  field in the page's data, and the phone would then refuse to show koa
-  until it has an update.
-- **Against today:** today's koa never goes on by itself, so it needs no
-  such rule.
-- **To change later:** easy.
 
 ## Decisions of the session package
 

@@ -522,13 +522,12 @@ continue. `spawn_agent` is `replay: "safe"`, and its ids are the same
 after an exit [V]. Durable gives up after
 the fourth exit in one answer [V]; the notice then says so.
 
-**In another place** (decision 46, in work): each session stores its
-runtime and directory. When a session with unfinished work opens in
-another one, no command and no model request starts. The turn ends as
-interrupted with a notice, and the session goes on when the user writes.
-Waiting prompts stay in the queue, where the user takes them back or
-removes them. A move into the field needs a new field in the page's
-state, and the phone would refuse the feed.
+**In another place** (decision 46): each session stores its place. When a
+session with unfinished work opens in another one, its turn ends as
+interrupted with a notice, and nothing starts until the user writes or an
+agent sends a message. Waiting prompts stay in the queue, where the user
+takes them back or removes them. The mechanism is in
+[design-koa.md](../docs/design-koa.md#a-session-in-another-place).
 After a restart of ko, a page pane takes the directory that the session
 file has stored (decision 52). The launch directory stays when
 `--session`, `--session-id` or `--import` names that session. If the

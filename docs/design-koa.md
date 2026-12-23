@@ -326,7 +326,8 @@ next process would not continue the run. So an extension cannot store an
 entry in `session_shutdown`. A close of the Harness alone is not a stop:
 the next open finishes the old turn.
 
-**After an exit in a turn** the next open continues it (user decision).
+**After an exit in a turn** the next open continues it (user decision),
+if it is in the same place ("A session in another place").
 A tool that says `replay: "safe"` runs again and each other tool gets
 the result that it was interrupted. A cut answer stays in the file, the
 transcript hides it, and the request goes out again. koa permits five
@@ -695,6 +696,64 @@ its record subtrees with empty ones, and the host continues. The
 synchronous cleanup at a process exit is the init's `exit` hook.
 Temporary images are removed on normal shutdown. Uploads are beside the
 session file ("Images, attachments and previews").
+
+### A session in another place
+
+The work of a session continues by itself only in its place, because a
+command that was meant for a runtime must never run on the host. The
+document `koa.place` (`koa/koa-place.ts`) has the place: `host`, `routed`
+(a koa on the host with `--runtime`) or `inside` (a koa in the runtime),
+the name of the runtime and the directory. `routed` and `inside` are two
+places also for one runtime, because their paths differ. The directory is
+its real path, because ko starts a program again in that path.
+
+A crash, `/reload`, `/restart` and a page that ko restores ("Startup and
+the SDK boundary") open the session in the same place. Another place
+comes from another `--runtime`, from a launch directory with `--session`,
+from a switch of session in a koa with another `--runtime`, and from a
+spawn that resumes a subagent in another runtime.
+
+`settle` in `koa/koa-agents.ts` compares the places at each open of an
+agent, before `resume()`, so before anything can start. A session that
+this koa made, also a fork, only stores its place. A session in another
+place with no unfinished work stores the new place, with no notice.
+Otherwise `interrupt()` of the session ends the stored work:
+
+- Its first commit stores the new place and the wait (`koa.waiting`)
+  together. So a koa that ends directly after it leaves nothing that the
+  next one would continue.
+- The run ends as aborted. The result of each cut tool says that the tool
+  did not go on and that it may have run in part.
+- koa stops the commands of the cut calls through their run directories,
+  after the open and with a limit. A command that does not answer gives a
+  second notice. Background jobs are not part of the turn: they go on,
+  and koa attaches to them.
+- **Nothing starts** until the user sends an input or an input with
+  `wakes` comes. Messages and steers of agents have it. Notices, reports
+  and the output of jobs do not: they wait in the queue, and the next run
+  takes them. The wait is stored, so a new process keeps it.
+- **The user's old prompts stay in the queue also after that,** until the
+  user takes them back or removes them: they were written for the old
+  place. A move into the field would need a new field in the page's
+  state, and the phone would refuse the feed.
+
+The notice names both places. It comes again at each open while the
+session waits or has old prompts.
+
+An old user input without a send id has no row on the page: the task of a
+subagent, or a `ko prompt` with no topic. koa puts its text into the
+notice and withdraws it, so it cannot get lost unseen. For a subagent the
+parent gets the notice with this text as a system message, and it is not
+among the subagents that "continue". Only the parent can decide if the
+task is still right in the new place. The message is stored before the
+input is withdrawn, so an exit between the two repeats it and loses
+nothing.
+
+Two limits: when koa ends after the first commit and before it stopped the
+old command, the next koa does not know that command, and it runs to its
+end. A session with no stored place counts as one from an unknown place,
+so its unfinished work stops once. A reload is the exception, because it
+does not change the place.
 
 ## Page and transport
 
