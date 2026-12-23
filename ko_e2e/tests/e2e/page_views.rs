@@ -354,6 +354,9 @@ fn a_look_takes_the_best_view_and_a_debug_session_never_guesses() {
     assert_eq!(two.view["client"], shown.id.as_str());
     assert_eq!(two.ask["kind"], "look");
     drop(one);
+    poll("the ended debug session leaves the list", || {
+        entry(&s, &pane, &hidden.id).get("session").is_none()
+    });
     let named = format!("?session=debug&client={}", hidden.id);
     let named = session(&s, &mut hidden, &pane, &named, None);
     assert_eq!(named.view["client"], hidden.id.as_str());

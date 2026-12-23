@@ -454,41 +454,6 @@ test('topic child rows put live subtrees first in sibling order', () => {
   assert.deepEqual([...groups.keys()], [topic]);
 });
 
-test('Inbox holds live topic order until the next visit', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), C = topicId('cccccccc');
-  const topics = createTopics({ changed() {} });
-  const row = (id: TopicId, at: number, archived = false) => ({ id, at, archived, colour: 0 as const });
-  assert.deepEqual(topics.inbox([row(A, 1), row(B, 2)]), [B, A]);
-  assert.deepEqual(topics.inbox([row(A, 5), row(B, 2), row(C, 3)]), [B, A, C]);
-  assert.deepEqual(topics.inbox([row(A, 5), row(B, 6), row(C, 3, true)]), [B, A]);
-  topics.leaveInbox();
-  assert.deepEqual(topics.inbox([row(A, 5), row(B, 2)]), [A, B]);
-});
-
-test('Inbox inserts restored topics by time and new topics at the end of their day', () => {
-  const topics = createTopics({ changed() {} }), now = new Date(2026, 11, 11, 15);
-  const row = (id: string, day: number, hour: number, archived = false) => ({
-    id: topicId(id), at: new Date(2026, 11, day, hour).getTime(), archived, colour: 0 as const,
-  });
-  const today = row('aaaaaaaa', 11, 9), late = row('bbbbbbbb', 10, 15), early = row('cccccccc', 10, 8);
-  const restored = row('dddddddd', 10, 12, true), added = row('eeeeeeee', 10, 16), older = row('ffffffff', 8, 12);
-  assert.deepEqual(topics.inbox([early, restored, today, late, older], now), [today.id, late.id, early.id, older.id]);
-  const update = [early, { ...restored, archived: false }, added, today, late, older];
-  const expected = [today.id, late.id, restored.id, early.id, added.id, older.id];
-  assert.deepEqual(topics.inbox(update, now), expected);
-  assert.deepEqual(topics.inbox(update, now), expected);
-});
-
-test('Inbox regroups at midnight without releasing its held order', () => {
-  const topics = createTopics({ changed() {} });
-  const before = new Date(2026, 11, 20, 23, 59), after = new Date(2026, 11, 21, 0, 1);
-  const [late, early, undated, today] = [before.getTime(), before.getTime() - 1000, undefined, after.getTime()]
-    .map((at, index) => ({ id: topicId(`aaaaaaa${index}`), at, archived: false, colour: 0 as const }));
-  assert.deepEqual(topics.inbox([early, late, undated], before), [late.id, early.id, undated.id]);
-  const update = [today, { ...early, at: before.getTime() + 1000 }, late, undated];
-  assert.deepEqual(topics.inbox(update, after), [undated.id, today.id, late.id, early.id]);
-});
-
 test('topic selection remembers sessions and resolves merged or dropped choices', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const topics = createTopics({ changed() {} });
@@ -497,7 +462,6 @@ test('topic selection remembers sessions and resolves merged or dropped choices'
   assert.deepEqual(topics.shown(), { type: 'all' });
   const undated = { id: topicId('cccccccc'), name: 'Child only', colour: 0 as const, archived: false };
   assert.equal(topicMark({ ...undated, type: 'listed', waiting: false, queued: false, unread: 0, kids: [] }, new Date()), undefined);
-  assert.deepEqual(topics.inbox([undated, ...rows]), [undated.id, B, A]);
   topics.show({ type: 'topic', topic: A });
   topics.state('two', rows, []);
   assert.deepEqual(topics.shown(), { type: 'all' });

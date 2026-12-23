@@ -4,7 +4,7 @@ import { TopicTitle } from './topic-title.tsx';
 import { dateAttributes } from './date-label.ts';
 import { topicMark, canArchive, archiveControl, initialTopicMark, nextTopicMark, type TopicStop, createTopicOrder, kidDots, kidFold, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
 const kidLabel = { works: 'works', waits: 'waits for you', failed: 'failed', ended: 'ended' } as const;
-export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; liveOrder?: readonly string[]; all: string; form: 'wide' | 'narrow'; onShow(id: string, source?: 'keyboard'): void; onName(id: string, name: string, source?: 'keyboard'): void; onCloseName?(): void; onArchive(id: string, archived: boolean, source?: 'keyboard'): void; onTitleArchive?(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(opener: HTMLElement, word?: HTMLElement): void; popupOpen?: boolean; inboxHref?: string; agent?: string; now: Date; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
+export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; all: string; form: 'wide' | 'narrow'; onShow(id: string, source?: 'keyboard'): void; onName(id: string, name: string, source?: 'keyboard'): void; onCloseName?(): void; onArchive(id: string, archived: boolean, source?: 'keyboard'): void; onTitleArchive?(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onOpen?(opener: HTMLElement, word?: HTMLElement): void; popupOpen?: boolean; inboxHref?: string; agent?: string; now: Date; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
   const id = useId();
   const list = useRef<HTMLDivElement>(null);
   const dragging = useRef<string | undefined>(undefined);
@@ -19,6 +19,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
   const [edit, setEdit] = useState<{ id: string; name: string; source?: 'keyboard' }>();
   const [over, setOver] = useState<string>();
   const [more, setMore] = useState<string>();
+  if (props.form === 'narrow' && (pointer || marked)) { setPointer(false); setMarked(undefined); }
   const heldReveal = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const open = useSyncExternalStore(order.subscribe, order.archiveOpen, order.archiveOpen);
   const child = typeof props.current === 'string' ? undefined : props.current;
@@ -26,7 +27,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
   const holder = props.holder ?? owner.current;
   order.hold(holder, !!(props.hold || props.form === 'wide' && (pointer || drag || edit || marked)));
   const { shown: entries, hidden, groups, archive: label } = order.rows(props.rows, expanded,
-    props.form === 'wide' && !open && typeof marked === 'string' ? marked : undefined, props.form === 'wide' ? edit?.id : undefined, props.now, props.liveOrder);
+    props.form === 'wide' && !open && typeof marked === 'string' ? marked : undefined, props.form === 'wide' ? edit?.id : undefined, props.now);
   const rows = entries.map(entry => entry.row), ids = rows.map(row => row.id);
   const canReveal = props.form === 'wide' && hidden.length > 0 && !open;
   const cancelReveal = () => { clearTimeout(heldReveal.current); heldReveal.current = undefined; };
@@ -41,7 +42,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCur
     onDrag.current(undefined);
   };
   const gone = dragging.current !== undefined && !ids.includes(dragging.current);
-  useEffect(() => { if (gone) endDrag(); }, [gone]);
+  useEffect(() => { if (gone || props.form === 'narrow') endDrag(); }, [gone, props.form]);
   useEffect(() => () => { if (dragging.current !== undefined) onDrag.current(undefined); }, []);
   const all: TopicStop[] = [props.all, ...ids];
   if (hidden.length) all.push(archiveControl);

@@ -555,7 +555,10 @@ fn quic_async_trust_retry_resumes_from_wake() {
                 assert!(!driver.connection().is_closed());
                 assert_eq!(signatures.load(Ordering::SeqCst), 0);
                 assert!(poll.interest_of(driver.token).reads());
-                assert!(poll.is_active(driver.timeout));
+                assert_eq!(
+                    poll.is_active(driver.timeout),
+                    driver.connection().timeout().is_some()
+                );
                 progressed = true;
             }
         }

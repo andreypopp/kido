@@ -349,7 +349,10 @@ The layers for a topic rule:
   baseline) and `InboxPopupToggle` and `InboxTopicPopupToggle` (the
   popup's toggles and their glyph's ink) and `ArchiveTitleBaselines`
   (the archive label on the name's baseline) and `InboxTopicOrder`
-  (the Inbox in the widget's order) and `KeyboardNav` (the
+  (the Inbox in the widget's order, and midnight during a hold) and
+  `InboxOrderHolds` (a geometry check with no capture: the holds of
+  the scroll, a reply field, a marked row and the pointer, the end of
+  each, selected text, and the loss of the focus) and `KeyboardNav` (the
   keyboard's mark, the widget and the popup after Tab, with geometry
   checks: no scroll at an entry or a move between visible rows, a
   stop that lands on the dock's edge, a marked row that holds its

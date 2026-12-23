@@ -149,7 +149,7 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
   await sample(run); await release('run-stale'); await stop(0);
   return;
 }
-if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow', 'NarrowChatWidth', 'InboxArchive', 'InboxMarkRead', 'KoaDateLabels', 'WideHeaderEdge', 'InboxTopicOrder', 'InboxPopupToggle', 'InboxHeaderUnderline', 'InboxHeaderPopup', 'InboxHeaderGlyphs', 'InboxTopicPopupToggle', 'ArchiveTitleBaselines'].includes(context.fixture)) {
+if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow', 'NarrowChatWidth', 'InboxArchive', 'InboxMarkRead', 'KoaDateLabels', 'WideHeaderEdge', 'InboxTopicOrder', 'InboxOrderHolds', 'InboxPopupToggle', 'InboxHeaderUnderline', 'InboxHeaderPopup', 'InboxHeaderGlyphs', 'InboxTopicPopupToggle', 'ArchiveTitleBaselines'].includes(context.fixture)) {
   const now = context.fixture === 'KoaDateLabels' ? Date.UTC(2026, 11, 18, 22, 32) : 1700000012000;
   const initial = `
     const NativeDate = Date;
@@ -372,60 +372,232 @@ if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuck
     await captureThemes(context, 'narrow-open');
     return;
   }
-  if (context.fixture === 'InboxTopicOrder') {
+  if (context.fixture === 'InboxTopicOrder' || context.fixture === 'InboxOrderHolds') {
     await context.until(web, "document.querySelectorAll('#items .ko-topic-title-row').length>=3");
     await web.mouse.move(400, 50);
-    const order = () => js<{ inbox: string[]; widget: string[] }>(web, `(()=>{
+    await js(web, `(()=>{window.topicOrders=()=>{
       const topics = new Map(topicsState.topics.filter(row=>!row.archived).map(row=>[row.name,row.id]));
       return { inbox:[...document.querySelectorAll('#items .ko-topic-title-row')].sort((a,b)=>parseFloat(a.style.top)-parseFloat(b.style.top)).map(row=>row.dataset.key.slice(6)),
         widget:[...document.querySelectorAll('#topics>.ko-topics .ko-topic:not(.ko-topic-all,.ko-topic-archived) .ko-topic-name')].map(row=>topics.get(row.textContent)) };
-    })()`);
+    };return true})()`);
+    const order = () => js<{ inbox: string[]; widget: string[] }>(web, 'topicOrders()');
+    const frames = () => js(web, 'new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))');
+    const holds = async (expected: string[], why: string) => { await frames(); const { inbox, widget } = await order(); equal(widget, expected, why);
+      require(inbox.length > 1 && expected.join().includes(inbox.join()), why + ', the mounted threads: ' + inbox.join()); };
+    const comes = (first: string) => context.until(web, `(()=>{const {inbox,widget}=topicOrders();return widget[0]==='${first}'&&widget.join().includes(inbox.join())})()`);
+    const scroll = () => js<number>(web, "document.querySelector('#scroll').scrollTop");
     const before = await order();
     equal(before.inbox, before.widget, 'Both views start in the same live order');
-    const [first, second, third] = before.inbox;
-    const at = 1700000012000;
-    const events = [
-      { kind: 'assistant', seq: 90, at, topic: second, revision: 0, final: true, post: { call: 'order-post' }, stop: 'stop', error: '',
-        blocks: [{ type: 'text', text: 'New post' }] },
-      { kind: 'assistant', seq: 91, at: at + 100, topic: first, revision: 0, final: true, stop: 'toolUse', error: '',
-        blocks: [{ type: 'tool', id: 'order-work', name: 'read', args: { text: '{}' }, state: { type: 'not_run' } }] },
-      { kind: 'notice', seq: 92, at: at + 50, topic: third, revision: 0, final: true, text: 'A topic notice', level: 'info' },
-    ];
-    await push(`for(const item of ${JSON.stringify(events)})push({type:'item',item});
-      push({...topicsState,topics:topicsState.topics.map(row=>({...row,at:row.id==='${second}'?${at}:row.id==='${third}'?${at + 50}:row.at}))})`);
-    await context.until(web, `topicsState.topics.find(row=>row.id==='${third}').at===${at + 50}`);
-    await ready(web);
-    const held = await order();
-    equal(held.inbox, before.inbox, 'Inbox holds the live order during the visit');
-    equal(held.widget, held.inbox, 'The widget holds the same live order as Inbox');
-    await web.locator('#topics>.ko-topics .ko-topic:not(.ko-topic-all) .ko-topic-name').first().click();
-    await context.until(web, "document.querySelector('#dock').dataset.selection==='topic'");
-    await web.locator('#topics>.ko-topics .ko-topic-all').click();
-    await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
-    await ready(web);
-    const refreshed = await order();
-    equal(refreshed.inbox, refreshed.widget, 'Both refresh the same order on Inbox re-entry');
-    equal(refreshed.inbox.slice(0, 2), [third, second], 'The topic notice and post count as activity; the work step does not');
-    await push("push({...topicsState,topics:[...topicsState.topics,{id:'f0f0f0f0',name:'New undated topic',colour:0,archived:false}]})");
-    await context.until(web, "!!document.querySelector('#items>[data-key=\"title:f0f0f0f0\"]')");
-    const added = await order();
-    equal(added.inbox, added.widget, 'A newly listed topic enters the same held order');
-    await captureThemes(context, 'held');
-    await push(`const midnight = new Date(); midnight.setDate(midnight.getDate() + 1);
-      push({...topicsState,topics:[...topicsState.topics,{id:'f1f1f1f1',name:'Next day topic',colour:0,archived:false,at:midnight.setHours(0,0,0,0)}]})`);
-    const widget = web.locator('#topics>.ko-topics');
-    await widget.getByText('Next day topic', { exact: true }).waitFor();
-    await js(web, 'window.advanceDay()');
-    await context.until(web, `(() => {
-      const day = document.querySelector('#topics>.ko-topics .ko-topic-day');
-      return day?.textContent === 'Yesterday' && day.parentElement.previousElementSibling?.querySelector('.ko-topic-name')?.textContent === 'Next day topic';
-    })()`);
-    const rolled = await order();
-    equal(rolled.widget, rolled.inbox, 'The widget and Inbox regroup together at midnight');
-    equal(rolled.widget.slice(0, 4), ['f0f0f0f0', 'f1f1f1f1', third, second], 'Today moves above yesterday without changing its held order');
-    const head = await widget.locator('.ko-topic, .ko-topic-day').allTextContents();
-    require(head[1]?.includes('New undated topic') && head[2]?.includes('Next day topic') && head[3] === 'Yesterday', 'Today has no date header');
-    context.captured.add('order');
+    const at = 1700000012000, prompt = web.locator('#prompt .cm-content');
+    const reply = (topic: string) => web.locator(`#items>[data-key="reply:${topic}"]`);
+    if (context.fixture === 'InboxTopicOrder') {
+      const [first, second, third] = before.inbox;
+      const events = [
+        { kind: 'assistant', seq: 90, at, topic: second, revision: 0, final: true, post: { call: 'order-post' }, stop: 'stop', error: '',
+          blocks: [{ type: 'text', text: 'New post' }] },
+        { kind: 'assistant', seq: 91, at: at + 100, topic: first, revision: 0, final: true, stop: 'toolUse', error: '',
+          blocks: [{ type: 'tool', id: 'order-work', name: 'read', args: { text: '{}' }, state: { type: 'not_run' } }] },
+        { kind: 'notice', seq: 92, at: at + 50, topic: third, revision: 0, final: true, text: 'A topic notice', level: 'info' },
+      ];
+      await push(`for(const item of ${JSON.stringify(events)})push({type:'item',item});
+        push({...topicsState,topics:topicsState.topics.map(row=>({...row,at:row.id==='${second}'?${at}:row.id==='${third}'?${at + 50}:row.at}))})`);
+      await comes(third);
+      equal((await order()).inbox.slice(0, 3), [third, second, first], 'The topic notice and post count as activity; the work step does not');
+      equal(await scroll(), 0, 'The page stays at its top');
+      await reply(third).locator('.ko-reply').click();
+      await push(`push({...topicsState,topics:[...topicsState.topics.map(row=>row.id==='${first}'?{...row,at:${at + 200}}:row),{id:'f0f0f0f0',name:'New undated topic',colour:0,archived:false}]})`);
+      await context.until(web, "!!document.querySelector('#items>[data-key=\"title:f0f0f0f0\"]')");
+      const held = await order();
+      equal(held.inbox, held.widget, 'A newly listed topic enters the same held order');
+      equal(held.inbox.filter(id => id !== 'f0f0f0f0'), [third, second, first, ...before.inbox.slice(3)], 'A focused reply field holds the order');
+      await captureThemes(context, 'held');
+      await push(`const midnight = new Date(); midnight.setDate(midnight.getDate() + 1);
+        push({...topicsState,topics:[...topicsState.topics,{id:'f1f1f1f1',name:'Next day topic',colour:0,archived:false,at:midnight.setHours(0,0,0,0)}]})`);
+      const widget = web.locator('#topics>.ko-topics');
+      await widget.getByText('Next day topic', { exact: true }).waitFor();
+      await js(web, 'window.advanceDay()');
+      await context.until(web, `(() => {
+        const day = document.querySelector('#topics>.ko-topics .ko-topic-day');
+        return day?.textContent === 'Yesterday' && day.parentElement.previousElementSibling?.querySelector('.ko-topic-name')?.textContent === 'Next day topic';
+      })()`);
+      const rolled = await order();
+      equal(rolled.widget, rolled.inbox, 'The widget and Inbox regroup together at midnight');
+      equal(rolled.widget.slice(0, 4), ['f0f0f0f0', 'f1f1f1f1', third, second], 'Today moves above yesterday without changing its held order');
+      const head = await widget.locator('.ko-topic, .ko-topic-day').allTextContents();
+      require(head[1]?.includes('New undated topic') && head[2]?.includes('Next day topic') && head[3] === 'Yesterday', 'Today has no date header');
+      await prompt.click();
+      await comes('f1f1f1f1');
+      equal((await order()).inbox.slice(0, 5), ['f1f1f1f1', 'f0f0f0f0', first, third, second], 'Leaving the reply field takes the order');
+      context.captured.add('order');
+      return;
+    }
+    let time = at;
+    const bump = (topic: string) => push(`push({...topicsState,topics:topicsState.topics.map(row=>row.id==='${topic}'?{...row,at:${++time}}:row)})`);
+    const scrollTo = async (top: number) => {
+      await frames();
+      await js(web, `(()=>{document.querySelector('#scroll').scrollTop=${top};return true})()`);
+      await frames();
+      await ready(web);
+    };
+    const last = async () => requireValue((await order()).widget.at(-1));
+    const unread = () => js<string[]>(web, "[...document.querySelectorAll('#topics>.ko-topics .ko-topic')].filter(row=>row.querySelector('.ko-count')).map(row=>row.textContent).sort()");
+    const unreadBefore = await unread();
+    require(unreadBefore.length > 0, 'The fixture has unread topics');
+    const leavePane = () => js(web, `(()=>{const active=document.activeElement;window.koaFocused=false;document.hasFocus=()=>false;
+      active.dispatchEvent(new FocusEvent('blur'));active.dispatchEvent(new FocusEvent('focusout',{bubbles:true}));window.dispatchEvent(new Event('blur'));return true})()`);
+    const enterPane = () => js(web, "(()=>{window.koaFocused=true;delete document.hasFocus;window.dispatchEvent(new Event('focus'));return true})()");
+
+    await web.setViewportSize({ width: 1080, height: 420 });
+    await scrollTo(60);
+    let held = (await order()).widget, next = await last();
+    await bump(next); await holds(held, 'A page scrolled down holds both views');
+    await scrollTo(0); await comes(next);
+    equal(await scroll(), 0, 'The released order leaves the page at its top');
+
+    await web.setViewportSize({ width: 1080, height: 850 });
+    held = (await order()).widget; next = await last();
+    await reply(held[0]).locator('.ko-reply').click();
+    equal(await scroll(), 0);
+    await bump(next); await holds(held, 'A focused reply field holds both views');
+    await prompt.click(); await comes(next);
+
+    next = await last();
+    await prompt.press('Escape');
+    await context.until(web, "document.activeElement.id==='field'");
+    await bump(next); await comes(next);
+    held = (await order()).widget; next = await last();
+    await web.keyboard.press('ArrowDown');
+    await context.until(web, "!!document.querySelector('#items .ko-transcript-marked')");
+    await bump(next); await holds(held, 'A marked row holds both views');
+    await web.keyboard.press('Escape'); await comes(next);
+
+    held = (await order()).widget; next = await last();
+    await web.locator('#topics>.ko-topics .ko-topic-all').hover();
+    await bump(next); await holds(held, 'The pointer over the wide list holds both views');
+    await js(web, `(()=>{const frames=window.orderFrames=[];const sample=()=>{if(window.orderFrames!==frames)return;
+      const {inbox,widget}=topicOrders();frames.push(inbox.join()===widget.join());requestAnimationFrame(sample)};requestAnimationFrame(sample);return true})()`);
+    await web.mouse.move(400, 50); await comes(next);
+    const apart = await js<number>(web, "(()=>{const frames=orderFrames;window.orderFrames=undefined;return frames.filter(same=>!same).length})()");
+    requireLessEqual(apart, 1, 'Both views take the order at most one frame apart: ' + apart);
+
+    const marked = "document.querySelector('#items .ko-transcript-marked')?.dataset.key";
+    held = (await order()).widget; next = await last();
+    await prompt.press('Escape'); await web.keyboard.press('ArrowDown'); await web.keyboard.press('ArrowDown');
+    await context.until(web, `!!${marked}`);
+    const markedKey = await js<string>(web, marked);
+    await bump(next); await holds(held, 'The mark holds before the pane loses the focus');
+    await leavePane(); await comes(next); await frames();
+    equal(await scroll(), 0, 'A page at its top stays there when the pane loses the focus');
+    require(requireValue(await web.locator(`#items>[data-key="title:${next}"]`).boundingBox()).y < 420, 'The new first thread is in view');
+    next = await last();
+    await bump(next); await comes(next);
+    await enterPane(); await context.until(web, `${marked}===${JSON.stringify(markedKey)}`);
+    held = (await order()).widget;
+    await bump(await last()); await holds(held, 'The mark holds the current order when the focus returns');
+    await web.keyboard.press('Escape'); await ready(web);
+
+    await web.locator('#items').getByRole('button', { name: 'show more', exact: true }).first().click();
+    await context.until(web, "!!document.querySelector('#items .ko-inbox-expanded')");
+    next = await last();
+    await leavePane(); await bump(next); await comes(next); await frames();
+    equal(await scroll(), 0, 'An opened message does not scroll a page at its top');
+    await enterPane();
+
+    const text = 'Keep this unsent text', part = 'unsent text';
+    for (const edge of ['message', 'reply'] as const) {
+      await web.setViewportSize({ width: 1080, height: 420 });
+      await scrollTo(0);
+      held = (await order()).widget;
+      const topic = held[edge === 'reply' ? 0 : 1], drafted = held[2];
+      await scrollTo(200);
+      const box = reply(drafted).locator('.ko-reply');
+      await box.click();
+      const field = reply(drafted).locator('.cm-content');
+      await field.fill(text);
+      for (let at = 0; at < part.length; at++) await field.press('Shift+ArrowLeft');
+      equal(await js(web, 'getSelection().toString()'), part);
+      const key = edge === 'reply' ? 'reply:' + topic : await js<string>(web, `document.querySelector('#items>[data-key="title:${topic}"]').nextElementSibling.dataset.key`);
+      const top = () => js<number>(web, `document.querySelector('#items>[data-key=${JSON.stringify(key)}]').getBoundingClientRect().top`);
+      await scrollTo(await scroll() + await top() + 8);
+      const place = await top();
+      near(place, -8, 1, 'The ' + edge + ' row is at the top edge');
+      next = held[held.length - 1];
+      await bump(next); await holds(held, 'The scrolled page holds with a draft');
+      await leavePane(); await comes(next); await frames();
+      near(await top(), place, 1, 'The ' + edge + ' row at the top edge keeps its place');
+      equal(await reply(drafted).locator('.ko-reply-rest').textContent(), text, 'The unsent reply stays');
+      next = await last();
+      if (next !== topic) { await bump(next); await comes(next); await frames(); near(await top(), place, 1, 'The top edge stays at each later change'); }
+      await enterPane();
+      await context.until(web, "document.activeElement?.closest('#prompt')!==null");
+      held = (await order()).widget;
+      await bump(await last()); await holds(held, 'The scroll holds again when the focus returns');
+      await web.setViewportSize({ width: 1080, height: 850 });
+      await box.click();
+      equal(await js(web, 'getSelection().toString()'), part, 'The reply keeps its selected text');
+      require(await js(web, "!!document.querySelector('#items .ko-inbox-expanded')"), 'The opened message stays open');
+      await prompt.click();
+    }
+    await web.setViewportSize({ width: 1080, height: 420 });
+    await scrollTo(0);
+    held = (await order()).widget; next = held[held.length - 1];
+    await prompt.press('Escape'); await web.keyboard.press('ArrowDown');
+    await context.until(web, `!!${marked}`);
+    const edge = `#items>[data-key="title:${held[1]}"]`, edgeTop = () => js<number>(web, `document.querySelector(${JSON.stringify(edge)}).getBoundingClientRect().top`);
+    await scrollTo(await edgeTop() - 20);
+    while (await js<number>(web, `document.querySelector('#items .ko-transcript-marked').getBoundingClientRect().bottom`) < 60) {
+      const key = await js<string>(web, marked);
+      await web.keyboard.press('ArrowDown'); await context.until(web, `${marked}!==${JSON.stringify(key)}`); await frames();
+    }
+    const [scrolledMark, atEdge] = await js<[string, string]>(web, `[${marked},[...document.querySelectorAll('#items>.row')].map(row=>[row.dataset.key,row.getBoundingClientRect()])
+      .filter(([,box])=>box.bottom>0).sort((a,b)=>a[1].top-b[1].top)[0][0]]`);
+    require(scrolledMark !== atEdge, 'The mark is not the row at the top edge');
+    const topOf = () => js<number>(web, `document.querySelector('#items>[data-key=${JSON.stringify(atEdge)}]').getBoundingClientRect().top`);
+    const edgePlace = await topOf();
+    await bump(next); await holds(held, 'A scrolled page with a mark holds');
+    await leavePane(); await comes(next); await frames();
+    near(await topOf(), edgePlace, 1, 'Without the focus the top edge wins over the mark');
+    await enterPane();
+    equal(await js(web, "document.activeElement.id"), 'items', 'The rows keep the focus');
+    await scrollTo(0);
+    await web.keyboard.press('Escape'); await prompt.click();
+    await scrollTo(60);
+    next = await last();
+    await leavePane(); await bump(next); await comes(next); await frames();
+    equal(await scroll(), 60, 'With the composer at the top edge the page stays in place');
+    await enterPane(); await scrollTo(0);
+
+    await web.setViewportSize({ width: 1080, height: 850 });
+    const selectText = (from: string, to: string) => js<string>(web, `(()=>{const text=topic=>document.querySelector('#items>[data-key="title:'+topic+'"]').nextElementSibling.querySelector('.t');
+      document.activeElement.blur();getSelection().setBaseAndExtent(text('${from}'),0,text('${to}'),text('${to}').childNodes.length);return getSelection().toString()})()`);
+    next = await last();
+    await context.until(web, `!!document.querySelector('#items>[data-key="title:${next}"]')?.nextElementSibling?.querySelector('.t')`);
+    const words = await selectText(next, next);
+    require(words.length > 0, 'The last thread has selected text');
+    await frames(); await bump(next); await comes(next); await frames();
+    equal(await js(web, 'getSelection().toString()'), words, 'The selected text of a moved thread stays');
+    equal(await scroll(), 0);
+    await js(web, '(getSelection().removeAllRanges(),true)');
+
+    next = await last();
+    const action = web.locator(`#items>[data-key="title:${next}"] .ko-title-act`).last();
+    await action.evaluate(node => { if (node instanceof HTMLElement) node.focus({ preventScroll: true }); });
+    await bump(next); await comes(next); await frames();
+    equal(await action.evaluate(node => node === document.activeElement), true, 'A focused control of a moved thread keeps the focus');
+    await prompt.click();
+
+    held = (await order()).widget; next = await last();
+    await js(web, `(()=>{const row=document.querySelector('#topics>.ko-topics .ko-topic[draggable=true]');
+      row.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:new DataTransfer()}));return true})()`);
+    await bump(next); await holds(held, 'A drag holds both views');
+    for (const [width, form] of [[850, 'narrow'], [1080, 'wide']] as const) {
+      await web.setViewportSize({ width, height: 850 });
+      await context.until(web, `document.querySelector('#topics').dataset.form==='${form}'`);
+    }
+    await comes(next);
+    equal(await js(web, "inboxRequests.some(([name])=>name==='seen')"), false, 'No new order marks a topic read');
+    equal(await unread(), unreadBefore, 'The unread marks stay');
+    context.captured.add('holds');
     return;
   }
   if (context.fixture === 'KoaDateLabels') {
@@ -488,7 +660,7 @@ if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuck
     require(inboxLines.prose.length > 0, 'Inbox has text in the time-column fixture');
     equal(inboxLines.prose, inboxLines.mono, 'Inbox text keeps its line counts when the time face changes');
     await captureThemes(context, 'inbox');
-    await web.locator('#items .ko-topic-group>button:not(.ko-title-act)').first().click();
+    await web.locator('#items>[data-key="title:bbbbbbbb"] .ko-topic-group>button:not(.ko-title-act)').click();
     await context.until(web, "document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
     await check('#items .message-time', '#items .message-time .ko-time');
     const list = web.locator('#items .msg ul').first();
@@ -2064,6 +2236,7 @@ if (context.fixture === 'KeyboardNav') {
   await context.until(web, "document.querySelector('#topics').dataset.form==='wide'");
   const next = () => js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)");
   await next();
+  await web.mouse.move(700, 20);
   await context.until(web, "document.querySelector('#topics').textContent.includes('Thread 6')");
   await prompt.press('Tab'); await list(false); await web.keyboard.press('Home'); await web.keyboard.press('Enter');
   await context.until(web, "document.querySelector('#dock').dataset.selection==='all'");

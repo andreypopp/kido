@@ -26,7 +26,7 @@ import { displayPath, pathToken } from './path-token.ts';
 import { keys, setKey } from './seq-index.ts';
 import { promptHistory } from './page/history.ts';
 import { webcrypto } from 'node:crypto';
-import { ATTACHMENT_LIMITS, pathArg, toolArgs, newestActivityFirst, newestTopic, through, type FullItem } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, pathArg, toolArgs, newestTopic, through, type FullItem } from "./koa-records.ts";
 import { stepsForItem } from './steps.ts';
 import { jobEndText, sameRootSelection, newTopicId, parseTopicId, parseRootSelection, relationWords } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
@@ -40,7 +40,7 @@ import { postTopic } from './runs.ts';
 import { sorted } from './row-store.ts';
 import { decodeSeenTimes } from './koa-seen.ts';
 import { createTopics, resolveSelection, topicKids } from './page/topics.ts';
-import { canArchive, dateLabel, localDay, topicActivityOrder } from '../webview/ui/topic-row.ts';
+import { canArchive, createTopicOrder, dateLabel, localDay } from '../webview/ui/topic-row.ts';
 import { dateAttributes } from '../webview/ui/date-label.ts';
 import { scenarios, A, B, session } from './testdata/scenarios/topics.ts';
 import { trailingRows, trailingDemo } from './testdata/trailing.ts';
@@ -483,12 +483,32 @@ test('Inbox renders one stable thread per live topic and opens a thread on click
   assert.equal(evaluate("transcript.view.rows.filter(row=>row.kind==='title').map(row=>row.topic).sort().join()"), 'aaaaaaaa,bbbbbbbb,cccccccc');
   assert.equal(evaluate("transcript.view.rows.filter(row=>row.kind==='reply').map(row=>row.topic).sort().join()"), 'aaaaaaaa,bbbbbbbb,cccccccc');
   assert.equal(evaluate("element('dock').parentElement === element('transcript')"), true);
-  evaluate("window.order=transcript.view.rows.filter(row=>row.kind==='title').map(row=>row.key).join();apply({...state,topics:state.topics.map(topic=>topic.id==='aaaaaaaa'?{...topic,name:'Renamed Alpha',colour:2,at:1e6}:topic)});renderDirty()");
-  assert.equal(evaluate("transcript.view.rows.filter(row=>row.kind==='title').map(row=>row.key).join()===window.order"), true);
+  evaluate("window.order=transcript.view.rows.filter(row=>row.kind==='title').map(row=>row.key);apply({...state,topics:state.topics.map(topic=>topic.id==='aaaaaaaa'?{...topic,name:'Renamed Alpha',colour:2,at:Date.now()}:topic)});renderDirty()");
+  assert.equal(evaluate("transcript.view.rows.filter(row=>row.kind==='title').map(row=>row.key).join()===['title:aaaaaaaa',...window.order.filter(key=>key!=='title:aaaaaaaa')].join()"), true, 'The newest thread comes first');
   assert.equal(evaluate("transcript.rowEl('title:aaaaaaaa').querySelector('.ko-thread-name').textContent"), 'Renamed Alpha');
   assert.equal(evaluate("replyEl('aaaaaaaa').parentElement.dataset.topicColour"), '2');
   evaluate("transcript.rowEl('title:aaaaaaaa').querySelector('.ko-thread-name').parentElement.onclick();renderDirty()");
   assert.equal(evaluate('activeTopic()'), A);
+});
+
+test('a picker opened from a reply field holds the Inbox order until it closes', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate("window.koaFocused=true;for(const record of records)apply(record);apply({...state,levels:['low','high']});renderDirty()");
+  const first = () => evaluate("transcript.view.rows.find(row=>row.kind==='title').topic+' '+window.topicsShown.rows[0].id");
+  const activity = (topic: string) => { Object.assign(app.context, { moved: topic }); evaluate("apply({...state,topics:state.topics.map(topic=>({...topic,at:topic.id===moved?Date.now():topic.at-1}))});renderDirty()"); };
+  activity(A);
+  assert.equal(first(), A + ' ' + A);
+  for (const opener of ['reply', 'composer']) {
+    evaluate(opener === 'reply' ? "activateInput({key:'reply:'+B,topic:B});void picker('thinking');activateInput();renderDirty()" : "void picker('thinking');renderDirty()");
+    assert.equal(evaluate('pickerModel?.kind+" "+focusedReply'), 'thinking undefined');
+    activity(B);
+    assert.equal(first(), opener === 'reply' ? A + ' ' + A : B + ' ' + B);
+    evaluate('closePicker();renderDirty();renderDirty()');
+    assert.equal(first(), B + ' ' + B);
+    activity(A);
+    assert.equal(first(), A + ' ' + A);
+  }
 });
 
 test('Inbox queues a separate waiting row before Reply and keeps the previous message until the next visit', async () => {
@@ -1135,8 +1155,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPreview = (_host: unknown, url: string, name: string, close: unknown, bytes?: number) => { Object.assign(context.window, { previewShown: {url,name,bytes}, previewClose: close }); return () => { Reflect.set(context.window, 'previewShown', undefined); }; };
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
-  const mountTopics = (_host: unknown) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, focusList() { if (!Reflect.get(context.window, 'topicsShown')) return false; const list = document.getElementById('test-topic-list'); document.getElementById('topics').append(list); list.setAttribute('role', 'listbox'); list.focus(); return true; }, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { A, B, canArchive, dateAttributes, dateLabel, localDay, topicActivityOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, newestActivityFirst, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, toolArgs, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (path?: string): Promise<unknown> => path === '/history' ? { entries: [] } : {} };
+  const mountTopics = (_host: unknown, _slot: unknown, _inbox: unknown, order: ReturnType<typeof createTopicOrder>) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, focusList() { if (!Reflect.get(context.window, 'topicsShown')) return false; const list = document.getElementById('test-topic-list'); document.getElementById('topics').append(list); list.setAttribute('role', 'listbox'); list.focus(); return true; }, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) { order.setArchiveOpen(true); model.rows = order.rows(model.rows, undefined, undefined, undefined, model.now instanceof Date ? model.now : undefined).shown.map(({ row }) => row); topicOrder = ['all', ...order.ids()]; } Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
+  const context = { A, B, canArchive, dateAttributes, dateLabel, localDay, createTopicOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, toolArgs, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (path?: string): Promise<unknown> => path === '/history' ? { entries: [] } : {} };
   Object.assign(context.window.ko, { initialRecord });
 
   const upload = { add: async (_file: File, _signal: AbortSignal): Promise<Attachment> => { throw Error('Unexpected upload'); }, remove: async (_id: string): Promise<void> => {} };
@@ -1844,8 +1864,8 @@ test('topic titles link to Inbox and the Inbox title names the agent', async () 
   const root = fileURLToPath(new URL('.', import.meta.url));
   const compiled = await build({
     stdin: { contents: `
-      import {mountTopics} from './page/topics.tsx';
-      const host={ownerDocument:{createElement:()=>({})}},inbox={},topics=mountTopics(host,{},inbox),row={type:'listed',id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,turn:{since:0,from:0},waiting:false,queued:false,kids:[]};
+      import {mountTopics} from './page/topics.tsx';import {createTopicOrder} from '../webview/ui/topic-row.ts';
+      const host={ownerDocument:{createElement:()=>({})}},inbox={},topics=mountTopics(host,{},inbox,createTopicOrder()),row={type:'listed',id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,turn:{since:0,from:0},waiting:false,queued:false,kids:[]};
       const all='all',model={rows:[row],current:row.id,inboxHref:'?topic=all',agent:'Build review',form:'wide',focus(){},onShow(){},onName(){},onArchive(){},onMerge(){},onDrag(){}};
       topics.render(model);const wide=host.html;
       topics.render({...model,rows:[{type:'provisional',id:row.id}]});const provisional=host.html;
