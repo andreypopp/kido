@@ -86,6 +86,7 @@ const MAX_ENDED = 20;
 const KILLED_MS = 5000;                                 // a busy machine can take seconds to end a killed process
 const MAX_TITLE_BYTES = 192;
 const OPEN_WAIT_MS = 1000;
+const READ_WAIT_MS = 2000;
 const RETRIES = [1, 2, 6, 12], RETRY_LIMIT = 120;         // times KO_JOB_RETRY_MS
 const KEEP_RUNS_MS = 7 * 24 * 60 * 60 * 1000;
 const LOST = 'This command was interrupted and may still run. Check before you run it again.';
@@ -212,22 +213,20 @@ function take(log: Log, bytes: Buffer): void {
   log.logged += bytes.length;
 }
 
-// Reads a log as it grows. drain() reads what is in the file and is the last read: a process that the command left can still write.
-function follow(run: Run, log: Log, onBytes: (bytes: Buffer) => void): { drain(): Promise<void> } {
+// Reads a log as it grows. present() reads up to its size now. drain() is the last read: a process that the command left can still write.
+function follow(run: Run, log: Log, onBytes: (bytes: Buffer) => void): { present(): Promise<void>; drain(): Promise<void> } {
   let size = log.logged, line = Promise.resolve();
   const grow = (bytes: number): void => {
     size = bytes;
     line = line.then(() => readRange(run.log, log.logged, () => size, bytes => { take(log, bytes); onBytes(bytes); })).catch(() => {});
   };
   const off = run.onLog(grow);
-  return {
-    async drain() {
-      off();
-      const found = await stat(run.log).catch(() => undefined);
-      if (found) grow(found.size);
-      await line;
-    },
+  const present = async (): Promise<void> => {
+    const found = await stat(run.log).catch(() => undefined);
+    if (found) grow(found.size);
+    await line;
   };
+  return { present, drain() { off(); return present(); } };
 }
 
 const removable = (startedAt: number): boolean => Date.now() - startedAt >= KEEP_RUNS_MS;
@@ -409,8 +408,10 @@ export function createJobs(options: JobsOptions): Jobs {
       return;
     }
     job.logged = Math.max(0, Math.min(size - HELD_BYTES, job.stream ? job.read : Infinity));
-    watch(job, run, follow(run, job, () => grown(job)).drain);
+    const { present, drain } = follow(run, job, () => grown(job));
+    watch(job, run, drain);
     if (job.stop !== undefined) run.stop(killMs);
+    await present();
   };
 
   // ---- the tools ----
@@ -455,7 +456,7 @@ export function createJobs(options: JobsOptions): Jobs {
       const dir = options.runDir(String(api.taskId)), { run, startedAt } = await runOf(dir, api, context, command, timeout);
       const log: Log = { log: run.log, logged: 0, complete: 0, tail: Buffer.alloc(0) };
       let job: BackgroundJob | undefined, timer: NodeJS.Timeout | undefined;
-      const { drain } = follow(run, log, bytes => { if (job) grown(job); else onData(bytes); });
+      const { present, drain } = follow(run, log, bytes => { if (job) grown(job); else onData(bytes); });
       const left = startedAt + moveMs() - Date.now();
       const next = await Promise.race([
         run.ended.then(async end => { await drain(); return end; }),
@@ -468,6 +469,7 @@ export function createJobs(options: JobsOptions): Jobs {
       ]);
       clearTimeout(timer);
       if (next.type === 'move') {
+        await within(present(), READ_WAIT_MS);
         const added = Promise.withResolvers<BackgroundJob>(), name = jobId(dir), sink = options.sink();
         const topic = root ? await sink?.movedTopic(asked, topic => {
           void added.promise.then(async job => {
@@ -743,8 +745,10 @@ export async function endSessionRuns(root: string, session: string, attachRun: A
   const dir = dirname(runDir(root, session, 'any')), left = new Set((await readdir(dir).catch(() => [])).map(id => join(dir, id)));
   let late = false;
   await within(Promise.all([...left].map(async dir => {
-    const run = await attachRun(dir).catch(() => undefined);
-    if (!run) return;
+    const found = await attachRun(dir).then(run => ({ run }), () => undefined);
+    if (!found) return;
+    const { run } = found;
+    if (!run) { left.delete(dir); return; }
     if (late) { run.detach(); return; }
     run.stop(graceMs);
     if ((await run.ended).type !== 'lost') left.delete(dir);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, statSync, utimesSync } from 'node:fs';
-import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -22,9 +22,9 @@ const TOPIC = topic('00000000');
 
 // Counts the commands that start, and can report every run as lost.
 function supervisor(onStart: () => void) {
-  let deaf = 0, crash: PromiseWithResolvers<never> | undefined;
+  let deaf = 0, quiet = false, crash: PromiseWithResolvers<never> | undefined;
   const runs: Run[] = [], starts: string[] = [], lost = Promise.withResolvers<RunEnd>();
-  const known = (run: Run): Run => { runs.push(run); return { ...run, ended: Promise.race([run.ended, lost.promise]) }; };
+  const known = (run: Run): Run => { runs.push(run); return { ...run, ended: Promise.race([run.ended, lost.promise]), onLog: listener => quiet ? () => {} : run.onLog(listener) }; };
   const attachRun: AttachRun = async dir => { if (deaf-- > 0) throw new Error('the supervisor does not answer'); const run = await real.attachRun(dir); return run && known(run); };
   const startRun: StartRun = async plan => {
     if (!existsSync(plan.dir)) starts.push(plan.argv.at(-1) ?? '');
@@ -33,7 +33,7 @@ function supervisor(onStart: () => void) {
     await crash?.promise;
     return run;
   };
-  return { startRun, attachRun, runs, starts, set deaf(next: number) { deaf = next; }, held: () => (crash ??= Promise.withResolvers()).promise, holdStart: () => { crash = Promise.withResolvers(); }, crash: () => { crash?.reject(new Error('the process ended')); crash = undefined; }, lose: () => lost.resolve({ type: 'lost' }), end: () => { for (const run of runs) run.stop(0); } };
+  return { startRun, attachRun, runs, starts, set deaf(next: number) { deaf = next; }, set quiet(next: boolean) { quiet = next; }, held: () => (crash ??= Promise.withResolvers()).promise, holdStart: () => { crash = Promise.withResolvers(); }, crash: () => { crash?.reject(new Error('the process ended')); crash = undefined; }, lose: () => lost.resolve({ type: 'lost' }), end: () => { for (const run of runs) run.stop(0); } };
 }
 
 type Call = [name: string, params: Record<string, string | number | boolean>];
@@ -227,6 +227,13 @@ test('bash moves to a job at the limit, which counts from its start over a reloa
   await fx.reopen();
   assert.equal((await fx.custom('ko-notice')).length, 1);
   assert.equal(fx.runs.starts.length, 1);
+});
+
+test('the answer of a moved command has the output so far, also when no change of its log is seen', async t => {
+  const fx = await fixture(t, { env: { KO_JOB_MOVE_MS: '300' } }), end = gate(fx);
+  fx.runs.quiet = true;
+  const { text } = await fx.run('bash', { command: `echo before; ${end.wait}` });
+  assert.match(text, /output so far:\nbefore\n/);
 });
 
 test('a longer timeout becomes the deadline of the moved job and holds over a reload', async t => {
@@ -612,7 +619,7 @@ test('a stored job keeps its id, also for a repeat of its call', async t => {
   const State = defineDoc<{ jobs: Record<string, JsonObject> }>({ kind: 'koa.jobs', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ jobs: {} }), checkpointWhen: () => true });
   const moving = Promise.withResolvers<void>();
   fx.moved = () => { moving.resolve(); return fx.runs.held(); };
-  await fx.call(['bash', { command: end.wait }]);
+  await fx.call(['bash', { command: `echo up; ${end.wait}` }]);
   await moving.promise;
   const { harness } = fx.session, dir = fx.runs.runs[0]?.dir ?? '';
   await harness.commit(async tx => {
@@ -620,9 +627,9 @@ test('a stored job keeps its id, also for a repeat of its call', async t => {
     jobs.jold0000 = { name: 'jold0000', command: end.wait, dir, startedAt: Date.now(), origin: 'bash', service: false, stream: false, read: 0, announced: false };
   }, BACKGROUND_CONTEXT);
   fx.moved = async () => undefined;
-  await fx.reopen();
+  await fx.reopen('reload', async () => { fx.runs.quiet = true; await pollUntil(() => readFileSync(join(dir, 'log'), 'utf8') === 'up\n', 5000, 'the output'); });
   await fx.when('tool result', async () => (await fx.results()).length === 1);
-  assert.match(contentText((await fx.results())[0]?.content ?? []), /it continues as job jold0000;/);
+  assert.match(contentText((await fx.results())[0]?.content ?? []), /it continues as job jold0000;.*\nup\n/);
   assert.deepEqual([...fx.jobs.jobs.keys()], ['jold0000']);
   await end.open();
 });
@@ -632,6 +639,7 @@ test('the end of a session ends its commands only, and names the ones that it ca
   const start = (session: string, id: string, command: string) => fx.runs.startRun({ dir: join(root, session, id), argv: ['/bin/sh', '-c', command], cwd: '/', env: {} });
   const running = await start('s', '1', 'exec /bin/sleep 30'), deaf = await start('s', '2', 'exec /bin/sleep 30'), ended = await start('s', '3', 'true'), kept = await start('s2', '1', other.wait);
   await ended.ended;
+  await mkdir(join(root, 's', '4'));
   const attach: AttachRun = async dir => { if (dir === deaf.dir) throw new Error('the supervisor does not answer'); return fx.runs.attachRun(dir); };
   assert.deepEqual(await endSessionRuns(root, 's', attach, 500), [deaf.dir]);
   assert.equal((await running.ended).type, 'signal');
