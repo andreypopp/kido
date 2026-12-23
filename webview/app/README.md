@@ -536,7 +536,7 @@ if (!problems.length) {
   most 64. Use a new id for each reload. Panes that move to the same
   id share one process.
 - `check(id)` starts the new process and runs the third argument of
-  `onInit` there, `check(args, { argv, env, cwd })`. It returns a list
+  `onInit` there, `check(args, { argv, taken, env, cwd })`. It returns a list
   of problems (`Problem`), and this process continues.
 - `prepare(id)` throws if the move is not possible. The function that
   it returns stops this pane with the reason `restart`. In a browser,

@@ -14,7 +14,7 @@ export type ServerMessage = Answer | { type: 'ended'; end: RunEnd };
 // Its source text is the program of the supervisor process, so it uses only its parameters and globals.
 export function supervise(net: typeof netModule, fs: typeof fsModule, childProcess: typeof childProcessModule, socketPath: string): void {
   type Stop = { type: 'none' } | { type: 'grace'; until: number; timer: NodeJS.Timeout } | { type: 'killed' };
-  type Command = { dir: string; log: number; signal(signal: NodeJS.Signals): void; clients: Set<Socket>; stop: Stop; leader?: RunEnd; cut?: RunEnd; timeout?: NodeJS.Timeout };
+  type Command = { dir: string; log: number; signal(signal: NodeJS.Signals): void; clients: Set<Socket>; stop: Stop; leader?: RunEnd; cut?: RunEnd; unwritten?: string; timeout?: NodeJS.Timeout };
   const commands = new Map<string, Command>();
   const clients = new Set<Socket>();
   let hostLives = true;
@@ -52,8 +52,18 @@ export function supervise(net: typeof netModule, fs: typeof fsModule, childProce
     process.exit();
   }
 
+  // The command writes to the log itself, so only the free space shows here that its writes fail.
+  function checkDisk(command: Command): void {
+    try {
+      const { bavail, bsize } = fs.statfsSync(command.dir);
+      if (bavail * bsize < 2 ** 22) command.unwritten ??= 'the disk was full';
+    } catch {}
+  }
+
   function finish(command: Command, end: RunEnd): void {
     if (commands.get(command.dir) !== command) return;
+    checkDisk(command);
+    if (command.unwritten !== undefined && end.type === 'exit') end = { type: 'failed', message: `output can be missing, because ${command.unwritten} (exit code ${end.code})` };
     commands.delete(command.dir);
     clearTimeout(command.timeout);
     if (command.stop.type === 'grace') clearTimeout(command.stop.timer);
@@ -83,12 +93,6 @@ export function supervise(net: typeof netModule, fs: typeof fsModule, childProce
     if (first) command.signal('SIGTERM');
   }
 
-  function cut(command: Command, end: RunEnd): void {
-    if (command.stop.type !== 'none') return;
-    command.cut = end;
-    stop(command, 5000);
-  }
-
   function runLocal(command: Command, plan: StartMessage): ChildProcess {
     const [file = '', ...args] = plan.argv;
     const child = childProcess.spawn(file, args, { cwd: plan.cwd, env: plan.env, detached: true, stdio: ['ignore', command.log, command.log] });
@@ -116,7 +120,7 @@ export function supervise(net: typeof netModule, fs: typeof fsModule, childProce
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-65536); });
     onLines(child.stdout, message => {
       if ((message.type === 'stdout' || message.type === 'stderr') && typeof message.data === 'string') {
-        try { fs.appendFileSync(command.log, Buffer.from(message.data, 'base64')); } catch (error) { cut(command, { type: 'failed', message: `cannot write the log: ${errorText(error)}` }); }
+        try { fs.appendFileSync(command.log, Buffer.from(message.data, 'base64')); } catch (error) { command.unwritten ??= `the log cannot be written: ${errorText(error)}`; }
       } else if (command.stop.type !== 'none') return;
       else if (message.type === 'exit' && typeof message.status === 'number') end = { type: 'exit', code: message.status };
       else if (message.type === 'exit' && typeof message.signal === 'string') end = message.signal === 'OTHER' ? { type: 'failed', message: 'the command ended with an unknown signal' } : { type: 'signal', signal: `SIG${message.signal}` };
@@ -147,7 +151,11 @@ export function supervise(net: typeof netModule, fs: typeof fsModule, childProce
     try {
       const child = plan.runtime ? runInRuntime(command, plan, plan.runtime) : runLocal(command, plan);
       child.on('error', error => { if (child.pid === undefined) finish(command, { type: 'failed', message: error.message }); });
-      if (plan.timeoutMs !== undefined) command.timeout = setTimeout(() => cut(command, { type: 'timeout' }), Math.min(plan.timeoutMs, 2 ** 31 - 1));
+      if (plan.timeoutMs !== undefined) command.timeout = setTimeout(() => {
+        if (command.stop.type !== 'none') return;
+        command.cut = { type: 'timeout' };
+        stop(command, 5000);
+      }, Math.min(plan.timeoutMs, 2 ** 31 - 1));
     } catch (error) {
       setImmediate(finish, command, { type: 'failed', message: errorText(error) });
     }
@@ -157,6 +165,7 @@ export function supervise(net: typeof netModule, fs: typeof fsModule, childProce
   process.title = 'koa-supervise';
   const host = new net.Socket({ fd: 3, readable: true, writable: true });
   host.on('error', () => {}).on('close', () => { hostLives = false; endWhenIdle(); }).resume();
+  setInterval(() => { for (const command of commands.values()) checkDisk(command); }, 1000);
   let starts = 0;
   net.createServer(client => {
     let command: Command | undefined;

@@ -4317,6 +4317,12 @@ a small Node process, the supervisor.
 - **The log** is the stdout and stderr of a host command: no pipe and no
   copy. For a runtime the supervisor writes the decoded output. It has
   no size limit, so each reader of a log reads it in ranges.
+  Because the command writes the log itself, koa does not see a write
+  that fails. So the supervisor reads the free space of the log's disk
+  each second and at the end. Below 4 MiB, an exit becomes `failed`,
+  with the exit code in its message: output can be missing. The command
+  is not stopped. A disk that is full for less than a second between
+  two readings is not seen.
 - **Signals.** koa sends `stop` over the socket and never a pid. The
   supervisor signals only the group of its own child: `SIGTERM`, then
   `SIGKILL` at the end of the grace. After the leader has ended it

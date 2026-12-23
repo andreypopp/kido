@@ -10,18 +10,18 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { onInit, restart, type Problem, type Upload } from "ko:app";
 
-const shelf = onInit({}, async (_args, { env, cwd, pid, generation }) => {
-  const configured = env.SHELF_DIR;
+const shelf = onInit({ take: ["SHELF_DIR"] }, async (_args, { taken: { SHELF_DIR: configured }, argv, cwd, pid, generation }) => {
   const dir = configured ? resolve(cwd, configured) : await mkdtemp(join(tmpdir(), "kido-shelf-"));
   if (configured) await mkdir(dir, { recursive: true });
   return {
     value: { dir, pid, generation },
     stop: () => { if (!configured) return rm(dir, { recursive: true, force: true }); },
+    restart: () => ({ args: [...argv], env: { ...(configured && { SHELF_DIR: configured }) } }),
     fault: () => writeFileSync(join(dir, "fault"), "fault"),
   };
-}, async (_args, { env, cwd }) => {
-  if (!env.SHELF_DIR) return [];
-  const path = resolve(cwd, env.SHELF_DIR);
+}, async (_args, { taken: { SHELF_DIR: configured }, cwd }) => {
+  if (!configured) return [];
+  const path = resolve(cwd, configured);
   const info = await stat(path).catch(() => undefined);
   return !info || info.isDirectory() ? [] : [{ path, message: "Not a directory" }];
 });

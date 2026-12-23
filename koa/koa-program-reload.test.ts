@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile, rm, cp, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, writeFile, rm, cp, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pollUntil, ofType } from "./koa-agent-fixture.ts";
@@ -180,8 +180,9 @@ test("/restart runs koa on PATH even while a job runs", async t => {
   assert.equal(argv.includes('--session'), false);
 });
 
+// Not below /tmp: TypeScript reads each parent directory, and /tmp can have many entries.
 async function checkout(t: TestContext) {
-  const dir = await realpath(await mkdtemp('/tmp/koa-source-reload-'));
+  const dir = await mkdtemp(join(import.meta.dirname, '../build/koa-source-reload-'));
   const hooks: (() => unknown)[] = [];
   t.after(async () => {
     for (const hook of hooks.reverse()) await hook();

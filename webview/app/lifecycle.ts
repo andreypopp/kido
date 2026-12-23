@@ -21,7 +21,7 @@ export type Init = {
     prepare(id: string): () => void;
   };
 };
-export type Check<S extends ArgSpec = {}> = (args: Args<S>, ctx: Pick<Init, "argv" | "env" | "cwd">) => Promise<Problem[]>;
+export type Check<S extends ArgSpec = {}> = (args: Args<S>, ctx: Pick<Init, "argv" | "taken" | "env" | "cwd">) => Promise<Problem[]>;
 export type Teardown = (reason: StopReason) => void | Promise<void>;
 export type Lifecycle<T = unknown> = {
   stop?: Teardown;
@@ -278,9 +278,9 @@ async function inspect(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, 
   try {
     await loadPage();
     const parsed = parse(inits.map(({ spec }) => spec), raw);
-    for (const { spec } of inits) take(spec, env);
-    if (parsed.type === "run") for (const [i, { check }] of inits.entries()) {
-      try { problems.push(...await check?.(parsed.args[i] as never, { argv: parsed.argv, env, cwd }) ?? []); }
+    const prepared = inits.map(({ spec, check }) => ({ check, taken: take(spec, env) }));
+    if (parsed.type === "run") for (const [i, { check, taken }] of prepared.entries()) {
+      try { problems.push(...await check?.(parsed.args[i] as never, { argv: parsed.argv, taken, env, cwd }) ?? []); }
       catch (error) { failed(error); }
     }
   } catch (error) { failed(error); }
