@@ -518,8 +518,10 @@ child sends its report only when it has no running job and no child
 that owes a report. `OpenStore` can answer `busy` for a moment after a
 move, so the start waits a short time and tries again.
 The parent gets one notice with the names of the children that
-continue. `spawn_agent` is `replay: "safe"`, and its ids are the same
-after an exit [V]. Durable gives up after
+continue. The agent tools, such as `spawn_agent`, `message_agent` and
+`post_message`, are `replay: "safe"`, and their ids are the same after an
+exit. One that a reload cuts runs again in the next koa, and its work is
+done once [V]. Durable gives up after
 the fourth exit in one answer [V]; the notice then says so.
 
 **In another place** (decision 46): each session stores its place. When a

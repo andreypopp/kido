@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 05:33.
+Last change: 2026-12-23, 05:50.
 
 ## Your decisions
 
@@ -314,7 +314,9 @@ present step. After 60 seconds the move cuts what still runs. An open
 dialog or editor holds the move with no limit. A second `/reload`
 cancels a move that waits. `/restart` does not wait, and it moves only
 its own pane. Today `/restart` ends the work of all panes of the ko
-session.
+session. When the move cuts the start of a subagent, a message to an
+agent or a post to you, the new process does it again, and it is done
+only once.
 
 - **Why:** Node cannot remove old code from a process. One way then
   serves koa's code, extensions, settings and the page.
@@ -416,6 +418,15 @@ until koa gives it a mode that durable knows.
   that refuses it fails in the test, not in your session.
 - **To change later:** medium. The clean way is to ask the makers of
   pi-durable for such a mode.
+
+These are smaller:
+
+| Decision | Why | Else | To change later |
+| --- | --- | --- | --- |
+| 54. When no model can answer, for example without a login, an agent that does not work refuses a prompt and says why. It does not store the prompt. Reports and messages of agents are stored, and then the run ends with the error | Nothing is lost silently: you still have your text, but another agent does not send its report again | Store all | Easy |
+| 55. When an automatic compaction fails, the agent goes on without it, with a notice. If the talk is then too long for the model, the run ends with that error | As in pi | End the run with the error of the compaction | Easy |
+| 56. When an answer reaches the output limit of the model inside a tool call, the model is asked again, at most twice in a row. The third time the agent stops with a notice. pi has no limit | No endless loop | No limit | Easy |
+| 57. After a Stop and when a session opens, one waiting input starts first. The others follow after its answer | As today | Give all of them to the model together | Easy |
 
 ## Small changes against today's koa
 

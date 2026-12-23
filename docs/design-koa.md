@@ -341,6 +341,19 @@ gives a notice with the reason and keeps the wanted one in
 model that end at the output limit in a tool call are asked again with
 an error for each call, as in pi; the third ends the run with a notice.
 
+**A run that ends without an answer says why.** `agent_settled` has the
+reason as text for the user. The view adds it as a line in the topic of
+the newest input, but only when no answer with the error and no card of a
+compaction shows it. A parent gets the same text as the report of its
+subagent. An abort and a reset are no failure.
+
+**A failed automatic compaction does not end the run,** as in pi. Durable
+ends the run there. koa starts one more run for the same input, stores
+its task in `koa.idle` as `without` and switches the automatic compaction
+off for this run. A notice gives the reason. Two cases end the run: a
+compaction after an overflow, because the request does not fit without
+it, and a cancel by the user.
+
 **Idle compaction.** An input that finds the session idle for long
 starts a compaction before its request, when the memory has covered the
 history. The input is stored first, so an exit does not lose it.
@@ -368,7 +381,12 @@ then apply.
 - `withdraw` takes back named inputs and returns them with the text as it
   was typed. The page's Stop calls it for the prompts of its topic before
   the abort ("Composer, commands and queue").
-- A run that failed does not hold the queue. The next input starts a run.
+- **After an abort, a failed run, a compaction or an open** one waiting
+  input starts alone, a steer before the others. The others follow by the
+  user's modes.
+- A run that failed does not hold the queue. koa starts the next run and
+  not durable (`afterFailedRun: "keep"`), because a run that durable
+  starts in the same commit would keep the failure of the old one.
 
 ### Extensions, memory and MCP
 
@@ -557,6 +575,18 @@ it. The app layer has the mechanism of the two hosts
    arrives stays in the queue. After 60 s the move cuts what still runs.
 4. **Close** the whole tree with the reason `reload` and move the pane's
    stub. The new host opens the tree as at each start.
+
+**A tool that the close cuts runs again in the next koa.** The agent tools
+(`spawn_agent`, `message_agent`, `post_message` and the others) are
+`replay: "safe"`, so they do not hold the drain, and the close can make
+one fail. A stored failure would be the result of the call, and the
+model would read that its agent or its post does not exist. So from the
+start of a close with `reload` or `lost` such a tool throws and stores no
+result (`tool` in `koa/koa-agent.ts`), and the drain is on before the
+first tool can fail. The second run does the work once, because its ids
+come from the call: the child has the same session, the receiver keeps
+one message, and the post has one row. `bash` and `async_bash` follow
+the same rule and attach to their command.
 
 A second `/reload` cancels the first until step 4 and releases the
 drain. `/restart` is the same move with no wait, and during a reload it
