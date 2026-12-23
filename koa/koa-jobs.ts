@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { access, open, readdir, rmdir, stat } from 'node:fs/promises';
 import os from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import timers from 'node:timers/promises';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { BashOperations } from '@earendil-works/pi-coding-agent';
@@ -9,6 +10,7 @@ import { defineDoc, defineExtension, defineTool, GenerationTask, hook, type Conv
 import { bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { checkName, conversationOf, noticeHeader, NOT_THE_USER_RULE, quote, SUBAGENT_RESULT_RULE } from './koa-agent.ts';
 import type { AttachRun, CloseReason, Input, JobsDoc, Run, RunEnd, Session, StartRun } from './koa-contract.ts';
+import { runDir } from './koa-job-run.ts';
 import type { Sdk } from './koa-sdk.ts';
 import { isClosing } from './koa-session.ts';
 import { jobEndText, parseTopicId, type JobEnd, type JobPlace, type JobRef, type JobSnapshot, type NoticeDetails, type StreamDetails, type TopicId } from './records.ts';
@@ -22,7 +24,7 @@ type JobRecord = JobsDoc['jobs'][string] & {
 type Log = { log: string; logged: number; complete: number; tail: Buffer };   // complete: the end of its last whole line
 export type BackgroundJob = JobRecord & Log & { readonly id: string };
 export type UserCommand = { id: string; command: string; data: JsonValue };
-type State = { jobs: Record<string, JobRecord>; commands: Record<string, Omit<UserCommand, 'id'> & { startedAt: number }> };
+type State = { jobs: Record<string, JobRecord>; commands: Record<string, Omit<UserCommand, 'id'> & { startedAt: number; stop?: true }> };
 
 export type BashOutcome = Awaited<ReturnType<Sdk['executeBashWithOperations']>>;
 
@@ -83,6 +85,8 @@ const READ_BYTES = 256 * 1024;
 const MAX_ENDED = 20;
 const KILLED_MS = 5000;                                 // a busy machine can take seconds to end a killed process
 const MAX_TITLE_BYTES = 192;
+const OPEN_WAIT_MS = 1000;
+const RETRIES = [1, 2, 6, 12], RETRY_LIMIT = 120;         // times KO_JOB_RETRY_MS
 const KEEP_RUNS_MS = 7 * 24 * 60 * 60 * 1000;
 const LOST = 'This command was interrupted and may still run. Check before you run it again.';
 
@@ -242,10 +246,11 @@ export function createJobs(options: JobsOptions): Jobs {
   const jobs = new Map<string, BackgroundJob>();
   type Held = { run: Run; closed: Promise<void>; timer: NodeJS.Timeout | undefined; lastBatch: number };
   const held = new Map<string, Held>();
-  const commands = new Map<string, UserCommand & { started: boolean }>();
-  type Shell = { run: Promise<Run | undefined> | undefined; left: boolean; leave(): void; done: Promise<void>; abort: AbortController };
+  const commands = new Map<string, UserCommand & { started: boolean; stop?: true }>();
+  type Shell = { run: Promise<Run | undefined> | undefined; seeking: boolean; left: boolean; leave(): void; done: Promise<void>; abort: AbortController };
   const shells = new Map<string, Shell>();
-  const claims = new Set<string>();
+  const claims = new Set<string>(), over = new AbortController();
+  const retryMs = envMs(env, 'KO_JOB_RETRY_MS', 5000);
   const killMs = envMs(env, 'KO_JOB_KILL_MS', 5000), interval = (): number => envMs(env, 'KO_STREAM_INTERVAL_MS', 5000);
   let session: Session | undefined, conversation: ConversationId | undefined, working = false, closing = false;
 
@@ -380,11 +385,32 @@ export function createJobs(options: JobsOptions): Jobs {
     return job;
   };
   const stop = async (job: BackgroundJob): Promise<boolean> => {
-    const one = held.get(job.id);
-    if (!one) return true;
     if (job.stop === undefined && job.end === undefined) await edit(job, record => { record.stop = { type: 'stopped' }; });
+    const one = held.get(job.id);
+    if (!one) return job.end !== undefined;
     one.run.stop(killMs);
     return within(one.closed, killMs + KILLED_MS);
+  };
+
+  // A supervisor that does not answer says nothing about its command, so only the limit makes it lost.
+  const seek = async (dir: string): Promise<Run | undefined> => {
+    const limit = Date.now() + RETRY_LIMIT * retryMs;
+    for (let tries = 0; ; tries++) {
+      try { return await options.attachRun(dir); } catch { if (Date.now() >= limit) return undefined; }
+      await timers.setTimeout((RETRIES[tries] ?? 12) * retryMs, undefined, { ref: false, signal: over.signal });
+    }
+  };
+  const adopt = async (job: BackgroundJob): Promise<void> => {
+    const run = await seek(job.dir), size = run && (await stat(run.log).catch(() => undefined))?.size || 0;
+    if (closing) { run?.detach(); return; }
+    if (!run) {
+      await serial(() => finish(job, { type: 'lost' }));
+      await announce();
+      return;
+    }
+    job.logged = Math.max(0, Math.min(size - HELD_BYTES, job.stream ? job.read : Infinity));
+    watch(job, run, follow(run, job, () => grown(job)).drain);
+    if (job.stop !== undefined) run.stop(killMs);
   };
 
   // ---- the tools ----
@@ -571,13 +597,14 @@ export function createJobs(options: JobsOptions): Jobs {
       if (!job) return refuse(`${quote(params.job)}: error: no async_bash job matches`);
       if (isLost(job)) return refuse(LOST);
       if (job.end !== undefined) return reply(`job ${job.id} (${job.name}) had already ended: ${jobEndText(job.end)}; log: ${job.log}`);
-      if (!await stop(job)) return reply(`stop requested for job ${job.id} (${job.name}); it still runs; log: ${job.log}`);
+      if (!await stop(job)) return reply(`stop requested for job ${job.id} (${job.name}); ${held.has(job.id) ? 'it still runs' : 'koa has no contact with it now, and stops it when it has contact again'}; log: ${job.log}`);
       if (isLost(job)) return refuse(LOST);
       return reply(`stopped job ${job.id} (${job.name}); log: ${job.log}`);
     },
   }), { promptSnippet: 'stop_async_bash(job) - stop one of your async_bash jobs' });
 
   const bang = (id: string): string => `bang-${id}`;
+  const stopLater = (id: string): Promise<void> => commit(state => { const command = state.commands[id]; if (command) command.stop = true; });
   const commandDone = async (id: string): Promise<void> => {
     await commit(state => { delete state.commands[id]; });
     commands.delete(id);
@@ -614,35 +641,36 @@ export function createJobs(options: JobsOptions): Jobs {
         const found = await access(options.runDir(bang(id))).then(() => true, () => false);
         commands.set(id, { id, ...command, started: found || removable(startedAt) });
       }
+      const adopted: Promise<void>[] = [];
       const stored = Object.entries(state?.jobs ?? {}).sort(([, a], [, b]) => (a.endedAt ?? Infinity) - (b.endedAt ?? Infinity) || a.startedAt - b.startedAt);
       for (const [id, record] of stored) {
-        const run = await options.attachRun(record.dir).catch(() => undefined);
-        const job: BackgroundJob = { id, ...structuredClone(record), log: run?.log ?? record.dir, logged: 0, complete: record.read, tail: Buffer.alloc(0) };
+        const job: BackgroundJob = { id, ...structuredClone(record), log: join(record.dir, 'log'), logged: 0, complete: record.read, tail: Buffer.alloc(0) };
         jobs.set(id, job);
         if (job.end !== undefined) {
           const end = job.size ?? 0;
           job.logged = Math.max(0, end - HELD_BYTES);
-          if (run) await readRange(run.log, job.logged, () => end, bytes => take(job, bytes)).catch(() => {});
+          await readRange(job.log, job.logged, () => end, bytes => take(job, bytes)).catch(() => {});
           job.logged = end;
           continue;
         }
-        if (!run) { await serial(() => finish(job, { type: 'lost' })); continue; }
-        const size = (await stat(run.log).catch(() => undefined))?.size ?? 0;
-        job.logged = Math.max(0, Math.min(size - HELD_BYTES, job.stream ? job.read : Infinity));
-        watch(job, run, follow(run, job, () => grown(job)).drain);
-        if (job.stop !== undefined) run.stop(killMs);
+        adopted.push(adopt(job).catch(error => { if (!closing) options.warning(error); }));
       }
+      await within(Promise.all(adopted), OPEN_WAIT_MS);
       void announce().catch(error => { if (!closing) options.warning(error); });
       options.changed();
     },
     async close(reason) {
-      const begun = [...shells.values()].filter(shell => shell.run);
-      for (const shell of shells.values()) if (!shell.run) shell.leave();
-      if (reason !== 'reload' && reason !== 'lost') {
+      const begun = [...shells.values()].filter(shell => shell.run && !shell.seeking), stops = reason !== 'reload' && reason !== 'lost';
+      for (const [id, shell] of shells) if (!begun.includes(shell)) {
+        if (shell.seeking && stops) await stopLater(id);
+        shell.leave();
+      }
+      if (stops) {
         for (const { abort } of begun) abort.abort();
         await Promise.all([...running().map(stop), ...begun.map(({ done }) => done)]);
       }
       closing = true;
+      over.abort();
       for (const { run, timer } of held.values()) { clearTimeout(timer); run.detach(); }
       await Promise.all(begun.map(async ({ run, leave }) => { const found = await run?.catch(() => undefined); leave(); found?.detach(); }));
       await line;
@@ -666,23 +694,29 @@ export function createJobs(options: JobsOptions): Jobs {
       const stored = commands.has(id), abort = new AbortController(), all = AbortSignal.any([signal, abort.signal]);
       const left = Promise.withResolvers<never>(), done = Promise.withResolvers<void>();
       left.promise.catch(() => {});
-      const shell: Shell = { run: undefined, left: false, leave() { shell.left = true; left.reject(new Detached()); }, done: done.promise, abort };
+      const shell: Shell = { run: undefined, seeking: false, left: false, leave() { shell.left = true; left.reject(new Detached()); }, done: done.promise, abort };
       shells.set(id, shell);
       const exec: BashOperations['exec'] = async (line, _cwd, { onData }) => {
         const dir = options.runDir(bang(id)), lost = (before = ''): { exitCode: null } => { onData(Buffer.from(`${before}${LOST}\n`)); return { exitCode: null }; };
-        if (stored) shell.run = options.attachRun(dir).catch(() => undefined);
-        else {
+        if (stored) {
+          shell.seeking = true;
+          const later = (): void => { if (shell.seeking && !shell.left) stopLater(id).catch(options.warning); };
+          signal.addEventListener('abort', later, { once: true });
+          shell.run = seek(dir).then(run => { shell.seeking = false; if (shell.left) run?.detach(); return run; });
+          shell.run.catch(() => {});
+        } else {
           const plan = await Promise.race([shellRun(line, all), left.promise]);
           if (shell.left) throw new Detached();
           shell.run = options.startRun({ dir, ...plan });
         }
-        const run = await shell.run;
+        const run = await Promise.race([shell.run, left.promise]);
         if (!run) return lost();
         const log: Log = { log: run.log, logged: 0, complete: 0, tail: Buffer.alloc(0) };
         const { drain } = follow(run, log, onData);
         const kill = (): void => run.stop(killMs);
         all.addEventListener('abort', kill, { once: true });
         if (all.aborted) kill();
+        if (commands.get(id)?.stop) abort.abort();
         const end = await Promise.race([run.ended.then(async end => { await drain(); return end; }), left.promise]);
         return end.type === 'lost' ? lost(log.logged ? '\n' : '') : codeOf(end, undefined);
       };
@@ -704,13 +738,28 @@ export function createJobs(options: JobsOptions): Jobs {
   };
 }
 
+// For a session that cannot open. Gives the directories of the commands that can still run.
+export async function endSessionRuns(root: string, session: string, attachRun: AttachRun, graceMs = 5000): Promise<string[]> {
+  const dir = dirname(runDir(root, session, 'any')), left = new Set((await readdir(dir).catch(() => [])).map(id => join(dir, id)));
+  let late = false;
+  await within(Promise.all([...left].map(async dir => {
+    const run = await attachRun(dir).catch(() => undefined);
+    if (!run) return;
+    if (late) { run.detach(); return; }
+    run.stop(graceMs);
+    if ((await run.ended).type !== 'lost') left.delete(dir);
+  })), graceMs + KILLED_MS);
+  late = true;
+  return [...left];
+}
+
 export async function removeOldRuns(root: string, attachRun: AttachRun): Promise<void> {
   const list = (dir: string): Promise<string[]> => readdir(dir).catch(() => []);
   for (const session of await list(root)) {
     for (const id of await list(join(root, session))) {
       const dir = join(root, session, id), found = await stat(dir).catch(() => undefined);
       if (!found || Date.now() - found.mtimeMs < KEEP_RUNS_MS) continue;
-      const run = await attachRun(dir);
+      const run = await attachRun(dir).catch(() => undefined);
       await run?.remove().catch(() => run.detach());
     }
     await rmdir(join(root, session)).catch(() => {});

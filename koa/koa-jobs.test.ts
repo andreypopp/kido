@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, statSync, utimesSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -8,7 +8,8 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { defineDoc, ROOT_CONVERSATION_ID, type JsonObject } from '@earendil-works/pi-durable';
 import { fileGate, pollUntil } from './koa-agent-fixture.ts';
 import type { AttachRun, CloseReason, Input, Run, RunEnd, StartRun, StoredEntry } from './koa-contract.ts';
-import { createJobs, newSplit, removeOldRuns, splitLines, streamBatch, type JobSink, type Jobs } from './koa-jobs.ts';
+import { endRuns } from './koa-run-fixture.ts';
+import { createJobs, endSessionRuns, newSplit, removeOldRuns, splitLines, streamBatch, type JobSink, type Jobs } from './koa-jobs.ts';
 import { loadSdk } from './koa-sdk.ts';
 import { bare, sessionFixture, type FixtureReply } from './koa-session-fixture.ts';
 import { parseTopicId } from './records.ts';
@@ -21,10 +22,10 @@ const TOPIC = topic('00000000');
 
 // Counts the commands that start, and can report every run as lost.
 function supervisor(onStart: () => void) {
-  let deaf = false, crash: PromiseWithResolvers<never> | undefined;
+  let deaf = 0, crash: PromiseWithResolvers<never> | undefined;
   const runs: Run[] = [], starts: string[] = [], lost = Promise.withResolvers<RunEnd>();
   const known = (run: Run): Run => { runs.push(run); return { ...run, ended: Promise.race([run.ended, lost.promise]) }; };
-  const attachRun: AttachRun = async dir => { if (deaf) throw new Error('the supervisor does not answer'); const run = await real.attachRun(dir); return run && known(run); };
+  const attachRun: AttachRun = async dir => { if (deaf-- > 0) throw new Error('the supervisor does not answer'); const run = await real.attachRun(dir); return run && known(run); };
   const startRun: StartRun = async plan => {
     if (!existsSync(plan.dir)) starts.push(plan.argv.at(-1) ?? '');
     const run = known(await real.startRun(plan));
@@ -32,7 +33,7 @@ function supervisor(onStart: () => void) {
     await crash?.promise;
     return run;
   };
-  return { startRun, attachRun, runs, starts, set deaf(next: boolean) { deaf = next; }, held: () => (crash ??= Promise.withResolvers()).promise, holdStart: () => { crash = Promise.withResolvers(); }, crash: () => { crash?.reject(new Error('the process ended')); crash = undefined; }, lose: () => lost.resolve({ type: 'lost' }), end: () => { for (const run of runs) run.stop(0); } };
+  return { startRun, attachRun, runs, starts, set deaf(next: number) { deaf = next; }, held: () => (crash ??= Promise.withResolvers()).promise, holdStart: () => { crash = Promise.withResolvers(); }, crash: () => { crash?.reject(new Error('the process ended')); crash = undefined; }, lose: () => lost.resolve({ type: 'lost' }), end: () => { for (const run of runs) run.stop(0); } };
 }
 
 type Call = [name: string, params: Record<string, string | number | boolean>];
@@ -44,7 +45,7 @@ async function fixture(t: TestContext, options: Options = {}) {
   const runs = supervisor(beat);
   const alive = setInterval(() => {}, 1000);
   let jobs: Jobs, submit: (input: Input, next: JobSink['submit']) => ReturnType<JobSink['submit']> = (input, next) => next(input), ends = 0, moved = async (): Promise<undefined> => undefined;
-  t.after(async () => { clearInterval(alive); await jobs.close('quit'); runs.end(); });
+  t.after(async () => { clearInterval(alive); await jobs.close('quit'); runs.end(); await endRuns(base); });
   let base = '';
   const env: NodeJS.ProcessEnv = { KO_STREAM_INTERVAL_MS: '1', KO_JOB_KILL_MS: '500', ...options.env };
   let now = await sessionFixture(t, {
@@ -541,10 +542,63 @@ for (const tool of ['bash', 'async_bash', '!'] as const) {
   });
 }
 
-test('a job whose supervisor does not answer ends as lost, and the session opens', async t => {
-  const fx = await fixture(t);
+test('a job whose supervisor answers late goes on, and its real end is announced once', async t => {
+  const fx = await fixture(t, { env: { KO_JOB_RETRY_MS: '20' } }), end = gate(fx);
+  await fx.start(`echo up; ${end.wait}; exit 3`);
+  await fx.reopen('reload', async () => { fx.runs.deaf = 2; await end.open(); });
+  assert.match((await fx.notices(1))[0] ?? '', / exit 3\n[^]*up\n/);
+  await fx.reopen();
+  assert.equal((await fx.notices(1)).length, 1);
+  assert.equal(fx.runs.starts.length, 1);
+});
+
+for (const between of ['nothing', 'a reload', 'a quit'] as const) test(`a stop of a job with no contact is done at the next contact, with ${between} between`, async t => {
+  const fx = await fixture(t, { env: { KO_JOB_RETRY_MS: '200' } });
   await fx.start('exec sleep 30');
-  await fx.reopen('reload', async () => { fx.runs.deaf = true; });
+  await fx.reopen('reload', async () => { fx.runs.deaf = Infinity; });
+  assert.equal(fx.job().end, undefined);
+  assert.match((await fx.run('stop_async_bash', { job: 'build' })).text, /^stop requested for job \w+ \(build\); koa has no contact with it now, and stops it when it has contact again; log: /);
+  if (between === 'nothing') fx.runs.deaf = 0;
+  else await fx.reopen(between === 'a quit' ? 'quit' : 'reload', async () => { fx.runs.deaf = 0; });
+  await fx.when('stop', () => fx.job().end);
+  assert.deepEqual(fx.job().end, { type: 'stopped' });
+  assert.deepEqual(await fx.custom('ko-notice'), []);
+});
+
+test('a quit stops a job with no contact at the next start', async t => {
+  const fx = await fixture(t, { env: { KO_JOB_RETRY_MS: '200' } });
+  await fx.start('exec sleep 30');
+  await fx.reopen('reload', async () => { fx.runs.deaf = Infinity; });
+  await fx.reopen('quit', async () => { fx.runs.deaf = 0; });
+  await fx.when('stop', () => fx.job().end);
+  assert.deepEqual(fx.job().end, { type: 'stopped' });
+});
+
+for (const step of ['waits', 'is stopped', 'is left at a quit'] as const) test(`a user command with no contact ${step} until its supervisor answers`, async t => {
+  const fx = await fixture(t, { env: { KO_JOB_RETRY_MS: '200' } }), end = gate(fx), stop = new AbortController(), up = Promise.withResolvers<void>();
+  const plan = { id: 'u1', command: `echo up; ${end.wait}; exit 2`, data: null, onData: () => up.resolve() };
+  void fx.jobs.command({ ...plan, signal: new AbortController().signal });
+  await up.promise;
+  await fx.reopen('reload', async () => { fx.runs.deaf = Infinity; });
+  let next = fx.jobs.command({ ...plan, signal: stop.signal });
+  if (step === 'waits') await end.open('after\n');
+  if (step === 'is stopped') stop.abort();
+  if (step === 'is left at a quit') {
+    await fx.reopen('quit');
+    assert.equal(await next, undefined);
+    next = fx.jobs.command({ ...plan, signal: new AbortController().signal });
+  }
+  fx.runs.deaf = 0;
+  const outcome = await next;
+  assert.deepEqual([outcome?.output, outcome?.cancelled], step === 'waits' ? ['up\nafter\n', false] : ['up\n', true]);
+  assert.equal(fx.runs.starts.length, 1);
+});
+
+test('a job whose supervisor never answers is lost at the limit, and the session opens before', async t => {
+  const fx = await fixture(t, { env: { KO_JOB_RETRY_MS: '20' } });
+  await fx.start('exec sleep 30');
+  await fx.reopen('reload', async () => { fx.runs.deaf = Infinity; });
+  assert.equal(fx.job().end, undefined);
   assert.match((await fx.notices(1))[0] ?? '', new RegExp(`failed: ${LOST}\n`));
 });
 
@@ -571,6 +625,27 @@ test('a stored job keeps its id, also for a repeat of its call', async t => {
   assert.match(contentText((await fx.results())[0]?.content ?? []), /it continues as job jold0000;/);
   assert.deepEqual([...fx.jobs.jobs.keys()], ['jold0000']);
   await end.open();
+});
+
+test('the end of a session ends its commands only, and names the ones that it cannot reach', async t => {
+  const fx = await fixture(t), other = gate(fx), root = join(fx.dir, 'runs');
+  const start = (session: string, id: string, command: string) => fx.runs.startRun({ dir: join(root, session, id), argv: ['/bin/sh', '-c', command], cwd: '/', env: {} });
+  const running = await start('s', '1', 'exec /bin/sleep 30'), deaf = await start('s', '2', 'exec /bin/sleep 30'), ended = await start('s', '3', 'true'), kept = await start('s2', '1', other.wait);
+  await ended.ended;
+  const attach: AttachRun = async dir => { if (dir === deaf.dir) throw new Error('the supervisor does not answer'); return fx.runs.attachRun(dir); };
+  assert.deepEqual(await endSessionRuns(root, 's', attach, 500), [deaf.dir]);
+  assert.equal((await running.ended).type, 'signal');
+  assert.deepEqual(await endSessionRuns(root, 'none', attach, 500), []);
+  await other.open();
+  assert.deepEqual(await kept.ended, { type: 'exit', code: 0 });
+});
+
+test('the cleanup of a test ends a command that started below another path of the directory', async t => {
+  const fx = await fixture(t), root = join(await realpath(fx.dir), 'runs'), link = join(fx.dir, 'link');
+  await symlink(root, link);
+  const run = await fx.runs.startRun({ dir: join(root, 's', '1'), argv: ['/bin/sh', '-c', 'exec /bin/sleep 30'], cwd: '/', env: {} });
+  await endRuns(link);
+  assert.deepEqual(await run.ended, { type: 'signal', signal: 'SIGKILL' });
 });
 
 test('old ended runs go, new and running ones stay', async t => {

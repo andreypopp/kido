@@ -454,7 +454,8 @@ export function sse<Record extends { type: string } = RowFeedRecord>(input: Node
       if (state.ended) throw new Error("SSE stream ended before the expected record");
       try { await once(changes, "record", { signal }); }
       catch (cause) {
-        throw new Error(`SSE wait timed out (after=${after}, count=${state.records.length}, last types: ${state.records.slice(-4).map(record => record.type).join(', ')})`, { cause });
+        const last: object = state.records.findLast(record => record.type === "state") ?? {}, life = "life" in last ? last.life : undefined, jobs = "jobs" in last ? last.jobs : undefined;
+        throw new Error(`SSE wait timed out (after=${after}, count=${state.records.length}, last types: ${state.records.slice(-4).map(record => record.type).join(', ')}, last state: ${JSON.stringify({ life, jobs })})`, { cause });
       }
     }
   }
