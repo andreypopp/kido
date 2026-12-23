@@ -156,9 +156,9 @@ there. Rules that the types do not show:
   `harness.resume()`. `start()` sends `session_start`.
 - The order at a close, for each reason:
   1. the abort, but not for `reload` and `lost`;
-  2. `Memory.shutdown()`, which ends its model calls and its writes. A
-     compaction that it was asked for waits, and the next process asks
-     again;
+  2. `Memory.shutdown()`, which ends its model calls and its writes, in
+     at most 2 s. A compaction that it was asked for waits, and the next
+     process asks again;
   3. `Harness.close()`;
   4. `Bound.shutdown()`, which sends `session_shutdown`. Before step 3 it
      ended a live answer with an error, and the next process did not
@@ -609,9 +609,9 @@ queued prompt names its upload.
 ### Observational memory
 
 One package serves both hosts. `src/index.ts` stays the pi extension.
-The default export of `src/durable.ts` is `Memory` of the contract. The
-package's `package.json` names the built file: `"koa": { "extensions":
-["./dist/durable.js"] }`, beside the `pi` field. koa then finds it as
+The default export of `src/durable.ts` is `Memory` of the contract. A
+field `koa.extensions` in the package's `package.json`, beside `pi`,
+names the built file. koa takes the path from there, finds it as
 `Plugins.memory` and does not load the package's pi extension. It gets
 durable's API as an argument, because a package outside koa's tree
 cannot import `pi-durable` [V]. `agent_start`, `turn_end` and
@@ -703,7 +703,7 @@ theirs. `durable-ext` builds it. For the trial it holds:
   one version of each npm package, in `~/.pi/agent/npm`. With
   `npm:@andreypopp/pi-infer-questions@0.1.8` here, pi's loader would
   replace the 0.1.7 that today's koa uses [V, from the code].
-- `om-durable` must have its built `dist/durable.js`.
+- `om-durable` must be built: its `koa.extensions` names a built file.
 
 `koa-durable --import FILE` copies one root with a new session id. It
 changes the ids in `om.*` and `koa.message` data and leaves the source
