@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:07.
+Last change: 2026-12-23, 02:08.
 
 ## Your decisions
 
@@ -205,3 +205,19 @@ Your own waiting prompts go back to the editor, as today.
 ## Open
 
 Nothing waits for your answer now.
+
+## What you must do
+
+### Update `pi-infer-questions` when daily use starts
+
+    pi install npm:@andreypopp/pi-infer-questions@0.1.8
+
+- **Why:** your settings pin 0.1.7, which listens to an old event.
+  `koa-durable` sends the new one, so its posts have no answer buttons
+  until you install 0.1.8.
+- **The catch:** both programs use the same settings. Your installed koa
+  0.7.18 sends the old event. With 0.1.8 its posts lose their answer
+  buttons until the next release of koa.
+- **Not affected:** questions in normal replies work with both versions
+  in both programs.
+- **To go back:** the same command with 0.1.7.
