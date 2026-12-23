@@ -144,7 +144,7 @@ export type MemoryHost = {
   model(): Model<Api> | undefined; notify(message: string, level: 'info' | 'warning' | 'error'): void;
   working(): boolean;                                   // Session.working: memory never compacts then, because compact() aborts a live run
   ledger: Store['ledger']; since: Store['since']; entries: Store['entries'];
-  append: Session['append']; compact: Session['compact']; usage: Session['usage'];
+  append: Session['append']; compact: Session['compact']; usage(): Promise<Pick<Usage, 'tokens' | 'window'>>;
 };
 export type Memory = (host: MemoryHost) => Promise<{ extensions: Extension[]; commands: Command[]; shutdown(): Promise<void> }>;
 
