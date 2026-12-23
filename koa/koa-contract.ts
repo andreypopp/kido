@@ -81,7 +81,7 @@ export type BashResultMessage = Extract<AgentMessage, { role: 'bashExecution' }>
 export type Session = {
   readonly store: Store; readonly harness: Harness; readonly models: ModelRuntime;
   readonly working: boolean; readonly queued: readonly Input[]; readonly model: Model<Api> | undefined; readonly thinking: string; readonly levels: string[];
-  readonly commands: readonly Command[]; readonly prompts: readonly { name: string; description?: string }[]; readonly skills: readonly { name: string; description?: string }[];
+  readonly commands: readonly Command[]; readonly prompts: readonly PromptTemplate[]; readonly skills: readonly Skill[];
   submit(input: Input): Promise<'accepted' | 'duplicate' | 'handled'>;   // compacts first when the session was idle for long; handled: a plugin took it, no entry comes
   withdraw(ids: readonly string[]): Promise<Input[]>;   // those that were still in the queue
   commit(edits: readonly Edit[]): Promise<number[]>;    // one commit, one IndexChange
@@ -128,7 +128,6 @@ export type Plugins = {
   readonly models: ModelRuntime; readonly problems: readonly Problem[];
   readonly memory: Memory | undefined;                  // the default export that a package names in "koa": { "extensions": [...] }
   readonly mcpServers: { list(): readonly { name: string; config: McpServerConfig; extensionPath: string }[]; onChange(listener: () => void): () => void };
-  annotate(markdown: string): Promise<unknown[]> | undefined;   // docs/reply-annotations.md; undefined: no producer
   bind(plan: { id: string; cwd: string; parent?: string; ui: Dialogs; session(): Session }): Bound;   // before Harness.open(); session() is called from start() on
 };
 export type Bound = Installed & {
@@ -138,6 +137,7 @@ export type Bound = Installed & {
   input(event: Omit<InputEvent, 'type'>): Promise<InputEventResult>;   // submit() of a user's input, before templates; handled: nothing is sent
   userBash(event: Omit<UserBashEvent, 'type'>): Promise<UserBashEventResult | undefined>;   // before a "!" command
   cacheWarming(event: CacheWarmingDecisionEvent): Promise<'warm' | 'stop'>;   // decide() of pi's CacheWarmer; event.action when no plugin answers
+  annotate(markdown: string): Promise<unknown[]> | undefined;   // of a post of this agent (docs/reply-annotations.md); undefined: no producer
 };
 export type LoadPlugins = (plan: { agentDir: string; cwd: string; trusted: boolean }) => Promise<Plugins>;
 

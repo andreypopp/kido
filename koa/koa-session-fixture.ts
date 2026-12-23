@@ -30,11 +30,11 @@ export function gate(reply: AssistantMessage) {
 }
 
 export const bare = (): Bound => ({
-  extensions: [], commands: [], onExtension: () => () => {}, start: async () => {}, shutdown: async () => {}, input: async () => ({ action: 'continue' }), userBash: async () => undefined, cacheWarming: async ({ action }) => action,
+  extensions: [], commands: [], onExtension: () => () => {}, start: async () => {}, shutdown: async () => {}, input: async () => ({ action: 'continue' }), userBash: async () => undefined, cacheWarming: async ({ action }) => action, annotate: () => undefined,
 });
 
 export const noPlugins = (models: ModelRuntime): Plugins => ({
-  models, problems: [], memory: undefined, mcpServers: { list: () => [], onChange: () => () => {} }, annotate: () => undefined,
+  models, problems: [], memory: undefined, mcpServers: { list: () => [], onChange: () => () => {} },
   bind: bare,
 });
 
