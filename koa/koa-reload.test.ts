@@ -39,6 +39,31 @@ test('two panes that reload one change get one id, and each kind of change gets 
   assert.equal(seen.size, 6);
 });
 
+test('a link with no target and a directory that cannot be read count by their names', async t => {
+  const { plugin, id } = await installed(t), closed = join(plugin, 'closed');
+  await symlink(join(plugin, 'missing'), join(plugin, 'link'));
+  const first = await id();
+  assert.match(first, /^[0-9a-f]{40}$/);
+  assert.equal(await id(), first);
+  await writeFile(join(plugin, 'lib', 'inner.ts'), 'changed');
+  const second = await id();
+  assert.notEqual(second, first);
+  await mkdir(closed, { mode: 0 });
+  const third = await id();
+  assert.match(third, /^[0-9a-f]{40}$/);
+  assert.notEqual(third, second);
+  assert.equal(await id(), third);
+});
+
+test('packages with too many files get a random id', async t => {
+  const { plugin, id } = await installed(t), data = join(plugin, 'data');
+  await mkdir(data);
+  await Promise.all(Array.from({ length: 2000 }, (_, index) => writeFile(join(data, String(index)), '')));
+  const first = await id();
+  assert.match(first, /^[0-9a-f]{8}-/);
+  assert.notEqual(await id(), first);
+});
+
 test('a reload with no change still gets a new id, and a checkout gets a random one', async t => {
   const { dir, id } = await installed(t), first = await id(), again = await id(first);
   assert.ok(again.startsWith(first + '-'));
