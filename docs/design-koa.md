@@ -89,17 +89,26 @@ the root's feed comes from that view, another view is gone, and
 every call but Start again is refused. The host needs Node 24 or later and an installed pi. The client that
 shows the page needs neither. `koa/koa-child.ts` finds pi's package
 from its executable, including Homebrew's wrapper layout.
-`koa/koa-sdk.ts` loads that package, not a second installed copy,
-and refuses a pi that is older than the one koa was built against
-(`checkPiVersion`): koa reads pi's private fields, so an older pi is
-a start failure with a message, not a later fault.
-The installed program has no `node_modules` and registers no resolve
-hook. It is one bundle (`server.js`) with its packages, such as
-`typebox` and `marked`; pi is never a value import of the bundle.
-The values of the selected pi's SDK come from `loadSdk` and reach
-the code that uses them as arguments, because a bundled import of
-pi would carry pi's CommonJS dependencies, and an external one would
-load before `loadSdk` can name the pi. Node's compile cache is enabled before the SDK loads.
+`loadSdk` of `koa/koa-sdk.ts` does not load that package. It loads
+the pi of koa's own `node_modules`, at an exact version, because koa
+reads modules and fields that pi does not export. It ignores
+`PI_PACKAGE_DIR`, which would point pi at the files of another copy.
+The installed program registers no resolve hook. It is one bundle
+(`server.js`), and Node finds the packages that stay outside it in
+the `node_modules` above the bundle: pi, pi-durable, chord and the
+other "dependencies" of `koa/package.json`. The values of the SDK
+come from `loadSdk` and reach the code that uses them as arguments,
+because an import of pi is slow and the page must answer before it.
+Node's compile cache is enabled before the SDK loads.
+
+`settings` of the SDK reads two files of the agent directory: the
+user's `settings.json`, and koa's own `koa-durable/settings.json`
+over it. A top-level key of koa's file replaces the whole key of the
+user's file, so koa can load other package versions than the
+installed pi. koa writes each change of a global setting to its own
+file and never to the user's file. The project's settings have one
+file, as in pi.
+
 The SDK boundary also imports pi modules that its public index does
 not export. A pi update must check these imports and the copied shell
 and session-directory rules, not only TypeScript types.
@@ -145,9 +154,8 @@ start a turn or ask a dialog; both must reach the page. The runtime's
 rebind hook is the only binding path. A second bind would emit a
 second `session_start`.
 
-A host has one pi model runtime for each pi installation that it
-loads (`koa/koa-sdk.ts`), and every tree, root and subagent of that
-installation uses it, as all sessions of one pi process do. Auth and
+A host has one pi model runtime (`koa/koa-sdk.ts`), and every tree,
+root and subagent uses it, as all sessions of one pi process do. Auth and
 the providers that extensions register are therefore shared by these
 trees: a registration merges its defined fields over the earlier
 one, and an extension that unregisters a provider removes it for
@@ -274,10 +282,28 @@ program.
 - If the page cannot be read, the old document stays, with a warning
   notice.
 
-`make -C koa install` is atomic for a running koa: it copies to
-`share/koa.new` and renames, so a read sees the old files, the new
-files or no files, never half of a file. A build publishes its
-manifest last (design-node-app.md, "The build").
+`make -C koa install` (`koa/scripts/install.ts`) keeps the files of a
+running koa, which can load a package late:
+
+```
+bin/koa-durable                                   the launcher
+share/koa-durable                                 link to LOCK/BUILD of koa-durable-builds
+share/koa-durable-builds/LOCK/node_modules/       LOCK: hash of the lockfile and the pruning script
+share/koa-durable-builds/LOCK/BUILD/server.js     BUILD: the build id of build.json
+```
+
+A directory gets its name by a rename when it is complete, and does
+not change after that. The install then renames the launcher into
+place and last the link. Node resolves the link when a process
+starts, so a running host keeps its own build and packages. If
+`share/koa-durable` is a directory, the install stops with an error.
+After the link changed, the install removes the builds that are not
+in use. It always keeps the new build and the one before it, because
+a host can start from the old link just before the change. Before
+each removal it reads the process list, and it stops when a
+command contains `/share/koa-durable/server.js` or when `ps` fails:
+the command of a host does not name its build. An install of the
+same build does not change the link and removes nothing.
 
 A process replacement is the only way to load new program code.
 Node's ESM cache has no eviction, and the state that must survive
@@ -296,7 +322,7 @@ reloads every pane's page.
 
 The new process comes from the runtime's `restart()`
 (design-node-app.md, "Run and the cache"). An installed koa runs the
-`koa` that koa's own `PATH` names at the restart, not the running
+`koa-durable` that koa's own `PATH` names at the restart, not the running
 bundle, so a `brew upgrade` or a `make install` takes effect. A koa
 from a checkout (`koa/koa`) runs `koapp run` again with the page and
 the flags of its cache stamp, which builds on a miss, so a program
@@ -429,8 +455,9 @@ React and react-dom are its only runtime dependencies, pinned to
 one exact version in its lockfile.
 
 Each program bundles the files that it imports with its own esbuild,
-with one React copy (the library's), so an installed program needs
-no `node_modules`, and ko and koa ship no copy of the library.
+with one React copy (the library's), so no installed program needs
+the library or React in a `node_modules`, and ko and koa ship no
+copy of the library.
 The rules keep it small and safe beside other renderers, because
 kodiff's bundle has a size cap and also holds Preact (inside
 `@pierre/trees`):
@@ -3997,6 +4024,44 @@ delivers the output and endings held in the gap. Session replacement
 and shutdown stop jobs instead. Do not keep a stale extension context
 in a child-process callback.
 
+### The command supervisor
+
+A shell command outlives the koa process that started it, so a crash or
+a reload stops no command. `koa/koa-job-run.ts` (`startRun`,
+`attachRun`) is koa's side, and `koa/koa-supervise.ts` is the program of
+a small Node process, the supervisor.
+
+- **One supervisor for each host process,** not for each command,
+  because a Node process costs about 41 MB and 50 ms. The first command
+  starts it. It ends when its host is gone and its last command has
+  ended; a pipe on descriptor 3 tells it that the host is gone. Its
+  program goes to Node as text and imports nothing of koa, so an
+  install cannot change it while it runs. For the same reason it
+  decodes the exec stream of `ko api` itself.
+- **The run directory is the record of a command:** `log`, `exit` (the
+  end, as JSON) and `socket` (the path of the supervisor's socket, in
+  `/tmp/koa-UID`, because a socket path has a limit of 104 bytes). The
+  supervisor makes it under a temporary name and renames it before it
+  starts the command. So two starts of one directory give one command,
+  and a directory with no `exit` and no supervisor is `lost`. The
+  directory's name is the session id and the task id (`runDir`),
+  because a task id is unique only in its session.
+- **The log** is the stdout and stderr of a host command: no pipe and no
+  copy. For a runtime the supervisor writes the decoded output. A
+  command whose log passes the limit is stopped.
+- **Signals.** koa sends `stop` over the socket and never a pid. The
+  supervisor signals only the group of its own child: `SIGTERM`, then
+  `SIGKILL` at the end of the grace. After the leader has ended it
+  probes the group, and it sends nothing after the group is gone. The
+  timeout and the grace are timers of the supervisor, so they do not
+  start again at a reload.
+- **The end** is the end of the process that koa started. A background
+  process that it leaves goes on and holds nothing, and then has no
+  stop, timeout or log limit, as with `&` in a shell.
+- **A supervisor that dies** makes its runs `lost`. Its host commands
+  can go on and nobody can stop them; its runtime commands end with
+  their stream.
+
 ### Status records and signals
 
 The topic, subagent and job records are derived, never written one
@@ -4132,36 +4197,76 @@ reasons to signal unverified pids.
 ## Host and runtime execution
 
 Runtime placement and the exec security boundary belong to
-[design-runtimes.md](design-runtimes.md#agents-in-a-runtime). The
-extension implements the harness side in `koa/koa-agent.ts` and
+[design-runtimes.md](design-runtimes.md#agents-in-a-runtime).
+`koa/koa-env.ts` implements the harness side over
 `koa/runtime-exec.ts`.
 
-A routed koa remains on the host. Its pi session, credentials,
-extensions, skills and prompt templates remain there. The routed-tool
-set in `koa/koa-agent.ts`, user shell commands and background jobs
-execute in the runtime. Other extension tools, MCP and codemode stay
-on the host; the runtime prompt names that boundary instead of
-pretending all tools moved.
+A routed koa remains on the host. Its session, credentials,
+extensions, skills and prompt templates remain there. Its file tools
+(`read`, `write`, `edit`, `grep`, `find`, `ls`), `bash`, the user's
+`!` commands and the background jobs run in the runtime. Other
+extension tools, MCP and codemode stay on the host; the runtime prompt
+names that boundary instead of pretending all tools moved.
 
-Routed tools preserve pi's tool contracts over runtime operations.
-Grep has its own implementation because pi's implementation otherwise
-starts the host's search program. Paths are argv values and writes
-use stdin. Execs do not inherit host credentials or the host
-operations' environment. The runtime's login environment and request
-policy decide the command environment.
+**One environment for each place.** durable's file tools take an
+`ExecutionEnv`. An agent on the host gets `createHostEnv()`, an agent
+in a runtime gets the env of `openEnv()`, and the tools are the same
+code in both places. A host command gets the environment of its own
+pane and never that of the process, because one koa process serves
+several panes. durable has no `grep`, `find` and `ls`, so `openEnv()`
+also gives these three as an extension. Its grep is koa's own, because
+pi's starts the host's search program.
 
-The runtime cwd comes from the longest host path mapping, then the
-runtime's configured directory, then a runtime probe. Absolute paths
-under a mapped host prefix translate; other absolute paths belong to
-the runtime. Relative paths resolve from the runtime cwd. The mapping
-must agree with the server's path rule.
+**A command has a supervisor.** `bash`, `!` commands and jobs do not
+use the env's `exec`. `shellRun()` gives the start of a command in its
+place, and `startRun` (`koa/koa-job-run.ts`) starts it in a supervisor
+process on the host, which holds ko's exec stream for a command in a
+runtime. The env's `exec` serves durable's own tools and short
+helpers.
 
-Runtime context loading begins at session start and reload. The first
-prompt and routed operation wait for it. The context keeps global
-host instructions and reads the runtime's directory instructions in
-pi's order. An exec can start a down runtime; a runtime information
-read does not. A missing runtime or a runtime configured for inside
-koa leaves the session available but refuses routed operations. A
+**Files.** Each file operation is one or more short execs of `sh`
+scripts that need only POSIX tools and `stat`, `mktemp`, `sync` and
+`realpath` or `readlink`. Paths are argv values, content goes over
+stdin, and an exec gets nothing of the host's environment.
+
+- A write sends the content to a temporary file in the runtime, checks
+  its size and then copies it over the target. Thus an abort during
+  the transfer leaves the old file whole, and links, the mode and a
+  bind mount stay as they are. A rename would be atomic but would
+  replace them. A kill during that last copy can cut the target.
+- Large content goes in stages, one exec for each, because `ko api
+  --stream` ends when too much stdin waits. A link that is lost
+  between two stages can leave the temporary file.
+- A small file is read whole in one exec, and the reader answers from
+  memory. A larger one is read by position, and each read checks that
+  the path still names the same file.
+- When the output of the env's `exec` must stay whole, it goes to a
+  file in the runtime, where the agent's tools can read it. The log of
+  a supervised command is on the host.
+- ko limits the size of an exec request. A longer command is refused
+  with a sentence, and a directory is listed in pages.
+- The env does not watch files.
+
+**Paths.** The runtime cwd comes from the longest host path mapping,
+then the runtime's configured directory, then a runtime probe.
+Absolute paths under a mapped host prefix translate; other absolute
+paths belong to the runtime. Relative paths resolve from the runtime
+cwd, and `~` is the runtime's home. The mapping must agree with the
+server's path rule. The tools give a resolved path back to the env, so
+a runtime path that would translate a second time is written with two
+leading slashes (`//h/x`), which the env takes as the runtime's own.
+A record of such paths instead would make the meaning of a path depend
+on the calls before it.
+
+**Context.** The read of the runtime's directory instructions begins
+when the env opens, and the first prompt waits for it. The context
+keeps the global host instructions and reads the runtime's directory
+instructions in pi's order. A read that fails with a known cwd is a
+warning; with an unknown cwd the next use tries again. An exec can
+start a down runtime; a runtime information read does not.
+
+A missing runtime or a runtime configured for inside koa leaves the
+session available but refuses each routed tool, `!` command and job. A
 failed runtime can retry on the next exec. Refusal never falls back
 to executing a command on the host.
 
@@ -4258,8 +4363,8 @@ The page supplies browser quote keys, a lightbox and fallback colors.
 ## Release
 
 koa has its own Homebrew formula and release cadence. ko, ko-bin and
-Kido.app do not include it. The formula installs the architecture-free
-built launcher/share tarball and depends on Node and pi, not ko:
+Kido.app do not include it. The formula installs the built
+launcher/share tarball, whose native files cover each platform, and depends on Node and pi, not ko:
 Kido.app or a ko installation supplies the latter. A remote host or
 runtime can unpack the same tarball into a prefix on its PATH.
 
@@ -4290,9 +4395,8 @@ serves its trees until they end or until `/restart`.
 
 New panes resolve koa from the login PATH. Existing panes can reload
 extensions and the page in place with `/reload`; a changed koa
-program needs `/restart` ("Reload, restart and failure"). A restart
-also loads the installed pi SDK. A pi-only upgrade changes no file
-of koa's build, so `/reload` does not report it.
+program needs `/restart` ("Reload, restart and failure"). koa ships
+its pi, so an upgrade of the installed pi does not change koa.
 
 Undone work is tracked in `plans/koa.md`. It is not a description of
 current behavior.

@@ -2,4 +2,5 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 env -u OSC7577_TOKEN -u KOA_RELOAD make -s -C "$root" deps
-exec "$root/../webview/app/bin/koapp" run "$root/page/page.ts" "$@"
+flags=$(env -u OSC7577_TOKEN -u KOA_RELOAD make -s -C "$root" run-flags)
+exec "$root/../webview/app/bin/koapp" run "$root/page/page.ts" $flags "$@"
