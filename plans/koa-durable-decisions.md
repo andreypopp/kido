@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:46.
+Last change: 2026-12-23, 02:50.
 
 ## Your decisions
 
@@ -269,6 +269,18 @@ notice.
 | 25. An answer that was cut is hidden when its second try is stored | You do not see the answer twice | Show both | Easy |
 | 26. The import leaves out broken lines of an old session and tells you which | pi opens such files too | Refuse the file | Easy |
 
+## Decisions of the extensions package
+
+Taken by its manager, `durable-ext`. These are the ones that you can
+notice. That an MCP server starts at its first use is decision 19.
+
+| Decision | Why | Else | To change later |
+| --- | --- | --- | --- |
+| 27. A default that you change in `koa-durable` (model, thinking level) goes into its own settings file. From then on it hides the default in your settings, also when you change yours | koa never writes your settings, so your koa and pi keep their defaults | Write into your settings | Easy |
+| 28. koa never installs the package of an extension. If one is missing, you get a notice | pi keeps one version of each package, and an install could replace the one that your koa and pi use | Install it, as pi does | Easy |
+| 29. The settings of an extension itself (memory, web search) come only from your settings file. The same keys in koa's own file do nothing | The extensions read your file themselves | Give them the settings of both files | Medium |
+| 30. An extension cannot store anything when its session closes. It gets a notice if it tries | koa closes the session first. The other order lost an answer at a reload | Two orders, one for a reload and one for the rest | Medium |
+
 ## Open
 
 Nothing waits for your answer today.
@@ -297,8 +309,16 @@ None of this matters for the trial.
 
 ## What you must do
 
-**Before the trial: nothing.** `koa-durable` has its own list of
-packages (decision 21).
+**Before the trial: change nothing in your settings.** `koa-durable` has
+its own list of packages (decision 21). The file for it is ready. It
+must be in its place before the first start:
+
+    mkdir -p ~/.pi/agent/koa-durable
+    cp -n ~/Workspace/kido-durable/plans/koa-durable-settings.json ~/.pi/agent/koa-durable/settings.json
+
+`-n` keeps a file that is already there, because koa also stores your
+changed defaults in it. `/tmp` can be emptied by a restart of the Mac;
+the plan has the same text ("Program, install and import").
 
 **At the merge,** when the new koa replaces today's, two packages:
 

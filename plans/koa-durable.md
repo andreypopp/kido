@@ -724,6 +724,9 @@ theirs. `durable-ext` builds it. For the trial it holds:
   `npm:@andreypopp/pi-infer-questions@0.1.8` here, pi's loader would
   replace the 0.1.7 that today's koa uses [V, from the code].
 - `om-durable` must be built: its `koa.extensions` names a built file.
+- A changed default (model, thinking level) is also stored in this file
+  and then hides the user's.
+- koa installs no package. A missing one gives a notice.
 
 `koa-durable --import FILE` copies one root with a new session id. It
 changes the ids in `om.*` and `koa.message` data and leaves the source
