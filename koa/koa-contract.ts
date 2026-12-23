@@ -1,4 +1,4 @@
-import type { SessionEntry, AgentSessionEvent, ExtensionUIContext, McpServerConfig, ModelRuntime, PromptTemplate, SessionStartEvent, SettingsManager, Skill } from '@earendil-works/pi-coding-agent';
+import type { SessionEntry, AgentSessionEvent, ExtensionUIContext, McpServerConfig, ModelRuntime, PromptTemplate, SessionStartEvent, Skill } from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { ImageContent, Model, Api } from '@earendil-works/pi-ai';
@@ -103,7 +103,6 @@ export type OpenSession = (plan: {
 // Context files, skills, templates, trust: koa/koa-context.ts
 export type LoadContext = (plan: { agentDir: string; cwd: string; trusted: boolean; skillPaths: string[] }) => Promise<{
   files: { path: string; content: string }[]; skills: Skill[]; templates: PromptTemplate[]; problems: Problem[];
-  settings: SettingsManager;                            // sdk.settings(), with the project's when trusted
   system?: string; append?: string;                     // the texts of SYSTEM.md and APPEND_SYSTEM.md
   expand(text: string): string;                         // a /template or /skill:name at the start
 }>;
