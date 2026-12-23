@@ -144,6 +144,18 @@ test('a /reload in an empty session says that it waits for a dialog, and goes on
   assert.equal((await app.call('dialog', { id: dialog.id, type: 'value', value: 'a' })).status, 200);
   await (await app.next()).until(ofType('state', record => record.life.type === 'ready'));
 });
+for (const end of ['the answer', '/restart']) test(`a /reload that waits for a dialog and fails after ${end} says it in a line with its id`, async t => {
+  const dir = await copiedBuild(t), sendId = randomUUID();
+  const app = await realFixture(t, { replies: [], program: join(dir, 'server.js'), setup: saved, env: onPath(dir), extensions: { 'ask.ts': `export default pi => { pi.on('session_start', (_event, ctx) => { void ctx.ui.select('Pick', ['a', 'b']); }); };` } });
+  const { dialogs: [dialog] } = await app.until(ofType('state', record => record.life.type === 'ready' && record.dialogs.length === 1));
+  assert.match((await (await app.call('prompt', { text: '/reload', mode: 'prompt', attachments: [], sendId })).json()).action.text, WAITS);
+  await rm(join(dir, '../../bin'), { recursive: true });
+  const from = app.count();
+  const { status } = await (end === '/restart' ? app.call('prompt', { text: end, mode: 'prompt', attachments: [], sendId: randomUUID() }) : app.call('dialog', { id: dialog.id, type: 'value', value: 'a' }));
+  assert.equal(status, 200);
+  await app.until(ofType('rows', record => record.changes.some(({ rows }) => rows.some(row => row.kind === 'notice' && row.sendId === sendId && note(`/reload: ${programName} was not found on PATH`)(row.notice)))), from);
+  assert.equal(urls(app), 1);
+});
 for (const [second, effect] of [['/reload', 'cancels'], ['/restart', 'cuts'], ['the answer', 'continues']] as const) test(`${second} ${effect} a /reload that waits for a dialog`, async t => {
   const dir = await copiedBuild(t);
   const app = await realFixture(t, {

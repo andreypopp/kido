@@ -816,8 +816,9 @@ function commitSwitch() {
   for (const [at, record] of pending.records.entries()) if (!('version' in record) || at >= rowsRead) apply(record);
   transcript.frame();
 }
-// The id of the /reload or /restart that koa took without a word: a problem that it meets later comes as a line with this id.
-let openMove: { sendId: string; command: string } | undefined;
+// The /reload and /restart commands of this page by their id: a problem that koa meets later comes as a line with that id.
+// A /restart that ends the wait of a /reload fails under the id of the /reload.
+const openMoves = new Map<string, string>();
 function apply(record: BufferedRecord) {
   switch (record.type) {
     case 'unread': transcript.unread(record); break;
@@ -825,11 +826,12 @@ function apply(record: BufferedRecord) {
     case 'rows': {
       if (record.moved) { movedTurn = record.moved; finder.reset(); selected = undefined; }
       transcript.rows(record); transcriptHistory.update(transcript.model, sessionOf(state), record.scopes);
-      for (const row of record.changes.flatMap(change => change.rows)) {
-        if (!openMove) break;
-        if (row.kind === 'notice' && row.sendId === openMove.sendId && row.notice.content.type === 'text') setAlert(row.notice.content.text);
+      for (const row of openMoves.size ? record.changes.flatMap(change => change.rows) : []) {
+        if (row.kind === 'notice' && row.sendId && openMoves.has(row.sendId) && row.notice.content.type === 'text') setAlert(row.notice.content.text);
+        if (row.kind !== 'run') continue;
         // A run has only the id of a line in it; its text comes when the run opens.
-        else if (row.kind === 'run' && row.sends.includes(openMove.sendId)) { setAlert(`${openMove.command} has a message in the work of this chat`); openMove = undefined; }
+        const id = row.sends.find(id => openMoves.has(id));
+        if (id) { setAlert(`${openMoves.get(id)} has a message in the work of this chat`); openMoves.delete(id); }
       }
       break;
     }
@@ -1939,7 +1941,9 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   track(topic);
   commandDraft = undefined;
   const leaves = /^\s*\/(?:new|resume|reload|restart)(?:\s|$)/.test(text);
-  const moves = /^\s*\/(?:reload|restart)(?:\s|$)/.test(text);
+  const moves = /^\s*(\/(?:reload|restart))(?:\s|$)/.exec(text)?.[1];
+  if (moves === '/reload') openMoves.clear();
+  if (moves) openMoves.set(room.sendId, moves);
   if (leaves) clearDraft();
   if (/^\s*\/(?:new|resume)(?:\s|$)/.test(text)) commandDraft = { key, files };
   const generation = transcript.scroll.generation;
@@ -1973,7 +1977,6 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     transcript.sendResult(sendScope, outcome, room);
     const refused = moves && result.disposition === 'handled' && result.action.type === 'warning' ? result.action.text : undefined;
     if (refused) setAlert(refused);
-    if (moves) openMove = refused ? undefined : { sendId: room.sendId, command: text.trim().split(/\s/, 1)[0] };
     if (!currentView()) return;
     if (minted && commandTopicSend?.room.sendId === room.sendId) {
       if (outcome === 'started' || outcome === 'queued' || outcome === 'row') {

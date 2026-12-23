@@ -2491,21 +2491,23 @@ test('a refused /reload stays above the composer until the next send, also when 
   evaluate(`editor.setText('go on')`); await evaluate('send(activeBinding())');
   assert.equal(evaluate('alertText'), '');
 });
-for (const folded of [false, true]) test(`a problem that a taken /reload meets later ${folded ? 'in a folded run is named' : 'shows'} above the composer, and one of another command is not`, async () => {
+for (const said of ['nothing', 'that it waits', 'that it waits, and /restart ends the wait']) for (const folded of [false, true]) test(`a /reload that said ${said}: a later problem ${folded ? 'in a folded run is named' : 'shows'} above the composer, and one of another command is not`, async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl(), ids: string[] = [];
   const records = idleTopicRecords(), reset = records.find(record => record.type === 'reset');
   if (!folded && reset?.type === 'reset') reset.items = [];
   let seq = Math.max(0, ...reset?.type === 'reset' ? reset.items.map(item => item.seq) : []);
   Object.assign(app.context, { rootRecords: records, rpc: async (_path: string, options: { body: string }) => {
     ids.push(JSON.parse(options.body).sendId);
-    return ids.length === 1 ? { disposition: 'handled', action: { type: 'none' }, row: false } : { disposition: 'started' };
+    return ids.length === 1 && said !== 'nothing' ? { disposition: 'handled', action: { type: 'warning', text: 'the reload waits' }, row: false }
+      : JSON.parse(options.body).text === 'go on' ? { disposition: 'started' } : { disposition: 'handled', action: { type: 'none' }, row: false };
   } });
   const line = (sendId: string, text: string) => {
     Object.assign(app.context, { late: { type: 'item', item: { kind: 'notify', seq: ++seq, revision: 1, at: Date.now(), final: true, level: 'error', topic: B, sendId, text: { text, cut: 0 } } } });
     evaluate('apply(late)');
   };
   evaluate(`for(const record of rootRecords)apply(record);editor.setText('/reload')`); await evaluate('send(activeBinding())');
-  evaluate(`editor.setText('go on')`); await evaluate('send(activeBinding())');
+  assert.equal(evaluate('alertText'), said === 'nothing' ? '' : 'the reload waits');
+  for (const next of said.includes('/restart') ? ['/restart', 'go on'] : ['go on']) { evaluate(`editor.setText('${next}')`); await evaluate('send(activeBinding())'); }
   line('another', '/say: no');
   assert.equal(evaluate('alertText'), '');
   line(ids[0], '/reload: too late');
