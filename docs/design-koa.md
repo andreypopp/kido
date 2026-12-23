@@ -164,7 +164,8 @@ command-line options are not inherited.
 Project trust uses pi's store and rules without a dialog: koa does not
 ask, so a project that the user did not decide in pi is not trusted, and
 its extensions, settings and MCP servers do not load. A subagent of a
-trusted agent is trusted in each worktree of the same repository.
+trusted agent is trusted in each worktree of the same repository. The
+trust of its parent at each open counts ("Spawn, resume and peers").
 
 ### The session file
 
@@ -1772,6 +1773,14 @@ is stored in the entry ("The queue of the session"), so it binds the
 send, never its text, place or time. The view keeps the waiting row
 until the row of the entry is there, so no frame shows the message
 twice or not at all.
+
+A send can fail with no answer of koa, which can have the prompt. The
+page then puts the text back and keeps the id with the draft
+(`Resend`), also over a page reload. The same text with the same files
+goes again with that id, so koa runs it once. An edit of the text or a
+refusal by koa ends this, because then it is a new prompt. A new koa
+process does not have the files of the draft, so there the text alone
+finds the id.
 
 No empty room stands in the chat for a waiting message (user
 decision). A waiting row that leaves (the "×", a take-back, a
@@ -3457,7 +3466,7 @@ edit the view sends one hidden custom message (`koa.topic-notice`)
 with `append`, which names the
 topic as the context's line does (a merge names its target) and says
 what the user did: archived it (post into it only when it has new
-input), restored it, renamed it from the old name, or merged the source,
+input), restored it, renamed it from the old name, merged the source,
 by name and id, into it, or moved a message, by its first words, from
 the source into it. The notice has no `topic` in its details, so
 the hook adds no line to it: its text keeps the names of the
@@ -4168,7 +4177,10 @@ id of the session and of the task come from the tool's task, so a
 `spawn_agent` that runs again after a crash finds the same child. The tree enforces its depth limit. A child
 in the same trusted git common directory can receive a one-directory
 trust grant from its spawner; other directories use pi's trust rules.
-The grant is stored with the child for its next open. It is not a
+The grant is not stored: koa makes it again from the trust of the open
+parent at each open. A tree reads the trust of a directory once, so a
+withdrawn trust ends at the next start of the tree, for the subagents
+too. The grant is not a
 security boundary against the agent that chose the directory.
 
 Child files are not in the directory of the roots ("The session file").

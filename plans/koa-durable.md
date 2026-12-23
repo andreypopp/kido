@@ -476,8 +476,9 @@ the row wire, `koa/row-client.ts`, the page and the phone.
   is an entry. `koa.edge` stays an entry in the child: without it
   `no-git-writes` lets a git write pass with no error [V].
 - **Topic labels** use the `beforeRequest` hook. A label stays as it was
-  first sent, and a rename, merge or archive gives one notice, so the
-  prompt cache stays (decision 47, in work). **Rules for the model**
+  first sent, and a rename, merge, archive or restore of a topic and a
+  move of a message give one notice, so the prompt cache stays
+  (decision 47). **Rules for the model**
   are durable sections, with no time or other changing value.
 - **Status, inbox, address and ko's protocol** do not change. The
   program reports `app=koa`, which gives the pane its status [I].

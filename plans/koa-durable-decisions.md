@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 04:34.
+Last change: 2026-12-23, 04:57.
 
 ## Your decisions
 
@@ -305,7 +305,10 @@ notice. That an MCP server starts at its first use is decision 19.
 
 For decision 31: you decide about a project in pi, which asks when you
 start it there. koa reads the same answer. A subagent in another
-worktree of a trusted project is trusted as today.
+worktree of a trusted project is trusted as today. koa works this out
+again from its parent each time the subagent opens. So a trust that you
+withdraw ends at the next `/reload` or `/restart`, for the subagents
+too.
 
 ## Decided, but not built yet
 
@@ -329,19 +332,6 @@ with an option that you typed. Then:
   until it has an update.
 - **Against today:** today's koa never goes on by itself, so it needs no
   such rule.
-- **To change later:** easy.
-
-### 47. A topic change does not rewrite old messages for the model
-
-Each message for the model has a line with its topic. This line stays as
-it was first sent. When you rename, merge or archive a topic, the model
-gets one short notice.
-
-- **Why:** today each such change makes Claude read up to the whole talk
-  again, which costs time and tokens.
-- **Else:** change the old lines, as today.
-- **What it means:** the model sees an old name in old messages and must
-  use the notice to connect the two.
 - **To change later:** easy.
 
 ### 49. A second import of the same session opens the first copy
@@ -375,6 +365,24 @@ until koa gives it a mode that durable knows.
 - **To change later:** medium. The clean way is to ask the makers of
   pi-durable for such a mode.
 
+### 47. A topic change does not rewrite old messages for the model
+
+Each message for the model has a line with its topic. This line stays as
+it was first sent. When you rename, merge, archive or restore a topic,
+the model gets one short notice that you do not see. It gets one also
+when you move a message to another topic.
+
+- **Why:** today each such change makes Claude read up to the whole talk
+  again, which costs time and tokens. The notice of a move is necessary
+  because the moved message keeps its old line. Without it the model
+  would answer in the old chat.
+- **Else:** change the old lines, as today.
+- **What it means:** the model sees an old name in old messages and must
+  use the notice to connect the two. When it posts under an old name,
+  koa finds the topic. If two topics had that name, the model gets an
+  error and must give the id.
+- **To change later:** easy.
+
 ## Small changes against today's koa
 
 Taken by the managers of the packages. The full comparison is
@@ -396,6 +404,8 @@ used any more.
 | 44. When koa starts again during a command and the small process that watches it (decision 17) does not answer for 10 seconds, the command can still run without a row in the job list. The agent is told to check. You may not be able to stop it from koa | koa cannot know if the command still runs | Wait longer, or start it again, which can run it twice | Medium |
 | 45. `bash` that an extension switched off stays off after a `/reload`. Today a `/reload` switches it on again | A reload continues the work as it was | Switch it on, as today | Easy |
 | 48. Rows that koa shows but does not store go away at a `/reload`: the output of `/session`, `/mcp` and `/om:status`, a model change and a warning. Today they stay until a `/restart` | A `/reload` is a new process that builds the page from the session file | Store them | Easy |
+| 50. When a send fails without an answer from koa and you send the same text again, koa runs it once. Today it can run twice. With files there is a limit: after koa moved or crashed, the files are gone. The second try then gives an error, or goes with the text only | koa can have the prompt although the page got no answer | Give each try a new id | Easy |
+| 51. When the disk has less than 4 MiB free while a command runs, a normal end of the command counts as failed, with "output can be missing" and its exit code. koa does not stop the command | The command writes its log itself, so koa cannot see that a write failed | Show the end as good, although text can be missing | Easy |
 
 More on 36:
 
