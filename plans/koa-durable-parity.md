@@ -214,6 +214,24 @@ tests are in `koa/`; `.test.ts` is left out.
 23. **The time of a chat that has only a job is the time of the `koa.job`
     entry,** not the start of the command. For a command that moved to a job
     this is up to about a minute later.
+24. **When ko restarts, the jobs of a pane go on.** Today koa stops them.
+    Reason: the table of lifetimes in the plan. When the pane is closed, they
+    stop, as today. Test: `koa-shared`, "a pane that closes stops its job" and
+    "a lost link to ko leaves the job of its pane running".
+25. **A known limit: a koa that runs in a runtime cannot ask ko if its pane is
+    gone.** So its jobs go on after the pane is closed, and the user must stop
+    them. ko has accepted this.
+26. **A known limit: the jobs of the subagents of a failed subagent go on**
+    after a stop or a quit. The names of these subagents are only in the
+    session file that cannot open. koa stops the jobs of the failed subagent
+    itself. The notices of a failed start and of a stop say: "Commands of its
+    own subagents can still run." Test: `koa-tree-failed`.
+27. **A known limit: a command whose supervisor does not answer can still run
+    without a row in the job list.** This occurs when koa starts again during a
+    `bash` or `async_bash` call and the supervisor does not answer for 10 s.
+    The call then ends with "This command was interrupted and may still run.
+    Check before you run it again." If the command was not a job before, the
+    user cannot stop it from koa, and koa gives no notice when it ends.
 
 ## Gone, with the reason
 

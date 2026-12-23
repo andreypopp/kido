@@ -10,7 +10,7 @@ import { hook, section, ToolTask, type Extension } from '@earendil-works/pi-dura
 import type { AttachRun, Bound, CloseReason, Command, Drain, ForkSession, ImportSession, Installed, ListSessions, LoadMcp, LoadPlugins, MovableTree, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, Session, SessionFacts, StartRun, Store } from './koa-contract.ts';
 import { programName, type Sdk } from './koa-sdk.ts';
 import { agentExtension, conversationOf, writeEdge, type AgentPart } from './koa-agent.ts';
-import { createJobs, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
+import { createJobs, endSessionRuns, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
 import { openInbox, type Inbox } from './koa-inbox.ts';
 import { sessionFile } from './koa-store.ts';
 import { activeTools } from './koa-tools.ts';
@@ -105,14 +105,14 @@ export type AgentHost = {
   find(id: string): Agent | undefined;
   reach(id: string): Promise<Agent | { error: string }> | undefined;
   spawn(plan: SpawnPlan, opened: (agent: Agent) => Promise<void>): Promise<Agent | { error: string }>;
-  stop(agent: Agent): Promise<void>;
+  stop(agent: Agent): Promise<string>;                  // the text about work that can still run, or ''
 };
 
 export type Tree = MovableTree & {
   readonly root: Agent; readonly topicModels: TopicModels; readonly records: Records;
   all(): Agent[]; find(id: string): Agent | undefined; resolveView(id: string): ResolvedView | undefined;
   problems(): readonly Problem[];
-  changed(): void; retry(agent: Agent): Promise<void>; stop(agent: Agent, cause: AgentEnd): Promise<void>;
+  changed(): void; retry(agent: Agent): Promise<void>; stop(agent: Agent, cause: AgentEnd): Promise<string>;
   start(selection: RootStart): Promise<{ continued: string[]; notices: string[] }>;
   newSession(): Promise<{ cancelled: boolean }>; switchSession(file: string): Promise<{ cancelled: boolean }>;
   openInbox(): void; exit(): void;
@@ -490,9 +490,10 @@ export function createTree(options: TreeOptions): Tree {
     return made;
   };
 
-  const failedText = (name: string, error: string): string => `subagent @${name} could not start again: ${error}`;
+  const belowText = (parent: Member): string => depth(parent) + 1 < MAX_DEPTH ? 'Commands of its own subagents can still run.' : '';
+  const failedText = (parent: Member, name: string, error: string): string => [`subagent @${name} could not start again: ${error}`, belowText(parent)].filter(Boolean).join('\n');
   const tellFailed = (parent: Member, { id, name }: Pick<Member, 'id' | 'name'>, error: string) => (): Promise<void> =>
-    parent.part.sink.receive({ kind: 'system', child: id, text: `${failedText(name, error)}\nmessage it to try again, or stop_agent to end it` }, `lost:${id}:${randomUUID()}`);
+    parent.part.sink.receive({ kind: 'system', child: id, text: `${failedText(parent, name, error)}\nmessage it to try again, or stop_agent to end it` }, `lost:${id}:${randomUUID()}`);
   const follow = (steps: (() => Promise<void>)[]): void => { for (const step of steps) void step().catch(error => { if (!ended) root.view.hooks.notify(errorText(error), 'error'); }); };
 
   type Reopened = { agents: Member[]; continued: string[]; after: (() => Promise<void>)[] };
@@ -502,7 +503,7 @@ export function createTree(options: TreeOptions): Tree {
       const agent = await place(parent, { id, name: row.name, cwd: row.cwd, model: row.model || undefined, override: false, runtime: row.runtime, granted: row.trusted, topic: undefined, mode: { kind: 'continue', file: row.file } });
       if ('error' in agent) {
         if (ended || agent.error === STOPPING) return { agents: [], continued: [], after: [] };
-        notices.push(failedText(row.name, agent.error));
+        notices.push(failedText(parent, row.name, agent.error));
         return { agents: [], continued: [], after: [tellFailed(parent, { id, name: row.name }, agent.error)] };
       }
       const below = await reopenChildren(agent), works = row.owes || agent.session?.working || !!agent.session?.queued.length;
@@ -515,36 +516,48 @@ export function createTree(options: TreeOptions): Tree {
     return { agents: reopened.flatMap(one => one.agents), continued: reopened.flatMap(one => one.continued), after };
   };
 
-  const stops = new WeakMap<Member, Promise<void>>();
-  const stopOne = (agent: Member, cause: AgentEnd, reason: CloseReason): Promise<void> => {
+  const stops = new WeakMap<Member, Promise<string>>();
+  // Gives the text about the work of a failed subagent that can still run.
+  const stopOne = (agent: Member, cause: AgentEnd, reason: CloseReason): Promise<string> => {
     const now = stops.get(agent) ?? (async () => {
       const starting = opening.get(agent.id);
       if (starting) {
         agent.view.cancelDialogs();
         await within(STOP_STEP_MS, starting.made).catch(() => {});
       }
+      const failed = !agent.session, still: string[] = [];
       await closeAgent(agent, reason);
+      if (failed) {
+        const left = await endSessionRuns(join(agentDir, programName, 'runs'), agent.id, kit.attachRun);
+        if (left.length) still.push(`Commands of @${agent.name} can still run: ${left.join(', ')}`);
+      }
       const { parent } = agent;
+      if (parent && agent.view.life.type === 'failed') still.push(belowText(parent));
       if (parent) {
         parent.children = parent.children.filter(child => child !== agent);
         records.changed();
         await parent.part.sink.markEnded(agent.id, cause).catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
         agent.view.close();
       }
+      return still.filter(Boolean).join('\n');
     })();
     stops.set(agent, now);
     return now;
   };
-  const stop = async (target: Agent, cause: AgentEnd): Promise<void> => {
+  const stop = async (target: Agent, cause: AgentEnd): Promise<string> => {
     const agent = all().find(member => member === target);
-    if (!agent) return;
-    if (!agent.parent) { agent.stopping = true; options.shutdown(); return; }
-    if (agent.stopping) return stops.get(agent);
+    if (!agent) return '';
+    if (!agent.parent) { agent.stopping = true; options.shutdown(); return ''; }
+    if (agent.stopping) return await stops.get(agent) ?? '';
     const subtree = walk(agent).reverse();
     for (const member of subtree) member.stopping = true;
     records.changed();
     options.beforeStop(agent);
-    for (const member of subtree) await stopOne(member, cause, 'stop');
+    const still: string[] = [];
+    for (const member of subtree) still.push(await stopOne(member, cause, 'stop'));
+    const text = still.filter(Boolean).join('\n');
+    if (text && !leaving) root.view.hooks.notify(`@${agent.name} is stopped. ${text}`, 'warning');
+    return text;
   };
 
   // A start that fails leaves the agent as failed: its row, what it owes and its queue stay.
@@ -655,17 +668,19 @@ export function createTree(options: TreeOptions): Tree {
     const { view } = root, before = view.life;
     view.cancelDialogs();
     view.life = { type: 'switching' };
+    const still: string[] = [];
     let store: Store;
     try { store = await select(); } catch (error) { view.life = before; throw error; }
     try {
       leaving = true;
-      for (const child of [...root.children]) await stop(child, 'stopped');
+      for (const child of [...root.children]) { const text = await stop(child, 'stopped'); if (text) still.push(`@${child.name} is stopped. ${text}`); }
       await closeAgent(root, 'switch');
       leaving = false;
       await openRoot(store, kind, false);
     } catch (error) { if (!ended) view.fail(error); throw error; } finally { leaving = false; }
     const messages = store.facts().messages;
     view.hooks.notify(kind === 'new' ? 'new session' : `session: ${view.state.name} · ${messages} messages`, 'info');
+    for (const text of still) view.hooks.notify(text, 'warning');
     options.changed();
     return { cancelled: false };
   });
@@ -756,7 +771,7 @@ export function createTree(options: TreeOptions): Tree {
             return 'ack';
           }
           if (!parent || agent.stopping) return 'ack';
-          void stop(agent, 'stopped').then(() => parent.extension?.receive({ kind: 'system', child: agent.id, text: `the user stopped subagent @${agent.name}` }, `stopped:${agent.id}:${randomUUID()}`)).catch(() => {});
+          void stop(agent, 'stopped').then(still => parent.extension?.receive({ kind: 'system', child: agent.id, text: [`the user stopped subagent @${agent.name}`, still].filter(Boolean).join('\n') }, `stopped:${agent.id}:${randomUUID()}`)).catch(() => {});
           return 'ack';
         },
         stop: () => { setImmediate(options.shutdown); },

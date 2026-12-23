@@ -1141,8 +1141,8 @@ export function agentExtension(host: AgentHost): AgentPart {
             setImmediate(() => { void host.stop(victim); });
             return reply(`stopping ${name}; this agent ends with it`);
           }
-          await host.stop(victim);
-          return reply(`stopped ${name}${reported}`);
+          const still = await host.stop(victim);
+          return reply([`stopped ${name}${reported}`, still].filter(Boolean).join('\n'));
         }
         if (!params.force && !target.canMessage) return failure(`${name} is not receiving messages; pass force to kill its pane`);
         let requestFailure = '';

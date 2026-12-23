@@ -1,14 +1,19 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { agentFixture, hold, pollUntil, text } from './koa-agent-fixture.ts';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { agentFixture, hold, pollUntil, text, type Step } from './koa-agent-fixture.ts';
 import { Agents, conversationOf } from './koa-agent.ts';
+import { liveRecords } from './koa-status.ts';
 import { call, open } from './koa-tree-fixture.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { contentText } from './text.ts';
 
+const below = 'Commands of its own subagents can still run.';
+
 // A tree whose subagent "kid" works, and whose session file cannot open while `broken` is true.
 async function failing(t: TestContext, name = 'kid') {
-  const s = await agentFixture(t), result = hold('the result'), state = { broken: false };
+  const s = await agentFixture(t), result = hold('the result'), state = { broken: false }, steps: Step[] = [];
   const { openStore } = s.kit;
   let file: string | undefined;
   s.kit.openStore = async (path, create) => {
@@ -24,9 +29,15 @@ async function failing(t: TestContext, name = 'kid') {
   const reports = async () => (await s.data(s.root, 'koa.report')).map(({ text }) => text);
   const texts = async (wanted: string) => (await s.entries(s.agent(name))).filter(entry => (entry.type === 'message' && entry.message.role === 'user' || entry.type === 'custom_message') && contentText(entry.type === 'message' && entry.message.role === 'user' ? entry.message.content : entry.type === 'custom_message' ? entry.content : '').includes(wanted)).length;
   return {
-    s, state, result, row, notices, reports, texts,
+    s, state, steps, result, row, notices, reports, texts,
+    // The notices that the user gets from now on.
+    shown() {
+      const { hooks } = s.root.view, { notify } = hooks, lines: string[] = [];
+      hooks.notify = (message, level) => { lines.push(message); notify(message, level); };
+      return lines;
+    },
     async breaks() {
-      const kid = await s.spawn('kid', 'the task', result.step);
+      const kid = await s.spawn('kid', 'the task', ...steps, result.step);
       await result.entered;
       file = kid.file;
       state.broken = true;
@@ -43,6 +54,7 @@ test('a subagent that cannot open after a reload stays as failed with its work, 
   assert.deepEqual([life().type, s.agent('kid').id, await f.row(id), s.tree.resolveView(id)?.agent.name], ['failed', id, { owes: true, ended: undefined }, 'kid']);
   const [row] = (await s.root.extension?.scope(0))?.rows ?? [];
   assert.deepEqual([row?.name, row?.state, row?.status], ['kid', 'running', 'error']);
+  assert.deepEqual((await s.custom(s.root, 'ko-notice')).map(({ text }) => text), [`subagent @kid could not start again: the disk is away\n${below}\nmessage it to try again, or stop_agent to end it`]);
   await s.reopen();
   await pollUntil(async () => await f.notices() === 2, 5000, 'the notice of the second start');
   assert.equal(life().type, 'failed');
@@ -87,15 +99,36 @@ test('resume_from meets a failed subagent and gives it the task', async t => {
   assert.deepEqual([s.agent('kid').id, await f.texts('one more task'), await f.row(id)], [id, 1, { owes: false, ended: undefined }]);
 });
 
-for (const [how, cause] of [['stop_agent', 'stopped'], ['a quit', 'koa restarted']] as const) test(`${how} ends a failed subagent for good`, async t => {
-  const f = await failing(t), { s } = f, id = await f.breaks();
+for (const [how, cause] of [['stop_agent', 'stopped'], ['a quit', 'koa restarted'], ['/new', 'stopped']] as const) test(`${how} ends a failed subagent and its job for good`, async t => {
+  const f = await failing(t), { s } = f, ready = join(s.dir, 'ready'), end = join(s.dir, 'end');
+  f.steps.push(call('async_bash', { name: 'server', command: `trap 'echo stopped > ${end}; exit 1' TERM; : > ${ready}; mkfifo ${end}.gate; cat ${end}.gate` }));
+  const id = await f.breaks();
+  await pollUntil(() => existsSync(ready), 5000, 'the job');
+  assert.equal(existsSync(end), false);
+  const shown = f.shown();
   if (how === 'stop_agent') {
-    assert.match(text(await s.run(s.root, 'stop_agent', { agent: 'kid' })), /^stopped kid/);
+    assert.equal(text(await s.run(s.root, 'stop_agent', { agent: 'kid' })), `stopped kid; it had not reported on its last work\n${below}`);
     assert.deepEqual(s.root.children, []);
   }
+  const file = String(s.root.file);
+  if (how === 'a quit') await s.tree.close('quit');
+  if (how === '/new') await s.tree.newSession();
+  await pollUntil(() => existsSync(end), 5000, 'the end of the job');
+  if (how !== 'a quit') assert.deepEqual(shown, [...(how === '/new' ? ['new session'] : []), `@kid is stopped. ${below}`]);
   f.state.broken = false;
-  await s.reopen(how === 'a quit' ? 'quit' : 'reload');
+  if (how === '/new') await s.open({ type: 'session', file }); else await s.reopen(how === 'a quit' ? 'quit' : 'reload');
   assert.deepEqual([s.root.children.length, await f.row(id)], [0, { owes: true, ended: cause }]);
+});
+
+test('the notice of a stop by the user says that work below a failed subagent can still run', async t => {
+  const f = await failing(t), { s } = f;
+  await f.breaks();
+  const shown = f.shown();
+  s.tree.openInbox();
+  s.fx.feed({ id: 'close-kid', kind: 'close', text: String(liveRecords(s.root).children[0]?.record.id), from: { type: 'user' } });
+  const texts = async () => (await s.custom(s.root, 'ko-notice')).map(({ text }) => text).filter(text => text.startsWith('the user stopped'));
+  await pollUntil(async () => (await texts()).length === 1, 5000, 'the notice');
+  assert.deepEqual([await texts(), shown], [[`the user stopped subagent @kid\n${below}`], [`@kid is stopped. ${below}`]]);
 });
 
 test('a subagent does not wait for the report of its failed subagent, and reports again when it comes', async t => {
@@ -118,4 +151,10 @@ test('a subagent does not wait for the report of its failed subagent, and report
   result.open();
   await pollUntil(async () => (await reports()).includes('with the part'), 5000, 'the report with the part');
   assert.equal((await reports()).filter(report => report === 'with the part').length, 1);
+  assert.deepEqual((await s.custom(s.agent('kid'), 'ko-notice')).filter(({ text }) => text.includes('could not start again')).map(({ text }) => text.includes(below)), [false]);
+  await s.idle(s.agent('kid'));
+  broken = true;
+  await s.reopen();
+  assert.equal(s.agent('sub').view.life.type, 'failed');
+  assert.equal(text(await s.run(s.agent('kid'), 'stop_agent', { agent: 'sub' })), 'stopped sub; it had reported');
 });
