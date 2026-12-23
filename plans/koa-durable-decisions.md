@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:12.
+Last change: 2026-12-23, 02:14.
 
 ## Your decisions
 
@@ -181,11 +181,16 @@ dialog or editor holds the move with no limit.
   and MCP connections close, so a browser server loses its page.
 - **To change later:** hard.
 
-### 17. A small process watches each command
+### 17. A small process watches the commands of each koa process
 
 - **Why:** a command or a job then survives a reload, a restart and a
   crash of koa.
-- **Else:** one process for all commands, or ko itself.
+- **Else:** one such process for each command, or ko itself. One for
+  each command costs 41 MB and 50 ms each time (measured by
+  `durable-core`).
+- **What it means:** if this process itself crashes, koa loses its
+  running commands. A command on your Mac can then still run, and the
+  agent is told so.
 - **To change later:** medium.
 
 ### 18. A separate program and store

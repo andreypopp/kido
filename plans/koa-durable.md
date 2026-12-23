@@ -491,18 +491,24 @@ continue. `spawn_agent` is `replay: "safe"`, and its ids are the same
 after an exit [V]. Durable gives up after
 the fourth exit in one answer [V]; the notice then says so.
 
-**Commands and jobs.** `bash` and `async_bash` start a small supervisor
-process for each command (`run/sup.mjs`). It owns the child, the log,
-the exit file and a socket for signals. So a command and a job survive
-the end of koa, and the next koa attaches [V]. `StartRun` claims the run
-directory with one `mkdir` before it starts the supervisor: without
-this, a second start after 5 to 30 ms ran the command again [V]. The
-supervisor keeps the timeout. `JobsDoc` has what a new koa needs of a
-job, also how much of its stream is delivered. `lost`
-means that the supervisor is gone, after a reboot. The tool's result
-then says: "This command was interrupted. Check what it did before you
-run it again." A command in a runtime has the same supervisor on the
-host, which holds ko's exec stream [I].
+**Commands and jobs.** Each koa host starts one small supervisor process
+for the commands of `bash` and `async_bash`. One for each command would
+cost 41 MB and 50 ms [V, by `durable-core`]. It owns the children, their
+exit files and a socket for signals, and each command writes directly
+into its log. It ends when its host is gone and its last command has
+ended. So a command and a job survive the end of koa, and the next koa
+attaches; the spike did this with one supervisor for each command [V].
+
+`StartRun` claims the run directory with one `mkdir` before it starts
+the command: without this, a second start after 5 to 30 ms ran the
+command again [V]. The supervisor keeps the timeout. `JobsDoc` has what
+a new koa needs of a job, also how much of its stream is delivered.
+
+`lost` means that the supervisor is gone, after a reboot or a crash of
+it. After a crash of it a command on the host can still run, and nobody
+can stop it. So the tool's result says: "This command was interrupted
+and may still run. Check before you run it again." A command in a
+runtime ends with the supervisor, which holds ko's exec stream [I].
 
 ### Reload
 
@@ -511,7 +517,7 @@ run, and only a small core stays.
 
 **One mechanism for all:** koa's code, the page, extensions, MCP config
 and settings. A reload is a new host process, a *generation*. The core
-that stays is the supervisor of each running command, ko, and the
+that stays is the supervisor of the running commands, ko, and the
 pane's stub. No agent logic is in the core.
 
 Why not modules in the same process: Node cannot unload a module, and
@@ -528,22 +534,24 @@ way with its own faults.
    shows the reason. The check process keeps the new host alive until
    the first tree joins, for at most 5 minutes, because a host with no
    tree ends after 10 s [I].
-2. N+1 is written into `~/.local/state/koa-durable/generation`, which
-   the launcher reads. So a new pane also starts on N+1.
-3. The move waits until no dialog and no external editor is open. All
+2. The move waits until no dialog and no external editor is open. All
    agents still work in this time.
-4. The tree drains: each agent stops before its next step, also one that
+3. The tree drains: each agent stops before its next step, also one that
    opens in this time. The limit is 60 s. A model answer took 4.6 s at
    p50 and 44 s at p99 [V]. A dialog that opens now is one more thing to
    wait for, and the limit ends it.
-5. N closes the whole tree with the reason `reload` and sends the
-   `restart` record to this pane's stub only. The stub joins the host
-   of N+1. Today `restart()` moves all trees of a host; `durable-core`
-   adds the form for one tree.
-6. N+1 opens the tree, as at a start. N ends when its last tree is
+4. N closes the whole tree with the reason `reload`, writes N+1 into
+   `~/.local/state/koa-durable/generation`, and sends the `restart`
+   record to this pane's stub only. The stub joins the host of N+1.
+   Today `restart()` moves all trees of a host; `durable-core` adds the
+   form for one tree.
+5. N+1 opens the tree, as at a start. N ends when its last tree is
    gone.
 
-A tree has one move at a time. The user can cancel it until step 5, and
+The launcher reads that file, so a new pane then also starts on N+1. A
+cancelled reload writes nothing.
+
+A tree has one move at a time. The user can cancel it until step 4, and
 `/restart` in that time calls `cut()` on it.
 
 **A tree moves as a whole,** so a parent and its child are never in two
@@ -580,7 +588,7 @@ tokens read, 141 written) [V].
   Other trees are not affected, because no file has two generations.
 - **A tool that runs again** gets its stored arguments with no new check.
   So new code accepts the old form.
-- **A fault after step 5** is a crash of the start: the pane shows the
+- **A fault after step 4** is a crash of the start: the pane shows the
   reason, the files have the work, and `koa-durable --session FILE`
   with a repaired version continues it.
 - **Memory:** a second generation with the packages and the bridge is
