@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileGate, ofType, pollUntil } from './koa-agent-fixture.ts';
+import type { StoredEntry } from './koa-contract.ts';
+import type { Reply } from './koa-fake-provider.ts';
+import { postTool, realFixture, savedEntries } from './koa-program-fixture.ts';
+import { A, finished, send, state, type App } from './testdata/topic-program.ts';
+import { contentText } from './text.ts';
+
+const WAIT_MS = 15_000;
+// Notices come in with other work after a start, so these match each request.
+const spare: Reply[] = Array.from({ length: 16 }, () => ({ text: 'noted' }));
+const job = (command: string): Reply => ({ when: 'set up', tools: [{ name: 'async_bash', args: { topic: A, name: 'build', command } }, postTool(A, 'Started')] });
+
+// Each command writes its start and its end into one file, and prints what its gate gives.
+function commands(cwd: () => string) {
+  const gate = (name: string) => fileGate(join(cwd(), `gate-${name}`)), log = () => readFile(join(cwd(), 'log'), 'utf8').catch(() => '');
+  return {
+    log, open: (name: string) => gate(name).open(`data of ${name}\n`),
+    started: (...names: string[]) => pollUntil(async () => { const text = await log(); return names.every(name => text.includes(`${name} start\n`)); }, WAIT_MS, `the start of ${names.join(', ')}`),
+    once: async (...names: string[]) => { assert.deepEqual((await log()).trim().split('\n').toSorted(), names.flatMap(name => [`${name} end`, `${name} start`]).toSorted()); },
+  };
+}
+// The gate has a relative path: the directory of the test is not known before the script.
+const command = (name: string) => `echo '${name} start' >> log; ${fileGate(`gate-${name}`).wait}; echo '${name} end' >> log`;
+
+function read(entries: StoredEntry[]) {
+  const results = (tool: string) => entries.flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolName === tool ? [contentText(entry.message.content)] : []);
+  return {
+    results,
+    notices: entries.flatMap(entry => entry.type === 'custom_message' && entry.customType === 'ko-notice' ? [contentText(entry.content)] : []),
+    users: entries.flatMap(entry => entry.type === 'message' && entry.message.role === 'user' ? [contentText(entry.message.content)] : []),
+    shells: entries.flatMap(entry => entry.type === 'message' && entry.message.role === 'bashExecution' ? [entry.message] : []),
+    posts: entries.flatMap(entry => entry.type === 'message' && entry.message.role === 'assistant' ? entry.message.content.flatMap(block => block.type === 'toolCall' && block.name === 'post_message' ? [block.arguments.message] : []) : []),
+    answers: entries.flatMap(entry => entry.type === 'message' && entry.message.role === 'assistant' ? [contentText(entry.message.content)] : []),
+  };
+}
+const sessionFile = (app: App): string => { const file = state(app).sessionFile; assert.ok(file); return file; };
+const count = (texts: readonly string[], part: string) => texts.filter(text => text.includes(part)).length;
+
+async function kill(app: App, file: string) {
+  app.signal('SIGKILL');
+  await app.close;
+  const next = await app.again(['--session', file]);
+  await next.until(ofType('state', record => record.life.type === 'ready'));
+  return next;
+}
+async function settled(file: string, what: string, done: (found: ReturnType<typeof read>) => boolean) {
+  await pollUntil(async () => done(read(await savedEntries(file))), WAIT_MS, what).catch(async error => { throw new Error(`${error.message}; found ${JSON.stringify(read(await savedEntries(file)), null, 1)}`); });
+}
+const quiet = (app: Pick<App, 'records'>) => pollUntil(() => { const last = app.records().findLast(ofType('state')); return !!last && !last.turn && !last.queue.steering.length && !last.queue.followUp.length; }, WAIT_MS, 'the end of the work');
+
+test('a kill of koa while a job, two foreground commands and a user command run: each runs once and gives its output once', async t => {
+  const app = await realFixture(t, { replies: [
+    { when: 'set up', tools: [{ name: 'async_bash', args: { topic: A, name: 'build', command: command('job') } }, { name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'kid work' } }, postTool(A, 'Started')] }, { when: 'set up', text: '' },
+    { when: 'kid work', tools: [{ name: 'bash', args: { command: command('kid') } }] }, { when: 'kid work', text: 'kid result' },
+    { when: 'root work', tools: [{ name: 'bash', args: { command: command('root') } }] },
+    ...spare,
+  ] }), runs = commands(() => app.cwd), names = ['job', 'kid', 'root', 'user'];
+  await finished(app, 'set up');
+  assert.equal((await send(app, 'root work')).status, 200);
+  await runs.started('job', 'kid', 'root');
+  assert.equal((await send(app, `!${command('user')}`)).status, 200);
+  await runs.started('user');
+  assert.deepEqual(await (await app.call('prompt', { topic: A, text: 'queued question', mode: 'follow_up', attachments: [] })).json(), { disposition: 'queued' });
+  const file = sessionFile(app), next = await kill(app, file);
+  for (const name of names) await runs.open(name);
+  await settled(file, 'the results, the notices and the answers', ({ notices, users, shells }) => count(notices, 'data of job') > 0 && count(notices, 'kid result') > 0 && count(users, 'queued question') > 0 && shells.length > 0);
+  await quiet(next);
+  const found = read(await savedEntries(file));
+  await runs.once(...names);
+  assert.deepEqual([count(found.notices, 'data of job'), count(found.notices, 'kid result')], [1, 1]);
+  assert.deepEqual(found.results('bash'), ['data of root\n']);
+  assert.deepEqual(found.shells.map(({ output, exitCode, cancelled }) => [output, exitCode, cancelled]), [['data of user\n', 0, false]]);
+  assert.deepEqual([count(found.users, 'root work'), count(found.users, 'queued question')], [1, 1]);
+  assert.equal(found.answers.at(-1), 'noted');
+  assert.deepEqual(app.provider.violations, []);
+  const last = JSON.stringify(app.provider.requests.findLast(({ body }) => JSON.stringify(body.messages).includes('set up'))?.body.messages);
+  for (const part of ['data of job', 'kid result', 'data of root', 'data of user', 'queued question']) assert.equal(last.split(part).length, 2, `the model sees "${part}" once`);
+  assert.ok(app.provider.requests.some(({ body }) => body.messages.at(-1)?.role === 'tool' && JSON.stringify(body.messages.at(-1)).includes('data of kid')), 'the subagent gets the output of its command');
+});
+
+test('a kill of koa in the grace of a stop: the job ends as stopped', async t => {
+  const app = await realFixture(t, { env: { KO_JOB_KILL_MS: '3000' }, replies: [
+    job(`trap 'echo term >> log' TERM; echo 'job start' >> log; while :; do /bin/sleep 0.05; done`), { when: 'set up', text: '' },
+    { when: 'stop it', tools: [{ name: 'stop_async_bash', args: { job: 'build' } }] }, { when: 'stop it', tools: [{ name: 'list_async_bash', args: {} }] }, { when: 'stop it', tools: [postTool(A, 'Stopped')] }, { when: 'stop it', text: '' },
+    ...spare,
+  ] }), runs = commands(() => app.cwd);
+  await finished(app, 'set up');
+  await runs.started('job');
+  assert.equal((await send(app, 'stop it')).status, 200);
+  await pollUntil(async () => (await runs.log()).includes('term\n'), WAIT_MS, 'the SIGTERM');
+  const file = sessionFile(app);
+  assert.deepEqual(read(await savedEntries(file)).results('stop_async_bash'), []);
+  const next = await kill(app, file);
+  await settled(file, 'the answer', ({ posts }) => posts.includes('Stopped'));
+  await quiet(next);
+  const { results, notices } = read(await savedEntries(file));
+  assert.equal(results('stop_async_bash').length, 1);
+  assert.match(results('stop_async_bash')[0] ?? '', /^(stopped job \w+ \(build\)|job \w+ \(build\) had already ended: stopped)/);
+  assert.match(results('list_async_bash')[0] ?? '', /"state":"ended","end":"stopped"/);
+  assert.deepEqual(notices, []);
+  assert.equal(await runs.log(), 'job start\nterm\n');
+});
+
+test('two reloads one after the other while a job runs: one start, one end and one notice', async t => {
+  const app = await realFixture(t, { replies: [job(command('job')), { when: 'set up', text: '' }, ...spare] }), runs = commands(() => app.cwd);
+  await finished(app, 'set up');
+  await runs.started('job');
+  const file = sessionFile(app);
+  let next: Awaited<ReturnType<typeof app.next>> | undefined;
+  for (let reload = 0; reload < 2; reload++) {
+    assert.equal((await (next ?? app).call('prompt', { topic: A, text: '/reload', mode: 'prompt', attachments: [] })).status, 200);
+    next = await app.next();
+    await next.until(ofType('state', record => record.life.type === 'ready'));
+  }
+  await runs.open('job');
+  await settled(file, 'the notice', ({ notices, answers }) => notices.length > 0 && answers.includes('noted'));
+  assert.ok(next);
+  await quiet(next);
+  const { notices } = read(await savedEntries(file));
+  assert.equal(notices.length, 1);
+  assert.match(notices[0] ?? '', / exit 0\n[^]*data of job\n/);
+  await runs.once('job');
+});
+
+test('a kill of koa directly after it accepted a prompt: the prompt is answered once', async t => {
+  const app = await realFixture(t, { replies: [{ when: 'open question', text: 'the answer' }, { when: 'open question', text: 'the answer' }, ...spare] }), file = sessionFile(app);
+  assert.equal((await send(app, 'open question')).status, 200);
+  const next = await kill(app, file);
+  await settled(file, 'the answer', ({ answers }) => answers.includes('the answer'));
+  await quiet(next);
+  const { users, answers } = read(await savedEntries(file));
+  assert.deepEqual([count(users, 'open question'), count(answers, 'the answer')], [1, 1]);
+});
