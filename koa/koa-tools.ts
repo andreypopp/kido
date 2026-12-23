@@ -131,24 +131,24 @@ export async function promptExtension({ settings, agentDir, cwd, prompt, context
   const { buildSystemPromptSections } = await fromPi<PromptModule>('core/system-prompt.js');
   const global = context.files.filter(({ path }) => resolve(dirname(path)) === resolve(agentDir));
   const remote = prompt.context && remoteContext(signal => prompt.context?.(signal) ?? Promise.resolve(undefined));
-  const local = { contextFiles: prompt.contextFiles ? [...global, ...prompt.contextFiles] : context.files, cwd: prompt.cwd ?? cwd };
   const order = activeTools(settings);
   let last: { input: PromptInput; sections: Promise<Record<string, string>> } | undefined;
   const render = async (input: PromptInput, signal: AbortSignal) => {
     const found = await remote?.(signal);
-    const { contextFiles, cwd: at } = remote ? { contextFiles: [...global, ...found?.contextFiles ?? []], cwd: found?.cwd ?? cwd } : local;
     const offered: readonly PromptedTool[] = input.agent.tools, ref = input.agent.model;
     const tools = [...order.flatMap(name => offered.filter(tool => tool.name === name)), ...offered.filter(({ name }) => !order.includes(name))];
     // Not listed, but skills name a reader that only scripts reach.
     const hidden = input.agent.callable.flatMap(({ name }) => offered.some(tool => tool.name === name) ? [] : [name]);
     const model = ref && models.getModel(ref.provider, ref.modelId);
-    return buildSystemPromptSections({
-      cwd: at, contextFiles, skills: context.skills, sections: prompt.sections, promptGuidelines: prompt.guidelines,
+    const { cwd: place, ...built } = buildSystemPromptSections({
+      cwd: found?.cwd ?? cwd, contextFiles: remote ? [...global, ...found?.contextFiles ?? []] : context.files, skills: context.skills, sections: prompt.sections, promptGuidelines: prompt.guidelines,
       customPrompt: context.system, appendSystemPrompt: context.append, selectedTools: [...tools.map(({ name }) => name), ...hidden], hiddenTools: hidden,
       toolSnippets: Object.fromEntries(tools.flatMap(({ name, promptSnippet }) => promptSnippet ? [[name, promptSnippet.replace(/\s+/g, ' ').trim()]] : [])),
       toolGuidelines: Object.fromEntries(tools.map(({ name, promptGuidelines = [] }) => [name, promptGuidelines])),
       ...(model ? { model: { id: model.id, name: model.name, provider: model.provider } } : {}),
     });
+    // The cwd of the host is wrong for tools that run in a runtime.
+    return remote && !found ? built : { ...built, cwd: place };
   };
   // All sections of one request have the same input, so they use one result.
   const sections = (input: PromptInput, signal = new AbortController().signal) => {

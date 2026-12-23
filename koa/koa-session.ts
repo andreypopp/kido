@@ -4,7 +4,7 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { clampThinkingLevel, getSupportedThinkingLevels, type Message, type Model, type Api, type ImageContent, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import type { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { AgentDoc, AssistantEntry, ConversationBusy, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask } from '@earendil-works/pi-durable';
+import { AgentDoc, AssistantEntry, CompactionTask, ConversationBusy, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask } from '@earendil-works/pi-durable';
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import type { CloseReason, Drain, Input, LoadContext, Memory, OpenSession, Session, SessionEvent, Store, Usage } from './koa-contract.ts';
 import { liveEvents } from './koa-live.ts';
@@ -122,11 +122,13 @@ export function inputOf(item: InboxItem): Input | undefined {
   return { ...base, type: 'user', ...(isString(text) ? { text, modelText: content } : { text: content }), images: isString(item.content) ? [] : item.content.flatMap(block => block.type === 'image' ? [{ type: 'image', data: block.data, mimeType: block.mimeType }] : []), ...(attachments === undefined ? {} : { attachments: json(attachments) }) };
 }
 
-// Holds the agent before its next model request or tool while a drain is open.
+// Holds the agent before its next model request or tool while a drain is open, and all work until start().
 function createGates() {
   const drains = new Set<() => void>(), held = new Map<number, number | undefined>(), tools = new Map<number, { name: string; safe: boolean }>(), signals = new Map<number, AbortSignal>();
-  let opened = Promise.withResolvers<void>(), graph: TaskGraph = { tasks: {} }, ended = false;
+  const starting = Promise.withResolvers<void>();
+  let opened = Promise.withResolvers<void>(), graph: TaskGraph = { tasks: {} }, ended = false, started = false;
   const holds = () => {
+    if (!started) return [];
     const safe = new Set(held.keys());
     for (const parent of held.values()) for (let id = parent; id !== undefined; id = graph.tasks[id]?.owner) safe.add(id);
     // The next process runs a safe tool again. One without a call here is such a second run: durable does not ask for it.
@@ -134,16 +136,20 @@ function createGates() {
     return Object.values(graph.tasks).filter(node => node.state.status === 'running' && !safe.has(node.id) && !replays(node)).map(({ id, kind }) => tools.get(id)?.name ?? kind);
   };
   const check = () => { if (drains.size && (ended || !holds().length)) for (const safe of drains) safe(); };
-  const pass = async (id: number, parent: number | undefined, signal: AbortSignal | undefined) => {
-    if (!drains.size) return;
-    held.set(id, parent);
+  const wait = async (signal: AbortSignal | undefined, closed: () => boolean, open: () => Promise<void>) => {
     const cut = Promise.withResolvers<void>(), end = () => cut.resolve();
     if (signal?.aborted) end(); else signal?.addEventListener('abort', end, { once: true });
-    check();
-    while (drains.size && !signal?.aborted) await Promise.race([opened.promise, cut.promise]);
+    while (closed() && !signal?.aborted) await Promise.race([open(), cut.promise]);
     signal?.removeEventListener('abort', end);
-    held.delete(id);
     signal?.throwIfAborted();
+  };
+  const begun = async (signal: AbortSignal | undefined) => { if (!started) await wait(signal, () => !started, () => starting.promise); };
+  const pass = async (id: number, parent: number | undefined, signal: AbortSignal | undefined) => {
+    if (started && !drains.size) return;
+    held.set(id, parent);
+    check();
+    try { await wait(signal, () => !started || drains.size > 0, () => started ? opened.promise : starting.promise); }
+    finally { held.delete(id); }
   };
   return {
     extension: defineExtension({ name: 'koa.drain', hooks: [
@@ -155,12 +161,28 @@ function createGates() {
         await pass(api.taskId, call.parent?.taskId, abortSignal);
         return undefined;
       } }),
+      hook(CompactionTask, { beforeCompact: async (_compaction, _api, { abortSignal }) => { await begun(abortSignal); return undefined; } }),
     ] }),
+    // Durable asks no hook before the request of a compaction that it continues, or before it polls for an answer.
+    models: (models: ModelRuntime): ModelRuntime => new Proxy(models, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key, target);
+        if (typeof value !== 'function') return value;
+        const call = value.bind(target);
+        return key !== 'completeSimple' && key !== 'fetchDeferred' ? call : async (...args: unknown[]) => {
+          const signal = isRecord(args[2]) ? args[2].signal : undefined;
+          await begun(signal instanceof AbortSignal ? signal : undefined);
+          return call(...args);
+        };
+      },
+    }),
+    start() { started = true; starting.resolve(); check(); },
     // A second run of a safe tool passes no hook.
     watch: (extension: Extension): Extension => !extension.tools ? extension : { ...extension, tools: extension.tools.map(tool => ({
-      ...tool, execute(args, api, context) {
+      ...tool, async execute(args, api, context) {
         tools.set(api.taskId, { name: tool.name, safe: tool.replay === 'safe' });
         if (context.abortSignal) signals.set(api.taskId, context.abortSignal);
+        await begun(context.abortSignal);
         return tool.execute(args, api, context);
       },
     })) },
@@ -189,24 +211,31 @@ async function chooseModel({ sdk, models, settings, agentDir, cliModel, stored }
 }) {
   const chosen = cliModel ? sdk.pi.resolveCliModel({ cliModel, modelRuntime: models }) : undefined, named = chosen?.model;
   const [provider, modelId] = [settings.getDefaultProvider(), settings.getDefaultModel()], notices = chosen?.warning ? [chosen.warning] : [];
-  const asked = named ? { provider: named.provider, modelId: named.id } : stored;
+  const asked = named ? { provider: named.provider, modelId: named.id } : stored, preferred = provider && modelId ? { provider, modelId } : undefined;
   const found = await sdk.findInitialModel({
-    scopedModels: [], isContinuing: asked !== undefined, ...(asked ? { sessionModel: asked } : {}), ...(provider && modelId ? { defaultProvider: provider, defaultModelId: modelId } : {}),
+    scopedModels: [], isContinuing: asked !== undefined, ...(asked ? { sessionModel: asked } : {}), ...(preferred ? { defaultProvider: preferred.provider, defaultModelId: preferred.modelId } : {}),
     defaultThinkingLevel: settings.getDefaultThinkingLevel(), modelThinkingLevels: settings.getAllModelThinkingLevels(), modelRuntime: models,
   });
-  const model = found.model, using = model ? `koa uses ${model.provider}/${model.id}.` : 'There is no other model.';
-  const choice = asked ?? (provider && modelId ? { provider, modelId } : undefined);
-  const wanted = cliModel && !named ? { provider: cliModel.includes('/') ? cliModel.split('/')[0] : undefined, name: cliModel } : choice && { provider: choice.provider, name: `${choice.provider}/${choice.modelId}` };
-  const missing = wanted && (cliModel && !named || !model || wanted.name !== `${model.provider}/${model.id}`);
-  if (wanted && missing) {
-    const reason = wanted.provider && !models.getProvider(wanted.provider) ? `its provider ${wanted.provider} is not registered. Check the packages in ${ownSettingsPath(agentDir)}`
-      : models.getModel(wanted.provider ?? '', wanted.name.slice((wanted.provider?.length ?? -1) + 1)) ? 'its provider has no credentials' : 'the model is unknown';
-    notices.push(`The model ${wanted.name} is not available: ${reason}. ${using}`);
+  const model = found.model, is = (ref: ModelRef) => model?.provider === ref.provider && model.id === ref.modelId;
+  const [, cliProvider, cliId = '', suffix] = /^([^/]+)\/(.+?)(?::([^:/]+))?$/.exec(cliModel ?? '') ?? [];
+  const cliRef = cliProvider ? { provider: cliProvider, modelId: isThinking(suffix) || !suffix ? cliId : `${cliId}:${suffix}` } : undefined;
+  const unnamed = cliModel && !named ? cliModel : undefined, wanted = unnamed ? cliRef : asked ?? preferred;
+  const missing = unnamed !== undefined || !model || !!wanted && !is(wanted);
+  if (missing && (unnamed || wanted)) {
+    const reason = wanted && !models.getProvider(wanted.provider) ? `its provider ${wanted.provider} is not registered. Check the packages in ${ownSettingsPath(agentDir)}`
+      : wanted && models.getModel(wanted.provider, wanted.modelId) ? 'its provider has no credentials' : 'the model is unknown';
+    notices.push(`The model ${unnamed ?? `${wanted?.provider}/${wanted?.modelId}`} is not available: ${reason}. ${model ? `koa uses ${model.provider}/${model.id}.` : 'There is no other model.'}`);
   } else if (!model) notices.push('No model is available. Log in to a provider first.');
-  return { model, named: named !== undefined, notices, thinkingLevel: chosen?.thinkingLevel, defaultLevel: found.thinkingLevel, wanted: choice && model && (choice.provider !== model.provider || choice.modelId !== model.id) ? choice : undefined };
+  return {
+    model, notices, defaultLevel: found.thinkingLevel, thinkingLevel: chosen?.thinkingLevel ?? (unnamed && isThinking(suffix) ? suffix : undefined), wanted: missing ? wanted : undefined,
+    // An extension can still register the provider.
+    settled: !missing,
+  };
 }
 
-export async function openSession(plan: Parameters<OpenSession>[0], parts: SessionParts): Promise<Session> {
+// The contract gets `running` soon.
+type Opened = Session & { readonly running: boolean };
+export async function openSession(plan: Parameters<OpenSession>[0], parts: SessionParts): Promise<Opened> {
   const { store, models, plugins, ui, agentDir, trusted } = plan, { sdk } = parts, facts = store.facts();
   const gates = createGates();
   const listeners = new Set<(event: SessionEvent) => void>();
@@ -220,7 +249,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     void work.then(done, failed).finally(() => waits.delete(failed));
   });
 
-  let session: Session;
+  let session: Opened;
   let bound: ReturnType<typeof plugins.bind> | undefined, warm: ReturnType<typeof cacheWarming> | undefined;
   const detach: (() => void)[] = [];
   let memory: Awaited<ReturnType<Memory>> | undefined, open: { harness: Harness; root?: Conversation; settle?(): Promise<void> } | undefined, failure: { error: unknown } | undefined;
@@ -245,7 +274,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     throw error;
   }
 
-  async function start(): Promise<Session> {
+  async function start(): Promise<Opened> {
     const settings = sdk.settings({ agentDir, cwd: facts.cwd, trusted }), plugin = plugins.bind({ id: facts.id, cwd: facts.cwd, ...(facts.parent ? { parent: facts.parent } : {}), ui, session: () => session });
     bound = plugin;
     const registry = createRegistry(), installed = [plugin, ...plan.installed ?? []];
@@ -271,7 +300,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       }
     };
     const { CacheWarmer } = await fromPi<{ CacheWarmer: CacheWarmerClass }>('core/cache-warmer.js');
-    warm = cacheWarming({ CacheWarmer, models, settings, decide: event => plugin.cacheWarming(event) });
+    warm = cacheWarming({ CacheWarmer, models: gates.models(models), settings, decide: event => plugin.cacheWarming(event) });
     const harness = await Harness.open(store.storage, {
       models: warm.models, registry, env: () => plan.env,
       settings: () => {
@@ -399,10 +428,17 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     };
 
     const goesOn = () => !stopped && !closing && lostToCompaction(current, idle) !== undefined;
+    // The model that the plugins know.
+    let told: Model<Api> | undefined;
+    const tellModel = (next: Model<Api>) => {
+      const previous = told;
+      told = next;
+      if (previous?.provider !== next.provider || previous.id !== next.id) emit([{ type: 'model_changed', model: next, previous }]);
+    };
     const want = (model: ModelRef | undefined, thinkingLevel?: string) => harness.commit(async tx => {
       const stored = await tx.doc(WantedDoc, root.id);
       delete stored.model; delete stored.thinkingLevel;
-      if (model) Object.assign(stored, { model, thinkingLevel });
+      if (model) Object.assign(stored, { model, ...(thinkingLevel === undefined ? {} : { thinkingLevel }) });
     }, context);
     // Marks an abort and places what append() left in the queue: durable does this only at the next run.
     const settle = async () => {
@@ -463,7 +499,19 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const place = async (draft: EntryDraft, requestId: string | undefined) => {
       const [added] = requestId !== undefined || draft.model && (resumed || doc.live().run) ? [] : await add([draft]);
       if (added !== undefined) return added;
-      const { entry, status } = await (await root.submit({ type: 'write', entry: draft, ...(requestId === undefined ? {} : { requestId }) }, context)).wait(context);
+      const submission = { type: 'write' as const, entry: draft, ...(requestId === undefined ? {} : { requestId }) };
+      // The next step of a run comes only after resume(), and that can wait for this write.
+      const id = resumed ? undefined : await harness.commit(async tx => {
+        const id = await root.admit(tx, submission), { items } = await tx.doc(InboxDoc, root.id), at = items.findIndex(item => item.id === id), item = items[at];
+        if (item?.mode !== 'write' || !isDraft(item.entry)) return id;
+        const { entry } = item;
+        items.splice(at, 1);
+        tx.placeSubmission(id, (await tx.appendEntry(root.id, entry)).id);
+        return id;
+      }, context);
+      const written = id === undefined ? await root.submit(submission, context) : await harness.submission(id, context);
+      if (!written) throw Error(`The entry ${draft.kind} is lost`);
+      const { entry, status } = await written.wait(context);
       if (entry === undefined) throw Error(`The entry ${draft.kind} is ${status}`);
       await settled();
       return entry;
@@ -558,10 +606,14 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       return sent ? admitNext(input, sent) : 'handled' as const;
     };
 
+    // A run that goes on, also after an open and before resume().
+    const running = () => ending || withheld || goesOn() || doc.live().run !== undefined;
+
     session = {
       store, harness, models, commands: [...plugin.commands, ...memory?.commands ?? []], prompts: files.templates, skills: files.skills,
+      get running() { return running(); },
       // From the answer of the plugins to a prompt, over the time that its entry is held for the index, to agent_settled.
-      get working() { return arriving.size > 0 || ending || withheld || goesOn() || doc.live().run !== undefined || doc.inbox().some(item => item.mode !== 'write'); },
+      get working() { return running() || arriving.size > 0 || doc.inbox().some(item => item.mode !== 'write'); },
       get queued() { return queued(); },
       get model() { return model(); },
       get thinking() { return thinking(); },
@@ -598,9 +650,8 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       },
       setModel: next => untilClosed((async () => {
         if (!await models.checkAuth(next.provider)) throw Error(`No API key for ${next.provider}/${next.id}`);
-        const previous = model();
         await configure(next, settings.getModelThinkingLevel(next.provider, next.id) ?? settings.getDefaultThinkingLevel() ?? thinking());
-        if (previous?.provider !== next.provider || previous.id !== next.id) emit([{ type: 'model_changed', model: next, previous }]);
+        tellModel(next);
         await want(undefined);
         settings.setDefaultModelAndProvider(next.provider, next.id);
         await settings.flush();
@@ -648,6 +699,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       resume() {
         if (resumed) return;
         resumed = true;
+        gates.start();
         harness.resume();
         void pump().catch(error => { if (!failure && !closing) ui.notify(errorText(error), 'error'); });
       },
@@ -655,16 +707,23 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       close: reason => closing ??= shut(reason, ABORTS[reason]),
     };
 
-    const wanted = await harness.snapshot(WantedDoc, root.id, context), ref = doc.agent().model;
-    const choice = await chooseModel({ sdk, models, settings, agentDir, cliModel: plan.model, stored: wanted?.model ?? ref }), next = choice.model;
-    for (const notice of choice.notices) ui.notify(notice, 'warning');
-    if (next) {
-      const kept = wanted?.model ? wanted.thinkingLevel : ref && thinking(), stored = isThinking(kept) && !choice.named ? kept : undefined, level = choice.thinkingLevel ?? stored ?? choice.defaultLevel;
-      if (choice.wanted) await want(choice.wanted, level);
-      if (ref?.provider !== next.provider || ref.modelId !== next.id || clampThinkingLevel(next, level) !== thinking()) await configure(next, level);
+    const choose = async (last: boolean): Promise<boolean> => {
+      const wanted = await harness.snapshot(WantedDoc, root.id, context), { model: ref, thinkingLevel } = doc.agent();
+      const choice = await chooseModel({ sdk, models, settings, agentDir, cliModel: plan.model, stored: wanted?.model ?? ref }), next = choice.model;
+      if (!last && !choice.settled) return false;
+      for (const notice of choice.notices) ui.notify(notice, 'warning');
+      if (!next) return true;
+      const kept = wanted?.model ? wanted.thinkingLevel : thinkingLevel, asked = choice.thinkingLevel ?? (isThinking(kept) ? kept : undefined), level = asked ?? choice.defaultLevel;
+      if (choice.wanted) await want(choice.wanted, asked);
+      if (ref?.provider !== next.provider || ref.modelId !== next.id || clampThinkingLevel(next, level) !== thinkingLevel) await configure(next, level);
       if (!choice.wanted && wanted?.model) await want(undefined);
-    }
+      if (last) tellModel(next);
+      return true;
+    };
+    const chosen = await choose(false);
+    told = model();
     await plugin.start(plan.reason);
+    if (!chosen) await choose(true);
     return session;
   }
 }

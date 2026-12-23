@@ -80,7 +80,8 @@ export type Usage = {
 export type BashResultMessage = Extract<AgentMessage, { role: 'bashExecution' }> & { topic?: string; sendId?: string };
 export type Session = {
   readonly store: Store; readonly harness: Harness; readonly models: ModelRuntime;
-  readonly working: boolean; readonly queued: readonly Input[]; readonly model: Model<Api> | undefined; readonly thinking: string; readonly levels: string[];
+  readonly working: boolean; readonly running: boolean;   // running: a run is open or goes on; without the queue and without arriving inputs
+  readonly queued: readonly Input[]; readonly model: Model<Api> | undefined; readonly thinking: string; readonly levels: string[];
   readonly commands: readonly Command[]; readonly prompts: readonly PromptTemplate[]; readonly skills: readonly Skill[];
   submit(input: Input): Promise<'accepted' | 'duplicate' | 'handled'>;   // compacts first when the session was idle for long; handled: a plugin took it, no entry comes
   withdraw(ids: readonly string[]): Promise<Input[]>;   // those that were still in the queue
@@ -102,7 +103,7 @@ export type OpenSession = (plan: {
   agentDir: string; trusted: boolean; ui: Dialogs; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
   env: ExecutionEnv; routed?: Extension[];             // of OpenEnv
   prompt: {
-    guidelines: string[]; sections?: Record<string, string>; contextFiles?: { path: string; content: string }[]; cwd?: string;
+    guidelines: string[]; sections?: Record<string, string>;
     context?(signal: AbortSignal): Promise<{ contextFiles: { path: string; content: string }[]; cwd: string } | undefined>;   // of a runtime: asked before the first model request, not at the open; a result is kept, undefined or a throw is asked again at the next request
   };
 }) => Promise<Session>;                                 // then subscribe(), then session.resume(), when all agents of the tree are open; never harness.resume()

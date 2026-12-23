@@ -240,7 +240,7 @@ test('without the context of the runtime a request has only the global files, an
   for (const request of requests.slice(0, 2)) {
     assert.match(shownText(request, 'project_context'), /Global rules/);
     assert.doesNotMatch(shownText(request, 'project_context'), /Rules of the/);
-    assert.ok(shownText(request, 'cwd').includes(at.cwd));
+    assert.ok(!sections(request).some(([key]) => key === 'cwd'));
   }
   for (const request of requests.slice(2)) {
     assert.match(shownText(request, 'project_context'), /Rules of the runtime/);

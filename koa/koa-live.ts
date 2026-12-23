@@ -90,7 +90,8 @@ export function liveEvents(sessionEntry: ToSessionEntry): { start(view: Conversa
       if (entry.type === 'compaction') endCompaction(entry, live);
       return;
     }
-    endRound();
+    // Before resume(), append() can write into a round.
+    if (message || !round?.calls.some(({ state }) => state !== 'done')) endRound();
     // append() writes a custom message without a run.
     if (message || live?.run) begin();
     if (message?.role !== 'assistant') { emit({ type: 'entry', entry }); return; }

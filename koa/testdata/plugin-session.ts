@@ -86,7 +86,8 @@ export async function openTestSession(plan: {
   session = {
     store,
     harness, models: plan.plugins.models, levels: [], commands: [...bound.commands, ...memory?.commands ?? []], prompts: plan.prompts ?? [], skills: plan.skills ?? [], queued: [], thinking: 'off',
-    get working() { const live: unknown = view.docs[LiveDoc.definition.kind]; return isRecord(live) && live.run !== undefined; },
+    get working() { return this.running; },
+    get running() { const live: unknown = view.docs[LiveDoc.definition.kind]; return isRecord(live) && live.run !== undefined; },
     get model() { return plan.plugins.models.getModel(plan.model.provider, plan.model.modelId); },
     async submit(input) {
       await conversation.submit({ type: 'input', content: input.type === 'user' ? input.text : input.content, whenBusy: input.mode === 'steer' ? 'steer' : 'followUp' }, context);
