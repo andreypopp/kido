@@ -43,6 +43,7 @@ export type ExecOptions = {
   onSpawn?: (child: ChildProcess, completion: Promise<ExecResult>) => void;
   argv: string[];
   cwd?: string;
+  requestEnv?: Record<string, string>;
   input?: Buffer;
   signal?: AbortSignal;
   onStdout?: (data: Buffer<ArrayBuffer>) => void;
@@ -63,7 +64,7 @@ export function runtimeExec(ko: string, runtime: string, opts: ExecOptions): Pro
     };
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     const send = (message: Api["ExecClient"]): boolean => stdin?.write(JSON.stringify(message) + "\n") ?? false;
-    send({ type: "exec", argv: opts.argv, ...(opts.cwd === undefined ? {} : { cwd: opts.cwd }), stdin: opts.input !== undefined });
+    send({ type: "exec", argv: opts.argv, ...(opts.cwd === undefined ? {} : { cwd: opts.cwd }), ...(opts.requestEnv === undefined ? {} : { env: opts.requestEnv }), stdin: opts.input !== undefined });
     const input = opts.input ?? Buffer.alloc(0);
     void (async () => {
       for (let at = 0; at < input.length && !stdin?.destroyed; at += EXEC_CHUNK) {
