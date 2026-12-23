@@ -57,8 +57,8 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     }
   };
   const imageDir = join(dir, "images");
-  mkdirSync(imageDir, { recursive: true, mode: 0o700 });
   const images = new Map<string, { ref: ImageRef; path: string; digest: string }>();
+  const rmImage = (path: string) => { try { rmSync(path, { recursive: true, force: true }); } catch (error) { report(error); } };
   const saveImages = (prefix: string, content: Content, previous: ImageRef[] = []): ImageRef[] => {
     const refs: ImageRef[] = [];
     if (typeof content !== "string") for (const block of content) {
@@ -68,9 +68,12 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       const old = images.get(id);
       if (old?.digest === digest) { refs.push(old.ref); continue; }
       const path = join(imageDir, id);
-      writeFileSync(path + ".tmp", bytes, { mode: 0o600 }); renameSync(path + ".tmp", path);
+      let saved = digest;
+      try { mkdirSync(imageDir, { recursive: true, mode: 0o700 }); writeFileSync(path + ".tmp", bytes, { mode: 0o600 }); renameSync(path + ".tmp", path); }
+      // Only a request for this image fails, and the next read of its item writes it again.
+      catch (error) { report(error); saved = ''; rmImage(path); }
       const ref: ImageRef = { id, revision: old ? old.ref.revision + 1 : 0, bytes: bytes.length, ...(imageInfo(bytes) ?? { mimeType: "application/octet-stream" }) };
-      images.set(id, { ref, path, digest }); refs.push(ref);
+      images.set(id, { ref, path, digest: saved }); refs.push(ref);
     }
     for (const ref of previous.slice(refs.length)) { const saved = images.get(ref.id); if (saved) rmSync(saved.path, { force: true }); images.delete(ref.id); }
     return refs;
@@ -778,7 +781,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       : body.kind === 'assistant' && (body.post ? !fact.final && !stored.has(body.post.call) : body.lifecycle === 'streaming' || body.blocks.length > 0 && !added.has(body.at)));
     const notices = old.filter(({ fact }) => fact.kind === 'notify' || fact.kind === 'command' && fact.final).sort((a, b) => a.fact.at - b.fact.at);
     const begun = same ? [...posts].filter(([, { started }]) => started !== undefined) : [];
-    if (!same) { images.clear(); rmSync(imageDir, { recursive: true, force: true }); mkdirSync(imageDir, { mode: 0o700 }); streaming = undefined; pendingTools.clear(); }
+    if (!same) { images.clear(); rmImage(imageDir); streaming = undefined; pendingTools.clear(); }
     epoch = mintId(); closeStage();
     if (bound) watchTopics(bound);
     bound = topics?.(); history = bound && newHistory(bound, historyMetrics);

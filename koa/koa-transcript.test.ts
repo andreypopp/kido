@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test, type TestContext } from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { JsonValue } from '@earendil-works/chord/json';
@@ -449,13 +449,13 @@ test('rank queries skip wide prefixes and archived gaps, including after a move'
 });
 
 test('a body that cannot be read refuses its page, and the transcript goes on', async t => {
-  const s = await session(t, {}, ...made(A), user(1, A, [{ type: 'image', data: 'eA==', mimeType: 'image/png' }]), ...stored(150, A, 2)), blocked = join(s.dir, 'images', '0.0.tmp');
+  const s = await session(t, {}, ...made(A), user(1, A, [{ type: 'image', data: 'eA==', mimeType: 'image/png' }]), ...stored(150, A, 2));
   await s.feed();
-  mkdirSync(blocked);
-  await assert.rejects(s.view.rowsPage(scope(A), 20), /EISDIR/);
+  const reading = t.mock.method(s.store, 'entries', async () => { throw Error('The disk is gone'); });
+  await assert.rejects(s.view.rowsPage(scope(A), 20), /disk is gone/);
   await s.add(user(200, A, 'After failure'));
   assert.equal((await shown(s, A)).at(-1), 'After failure');
-  rmSync(blocked, { recursive: true });
+  reading.mock.restore();
   const [first] = (await s.view.rowsPage(scope(A), 20)).change.rows; assert.ok(first.kind === 'user');
   assert.equal(first.images.length, 1);
 });

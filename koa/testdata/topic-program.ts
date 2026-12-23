@@ -22,9 +22,9 @@ export async function topicsOf(app: App, text: string): Promise<(string | undefi
 }
 // A switch to the open session does nothing, so this goes through a new one.
 export async function reopen(app: App) {
-  const { sessionId, sessionFile } = state(app); assert.ok(sessionFile);
+  const { sessionId, sessionFile } = state(app), leaving = app.count(); assert.ok(sessionFile);
   assert.equal((await app.call('sessionsNew')).status, 200);
-  await app.until(ofType('state', record => record.sessionId !== sessionId && record.life.type === 'ready'), app.count() - 1);
+  await app.until(ofType('state', record => record.sessionId !== sessionId && record.life.type === 'ready'), leaving);
   const cursor = app.count();
   assert.deepEqual(await (await app.call('sessionsSwitch', { path: sessionFile })).json(), { cancelled: false });
   const ready = await app.until(ofType('state', record => record.sessionId === sessionId && record.life.type === 'ready'), cursor);

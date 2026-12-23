@@ -7,7 +7,7 @@ import { copyJson } from '@earendil-works/chord/json';
 import { transcript } from "./koa-transcript.ts";
 import { appendBashOutput, attachmentsOf } from "./koa-item.ts";
 import { attachments } from "./koa-attach.ts";
-import type { StoredEntry, Dialogs, Edit, IndexChange, Input, Session, SessionEvent, Usage } from './koa-contract.ts';
+import type { Dialogs, Edit, IndexChange, Input, Session, SessionEvent, Store, StoredEntry, Usage } from './koa-contract.ts';
 import { later } from "./koa-timer.ts";
 import { cleanLine, errorText, replaceControlCharacters, utf8Prefix, contentText } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
@@ -23,7 +23,10 @@ type Root = { value: "idle" | "working" | "done" | "error"; message: string };
 export type Own = Omit<StateData, "agents" | "edit" | "pathEditor" | "jobs">;
 type Turn = NonNullable<StateData['turn']>;
 type RowsChange = Extract<IndexChange, { type: 'rows' }>;
-type Bound = { session: Session; edits: Promise<unknown>; stop(): void; held?: (RowsChange | SessionEvent)[]; kept: RowsChange[]; applied: number; placed?: boolean; continues: boolean; loaded: ReadonlySet<string | undefined> };
+// A store whose rows the view shows; attach() adds its session. missed: the newest change before the session's events came, so with no entry event.
+type Shown = { store: Store; session?: Session; ready?: true; edits: Promise<unknown>; loading?: Promise<void>; stops: (() => void)[]; held?: (RowsChange | SessionEvent)[]; kept: RowsChange[]; applied: number; missed: number; placed?: boolean; continues: boolean; loaded: ReadonlySet<string | undefined> };
+type Bound = Shown & { session: Session };
+const isBound = (owner: Shown | undefined): owner is Bound => owner?.session !== undefined;
 type TopicResult = { type: 'changed' | 'unchanged' | 'unknown' } | { type: 'refused'; reason: 'same' | 'stale' | 'row' };
 
 export type TopicModels = { small: Small | undefined; warning(error: unknown): void; namingDeadlineMs: number };
@@ -55,7 +58,7 @@ const sidebarLine = (text: string): string => markdownLine(text.replace(/^(?:[^\
 const seenEdit = (edit: SeenEdit): Edit => ({ type: SEEN, data: edit });
 
 export function createView(options: ViewOptions) {
-  let topics = noTopics(), bound: Bound | undefined;
+  let topics = noTopics(), bound: Shown | undefined;
   let published = new Map<TopicId, number>(), actual = new Map<TopicId, number>(), unreadTimer: ReturnType<typeof later> | undefined;
   const clearUnread = () => { clearTimeout(unreadTimer); unreadTimer = undefined; published.clear(); actual.clear(); };
   const syncUnread = () => {
@@ -79,7 +82,7 @@ export function createView(options: ViewOptions) {
   };
   // The prompts that koa sent, not those of an extension. session.queued drops an input before its entry comes: here it stays until its row can take its place.
   let queue: { input: Extract<Input, { type: 'user' }>; at: number }[] = [];
-  const setQueue = (owner: Bound, inputs: readonly Input[]) => {
+  const setQueue = (owner: Shown, inputs: readonly Input[]) => {
     const since = new Map(queue.map(({ input, at }) => [input.id, at]));
     queue = inputs.flatMap(input => input.type === 'user' && input.sendId !== undefined && !owner.loaded.has(input.sendId) ? [{ input, at: since.get(input.id) ?? Date.now() }] : []);
   };
@@ -125,7 +128,7 @@ export function createView(options: ViewOptions) {
   const setLife = (next: Life) => { if (life.type !== 'reloading') life = next; };
   let closed = false;
   const stopping = () => closed || options.closed();
-  const current = (owner: Bound) => bound === owner && !stopping();
+  const current = (owner: Shown) => bound === owner && !stopping();
   const state: Omit<Own, "life" | "queue"> = { bash: [], get compaction() { return compaction ? "running" : "idle"; }, get turn() { return agentTurn ?? compaction?.turn; }, aborted: false, name: options.name ?? "", levels: [], cwd: options.cwd, home: options.home, dialogs: [], statuses: {} };
   const own = (): Own => ({ ...state, queue: queueView(), life });
   let root: Root = { value: "idle", message: "" };
@@ -135,14 +138,14 @@ export function createView(options: ViewOptions) {
     const next = options.compose(own());
     return 'topics' in next ? { ...next, turn: next.turn && { ...next.turn, topics: agentTurn ? [...feed.turnTopicIds(next.turn.from)] : [] } } : next;
   };
-  // From the detach of a switch to the rows of the next session, a page keeps this state of the old session, with its rows and its unread.
-  let kept: ReturnType<typeof composed> | undefined;
+  // From a detach to the rows of the next session, a page keeps this state, with its rows and its unread. old: not of a store that failed to open.
+  let kept: { state: ReturnType<typeof composed>; old: boolean } | undefined;
   const publish = (dialogsChanged = false) => {
     turnPublishPending = false; clearTimeout(bashTimer); bashTimer = undefined;
     if (options.root && !kept) syncUnread();
     options.changed();
     if ((kept ? life.type !== 'reloading' : life.type === 'starting') && !dialogsChanged) return;
-    feed.state(kept ? { ...kept, life, dialogs: state.dialogs } : composed());
+    feed.state(kept ? { ...kept.state, life, dialogs: state.dialogs } : composed());
   };
   const notices: (() => void)[] = [];
   const notify = (message: string, level: 'info' | 'warning' | 'error') => {
@@ -155,13 +158,17 @@ export function createView(options: ViewOptions) {
   };
   const background = (work: Promise<unknown>) => { void work.catch(error => { if (!stopping()) process.stderr.write(`koa: ${errorText(error)}\n`); }); };
   const follow = (owner: Bound, work: Promise<unknown>) => background(work.catch(error => { if (current(owner)) throw error; }));
-  const locked = <T>(run: (owner: Bound) => Promise<T>, owner = bound): Promise<T> => {
-    const next = (owner?.edits ?? Promise.resolve()).then(() => {
-      if (!owner || !current(owner)) throw refuse('pi session changed', { kind: 'stale' });
+  const inTurn = <O extends Shown, T>(owner: O, run: (owner: O) => Promise<T>): Promise<T> => {
+    const next = owner.edits.then(() => {
+      if (!current(owner)) throw refuse('pi session changed', { kind: 'stale' });
       return run(owner);
     });
-    if (owner) owner.edits = next.catch(() => undefined);
+    owner.edits = next.catch(() => undefined);
     return next;
+  };
+  const locked = async <T>(run: (owner: Bound) => Promise<T>, owner = bound): Promise<T> => {
+    if (!isBound(owner)) throw refuse('pi session changed', { kind: 'stale' });
+    return inTurn(owner, run);
   };
   const commit = async (owner: Bound, edits: readonly TopicEdit[], others: readonly Edit[] = []) => {
     for (const { topic, change } of edits) if (change.type === 'merge' || change.type === 'dropped' || change.type === 'name' && change.by === 'user') { naming.get(topic)?.abort(); naming.delete(topic); }
@@ -212,17 +219,19 @@ export function createView(options: ViewOptions) {
   const dropBash = () => { state.bash = []; };
   const fail = (error: unknown) => {
     cancelTopicModels(); cancelDialogs();
-    const message = errorText(error);
+    const message = errorText(error), known = life.type === 'failed' && life.message === message;
     setLife({ type: "failed", at: Date.now(), message });
-    if (kept) { kept = undefined; clearUnread(); feed.clear(); }
+    const { old } = kept ?? {};
+    kept = undefined;
+    if (old) { topics = noTopics(); clearUnread(); feed.clear(); }
     agentTurn = compaction = undefined; state.statuses = {}; dropBash();
-    process.stderr.write(`koa: ${message}\n`);
+    if (!known) process.stderr.write(`koa: ${message}\n`);
     status("clear", lastText); publish(true);
     for (const run of notices.splice(0)) run();
   };
   const contextOf = ({ tokens, window }: Pick<Usage, 'tokens' | 'window'>): Own['context'] => window > 0 ? { tokens, window, percent: tokens === null ? null : tokens / window * 100 } : undefined;
   const sessionStats = async (): Promise<SessionStats> => {
-    if (!bound) throw Error('the agent is not started');
+    if (!isBound(bound)) throw Error('the agent is not started');
     const { session } = bound, { id, file } = session.store.facts();
     const [{ cost, total, ...context }, messages] = await Promise.all([session.usage(), session.counts()]), usage = contextOf(context);
     return { sessionFile: file, sessionId: id, userMessages: messages.user, assistantMessages: messages.assistant, toolCalls: messages.toolCalls, toolResults: messages.toolResults, totalMessages: messages.total, tokens: total, cost,
@@ -312,13 +321,13 @@ export function createView(options: ViewOptions) {
       await locked(async () => { if (!messageTopic(topics, entry)) await placeFallback(); }, owner);
     } finally { choosing.delete(controller); }
   };
-  const applyChange = (owner: Bound, change: RowsChange, items = change.items) => {
+  const applyChange = (owner: Shown, change: RowsChange, items = change.items) => {
     feed.change(items, () => {
       if (!options.root) return;
-      applyTopics(topics, change); nameSession(topics, owner.session.store.facts());
+      applyTopics(topics, change); nameSession(topics, owner.store.facts());
     });
   };
-  const applyThrough = (owner: Bound, entry: number) => {
+  const applyThrough = (owner: Shown, entry: number) => {
     while (owner.applied < entry) {
       const change = owner.kept.shift();
       if (!change) return;
@@ -327,10 +336,10 @@ export function createView(options: ViewOptions) {
       owner.placed ||= change.topics.length > 0 || change.items.some(item => item.topic);
     }
   };
-  const entered = (owner: Bound, { entry, live }: Extract<SessionEvent, { type: 'entry' }>) => {
-    const id = Number(entry.id), message = entry.type === 'message' ? entry.message : undefined;
+  const place = (owner: Shown, entry: StoredEntry, live?: Extract<SessionEvent, { type: 'entry' }>['live']) => {
+    const id = Number(entry.id);
     applyThrough(owner, id);
-    if (message?.role === 'user') queue = queue.filter(({ input }) => input.sendId !== entry.input?.sendId);
+    if (entry.type === 'message' && entry.message.role === 'user') queue = queue.filter(({ input }) => input.sendId !== entry.input?.sendId);
     for (const item of feed.entry(entry, live)) {
       say(itemLine(item));
       if (item.kind !== 'bash') continue;
@@ -338,6 +347,10 @@ export function createView(options: ViewOptions) {
       publish();
     }
     if (owner.placed && id >= owner.applied) { owner.placed = false; publish(); }
+  };
+  const entered = (owner: Bound, { entry, live }: Extract<SessionEvent, { type: 'entry' }>) => {
+    const id = Number(entry.id), message = entry.type === 'message' ? entry.message : undefined;
+    place(owner, entry, live);
     if (message?.role === 'user') {
       attached.consume(attachmentsOf(entry.input?.attachments).map(file => file.id), 'used');
       const topic = inputTopic(entry.input?.topic), text = entry.input?.text ?? contentText(message.content);
@@ -412,18 +425,21 @@ export function createView(options: ViewOptions) {
       case "turn_end": sampleContext(owner); break;
     }
   };
-  const receive = (owner: Bound, received: IndexChange | SessionEvent) => {
+  const receive = (owner: Shown, received: IndexChange | SessionEvent) => {
     if (!current(owner) || life.type === "failed") return;
     if (received.type === 'rebuilt') {
       for (const change of [...owner.kept, ...owner.held ?? []]) if (change.type === 'rows') owner.applied = Math.max(owner.applied, change.entry);
       owner.kept = []; owner.held = (owner.held ?? []).filter(event => event.type !== 'rows');
-      locked(() => load(owner), owner).catch(error => { if (current(owner)) fail(error); });
-    } else if (owner.held) owner.held.push(received);
+      reload(owner).catch(error => { if (current(owner)) fail(error); });
+      return;
+    }
+    if (received.type === 'rows' && !owner.session) owner.missed = received.entry;
+    if (owner.held) owner.held.push(received);
     else if (received.type === 'rows') owner.kept.push(received);
-    else dispatch(owner, received);
+    else if (isBound(owner)) dispatch(owner, received);
   };
-  const load = async (owner: Bound) => {
-    const { store } = owner.session, held = owner.held;
+  const load = async (owner: Shown) => {
+    const { store, held } = owner;
     const superseded = () => !current(owner) || owner.held !== held;
     const [items, rows] = await Promise.all([store.items(), store.topics()]);
     if (superseded()) return;
@@ -432,10 +448,11 @@ export function createView(options: ViewOptions) {
     setQueue(owner, queue.map(({ input }) => input));
     const loading = feed.load(store, items, store.facts().id);
     // The feed has the new rows now, and it can publish before the load ends.
-    const from = (owner.session.running ? feed.openTurn()?.from : undefined) ?? feed.items().length;
+    const from = (owner.session?.running ? feed.openTurn()?.from : undefined) ?? feed.items().length;
     if (agentTurn) agentTurn = { ...agentTurn, from };
     if (compaction) compaction.turn = { ...compaction.turn, from };
-    if (kept) { kept = undefined; clearUnread(); publish(true); }
+    if (kept) { kept = undefined; clearUnread(); }
+    if (!owner.ready) publish(true);
     await loading;
     if (superseded()) return;
     lastText = '';
@@ -446,45 +463,72 @@ export function createView(options: ViewOptions) {
     }
     status(root.value, lastText);
     for (const { entry, until = entry } of items) owner.applied = Math.max(owner.applied, until);
-    owner.held = undefined; owner.placed = false;
+    owner.placed = false;
+    await settle(owner, held);
+  };
+  // Applies what came since the rows were read.
+  const settle = async (owner: Shown, held = owner.held) => {
+    const entries = owner.missed > owner.applied ? await owner.store.since(owner.applied) : [];
+    if (!current(owner) || owner.held !== held) return;
+    owner.held = undefined;
     // items() and topics() are two reads: the topics can be older than the rows.
     const later = (held ?? []).filter(received => {
       if (received.type !== 'rows' || received.entry > owner.applied) return true;
       applyChange(owner, received, []);
       return false;
     });
-    if (life.type === 'ready') publish();
-    for (const received of later) receive(owner, received);
+    for (const received of later) if (received.type === 'rows' && received.entry <= owner.missed) receive(owner, received);
+    for (const entry of entries) if (Number(entry.id) <= owner.missed) place(owner, entry);
+    if (owner.ready || entries.length || later.length) publish(true);
+    for (const received of later) if (received.type !== 'rows' || received.entry > owner.missed) receive(owner, received);
+    for (const run of notices.splice(0)) run();
   };
+  const reload = (owner: Shown): Promise<void> => owner.loading = inTurn(owner, load);
+  // A rebuilt index starts another load.
+  const loaded = async (owner: Shown): Promise<void> => {
+    try { for (let one: Promise<void> | undefined; one !== owner.loading;) await (one = owner.loading); }
+    catch (error) { if (current(owner)) throw error; }
+  };
+  const stopEvents = () => { for (const stop of bound?.stops ?? []) stop(); };
   const detach = () => {
-    bound?.stop(); bound = undefined;
+    const opening = bound && !bound.ready;
+    stopEvents(); bound = undefined;
     cancelTopicModels(); cancelDialogs(); sessionStop.abort(); sessionStop = new AbortController();
     options.cancelEditor(); attached.reset();
     if (life.type === 'reloading') { status("idle", ""); return; }
-    if (life.type === 'switching') kept ??= composed();
-    else { kept = undefined; clearUnread(); feed.clear(); }
+    if (opening || life.type === 'switching') kept ??= { state: composed(), old: !opening };
+    // The rows of a store that did not open stay, for fail().
+    if (opening) { agentTurn = compaction = undefined; queue = []; status("idle", ""); return; }
+    if (life.type !== 'switching') { kept = undefined; clearUnread(); feed.clear(); }
     topics = noTopics(); queue = [];
     state.aborted = false; delete state.editor; delete state.context; delete state.model; delete state.thinking; state.levels = [];
     dropBash();
     agentTurn = compaction = undefined; outcome = "done"; lastText = ""; state.statuses = {};
     status("idle", ""); publish(true);
   };
-  const attach = async (session: Session): Promise<void> => {
+  const open = (store: Store): Shown => {
     if (bound) detach();
-    const stops: (() => void)[] = [];
-    const owner: Bound = { session, edits: Promise.resolve(), stop() { for (const stop of stops) stop(); }, held: [], kept: [], applied: 0, continues: session.running, loaded: new Set() };
+    if (kept) kept.old = true;
+    const owner: Shown = { store, edits: Promise.resolve(), stops: [], held: [], kept: [], applied: 0, missed: 0, continues: false, loaded: new Set() };
     bound = owner;
-    stops.push(session.store.follow(change => { receive(owner, change); }), session.subscribe(event => { receive(owner, event); }));
-    const { id, cwd, file, name } = session.store.facts();
-    state.sessionId = id; state.cwd = cwd; state.sessionFile = file; readModel(session); nameAgent(name);
-    setQueue(owner, session.queued);
-    if (!kept) publish(true);
-    await locked(() => load(owner), owner).catch(error => { if (current(owner)) throw error; });
+    owner.stops.push(store.follow(change => { receive(owner, change); }));
+    const { id, cwd, file, name } = store.facts();
+    state.sessionId = id; state.cwd = cwd; state.sessionFile = file; nameAgent(name);
+    void reload(owner).catch(() => {});
+    return owner;
+  };
+  const show = (store: Store): Promise<void> => loaded(open(store));
+  const attach = async (session: Session): Promise<void> => {
+    const { store } = session, owner: Bound = Object.assign(bound?.store === store && !bound.session ? bound : open(store), { session });
+    owner.continues = session.running;
+    owner.stops.push(session.subscribe(event => { receive(owner, event); }));
+    readModel(session); nameAgent(store.facts().name); setQueue(owner, session.queued);
+    if (!owner.held) { owner.held = []; owner.loading = inTurn(owner, () => settle(owner)); }
+    await loaded(owner);
     if (!current(owner)) return;
     if (session.working) startTurn(owner);
-    setLife({ type: "ready" });
+    owner.ready = true; setLife({ type: "ready" });
     options.title(own()); sampleContext(owner); publish();
-    for (const run of notices.splice(0)) run();
   };
   const removeDialog = (id: string, answer: DialogAnswer = { type: 'cancelled' }) => {
     clearTimeout(dialogTimers.get(id)); dialogTimers.delete(id);
@@ -515,7 +559,7 @@ export function createView(options: ViewOptions) {
   });
   const setModel = async (model: Parameters<Session["setModel"]>[0]) => {
     const owner = bound;
-    if (!owner) throw Error('the agent is not started');
+    if (!isBound(owner)) throw Error('the agent is not started');
     await owner.session.setModel(model);
     if (current(owner)) { readModel(owner.session); publish(); }
   };
@@ -533,7 +577,7 @@ export function createView(options: ViewOptions) {
   };
   const notice = (owner: Bound, topic: TopicId, name: string, text: string) => follow(owner, owner.session.append('koa.topic-notice', { topic }, `[topic ${topic}: ${name}] ${text}`, false));
   return {
-    feed, attached, state, hooks, own, attach, detach,
+    feed, attached, state, hooks, own, show, attach, detach,
     unreadCounts: (): ReadonlyMap<TopicId, number> => published,
     acceptSeen: (report: SeenTime[]): Promise<void> => locked(async owner => {
       const newest = feed.newestPosts(), accepted = new Map<TopicId, number>();
@@ -565,7 +609,7 @@ export function createView(options: ViewOptions) {
     workStarted: (topic: TopicId): Promise<void> => locked(async owner => { await commit(owner, restored(resolveTopic(topics, topic))); }),
     async jobTopic(command: string, assign: (topic: TopicId) => void): Promise<TopicId | undefined> {
       const owner = bound, ids = feed.turnTopicIds(), fallback = ids[0] ?? firstTopic(topics);
-      if (!owner || !fallback) return;
+      if (!isBound(owner) || !fallback) return;
       const config = options.root?.(), small = config?.small;
       await locked(async () => { await commit(owner, restored(fallback)); }, owner);
       if (ids.length > 1 && small && current(owner)) {
@@ -594,7 +638,7 @@ export function createView(options: ViewOptions) {
     },
     async annotatePost(call: string, answer: Promise<unknown>): Promise<void> {
       const owner = bound, annotations = await answer;
-      if (!Array.isArray(annotations) || !annotations.length || !owner || !current(owner)) return;
+      if (!Array.isArray(annotations) || !annotations.length || !isBound(owner) || !current(owner)) return;
       await locked(async () => { if (postMessage(topics, call)) await commit(owner, [], [{ type: POST_ANNOTATIONS, data: copyJson({ call, annotations }) }]); }, owner);
     },
     prepareCommand: (topic: TopicId, command: string): Promise<void> => locked(async owner => {
@@ -610,7 +654,7 @@ export function createView(options: ViewOptions) {
           if (!running) return 'missing';
           running.phase = 'cancelling'; publish(); options.abortCommand(); return 'done';
         }
-        case 'turn': await bound?.session.abort(); return 'done';
+        case 'turn': await bound?.session?.abort(); return 'done';
       }
     },
     nameTopic: (id: TopicId, name: TopicName): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
@@ -680,6 +724,6 @@ export function createView(options: ViewOptions) {
       bashTimer ??= later(() => { publish(); }, FLUSH_MS);
     },
     publish, status, background, running, cancelDialogs, removeDialog, finishCompaction, fail, sessionStats, setModel, announce, serial,
-    close: () => { closed = true; bound?.stop(); clearUnread(); cancelTopicModels(); cancelDialogs(); sessionStop.abort(); clearTimeout(bashTimer); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },
+    close: () => { closed = true; stopEvents(); clearUnread(); cancelTopicModels(); cancelDialogs(); sessionStop.abort(); clearTimeout(bashTimer); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },
   };
 }

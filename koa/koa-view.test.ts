@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test, type Mock, type TestContext } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { fauxAssistantMessage, fauxToolCall, type AssistantMessage } from '@earendil-works/pi-ai';
 import { defineExtension, defineTool, type EntryDraft } from '@earendil-works/pi-durable';
@@ -11,7 +14,7 @@ import { captureFeed } from './koa-feed-fixture.ts';
 import type { RowFeedRecord } from './koa-records.ts';
 import { resolveSelection } from './page/topics.ts';
 import { gate, prompt, sessionFixture, type FixtureReply } from './koa-session-fixture.ts';
-import { bashDraft, customDraft, messageDraft } from './koa-store.ts';
+import { bashDraft, customDraft, messageDraft, openStore } from './koa-store.ts';
 import { allTopics, loadTopics, messageTopic, seenAt, topicSnapshot, MESSAGE, TOPIC, type Small } from './koa-topics.ts';
 import { compactionDraft, piDraft, storeFixture } from './koa-transcript-fixture.ts';
 import { createView, type Own, type ViewOptions } from './koa-view.ts';
@@ -99,7 +102,7 @@ const small = () => {
 };
 const unread = (view: View, topic: string) => view.feed.unreadTopics().find(row => row.topic === topic)?.count ?? 0;
 const kinds = (view: View) => view.feed.items().flatMap(item => item.kind === 'retopic' ? [] : [item.kind]);
-async function sameAsNewLoad(view: View, { store }: Fake): Promise<void> {
+async function sameAsNewLoad(view: View, { store }: { store: Store }): Promise<void> {
   const topics = loadTopics(await store.items(), await store.topics(), store.facts()), read = (of: typeof topics) => ({ snapshot: topicSnapshot(of), all: allTopics(of), seen: allTopics(of).map(row => seenAt(of, row.id)) });
   assert.deepEqual(read(view.topics), read(topics));
 }
@@ -782,6 +785,143 @@ test('koa can end in a switch, before the next session and in its load', async t
     view.close(); two.read(); await attaching;
     assert.deepEqual(sent(), [['one switching'], ['one switching']]);
   }
+});
+// What an exit in this state leaves in the file. Each call of open() gives a store of its own copy, and the session of it later.
+async function stored(t: TestContext, state: 'whole' | 'answer' | 'tool' | 'queue') {
+  const reply = gate(fauxAssistantMessage('Cut')), inTool = Promise.withResolvers<void>();
+  const hold = defineExtension({ name: 'test.hold', tools: [defineTool({ name: 'hold', description: 'hold', parameters: obj({}), execute: async (_args, _api, { abortSignal }) => {
+    inTool.resolve(); await new Promise(done => { abortSignal?.addEventListener('abort', done, { once: true }); }); return { output: [] };
+  } })] });
+  const from = await sessionFixture(t, { extensions: [hold], replies: [fauxAssistantMessage('One'), state === 'tool' ? fauxAssistantMessage(fauxToolCall('hold', {}), { stopReason: 'toolUse' }) : reply.reply] });
+  await from.session.commit([{ type: TOPIC, data: { topic: A ?? null, change: { type: 'made' } } }]);
+  await from.session.submit(prompt('first', 'first', { topic: A, sendId: 'first' })); await from.until(event => event.type === 'agent_settled');
+  if (state !== 'whole') { await from.session.submit(prompt('second', 'second', { topic: A, sendId: 'second' })); await (state === 'tool' ? inTool.promise : reply.entered); }
+  if (state === 'queue') await from.session.submit(prompt('third', 'third', { topic: A, sendId: 'third', mode: 'followUp' }));
+  let copies = 0;
+  return async () => {
+    const file = join(from.dir, `${++copies}.sqlite`); for (const part of ['', '-wal']) await copyFile(from.file + part, file + part);
+    const store = await openStore(file); if ('type' in store) throw Error('The file is in use');
+    const { follow } = store, following = t.mock.method(store, 'follow', follow);
+    return { store, rebuilt: () => { following.mock.calls[0].arguments[0]({ type: 'rebuilt', epoch: store.epoch() }); },
+      open: () => sessionFixture(t, { extensions: [hold], waits: true, plan: { store }, replies: [fauxAssistantMessage('Next'), fauxAssistantMessage('Last')] }) };
+  };
+}
+async function shownPages(t: TestContext, view: View) {
+  const open = async (feed: 'openEvents' | 'openRows') => { const records = await captureFeed<RowFeedRecord>({ open: view.feed[feed] }, JSON.parse); t.after(records.close); return records; };
+  const pages = [await open('openEvents'), await open('openRows')] as const, start = pages.map(records => records().length);
+  return { states: () => pages[0]().slice(start[0]).flatMap(record => record.type === 'state' && 'topics' in record ? [record] : []), resets: () => pages[1]().slice(start[1]).filter(({ type }) => type === 'reset').length };
+}
+const whole = (view: View) => ({ life: view.life.type, turn: view.state.turn?.from, queue: view.own().queue.followUp.map(({ id }) => id), topics: view.topicsState().topics.map(({ id }) => id), statuses: view.root.value,
+  items: view.feed.items().filter(({ kind }) => kind !== 'notify').map(({ kind, topic, final, error, role, stored }) => ({ kind, topic, final, error, role, stored })) });
+for (const state of ['whole', 'answer', 'tool', 'queue'] as const) for (const change of ['nothing', 'a rebuilt index', 'entries']) test(`a shown store that gets its session equals an attach alone: ${state}, ${change} between`, async t => {
+  const rebuild = change === 'a rebuilt index';
+  const copy = await stored(t, state), one = await copy(), two = await copy(), { view } = createTestView(t), { view: alone } = createTestView(t), page = await shownPages(t, view);
+  await view.show(one.store);
+  const [first] = page.states(); assert.ok(first);
+  assert.deepEqual([page.states().length, page.resets(), first.life.type, first.sessionId, first.topics.map(({ id }) => id), first.turn], [1, 1, 'starting', 'session-1', [A], undefined]);
+  await assert.rejects(view.nameTopic(A ?? assert.fail(), parseTopicName('No') ?? assert.fail()), /session changed/);
+  view.hooks.ui.notify('Before the session', 'info'); alone.hooks.ui.notify('Before the session', 'info');
+  const opened = await one.open();
+  const other = await two.open();
+  if (rebuild) one.rebuilt();
+  if (change === 'entries') for (const { session } of [opened, other]) {
+    await session.recordCommand({ ...command('between'), topic: B });
+    await session.append('test.note', null, 'A note');
+    await session.commit([{ type: TOPIC, data: { topic: A ?? null, change: { type: 'name', name: 'Named', by: 'user' } } }]);
+  }
+  await view.attach(opened.session);
+  assert.equal(page.resets(), rebuild ? 2 : 1);
+  assert.equal(view.feed.items().filter(({ kind }) => kind === 'notify').length, 1);
+  await alone.attach(other.session);
+  assert.deepEqual([view.state.turn?.from, view.own().queue.followUp.map(({ id }) => id)], [state === 'whole' ? undefined : 2, state === 'queue' ? ['third'] : []]);
+  assert.deepEqual(whole(view), whole(alone));
+  assert.deepEqual(await pageRows(view), await pageRows(alone));
+  for (const { session } of [opened, other]) session.resume();
+  if (state !== 'whole') await Promise.all([opened, other].map(({ until }) => until(event => event.type === 'agent_settled')));
+  await drained(view); await drained(alone);
+  assert.deepEqual(whole(view), whole(alone));
+  assert.deepEqual(await pageRows(view), await pageRows(alone));
+  await sameAsNewLoad(view, one);
+  assert.equal(page.resets(), rebuild ? 2 : 1);
+});
+test('a session, a detach or a second store can come while the rows of a shown store load', async t => {
+  const copy = await stored(t, 'answer');
+  for (const next of ['attach', 'store', 'detach'] as const) {
+    const one = await copy(), two = await copy(), { items } = one.store, read = Promise.withResolvers<void>(), { view } = createTestView(t), page = await shownPages(t, view);
+    t.mock.method(one.store, 'items', async () => { const rows = await items(); await read.promise; return rows; });
+    const showing = view.show(one.store);
+    if (next === 'detach') view.detach();
+    const { store, open } = next === 'attach' ? one : two, showed = next === 'attach' ? undefined : view.show(store), opened = await open(), attaching = view.attach(opened.session);
+    read.resolve(); await Promise.all([showing, showed, attaching]);
+    const { view: alone } = createTestView(t); await alone.attach(opened.session);
+    assert.deepEqual([whole(view), await pageRows(view)], [whole(alone), await pageRows(alone)], next);
+    if (next !== 'detach') assert.equal(page.resets(), 1, next);
+  }
+});
+test('a store that is shown but does not open keeps its rows, and another show replaces them', async t => {
+  const copy = await stored(t, 'whole');
+  for (const life of ['starting', 'switching'] as const) {
+    const [old, one, two] = [await copy(), await copy(), await copy()], { view } = createTestView(t);
+    if (life === 'switching') { await view.attach((await old.open()).session); view.life = { type: life }; view.detach(); }
+    const page = await shownPages(t, view);
+    await view.show(one.store);
+    assert.deepEqual([page.resets(), page.states().map(({ life }) => life.type)], [1, [life]]);
+    view.detach(); await one.store.storage.close(BACKGROUND_CONTEXT); view.fail(Error('The session cannot open'));
+    const failed = page.states().at(-1); assert.ok(failed);
+    assert.deepEqual([failed.life.type, failed.topics.map(({ id }) => id), view.feed.items().map(({ kind }) => kind), page.resets()], ['failed', [A], ['user', 'assistant'], 1]);
+    view.life = { type: 'starting' }; view.detach();
+    assert.deepEqual(view.feed.items(), []);
+    await view.show(two.store);
+    assert.deepEqual(view.feed.items().map(({ kind }) => kind), ['user', 'assistant']);
+  }
+});
+test('a detach ends when no directory can be made, and only the images are missing until there is space again', async t => {
+  const fake = await fakeSession(t, made(A), piDraft({ role: 'user', content: [{ type: 'image', data: 'eA==', mimeType: 'image/png' }], timestamp: 1 }, { topic: A })), { view } = createTestView(t);
+  const dir = view.state.home, written: string[] = [];
+  t.mock.method(process.stderr, 'write', (text: string) => { written.push(text); return true; });
+  const image = async () => { await view.feed.historyEntries('all'); return view.feed.imageFile('0.0', { epoch: view.feed.epoch, revision: 0 }); };
+  await view.attach(fake.session);
+  assert.equal((await image()).size, 1);
+  rmSync(dir, { recursive: true }); writeFileSync(dir, '');
+  view.life = { type: 'picking' }; view.detach();
+  assert.deepEqual([view.feed.items(), view.state.dialogs, [...allTopics(view.topics)]], [[], [], []]);
+  written.length = 0;
+  for (const text of ['The disk is full', 'The disk is full', 'Another reason']) view.fail(Error(text));
+  assert.deepEqual(written, ['koa: The disk is full\n', 'koa: Another reason\n']);
+  view.life = { type: 'starting' };
+  await view.show(fake.store); await view.attach(fake.session);
+  assert.equal(view.life.type, 'ready');
+  await assert.rejects(image());
+  rmSync(dir); view.life = { type: 'picking' }; view.detach();
+  await view.show(fake.store); await view.attach(fake.session);
+  assert.equal((await image()).size, 1);
+});
+test('a switch between a shown store and its session gives the page only whole sessions', async t => {
+  const copy = await stored(t, 'whole');
+  for (const life of ['starting', 'switching'] as const) for (const fails of [false, true]) {
+    const [one, two] = [await copy(), await copy()], { facts, items } = two.store, { view } = createTestView(t), page = await shownPages(t, view), read = Promise.withResolvers<void>();
+    t.mock.method(two.store, 'facts', () => ({ ...facts(), id: 'session-2' }));
+    await view.show(one.store);
+    view.life = { type: life }; view.detach(); await one.store.storage.close(BACKGROUND_CONTEXT);
+    t.mock.method(two.store, 'items', async () => { await read.promise; if (fails) throw Error('The disk is gone'); return (await items()).slice(0, 1); });
+    t.mock.method(two.store, 'topics', async () => ({ rows: [] }));
+    const showing = view.show(two.store), answer = view.hooks.ui.confirm('Trust', 'the folder'), [dialog] = view.state.dialogs;
+    view.removeDialog(dialog.id, { type: 'confirmed', confirmed: true }); assert.equal(await answer, true);
+    read.resolve();
+    if (fails) { await assert.rejects(showing, /disk is gone/); view.detach(); view.fail(Error('The disk is gone')); }
+    else { await showing; await view.attach((await two.open()).session); }
+    for (const { sessionId, topics } of page.states()) assert.deepEqual(topics.map(({ id }) => id), sessionId === 'session-1' ? [A] : [], `${life}, ${fails}`);
+    assert.deepEqual([page.states().at(-1)?.life.type, page.states().at(-1)?.sessionId, view.feed.items().length], fails ? ['failed', 'session-2', 0] : ['ready', 'session-2', 1]);
+    if (!fails) assert.equal(page.resets(), 2);
+  }
+});
+test('after a shown store failed to open, a request for its older rows is an error', async t => {
+  const store = await storeFixture(t, made(A), ...Array.from({ length: 300 }, (_, at) => user(`Message ${at}`, at + 1, { topic: A }))), { view } = createTestView(t);
+  await shownPages(t, view); await view.show(store);
+  t.mock.method(store, 'entries', async () => { throw Error('The store is closed'); });
+  view.detach(); view.fail(Error('The session cannot open'));
+  assert.equal(view.feed.items().length, 300);
+  await assert.rejects(view.feed.rowsPage({ type: 'topic', topic: A ?? assert.fail() }, 100), /store is closed/);
 });
 test('a reload in a switch is the last record of the page, with the topics of the old session', async t => {
   const { view, two, sent, leave } = await switching(t), last = ['one switching', 'one reloading'];
