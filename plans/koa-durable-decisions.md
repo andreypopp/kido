@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:54.
+Last change: 2026-12-23, 03:20.
 
 ## Your decisions
 
@@ -129,6 +129,8 @@ koa does not import it. It asks it through the event that it has today.
   started again from its own file.
 - **Else:** one file for an agent with all its subagents, or one for
   each project.
+- **What it means:** only one koa can have a session open. A second one
+  waits 5 seconds and says "This session is open in another koa."
 - **To change later:** hard. All session files must then be converted.
 
 ### 14. Keep pi's package as a library
@@ -168,16 +170,20 @@ replaces the same key of your settings.
 ### 22. What pi extensions cannot do in `koa-durable`
 
 All that works for an extension in today's koa is built, because of
-decision 10. These are the exceptions.
+decision 10. These are the exceptions. None of your plugins needs one of
+them.
 
 An extension cannot:
 
 - move in the session tree. koa refuses it and says why: a session has
-  no branches. Today's koa has none for you either;
-- change a finished message of the model, as far as durable does not
-  permit it;
-- choose another place where a compaction cuts, also as far as durable
-  does not permit it.
+  no branches. Today's koa has none for you either. The events of such a
+  move never come;
+- change a finished message of the model;
+- choose another place where a compaction cuts;
+- change the context or ask for a compaction at the end of a turn
+  (`agent_before_settle`);
+- fill a new session through pi's own session object
+  (`newSession({ setup })`).
 
 With a limit:
 
@@ -188,16 +194,21 @@ With a limit:
 - **Images in an extension's message** are not shown on the page, as
   today. The model gets them, and they stay in the session file.
 
-`durable-ext` still sends the final list of what durable does not
-permit.
+Small print, for who writes extensions:
 
-- **Why:** durable decides about messages and cuts. A reload is a new
+- A tool that `prepareLoadout` hides keeps its line in the prompt.
+- These give one notice each: aliases of a tool namespace,
+  `structuredContent` without an `outputSchema`, a partial output that
+  replaces earlier text, `ctx.ui.setTitle`, and text in
+  `ctx.ui.setWidget`.
+
+- **Why:** durable decides about messages and cuts, and a reload is a new
   process (decision 16).
 - **Else:** change durable. koa then has its own copy of it to keep up
   to date.
-- **What it means for you:** none of your plugins needs one of these.
-  The memory moves the cut in pi, but in `koa-durable` it works another
-  way: it first reads all up to durable's cut.
+- **What it means for you:** the memory moves the cut in pi, but in
+  `koa-durable` it works another way: it first reads all up to durable's
+  cut.
 - **To change later:** hard for messages and cuts. The images are only
   work on the page.
 
@@ -207,7 +218,10 @@ permit.
 
 The agents of a pane move to it together, each at the end of its
 present step. After 60 seconds the move cuts what still runs. An open
-dialog or editor holds the move with no limit.
+dialog or editor holds the move with no limit. A second `/reload`
+cancels a move that waits. `/restart` does not wait, and it moves only
+its own pane. Today `/restart` ends the work of all panes of the ko
+session.
 
 - **Why:** Node cannot remove old code from a process. One way then
   serves koa's code, extensions, settings and the page.
@@ -276,7 +290,7 @@ notice. That an MCP server starts at its first use is decision 19.
 
 | Decision | Why | Else | To change later |
 | --- | --- | --- | --- |
-| 27. A default that you change in `koa-durable` (model, thinking level) goes into its own settings file. From then on it hides the default in your settings, also when you change yours | koa never writes your settings, so your koa and pi keep their defaults | Write into your settings | Easy |
+| 27. `/model` and the thinking level change only the session, as today. koa-durable writes no default by itself, not in your settings and not in its own file | As in today's koa | Store the choice as the new default | Easy |
 | 28. koa never installs the package of an extension. If one is missing, you get a notice | pi keeps one version of each package, and an install could replace the one that your koa and pi use | Install it, as pi does | Easy |
 | 29. The settings of an extension itself (memory, web search) come only from your settings file. The same keys in koa's own file do nothing | The extensions read your file themselves | Give them the settings of both files | Medium |
 | 30. An extension cannot store anything when its session closes. It gets a notice if it tries | koa closes the session first. The other order lost an answer at a reload | Two orders, one for a reload and one for the rest | Medium |
@@ -285,6 +299,20 @@ notice. That an MCP server starts at its first use is decision 19.
 For decision 31: you decide about a project in pi, which asks when you
 start it there. koa reads the same answer. A subagent in another
 worktree of a trusted project is trusted as today.
+
+## Small changes against today's koa
+
+Taken by the managers of the packages. The full comparison is
+[koa-durable-parity.md](koa-durable-parity.md).
+
+| Change | Why | Else | To change later |
+| --- | --- | --- | --- |
+| 32. koa stops a command or a job when its log has 2 GiB. Today a log has no limit. A server that runs for weeks and writes much can reach it | A log cannot fill the disk | A larger limit, or none | Easy |
+| 33. The logs of commands are in the agent directory. A start of koa removes those of commands that ended more than 7 days ago | A log must survive a reload | Keep them all | Easy |
+| 34. A `!` command that you stop before it started shows as cancelled | It never ran, so it has no result | Show nothing | Easy |
+| 35. When a new subagent cannot start, the agent that asked for it gets the error | It can then do something about it | Show a failed subagent | Easy |
+| 36. A change in `models.json` or of an extension needs a `/reload`. Today a new session is enough | The agents of a pane share the models and extensions | Load them for each session | Medium |
+| 37. In a runtime, a request to the model waits at most 60 seconds for the project's `AGENTS.md` and the like. Then it goes without them, with a notice, and the next request tries again. Today it waits with no limit | A slow runtime does not stop the agent | Wait with no limit | Easy |
 
 ## Open
 
@@ -321,8 +349,7 @@ must be in its place before the first start:
     mkdir -p ~/.pi/agent/koa-durable
     cp -n ~/Workspace/kido-durable/plans/koa-durable-settings.json ~/.pi/agent/koa-durable/settings.json
 
-`-n` keeps a file that is already there, because koa also stores your
-changed defaults in it.
+`-n` keeps a file that is already there.
 
 **At the merge,** when the new koa replaces today's, two packages:
 

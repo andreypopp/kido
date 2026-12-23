@@ -167,7 +167,8 @@ there. Rules that the types do not show:
 - The session compacts after the submit, before the first model request,
   when it was idle for long. So the prompt is already in the file.
 - Settings are read only through `sdk.settings()`. koa never writes the
-  user's `settings.json`: a changed default goes into koa's own file.
+  user's `settings.json`. `/model` and the thinking level change only the
+  session, as today, and koa writes no default by itself.
   The blocks of the plugins are always read from the user's file.
 - `drain()` stops the agent before its next model request or tool, and
   accepts inputs into the queue. `holds()` names what it waits for.
@@ -300,12 +301,14 @@ unmodified (user decision). It needs more than the other plugins
 other plugin's `ctx` has koa's. With one id for all, either the guard
 does not find its agent or the bridge does not end its child [V].
 
-**What cannot work.** `durable-ext` sends the final list later:
+**What cannot work** (all of it is in decision 22 of
+[koa-durable-decisions.md](koa-durable-decisions.md)):
 
 - `ctx.navigateTree()` is refused with its reason: a session has no
   branches. A handler of a tree event is accepted and never called.
-- A changed message in `message_end`, and another cut of a compaction,
-  as far as durable does not permit them.
+- A changed message in `message_end`, another cut of a compaction, a
+  `context_edit` or a compaction draft from `agent_before_settle`, and
+  `newSession({ setup })`.
 
 koa gives a notice that names what an extension asked for and does not
 get. Two things work with a limit:
@@ -716,8 +719,6 @@ it, because nothing is written to `~/.pi` before the user approves.
   `npm:@andreypopp/pi-infer-questions@0.1.8` here, pi's loader would
   replace the 0.1.7 that today's koa uses [V, from the code].
 - `om-durable` must be built: its `koa.extensions` names a built file.
-- A changed default (model, thinking level) is also stored in this file
-  and then hides the user's.
 - koa installs no package. A missing one gives a notice.
 
 `koa-durable --import FILE` copies one root with a new session id. It
@@ -762,7 +763,7 @@ Worse:
 - The subagents of an imported session stay in the old koa. The old koa
   cannot start an ended agent of `koa-durable`.
 - A pi extension cannot change a finished message or the cut of a
-  compaction, as far as durable does not permit it ("Extensions"). The
+  compaction, and a few smaller things ("Extensions"). The
   user's plugins work without this. `pi-minimalist` is not loaded: it
   only draws in a terminal.
 - Each durable release can break the build.
