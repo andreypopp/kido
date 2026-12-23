@@ -396,8 +396,8 @@ export function createTree(options: TreeOptions): Tree {
       return session;
     } catch (error) {
       agent.session = undefined;
-      view.detach();
-      if (session) await session.close('lost').catch(() => {}); else await store.storage.close(background).catch(() => {});
+      try { view.detach(); }
+      finally { if (session) await session.close('lost').catch(() => {}); else await store.storage.close(background).catch(() => {}); }
       throw error;
     }
   };
@@ -572,9 +572,9 @@ export function createTree(options: TreeOptions): Tree {
     if (!agent.parent || !plan || !file || agent.stopping || leaving || ended) return Promise.resolve({ error: 'this agent cannot start again' });
     const open = async (): Promise<Opened> => {
       agent.view.life = { type: 'starting' };
-      options.changed();
-      await closeAgent(agent, 'lost');
       try {
+        options.changed();
+        await closeAgent(agent, 'lost');
         if (agent.stopping) throw Error(STOPPING);
         await openAgent(agent, await openStore(file), { reason: 'resume', model, runtime: plan.runtime, granted: plan.granted });
         const { agents, after } = await reopenChildren(agent);

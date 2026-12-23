@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ofType } from "./koa-agent-fixture.ts";
@@ -107,6 +107,29 @@ test('a missing session file leaves a failed page and Start again retries it', {
   } });
   await app.until(ofType('state', record => record.life.type === 'failed'));
   await rename(saved, named);
+  const cursor = app.count();
+  assert.equal((await app.call('agentStart')).status, 200);
+  assert.equal((await app.until(ofType('state', record => record.life.type === 'ready'), cursor)).sessionFile, named);
+});
+
+test('a start that cannot write its temporary files can start again, and a call after a failed start gives the reason', { timeout: 20000 }, async t => {
+  const temporary = await mkdtemp('/tmp/koa-full-');
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  let saved = '', named = '';
+  const app = await realFixture(t, { replies: [], start: false, env: { TMPDIR: temporary }, setup: async ({ cwd, sessions }) => {
+    saved = await writeSession(cwd, sessions, 1, 'saved'); named = join(sessions, 'named.sqlite');
+    return [`--session=${named}`];
+  } });
+  await app.until(ofType('state', record => record.life.type === 'failed'));
+  assert.match(await (await app.call('models')).text(), /There is no session file/);
+  await rename(saved, named);
+  const [name] = (await readdir(temporary)).filter(name => name.startsWith('koa-')), dir = join(temporary, name);
+  const places = [dir, ...(await readdir(dir)).map(name => join(dir, name))];
+  for (const place of places) await chmod(place, 0o500);
+  const refused = app.count();
+  await app.call('agentStart');
+  for (const place of places) await chmod(place, 0o700);
+  await app.until(ofType('state', record => record.life.type === 'failed'), refused);
   const cursor = app.count();
   assert.equal((await app.call('agentStart')).status, 200);
   assert.equal((await app.until(ofType('state', record => record.life.type === 'ready'), cursor)).sessionFile, named);

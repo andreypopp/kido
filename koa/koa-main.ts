@@ -474,7 +474,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       },
     });
     teardown.push(() => { for (const child of loaded?.tree.all().slice(1) ?? []) child.view.close(); rootView.close(); });
-    const ageError = (view: AgentView) => view.life.type === "starting" ? "koa is starting" : view.life.type === "picking" ? "select a session first" : "koa is not ready";
+    const ageError = (view: AgentView) => view.life.type === "starting" ? "koa is starting" : view.life.type === "picking" ? "select a session first" : view.life.type === "failed" ? view.life.message : "koa is not ready";
     const checkSession = (view: AgentView, id: unknown) => { if (id !== view.state.sessionId) throw refuse("the session changed", { kind: "stale" }); };
     const checkFailed = (view: AgentView, id: unknown) => {
       checkSession(view, id);
@@ -528,16 +528,16 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     const startRoot = async () => {
       const v = rootView, file = v.state.sessionFile;
       const start = file === undefined ? selection : { type: 'session', file } as const;
-      v.life = { type: start ? 'starting' : 'picking' }; v.detach();
+      v.life = { type: start ? 'starting' : 'picking' };
       if (!start) {
-        pendingLibrary = loadLibrary();
-        try { await pendingLibrary; }
+        try { v.detach(); await (pendingLibrary = loadLibrary()); }
         catch (error) {
           if (v.life.type === 'picking' && !stopping()) { pendingLibrary = undefined; v.fail(error); }
         }
         return;
       }
       try {
+        v.detach();
         if (!loaded) {
           const library = await (pendingLibrary ?? loadLibrary());
           const fd = findFd(env.KOA_FD, library.agentDir, env.PATH ?? "", cwd);

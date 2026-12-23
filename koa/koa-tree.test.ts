@@ -118,3 +118,15 @@ for (const at of ['child-file', 'child-open', 'child-resume', 'task-sent', 'chil
   if (at === 'task-sent') assert.deepEqual(queued, [1]);
   if (at === 'child-works') assert.equal((await entriesOf(tree.root)).filter(entry => entry.type === 'custom_message' && entry.customType === 'koa.continued' && JSON.stringify(entry.content).includes('@kid')).length, 1);
 });
+
+test('an open that fails, and then fails to clear its view, lets go of the session file', async t => {
+  const f = await treeFixture(t, { answer: () => 'done' }), { openSession } = f.kit;
+  const { tree } = await f.start({ type: 'new' }), { view, file = '' } = tree.root, { detach } = view;
+  f.kit.openSession = async () => { throw Error('no session'); };
+  view.detach = () => { throw Error('no space left'); };
+  await assert.rejects(tree.start({ type: 'session', file }));
+  f.kit.openSession = openSession;
+  view.detach = detach;
+  await tree.start({ type: 'session', file });
+  assert.equal(view.life.type, 'ready');
+});
