@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 03:22.
+Last change: 2026-12-23, 03:27.
 
 ## Your decisions
 
@@ -311,18 +311,18 @@ used any more.
 | 33. The logs of commands are in the agent directory. A start of koa removes those of commands that ended more than 7 days ago | A log must survive a reload | Keep them all | Easy |
 | 34. A `!` command that never started, for example because koa ended first, is not started by a later koa. Its topic shows it as cancelled, with a text that it did not run. The model does not see it | A command such as `rm -rf build` must not run days later | Start it when koa comes back | Easy |
 | 35. When a new subagent cannot start, the agent that asked for it gets the error | It can then do something about it | Show a failed subagent | Easy |
-| 36. A changed extension and a changed `mcp.json` need a `/reload`. Today a new session is enough | The agents of a pane share the loaded extensions and the MCP servers | Load them for each session | Medium |
+| 36. New code of an extension and a changed `mcp.json` need a `/reload` or a `/restart`. Today a new session is enough | The agents share the loaded extensions, and those of a pane share the MCP servers | Load them for each session | Medium |
 | 37. In a runtime, a request to the model waits at most 60 seconds for the project's `AGENTS.md` and the like. Then it goes without them, with a notice, and the next request tries again. Today it waits with no limit | A slow runtime does not stop the agent | Wait with no limit | Easy |
 
 More on 36:
 
-- An exception: the first agent in a directory that the pane has not used
-  yet loads the extensions at that time. So two agents of one pane can
-  have different versions of an extension until a `/reload`.
-- `models.json` is read again at a start, at `/new` and at a switch, as
-  today. A new subagent uses what was read last.
-- Settings, `AGENTS.md`, skills and prompt templates are read again for
-  each new session and each new subagent, as today.
+- A new pane is not enough either: it can join a koa process that has
+  the old code.
+- An extension that you add to `packages` can appear without a
+  `/reload`, when an agent is the first of its pane in a directory. Do
+  not count on it.
+- `models.json`, settings, `AGENTS.md`, skills and prompt templates are
+  read again for each new session and each new subagent, as today.
 
 ## Open
 
