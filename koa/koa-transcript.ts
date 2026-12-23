@@ -291,6 +291,9 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const pendingTools = new Map<string, ToolResult>();
   let flushTimer: NodeJS.Timeout | null = null;
   const write = (req: Subscriber, text: string | string[], mode: "live" | "reset"): void => send(req, text, mode, counters);
+  // The state 'reloading' is the last record of a connected page: the next koa sends the rest.
+  let silent = false;
+  const tell = (set: Set<Subscriber>, json: string): void => { if (!silent) broadcastRecord(set, json, counters); };
   const reopenUnder = (active: Stage, seq: number) => {
     const membership = history?.membership(seq) ?? 'wide';
     for (const scope of active.scopes()) if (membership === 'wide' || membership !== 'none' && (scope.type === 'agent' || membership.includes(scope.topic))) active.reopen(scope);
@@ -308,8 +311,8 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     applyRowsInput(record);
     if (!subscribers.size && !rowSubscribers.size) return;
     const json = JSON.stringify(record);
-    broadcastRecord(subscribers, json, counters);
-    broadcastRecord(rowSubscribers, json, counters);
+    tell(subscribers, json);
+    tell(rowSubscribers, json);
   };
   const flushRecord = (bytes: number, id: number): Extract<RowFeedRecord, { type: "flush" }> => ({ type: "flush", id, t: Date.now(), bytes });
   const span = (start: number, end: number) => Array.from({ length: Math.max(0, end - start) }, (_, index) => start + index);
@@ -376,7 +379,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     const start = rowTimes && performance.now(), records = active.flush(filing, past, { moved });
     let scopes = active.projectedScopes, verification = active.verifyMs, scopeTimes = active.scopeTimes;
     const publish = (batch: typeof records) => {
-      if (sendChanges && rowSubscribers.size) for (const record of batch) broadcastRecord(rowSubscribers, JSON.stringify(record), counters);
+      if (sendChanges && rowSubscribers.size) for (const record of batch) tell(rowSubscribers, JSON.stringify(record));
     };
     publish(records);
     if (stage === active && active.size > 2 * installed) {
@@ -414,7 +417,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     refreshThreads();
     emitRows(false);
     const rows = [...unreadRecords(), JSON.stringify(stage.reset())];
-    for (const req of rowSubscribers) write(req, rows, 'reset');
+    if (!silent) for (const req of rowSubscribers) write(req, rows, 'reset');
     return stage;
   };
   const closeStage = () => {
@@ -426,7 +429,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     seal(new Set(slots.keys()), currentState?.turn, true);
     unreadDirty = true; updateUnread(false);
     notifyTurnTopics();
-    for (const req of subscribers) write(req, unreadRecords(), 'live');
+    if (!silent) for (const req of subscribers) write(req, unreadRecords(), 'live');
   };
   const trim = () => {
     if (reading) return;
@@ -579,7 +582,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       else sent.delete(seq);
     }
     if (late.size) soon(late, () => { for (const seq of late) dirty.add(seq); flush(); });
-    if (counters && dirty.size) { counters.flushes++; if (rowSubscribers.size) broadcastRecord(rowSubscribers, JSON.stringify(flushRecord(counters.bytes, counters.flushes)), counters); }
+    if (counters && dirty.size) { counters.flushes++; if (rowSubscribers.size) tell(rowSubscribers, JSON.stringify(flushRecord(counters.bytes, counters.flushes))); }
     dirty.clear();
     notifyTurnTopics();
     updateUnread(true);
@@ -858,6 +861,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const state = (record: State): void => {
     const settled = currentState?.turn && !record.turn;
     currentState = { ...record, type: 'state' }; broadcast(currentState);
+    silent ||= record.life.type === 'reloading';
     if (settled) flush();
     else emitRows();
   };

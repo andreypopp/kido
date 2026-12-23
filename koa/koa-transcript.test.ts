@@ -853,6 +853,25 @@ for (const root of [true, false]) test(`the cut part of a sealed run goes withou
   s.view.close();
 });
 
+test('the state of a reload is the last record of a connected page, and a page that comes later gets all', async t => {
+  const written: string[] = []; t.mock.method(process.stderr, 'write', (text: string) => { written.push(text); return true; });
+  const s = await session(t, { topicSeenAt: () => 0 }, ...made(A, B), ...stored(3, A)), rows = await s.feed(), events = await captureFeed<{ type: string }>({ open: s.view.openEvents }, JSON.parse); t.after(events.close);
+  await s.post('one', A, 'Is it so?', 5); rows.drain(); events.drain();
+  s.state({ life: { type: 'reloading' } });
+  assert.deepEqual([rows.drain().at(-1)?.type, events.drain().at(-1)?.type], ['state', 'state']);
+  const release = s.store.hold(); t.mock.method(s.store, 'entries', async () => { throw Error('The store is closed'); });
+  await s.add(annotated('one', 6, question([0, 5]))); release(); await new Promise(setImmediate);
+  await s.add(user(7, A)); await s.post('two', B, 'More', 8); s.view.notify('Late', 'info'); s.state({ life: { type: 'reloading' } });
+  await new Promise(setImmediate);
+  assert.deepEqual([rows.drain(), events.drain()], [[], []]);
+  assert.deepEqual([...new Set(written)], ['koa: transcript: The store is closed\n'], 'a late read reports its error');
+  t.mock.restoreAll(); await s.load();
+  assert.deepEqual([rows.drain(), events.drain()], [[], []], 'also no reset of a load');
+  const later = await captureFeed<RowFeedRecord>({ open: s.view.openRows }, JSON.parse); t.after(later.close);
+  const reset = later.drain(); assert.deepEqual(reset.map(record => record.type), ['state', 'unread', 'reset']); assert.match(JSON.stringify(reset), /Question 7/);
+  await s.add(user(9, A)); assert.deepEqual(later.drain(), []);
+});
+
 for (const next of ['clear', 'load'] as const) test(`a body that comes after a ${next} of the transcript changes nothing`, async t => {
   const warned = t.mock.method(console, 'error', () => {}), s = await session(t, {}, ...made(A), user(1, A)), other = await storeFixture(t); await s.post('one', A, 'Is it so?', 2);
   await s.feed(); const release = s.store.hold();

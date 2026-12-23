@@ -9,12 +9,13 @@ import { attachments } from './koa-attach.ts';
 import type { BashResultMessage, Input, Session, SessionEvent, Store, StoredEntry, Usage } from './koa-contract.ts';
 import { captureFeed } from './koa-feed-fixture.ts';
 import type { RowFeedRecord } from './koa-records.ts';
+import { resolveSelection } from './page/topics.ts';
 import { gate, prompt, sessionFixture, type FixtureReply } from './koa-session-fixture.ts';
 import { bashDraft, customDraft, messageDraft } from './koa-store.ts';
 import { allTopics, loadTopics, messageTopic, seenAt, topicSnapshot, MESSAGE, TOPIC, type Small } from './koa-topics.ts';
 import { compactionDraft, piDraft, storeFixture } from './koa-transcript-fixture.ts';
 import { createView, type Own, type ViewOptions } from './koa-view.ts';
-import { parseTopicId, parseTopicName } from './records.ts';
+import { parseTopicId, parseTopicName, type RootSelection } from './records.ts';
 
 const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc');
 assert.ok(A && B && C);
@@ -519,7 +520,7 @@ test('a topic that only the queue has is listed and kept until its prompt is wit
   const end = await run('Work'); await entered;
   await view.ensureTopic(B);
   assert.equal(listed(), false);
-  await session.submit(prompt('queued', 'Queued', { mode: 'followUp', topic: B }));
+  await session.submit(prompt('queued', 'Queued', { mode: 'followUp', topic: B, sendId: 'queued' }));
   await view.dropEmptyTopic(B);
   assert.deepEqual([listed(), known()], [true, true]);
   assert.equal((await session.withdraw(['queued'])).length, 1);
@@ -605,6 +606,124 @@ test('an unchanged context sample does not publish again', async t => {
   assert.equal(fake.live.usage.mock.callCount(), count + 2);
   await drained(view);
   assert.deepEqual(view.state.context, { tokens: 1, window: 100, percent: 1 });
+});
+test('each published state has a queued input and its topic one time, and the page stays in its chat', async t => {
+  const page = { sendId: 'beta' }, cases = { prompt: page, steer: { ...page, mode: 'steer' }, 'follow up': { ...page, mode: 'followUp' }, 'old topic': { ...page, topic: A }, withdrawn: page, 'after a rebuild': page, 'sent in a rebuild': page } as const;
+  for (const [name, more] of Object.entries(cases)) {
+    const reply = gate(fauxAssistantMessage('One')), { session, store, events, until } = await sessionFixture(t, { replies: [reply.reply, fauxAssistantMessage('Two'), fauxAssistantMessage('Three')] });
+    const topic: typeof B = 'topic' in more ? more.topic : B, states: { queued: number; rows: number; listed: number; shown: RootSelection }[] = [];
+    const { view } = createTestView(t, { compose: own => {
+      const { topics, merged } = view.topicsState();
+      states.push({ shown: resolveSelection({ type: 'topic', topic }, topics, merged), queued: [...own.queue.steering, ...own.queue.followUp].filter(({ text }) => text === 'beta').length, rows: view.feed.items().filter(({ kind }) => kind === 'user').length - 1, listed: topics.filter(({ id }) => id === topic).length });
+      return { ...compose(own), topics, merged };
+    } });
+    const { follow, items } = store, following = t.mock.method(store, 'follow', follow);
+    await view.attach(session); await view.ensureTopic(A); await view.ensureTopic(B);
+    await session.submit(prompt('alpha', 'alpha', { topic: A })); await reply.entered;
+    const start = events.length, dropped: Promise<void>[] = [], submit = () => session.submit(prompt('beta', 'beta', { topic: B, ...more }));
+    if (name !== 'sent in a rebuild') await submit();
+    session.subscribe(event => { if (event.type === 'message_end') dropped.push(view.dropEmptyTopic(topic)); });
+    if (name === 'withdrawn') await session.withdraw(['beta']);
+    if (name.endsWith('a rebuild')) {
+      t.mock.method(store, 'items', async () => { if (name === 'sent in a rebuild') await submit(); reply.open(); await until(event => event.type === 'agent_settled', start); return items(); });
+      following.mock.calls[0].arguments[0]({ type: 'rebuilt', epoch: store.epoch() });
+    }
+    reply.open(); await until(event => event.type === 'agent_settled', start);
+    await Promise.all(dropped); await drained(view);
+    const seen = states.slice(states.findIndex(({ queued, rows }) => queued + rows > 0)), gone = seen.findIndex(({ queued }) => !queued);
+    for (const [at, { queued, rows, listed, shown }] of seen.entries()) assert.deepEqual([queued + rows, listed, shown], name === 'withdrawn' && at >= gone ? [0, 0, { type: 'all' }] : [1, 1, { type: 'topic', topic }], `${name}: state ${at} of ${seen.length}`);
+    assert.equal(allTopics(view.topics).some(row => row.id === topic), name !== 'withdrawn', name);
+  }
+});
+test('waiting prompts leave the queue one at a time or together, each with its topic until its row is there', async t => {
+  for (const followUpMode of ['one-at-a-time', 'all']) {
+    const reply = gate(fauxAssistantMessage('One')), { session, events, until } = await sessionFixture(t, { settings: { followUpMode }, replies: [reply.reply, ...['Two', 'Three'].map(text => fauxAssistantMessage(text))] });
+    const waits = [['beta', B], ['gamma', C]] as const, states: { queue: string[]; rows: number; listed: boolean[] }[] = [];
+    const { view } = createTestView(t, { compose: own => {
+      const { topics, merged } = view.topicsState();
+      states.push({ queue: own.queue.followUp.map(({ text }) => text), rows: view.feed.items().filter(({ kind }) => kind === 'user').length - 1, listed: waits.map(([, topic]) => topics.some(({ id }) => id === topic)) });
+      return { ...compose(own), topics, merged };
+    } });
+    await view.attach(session); for (const topic of [A, B, C]) await view.ensureTopic(topic);
+    await session.submit(prompt('alpha', 'alpha', { topic: A })); await reply.entered;
+    for (const [id, topic] of waits) await session.submit(prompt(id, id, { mode: 'followUp', topic, sendId: id }));
+    const from = states.length - 1, start = events.length;
+    reply.open(); await until(event => event.type === 'agent_settled', start); await drained(view);
+    const seen = states.slice(from);
+    for (const { queue, rows, listed } of seen) assert.deepEqual([queue, listed], [['beta', 'gamma'].slice(rows), [true, true]], followUpMode);
+    assert.deepEqual([...new Set(seen.map(({ rows }) => rows))], [0, 1, 2], followUpMode);
+    assert.equal(events.slice(start).filter(event => event.type === 'message_start').length, followUpMode === 'all' ? 2 : 3, followUpMode);
+  }
+});
+test('the state of a reload is the last record of a page, and a page that connects after it gets everything', async t => {
+  const reply = gate(fauxAssistantMessage('One')), { session, events, until } = await sessionFixture(t, { replies: [reply.reply] }), { view } = createTestView(t);
+  await view.attach(session); await view.ensureTopic(A); await view.ensureTopic(B);
+  await session.submit(prompt('alpha', 'alpha', { topic: A })); await reply.entered;
+  const open = async (feed: 'openEvents' | 'openRows') => { const records = await captureFeed<RowFeedRecord>({ open: view.feed[feed] }, JSON.parse); t.after(records.close); return records; };
+  const pages = [await open('openEvents'), await open('openRows')], start = events.length;
+  view.life = { type: 'reloading' }; view.publish();
+  const sent = pages.map(records => records().length);
+  for (const records of pages) { const last = records().at(-1); assert.ok(last?.type === 'state' && last.life.type === 'reloading' && 'topics' in last && last.topics.length === 1); }
+  const silent = (when: string) => { assert.deepEqual(pages.map(records => records().slice(sent[pages.indexOf(records)]).map(({ type }) => type)), [[], []], when); };
+  await view.post('call', B, 'A post');
+  await view.nameTopic(A, parseTopicName('Renamed') ?? assert.fail());
+  view.feed.notify('A job ended', 'info', A);
+  reply.open(); await until(event => event.type === 'agent_settled', start); await drained(view);
+  silent('before detach()');
+  view.detach(); silent('at detach()');
+  await session.close('reload');
+  view.detach(); view.publish(); view.feed.notify('Late output', 'info', A); view.life = { type: 'ready' };
+  silent('after detach()');
+  for (const records of [await open('openEvents'), await open('openRows')]) {
+    const state = records().find(record => record.type === 'state'); assert.ok(state && 'topics' in state);
+    assert.deepEqual([state.life.type, state.topics.map(({ id, name }) => [id, name])], ['reloading', [[A, 'Renamed'], [B, undefined]]]);
+    const count = records().length; view.publish(); view.feed.notify('Later', 'info', A); assert.equal(records().length, count);
+  }
+  const reset = (await open('openRows'))().find(record => record.type === 'reset');
+  assert.equal(reset?.through, view.feed.items().length - 1);
+  for (const text of ['alpha', 'A post']) assert.match(JSON.stringify(reset), new RegExp(text));
+});
+test('an attach that ends after the state of a reload keeps that life', async t => {
+  const { session } = await sessionFixture(t), { view } = createTestView(t), attaching = view.attach(session);
+  view.life = { type: 'reloading' }; view.publish();
+  const records = await captureFeed<RowFeedRecord>({ open: view.feed.openEvents }, JSON.parse); t.after(records.close);
+  const count = records().length;
+  await attaching;
+  assert.deepEqual([view.life.type, records().length], ['reloading', count]);
+});
+test('a detach for another reason clears the page', async t => {
+  const fake = await fakeSession(t, made(A), user('In A', 1, { topic: A })), { view } = await attached(t, fake);
+  const records = await captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(records.close);
+  view.life = { type: 'switching' }; view.detach();
+  const state = records().findLast(record => record.type === 'state');
+  assert.ok(state && 'topics' in state);
+  assert.deepEqual([state.life.type, state.topics, view.feed.items()], ['switching', [], []]);
+});
+test('the queue of a page has no prompt of an extension', async t => {
+  const reply = gate(fauxAssistantMessage('One')), { session, events, until } = await sessionFixture(t, { replies: [reply.reply, fauxAssistantMessage('Two')] }), { view } = createTestView(t);
+  await view.attach(session);
+  await session.submit(prompt('alpha')); await reply.entered;
+  const turn = view.state.turn; assert.ok(turn);
+  assert.deepEqual([turn.from, view.feed.items().filter(({ kind }) => kind !== 'retopic').map(({ kind }) => kind)], [0, ['user']]);
+  await session.submit(prompt('extension', 'extension', { mode: 'steer' })); await session.submit(prompt('page', 'page', { mode: 'steer', sendId: 'page' }));
+  assert.deepEqual([session.queued.map(({ id }) => id), view.own().queue.steering.map(({ id }) => id)], [['extension', 'page'], ['page']]);
+  const start = events.length; reply.open(); await until(event => event.type === 'agent_settled', start);
+  assert.deepEqual([view.own().queue.steering, view.feed.items().filter(({ kind }) => kind === 'user').length], [[], 3]);
+});
+test('a queued report of an agent gets one row, and no state loses its topic', async t => {
+  const reply = gate(fauxAssistantMessage('One')), { session, events, until } = await sessionFixture(t, { replies: [reply.reply, fauxAssistantMessage('Two')] }), states: { queued: number; reports: number; listed: number }[] = [];
+  const { view } = createTestView(t, { compose: own => {
+    states.push({ queued: own.queue.steering.length + own.queue.followUp.length, reports: view.feed.items().filter(({ kind }) => kind === 'agent').length, listed: view.topicsState().topics.length });
+    return { ...compose(own), ...view.topicsState() };
+  } });
+  await view.attach(session); await view.ensureTopic(A);
+  await session.submit(prompt('alpha', 'alpha', { topic: A })); await reply.entered;
+  const from = states.length, start = events.length;
+  await session.submit({ type: 'custom', id: 'report', mode: 'followUp', customType: 'ko-message', content: 'From a peer', display: true, details: { agent: { name: 'peer', session: 'peer' }, body: 'From a peer', inbound: { form: 'steer' } } });
+  reply.open(); await until(event => event.type === 'agent_settled', start); await drained(view);
+  const seen = states.slice(from);
+  assert.deepEqual(seen, seen.toSorted((a, b) => a.reports - b.reports || a.listed - b.listed));
+  assert.deepEqual([seen[0], seen.at(-1)], [{ queued: 0, reports: 0, listed: 1 }, { queued: 0, reports: 1, listed: 2 }]);
 });
 test('the session stats count the messages of the session and have its context', async t => {
   const { view, session, store } = await realSession(t), { userMessages, assistantMessages, toolCalls, toolResults, totalMessages, tokens, contextUsage, sessionFile, sessionId } = await view.sessionStats(), usage = await session.usage();

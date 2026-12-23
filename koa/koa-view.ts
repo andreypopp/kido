@@ -7,7 +7,7 @@ import { copyJson } from '@earendil-works/chord/json';
 import { transcript } from "./koa-transcript.ts";
 import { appendBashOutput, attachmentsOf } from "./koa-item.ts";
 import { attachments } from "./koa-attach.ts";
-import type { Dialogs, Edit, IndexChange, Session, SessionEvent, Usage } from './koa-contract.ts';
+import type { Dialogs, Edit, IndexChange, Input, Session, SessionEvent, Usage } from './koa-contract.ts';
 import { later } from "./koa-timer.ts";
 import { errorText, replaceControlCharacters, utf8Prefix, contentText } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
@@ -23,7 +23,7 @@ type Root = { value: "idle" | "working" | "done" | "error"; message: string };
 export type Own = Omit<StateData, "agents" | "edit" | "pathEditor" | "jobs">;
 type Turn = NonNullable<StateData['turn']>;
 type RowsChange = Extract<IndexChange, { type: 'rows' }>;
-type Bound = { session: Session; edits: Promise<unknown>; stop(): void; held?: (RowsChange | SessionEvent)[]; kept: RowsChange[]; applied: number; placed?: boolean; continues: boolean };
+type Bound = { session: Session; edits: Promise<unknown>; stop(): void; held?: (RowsChange | SessionEvent)[]; kept: RowsChange[]; applied: number; placed?: boolean; continues: boolean; loaded: ReadonlySet<string | undefined> };
 type TopicResult = { type: 'changed' | 'unchanged' | 'unknown' } | { type: 'refused'; reason: 'same' | 'stale' | 'row' };
 
 export type TopicModels = { small: Small | undefined; warning(error: unknown): void; namingDeadlineMs: number };
@@ -73,12 +73,16 @@ export function createView(options: ViewOptions) {
     if (waiting) unreadTimer ??= later(() => { unreadTimer = undefined; published = new Map(actual); options.changed(); }, 300);
     return fell;
   };
-  const waiting = new Map<string, number>();
-  const queued = () => bound?.session.queued.flatMap(input => input.type === 'user' ? [input] : []) ?? [];
+  // The prompts that koa sent, not those of an extension. session.queued drops an input before its entry comes: here it stays until its row can take its place.
+  let queue: { input: Extract<Input, { type: 'user' }>; at: number }[] = [];
+  const setQueue = (owner: Bound, inputs: readonly Input[]) => {
+    const since = new Map(queue.map(({ input, at }) => [input.id, at]));
+    queue = inputs.flatMap(input => input.type === 'user' && input.sendId !== undefined && !owner.loaded.has(input.sendId) ? [{ input, at: since.get(input.id) ?? Date.now() }] : []);
+  };
   const inputTopic = (value: string | undefined): TopicId | undefined => { const topic = parseTopicId(value); return topic && resolveTopic(topics, topic); };
   const queueView = (): Own['queue'] => {
     const steering: QueuedPrompt[] = [], followUp: QueuedPrompt[] = [];
-    for (const input of queued()) {
+    for (const { input } of queue) {
       const topic = inputTopic(input.topic);
       (input.mode === 'steer' ? steering : followUp).push({ id: input.id, text: input.text, attachments: attachmentsOf(input.attachments), ...(topic && { topic }) });
     }
@@ -86,8 +90,8 @@ export function createView(options: ViewOptions) {
   };
   const listedTopics = () => {
     const activity = new Map(feed.topicActivity());
-    for (const { id, topic: given } of queued()) {
-      const topic = inputTopic(given), at = waiting.get(id) ?? Date.now();
+    for (const { input, at } of queue) {
+      const topic = inputTopic(input.topic);
       if (topic) activity.set(topic, Math.max(activity.get(topic) ?? at, at));
     }
     // The row of a completed command comes only after the turn.
@@ -113,6 +117,8 @@ export function createView(options: ViewOptions) {
   let agentTurn: Turn | undefined, compaction: { value: Root['value']; turn: Turn } | undefined;
   let compactRequest: { ended: boolean; topic?: TopicId; sendId?: string } | undefined;
   let life: Life = { type: "starting" };
+  // The state 'reloading' is the last record of this koa for a page (koa-transcript.ts), and no life comes after it.
+  const setLife = (next: Life) => { if (life.type !== 'reloading') life = next; };
   let closed = false;
   const stopping = () => closed || options.closed();
   const current = (owner: Bound) => bound === owner && !stopping();
@@ -193,9 +199,10 @@ export function createView(options: ViewOptions) {
   const dropBash = () => { state.bash = []; };
   const fail = (error: unknown) => {
     cancelTopicModels(); cancelDialogs();
-    life = { type: "failed", at: Date.now(), message: errorText(error) };
+    const message = errorText(error);
+    setLife({ type: "failed", at: Date.now(), message });
     agentTurn = compaction = undefined; state.statuses = {}; dropBash();
-    process.stderr.write(`koa: ${life.message}\n`);
+    process.stderr.write(`koa: ${message}\n`);
     status("clear", lastText); publish(true);
   };
   const contextOf = ({ tokens, window }: Pick<Usage, 'tokens' | 'window'>): Own['context'] => window > 0 ? { tokens, window, percent: tokens === null ? null : tokens / window * 100 } : undefined;
@@ -308,6 +315,7 @@ export function createView(options: ViewOptions) {
   const entered = (owner: Bound, { entry, live }: Extract<SessionEvent, { type: 'entry' }>) => {
     const id = Number(entry.id), message = entry.type === 'message' ? entry.message : undefined;
     applyThrough(owner, id);
+    if (message?.role === 'user') queue = queue.filter(({ input }) => input.sendId !== entry.input?.sendId);
     for (const item of feed.entry(entry, live)) {
       say(itemLine(item));
       if (item.kind !== 'bash') continue;
@@ -343,11 +351,7 @@ export function createView(options: ViewOptions) {
   const dispatch = (owner: Bound, event: SessionEvent) => {
     switch (event.type) {
       case "entry": entered(owner, event); break;
-      case "queue":
-        for (const id of [...waiting.keys()]) if (!event.inputs.some(input => input.id === id)) waiting.delete(id);
-        for (const { id } of event.inputs) if (!waiting.has(id)) waiting.set(id, Date.now());
-        publish();
-        break;
+      case "queue": setQueue(owner, event.inputs); publish(); break;
       case "failed": fail(Error(event.message)); break;
       case "message_start": if (event.message.role === 'assistant') feed.message(event.message, "start"); break;
       case "message_update": {
@@ -409,7 +413,14 @@ export function createView(options: ViewOptions) {
     const [items, rows] = await Promise.all([store.items(), store.topics()]);
     if (superseded()) return;
     if (options.root) topics = loadTopics(items, rows, store.facts());
-    await feed.load(store, items, store.facts().id);
+    owner.loaded = new Set(items.map(({ kind, sendId }) => kind === 'user' ? sendId : undefined));
+    setQueue(owner, queue.map(({ input }) => input));
+    const loading = feed.load(store, items, store.facts().id);
+    // The feed has the new rows now, and it can publish before the load ends.
+    const from = (owner.session.running ? feed.openTurn()?.from : undefined) ?? feed.items().length;
+    if (agentTurn) agentTurn = { ...agentTurn, from };
+    if (compaction) compaction.turn = { ...compaction.turn, from };
+    await loading;
     if (superseded()) return;
     lastText = '';
     for await (const item of feed.newestMessages()) {
@@ -426,35 +437,34 @@ export function createView(options: ViewOptions) {
       applyChange(owner, received, []);
       return false;
     });
-    const from = (owner.session.running ? feed.openTurn()?.from : undefined) ?? feed.items().length;
-    if (agentTurn) agentTurn = { ...agentTurn, from };
-    if (compaction) compaction.turn = { ...compaction.turn, from };
     if (life.type === 'ready') publish();
     for (const received of later) receive(owner, received);
   };
   const detach = () => {
     bound?.stop(); bound = undefined;
     cancelTopicModels(); cancelDialogs(); sessionStop.abort(); sessionStop = new AbortController();
-    clearUnread(); topics = noTopics(); feed.clear(); waiting.clear();
+    options.cancelEditor(); attached.reset();
+    if (life.type === 'reloading') { status("idle", ""); return; }
+    clearUnread(); topics = noTopics(); feed.clear(); queue = [];
     state.aborted = false; delete state.editor; delete state.context; delete state.model; delete state.thinking; state.levels = [];
-    options.cancelEditor(); dropBash(); attached.reset();
+    dropBash();
     agentTurn = compaction = undefined; outcome = "done"; lastText = ""; state.statuses = {};
     status("idle", ""); publish(true);
   };
   const attach = async (session: Session): Promise<void> => {
     if (bound) detach();
     const stops: (() => void)[] = [];
-    const owner: Bound = { session, edits: Promise.resolve(), stop() { for (const stop of stops) stop(); }, held: [], kept: [], applied: 0, continues: session.running };
+    const owner: Bound = { session, edits: Promise.resolve(), stop() { for (const stop of stops) stop(); }, held: [], kept: [], applied: 0, continues: session.running, loaded: new Set() };
     bound = owner;
     stops.push(session.store.follow(change => { receive(owner, change); }), session.subscribe(event => { receive(owner, event); }));
     const { id, cwd, file, name } = session.store.facts();
     state.sessionId = id; state.cwd = cwd; state.sessionFile = file; readModel(session); nameAgent(name);
-    for (const input of session.queued) waiting.set(input.id, Date.now());
+    setQueue(owner, session.queued);
     publish(true);
     await locked(() => load(owner), owner).catch(error => { if (current(owner)) throw error; });
     if (!current(owner)) return;
     if (session.working) startTurn(owner);
-    life = { type: "ready" };
+    setLife({ type: "ready" });
     options.title(own()); sampleContext(owner); publish();
   };
   const removeDialog = (id: string, answer: DialogAnswer = { type: 'cancelled' }) => {
@@ -633,7 +643,7 @@ export function createView(options: ViewOptions) {
     get topics(): Topics { return topics; },
     topicsState: listedTopics,
     get life() { return life; },
-    set life(next: Life) { life = next; },
+    set life(next: Life) { setLife(next); },
     get root() { return root; },
     get sessionStop(): AbortSignal { return sessionStop.signal; },
     get compaction() { return compaction; },
