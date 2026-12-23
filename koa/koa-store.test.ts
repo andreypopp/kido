@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -10,7 +10,7 @@ import { fauxAssistantMessage, fauxThinking, fauxToolCall, type ImageContent, ty
 import type { EntryDraft } from '@earendil-works/pi-durable';
 import type { IndexChange, ItemRow, SessionFacts, Store } from './koa-contract.ts';
 import { bashDraft, buildSession, checkFile, copyFile, customDraft, inputEntry, listSessions, messageDraft, openStore, sessionEntry, sessionFile } from './koa-store.ts';
-import { A, atPartial, B, C, D, context, directory, dump, facts, harness, open, post, sameAsNewBuild, topic } from './koa-store-fixture.ts';
+import { A, atPartial, B, C, D, context, directory, dump, facts, freeSpace, fullStep, harness, isFull, open, post, sameAsNewBuild, topic } from './koa-store-fixture.ts';
 
 function followed(store: Store) {
   const items = new Map<string, unknown>(), topics = new Map<string, unknown>(), changes: IndexChange[] = [];
@@ -434,36 +434,64 @@ test('only the outcome of an agent call fails its message', async t => {
 });
 
 test('a full disk in a build of the index gives its reason', async t => {
-  const file = join(directory(t), 'build.sqlite'), agent = await harness(await open(file, facts)), { exec } = DatabaseSync.prototype;
+  const file = join(directory(t), 'build.sqlite'), agent = await harness(await open(file, facts));
   await agent.add(...Array.from({ length: 300 }, (_, at) => user('text', at)));
   await agent.close();
   const database = new DatabaseSync(file);
   database.exec('UPDATE koa_index SET version = 0; DELETE FROM koa_item; VACUUM');
   database.close();
-  const full = t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
-    if (sql === 'SAVEPOINT koa_step') exec.call(this, `PRAGMA max_page_count = ${this.prepare('PRAGMA page_count').get()?.page_count}`);
-    exec.call(this, sql);
-  });
-  await assert.rejects(openStore(file), /database or disk is full/);
+  const full = fullStep(t, 'SAVEPOINT koa_step');
+  await assert.rejects(openStore(file), isFull(file));
   full.mock.restore();
   await (await harness(await open(file))).close();
 });
 
 test('a full disk in the step is a fault of the storage, and nothing of the commit stays', async t => {
-  const file = join(directory(t), 'full.sqlite'), store = await open(file, facts), agent = await harness(store), { exec } = DatabaseSync.prototype;
+  const file = join(directory(t), 'full.sqlite'), store = await open(file, facts), agent = await harness(store);
   await agent.add(user('one', 1));
   const live = await dump(store);
-  const full = t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
-    if (sql === 'SAVEPOINT koa_step') exec.call(this, `PRAGMA max_page_count = ${this.prepare('PRAGMA page_count').get()?.page_count}`);
-    exec.call(this, sql);
-  });
-  await assert.rejects(agent.add(assistant([], 2, 'error', 'x'.repeat(1_000_000))));
+  const full = fullStep(t, 'SAVEPOINT koa_step');
+  await assert.rejects(agent.add(assistant([], 2, 'error', 'x'.repeat(1_000_000))), isFull(file));
   full.mock.restore();
   await assert.rejects(agent.add(user('two', 3)), { name: 'SessionFailed' });
   await agent.close();
   const next = await open(file);
   assert.deepEqual([await dump(next), next.repair()], [live, undefined]);
   await (await harness(next)).close();
+});
+
+test('an open that fails for want of space says so, and an open that fails with free space keeps its text', async t => {
+  const dir = directory(t), file = join(dir, 'closed.sqlite'), blocked = join(dir, 'blocked.sqlite'), plain = join(dir, 'plain'), { exec } = DatabaseSync.prototype;
+  await (await harness(await open(file, facts))).close();
+  mkdirSync(blocked + '.lock');
+  writeFileSync(plain, '');
+  freeSpace(t, 100_000_000);
+  await assert.rejects(openStore(blocked, facts), { message: 'unable to open database file' });
+  freeSpace(t, 0);
+  await assert.rejects(openStore(blocked, facts), isFull(blocked));
+  await assert.rejects(openStore(join(plain, 'new.sqlite'), facts), /mkdir/);
+  assert.deepEqual(await checkFile(blocked + '.lock'), [{ path: blocked + '.lock', message: `The disk is full: ${blocked}.lock` }]);
+  t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
+    if (sql.startsWith('BEGIN IMMEDIATE')) throw Object.assign(Error('disk I/O error'), { code: 'ERR_SQLITE_ERROR', errcode: 4874 });
+    exec.call(this, sql);
+  });
+  await assert.rejects(openStore(file), isFull(file));
+  freeSpace(t, 100_000_000);
+  await assert.rejects(openStore(file), { message: 'disk I/O error' });
+});
+
+test('a create that fails removes only the files that it made', async t => {
+  const dir = directory(t), made = join(dir, 'made.sqlite'), empty = join(dir, 'empty.sqlite'), used = join(dir, 'used.sqlite');
+  await (await harness(await open(used, facts))).close();
+  writeFileSync(empty, '');
+  const before = readFileSync(used), full = fullStep(t, 'CREATE TABLE koa_');
+  for (const file of [made, empty]) await assert.rejects(openStore(file, facts), isFull(file));
+  full.mock.restore();
+  await assert.rejects(openStore(used, facts), /exists/);
+  assert.deepEqual(readFileSync(used), before);
+  assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('made')), ['made.sqlite.lock']);
+  assert(existsSync(empty));
+  for (const file of [made, empty]) await (await harness(await open(file, facts))).close();
 });
 
 test('a repair that fails ends the store with the reason', async t => {

@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -13,7 +13,7 @@ import { defineDoc, type EntryDraft, type InputEntry } from '@earendil-works/pi-
 import { CURRENT_SQLITE_SCHEMA_VERSION, SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite';
 import { openNodeSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type { Input, ListSessions, OpenStore, Problem, SessionRow, StoredEntry, ToSessionEntry } from './koa-contract.ts';
-import { decodeBash, decodeFact, envelope, hasSession, indexDatabase, messageTime, object, readSession } from './koa-index.ts';
+import { decodeBash, decodeFact, diskError, envelope, hasSession, indexDatabase, messageTime, object, readSession } from './koa-index.ts';
 import type { BashExecution } from './koa-topics.ts';
 import { contentText, errorText, isRecord } from './text.ts';
 
@@ -148,7 +148,10 @@ export async function checkFile(file: string): Promise<Problem[]> {
     if (!await hasSession(sql => opened.prepare(sql).get())) return problem(`The file ${file} is not a koa session`);
     const version = database.prepare('SELECT version FROM durable_schema').get()?.version;
     return typeof version === 'number' && version <= CURRENT_SQLITE_SCHEMA_VERSION ? [] : problem(`The session file ${file} has the format ${version}. This koa reads up to ${CURRENT_SQLITE_SCHEMA_VERSION}.`);
-  } catch (error) { return problem(`The session file ${file} cannot be read: ${errorText(error)}`); }
+  } catch (error) {
+    const shown = diskError(error, file);
+    return problem(shown === error ? `The session file ${file} cannot be read: ${errorText(error)}` : errorText(shown));
+  }
   finally { database?.close(); }
 }
 
@@ -168,13 +171,14 @@ export const listSessions: ListSessions = async (dir, signal) => {
 
 const copies = new Map<string, Set<Promise<void>>>();
 
-export const openStore: OpenStore = async (file, create) => {
-  file = resolve(file);
+export const openStore: OpenStore = (file, create) => openFile(resolve(file), create).catch(error => { throw diskError(error, resolve(file)); });
+const openFile: OpenStore = async (file, create) => {
   if (create) await mkdir(dirname(file), { recursive: true });
   else if (!existsSync(file)) throw Error(`There is no session file ${file}`);
   const real = realFile(file), lock = lockFile(real);
   if (!lock) return { type: 'busy' };
   const unlock = () => { if (lock.isOpen) lock.close(); };
+  const made = create ? ['', '-wal', '-shm'].map(suffix => real + suffix).filter(path => !lstatSync(path, { throwIfNoEntry: false })) : [];
   let inner: SqliteDatabase | undefined;
   try {
     const opened = inner = await openNodeSqliteDatabase(real, { busyTimeoutMs: 200 });
@@ -196,16 +200,20 @@ export const openStore: OpenStore = async (file, create) => {
       ledger: async () => (await index.custom('ledger')).map(sessionEntry),
     };
   } catch (error) {
-    try { await inner?.close(); } finally { unlock(); }
-    throw error;
+    const shown = diskError(error, file);
+    await inner?.close().catch(() => {});
+    await Promise.allSettled(made.map(path => rm(path, { force: true })));
+    unlock();
+    throw shown;
   }
 };
 
 const PART = /^(.+)\.new(?:-wal|-shm|-journal|\.lock)?$/;
 const removePart = (target: string) => Promise.all(['', '-wal', '-shm', '-journal', '.lock'].map(suffix => rm(`${target}.new${suffix}`, { force: true })));
 // The builder of a session holds the lock of the target, not of the temporary file, which a copy cannot lock.
-export async function buildSession(target: string, build: (part: string) => Promise<void>): Promise<void> {
-  await mkdir(dirname(resolve(target)), { recursive: true });
+export const buildSession = (target: string, build: (part: string) => Promise<void>): Promise<void> => buildFile(resolve(target), build).catch(error => { throw diskError(error, resolve(target)); });
+async function buildFile(target: string, build: (part: string) => Promise<void>): Promise<void> {
+  await mkdir(dirname(target), { recursive: true });
   target = realFile(target);
   const dir = dirname(target);
   const lock = lockFile(target);
@@ -219,7 +227,7 @@ export async function buildSession(target: string, build: (part: string) => Prom
     }
     await build(`${target}.new`);
     await rename(`${target}.new`, target);
-  } finally {
+  } catch (error) { throw diskError(error, target); } finally {
     try { await removePart(target); } finally { lock.close(); }
   }
 }

@@ -1,3 +1,5 @@
+import { existsSync, statfsSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { scheduler } from 'node:timers/promises';
 import type { JsonValue } from '@earendil-works/chord/json';
@@ -457,6 +459,24 @@ export function hideAfter(database: DatabaseSync, entry: number): void {
   database.prepare("UPDATE koa_session SET hidden = json_insert(hidden, '$[#]', json_array(?, (SELECT max(id) FROM entries)))").run(entry + 1);
   database.exec("UPDATE koa_index SET state = 'broken', reason = 'The session starts at an earlier entry of its source'");
 }
+const SQLITE_IOERR = 10, SQLITE_FULL = 13, SQLITE_CANTOPEN = 14;
+// APFS refuses each write while it still reports more than 1 MB as free, and the undo of a failed write frees some space again.
+const FULL_BELOW = 16 << 20;
+
+function hasSpace(file: string): boolean {
+  let dir = dirname(file);
+  while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
+  try { const { bavail, bsize } = statfsSync(dir); return bavail * bsize >= FULL_BELOW; } catch { return true; }
+}
+// SQLite and the file calls name a full disk in different ways, and an error around the first one can hide it.
+export function diskError(error: unknown, file: string): unknown {
+  for (let one = error; isRecord(one); one = one instanceof AggregateError ? one.errors[0] : one.cause) {
+    const code = typeof one.errcode === 'number' ? one.errcode & 0xff : undefined;
+    if (code === SQLITE_FULL || (code === SQLITE_IOERR || code === SQLITE_CANTOPEN || one.code === 'ENOSPC') && !hasSpace(file)) return Error(`The disk is full: ${file}`, { cause: one });
+  }
+  return error;
+}
+
 export function indexDatabase(inner: SqliteDatabase, file: string, release: () => Promise<void>) {
   const listeners = new Set<(change: IndexChange) => void>();
   let live = false, closed: Promise<void> | undefined, repairing: Promise<void> | undefined, failure: Error | undefined;
@@ -464,7 +484,8 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
 
   // A full disk ends the transaction, so the rollback of the database fails too and hides the reason.
   const transaction = <T>(body: (tx: SqliteExecutor) => Promise<T>): Promise<T> => inner.transaction(body).catch(error => {
-    throw error instanceof AggregateError ? Error(errorText(error.errors[0]), { cause: error }) : error;
+    const shown = diskError(error, file);
+    throw shown instanceof AggregateError ? Error(errorText(shown.errors[0]), { cause: shown }) : shown;
   });
   const check = () => { if (failure) throw failure; };
   const readFacts = async (tx: SqliteExecutor): Promise<SessionRow> => {

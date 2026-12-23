@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import fs, { mkdtempSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -78,4 +79,19 @@ export function atPartial(text: string, action: () => void): void {
     DatabaseSync.prototype.exec = exec;
     action();
   };
+}
+
+export const isFull = (file: string) => (error: unknown) => error instanceof Error && error.message === `The disk is full: ${file}` && error.cause instanceof Error;
+// The database takes no more pages from the first statement that starts with this text.
+export const fullStep = (t: TestContext, text: string) => {
+  const { exec } = DatabaseSync.prototype;
+  return t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
+    if (sql.trimStart().startsWith(text)) exec.call(this, `PRAGMA max_page_count = ${this.prepare('PRAGMA page_count').get()?.page_count}`);
+    exec.call(this, sql);
+  });
+};
+export function freeSpace(t: TestContext, bytes: number): void {
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: bytes, bsize: 1 }));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 }

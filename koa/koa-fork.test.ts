@@ -6,7 +6,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { defineDoc, ProviderDoc, UsageDoc } from '@earendil-works/pi-durable';
 import { forkSession } from './koa-fork.ts';
 import { buildSession, customDraft, openStore } from './koa-store.ts';
-import { A, B, context, directory, dump, facts, harness, open, sameAsNewBuild, topic } from './koa-store-fixture.ts';
+import { A, B, context, directory, dump, facts, fullStep, harness, isFull, open, sameAsNewBuild, topic } from './koa-store-fixture.ts';
 
 const Children = defineDoc<{ names: string[] }>({ kind: 'test.children', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ names: [] }), checkpointWhen: () => true });
 const texts = async (agent: Awaited<ReturnType<typeof harness>>) => (await agent.root.context(context)).messages.flatMap(message =>
@@ -177,4 +177,15 @@ test('a refused fork leaves no temporary file and no target', async t => {
   await assert.rejects(forkSession({ ...plan, source: join(dir, 'empty.sqlite') }), /in use/);
   await holder.close();
   assert.deepEqual(readdirSync(dir).filter(file => file.includes('.new')), []);
+});
+
+test('a fork on a full disk names the target and leaves no part of it', async t => {
+  const dir = directory(t), source = join(dir, 'source.sqlite'), target = join(dir, 'fork.sqlite'), agent = await harness(await open(source, facts));
+  await agent.add(topic(A, { type: 'made' }));
+  await agent.close();
+  const full = fullStep(t, 'BEGIN IMMEDIATE');
+  await assert.rejects(forkSession({ source, target, facts: { id: 'fork', cwd: '/work', name: 'x'.repeat(1_000_000) } }), isFull(target));
+  full.mock.restore();
+  assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('fork')), ['fork.sqlite.lock']);
+  await forkSession({ source, target, facts: { id: 'fork', cwd: '/work' } });
 });
