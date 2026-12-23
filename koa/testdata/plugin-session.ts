@@ -107,7 +107,7 @@ export async function openTestSession(plan: {
     async compact(instructions) { await harness.waitForTask(await conversation.compact(instructions, context), context); },
     async usage() { return { tokens: 1000, window: 10_000, cost: 0, total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, messages: { user: 0, assistant: 0, toolCalls: 0, toolResults: 0, total: 0 } }; },
     withdraw: missing, commit: missing, counts: missing, resume: () => harness.resume(), recordCommand: missing, drain: missing, setModel: async () => {}, setThinking: async () => {}, setName: async name => { Object.assign(facts, { name }); },
-    async abort() { await conversation.abort(context); },
+    async abort() { await conversation.abort(context); }, async halt() { await conversation.abort(context, { background: true }); },
     close(reason) {
       return closing ??= (async () => {
         if (ABORTS[reason]) await conversation.abort(context, { background: true });

@@ -21,7 +21,7 @@ export type SessionParts = { loadContext: LoadContext; idleCompactionDue: typeof
 
 const ABORTS: Record<CloseReason, boolean> = { stop: true, switch: true, quit: true, reload: false, lost: false };
 
-const context = BACKGROUND_CONTEXT;
+const context = BACKGROUND_CONTEXT, CLOSED = 'The session is closed';
 let images: ReturnType<typeof createNodePhotonImages> | undefined;
 const THINKING: readonly ModelThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const isThinking = (level: string | undefined): level is ModelThinkingLevel => THINKING.some(known => known === level);
@@ -276,11 +276,11 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
   const gates = createGates(task => { compacting.add(task); });
   const listeners = new Set<(event: SessionEvent) => void>();
   const live = liveEvents(sessionEntry, task => compacting.has(task));
-  let closing: Promise<void> | undefined, pause: Waiting = {}, shownPause: Waiting = {}, idle: Idle = {}, latest: ConversationView | undefined, over = false, ready = false, stopped = false, withheld = false, recovering: TaskId | undefined, resumed = false, ending = false;
+  let closing: Promise<void> | undefined, pause: Waiting = {}, shownPause: Waiting = {}, idle: Idle = {}, latest: ConversationView | undefined, over = false, ready = false, stopped = false, withheld = false, recovering: TaskId | undefined, resumed = false, ending = false, halted: Promise<void> | undefined;
   const arriving = new Set<{ id: string }>(), waits = new Set<(error: unknown) => void>();
   // A plugin or a write can wait for ever; the close ends the call.
   const untilClosed = <T>(work: Promise<T>) => new Promise<T>((done, failed) => {
-    if (over) failed(Error('The session is closed'));
+    if (over) failed(Error(CLOSED));
     waits.add(failed);
     void work.then(done, failed).finally(() => waits.delete(failed));
   });
@@ -297,7 +297,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       async () => { await memory?.shutdown(); },
       async () => { await warm?.close(); },
       async () => { await (open ? open.harness : store.storage).close(context); },
-      async () => { over = true; for (const failed of waits) failed(Error('The session is closed')); },
+      async () => { over = true; for (const failed of waits) failed(Error(CLOSED)); },
       async () => { await bound?.shutdown(reason); },
       ...detach,
     ]) try { await step(); } catch (error) { failures.push(error); }
@@ -493,7 +493,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     };
 
     // Durable ends a failed run past the inputs that are held.
-    const goesOn = () => !pause.quiet && !stopped && !closing && (lostToCompaction(current, idle) !== undefined || resumed && !doc.live().run && canStart(doc.inbox(), pause).some(isHeld));
+    const goesOn = () => !pause.quiet && !stopped && !halted && !closing && (lostToCompaction(current, idle) !== undefined || resumed && !doc.live().run && canStart(doc.inbox(), pause).some(isHeld));
     // The model that the plugins know.
     let told: Model<Api> | undefined;
     const tellModel = (next: Model<Api>) => {
@@ -539,6 +539,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       pause = { ...(quiet ? { quiet } : {}), ...(kept.length ? { kept: [...kept] } : {}) };
       Object.assign(stored, pause);
     };
+    // It changes `pause` before the commit is stored, so nothing that can throw may come after it. A commit that fails to store ends the session.
     const wake = async (tx: Tx) => { if (pause.quiet) await setPause(tx, { kept: pause.kept }); };
     // The scheduler is paused at an open, so no task starts before all have the mark of the abort.
     const endStored = async () => {
@@ -549,18 +550,19 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await root.abort(context, { background: true });
       await settle();
     };
-    const inputsWait = async (tx: Tx) => !closing && !(await tx.doc(LiveDoc, root.id)).run && canStart((await tx.doc(InboxDoc, root.id)).items, pause).length > 0;
+    const inputsWait = async (tx: Tx) => !halted && !closing && !(await tx.doc(LiveDoc, root.id)).run && canStart((await tx.doc(InboxDoc, root.id)).items, pause).length > 0;
     // An idle agent goes on without a compaction that failed, or with one input of its queue. The others follow by the user's modes.
     const pump = async (wakes = false) => {
       await settle();
       await harness.commit(async tx => {
-        if (wakes) await wake(tx); else if (pause.quiet) return;
+        if (pause.quiet && !wakes) return;
         const { items } = await tx.doc(InboxDoc, root.id), lost = goesOn() ? lostToCompaction(current, idle) : undefined;
         const inputs = canStart(items, pause).map(item => ({ id: item.id, mode: modeOf(item) }));
         const first = lost === undefined ? inputs.find(({ mode }) => mode === 'steer') ?? inputs[0] : undefined;
-        if (closing || lost === undefined && !first || (await tx.doc(LiveDoc, root.id)).run) return;
+        if (halted || closing || lost === undefined && !first || (await tx.doc(LiveDoc, root.id)).run) return;
         hold(items, pause, (_mode, { id }) => id !== first?.id);
         await root.admit(tx, { type: 'continue' });
+        await wake(tx);
         stopped = false;
         if (lost === undefined) return;
         delete (await tx.doc(IdleDoc, root.id)).input;
@@ -586,8 +588,12 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       if (added !== undefined) return added;
       const submission = { type: 'write' as const, entry: draft, ...(requestId === undefined ? {} : { requestId }) };
       // The next step of a run comes only after resume(), and that can wait for this write.
+      let past = false;
       const admit = () => harness.commit(async tx => {
-        if (pause.quiet) {
+        if (halted && requestId === undefined) throw Error(CLOSED);
+        if (halted && !past) return undefined;
+        // Durable's write also places the queue of an idle agent, and that starts a run.
+        if (pause.quiet || halted) {
           const known = requestId === undefined ? undefined : await tx.submissionByRequest(root.id, requestId);
           if (known) return known.id;
           const { id } = await tx.createSubmission({ conversationId: root.id, ...(requestId === undefined ? {} : { requestId }), type: 'write', status: 'queued' });
@@ -605,7 +611,9 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         return id;
       }, context);
       let id = await admit();
-      for (; id === undefined; id = await admit()) await pump();
+      for (; id === undefined; id = await admit()) {
+        if (halted) { await halted; past = true; } else await pump();
+      }
       const written = await harness.submission(id, context);
       if (!written) throw Error(`The entry ${draft.kind} is lost`);
       const { entry, status } = await written.wait(context);
@@ -685,11 +693,12 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       arriving.add(arrival);
       try {
         const entry = inputEntry(input, sent?.text ?? '', at), content = input.type === 'custom' ? await fitContent(input.content) : [{ type: 'text' as const, text: sent?.text ?? input.text }, ...sent?.images ?? []];
-        const beside: PluginMessage[] = [];
-        for (const message of messages) beside.push({ ...message, content: await fitContent(message.content) });
+        const beside: EntryDraft[] = [];
+        for (const message of messages) beside.push(messageDraft({ ...message, content: await fitContent(message.content) }, at));
         const due = !doc.live().run && await parts.idleCompactionDue({ now: at, ...await measure(), settings, store });
         const add = () => harness.commit(async tx => {
           if (await tx.submissionByRequest(root.id, input.id)) return false;
+          if (halted) throw Error(CLOSED);
           const mode = input.mode === 'steer' ? 'steer' as const : 'followUp' as const;
           if (pause.quiet && input.type === 'custom' && !input.wakes) {
             const { id } = await tx.createSubmission({ conversationId: root.id, requestId: input.id, type: 'input', status: 'queued' }), { items } = await tx.doc(InboxDoc, root.id);
@@ -698,7 +707,6 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
             return true;
           }
           if (await inputsWait(tx)) return undefined;
-          await wake(tx);
           const { run, compactionFailure } = await tx.doc(LiveDoc, root.id);
           if (!run && (due || idle.input !== undefined)) {
             const stored = await tx.doc(IdleDoc, root.id), next = due ? { input: input.id, ...(compactionFailure ? { old: compactionFailure.taskId } : {}) } : {};
@@ -708,8 +716,9 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
           }
           const id = await root.admit(tx, { type: 'input', requestId: input.id, content, entry, whenBusy: mode, onAbort: 'keep' });
           // They belong to a prompt that starts its run.
-          if (!run && !(await tx.doc(InboxDoc, root.id)).items.some(item => item.id === id)) for (const message of beside) await tx.appendEntry(root.id, messageDraft(message, at));
+          if (!run && !(await tx.doc(InboxDoc, root.id)).items.some(item => item.id === id)) for (const draft of beside) await tx.appendEntry(root.id, draft);
           holdBehindSteer((await tx.doc(InboxDoc, root.id)).items, pause);
+          await wake(tx);
           stopped = false;
           return true;
         }, context);
@@ -752,6 +761,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       get thinking() { return thinking(); },
       get levels() { const at = model(); return at ? getSupportedThinkingLevels(at) : [...THINKING]; },
       submit(input) {
+        if (halted) return Promise.reject(Error(CLOSED));
         if (input.type === 'custom') return untilClosed(admitNext(input));
         if (input.literal) return untilClosed(typed(input));
         const done = typing.then(() => typed(input));
@@ -761,6 +771,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       commit(edits) { const at = Date.now(); return untilClosed(add(edits.map(({ type, data }) => customDraft(type, data, at)))); },
       append(customType, data, content, display = true) {
         if (content === undefined) return write(customDraft(customType, data, Date.now()));
+        if (halted) return Promise.reject(Error(CLOSED));
         const at = Date.now(), fitted = fitting.then(() => fitContent(content));
         fitting = fitted.catch(() => {});
         return untilClosed(fitted.then(content => place(messageDraft({ customType, content, display, ...(data === null ? {} : { details: data }) }, at), undefined)));
@@ -839,6 +850,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         try {
           // Durable starts a run with the queue when it stores the summary.
           await harness.commit(async tx => { if (!(await tx.doc(LiveDoc, root.id)).run) hold((await tx.doc(InboxDoc, root.id)).items, pause, () => true); }, context);
+          if (halted) throw Error('Compaction cancelled');
           const task = await root.compact(instructions, context), { outcome } = (await harness.waitForTask(task, context)).state;
           if (outcome.status === 'aborted') throw Error('Compaction cancelled');
           if (outcome.status === 'orphaned') throw Error(outcome.reason);
@@ -870,6 +882,16 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         void pump().catch(error => { if (!failure && !closing) ui.notify(errorText(error), 'error'); });
       },
       drain: gates.drain,
+      async halt() {
+        if (halted || closing) return;
+        stopped = true;
+        gates.drain();
+        // The writes that wait for a step of the run come in when it has ended.
+        halted = root.abort(context, { background: true }).then(settle);
+        halted.catch(error => { if (!closing) ui.notify(errorText(error), 'error'); });
+        // Durable stores commits in their order, so the abort is stored with this one. The next open starts only an input that is held.
+        await harness.commit(async tx => { hold((await tx.doc(InboxDoc, root.id)).items, pause, () => true); }, context);
+      },
       close: reason => closing ??= shut(reason, ABORTS[reason]),
     };
 

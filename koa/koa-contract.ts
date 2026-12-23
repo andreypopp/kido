@@ -106,6 +106,7 @@ export type Session = {
   readonly waits: boolean;                              // interrupt() still holds the session or old inputs; changes with a 'queue' event
   resume(): void;                                       // starts the work that the open found: call it when all agents of the tree are open
   drain(): Drain;
+  halt(): Promise<void>;                                // before a close that aborts: stores the end of the run at once, and no run for the queue follows
   close(reason: CloseReason): Promise<void>;            // abort (not for reload, lost), Memory.shutdown(), Harness.close(), Bound.shutdown()
 };
 export type OpenSession = (plan: {

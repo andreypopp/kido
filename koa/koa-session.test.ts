@@ -797,7 +797,7 @@ test('interrupt() ends the call of a script', async t => {
   assert.deepEqual([(await rows(next.store)).slice(-2), next.session.waits], [['user: q', 'assistant: done'], false]);
 });
 
-for (const how of ['throws', 'throws in a script'] as const) for (const end of ['reload', 'a released drain', 'a stop'] as const) test(`a safe tool that ${how} while its host closes: ${end}`, async t => {
+for (const how of ['throws', 'throws in a script'] as const) for (const end of ['reload', 'a released drain', 'a stop', 'halt()'] as const) test(`a safe tool that ${how} while its host closes: ${end}`, async t => {
   const nested = how === 'throws in a script', settings = nested ? { defaultTools: ['codemode'] } : {}, started = signalled(), release = signalled(), failed = signalled();
   let runs = 0;
   const own = defineExtension({ name: 'own', tools: [defineTool({ name: 'own', description: 'own', parameters: obj({}), replay: 'safe', execute: async () => {
@@ -827,6 +827,7 @@ for (const how of ['throws', 'throws in a script'] as const) for (const end of [
   await failed.promise;
   await turns();
   assert.deepEqual([await results(store), drain.holds()], [[], []]);
+  if (end === 'halt()') { await session.halt(); await until(settled); assert.equal((await results(store)).length, 1); return; }
   if (end === 'a stop') { await session.close('stop'); assert.equal((await results((await reopen()).store)).length, 1); return; }
   drain.release();
   await until(settled);
@@ -1731,4 +1732,133 @@ test('the files of an imported summary go on in the next one', async t => {
   await session.compact();
   const last = (await store.since(0)).findLast(entry => entry.type === 'compaction');
   assert.equal(last?.type === 'compaction' && last.summary, 'the summary\n\n<read-files>\nb.txt\n</read-files>\n\n<modified-files>\na.txt\nc.txt\n</modified-files>');
+});
+
+const userCommand = { id: 'c', role: 'bashExecution' as const, command: 'ls', output: 'files', exitCode: 0, cancelled: true, truncated: false, timestamp: 1 };
+const queuedIds = (session: Session) => session.queued.map(({ id }) => id);
+test('halt() stores the end of a run before its tool ends, and the next open goes on only with the queue', async t => {
+  const started = signalled(), late = signalled(), asked: string[][] = [];
+  let runs = 0;
+  const deaf = tool('deaf', async () => { runs++; started.resolve(); await late.promise; return 'late'; }, 'safe');
+  t.after(() => late.resolve());
+  const one = await sessionFixture(t, { extensions: [deaf], replies: [call('deaf'), fauxAssistantMessage('never')] });
+  await one.session.submit(prompt('p'));
+  await started.promise;
+  await one.session.submit(later('q'));
+  await one.session.halt();
+  await assert.rejects(one.session.submit(notice('n', 'n', { mode: 'steer' })), /The session is closed/);
+  await assert.rejects(one.session.append('note', null, 'text for the model'), /The session is closed/);
+  assert.deepEqual(queuedIds(one.session), ['q']);
+  const next = await crash(t, one, { extensions: [deaf], replies: [seen(asked, fauxAssistantMessage('done'))] });
+  await next.until(event => event.type === 'entry' && event.entry.type === 'message' && event.entry.message.role === 'assistant' && contentText(event.entry.message.content) === 'done');
+  assert.deepEqual([asked, runs, queuedIds(next.session)], [[['p', 'q']], 1, []]);
+});
+
+test('after halt() an idle session starts no run for an input that is past its check, and records a user command', async t => {
+  const fitted = signalled(), { session, store, faux } = await sessionFixture(t, { replies: [fauxAssistantMessage('never')], parts: { idleCompactionDue: async () => { await fitted.promise; return false; } } });
+  const late = assert.rejects(session.submit(notice('n')), /The session is closed/);
+  await turns();
+  await session.halt();
+  fitted.resolve();
+  await late;
+  await session.recordCommand(userCommand);
+  await turns();
+  assert.deepEqual([faux.state.callCount, session.working, queuedIds(session), (await store.since(0)).filter(entry => entry.type === 'message').map(({ message }) => message.role)], [0, false, [], ['bashExecution']]);
+});
+
+// A compaction during a run ends the run, so the input behind it waits in an idle session.
+async function compacting(t: TestContext) {
+  const run = gate(fauxAssistantMessage('cut')), summary = gate(fauxAssistantMessage('cut'));
+  const one = await sessionFixture(t, { settings: { compaction: { keepRecentTokens: 1 } }, replies: [fauxAssistantMessage('one'), run.reply, summary.reply, fauxAssistantMessage('never')] });
+  await one.session.submit(prompt('p'));
+  await one.until(settled);
+  await one.session.submit(prompt('r'));
+  await run.entered;
+  await one.session.submit(later('q'));
+  const work = one.session.compact();
+  work.catch(() => {});
+  await summary.entered;
+  return { ...one, work };
+}
+for (const at of ['a run', 'a compaction'] as const) test(`a user command that ends after halt() in ${at} has one row, also when the next open records it again`, async t => {
+  const started = signalled(), late = signalled(), deaf = tool('deaf', async () => { started.resolve(); await late.promise; return 'late'; });
+  t.after(() => late.resolve());
+  const one = at === 'a compaction' ? await compacting(t) : await sessionFixture(t, { extensions: [deaf], replies: [call('deaf'), fauxAssistantMessage('never')] }), { session, store, faux } = one;
+  if (at === 'a run') { await session.submit(prompt('p')); await started.promise; await session.submit(later('q')); }
+  const asked = faux.state.callCount;
+  await session.halt();
+  const recorded = session.recordCommand(userCommand);
+  late.resolve();
+  const entry = await recorded, commands = async (from: Store) => (await from.since(0)).filter(entry => entry.type === 'message' && entry.message.role === 'bashExecution').length;
+  assert.equal(await session.recordCommand(userCommand), entry);
+  assert.deepEqual([queuedIds(session), session.running, faux.state.callCount, await commands(store)], [['q'], false, asked, 1]);
+  if (at === 'a run') assert.deepEqual((await kinds(store)).slice(0, 3), ['user', 'assistant', 'toolResult']);
+  await session.close('quit');
+  const next = await crash(t, one, { waits: true, extensions: [deaf], replies: [] });
+  assert.deepEqual(queuedIds(next.session), ['q']);
+  assert.equal(await next.session.recordCommand(userCommand), entry);
+  assert.equal(await commands(next.store), 1);
+});
+
+for (const way of ['a user abort', 'a compaction'] as const) test(`halt() during ${way} starts no run for the queue, and the next open does`, async t => {
+  const started = signalled(), late = signalled(), asked: string[][] = [], deaf = tool('deaf', async () => { started.resolve(); await late.promise; return 'late'; });
+  t.after(() => late.resolve());
+  const one = way === 'a compaction' ? await compacting(t) : { ...await sessionFixture(t, { extensions: [deaf], replies: [call('deaf'), fauxAssistantMessage('never')] }), work: undefined }, { session, faux } = one;
+  if (!one.work) { await session.submit(prompt('p')); await started.promise; await session.submit(later('q')); }
+  const calls = faux.state.callCount, under = one.work ? assert.rejects(one.work, /Compaction cancelled/) : session.abort();
+  await session.halt();
+  const next = await crash(t, one, { extensions: [deaf], replies: [seen(asked, fauxAssistantMessage('done'))] });
+  await next.until(event => event.type === 'entry' && event.entry.type === 'message' && event.entry.message.role === 'assistant' && contentText(event.entry.message.content) === 'done');
+  assert.deepEqual([asked.length, asked[0]?.at(-1), queuedIds(next.session)], [1, 'q', []]);
+  late.resolve();
+  await under;
+  await turns();
+  assert.deepEqual([faux.state.callCount, session.running, queuedIds(session)], [calls, false, ['q']]);
+  await session.halt();
+  await session.close('quit');
+  await session.halt();
+});
+
+test('halt() leaves the wait after interrupt() and the old prompts, and the next open goes on with the rest', async t => {
+  const held = gate(fauxAssistantMessage('never')), report = gate(fauxAssistantMessage('never')), requests: string[][] = [], old = ['q followUp', 'r steer'];
+  const one = await sessionFixture(t, { replies: [held.reply] });
+  await one.session.submit(prompt('p'));
+  await held.entered;
+  for (const input of [later('q'), notice('n'), steer('r')]) await one.session.submit(input);
+  const waiting = await crash(t, one, { waits: true, replies: [fauxAssistantMessage('never')] });
+  assert.equal(await waiting.session.interrupt(async () => {}), true);
+  waiting.session.resume();
+  await waiting.session.halt();
+  await assert.rejects(waiting.session.submit(prompt('late')), /The session is closed/);
+  await assert.rejects(waiting.session.submit(notice('late', 'late', { wakes: true })), /The session is closed/);
+  const entry = await waiting.session.recordCommand(userCommand);
+  assert.equal(await waiting.session.recordCommand(userCommand), entry);
+  const woken = await waiting.reopen('quit');
+  woken.faux.setResponses([report.reply]);
+  woken.session.resume();
+  await turns();
+  assert.deepEqual([woken.session.waits, queue(woken.session), woken.session.working, (await rows(woken.store)).filter(row => row.startsWith('bash')).length], [true, ['q followUp', 'n followUp', 'r steer'], false, 0]);
+  assert.equal(await woken.session.recordCommand(userCommand), entry);
+  await woken.session.submit(prompt('w'));
+  await report.entered;
+  await woken.session.halt();
+  assert.deepEqual(queue(woken.session), ['q followUp', 'r steer', 'w followUp']);
+  const next = await crash(t, woken, { replies: [seen(requests, fauxAssistantMessage('done'))] });
+  await next.until(event => settled(event) && !next.session.working);
+  assert.deepEqual([requests.length, requests[0]?.at(-1), queue(next.session), next.session.waits], [1, 'w', old, true]);
+  assert.deepEqual((await next.session.withdraw(['q', 'r'])).map(({ id, mode }) => `${id} ${mode}`), old);
+});
+
+test('a prompt that is refused does not wake an interrupted session', async t => {
+  const held = gate(fauxAssistantMessage('never')), one = await sessionFixture(t, { replies: [held.reply] });
+  await one.session.submit(prompt('p'));
+  await held.entered;
+  const { session, faux } = await crash(t, one, { waits: true, replies: [fauxAssistantMessage('never')],
+    plugins: { bind: () => ({ ...bare(), beforePrompt: async () => [{ customType: 'hint', content: 'hint', display: true, details: { a: NaN } }] }) } });
+  assert.equal(await session.interrupt(async () => {}), true);
+  session.resume();
+  await assert.rejects(session.submit(prompt('w')));
+  await session.submit(notice('n'));
+  await turns();
+  assert.deepEqual([session.waits, session.working, queue(session), faux.state.callCount], [true, false, ['n followUp'], 0]);
 });
