@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:24.
+Last change: 2026-12-23, 02:26.
 
 ## Your decisions
 
@@ -168,24 +168,38 @@ replaces the same key of your settings.
 ### 22. What pi extensions cannot do in `koa-durable`
 
 All that works for an extension in today's koa is built, because of
-decision 10. These are the exceptions:
+decision 10. These are the exceptions.
 
-- move in the session tree, or hear of such a move. Today's koa has no
-  branches for you either;
+An extension cannot:
+
+- move in the session tree. koa refuses it and says why: a session has
+  no branches. Today's koa has none for you either;
 - change a finished message of the model, as far as durable does not
   permit it;
 - choose another place where a compaction cuts, also as far as durable
   does not permit it.
 
-The final list comes from `durable-ext`.
+With a limit:
 
-- **Why:** durable itself decides these things.
+- **An extension that reloads koa** moves the whole pane with all its
+  agents, also when a subagent's extension asks for it. What the
+  extension wanted to do after the reload may not run. pi also advises
+  extensions to do nothing after a reload.
+- **Images in an extension's message** are not shown on the page, as
+  today. The model gets them, and they stay in the session file.
+
+`durable-ext` still sends the final list of what durable does not
+permit.
+
+- **Why:** durable decides about messages and cuts. A reload is a new
+  process (decision 16).
 - **Else:** change durable. koa then has its own copy of it to keep up
   to date.
 - **What it means for you:** none of your plugins needs one of these.
   The memory moves the cut in pi, but in `koa-durable` it works another
   way: it first reads all up to durable's cut.
-- **To change later:** hard without a change in durable.
+- **To change later:** hard for messages and cuts. The images are only
+  work on the page.
 
 ## Decisions of the plan's author
 

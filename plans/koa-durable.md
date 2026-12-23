@@ -302,13 +302,19 @@ does not find its agent or the bridge does not end its child [V].
 
 **What cannot work.** `durable-ext` sends the final list later:
 
-- `pi.navigateTree` and the tree events. koa has no branches for the
-  user, today also. A handler is accepted and never called.
+- `ctx.navigateTree()` is refused with its reason: a session has no
+  branches. A handler of a tree event is accepted and never called.
 - A changed message in `message_end`, and another cut of a compaction,
   as far as durable does not permit them.
 
 koa gives a notice that names what an extension asked for and does not
-get.
+get. Two things work with a limit:
+
+- `ctx.reload()` moves the whole tree ("Reload"), also when a child's
+  plugin calls it. The process ends after the move, so code after the
+  call may not run.
+- The images of a plugin's message reach the model and stay in the file,
+  but the page does not show them, as today.
 
 ### Storage: one SQLite file for each agent
 
@@ -428,6 +434,10 @@ test:
 
 A close of the source waits for the end of step 1, because a close
 truncates the `-wal` file and blocked the loop for 973 ms [V].
+
+koa has no command of its own for a fork at an earlier entry, as today.
+A plugin's `ctx.fork()` needs one: `ForkSession` gets `at` for it in the
+next edit of the contract.
 
 ### The transcript: bodies stay in storage
 
