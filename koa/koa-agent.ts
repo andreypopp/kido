@@ -475,7 +475,8 @@ export function agentExtension(host: AgentHost): AgentPart {
             case "title": row.title = event.title; break;
             case "dead": row.dead = event.dead; break;
             case "var": row.vars[event.name] = event.value; if (event.name === VAR_ACTIVITY) return; break;
-            case "var_deleted": delete row.vars[event.name]; if (event.name === VAR_ACTIVITY) return; break;
+            // A koa that ends deletes its name before its pane goes, and its record keeps it.
+            case "var_deleted": if (event.name === VAR_NAME) return; delete row.vars[event.name]; if (event.name === VAR_ACTIVITY) return; break;
             default: return;
           }
           recordPeers(checkLinks);
@@ -900,9 +901,11 @@ export function agentExtension(host: AgentHost): AgentPart {
     const named = plan.name && plan.mode.kind !== 'continue' ? plan.name : undefined;
     const command: Api['Command'] = plan.mode.kind === 'continue' && isOld(plan.mode.file)
       ? { type: 'koa', start: { type: 'resume', session: plan.mode.file }, ...(plan.model ? { model: plan.model } : {}), browser: host.browser }
-      : { type: 'argv', argv: ['ko', 'shell', '--', programName,
-        ...(plan.mode.kind === 'fresh' ? ['--session-id', plan.session] : plan.mode.kind === 'copy' ? ['--fork', plan.mode.file, '--session-id', plan.session] : ['--session', plan.mode.file]),
-        ...(named ? ['--name', named] : []), ...(plan.model ? ['--model', plan.model] : []), ...(plan.runtime?.mode === 'routed' ? ['--runtime', plan.runtime.name] : []), ...(host.browser ? ['--browser'] : [])] };
+      : { type: 'argv', argv: [
+        // ko refuses a relative program. In a runtime it starts the login shell itself.
+        ...(plan.runtime?.mode === 'inside' ? ['/usr/bin/env'] : [ko, 'shell', '--']), programName,
+        ...(plan.mode.kind === 'fresh' ? [`--session-id=${plan.session}`] : plan.mode.kind === 'copy' ? [`--fork=${plan.mode.file}`, `--session-id=${plan.session}`] : [`--session=${plan.mode.file}`]),
+        ...(named ? [`--name=${named}`] : []), ...(plan.model ? [`--model=${plan.model}`] : []), ...(plan.runtime?.mode === 'routed' ? [`--runtime=${plan.runtime.name}`] : []), ...(host.browser ? ['--ko-browser'] : [])] };
     const body: Api['NewWindow'] = {
       ...(plan.name ? { name: plan.name } : {}), cwd: plan.cwd, command, session: plan.koSession,
       ...(plan.runtime && (plan.runtime.mode === 'inside' || command.type === 'koa') ? { runtime: plan.runtime.name } : {}),

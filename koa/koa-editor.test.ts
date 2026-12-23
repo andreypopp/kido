@@ -24,7 +24,7 @@ test('a routed path uses the runtime editor, home and cwd and opens a runtime pa
   const row = f.row(result.pane);
   assert.equal(row?.runtime, 'dev');
   assert.equal(row?.cwd, undefined);
-  assert.deepEqual(row?.command, ['sh', '-c', 's=$1; shift; exec sh -lc "$s" sh "$(command -v ko)" "$@"', 'sh', 'k=$1; cd -- "$2" && { shift 2; ${EDITOR:-vi} "$@"; }; ' + keepFailedPath, dir, '+12', join(dir, 'review.ts')]);
+  assert.deepEqual(row?.command, ['/bin/sh', '-c', 's=$1; shift; exec sh -lc "$s" sh "$(command -v ko)" "$@"', 'sh', 'k=$1; cd -- "$2" && { shift 2; ${EDITOR:-vi} "$@"; }; ' + keepFailedPath, dir, '+12', join(dir, 'review.ts')]);
   assert.equal(row?.fixed_title, '~/review.ts:12:3');
   assert.equal(execs.filter(({ request: { argv } }) => Array.isArray(argv) && argv.includes('~/review.ts')).length, 1);
   await writeFile(join(dir, 'binary.pdf'), Buffer.from([0, 1, 2]));

@@ -8,7 +8,7 @@ import { gatedCommand, ofType, pollUntil } from './koa-agent-fixture.ts';
 import type { Reply } from './koa-fake-provider.ts';
 import { postTool, realFixture, type After } from './koa-program-fixture.ts';
 import { sessionWithTopic, waitNotice } from './testdata/row-assertions.ts';
-import { koApi, options, startKo, userEnv } from './testdata/private-ko.ts';
+import { options, startKo, startPane, userEnv } from './testdata/private-ko.ts';
 import { finished, state, A, type App } from './testdata/topic-program.ts';
 
 // koa with the identity of a pane of a private server, whose runtime `dev` has the project at another path.
@@ -28,10 +28,7 @@ async function routed(t: After, replies: Reply[], runtime = 'dev') {
     const stop = await startKo(dir, { dev: { command: {}, env: { HOME: home, PATH: '/usr/bin:/bin' }, paths: [{ host: cwd, runtime: work }] } });
     // Before the cleanup of koa, so it runs after it.
     cleanup.splice(1, 0, stop);
-    const script = `printf '%s' "$KO_PANE $KO_PANE_TOKEN" > '${dir}/pane.new'; mv '${dir}/pane.new' '${dir}/pane'; exec cat`;
-    koApi(dir, 'POST', '/panes', { command: { type: 'argv', argv: ['/bin/sh', '-c', script] } });
-    await pollUntil(() => existsSync(join(dir, 'pane')), 10000, 'the pane');
-    [env.KO_PANE, env.KO_PANE_TOKEN] = (await readFile(join(dir, 'pane'), 'utf8')).split(' ');
+    Object.assign(env, await startPane(dir));
     return sessionWithTopic(paths);
   } });
   // The results of the tool calls after the user message with this text, in order.

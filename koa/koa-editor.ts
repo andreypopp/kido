@@ -93,7 +93,7 @@ export async function openPathEditor(input: string | { path: string }, context: 
         if (!editor || !path || third < 0) return warn('the runtime is not up');
         if (output.subarray(second + 1, third).toString() === 'f' && !textual(output.subarray(third + 1))) return { type: 'preview', token: preview(path, context, basename(token.path)) };
         const command = editor.split(' ');
-        argv = ['sh', '-c', 's=$1; shift; exec sh -lc "$s" sh "$(command -v ko)" "$@"', 'sh', 'k=$1; cd -- "$2" && { shift 2; ${EDITOR:-vi} "$@"; }; ' + keepFailedPath, cwd, ...pathEditorCommand(command, path, token.line).slice(command.length)];
+        argv = ['/bin/sh', '-c', 's=$1; shift; exec sh -lc "$s" sh "$(command -v ko)" "$@"', 'sh', 'k=$1; cd -- "$2" && { shift 2; ${EDITOR:-vi} "$@"; }; ' + keepFailedPath, cwd, ...pathEditorCommand(command, path, token.line).slice(command.length)];
       } catch { return warn('the runtime is not up'); }
       break;
     }

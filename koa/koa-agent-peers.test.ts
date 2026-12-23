@@ -45,7 +45,7 @@ test("peers observed only on /client can end and resume as independent peers", a
   const body = at(fx.posts("/panes"), 0);
   assert.deepEqual([body.session, body.parent, body.close, body.env], ["session_1", undefined, undefined, undefined]);
   assert.equal(body.cwd, s.dir, "resume uses the cwd of the session, not the observed peer cwd");
-  assert.deepEqual(body.command, { type: "argv", argv: ["ko", "shell", "--", programName, "--session", file] });
+  assert.deepEqual(body.command, { type: "argv", argv: [join(fx.dir, "bin/ko"), "shell", "--", programName, `--session=${file}`] });
   assert.equal(get(body.vars, "koa.task", "text"), "continue");
   fx.setPanes([selfPane()]);
   assert.match(text(await s.run(s.root, "spawn_agent", { topic: "work", name: "Peer", resume_from: ID, task: "again" })), /independent peer/);
@@ -93,7 +93,7 @@ test("a restarted toplevel peer keeps its runtime", async t => {
   s.fx.setClientPanes([selfPane()]);
   s.fx.setPanes([selfPane()]);
   assert.match(await message(s, id), /restarted/);
-  assert.match(JSON.stringify(at(s.fx.posts("/panes"), 1).command), /"--runtime","dev"/);
+  assert.match(JSON.stringify(at(s.fx.posts("/panes"), 1).command), /"--runtime=dev"/);
 });
 
 test("spawn_agent resumes a recorded peer in its runtime unless explicitly changed", async t => {
@@ -105,7 +105,7 @@ test("spawn_agent resumes a recorded peer in its runtime unless explicitly chang
     s.fx.setPanes([selfPane()]);
     assert.match(await spawnPeer(s, { resume_from: id, ...(runtime ? { runtime } : {}) }), /^spawned/);
   }
-  assert.deepEqual(s.fx.posts("/panes").map(body => /"--runtime","(\w+)"/.exec(JSON.stringify(body.command))?.[1]), ["dev", "dev", "other"]);
+  assert.deepEqual(s.fx.posts("/panes").map(body => /"--runtime=(\w+)"/.exec(JSON.stringify(body.command))?.[1]), ["dev", "dev", "other"]);
 });
 
 test("an observed inside-runtime peer has no recorded tool route", async t => {
@@ -201,7 +201,7 @@ test("an ended peer resumes without --name, whatever name its record has", async
   }
 });
 
-test("a peer's koa.name replaces its title-derived name, on arrival, on rename and on the next layout", async t => {
+test("a peer's koa.name replaces its title-derived name, on arrival, on rename and on the next layout, and stays when the peer ends", async t => {
   const s = await agentFixture(t), { fx } = s, titled = peerPane({ name: "", title: "koa - Real - kido" });
   await s.saved(ID);
   const named = (name: string) => recorded(s, ID, peer => peer.name === name), name = async () => (await listed(s)).find(row => row.id === ID)?.name;
@@ -224,7 +224,11 @@ test("a peer's koa.name replaces its title-derived name, on arrival, on rename a
   assert.equal(readFileSync(join(fx.dir, "client-fed.jsonl"), "utf8").trim().split("\n").length, 2, "the reconnect replays no event from before its snapshot");
   fx.clientEvent({ type: "var_deleted", pane: "pane_2", name: "koa.name" });
   fx.clientEvent({ type: "title", pane: "pane_2", title: "koa - Later - kido" });
-  await named("koa - Later - kido");
+  await pollUntil(() => readFileSync(join(fx.dir, "client-fed.jsonl"), "utf8").trim().split("\n").length === 4, 2000, "the events of the end");
+  const last = fx.clientLayouts().length;
+  fx.setClientPanes([selfPane()]);
+  await pollUntil(() => fx.clientLayouts().length > last, 2000, "layout after the end");
+  assert.equal(await name(), "Final", "a peer that ends deletes its name and keeps its record");
 });
 
 test("a refused koa.name write is retried until koa.name is set", async t => {

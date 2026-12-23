@@ -19,7 +19,7 @@ test("a toplevel spawn is one POST with the session and neither parent nor close
   assert.deepEqual({ session: body.session, parent: body.parent, close: body.close, env: body.env }, { session: "session_3", parent: undefined, close: undefined, env: undefined });
   const session = getStr(body.vars, "koa.session"), model = `${s.root.session?.model?.provider}/${s.root.session?.model?.id}:${s.root.session?.thinking}`;
   assert.match(session, /^[0-9a-f]{32}$/);
-  assert.deepEqual(body.command, { type: "argv", argv: ["ko", "shell", "--", programName, "--session-id", session, "--name", "peer", "--model", model] });
+  assert.deepEqual(body.command, { type: "argv", argv: [join(s.fx.dir, "bin/ko"), "shell", "--", programName, `--session-id=${session}`, "--name=peer", `--model=${model}`] });
   assert.equal(get(body.vars, "koa.task", "text"), "go");
   assert.match(reply, /independent peer; no report or ending notice$/);
   assert.equal(s.tree.all().length, 1);
@@ -80,7 +80,7 @@ test("a toplevel spawn in a runtime runs koa on the host for a routed runtime an
     s.fx.setRuntimes({ dev: { paths: [], koa } });
     assert.match(text(await s.run(s.root, "spawn_agent", { topic: "work", name, task: "go", toplevel: true, runtime: "dev" })), /^spawned/);
   }
-  assert.deepEqual(s.fx.posts("/panes").map(body => [body.runtime, JSON.stringify(body.command).includes('"--runtime","dev"')]), [[undefined, true], ["dev", false]]);
+  assert.deepEqual(s.fx.posts("/panes").map(({ runtime, command }) => [runtime, get(command, "argv", "0"), JSON.stringify(command).includes("--runtime=dev")]), [[undefined, join(s.fx.dir, "bin/ko"), true], ["dev", "/usr/bin/env", false]]);
 });
 
 // The policy of this repository on the entries of each agent, as its extension applies it.

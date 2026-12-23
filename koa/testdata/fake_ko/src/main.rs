@@ -337,6 +337,18 @@ fn draft_panes<'a>(node: &'a Node<DraftLeaf>, out: &mut Vec<&'a PaneRef>) {
     }
 }
 
+// ko's refusal of a new pane whose program is not an absolute path.
+fn refused_program(pane: &CreatePane) -> Option<&'static str> {
+    match &pane.command {
+        Some(Command::Argv { argv } | Command::Page { argv })
+            if !argv.first().is_some_and(|program| program.starts_with('/')) =>
+        {
+            Some("command executable must be absolute")
+        }
+        _ => None,
+    }
+}
+
 fn pane_row(table: &[Value], pane: &CreatePane, session: &str, window: &str) -> Value {
     let id = format!("pane_{}", next_pane(table));
     let mut row = json!({
@@ -402,6 +414,9 @@ fn put_layout(body: &str) -> ExitCode {
                         }
                     }
                     PaneRef::New { new } => {
+                        if let Some(message) = refused_program(new) {
+                            return Err(message.to_owned());
+                        }
                         let (cols, rows) = (float.cols.get(), float.rows.get());
                         let mut row = pane_row(
                             &table
@@ -460,6 +475,9 @@ fn new_pane(body: &str) -> ExitCode {
     let refusal = env("KO_FAKE_SPAWN_FAIL");
     if !refusal.is_empty() {
         return http_error(409, ErrorKind::Refused, &refusal);
+    }
+    if let Some(message) = refused_program(&request.pane) {
+        return http_error(400, ErrorKind::Invalid, message);
     }
     let caller = env("KO_PANE");
     let placed = with_table(|table| {

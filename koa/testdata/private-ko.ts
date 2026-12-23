@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pollUntil } from '../koa-agent-fixture.ts';
 import { stopChild } from '../koa-program-fixture.ts';
@@ -28,4 +28,13 @@ export async function startKo(dir: string, runtimes: object = {}): Promise<() =>
   const closed = once(server, 'close'), stop = () => stopChild(server, closed);
   await pollUntil(() => spawnSync(ko, ['api', '/version'], { env: userEnv(dir) }).status === 0, 10000, 'the server').catch(async error => { await stop(); throw error; });
   return stop;
+}
+
+// The identity of a new pane, whose program waits.
+export async function startPane(dir: string): Promise<{ KO_PANE: string; KO_PANE_TOKEN: string }> {
+  const script = `printf '%s' "$KO_PANE $KO_PANE_TOKEN" > '${dir}/pane.new'; mv '${dir}/pane.new' '${dir}/pane'; exec cat`;
+  koApi(dir, 'POST', '/panes', { command: { type: 'argv', argv: ['/bin/sh', '-c', script] } });
+  await pollUntil(() => existsSync(join(dir, 'pane')), 10000, 'the pane');
+  const [KO_PANE = '', KO_PANE_TOKEN = ''] = (await readFile(join(dir, 'pane'), 'utf8')).split(' ');
+  return { KO_PANE, KO_PANE_TOKEN };
 }
