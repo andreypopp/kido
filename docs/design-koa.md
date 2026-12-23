@@ -329,10 +329,12 @@ the next open finishes the old turn.
 **After an exit in a turn** the next open continues it (user decision),
 if it is in the same place ("A session in another place").
 A tool that says `replay: "safe"` runs again and each other tool gets
-the result that it was interrupted. A cut answer stays in the file, the
-transcript hides it, and the request goes out again. koa permits five
-such recoveries in a row for one request, whatever the user's retry
-settings are, so a session that kills koa does not do so for ever.
+the result that it was interrupted. The request of a cut answer goes out
+again. The cut answer stays in the file, and the transcript hides it only
+when the later answer of the same task is stored. It stays visible when
+that answer fails or is stopped. koa permits five such recoveries in a
+row for one request, whatever the user's retry settings are, so a session
+that kills koa does not do so for ever.
 
 **The model.** The session stores the model and the thinking level.
 When the stored or named model is missing, the session uses another one,
