@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { selfPane, pollUntil, ofType, withEnv } from "./koa-agent-fixture.ts";
 import { allNotices, sessionWithTopic, waitNotice } from './testdata/row-assertions.ts';
-import { realFixture, linkFakeKo } from "./koa-program-fixture.ts";
+import { share } from './koa-build-fixture.ts';
+import { postTool, realFixture, linkFakeKo } from "./koa-program-fixture.ts";
+import { A } from './testdata/topic-program.ts';
 
 const keepFailedPath = 's=$?; if [ "$s" -ne 0 ] && [ "$s" -le 128 ]; then printf \'{"close":"keep"}\' | "$k" api -X PATCH --input - "/panes/$KO_PANE" >/dev/null; fi; exit "$s"';
 
@@ -23,7 +25,7 @@ async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string
     await writeFile(panes, JSON.stringify(initialPanes));
     await writeFile(feed, "");
     return sessionWithTopic({ cwd, sessions });
-  }, env: { KO_PANE: "pane_1", KO_SOCKET: "", KO_PANE_TOKEN: "", KO_RUNTIME: "", KO_FAKE_PANES: panes, KO_FAKE_CLIENT_FEED: feed, KO_FAKE_CLIENT_LAYOUTS: join(dir, 'layouts'), KO_FAKE_API_LOG: apiLog, KO_FAKE_INSTANCE: "a".repeat(32), KO_FAKE_CLIENT_DROP: join(dir, "client-drop"), KO_FAKE_PUT_STALE: join(dir, "stale"), ...(env.KO_FAKE_PUT_GATE === "gate" ? { KO_FAKE_PUT_GATE: join(dir, "put-gate") } : {}), VISUAL: "", EDITOR: "myeditor --flag", PATH: `${dir}:${process.env.PATH}`, ...env, ...(env.KO_FAKE_PUT_GATE === "gate" ? { KO_FAKE_PUT_GATE: join(dir, "put-gate") } : {}) } })
+  }, env: { KO_PANE: "pane_1", KO_SOCKET: "", KO_PANE_TOKEN: "", KO_RUNTIME: "", KO_FAKE_PANES: panes, KO_FAKE_CLIENT_FEED: feed, KO_FAKE_CLIENT_LAYOUTS: join(dir, 'layouts'), KO_FAKE_API_LOG: apiLog, KO_FAKE_INSTANCE: "a".repeat(32), KO_FAKE_CLIENT_DROP: join(dir, "client-drop"), KO_FAKE_PUT_STALE: join(dir, "stale"), ...(env.KO_FAKE_PUT_GATE === "gate" ? { KO_FAKE_PUT_GATE: join(dir, "put-gate") } : {}), VISUAL: "", EDITOR: "myeditor --flag", PATH: `${dir}:${join(share, '../../bin')}:${process.env.PATH}`, ...env, ...(env.KO_FAKE_PUT_GATE === "gate" ? { KO_FAKE_PUT_GATE: join(dir, "put-gate") } : {}) } })
     .finally(() => t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 })));
   const api = async () => (await readFile(apiLog, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map(line => { const call: { method: string; path: string; body: string } = JSON.parse(line); return call; });
   const rows = async (): Promise<{ id: string; command?: string[]; parent?: string; runtime?: string; cwd?: string; close?: string; fixed_title?: string; close_confirm?: string; float?: { cols: number; rows: number; x: number; y: number; border: boolean } }[]> => JSON.parse(await readFile(panes, "utf8"));
@@ -296,4 +298,33 @@ test("an observer lost while the float is being placed deletes the float", async
   assert.deepEqual(await opening, { status: 500, body: { message: "Editor link lost" } });
   await reopened.until(ofType('state', record => !record.edit), cursor);
   await f.closed("pane_10");
+});
+
+test('an edit during an answer comes back to the prompt, and a /reload waits for the open editor', async t => {
+  const f = await editing(t, {}, [], [selfPane()], [{ gate: 'answer', tools: [postTool(A, 'done')] }, { text: '' }]);
+  const save = async (before: string, after: string) => {
+    assert.equal((await f.open(before)).status, 200);
+    const pane = await f.float();
+    return async () => {
+      await writeFile(pane.file, after);
+      await f.dead(pane.id, { type: 'exited', code: 0 });
+      return f.app.until(ofType('state', record => record.editor?.text === after));
+    };
+  };
+  const prompt = async (text: string) => { assert.equal((await f.app.call('prompt', { text, mode: 'prompt', attachments: [] })).status, 200); };
+  await prompt('answer slowly');
+  await pollUntil(() => f.app.provider.requests.length === 1, 5000, 'the answer');
+  const first = await (await save('draft', 'written in an answer'))();
+  assert.ok(first.turn);
+  assert.equal((await f.app.call('editorAck', { id: first.editor?.id })).status, 200);
+  f.app.provider.release('answer');
+  await f.app.until(ofType('state', record => !record.turn && f.app.provider.requests.length === 2), f.app.records().indexOf(first) + 1);
+
+  const finish = await save('draft', 'written over a reload');
+  await prompt('/reload');
+  await waitNotice(f.app, row => row.content.type === 'text' && row.content.text.startsWith('the reload waits for a dialog or an editor of '), AbortSignal.timeout(15000));
+  assert.equal(f.app.urls().length, 1);
+  const second = await finish();
+  assert.equal((await f.app.call('editorAck', { id: second.editor?.id })).status, 200);
+  await waitNotice(await f.app.next(), row => row.content.type === 'text' && row.content.text === 'reloaded');
 });

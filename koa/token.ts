@@ -16,10 +16,6 @@ export function fileToken(before: string): { text: string; quoted: boolean; agen
   return token.startsWith("@") ? { text: token, quoted: false, agent: token.slice(1) } : undefined;
 }
 
-export function atToken(before: string): string | undefined {
-  return fileToken(before)?.agent;
-}
-
 export function slashToken(text: string, pos: number): string | undefined {
   const before = text.slice(0, pos);
   return !before.includes("\n") && /^\s*\/[^\s]*$/.test(before) ? before.trimStart() : undefined;

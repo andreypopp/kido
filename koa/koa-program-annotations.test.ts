@@ -31,7 +31,7 @@ const extension = `export default function(pi) {
 test('post annotations reach the rows of a script, and a failed post, a rejection or a late answer stores none', async t => {
   const app = await realFixture(t, { extensions: { 'annotations.ts': extension }, replies: [
     { tools: [{ name: 'script', args: {} }] }, { tools: [postTool(A, 'Rejected?'), postTool(A, 'Should I stop?')] }, { text: '' },
-    { tools: [postTool(A, 'Late?')] }, { text: '' },
+    { tools: [postTool(A, 'Late?')] }, { text: '' }, { tools: [postTool(A, 'Hello')] }, { text: '' },
   ] });
   const rows = (model: RowModel) => visibleRows(model).flatMap(row => row.kind === 'text' && row.post ? [[row.text, row.annotations]] : []);
   await finished(app, 'Ask');
@@ -56,9 +56,10 @@ test('post annotations reach the rows of a script, and a failed post, a rejectio
   assert.deepEqual(rows(replay.readRows()), expected);
 
   await finished(app, 'Ask late');
-  const old = state(app).sessionId;
+  const old = state(app).sessionId, cursor = app.count();
   assert.equal((await app.call('sessionsNew')).status, 200);
-  await app.until(ofType('state', record => record.sessionId !== old && record.life.type === 'ready'));
+  await app.until(ofType('state', record => record.sessionId !== old && record.life.type === 'ready'), cursor);
+  await finished(app, 'A first message');
   assert.equal((await send(app, '/late switch')).status, 200);
   const notice = await waitNotice(app, row => row.content.type === 'text' && row.content.text.startsWith('switch late'));
   assert.ok(notice.content.type === 'text');

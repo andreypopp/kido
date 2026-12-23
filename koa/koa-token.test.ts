@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { argumentToken, atToken, fileToken, slashToken, unknownMentions } from "./token.ts";
+import { argumentToken, fileToken, slashToken, unknownMentions } from "./token.ts";
 
 test("agent and file mentions share boundaries, wrappers and quoted paths", () => {
   const cases: [string, string | undefined, string | undefined][] = [
@@ -10,8 +10,8 @@ test("agent and file mentions share boundaries, wrappers and quoted paths", () =
     ["@impl done", undefined, undefined], ["[slug]@impl", undefined, undefined], ['@"a b"', undefined, undefined],
   ];
   for (const [text, agent, file] of cases) {
-    assert.equal(atToken(text), agent, text);
-    assert.equal(fileToken(text)?.text, file, text);
+    const token = fileToken(text);
+    assert.deepEqual([token?.agent, token?.text], [agent, file], text);
   }
 });
 

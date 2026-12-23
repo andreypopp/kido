@@ -1,15 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { postTool, realFixture, savedEntries, writeSession } from './koa-program-fixture.ts';
-import { appendFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { isRecord } from './text.ts';
-import { waitNotice } from './testdata/row-assertions.ts';
+import { visibleRows, waitNotice } from './testdata/row-assertions.ts';
 import { A, finished, send, state } from './testdata/topic-program.ts';
 import { createHash } from 'node:crypto';
 import { programName } from './koa-sdk.ts';
-import { gatedCommand, ofType, pollUntil } from './koa-agent-fixture.ts';
+import { gatedCommand, ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
 import type { Reply } from './koa-fake-provider.ts';
 
 test('terminal resume report is authenticated and explicit quit clears it', async t => {
@@ -203,4 +203,43 @@ for (const move of ['reload', 'restart']) test(`a start by /${move} is not a cra
   await pollUntil(async () => JSON.stringify(await savedEntries(sessionFile)).includes('kid result'), 15000, 'the report');
   assert.ok(!JSON.stringify(await savedEntries(sessionFile)).includes('koa stopped and started again'));
   assert.deepEqual((await readFile(join(app.cwd, 'reasons'), 'utf8')).trim().split('\n'), ['startup', 'reload']);
+});
+
+for (const end of ['quit', 'crash', 'reload'] as const) test(`a user command that waits for its runtime at a ${end} never runs, and its row says so`, async t => {
+  const place = await realpath(await mkdtemp('/tmp/koa-waiting-')), [runtimes, execs, gate, ran] = ['runtimes.json', 'exec.jsonl', 'gate', 'ran'].map(name => join(place, name));
+  t.after(() => rm(place, { recursive: true, force: true }));
+  await writeFile(runtimes, JSON.stringify({ dev: { cwd: place, paths: [], koa: 'host', source: { type: 'session', id: 'session_3' } } }));
+  await writeFile(gate, '');
+  const count = async () => (await readFile(execs, 'utf8').catch(() => '')).split('\n').length;
+  const app = await realFixture(t, { panes: [selfPane()], replies: [{ tools: [postTool(A, 'Hello')] }, { text: '' }], args: ['--runtime', 'dev'], env: { KO_FAKE_RUNTIMES: runtimes, KO_FAKE_EXEC_LOG: execs, KO_FAKE_EXEC_GATE: gate } });
+  const { sessionFile } = await app.until(ofType('state', record => record.life.type === 'ready'));
+  assert.ok(sessionFile);
+  await rm(gate);
+  const before = await count(), command = `echo ran >> '${ran}'`;
+  assert.equal((await send(app, `!${command}`)).status, 200);
+  await pollUntil(async () => await count() > before, 5000, 'the command at its runtime');
+  const again = async () => {
+    const next = await app.again(['--session', sessionFile]);
+    await next.until(ofType('state', record => record.life.type === 'ready'));
+    return next;
+  };
+  if (end === 'reload') assert.equal((await send(app, '/reload')).status, 200);
+  else { app.signal(end === 'quit' ? 'SIGINT' : 'SIGKILL'); await app.close; }
+  const started = end === 'reload' ? undefined : await again(), next = started ?? await app.next();
+  const rows = (reader: typeof next) => visibleRows(reader.readRows()).flatMap(row => row.kind === 'bash' ? [[row.command, row.topic, row.result.output.text, row.result.cancelled]] : []);
+  const expected = [[command, A, 'koa ended before this command started, so it did not run', true]];
+  await pollUntil(() => rows(next).length > 0, 5000, 'the row of the command');
+  assert.deepEqual(rows(next), expected);
+  await next.until(ofType('state', record => 'topics' in record && record.topics.some(({ id }) => id === A)));
+  await writeFile(gate, '');
+  const live = started ?? app;
+  live.signal('SIGINT'); await live.close;
+  const last = await again();
+  await pollUntil(() => rows(last).length > 0, 5000, 'the stored row of the command');
+  assert.deepEqual(rows(last), expected);
+  assert.equal((await last.call('prompt', { topic: A, text: 'Say hello', mode: 'prompt', attachments: [] })).status, 200);
+  await pollUntil(() => app.provider.requests.length === 2, 10000, 'the answer');
+  const texts = app.provider.requests[0]?.body.messages.flatMap(message => message.role === 'system' ? [] : [JSON.stringify(message.content)]);
+  assert.deepEqual(texts, [`[topic ${A}: ${command}]`, 'Say hello'].map(text => JSON.stringify([{ type: 'text', text }])), 'the model sees the command only as the name of its topic');
+  await assert.rejects(readFile(ran), { code: 'ENOENT' });
 });

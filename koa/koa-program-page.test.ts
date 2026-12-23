@@ -117,3 +117,17 @@ test("a closed pane shuts down a page koa and its live registry job's descendant
   assert.deepEqual(await app.close, [0, null]);
   await pollUntil(() => pids.every(pid => { const status = alive(pid); return !status || status.startsWith("Z"); }), 5000, "the descendant ends before fixture cleanup");
 });
+
+test('a page koa that loses its link to a pane that stays leaves its job at work', async t => {
+  const app = await realFixture(t, { page: true, replies: [
+    { tools: [{ name: 'async_bash', args: { topic: 'Work', name: 'live-job', command: `echo at work > started; (${gatedCommand('release-job')}); echo ended > ended` } }] }, { text: 'job ready' },
+  ] });
+  const written = (name: string) => readFile(join(app.cwd, name), 'utf8').catch(() => '');
+  await app.call('prompt', { text: 'start the job', mode: 'prompt', attachments: [] });
+  await pollUntil(async () => !!await written('started'), 5000, 'the job');
+  await app.until(ofType('state', record => !record.turn && app.provider.requests.length >= 2));
+  app.endStdin();
+  assert.deepEqual(await app.close, [0, null]);
+  await writeFile(join(app.cwd, 'release-job'), '');
+  await pollUntil(async () => !!await written('ended'), 5000, 'the end of the job after its koa');
+});

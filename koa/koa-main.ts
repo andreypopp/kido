@@ -25,7 +25,7 @@ import { complete, findFd } from "./koa-complete.ts";
 import { stepSegments, FOLD, lowered, matchesIn } from './page/find.ts';
 import { shownInTopic } from './runs.ts';
 import { stepsForItem } from './steps.ts';
-import type { Step } from './koa-records.ts';
+import type { CommandAction, Step } from './koa-records.ts';
 import { loadSdk, programName } from "./koa-sdk.ts";
 import { checkFile, listSessions, openStore } from "./koa-store.ts";
 import { forkSession } from "./koa-fork.ts";
@@ -78,6 +78,8 @@ void thinkingLevelsMatch;
 const MAX_PENDING_BASH = 16;
 const QUIT_REPLY_MS = 1000;
 const DRAIN_MS = 60_000;
+// The page ends a call after 30 s.
+const MOVE_ANSWER_MS = 25_000;
 const PANE_CHECK_MS = 1500;
 const uploadsOf = (sessionFile: string) => `${sessionFile}.files`;
 const unsentPath = (sessionFile: string) => join(uploadsOf(sessionFile), 'unsent.json');
@@ -353,7 +355,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       const agentRef = first ? () => loaded?.tree.root : place.agent;
       return createView({
         root: first ? () => loaded?.tree.topicModels : undefined,
-        dir: join(dir, randomUUID()), metrics: metricsFile !== undefined, attached, name: first ? args.name : place.name, cwd: first ? cwd : place.cwd, home: homedir(),
+        dir: join(dir, randomUUID()), metrics: metricsFile !== undefined, attached, name: first ? undefined : place.name, cwd: first ? cwd : place.cwd, home: homedir(),
         compose: (own) => {
           const agent = agentRef();
           if (!agent) return { ...own, jobs: [], agents: [], pathEditor, topics: [], merged: [], children: [], view: { type: 'root', id: '', path: [] } };
@@ -484,7 +486,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     };
     type Moving = { cut: boolean; move?: Move; cancel: AbortController };
     let moving: Moving | undefined;
-    const moveTree = async (kind: 'reload' | 'restart', tell: (text: string, level: 'info' | 'warning' | 'error') => void) => {
+    const moveTree = async (kind: 'reload' | 'restart', tell: (text: string, level: 'info' | 'warning' | 'error') => void, begins: () => void) => {
       if (moving) {
         if (kind === 'restart') { moving.cut = true; moving.move?.cut(); } else moving.cancel.abort();
         return;
@@ -498,6 +500,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         if (problems.length) { tell([`/${kind}: the new koa cannot start`, ...problems.map(({ path, message }) => `${path}: ${message}`)].join('\n'), 'error'); return; }
         const open = current.cut ? [] : tree.dialogs();
         if (open.length) tell(`the reload waits for a dialog or an editor of ${open.join(', ')} · /reload cancels it, /restart does it now`, 'info');
+        begins();
         const move = generations.move(tree, id, { waitMs: current.cut ? 0 : DRAIN_MS, signal });
         current.move = move;
         if (await move.done === 'cancelled' && !stopping()) tell('reload cancelled', 'info');
@@ -528,7 +531,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         const { tree } = loaded;
         const { continued, notices } = await tree.start(start);
         if (stopping()) return;
-        for (const agent of tree.all()) continueCommands(agent);
+        for (const agent of tree.all()) continueWork(agent);
         refreshRows(root());
         if (!started) {
           started = true; tree.openInbox(); publishRoot();
@@ -558,10 +561,13 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     const attachedCommands = new Map<string, { agent: Agent; done: Promise<void> }>();
     const attachedOf = (agent?: Agent) => [...attachedCommands].filter(([, command]) => !agent || command.agent === agent);
     const settledCommands = async (agent?: Agent) => { await Promise.all(attachedOf(agent).map(([, command]) => command.done)); };
+    const commandOrigin = (data: unknown): { topic?: TopicId; sendId?: string } => {
+      const saved = isRecord(data) ? data : {}, topic = typeof saved.topic === 'string' ? parseTopicId(saved.topic) : undefined;
+      return { ...(typeof saved.sendId === 'string' ? { sendId: saved.sendId } : {}), ...(topic ? { topic } : {}) };
+    };
     const runUserCommand = async (agent: Agent, { id, command, data }: UserCommand, continued: boolean) => {
       const v = agent.view, session = live(agent), controller = new AbortController();
-      const saved = isRecord(data) ? data : {}, topic = typeof saved.topic === 'string' ? parseTopicId(saved.topic) : undefined;
-      const owner = { ...(typeof saved.sendId === 'string' ? { sendId: saved.sendId } : {}), ...(topic ? { topic } : {}) };
+      const saved = isRecord(data) ? data : {}, owner = commandOrigin(data), { topic } = owner;
       const excludeFromContext = saved.excludeFromContext === true, started = typeof saved.startedAt === 'number' ? saved.startedAt : Date.now();
       const running: Bash & { phase: 'running' | 'cancelling' } = { id, ...owner, command, excludeFromContext, phase: 'running', started, output: { text: '', cut: 0 } };
       const shown = () => agent.session === session && v.state.bash.includes(running);
@@ -591,8 +597,20 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         v.feed.notify(errorText(error), 'error', topic, owner.sendId);
       } finally { commands.delete(id); attachedCommands.delete(id); finished.resolve(); }
     };
-    const continueCommands = (agent: Agent) => {
-      if (agent.session) for (const command of agent.host.jobs.commands()) if (!commands.has(command.id)) background(runUserCommand(agent, command, true));
+    const continueWork = (agent: Agent) => {
+      agent.view.publish();
+      if (agent.session) for (const command of agent.host.jobs.commands()) {
+        if (commands.has(command.id)) continue;
+        if (command.started) { background(runUserCommand(agent, command, true)); continue; }
+        const { session, host: { jobs } } = agent;
+        background((async () => {
+          await session.recordCommand({
+            id: command.id, role: 'bashExecution', command: command.command, output: 'koa ended before this command started, so it did not run', exitCode: undefined,
+            cancelled: true, truncated: false, excludeFromContext: true, timestamp: Date.now(), ...commandOrigin(command.data),
+          });
+          await jobs.commandDone(command.id);
+        })());
+      }
     };
     const changeQueue = (value: { topic?: TopicId; id?: string }, req: Req, operation: 'clear' | 'remove') => {
       const { agent } = req, v = agent.view, owner = live(agent);
@@ -817,8 +835,13 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           });
           if (action.type === 'quit') return { disposition: 'handled', action, row, ...await api.quit(req, value, signal) };
           if (action.type === 'reload' || action.type === 'restart') {
-            background(moveTree(action.type, (text, level) => v.feed.notify(text, level, topic, prompt.sendId)));
-            return { disposition: 'handled', action: { type: 'none' }, row: false };
+            const answer = Promise.withResolvers<CommandAction>(), begins = () => { answered = true; answer.resolve({ type: 'none' }); };
+            let answered = false;
+            if (topic) begins();
+            background(moveTree(action.type, (text, level) => {
+              if (answered) v.feed.notify(text, level, topic, prompt.sendId); else { answered = true; answer.resolve({ type: 'warning', text }); }
+            }, begins).finally(begins));
+            return { disposition: 'handled', action: await Promise.race([answer.promise, setTimeout(MOVE_ANSWER_MS, { type: 'none' } as const, { ref: false })]), row: false };
           }
           return { disposition: 'handled', action, row };
         }
@@ -942,7 +965,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       const { tree } = active();
       await rootView.abort('command');
       const result = await (file ? tree.switchSession(file) : tree.newSession());
-      for (const agent of tree.all()) continueCommands(agent);
+      for (const agent of tree.all()) continueWork(agent);
       return result;
     };
     function enter(session: Partial<Session>, scope: Scope): Req;
@@ -991,7 +1014,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           await startRoot();
         } else {
           const { agent } = enter(session, { scope: 'agent', access: 'failed' });
-          if (isRoot(agent)) await startRoot(); else { await loaded.tree.retry(agent); continueCommands(agent); }
+          if (isRoot(agent)) await startRoot(); else { await loaded.tree.retry(agent); continueWork(agent); }
         }
         return {};
       },
