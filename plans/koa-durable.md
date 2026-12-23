@@ -39,7 +39,7 @@ onto it:
 | `durable-ext` (started) | new `koa/koa-extensions.ts`, `koa/koa-models.ts`, `koa/koa-bridge.ts`, `koa/koa-context.ts`, `koa/koa-mcp.ts`; `koa/koa-sdk.ts` | The adapter's tests pass ("The bridge"); `no-git-writes` refuses in a child; one real call each of `pi-fetch`, `pi-web-search` and `chrome-devtools` from a script |
 | `durable-memory` (started) | `src/durable.ts` and small changes in `~/Workspace/om-durable` | On A, B and C the summary is equal to pi's for the same cut, with no model call |
 | `durable-env` (started) | new `koa/koa-env.ts`; `koa/runtime-exec.ts` | Each file tool, `bash`, `grep`, `find` and `ls` work in a runtime of a test ko server |
-| `durable-core` | new `koa/koa-job-run.ts`, `koa/koa-supervise.ts`, `koa/koa-generation.ts`; `koa/koa-job-log.ts`; `webview/app/host.ts`, `app.ts`, `lifecycle.ts`, `server.ts` | A command runs once across the exit of its koa; a tree with a job, a command and a bridge turn moves to a new host ("Reload") |
+| `durable-core` | new `koa/koa-job-run.ts`, `koa/koa-supervise.ts`, `koa/koa-generation.ts`; `koa/koa-job-log.ts`; `webview/app/host.ts`, `app.ts`, `lifecycle.ts`, `server.ts`, `build.ts` | A command runs once across the exit of its koa; a tree with a job, a command and a bridge turn moves to a new host ("Reload") |
 | `durable-transcript` | `koa/koa-transcript.ts`, `koa/koa-history.ts`, `koa/koa-view.ts`, `koa/koa-topics.ts`, `koa/koa-seen.ts`, `koa/koa-run-feed.ts`, `koa/koa-feed.ts`, `koa/koa-job-view.ts`, `koa/koa-queue.ts` (deleted) | Rows, unread counts and Inbox of A, B and C are equal to those of `main` |
 | `durable-agent` | The three parts below | An exit at each phase loses no prompt or report, sends none twice, starts no child twice and leaves no working child closed |
 
@@ -47,15 +47,19 @@ onto it:
 files and the contract between them, so three implementers work at the
 same time, or a second manager takes part 1:
 
-1. **Session:** new `koa/koa-session.ts`, `koa/koa-tools.ts`,
-   `koa/koa-session-fixture.ts`.
-2. **Tree:** `koa/koa-agents.ts`, `koa/koa-agent.ts`,
+1. **Session** (`durable-session`): new `koa/koa-session.ts`,
+   `koa/koa-live.ts` (durable's views as pi's events),
+   `koa/koa-tools.ts` (`read`, `edit`, `write`, `grep`, `find`, `ls`,
+   `codemode` and the prompt), `koa/koa-session-fixture.ts`.
+2. **Tree:** new `koa/koa-jobs.ts` (`bash`, `async_bash` and one job
+   registry); `koa/koa-agents.ts`, `koa/koa-agent.ts`,
    `koa/koa-status.ts`, `koa/koa-inbox.ts`, `koa/koa-delivery.ts`,
    `koa/agents.ts`, `koa/koa-agent-fixture.ts`.
 3. **Program:** `koa/koa-main.ts`, `koa/koa-commands.ts`,
    `koa/koa-complete.ts`, `koa/koa-shell.ts`, `koa/koa-attach.ts`,
    `koa/koa-child.ts`, `koa/koa-program-fixture.ts`,
-   `koa/koa-shared-fixture.ts`, `koa/Makefile`, `koa/scripts/`.
+   `koa/koa-shared-fixture.ts`, `koa/Makefile`, `koa/scripts/`, and
+   `stop()` in `koa/page/page.ts`.
 
 **Who uses what.** `durable-store`, `durable-ext`, `durable-memory`,
 `durable-env` and `durable-core` need only the types.
@@ -125,30 +129,49 @@ below the transcript, so it does not test it.
 The types are in [koa/koa-contract.ts](../koa/koa-contract.ts), and only
 there. Rules that the types do not show:
 
-- `append()`, `submit()` and each setter resolve after the commit, and
-  after each `follow()` listener has its change. So a caller reads its
-  own write.
+- **The order of events.** An `entry` event comes after its
+  `message_end` and after the `follow()` change of its commit. Between
+  these two there is no fixed order. So a reader keeps a change until
+  the `entry` event of `change.entry`. Then comes `queue`. `live` is the
+  same object as in `message_end`. A user message comes only as an
+  `entry`.
+- `append()`, `commit()`, `submit()` and each setter resolve after the
+  commit and after its events. So a caller reads its own write.
+- One action of the user is one `commit()`: a post to a new topic, a
+  merge with its read time. Text for the model is a separate
+  `append()`. In a run it waits for the next step, so a tool never
+  waits for it.
 - `Input.id` is durable's request id, and for a message from ko it is
-  the message id. A `keep` input is submitted with
-  `onAbort: "keep"`. The topic, the attachments and the details are
-  the data of the input's own entry (durable's `entry` option).
+  the message id. Each input is submitted with `onAbort: "keep"`. Its
+  `InputData` is the data of its entry (durable's `entry` option).
+- **A Stop** of the page calls `queueClear` first, for its topic, and
+  then `abort`. A run for the rest of the queue follows, as today.
 - `SessionEntry` is pi's shape, made from durable's entries. Its `id`
   is durable's number as a string. `Store.entries()` drops an id that
   is not in the file.
 - An index `epoch` changes only on `rebuilt`. A reader then loads all
   rows again.
 - The order at an open is `Plugins.bind()`, `Harness.open()`,
-  `Bound.start()`, then the resume. `start()` sends `session_start`.
-- `Session.close()` calls `Bound.shutdown()` before the Harness closes,
-  for each reason. It sends `session_shutdown`.
+  `Bound.start()`. Then the caller subscribes and calls
+  `harness.resume()`. `start()` sends `session_start`.
+- The order at a close is the abort (not for `reload` and `lost`), then
+  `Harness.close()`, then `Bound.shutdown()`, which sends
+  `session_shutdown`. The other order ended a live answer with an error,
+  and the next process did not continue it [V].
+- The session compacts after the submit, before the first model request,
+  when it was idle for long. So the prompt is already in the file.
+- Settings are read only through `sdk.settings()`. koa never writes the
+  user's `settings.json`: a changed default goes into koa's own file.
+  The blocks of the plugins are always read from the user's file.
 - `drain()` stops the agent before its next model request or tool, and
   accepts inputs into the queue. `holds()` names what it waits for.
 - `StartRun` with a `runtime` runs `argv` there through
   `runtimeExec()`, in the supervisor.
 - `Run.stop()` signals only through the supervisor's socket. No pid
   comes from a file.
-- A tool's run directory comes from `api.taskId`, so a repeated tool
-  attaches and does not start.
+- The ids of a run directory and of a child come from the session id
+  and the task id. The task id alone is a number in each file, and two
+  children had the same one [V].
 
 ## Design
 
@@ -186,7 +209,7 @@ days [V].
 | `pi-infer-questions` | 2,238 entries | Keep, unmodified, over the event of `docs/reply-annotations.md` (user decision) |
 | `pi-fetch`, `pi-web-search` | 194 calls | Keep, unmodified |
 | `no-git-writes` | Guards subagents | Keep, unmodified. It reads `koa.edge` in the child |
-| `pi-idle-compact` | Before an idle prompt | Build again in koa, as a few lines before the submit |
+| `pi-idle-compact` | Before an idle prompt | Build again in the session, after the submit |
 | `pi-minimalist` | Terminal drawing only | Not loaded. koa has no terminal UI |
 | MCP (`chrome-devtools`) | 18 sessions | Keep (user decision), connected lazily |
 | `codemode` | 11,271 calls | Keep, from `@earendil-works/pi-durable/codemode` |
@@ -430,13 +453,14 @@ the row wire, `koa/row-client.ts`, the page and the phone.
 **Accepted is not delivered:** a Stop withdraws a queued report, and a
 second submission with its id returns the withdrawn one [V]. So:
 
-- Reports, notices and peer messages are `keep` inputs. A user's
-  prompt is withdrawn and goes back to the editor, as today.
-- When an agent is idle after a Stop and has kept inputs, koa submits
-  one hidden input, and one run answers all of them [V].
+- All inputs are kept. `withdraw()` takes back a user's prompt, for the
+  "×" and for a Stop.
+- After an abort the session starts one run for what is still in the
+  queue, also when only prompts of other topics are left, as today.
+  Durable's `continue` submission does this with no hidden message [I].
 - `afterFailedRun` is `continue` [V].
 - A child commits its report with an id, and the parent submits it
-  with that id. A child whose run ends with no text reports that, with
+  with that id. Only then the child is marked as reported. A child whose run ends with no text reports that, with
   the reason (#12414) [V].
 
 **Lifetimes.** `Harness.close()` is not a stop: an agent that was closed
@@ -444,22 +468,30 @@ in a tool first finished its old turn at the next open [V].
 
 | Event | What koa does |
 | --- | --- |
-| `stop_agent`, `/new`, a session switch, `/quit` | Abort, `session_shutdown`, close. Nothing continues |
-| `/reload`, `/restart`, an update | `session_shutdown`, close. The work continues |
+| `stop_agent`, `/new`, a session switch, `/quit` | Abort, close, `session_shutdown`. Nothing continues |
+| `/reload`, `/restart`, an update | Close, `session_shutdown`. The work continues |
+| The link to the pane ends | koa asks ko. The pane is there (a restart of ko): `lost`, as for `/reload`. The pane is gone: as for `/quit`, and the jobs stop |
 | A crash, a power failure | Nothing. The work continues |
 
-**At a start** the root opens first, then each child that `koa.agents`
-has as working, and that child its children. A child with no live task
-and no queued input only sends its report, if the parent does not have
-it. The parent gets one notice with the names of the children that
-continue. `spawn_agent` is `replay: "safe"` with a child id from the
-task id, which is the same after an exit [V]. Durable gives up after
+**At a start** the root opens first, then each child that has not
+ended, and that child its children. A child that waits for its job or
+its own child has no live task, so "working" is not the test [V]. A
+child sends its report only when it has no running job and no child
+that owes a report. `OpenStore` can answer `busy` for a moment after a
+move, so the start waits a short time and tries again.
+The parent gets one notice with the names of the children that
+continue. `spawn_agent` is `replay: "safe"`, and its ids are the same
+after an exit [V]. Durable gives up after
 the fourth exit in one answer [V]; the notice then says so.
 
 **Commands and jobs.** `bash` and `async_bash` start a small supervisor
 process for each command (`run/sup.mjs`). It owns the child, the log,
 the exit file and a socket for signals. So a command and a job survive
-the end of koa, and the next koa attaches by the task id [V]. `lost`
+the end of koa, and the next koa attaches [V]. `StartRun` claims the run
+directory with one `mkdir` before it starts the supervisor: without
+this, a second start after 5 to 30 ms ran the command again [V]. The
+supervisor keeps the timeout. `JobsDoc` has what a new koa needs of a
+job, also how much of its stream is delivered. `lost`
 means that the supervisor is gone, after a reboot. The tool's result
 then says: "This command was interrupted. Check what it did before you
 run it again." A command in a runtime has the same supervisor on the
@@ -483,22 +515,35 @@ way with its own faults.
 
 **The steps of `/reload`:**
 
-1. Start generation N+1. It loads its packages, plugins and config,
-   and checks that it can read the format of the open files. A
-   problem ends it here: N keeps its agents and shows the reason.
-2. The tree drains: each agent stops before its next step. The limit
-   is 60 s. A model answer took 4.6 s at p50 and 44 s at p99 [V].
-3. N closes the whole tree with the reason `reload` and sends the
-   `restart` record to this pane's stub only. The stub joins N+1. Today
-   `restart()` moves all trees of a host; `durable-core` adds the
-   form for one tree.
-4. N+1 opens the root and its working children, as at a start.
-5. N ends when its last tree is gone.
+1. `start()` starts generation N+1. A check process loads the packages,
+   plugins and config, and checks that it can read the format of the
+   open files. A problem ends the reload here: N keeps its agents and
+   shows the reason. The check process keeps the new host alive until
+   the first tree joins, for at most 5 minutes, because a host with no
+   tree ends after 10 s [I].
+2. N+1 is written into `~/.local/state/koa-durable/generation`, which
+   the launcher reads. So a new pane also starts on N+1.
+3. The move waits until no dialog and no external editor is open. All
+   agents still work in this time.
+4. The tree drains: each agent stops before its next step, also one that
+   opens in this time. The limit is 60 s. A model answer took 4.6 s at
+   p50 and 44 s at p99 [V]. A dialog that opens now is one more thing to
+   wait for, and the limit ends it.
+5. N closes the whole tree with the reason `reload` and sends the
+   `restart` record to this pane's stub only. The stub joins the host
+   of N+1. Today `restart()` moves all trees of a host; `durable-core`
+   adds the form for one tree.
+6. N+1 opens the tree, as at a start. N ends when its last tree is
+   gone.
+
+A tree has one move at a time. The user can cancel it until step 5, and
+`/restart` in that time calls `cut()` on it.
 
 **A tree moves as a whole,** so a parent and its child are never in two
 generations, and no protocol between them is new. Trees of other panes
-stay on N until their own `/reload`. The generation is part of the
-host's key: a new variable in `--ko-shared` [I].
+stay on N until their own `/reload`. The generation id belongs to
+the app layer (`ctx.generation.id`), not to a variable in
+`--ko-shared`.
 
 The spike moved a running agent on the bridge between two processes:
 a job and a command ran once, their results arrived, the new process
@@ -512,7 +557,7 @@ tokens read, 141 written) [V].
 | `codemode` script | Starts again from its journal. Finished calls are not repeated, a running command is attached [V] |
 | MCP call | Waits. At 60 s it ends as interrupted. The connection ends in each case, so a browser server loses its page [I] |
 | Compaction, a fork | Waits. A cut compaction starts again [I] |
-| Dialog, external editor | Holds the reload with no limit. The notice names it, and `/restart` cuts it |
+| Dialog, external editor | Holds the reload with no limit, and the agents work on. The notice names it, and `/restart` cuts it |
 | Queue, reports, topics, read times | In the file. Nothing to do |
 | Message from another pane | ko sends it again, and the id prevents a double [I] |
 | Small-model call (topic names) | Cancelled |
@@ -526,20 +571,25 @@ tokens read, 141 written) [V].
 - **A new durable version** migrates the files, and N cannot open them
   again. So N+1 copies each file of the tree first (`VACUUM INTO`).
   Other trees are not affected, because no file has two generations.
-- **A fault after step 3** is a crash of the start: the pane shows the
+- **A tool that runs again** gets its stored arguments with no new check.
+  So new code accepts the old form.
+- **A fault after step 5** is a crash of the start: the pane shows the
   reason, the files have the work, and `koa-durable --session FILE`
   with a repaired version continues it.
 - **Memory:** a second generation with the packages and the bridge is
-  about 200 MB before its first agent, and 40 idle agents of C's size add 92 MB and open in 280 ms
-  [V]. The Claude Code children (280 to 350 MB each [V]) are not
+  about 200 MB before its first agent, and 40 idle agents of C's size
+  add 92 MB and open in 280 ms [V]. The Claude Code children (280 to 350 MB each [V]) are not
   doubled, because N ends each before N+1 starts it [I].
 - **What needs more than `/reload`:** an update of ko or its stub. A
   running command keeps its old supervisor until it ends.
 
 **What each package must do from the start,** so that this works: no
 state only in memory; no agent holds another agent's object, only its
-id; a tool that can run again is `replay: "safe"` and uses the task
-id; each wait can be cut.
+id; a tool that can run again is `replay: "safe"` and uses the session
+id with the task id; each wait can be cut. The ko skill is in koa's
+share tree and uploads are beside the session file, not in a directory
+of the process: a new path costs a cache write for each agent, and a
+queued prompt names its upload.
 
 ### Observational memory
 

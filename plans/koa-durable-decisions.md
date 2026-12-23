@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:10.
+Last change: 2026-12-23, 02:12.
 
 ## Your decisions
 
@@ -218,7 +218,12 @@ Your own waiting prompts go back to the editor, as today.
 
 ## Open
 
-Nothing waits for your answer now.
+Nothing waits for your answer today.
+
+**Before a release with Homebrew:** `brew cleanup` can remove an old
+version of koa while a host of that version still runs. The host loads
+some of its files late, so it can then fail. This needs a decision
+before the first release, not for the trial.
 
 ## What you must do
 
