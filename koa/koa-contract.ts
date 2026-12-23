@@ -47,7 +47,7 @@ export type Store = {
 };
 export type OpenStore = (file: string, create?: SessionFacts) => Promise<Store | { type: 'busy' }>;   // takes the lock; Harness.close() releases it
 export type ListSessions = (dir: string, signal: AbortSignal) => Promise<SessionRow[]>;
-export type ForkSession = (plan: { source: string; target: string; facts: SessionFacts }) => Promise<void>;
+export type ForkSession = (plan: { source: string; target: string; facts: SessionFacts; at?: { entry: number; position: 'before' | 'at' } }) => Promise<void>;   // at: a cut; before: without the entry, at: with it
 export type ImportSession = (plan: { source: string; target: string; id: string }) => Promise<{ entries: number; left: string[] }>;
 
 // Runtimes: koa/koa-env.ts
