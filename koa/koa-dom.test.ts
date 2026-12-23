@@ -27,7 +27,7 @@ import { displayPath, pathToken } from './path-token.ts';
 import { keys, setKey } from './seq-index.ts';
 import { promptHistory } from './page/history.ts';
 import { webcrypto } from 'node:crypto';
-import { ATTACHMENT_LIMITS, pathArg, toolArgs, newestTopic, through, type FullItem } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, pathArg, toolArgs, through, type FullItem } from "./koa-records.ts";
 import { stepsForItem } from './steps.ts';
 import { jobEndText, sameRootSelection, newTopicId, parseTopicId, parseRootSelection, relationWords } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
@@ -1188,7 +1188,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown, _slot: unknown, _inbox: unknown, order: ReturnType<typeof createTopicOrder>) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, focusList() { if (!Reflect.get(context.window, 'topicsShown')) return false; const list = document.getElementById('test-topic-list'); document.getElementById('topics').append(list); list.setAttribute('role', 'listbox'); list.focus(); return true; }, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) { order.setArchiveOpen(true); model.rows = order.rows(model.rows, undefined, undefined, undefined, model.now instanceof Date ? model.now : undefined).shown.map(({ row }) => row); topicOrder = ['all', ...order.ids()]; } Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { A, B, canArchive, dateAttributes, dateLabel, localDay, createTopicOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, toolArgs, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (path?: string): Promise<unknown> => path === '/history' ? { entries: [] } : {} };
+  const context = { A, B, canArchive, dateAttributes, dateLabel, localDay, createTopicOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, toolArgs, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (path?: string): Promise<unknown> => path === '/history' ? { entries: [] } : {} };
   Object.assign(context.window.ko, { initialRecord });
 
   const upload = { add: async (_file: File, _signal: AbortSignal): Promise<Attachment> => { throw Error('Unexpected upload'); }, remove: async (_id: string): Promise<void> => {} };
@@ -1223,7 +1223,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const jobSource = ['page/job-output.ts', 'page/job.ts'].map(name => pageSource(name).replace(/^import .*;\n/gm, '').replace(/^export /gm, '')).join('\n');
   Object.assign(context, runInNewContext(jobSource + '\n({createJobPage})', { ...context, atob, TextDecoder, Uint8Array }));
   const revealSource = pageSource('page/reveal.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-  Object.assign(context, runInNewContext(revealSource + '\n({revealHeight,unitsOf})', context));
+  Object.assign(context, runInNewContext(revealSource + '\n({unitsOf})', context));
   const runSource = pageSource('runs.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(runSource + '\n({selectTopicRows,segmentTopics,fileSegments,filingRole,isInput,placeInTopic,firstRunPart,runParts,runs,visibleText,countedMessage,shownInTopic,openWork,summarize,failedBlock,failedJob,hasRunStep,liveSource,mergePostBuckets})', context));
   const stepsSource = pageSource('steps.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
@@ -1273,7 +1273,8 @@ function ahead(a,b) { return transcript.view.index.get(a)<transcript.view.index.
 function keysOf(seq) { return transcript.view.rows.filter(row=>sourceSeq(row)===seq).map(row=>row.key); }
 function sameRowKeys(scope) { const keys = view => view.rows.filter(row=>!['unread','waiting','local-user','card','ending'].includes(row.kind)).map(row=>row.key).join(); const shown=keys(transcript.view), expected=keys(harness.view(scope)); assertFixtureRows(shown,expected);return shown===expected; }
 function rowText(node) { return !node ? '' : typeof node === 'string' ? node : [node.textContent,node.innerHTML,...node.children.map(rowText)].join(' '); }
-function runOwnerOfKey(key) { return harness.view(rowScope()).owners.get(key); }
+function runOwnerOfKey(key) { return runOwnerIn(harness.view(rowScope()),key); }
+function runOwnerIn(view, key) { return view.rows.find(row=>row.kind==='run'&&row.steps.some(step=>sourceKey(step)===key))?.owner; }
 function runOwnerOf(source) { return runOwnerOfKey(sourceKey(source)) ?? null; }
 function unreadRow(seq) {
   for (const rows of [...[...transcript.model.scopes.values()].map(({ list }) => list.rows), ...[...transcript.model.threads.values()].map(thread => thread.rows)]) {
@@ -2641,16 +2642,17 @@ test('an editor restoration names its hidden topic and does not change the shown
   assert.deepEqual(evaluate("draftText(draftKey({type:'topic',topic:'aaaaaaaa'}))"), 'Alpha draft\n\nFailed Alpha'); assert.deepEqual(acknowledgements, 1);
 });
 test('only completed uploads survive a new document and can be read, detached and sent', { timeout: 5000 }, async () => {
-  const storage = new Map<string, string>();
-  const open = async () => {
-    const app = await page(null, 'raw', true, storage);
+  // The document before is dead: a new one shares no storage with it.
+  const open = async (before?: Map<string, string>) => {
+    const storage = new Map(before), app = await page(null, 'raw', true, storage);
     Object.assign(app.context, { records: idleTopicRecords() });
     const evaluate = app.repl();
     evaluate(`rendered=()=>Promise.resolve();for(const record of records)apply(record);window.topicsShown.onShow('${B}')`);
     await settle();
-    return { app, evaluate };
+    return { app, evaluate, storage };
   };
   const first = await open();
+  first.evaluate('calls.draftsSave=()=>new Promise(()=>{})');
   const gate = Promise.withResolvers<void>();
   first.app.upload.add = async file => {
     await gate.promise;
@@ -2659,10 +2661,10 @@ test('only completed uploads survive a new document and can be read, detached an
   first.evaluate("editor.setText('Beta draft',{anchor:2,head:5})");
   first.app.listeners.get('drop')?.({ defaultPrevented: false, dataTransfer: { files: ['one.png', 'two.png'].map(name => new File(['x'], name, { type: 'image/png' })), items: [] }, preventDefault() {} });
   assert.equal(first.evaluate('draft.busy'), true);
-  assert.equal((await open()).evaluate('draft.count'), 0);
+  assert.equal((await open(first.storage)).evaluate('draft.count'), 0);
   gate.resolve(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(first.evaluate('draft.count'), 2);
-  const restored = await open();
+  const restored = await open(first.storage);
   assert.equal(restored.evaluate('editor.text()'), 'Beta draft');
   assert.equal(restored.evaluate('JSON.stringify(editor.selection())'), '{"anchor":2,"head":5}');
   restored.evaluate("window.testChips = document.createElement('div'); draft.layout(window.testChips, activeBinding().draft.attachments, false)");
@@ -2671,7 +2673,7 @@ test('only completed uploads survive a new document and can be read, detached an
   restored.app.upload.remove = async id => { detached.push(id); };
   restored.evaluate('window.testChips.chipsShown[0].remove()');
   assert.deepEqual(detached, ['one.png']);
-  const reopened = await open();
+  const reopened = await open(restored.storage);
   assert.equal(reopened.evaluate('JSON.stringify(draft.files.map(file=>file.id))'), '["two.png"]');
   const requests: unknown[] = [];
   Object.assign(reopened.app.context, { rpc: async (path: string, options: { body: string }) => {
@@ -2679,7 +2681,7 @@ test('only completed uploads survive a new document and can be read, detached an
   } });
   await reopened.evaluate('send(activeBinding())');
   assert.deepEqual(requests, [['two.png']]);
-  assert.equal(storage.has('koa.drafts.' + session), false);
+  assert.equal(reopened.storage.has('koa.drafts.' + session), false);
 });
 test('hello of another process loads the page again', async () => {
   const app = await page(), evaluate = app.repl();
@@ -5123,7 +5125,7 @@ test('notice rendering follows ownership when a history gap is filled and replac
   const app = await page();
   const result = app.run(`(()=>{
     const notice={seq:1,at:1,kind:'notice',final:true,customType:'note',from:'worker',text:'Note'},reply=blocks=>({seq:0,at:0,revision:0,final:true,kind:'assistant',stop:'stop',error:'',blocks});
-    const owner=()=>{if(!sameRowKeys({type:'topic',topic:fixtureTopic}))throw Error('Run owner did not change on the page');return harness.view({type:'topic',topic:fixtureTopic}).owners.get(sourceKey({kind:'item',seq:1}))?.seq;};
+    const owner=()=>{if(!sameRowKeys({type:'topic',topic:fixtureTopic}))throw Error('Run owner did not change on the page');return runOwnerIn(harness.view({type:'topic',topic:fixtureTopic}),sourceKey({kind:'item',seq:1}))?.seq;};
     put(notice); const before=owner();
     put(reply([{type:'thinking',text:'Plan'}])); const joined=owner();
     put(reply([{type:'text',text:'Done'}])); const after=owner();
@@ -8126,10 +8128,10 @@ for (const topic of [A,B]) test(`session-wide provider errors remain red in chat
 test('a message retopic keeps its cursor and session run without a visible metadata row', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate(`for(const record of records)apply(record);renderDirty();window.beforeRun=harness.view({type:'topic',topic:A}).owners.get(sourceKey({kind:'item',seq:7}));apply({type:'item',item:{kind:'retopic',seq:8,revision:0,at:1,final:true,ranges:[[0,0]],topic:'bbbbbbbb'}});renderDirty()`);
+  evaluate(`for(const record of records)apply(record);renderDirty();window.beforeRun=runOwnerIn(harness.view({type:'topic',topic:A}),sourceKey({kind:'item',seq:7}));apply({type:'item',item:{kind:'retopic',seq:8,revision:0,at:1,final:true,ranges:[[0,0]],topic:'bbbbbbbb'}});renderDirty()`);
   assert.equal(evaluate('activeCursor()?.after'),8); assert.equal(evaluate(`harness.view({type:'topic',topic:A}).items.has(8)`),false);
   assert.equal(evaluate('harness.store.items.get(0).topic'),'bbbbbbbb');
-  assert.equal(evaluate(`JSON.stringify(harness.view({type:'topic',topic:A}).owners.get(sourceKey({kind:"item",seq:7})))===JSON.stringify(window.beforeRun)`),true);
+  assert.equal(evaluate(`JSON.stringify(runOwnerIn(harness.view({type:'topic',topic:A}),sourceKey({kind:"item",seq:7})))===JSON.stringify(window.beforeRun)`),true);
   assert.equal(evaluate("sameRowKeys({type:'topic',topic:A})"), true);
 });
 

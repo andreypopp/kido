@@ -56,7 +56,7 @@ export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false): HTMLEle
   return row;
 }
 
-export function commandRun(ctx: Ctx, value: BashValue, key: string) {
+function commandRun(ctx: Ctx, value: BashValue, key: string) {
   const view = node('div', undefined, 'ko-run cmdrun'), line = node('div', undefined, 'ko-run-line');
   const bang = node('span'), command = node('span'), count = node('span', undefined, 'count');
   const meta = node('span', undefined, 'ko-time'), outcome = node('span'), time = node('time');

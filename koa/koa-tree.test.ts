@@ -4,8 +4,9 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFile, mkdir, mkdtemp, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { openStore } from './koa-store.ts';
+import { conversationOf, openStore } from './koa-store.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { children, entriesOf, eventually, open, prompt, settled, shownReports, spawning, treeFixture } from './koa-tree-fixture.ts';
 import { isRecord } from './text.ts';
@@ -203,4 +204,48 @@ test('a second import of a file opens the first copy, not a newer fork of it, an
   const third = await f.start({ type: 'import', file: moved });
   assert.notEqual(third.tree.root.id, id);
   assert.deepEqual([third.notices, JSON.stringify(await entriesOf(third.tree.root)).includes('newer question')], [[], true]);
+});
+
+test('a repair of the index that leaves out entries gives one warning in the session of the file, at an open and live, and the model does not get it', async t => {
+  const seen: string[] = [], answer = spawning(async () => 'the result');
+  const f = await treeFixture(t, { answer: asked => { seen.push(JSON.stringify(asked.context.messages)); return answer(asked); } });
+  const first = (await f.start()).tree, ended = settled(open(first.root));
+  await open(first.root).submit(prompt('go'));
+  await ended;
+  await eventually(() => first.root.extension?.childState(child(first).id)?.owes === false, 'the report');
+  const { root } = first, kid = child(first), files = [root.file, kid.file], texts = () => f.said.filter(line => line.includes('could not be read')).toSorted();
+  const missing = (file: string | undefined, count: number) => `${count === 1 ? '1 entry' : `${count} entries`} of this session could not be read, so parts of it can be missing here. ${count === 1 ? 'It is' : 'They are'} still in the session's file: ${file}`;
+  // An entry of the system has no row and no part in the request.
+  const fault = async (agent: Agent) => { const conversation = await conversationOf(open(agent)); await conversation.commit(async tx => { await tx.appendEntry(conversation.id, JSON.parse('{"kind":"pi.system","model":[{"role":"system","content":"x"}]}')); }, BACKGROUND_CONTEXT); };
+  const warnings = (agent: Agent) => agent.view.feed.items().filter(({ kind }) => kind === 'notify').length;
+  const next = async (tree: Tree, change = () => {}) => {
+    await tree.close('reload');
+    change();
+    f.said.length = 0;
+    return (await f.start(undefined, { KOA_RELOAD: '1' })).tree;
+  };
+  const rebuild = (tree: Tree) => next(tree, () => {
+    for (const file of files) { assert.ok(file); const database = new DatabaseSync(file); database.exec('UPDATE koa_index SET version = 0'); database.close(); }
+  });
+
+  const whole = await rebuild(first);
+  assert.deepEqual([open(whole.root).store.repair()?.left, open(child(whole)).store.repair()?.left, texts()], [[], [], []]);
+
+  await fault(whole.root);
+  await eventually(() => texts().length, 'the warning of the live repair');
+  await fault(child(whole)); await fault(child(whole));
+  await eventually(() => texts().includes(missing(kid.file, 2)), 'the warning of the second live repair');
+  assert.deepEqual(texts().filter(line => line.endsWith(`${root.file}`)), [missing(root.file, 1)]);
+
+  const reloaded = await next(whole);
+  assert.deepEqual(texts(), []);
+
+  const again = await rebuild(reloaded);
+  assert.deepEqual(texts(), [missing(root.file, 1), missing(kid.file, 2)].toSorted());
+  assert.deepEqual([warnings(again.root), warnings(child(again))], [1, 1]);
+  const answered = settled(open(again.root));
+  await open(again.root).submit(prompt('and now'));
+  await answered;
+  assert.ok(seen.at(-1)?.includes('and now'));
+  assert.equal(seen.some(request => request.includes('could not be read')), false);
 });

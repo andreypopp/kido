@@ -94,10 +94,10 @@ export type Agent = {
   name: string; stopping: boolean;
 };
 
-export type Relationship = 'own' | 'peer' | 'parent' | 'relative';
-export type Scoped = { agent: Agent; relationship: Relationship };
+type Relationship = 'own' | 'peer' | 'parent' | 'relative';
+type Scoped = { agent: Agent; relationship: Relationship };
 export type ResolvedView = { type: 'agent'; agent: Agent } | { type: 'job'; agent: Agent; job: BackgroundJob };
-export type Records = Pick<ReturnType<typeof createPublisher>, 'active' | 'changed' | 'drain'>;
+type Records = Pick<ReturnType<typeof createPublisher>, 'active' | 'changed' | 'drain'>;
 
 export type AgentHost = {
   readonly moves: boolean;   // koa closes and the next one goes on with the work
@@ -118,8 +118,8 @@ export type AgentHost = {
 };
 
 export type Tree = MovableTree & {
-  readonly root: Agent; readonly topicModels: TopicModels; readonly records: Records;
-  all(): Agent[]; find(id: string): Agent | undefined; resolveView(id: string): ResolvedView | undefined;
+  readonly root: Agent; readonly topicModels: TopicModels;
+  all(): Agent[]; resolveView(id: string): ResolvedView | undefined;
   problems(): readonly Problem[];
   changed(): void; retry(agent: Agent): Promise<void>; stop(agent: Agent, cause: AgentEnd): Promise<string>;
   start(selection: RootStart, cwd: string | undefined): Promise<{ continued: string[]; notices: string[] }>;
@@ -152,7 +152,7 @@ export type TreeOptions = {
   closeRoot(): 'ack' | 'refuse';
 };
 
-export type SessionDirectories = { agentDir: string; cwd: string; sessionDirectory: string | undefined };
+type SessionDirectories = { agentDir: string; cwd: string; sessionDirectory: string | undefined };
 const allSessions = ({ agentDir, sessionDirectory }: Omit<SessionDirectories, 'cwd'>): string => sessionDirectory ?? join(agentDir, programName, 'sessions');
 
 export async function sessionRows(kit: Pick<Kit, 'listSessions'>, dirs: SessionDirectories, scope: SessionScope, signal: AbortSignal): Promise<SessionRow[]> {
@@ -917,7 +917,7 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   return {
-    root, records, all, find, resolveView, problems: () => [...[...loadedPlugins].flatMap(one => one.problems), ...mcp?.value?.problems ?? []], changed: () => records.changed(), retry, stop, dialogs, drain, close,
+    root, all, resolveView, problems: () => [...[...loadedPlugins].flatMap(one => one.problems), ...mcp?.value?.problems ?? []], changed: () => records.changed(), retry, stop, dialogs, drain, close,
     topicModels: { get small() { return small; }, namingDeadlineMs: options.namingDeadlineMs ?? 15000, warning(error) { if (topicWarned) return; topicWarned = true; root.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } },
     // Without `given` the session works in its stored directory.
     start: (selection, given) => exclusive(async () => {

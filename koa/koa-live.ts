@@ -26,7 +26,7 @@ const FAILURES: Record<RunFailureReason, (detail: string) => string> = {
 export const failureText = ({ reason, detail = '' }: Pick<RunFailure, 'reason' | 'detail'>): string => FAILURES[reason](detail);
 // A task that the run started has a higher id.
 type Failed = Pick<LiveState, 'compactionFailure'> & { runFailure?: Pick<RunFailure, 'reason' | 'taskId'> };
-export const compactionOf = ({ runFailure, compactionFailure }: Failed) => runFailure?.reason === 'model_error' && compactionFailure && compactionFailure.taskId > runFailure.taskId ? compactionFailure : undefined;
+const compactionOf = ({ runFailure, compactionFailure }: Failed) => runFailure?.reason === 'model_error' && compactionFailure && compactionFailure.taskId > runFailure.taskId ? compactionFailure : undefined;
 // Durable ends the run at a failed compaction. pi sends the request without it, so the run goes on, unless an abort is stored after it. continues() in koa-session.ts checks that.
 export const lostToCompaction = (failed: Failed): string | undefined => { const compaction = compactionOf(failed); return compaction?.trigger === 'threshold' ? compaction.error : undefined; };
 export function settledEvent(live: LiveState, aborted: boolean): Extract<SessionEvent, { type: 'agent_settled' }> {

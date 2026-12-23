@@ -34,11 +34,11 @@ export type TopicRow = { id: string; entry: number; name?: string; by?: 'user' |
   claimed?: number;                                     // the first topic: it owns the messages without a topic; the newest time of them
 };
 // One change for each commit; entry is its newest entry.
-export type IndexChange = { type: 'rows'; entry: number; items: ItemRow[]; topics: TopicRow[]; floor?: number } | { type: 'rebuilt'; epoch: string };
+export type IndexChange = { type: 'rows'; entry: number; items: ItemRow[]; topics: TopicRow[]; floor?: number } | { type: 'rebuilt' };
 export type Store = {
   readonly storage: Storage;                            // for Harness.open()
   conversation(): Promise<number | undefined>;          // koa.self; undefined: durable's root
-  facts(): SessionRow; epoch(): string;
+  facts(): SessionRow;
   items(): Promise<ItemRow[]>; topics(): Promise<{ rows: TopicRow[]; floor?: number }>;
   follow(listener: (change: IndexChange) => void): () => void;   // after the COMMIT, in order
   entries(ids: readonly number[]): Promise<StoredEntry[]>;

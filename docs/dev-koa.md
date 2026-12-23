@@ -190,7 +190,10 @@ stop or change the live server that runs the developer's pane.
 
 - `make -C koa typecheck` checks all TypeScript code in `koa/`
 - `make -C koa lint` other lint checks; it also compares
-  `koa/openapi.json` with a fresh `koapp schema`
+  `koa/openapi.json` with a fresh `koapp schema`, and it runs knip two
+  times (`koa/scripts/knip.ts`): over all files, for an export that no
+  other file uses, and with `--production`, for product code that only
+  tests use
 - `make -C koa schema` writes `koa/openapi.json` again after a change
   of the wire's types
 - `make -C koa test` runs the test suite: the files that

@@ -6,8 +6,8 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const providerName = "fake";
-export const modelId = "fake-model";
-export const apiKey = "koa-test-key";
+const modelId = "fake-model";
+const apiKey = "koa-test-key";
 
 export type Reply = {
   when?: string;

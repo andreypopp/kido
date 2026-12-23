@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { buildId, share } from './koa-build-fixture.ts';
 
-import type { JobCursor, RowCursor, RowFeedRecord } from './koa-records.ts';
+import type { JobCursor, RowCursor, RowFeedRecord, Topic } from './koa-records.ts';
 
 export function eventsUrl(base: string, view: string | null = null, cursor: JobCursor | null = null, build = buildId()): string {
   return rpcUrl(base, 'koa-events/events', [view, cursor], build);
@@ -9,10 +9,10 @@ export function eventsUrl(base: string, view: string | null = null, cursor: JobC
 export function feedUrl(base: string, view: string | null = null, cursor: RowCursor | null = null, build = buildId()): string {
   return rpcUrl(base, 'koa-events/feed', [view, cursor], build);
 }
-import { newestTopic } from './koa-records.ts';
+import { newestActivityFirst } from './koa-records.ts';
 import { applyRows, createRowModel, type RowModel } from './row-client.ts';
 import { endRuns } from './koa-run-fixture.ts';
-import { newTopicId } from './records.ts';
+import { newTopicId, type TopicId } from './records.ts';
 import type { components } from "../webview/ko-api.d.ts";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -31,6 +31,13 @@ import { importSession } from "./koa-import.ts";
 import { copyFile, openStore } from "./koa-store.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { startProvider, writeAgentDir, type Model, type Reply } from "./koa-fake-provider.ts";
+
+function newestTopic(topics: readonly Topic[]): TopicId | undefined {
+  let newest: Topic | undefined;
+  for (const row of topics) if (!row.archived && (!newest || newestActivityFirst(row.at, newest.at) <= 0)) newest = row;
+  return newest?.id;
+}
+
 export function bytesUrl(base: string, name: string, ...args: unknown[]): string {
   return rpcUrl(base, 'koa-files/' + name, args);
 }

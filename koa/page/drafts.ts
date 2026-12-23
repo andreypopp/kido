@@ -2,7 +2,7 @@ import { isRecord, joinDrafts, parseDraftSave, parseDraftText, sameSave } from '
 import type { Attachment, DraftEdits, Drafts, DraftSave, DraftText } from '../koa-records.ts';
 import { isAttachmentFiles } from './attach.ts';
 
-export type Draft = DraftText & { attachments: Attachment[] };
+type Draft = DraftText & { attachments: Attachment[] };
 export type DraftPlace = { session: string; view: string };
 // base: the save that the page last had from koa. sent: the page's last save, which koa can have without its answer here.
 // sends: the prompts without an answer, by send id. restored: the files that only the outbox names.

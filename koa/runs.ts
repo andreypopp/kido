@@ -2,7 +2,7 @@ import type { Block, FullItem, Item, Ref, Summary, WireAssistant, WireItem, Work
 import { sourceKey } from './row-wire.ts';
 import type { JobEnd, TopicId } from './records.ts';
 
-export type Placed = { topic?: TopicId; starts?: boolean; stop?: string; error?: string; final?: boolean; blocks?: readonly Block[]; inbound?: { form: string }; filed?: readonly TopicId[] }
+type Placed = { topic?: TopicId; starts?: boolean; stop?: string; error?: string; final?: boolean; blocks?: readonly Block[]; inbound?: { form: string }; filed?: readonly TopicId[] }
   & ({ kind: 'work'; role: Work['role'] } | { kind: Exclude<WireItem['kind'], 'work'> });
 export const isInputForm = (form: string | undefined) => form === 'message' || form === 'steer';
 export const terminalStop = (stop: string | undefined) => !!stop && stop !== 'toolUse';
@@ -10,7 +10,7 @@ const delivery = (place: Placed) => place.kind === 'agent' || place.kind === 'jo
 export const isInput = (place: Placed) => place.kind === 'user' || (place.kind === 'work' ? place.role === 'start' || place.role === 'input' && !place.topic
   : delivery(place) && !!place.starts || place.kind === 'agent' && !place.topic && isInputForm(place.inbound?.form));
 export const isFilingMessage = (role: Role) => role.type === 'input' || role.type === 'post';
-export const isWork = (place: Placed) => !place.topic && (place.kind === 'assistant' || place.kind === 'job' || (place.kind === 'agent' || place.kind === 'work') && !isInput(place));
+const isWork = (place: Placed) => !place.topic && (place.kind === 'assistant' || place.kind === 'job' || (place.kind === 'agent' || place.kind === 'work') && !isInput(place));
 type Edge = { seq: number; topic?: TopicId };
 export type Segment = { start?: Edge; joined?: Edge[]; span?: { first: Edge; last: Edge }; tailFrom?: number; end: { type: 'open' } | { type: 'input'; message: Edge } | { type: 'posts'; messages: [Edge, ...Edge[]] } };
 export function segmentContext(segment: Segment | undefined): readonly number[] {

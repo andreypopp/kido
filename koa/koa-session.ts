@@ -138,7 +138,7 @@ function holdBehindSteer(items: InboxItem[], pause: Waiting): void {
   hold(items, pause, mode => steered && mode === 'followUp');
 }
 
-export function inputOf(item: InboxItem): Input | undefined {
+function inputOf(item: InboxItem): Input | undefined {
   if (item.mode === 'write' || !isRecord(item.entry?.data)) return undefined;
   const { id, topic, sendId, text, attachments, customType, display, details } = item.entry.data, content = contentText(item.content, '');
   if (!isString(id)) return undefined;

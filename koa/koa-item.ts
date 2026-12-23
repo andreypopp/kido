@@ -158,7 +158,7 @@ function postText(row: ItemRow, entries: Entries): string | undefined {
 export const newAssistant = (item: Omit<Assistant, 'final' | 'kind'>, final: (item: Assistant) => boolean): Assistant => ({ ...item, kind: 'assistant', get final() { return final(this); } });
 // An item that shows nothing and keeps its seq, so the rows below it stay as they are.
 export const emptyItem = (item: Pick<Assistant, 'seq' | 'revision' | 'at'>, final: (item: Assistant) => boolean): Assistant => newAssistant({ ...item, blocks: [], stop: 'toolUse', error: '', lifecycle: 'ended' }, final);
-export type Build = {
+type Build = {
   seq: number; revision: number; root: boolean; entries: Entries; reply?: { seq: number; row: ItemRow }; continues: boolean;
   images(prefix: string, content: Content): ImageRef[]; target: Target; final(item: Assistant): boolean;
 };

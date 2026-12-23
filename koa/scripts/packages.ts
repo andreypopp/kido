@@ -12,6 +12,7 @@ const unused: { reason: string; file?: RegExp; directory?: RegExp }[] = [
   { reason: 'documents, examples and tests', directory: /(^|\/)(docs|examples?|tests?)$/ },
   { reason: 'links to the commands of packages', directory: /(^|\/)\.bin$/ },
   { reason: 'a second copy of pi, for the pi command', directory: /^@earendil-works\/pi-coding-agent\/dist\/bundle$/ },
+  { reason: 'a package of knip, which npm keeps as an optional peer of the model SDKs', directory: /^zod$/ },
   { reason: 'the plugin builder of chord', directory: /^(@esbuild|esbuild)$/ },
 ];
 

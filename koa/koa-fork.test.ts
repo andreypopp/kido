@@ -39,7 +39,6 @@ test('a fork in a running tool takes the history, and neither the turn nor the q
   const { id, cwd, parent, name, first } = copy.facts();
   assert.deepEqual({ id, cwd, parent, name, first }, { ...fork, first: 'start' });
   assert.equal(copy.repair(), undefined);
-  assert.notEqual(copy.epoch(), store.epoch());
   assert.equal(await copy.conversation(), child.root.id);
   const before = await copy.since(0);
   child.host.resume();

@@ -6,7 +6,7 @@ import type { Socket } from 'node:net';
 import type { Readable } from 'node:stream';
 import type { RunEnd } from './koa-contract.ts';
 
-export type StartMessage = { type: 'start'; dir: string; argv: string[]; cwd: string; env: NodeJS.ProcessEnv; timeoutMs?: number; runtime?: { ko: string; name: string } };
+type StartMessage = { type: 'start'; dir: string; argv: string[]; cwd: string; env: NodeJS.ProcessEnv; timeoutMs?: number; runtime?: { ko: string; name: string } };
 export type ClientMessage = StartMessage | { type: 'attach'; dir: string } | { type: 'stop'; graceMs: number };
 export type Answer = { type: 'running' } | { type: 'exists' } | { type: 'failed'; message: string };
 type ServerMessage = Answer | { type: 'ended'; end: RunEnd };

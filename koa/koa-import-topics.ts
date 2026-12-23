@@ -8,7 +8,7 @@ import { contentText, isRecord } from './text.ts';
 export type MessageKey = { type: 'user' | 'delivery'; at: number; index: number } | { type: 'post'; call: string };
 type MessageTopic = (Extract<MessageKey, { index: number }> | { type: 'post'; call: string; message?: string }) & { topic: TopicId; at: number };
 type Owner = { topic: TopicId; sendId?: string };
-export type PiTopics = {
+type PiTopics = {
   firstEntry?: TopicId;
   claim?: { entry: string; topic: TopicId; at: number; line?: string };
   sessionName?: string;

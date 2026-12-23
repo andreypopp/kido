@@ -149,8 +149,8 @@ there. Rules that the types do not show:
 - `SessionEntry` is pi's shape, made from durable's entries. Its `id`
   is durable's number as a string. `Store.entries()` drops an id that
   is not in the file.
-- An index `epoch` changes only on `rebuilt`. A reader then loads all
-  rows again.
+- After `rebuilt` a reader loads all rows again. The index gives no
+  epoch; the feed makes a new one at each load.
 - The order at an open is `Plugins.bind()`, `Harness.open()`,
   `Bound.start()`. Then the caller subscribes and calls
   `harness.resume()`. `start()` sends `session_start`.
@@ -367,7 +367,7 @@ durable's commit. The code to start from is `run/ixlib.ts`.
 
 | Table | Columns |
 | --- | --- |
-| `koa_index` | One row: version, epoch, state (`complete`, `building`, `broken`), reason, `through` (the last indexed entry) |
+| `koa_index` | One row: version, epoch (empty, nothing reads it), state (`complete`, `building`, `broken`), reason, `through` (the last indexed entry) |
 | `koa_session` | One row: `SessionRow` without the file |
 | `koa_item` | One row for each item: `ItemRow`, with the key (entry, part) |
 | `koa_topic` | `TopicRow` |
@@ -390,8 +390,8 @@ commits were complete [V].
 
 **There is one repair,** the build from the entries, in pages of 500,
 when the state is not `complete` or the version is another one. B took
-0.7 s with no block above 43 ms [V]. An entry that fails is left out
-and named in a notice.
+0.7 s with no block above 43 ms [V]. An entry that fails is left out,
+and a notice gives the number of these entries and the file.
 
 **Each row comes from an entry:**
 

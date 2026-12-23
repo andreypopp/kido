@@ -2,15 +2,10 @@ import type { components } from "../webview/ko-api.d.ts";
 import type { AgentRef, AgentOutcome, JobRef, JobEnd, JobSnapshot, Inbound, Relation, TopicId } from "./records.ts";
 import type { Source } from './runs.ts';
 
-export type Colour = 0 | 1 | 2 | 3 | 4 | 5;
+type Colour = 0 | 1 | 2 | 3 | 4 | 5;
 export type Topic = { id: TopicId; record?: string; name?: string; archived: boolean; at?: number; colour: Colour };
 export function newestActivityFirst(a: number | undefined, b: number | undefined): number {
   return a === undefined ? (b === undefined ? 0 : 1) : b === undefined ? -1 : b - a;
-}
-export function newestTopic(topics: readonly Topic[]): TopicId | undefined {
-  let newest: Topic | undefined;
-  for (const row of topics) if (!row.archived && (!newest || newestActivityFirst(row.at, newest.at) <= 0)) newest = row;
-  return newest?.id;
 }
 
 export const ATTACHMENT_LIMITS = { files: 16, fileBytes: 64 * 1024 * 1024, pendingBytes: 256 * 1024 * 1024 };
@@ -169,7 +164,7 @@ export type LogChunk = { start: number; end: number; data: string };
 type ViewEntry = { id: string; name: string; type: "agent" | "job" };
 export type View = { id: string; path: ViewEntry[] } & ({ type: "root" } | { type: "subagent" } | { type: "job"; job: JobSnapshot; record: string });
 export type StateData = { jobs: string[]; pathEditor: boolean; compaction: 'idle' | 'running'; agents: { name: string; target: { type: "view"; id: string } | { type: "pane"; pane: string } }[]; bash: Bash[]; turn?: { since: number; from: number }; aborted: boolean; name: string; model?: { provider: string; id: string }; thinking?: ThinkingLevel; levels: ThinkingLevel[]; context?: { tokens: number | null; window: number; percent: number | null }; cwd: string; home: string; sessionId?: string; sessionFile?: string; queue: { steering: readonly QueuedPrompt[]; followUp: readonly QueuedPrompt[] }; dialogs: Dialog[]; statuses: Record<string, string>; editor?: { id: string; text: string; opener?: string; attachments?: Attachment[]; topic?: TopicId }; edit?: { editor: string; pane?: string }; life: Life };
-export type RecordState = components["schemas"]["StatusRecord"]["state"];
+type RecordState = components["schemas"]["StatusRecord"]["state"];
 export type TopicChild = { id: string; view: string; kind: 'agent' | 'job'; name: string; parent?: string; topic?: TopicId; state: RecordState; started?: number };
 export type RootState = StateData & { view: Extract<View, { type: 'root' }>; turn?: StateData['turn'] & { topics: TopicId[] }; topics: Topic[]; merged: [from: TopicId, into: TopicId][]; first?: TopicId; children?: TopicChild[] };
 type OtherState = StateData & { view: Exclude<View, { type: 'root' }> };

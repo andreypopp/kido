@@ -28,7 +28,7 @@ function getShellEnv(agentDir: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEn
   return { ...env, [key]: path.split(delimiter).filter(Boolean).includes(bin) ? path : [bin, path].filter(Boolean).join(delimiter) };
 }
 
-export class HostEnv extends NodeExecutionEnv {
+class HostEnv extends NodeExecutionEnv {
   readonly kind = 'host';
   readonly #plan: HostPlan;
 
@@ -407,7 +407,7 @@ class RuntimeDirReader implements DirReader {
 
 // ---- the runtime ----
 
-export type RuntimeContext = { cwd: string; contextFiles: { path: string; content: string }[]; problem?: string };
+type RuntimeContext = { cwd: string; contextFiles: { path: string; content: string }[]; problem?: string };
 type RuntimePlan = { ko: string; env: NodeJS.ProcessEnv; hostCwd: string; info: Pick<Api['RuntimeInfo'], 'name' | 'paths' | 'cwd' | 'source'> };
 type Facts = { home: string; programs: Map<string, string> };
 

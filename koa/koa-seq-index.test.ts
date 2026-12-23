@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { adjustWeight, buildOrder, countBefore, keys, seek, setKey, weights, type Node, type Order } from './seq-index.ts';
+import { adjustWeight, buildOrder, countBefore, keys, seek, setKey, type Node, type Order } from './seq-index.ts';
 import { seededPicker } from './testdata/seeded-picker.ts';
 
 test('ordered postings match a sorted array after weighted edits and bulk build', () => {
@@ -28,7 +28,7 @@ test('ordered postings match a sorted array after weighted edits and bulk build'
     assert.equal(seek(order, from, 'lower'), sorted.find(([key]) => key >= from)?.[0]);
     assert.equal(seek(order, from, 'previous'), sorted.findLast(([key]) => key < from)?.[0]);
     assert.equal(countBefore(order, end), count.filter(key => key < end).length);
-    assert.deepEqual([...weights(order)], sorted);
+    assert.deepEqual([...keys(order, -Infinity, Infinity)].map(key => [key, countBefore(order, key + 1) - countBefore(order, key)]), sorted);
     assert.equal(order.root?.first, sorted[0]?.[0]);
     checkBalance(order.root);
   }

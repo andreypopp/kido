@@ -21,16 +21,16 @@ export async function storeFixture(t: TestContext, ...drafts: EntryDraft[]): Pro
   const store = await open(join(directory(t), 'session.sqlite'), { id: 'session', cwd: '/work' }), { add, close } = await harness(store);
   t.after(close);
   const listeners = new Set<(change: IndexChange) => void>(), asked: number[] = [];
-  let gate = Promise.resolve(), builds = 0;
-  const epoch = () => `${store.epoch()}-${builds}`, tell = (change: IndexChange) => { for (const listener of [...listeners]) listener(change); };
+  let gate = Promise.resolve();
+  const tell = (change: IndexChange) => { for (const listener of [...listeners]) listener(change); };
   store.follow(tell);
   if (drafts.length) await add(...drafts);
   return {
-    ...store, asked, epoch,
+    ...store, asked,
     follow(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async entries(ids) { asked.push(...ids); await gate; return store.entries(ids); },
     append: async (...drafts) => store.entries(await add(...drafts)),
-    rebuilt() { builds++; tell({ type: 'rebuilt', epoch: epoch() }); },
+    rebuilt() { tell({ type: 'rebuilt' }); },
     hold() { const { promise, resolve } = Promise.withResolvers<void>(); gate = promise; return resolve; },
   };
 }

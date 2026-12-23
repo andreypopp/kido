@@ -37,7 +37,7 @@ export async function openTestSession(plan: {
   const missing = (): never => { throw new Error('The test session does not have this.'); };
   // A session in memory is always new, so it has nothing to read back.
   const store: Store = plan.store ?? {
-    storage, conversation: async () => undefined, facts: () => facts, epoch: () => '', topics: missing, follow: missing, importedAgents: async () => [], repair: () => undefined,
+    storage, conversation: async () => undefined, facts: () => facts, topics: missing, follow: missing, importedAgents: async () => [], repair: () => undefined,
     items: async () => [], entries: async () => [], since: async () => [], custom: async () => [], ledger: async () => [],
   };
   const memory = plan.memory ? await plan.plugins.memory?.({

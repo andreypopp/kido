@@ -3,7 +3,7 @@ import type { Transcript } from './engine.ts';
 
 const selectionExcluded = ['button', 'time', '.ko-option-set', '.message-time', '.ko-time', '.ko-run-mark', '.waiting-mode', '.outcome',
   '.post-name', '.new-messages', '.transcript-run>.ko-run-line'].join(', ');
-export function selectionMarkdown(root: Node): string {
+function selectionMarkdown(root: Node): string {
   const render = (part: Node): string => {
     if (part.nodeType === 3 || !(part instanceof Element) || part.tagName === '#text') return part.textContent ?? '';
     const tag = part.tagName.toLowerCase();

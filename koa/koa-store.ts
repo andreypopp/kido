@@ -220,9 +220,9 @@ const openFile: OpenStore = async (file, create) => {
     const index = indexDatabase(inner, file, async () => { await Promise.allSettled(copies.get(real) ?? []); });
     const storage = await SqliteStorage.open({ ...index.database, async close() { try { await index.database.close(); } finally { unlock(); } } }, {});
     await index.start(create);
-    const { facts, epoch, items, topics, follow, importedAgents, repair } = index;
+    const { facts, items, topics, follow, importedAgents, repair } = index;
     return {
-      storage, facts, epoch, items, topics, follow, importedAgents, repair,
+      storage, facts, items, topics, follow, importedAgents, repair,
       async conversation() {
         const record = await storage.findDocument({ kind: Self.definition.kind, scope: { kind: 'session' } }, 'current', BACKGROUND_CONTEXT);
         const value = record && (await storage.document(record.id, 'current', BACKGROUND_CONTEXT))?.value.conversation;

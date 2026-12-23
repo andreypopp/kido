@@ -26,7 +26,7 @@ function setting(path: string): string | undefined {
   } catch { return undefined; }
 }
 
-export function editorCommand(agentDir: string, cwd: string, env: NodeJS.ProcessEnv): string[] {
+function editorCommand(agentDir: string, cwd: string, env: NodeJS.ProcessEnv): string[] {
   const command = setting(join(cwd, ".pi", "settings.json")) ?? setting(join(agentDir, "settings.json")) ?? (env.VISUAL || env.EDITOR || "nano");
   return command.split(" ");
 }

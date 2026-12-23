@@ -521,7 +521,7 @@ test('a reload leaves the status records of the pane to the next koa', async t =
   const s = await agentFixture(t), posts = () => s.fx.posts('/panes/pane_1/status');
   await eventually(() => posts().length, 'the first records');
   await s.idle(s.root);
-  await s.tree.records.drain();
+  await s.root.host.records.drain();
   const before = posts().length;
   await s.tree.close('reload');
   assert.equal(posts().length, before);

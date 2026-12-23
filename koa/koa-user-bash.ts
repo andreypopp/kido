@@ -2,7 +2,7 @@ import type { Bound } from './koa-contract.ts';
 import type { BashOutcome } from './koa-jobs.ts';
 import type { Sdk } from './koa-sdk.ts';
 
-export type UserBashRun = { type: 'job'; run(): Promise<BashOutcome | undefined> } | { type: 'attached'; run(): Promise<BashOutcome> };
+type UserBashRun = { type: 'job'; run(): Promise<BashOutcome | undefined> } | { type: 'attached'; run(): Promise<BashOutcome> };
 
 export async function chooseUserBash(plan: {
   userBash: Bound['userBash'] | undefined; execute: Sdk['executeBashWithOperations']; job(): Promise<BashOutcome | undefined>;

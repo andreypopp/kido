@@ -65,7 +65,6 @@ export type Jobs = {
   running(name: string): boolean;
   liveWork(): boolean;
   job(key: string): BackgroundJob | undefined;
-  owns(record: string): boolean;
   closeRecord(record: string): boolean;
   stop(job: BackgroundJob): Promise<boolean>;
   reference(job: BackgroundJob): JobRef;
@@ -692,7 +691,6 @@ export function createJobs(options: JobsOptions): Jobs {
     running: name => claims.has(name.toLowerCase()) || running().some(job => job.name.toLowerCase() === name.toLowerCase()),
     liveWork: () => [...jobs.values()].some(job => !job.service && !job.announced),
     job: key => jobs.get(key) ?? [...jobs.values()].find(job => options.path(job) === key),
-    owns: record => recordOf(record) !== undefined,
     closeRecord(record) {
       const job = recordOf(record);
       if (!job) return false;

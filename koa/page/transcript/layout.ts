@@ -8,7 +8,7 @@ const lineRow = (row: Row) => row.kind === 'run' || row.kind === 'notice' || row
 const blockRow = (row: Row | undefined) => !!row && row.kind !== 'title' && row.kind !== 'reply' && row.kind !== 'ending';
 const flat = (row: Row | undefined) => row?.kind === 'unread';
 
-export function gap(view: View, at: number, spacing: Spacing, open: (row: Row) => boolean, edges: (row: Row) => { lead: number; trail: number } = () =>
+function gap(view: View, at: number, spacing: Spacing, open: (row: Row) => boolean, edges: (row: Row) => { lead: number; trail: number } = () =>
   ({ lead: 0, trail: 0 })): number {
   const rows = view.rows;
   let up = at - 1;

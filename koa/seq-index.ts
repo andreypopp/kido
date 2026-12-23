@@ -72,21 +72,15 @@ export function countBefore(order: Order, key: number): number {
   }
   return count;
 }
-function* ordered(order: Order, from: number, end: number): Generator<Node> {
-  function* walk(node?: Node): Generator<Node> {
+export function* keys(order: Order, from: number, end: number): Generator<number> {
+  function* walk(node?: Node): Generator<number> {
     if (!node) return;
     order.visit?.();
     if (node.key > from) yield* walk(node.left);
-    if (node.key >= from && node.key < end) yield node;
+    if (node.key >= from && node.key < end) yield node.key;
     if (node.key < end) yield* walk(node.right);
   }
   if (from < end) yield* walk(order.root);
-}
-export function* keys(order: Order, from: number, end: number): Generator<number> {
-  for (const node of ordered(order, from, end)) yield node.key;
-}
-export function* weights(order: Order): Generator<[number, number]> {
-  for (const node of ordered(order, -Infinity, Infinity)) yield [node.key, node.weight];
 }
 export function lowerBound(length: number, value: (index: number) => number, key: number, visit?: () => void): number {
   let low = 0, high = length;

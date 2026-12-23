@@ -36,7 +36,7 @@ export function rowIsMoving(row: Row, moving: ReadonlySet<number>): boolean {
 export type View = {
   threads?: readonly ThreadRange[];
   rows: readonly Row[]; sends: ReadonlyMap<string, RowKey>; index: ReadonlyMap<RowKey, number>; items: ReadonlyMap<number, WireItem>;
-  messages: ReadonlyMap<number, readonly RowKey[]>; live: number; owners: ReadonlyMap<string, Source>;
+  messages: ReadonlyMap<number, readonly RowKey[]>; live: number;
   open: ReadonlySet<string>; moving: ReadonlySet<number>; work?: Work; otherLive?: number;
 };
 type Work = { topic?: TopicId; steps: readonly Source[] };
@@ -179,7 +179,7 @@ function projectInbox(input: Projection, scope: Extract<Scope, { type: 'inbox' }
     rows.push({ kind: 'reply', key: replyKey(topic), topic });
   }
   return { rows, threads: ranges, items, messages, sends, index: new Map(rows.map((row, at) => [row.key, at])),
-    live: rows.length, owners: new Map(), open: new Set(), moving: new Set(),
+    live: rows.length, open: new Set(), moving: new Set(),
     work: input.turn === undefined ? undefined : { topic: lastWorkTopic(input.items), steps: [] } };
 }
 
@@ -268,7 +268,7 @@ export function project(input: Projection): View {
     previous = current ?? previous;
     if (isInput(item)) runBreaks.add(item.seq);
   }
-  const { owners: filedOwners, trailing, steps } = runs(wire, runBreaks, filing, open);
+  const { owners, trailing, steps } = runs(wire, runBreaks, filing, open);
   const normalized = new Map<string, Source>();
   const normalize = (source: Source): Source => {
     if (source.kind === 'item') return source;
@@ -279,17 +279,14 @@ export function project(input: Projection): View {
     const owner: Source = start ? { ...source, index: start } : { kind: 'item', seq: source.seq };
     normalized.set(key, owner); return owner;
   };
-  const owners = new Map([...filedOwners].map(([key, source]) => [key, normalize(source)]));
   const shownNotice = (item: WireItem) => !!noticeOf(item) && !owners.has(sourceKey({ kind: 'item', seq: item.seq })) && !open.has(sourceKey({ kind: 'item',
     seq: item.seq }));
   const rows: Row[] = [], messages = new Map<number, RowKey[]>();
   const positions = new Map(list.map((item, index) => [item.seq, index]));
-  const mergedOwners = new Map<string, Source>();
   let adjacent: RunRow[] = [];
   const flushRuns = () => {
     const [first, ...rest] = adjacent;
     if (!first) return;
-    for (const row of rest) mergedOwners.set(sourceKey(row.owner), first.owner);
     rows.push(mergeRuns([first, ...rest], items, positions));
     adjacent = [];
   };
@@ -316,7 +313,7 @@ export function project(input: Projection): View {
           if (item.seq === closingPost && summary.span.start !== summary.span.end) summary.span.end = Math.max(summary.span.end, item.at);
           break;
         }
-        if (runParts(item).some(part => part.kind === 'boundary' || filedOwners.get(sourceKey(part.source)) !== owner)) break;
+        if (runParts(item).some(part => part.kind === 'boundary' || owners.get(sourceKey(part.source)) !== owner)) break;
         if ('ended' in item && item.ended !== undefined) summary.span.end = Math.max(summary.span.end, item.ended);
       }
     }
@@ -340,7 +337,7 @@ export function project(input: Projection): View {
       keys.push(key);
     };
     const addRun = (source: Source) => {
-      const owner = filedOwners.get(sourceKey(source));
+      const owner = owners.get(sourceKey(source));
       if (owner && sourceKey(owner) === sourceKey(source)) runRow(owner, seq);
     };
     const counted = !local && countedMessage(item), keys: RowKey[] = [];
@@ -372,10 +369,6 @@ export function project(input: Projection): View {
   for (const card of cards) push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id, sendId: card.sendId });
   if (!input.job) push({ kind: 'ending', key: 'end' });
   flushRuns();
-  for (const [key, owner] of owners) {
-    const merged = mergedOwners.get(sourceKey(owner));
-    if (merged) owners.set(key, merged);
-  }
   const moving = new Set(list.filter(movingItem).map(item => item.seq));
   const tail = list.at(-1), last = work || cardsHere.length ? tail : undefined;
   const liveAt = (moving: ReadonlySet<number>, last: Input | undefined) => {
@@ -403,5 +396,5 @@ export function project(input: Projection): View {
     }
   }
   return { rows, sends, index: new Map(rows.map((row, at) => [row.key, at])), items, messages,
-    live: liveFrom, owners, open, moving, ...(work ? { work } : {}), otherLive };
+    live: liveFrom, open, moving, ...(work ? { work } : {}), otherLive };
 }

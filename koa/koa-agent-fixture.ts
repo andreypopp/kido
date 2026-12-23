@@ -458,10 +458,6 @@ export function sse<Record extends { type: string } = RowFeedRecord>(input: Node
   };
 }
 
-export function assistant(stopReason: string, text?: string, errorMessage?: string) {
-  return { role: "assistant", stopReason, errorMessage, content: text === undefined ? [] : [{ type: "text", text }] };
-}
-
 export async function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
   const saved: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(vars)) {
@@ -506,8 +502,6 @@ export function movedId(result: Parameters<typeof text>[0] & { isError?: boolean
   if (!id) throw new Error("no moved job in " + text(result));
   return id;
 }
-
-export const logHas = (path: string, value: string): boolean => existsSync(path) && readFileSync(path, "utf8").includes(value);
 
 export function text(result: ToolResult): string {
   const block = at(result.content, 0);

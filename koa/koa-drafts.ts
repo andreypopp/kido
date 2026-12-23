@@ -28,7 +28,7 @@ export async function readDrafts(session: Of, exists: (file: Attachment) => bool
   return { drafts, missing: gone.map(({ name }) => name) };
 }
 
-export type DraftEdit = { key: string; draft: DraftText & { attachments: Attachment[] } | null; base: DraftSave | undefined };
+type DraftEdit = { key: string; draft: DraftText & { attachments: Attachment[] } | null; base: DraftSave | undefined };
 // others: what another page saved. Those edits are not stored, the page joins the texts and saves again.
 export function editDrafts(doc: Drafts, save: DraftSave, edits: readonly DraftEdit[]): Drafts {
   const others: Drafts = {};

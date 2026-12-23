@@ -12,9 +12,9 @@ import { decodeSeenTimes, SEEN, type SeenEdit } from './koa-seen.ts';
 import { ABORTED, AGENT, BASH, CUSTOM, JOB, MESSAGE, POST_ANNOTATIONS, SESSION, TOPIC, USER, type BashExecution, type TopicEdit } from './koa-topics.ts';
 import { normalizeTopicName, parseTopicId, parseTopicName, type AgentRef, type TopicId } from './records.ts';
 import { filingRole, isInputForm, jobFailed, terminalStop } from './runs.ts';
-import { contentText, errorText, isRecord, mintId } from './text.ts';
+import { contentText, errorText, isRecord } from './text.ts';
 
-export type Fact =
+type Fact =
   | { kind: typeof SESSION; value: { name: string | null } }
   | { kind: typeof TOPIC; value: { topic: TopicId; change: Exclude<TopicEdit['change'], { type: 'made' }> | { type: 'made'; claimed?: number } } }
   | { kind: typeof MESSAGE; value: { type: 'entry'; entry: number; topic: TopicId } | { type: 'post'; call: string; message?: string; topic: TopicId; at: number } }
@@ -123,7 +123,7 @@ CREATE TABLE koa_started(key TEXT PRIMARY KEY, topic TEXT NOT NULL, at REAL NOT 
 CREATE INDEX koa_started_topic ON koa_started(topic);
 CREATE TABLE koa_custom(entry INTEGER PRIMARY KEY, list TEXT NOT NULL CHECK(list IN ('ledger', 'extensions'))) STRICT;`;
 
-type IndexState = { version: number; epoch: string; state: 'complete' | 'building' | 'broken'; reason: string | null; through: number };
+type IndexState = { version: number; state: 'complete' | 'building' | 'broken'; reason: string | null; through: number };
 type SessionColumns = { id: string; cwd: string; parent: string | null; given: string | null; made: number; name: string | null; first: string | null; at: number; messages: number; imported: number | null; hidden?: string };
 type Stored = { id: number; record: string };
 type AssistantDraft = { task?: number; ended: boolean; steps: boolean; end: number; failed: boolean; peers: { call: string; tool: 'spawn' | 'message'; to: AgentRef; sent: boolean }[] };
@@ -413,7 +413,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
   };
 }
 
-const readState = (tx: SqliteExecutor) => tx.get<IndexState>('SELECT version, epoch, state, reason, through FROM koa_index');
+const readState = (tx: SqliteExecutor) => tx.get<IndexState>('SELECT version, state, reason, through FROM koa_index');
 // `hidden` lists the ranges [first, last] of the entries that a fork at an earlier entry left out.
 const SHOWN = 'NOT EXISTS (SELECT 1 FROM json_each((SELECT hidden FROM koa_session)) AS range WHERE entries.id BETWEEN range.value ->> 0 AND range.value ->> 1)';
 const entriesAfter = (tx: SqliteExecutor, entry: number, limit: number) => tx.all<Stored>(`SELECT id, record FROM entries WHERE id > ? AND ${SHOWN} ORDER BY id LIMIT +?`, entry, limit);
@@ -445,7 +445,6 @@ export function readSession(database: DatabaseSync, file: string): SessionRow | 
 export function adoptSession(database: DatabaseSync, { id, cwd, parent }: SessionFacts): void {
   const made = Date.now();
   database.prepare('UPDATE koa_session SET id = ?, cwd = ?, parent = ?, made = ?, at = max(at, ?)').run(id, cwd, parent ?? null, made, made);
-  database.prepare('UPDATE koa_index SET epoch = ?').run(mintId());
 }
 export type ForkPoint = { entry: number; position: 'before' | 'at' };
 const isEntryId = (id: unknown): id is EntryId => typeof id === 'number';
@@ -487,7 +486,7 @@ export function diskError(error: unknown, file: string): unknown {
 export function indexDatabase(inner: SqliteDatabase, file: string, release: () => Promise<void>) {
   const listeners = new Set<(change: IndexChange) => void>();
   let live = false, closed: Promise<void> | undefined, repairing: Promise<void> | undefined, failure: Error | undefined;
-  let epoch = '', facts: SessionRow = { id: '', cwd: '', file, first: '', at: 0, messages: 0 }, last: { reason: string; left: number[] } | undefined;
+  let facts: SessionRow = { id: '', cwd: '', file, first: '', at: 0, messages: 0 }, last: { reason: string; left: number[] } | undefined;
 
   // A full disk ends the transaction, so the rollback of the database fails too and hides the reason.
   const transaction = <T>(body: (tx: SqliteExecutor) => Promise<T>): Promise<T> => inner.transaction(body).catch(error => {
@@ -536,14 +535,14 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
   };
 
   const rebuild = async (reason: string | undefined, create?: SessionFacts): Promise<void> => {
-    const next = mintId(), left: number[] = [];
+    const left: number[] = [];
     await transaction(async tx => {
       const kept = create ? { id: create.id, cwd: create.cwd, parent: create.parent ?? null, given: create.name ?? null, made: Date.now(), hidden: '[]' } : await tx.get<SessionColumns>('SELECT * FROM koa_session');
       if (!kept) throw Error(`The file ${file} is not a koa session`);
       for (const { name } of await tx.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'koa_*'")) await tx.exec(`DROP TABLE "${name}"`);
       await tx.exec(TABLES);
       await tx.run('INSERT INTO koa_session(one, id, cwd, parent, given, made, name, at, hidden) VALUES(1, ?, ?, ?, ?, ?, ?, ?, ?)', kept.id, kept.cwd, kept.parent, kept.given, kept.made, sessionName(kept.given), kept.made, kept.hidden ?? '[]');
-      await tx.run("INSERT INTO koa_index VALUES(1, ?, ?, 'building', ?, 0)", VERSION, next, reason ?? null);
+      await tx.run("INSERT INTO koa_index VALUES(1, ?, '', 'building', ?, 0)", VERSION, reason ?? null);
     });
     for (let through = 0, more = true; more && !closed;) {
       await transaction(async tx => {
@@ -560,9 +559,8 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
       });
       if (more) await scheduler.yield();
       else {
-        epoch = next;
         if (reason !== undefined) last = { reason, left };
-        emit({ type: 'rebuilt', epoch });
+        emit({ type: 'rebuilt' });
       }
     }
   };
@@ -599,11 +597,11 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
         const known = await inner.get("SELECT 1 FROM sqlite_master WHERE name = 'koa_index'"), index = known && await readState(inner);
         if (index?.version !== VERSION) await rebuild('The index has another version');
         else if (index.state !== 'complete') await rebuild(index.reason ?? 'The build of the index did not end');
-        else { epoch = index.epoch; facts = await readFacts(inner); }
+        else facts = await readFacts(inner);
       }
       live = true;
     },
-    epoch: () => epoch, facts: () => facts, repair: () => last,
+    facts: () => facts, repair: () => last,
     follow(listener: (change: IndexChange) => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async items(): Promise<ItemRow[]> {
       await settled();

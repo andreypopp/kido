@@ -106,7 +106,7 @@ export function parsePanes(layout: Api["LayoutPanes"]): PaneInfo[] {
   });
 }
 
-export function ancestorsOf(byPane: Map<string, PaneInfo>, pane: PaneInfo): PaneInfo[] {
+function ancestorsOf(byPane: Map<string, PaneInfo>, pane: PaneInfo): PaneInfo[] {
   const chain: PaneInfo[] = [];
   let current = byPane.get(pane.parent);
   while (current && !chain.includes(current)) { chain.push(current); current = byPane.get(current.parent); }

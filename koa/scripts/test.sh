@@ -50,6 +50,9 @@ lint|prompts)
 			echo 'koa/openapi.json:1: schema differs; regenerate: make -C koa schema'
 			failed=1
 		fi
+		knip='./node_modules/.bin/knip --config scripts/knip.ts --treat-config-hints-as-errors'
+		$knip || { echo 'koa: remove what knip lists above, or its export'; failed=1; }
+		$knip --production || { echo 'koa: only tests use what knip lists above; remove it'; failed=1; }
 		if [ "$failed" = 0 ]; then echo 'koa lint: PASS'; fi
 	fi
 	exit "$failed"

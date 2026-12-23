@@ -241,8 +241,9 @@ for each commit.
   error is then durable's, and the session ends as failed.
 - **There is one repair:** a new build from the entries, in pages, when
   the index is broken, not complete or of another version. An entry that
-  fails in a build is left out and named in a notice. A build gives a new
-  `epoch`, and a reader then loads all rows again.
+  fails in a build is left out. One warning for each repair gives the
+  number of these entries and the session's file. After a build the
+  change `rebuilt` comes, and the view loads all rows again.
 - The version of the index changes with each change of what a row means.
   There is no migration, because the entries can always build it again.
 
@@ -1800,8 +1801,7 @@ a card, the unread line, an unloaded
 gap), into one row (the user's rule: one "Worked for" for work with
 nothing between it). Only a shown row or the unloaded gap splits: a
 turn start, a hidden notice and the items of another topic do not. The merged row keeps the key of its first run;
-the owners of the other runs resolve to it for find and reveal, its
-steps keep their order, and it opens with the refs of all its runs
+it has the steps of all its runs in their order, and it opens with the refs of all its runs
 through the one detail reader. Filing, the history and the wire do
 not change.
 

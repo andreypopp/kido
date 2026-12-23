@@ -1,17 +1,10 @@
 import type { Token } from 'marked';
 import type { Frontier } from './markdown.ts';
 
-export type Unit = { bottom: number; complete: boolean };
+type Unit = { bottom: number; complete: boolean };
 type Line = { top: number; bottom: number };
 
 const nested = (tokens: Token[]): boolean => tokens.some(token => token.type === 'code' || token.type === 'blockquote' || nested(('items' in token ? token.items : 'tokens' in token ? token.tokens : undefined) ?? []));
-
-export function revealHeight(units: Unit[], shown: number, cap: number, expired: boolean): number | undefined {
-  const base = (shown > .5 ? units.find(unit => unit.complete && unit.bottom >= shown - .5)?.bottom : undefined) ?? units.findLast(unit => unit.complete && unit.bottom <= shown + .5)?.bottom ?? 0;
-  const next = (units.at(-1)?.bottom ?? 0) - base < cap && !expired ? undefined : units.findLast(unit => unit.complete && unit.bottom > base)?.bottom;
-  const height = next ?? base;
-  return Math.abs(height - shown) > .5 ? height : undefined;
-}
 
 function lines(rects: Line[]): Line[] {
   const result: Line[] = [];

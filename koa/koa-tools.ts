@@ -172,7 +172,7 @@ export async function codemodeInstaller({ registry, settings, sandbox, loaded }:
 }
 
 type Prompt = Parameters<OpenSession>[0]['prompt'];
-export type PromptAgent = Pick<Agent, 'tools' | 'callable' | 'model'>;
+type PromptAgent = Pick<Agent, 'tools' | 'callable' | 'model'>;
 type RemoteContext = Awaited<ReturnType<NonNullable<Prompt['context']>>>;
 
 // Asks at the first request, one call at a time, and keeps the first result: the prompt must not change between turns.

@@ -8,7 +8,7 @@ import type { Transcript } from './engine.ts';
 
 type Match = { segment: number; start: number };
 type Search = { query: string; backwards: boolean; started: boolean; loadedFrom: number | undefined; cursor: { key: string; offset: number } | undefined };
-export type FindAnswer = { index: number; count: number; loading: boolean } | { cancelled: true } | null;
+type FindAnswer = { index: number; count: number; loading: boolean } | { cancelled: true } | null;
 
 const squash = (text: string) => text.replace(/\s+/g, '');
 export function leaves(node: Node, into: Node[] = []) {

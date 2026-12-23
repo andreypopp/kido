@@ -24,8 +24,8 @@ export type Dock = {
   drop: boolean;
   editing: string | undefined;
 };
-export type DockActions = { scope(scope: SessionScope): void; latest(): void; pick(kind: 'model' | 'thinking'): void; editorPane(): void; job(): void };
-export type DockSlots = { draft: HTMLElement; attachments: HTMLElement; question: HTMLElement; exit: HTMLElement; work: HTMLElement };
+type DockActions = { scope(scope: SessionScope): void; latest(): void; pick(kind: 'model' | 'thinking'): void; editorPane(): void; job(): void };
+type DockSlots = { draft: HTMLElement; attachments: HTMLElement; question: HTMLElement; exit: HTMLElement; work: HTMLElement };
 
 export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActions): ((dock: Dock) => void) & { job(job: JobFoot | undefined): void } {
   const root = createRoot(host);

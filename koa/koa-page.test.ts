@@ -28,7 +28,6 @@ test('page calls preserve the 30 second deadline and the caller can cancel first
 import { markdown, type Mark } from "./page/markdown.ts";
 import { followMonitor, type FollowSample } from './testdata/follow-monitor.ts';
 import { markdownLine } from "./markdown-line.ts";
-import { revealHeight, type Unit } from "./page/reveal.ts";
 import { project, type Projection, type Row } from "./rows.ts";
 import { arrange, span, type Layout } from "./page/transcript/layout.ts";
 import { fileSegments, fileStep, filingRole, startFiling, selectTopicRows, shownInTopic, placeInTopic, runs, openWork, type Source } from "./runs.ts";
@@ -55,6 +54,7 @@ import { trailingRows, trailingTopic, trailingOther, trailingDemo } from './test
 
 const ownerOf = (rows: readonly WireItem[], source: Source, breaks: ReadonlySet<number> = new Set(), filing?: ReturnType<typeof fileSegments>) => runs([...rows].sort((a, b) => a.seq - b.seq), breaks, filing).owners.get(sourceKey(source));
 const runOwner = (rows: readonly WireItem[], source: Source, breaks?: ReadonlySet<number>, filing?: ReturnType<typeof fileSegments>) => ownerOf(rows, source, breaks, filing) ?? source;
+const runWith = (view: ReturnType<typeof project>, source: string) => view.rows.filter(row => row.kind === 'run').find(row => row.steps.some(step => sourceKey(step) === source));
 const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), queue: { steering: [], followUp: [] }, scope: { type: 'agent' }, first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), turn: undefined, job: false, ...extra });
 test('a seal replaces only its range and a sparse page cannot restore interior records', () => {
   const store = createStore();
@@ -156,7 +156,7 @@ test('adjacent work rows share a key, sources, lazy refs and the union of their 
   assert.deepEqual(row.steps.map(sourceKey), ['1:item', '3:item', '5:item']);
   assert.deepEqual(row.refs, [1, 3, 5].map(seq => ({ seq, revision: 1 })));
   assert.deepEqual(row.summary, { elapsed: 1400, failed: true, aborted: true });
-  assert.deepEqual([...view.owners.values()].map(sourceKey), ['1:item', '1:item', '1:item']);
+  assert.deepEqual(row.owner, { kind: 'item', seq: 1 });
   assert.deepEqual(agentView([first, hidden(2), second], { scope, warnings: new Set([1]) }).rows.map(row => row.key), ['r1', 'w1', 'r3', 'end']);
   assert.deepEqual(agentView([first, third]).rows.map(row => row.key), ['r1', 'r5', 'end']);
   const start = agentView([first, { ...second, role: 'start' }, { ...third, seq: 4, through: 4 }], { scope });
@@ -265,7 +265,7 @@ test('tail-only work stands before the last closing post visible in each chat', 
   ] as const) {
     const view = agentView(items, { scope });
     assert.deepEqual(view.rows.filter(row => row.kind === 'run' || row.kind === 'text').map(row => [row.kind, row.seq]), expected, scope.type === 'topic' ? scope.topic : 'all');
-    assert.deepEqual(view.owners.get('3:0'), { kind: 'item', seq: scope.type === 'topic' && scope.topic === trailingTopic ? 1 : 2 });
+    assert.deepEqual(runWith(view, '3:0')?.owner, { kind: 'item', seq: scope.type === 'topic' && scope.topic === trailingTopic ? 1 : 2 });
   }
 });
 test('a joined report after a post stays outside the folded tail', () => {
@@ -284,8 +284,8 @@ test('a joined report after a post stays outside the folded tail', () => {
     const steps = (view: typeof own) => view.rows.flatMap(row => row.kind === 'run' || row.kind === 'text' ? [[row.kind, row.seq]] : []);
     assert.deepEqual(steps(own), topic === trailingTopic ? [['run', 1], ['text', 2], ['run', 3]] : [['run', 1], ['text', 2]]);
     assert.deepEqual(steps(other), topic === trailingTopic ? [] : [['run', 3]]);
-    assert.deepEqual(own.owners.get('4:0'), { kind: 'item', seq: 1 });
-    assert.equal(other.owners.has('4:0'), false);
+    assert.deepEqual(runWith(own, '4:0')?.owner, { kind: 'item', seq: 1 });
+    assert.equal(runWith(other, '4:0'), undefined);
   }
 });
 test('a late delivery in display order does not hide trailing work', () => {
@@ -729,24 +729,6 @@ test('the tail is the whole last token with its start, healed in one piece', () 
   assert.equal(markdown()('Intro.\n\ndone', true).at(-1)?.tail, undefined);
 });
 
-test('revealHeight shows the last complete unit above the clip once the hidden height or the time asks for it', () => {
-  const unit = (bottom: number, complete = true): Unit => ({ bottom, complete });
-  const lines = [unit(20), unit(40), unit(60), unit(80, false)];
-  assert.equal(revealHeight(lines, 0, 100, false), undefined, 'the hidden height is under the cap');
-  assert.equal(revealHeight(lines, 0, 80, false), 60, 'the cap reserves the unfinished last unit');
-  assert.equal(revealHeight(lines, 0, 1000, true), 60, 'the time reveals the same units');
-  assert.equal(revealHeight(lines, 60, 1000, true), undefined, 'nothing complete lies above the clip');
-  assert.equal(revealHeight(lines, 20, 50, false), 60, 'the hidden height counts from the clip');
-  assert.equal(revealHeight([unit(20, false)], 0, 10, true), undefined, 'a lone unfinished unit never shows');
-  assert.equal(revealHeight([], 0, 0, true), undefined);
-  assert.equal(revealHeight([unit(18), unit(50), unit(53)], 0, 40, false), 53, 'unequal heights');
-  assert.equal(revealHeight([unit(20), unit(40)], 0, 30, false), 40, 'complete trailing code lines show whole');
-  assert.equal(revealHeight([unit(20), unit(40, false)], 60, 1000, false), 20, 'a widened paragraph snaps the clip down to its last whole line');
-  assert.equal(revealHeight([unit(20), unit(40), unit(60), unit(80, false)], 45, 1000, false), 60, 'a patch that rewraps rounds up to a complete line boundary');
-  assert.equal(revealHeight([unit(20), unit(40), unit(60, false)], 40.2, 1000, false), undefined, 'a clip on a boundary stays');
-  assert.equal(revealHeight([unit(20, false)], 20, 1000, false), 0, 'no whole line left');
-});
-
 test('the per-frame following monitor detects downward rows and bottom gaps but rebases on a landing', () => {
   const sample: FollowSample = {scope:'root',viewport:300,width:700,dock:220,following:true,covered:false,max:900,rows:[{key:'1:0',top:30,bottom:100}],bottomSpace:22};
   const down=followMonitor();down(sample);
@@ -773,11 +755,6 @@ test('the reveal frontier holds a candidate table header and counts only decided
     assert.deepEqual(markdown()(source)[0].tail?.frontier, {kind:'lines',count}, source);
   }
   assert.equal(markdown()('| a | b |\n| - | - |\n| c | d |\n\nAfter')[0].tail, undefined);
-});
-
-test('a revised reveal rounds up to a complete boundary without exposing an unfinished unit', () => {
-  assert.equal(revealHeight([{ bottom: 20, complete: true }, { bottom: 50, complete: true }, { bottom: 70, complete: false }], 40, 1000, false), 50);
-  assert.equal(revealHeight([{ bottom: 20, complete: true }, { bottom: 70, complete: false }], 40, 1000, false), 20);
 });
 
 test('an append re-lexes only the tail of a long document', () => {

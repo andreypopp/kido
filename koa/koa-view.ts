@@ -23,7 +23,7 @@ export type Own = Omit<StateData, "agents" | "edit" | "pathEditor" | "jobs">;
 type Turn = NonNullable<StateData['turn']>;
 type RowsChange = Extract<IndexChange, { type: 'rows' }>;
 // A store whose rows the view shows; attach() adds its session. missed: the newest change before the session's events came, so with no entry event.
-type Shown = { store: Store; session?: Session; ready?: true; edits: Promise<unknown>; loading?: Promise<void>; stops: (() => void)[]; held?: (RowsChange | SessionEvent)[]; kept: RowsChange[]; applied: number; missed: number; placed?: boolean; continues: boolean; loaded: ReadonlySet<string | undefined> };
+type Shown = { store: Store; session?: Session; ready?: true; edits: Promise<unknown>; loading?: Promise<void>; stops: (() => void)[]; held?: (RowsChange | SessionEvent)[]; kept: RowsChange[]; applied: number; missed: number; placed?: boolean; continues: boolean; loaded: ReadonlySet<string | undefined>; told?: ReturnType<Store['repair']> };
 type Bound = Shown & { session: Session };
 const isBound = (owner: Shown | undefined): owner is Bound => owner?.session !== undefined;
 type TopicResult = { type: 'changed' | 'unchanged' | 'unknown' } | { type: 'refused'; reason: 'same' | 'stale' | 'row' };
@@ -368,7 +368,6 @@ export function createView(options: ViewOptions) {
         { ...details.agent, relation: 'relation' in details.inbound ? details.inbound.relation : undefined }));
     }
   };
-  let bashSerial = 0;
   const startTurn = (owner: Bound) => {
     agentTurn ??= owner.continues && feed.openTurn() || { since: Date.now(), from: feed.items().length };
     owner.continues = false;
@@ -485,6 +484,10 @@ export function createView(options: ViewOptions) {
     if (owner.ready || entries.length || later.length) publish(true);
     for (const received of later) if (received.type !== 'rows' || received.entry > owner.missed) receive(owner, received);
     for (const run of notices.splice(0)) run();
+    const repair = owner.store.repair(), count = repair?.left.length;
+    if (!count || repair === owner.told) return;
+    owner.told = repair;
+    feed.notify(`${count === 1 ? '1 entry' : `${count} entries`} of this session could not be read, so parts of it can be missing here. ${count === 1 ? 'It is' : 'They are'} still in the session's file: ${owner.store.facts().file}`, 'warning');
   };
   const reload = (owner: Shown): Promise<void> => owner.loading = inTurn(owner, load);
   // A rebuilt index starts another load.
@@ -719,7 +722,6 @@ export function createView(options: ViewOptions) {
     get compaction() { return compaction; },
     get compactRequest() { return compactRequest; },
     set compactRequest(next: { ended: boolean; topic?: TopicId; sendId?: string } | undefined) { compactRequest = next; },
-    nextBash: () => String(++bashSerial),
     bashOutput(id: string, delta: string) {
       const card = state.bash.find(item => item.id === id);
       if (!card || card.phase === 'completed') return;

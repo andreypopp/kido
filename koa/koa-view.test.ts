@@ -711,7 +711,7 @@ test('each published state has a queued input and its topic one time, and the pa
     if (name === 'withdrawn') await session.withdraw(['beta']);
     if (name.endsWith('a rebuild')) {
       t.mock.method(store, 'items', async () => { if (name === 'sent in a rebuild') await submit(); reply.open(); await until(event => event.type === 'agent_settled', start); return items(); });
-      following.mock.calls[0].arguments[0]({ type: 'rebuilt', epoch: store.epoch() });
+      following.mock.calls[0].arguments[0]({ type: 'rebuilt' });
     }
     reply.open(); await until(event => event.type === 'agent_settled', start);
     await Promise.all(dropped); await drained(view);
@@ -884,7 +884,7 @@ async function stored(t: TestContext, state: 'whole' | 'answer' | 'tool' | 'queu
     const file = join(from.dir, `${++copies}.sqlite`); for (const part of ['', '-wal']) await copyFile(from.file + part, file + part);
     const store = await openStore(file); if ('type' in store) throw Error('The file is in use');
     const { follow } = store, following = t.mock.method(store, 'follow', follow);
-    return { store, rebuilt: () => { following.mock.calls[0].arguments[0]({ type: 'rebuilt', epoch: store.epoch() }); },
+    return { store, rebuilt: () => { following.mock.calls[0].arguments[0]({ type: 'rebuilt' }); },
       open: () => sessionFixture(t, { extensions: [hold], waits: true, plan: { store }, replies: [fauxAssistantMessage('Next'), fauxAssistantMessage('Last')] }) };
   };
 }

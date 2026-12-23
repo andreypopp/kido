@@ -3,14 +3,14 @@ import { lazyStream, type AssistantMessage, type Message, type Model, type Api, 
 import type { ModelRuntime, VirtualModelDefinition, VirtualModelStateData } from '@earendil-works/pi-coding-agent';
 
 type Router = VirtualModelDefinition['route'];
-export type RequestAgent = {
+type RequestAgent = {
   headers(headers: ProviderHeaders): Promise<ProviderHeaders>;
   response(response: ProviderResponse): Promise<void>;
   event(data: unknown, model: Model<Api>): Promise<void>;
   wrote(message: Message): boolean;   // the user wrote it, not an extension
   store(state: VirtualModelStateData): void;
 };
-export type AgentRequests = {
+type AgentRequests = {
   readonly models: ModelRuntime;
   readonly routers: Map<string, Router>;   // of this agent, by routerKey()
   restore(states: readonly VirtualModelStateData[], answered: { provider: string; model: string } | undefined): void;
