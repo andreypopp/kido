@@ -612,7 +612,8 @@ final class PaletteView: NSView, NSTextFieldDelegate {
             prompt.layoutSubtreeIfNeeded()
             return
         }
-        field.frame = NSRect(x: 16 + chipWidth + (chipWidth > 0 ? 8 : 0), y: preferredHeight - (mode == .root ? 34 : 35), width: width - 32 - chipWidth - (chipWidth > 0 ? 8 : 0), height: 22)
+        // AppKit aligns the text of a field at a fractional x differently after the field's first drawing.
+        field.frame = card.backingAlignedRect(NSRect(x: 16 + chipWidth + (chipWidth > 0 ? 8 : 0), y: preferredHeight - (mode == .root ? 34 : 35), width: width - 32 - chipWidth - (chipWidth > 0 ? 8 : 0), height: 22), options: .alignAllEdgesNearest)
         if case .pair = mode, let pair {
             separator.isHidden = true
             pair.frame = NSRect(x: 0, y: 0, width: 600, height: pair.preferredHeight)
