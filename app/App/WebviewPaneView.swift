@@ -960,14 +960,6 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         if !events.dropFirst(delivering).contains(where: \.isTheme) { run(.theme) }
     }
 
-    static func contentFrame(chrome: CGRect, top: CGFloat, stripeTop: CGFloat?) -> CGRect {
-        var interior = chrome
-        interior.origin.y = max(interior.minY, top)
-        if let stripeTop { interior.origin.y = max(interior.minY, stripeTop + PaneChrome.stripeBand) }
-        interior.size.height = max(0, chrome.maxY - interior.minY)
-        return interior
-    }
-
     private func themeScript() -> String {
         pane.map(WebviewTheme.script) ?? ""
     }

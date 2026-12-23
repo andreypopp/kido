@@ -16,11 +16,11 @@ import Testing
 
 @Test func canonicalFloatPositionMovesWithoutChangingItsSize() {
     let layout = PaneLayout(viewport: CGRect(x: 0, y: 0, width: 824, height: 750), cell: CGSize(width: 8, height: 17), pixel: 1)
-    let first = layout.floatFrame(Geometry(x: 2, y: 0, width: 20, height: 10))
+    let first = layout.frame(Geometry(x: 2, y: 0, width: 20, height: 10))
     let moved = layout.clamp(first)
     #expect(moved.minY == layout.floatingBounds.minY)
     #expect(moved.size == first.size)
-    let wide = layout.floatFrame(Geometry(x: 2, y: 2, width: 200, height: 10))
+    let wide = layout.frame(Geometry(x: 2, y: 2, width: 200, height: 10))
     let aligned = layout.clamp(wide)
     #expect(aligned.width == wide.width)
     #expect(aligned.minX == layout.floatingBounds.minX)
@@ -33,13 +33,13 @@ func floatingGeometry(pixel: CGFloat) {
     let root = Node.pane(Pane(id: PaneID(number: 0), index: 0,
         geometry: Geometry(x: 0, y: 0, width: 100, height: 40), active: true, layer: .tiled))
     let layout = PaneLayout(root: root, bounds: CGRect(x: 0, y: 0, width: 824, height: 750), cell: cell, pixel: pixel)
-    let initial = layout.floatFrame(g)
+    let initial = layout.frame(g)
     let moved = initial.offsetBy(dx: 13.3, dy: 3.1)
     #expect(layout.clamp(moved) == moved)
     #expect(abs(moved.minX - initial.minX - 13.3) < 0.0001)
     #expect(layout.floatGeometry(initial) == g)
     let bordered = Geometry(x: g.x + 1, y: g.y + 1, width: g.width - 2, height: g.height - 2)
-    let borderFrame = layout.floatFrame(bordered)
+    let borderFrame = layout.frame(bordered)
     #expect(layout.floatGeometry(borderFrame) == bordered)
     #expect(borderFrame.minX == initial.minX + cell.width)
     #expect(borderFrame.minY == initial.minY + cell.height)
@@ -58,10 +58,10 @@ func floatingGeometry(pixel: CGFloat) {
         sized.size.height += delta
         #expect(layout.floatGeometry(sized).height == g.height + (delta < 8.5 ? 0 : 1))
     }
-    let minimum = layout.floatFrame(Geometry(x: 0, y: 0, width: 2, height: 2))
+    let minimum = layout.frame(Geometry(x: 0, y: 0, width: 2, height: 2))
     #expect(layout.floatGeometry(minimum).width == 2 && layout.floatGeometry(minimum).height == 2)
     #expect(minimum.width == 2 * cell.width + layout.before.width + layout.after.width)
-    #expect(minimum.height == 2 * cell.height + PaneLayout.floatTop + layout.after.height)
+    #expect(minimum.height == 2 * cell.height + layout.before.height + layout.after.height)
     #expect(layout.floatGeometry(CGRect(x: initial.minX, y: initial.minY, width: 1, height: 1)).width == 2)
     #expect(layout.floatGeometry(CGRect(x: initial.minX, y: initial.minY, width: 1, height: 1)).height == 2)
     var right = initial
@@ -82,7 +82,7 @@ func floatingGeometry(pixel: CGFloat) {
     #expect(layout.clamp(top, resizing: .top).minY == layout.floatingBounds.minY)
     #expect(layout.floatingBounds.contains(layout.clamp(initial.offsetBy(dx: 2000, dy: 2000))))
     #expect(initial.minX == layout.origin.x + 10 * cell.width - layout.before.width)
-    #expect(initial.minY == layout.origin.y + 8 * cell.height - PaneLayout.floatTop)
+    #expect(initial.minY == layout.origin.y + 8 * cell.height - layout.before.height)
 }
 
 @Test(arguments: [CGSize(width: 563, height: 500), CGSize(width: 664, height: 560), CGSize(width: 664, height: 558), CGSize(width: 1281, height: 803)], [CGFloat(1), CGFloat(0.5)])
@@ -373,4 +373,15 @@ func pixelAlignedBottomMargin(pixel: CGFloat) {
     #expect(gap(2) == (0.5, 1.0), "a 2pt cell: 0.5pt above and 1pt below: 1.5pt of the 3pt band")
     #expect(gap(4) == (1.5, 1.5), "a 4pt cell: 1.5pt above and the 1.5pt that is missing from below: the band fits")
     #expect(gap(17) == (8, 0))
+}
+
+@Test func theBandOfAFloatMovesItsGridOnlyAsFarAsItsMarginIsShort() {
+    func grid(_ height: CGFloat, band: CGFloat) -> CGRect {
+        PaneLayout(viewport: CGRect(x: 0, y: 0, width: 100, height: 100), cell: CGSize(width: 1, height: height), pixel: 0.5)
+            .floatGrid(Geometry(x: 3, y: 2, width: 20, height: 6), band: band)
+    }
+    #expect(grid(17, band: 3) == CGRect(x: 0, y: 8, width: 20, height: 102))
+    #expect(grid(4, band: 0) == CGRect(x: 0, y: 1.5, width: 20, height: 24))
+    #expect(grid(4, band: 3) == CGRect(x: 0, y: 3, width: 20, height: 24))
+    #expect(grid(2, band: 3) == CGRect(x: 0, y: 1.5, width: 20, height: 12), "a 2pt cell has only 1.5pt of margin")
 }

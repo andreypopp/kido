@@ -393,7 +393,7 @@ import XCTest
         wait("the height reaches its gesture limit") { self.floats(client).first { $0.pane == id }?.rows != previous.rows && !session.editing() }
         let sent = try XCTUnwrap(floats(client).first { $0.pane == id })
         XCTAssertLessThanOrEqual(sent.rows, size.rows)
-        XCTAssertLessThanOrEqual(size.rows - sent.rows, Int(ceil((PaneLayout.floatTop + view.cell.height) / view.cell.height)))
+        XCTAssertLessThanOrEqual(size.rows - sent.rows, 1)
         XCTAssertFalse(session.editing())
         XCTAssertEqual(view.bounds.width, CGFloat(sent.cols) * view.cell.width)
         XCTAssertEqual(view.bounds.height, CGFloat(sent.rows) * view.cell.height)
@@ -686,7 +686,7 @@ import XCTest
         let start = CGPoint(x: try screen(view).midX, y: try screen(view).midY)
         terminal.visualBeginDrag(id, try mouse(.leftMouseDown, start, in: host))
         terminal.visualBeginDrag(id, try mouse(.leftMouseDragged, CGPoint(x: start.x + 120, y: start.y - 120), in: try XCTUnwrap(view.window)))
-        XCTAssertEqual(floats(client).first { $0.pane == id }?.x, 2, "a band move does not stream edits")
+        XCTAssertEqual(floats(client).first { $0.pane == id }?.x, 2, "a move does not stream edits")
         let older = try XCTUnwrap(owner.testModel?.layout.layout.openSessions)
         let end = CGPoint(x: start.x + 240, y: start.y - 240)
         terminal.visualBeginDrag(id, try mouse(.leftMouseDragged, end, in: try XCTUnwrap(view.window)))
@@ -856,13 +856,35 @@ import XCTest
         XCTAssertEqual(floatOrder(owner), order)
     }
 
-    func testTheScreenRuleUsesTheLeastTranslationWithoutResizing() {
+    func testTheScreenRuleKeepsMoveOnTheScreenByTheLeastTranslation() {
         let visible = CGRect(x: 100, y: 100, width: 1000, height: 700)
-        let frame = CGRect(x: -300, y: 700, width: 300, height: 200)
-        let moved = FloatWindow.reachable(frame, in: visible)
-        XCTAssertEqual(moved, CGRect(x: -140, y: 594, width: 300, height: 200))
-        XCTAssertEqual(FloatWindow.reachable(moved, in: visible), moved)
-        XCTAssertEqual(FloatWindow.reachable(CGRect(x: 200, y: -200, width: 300, height: 200), in: visible), CGRect(x: 200, y: -78, width: 300, height: 200))
+        func reachable(_ frame: CGRect) -> CGRect { FloatWindow.reachable(frame, screens: [(visible, visible)], fallback: visible) }
+        func expect(_ width: CGFloat, from origin: CGPoint, _ expected: CGPoint, line: UInt = #line) {
+            let moved = reachable(CGRect(x: origin.x, y: origin.y, width: width, height: 200))
+            XCTAssertEqual(moved, CGRect(x: expected.x, y: expected.y, width: width, height: 200), line: line)
+            XCTAssertEqual(reachable(moved), moved, line: line)
+        }
+        expect(300, from: CGPoint(x: 500, y: 300), CGPoint(x: 500, y: 300))
+        expect(300, from: CGPoint(x: 2000, y: 300), CGPoint(x: 864, y: 300))
+        expect(300, from: CGPoint(x: -1000, y: 300), CGPoint(x: -94, y: 300))
+        expect(300, from: CGPoint(x: 500, y: 2000), CGPoint(x: 500, y: 600))
+        expect(300, from: CGPoint(x: 500, y: -1000), CGPoint(x: 500, y: -55))
+        expect(80, from: CGPoint(x: 2000, y: 300), CGPoint(x: 1063, y: 300))
+        expect(80, from: CGPoint(x: -1000, y: 300), CGPoint(x: 100, y: 300))
+        expect(24, from: CGPoint(x: 2000, y: 300), CGPoint(x: 1076, y: 300))
+        expect(24, from: CGPoint(x: -1000, y: 300), CGPoint(x: 100, y: 300))
+    }
+
+    func testTheScreenRuleTakesTheDisplayWithMoveElseTheOneWithMostOfTheFrame() {
+        let left = CGRect(x: 0, y: 0, width: 1000, height: 800), right = CGRect(x: 1000, y: 0, width: 1000, height: 800)
+        func reachable(_ frame: CGRect) -> CGRect {
+            FloatWindow.reachable(frame, screens: [(left, left), (right, right.insetBy(dx: 0, dy: 50))], fallback: nil)
+        }
+        let second = CGRect(x: 830, y: 300, width: 300, height: 200)
+        XCTAssertEqual(reachable(second), second, "Move is on the second display, and most of the frame on the first")
+        XCTAssertEqual(reachable(second.offsetBy(dx: -30, dy: 0)), CGRect(x: 806, y: 300, width: 300, height: 200), "most of Move is on the second display")
+        XCTAssertEqual(reachable(CGRect(x: 900, y: 700, width: 300, height: 200)), CGRect(x: 900, y: 550, width: 300, height: 200), "Move is over the top of both displays")
+        XCTAssertEqual(reachable(CGRect(x: 3000, y: 0, width: 300, height: 200)), CGRect(x: 3000, y: 0, width: 300, height: 200))
     }
 
     func testAMainWindowMoveDoesNotMoveItsFloats() throws {
@@ -1010,7 +1032,7 @@ import XCTest
         XCTAssertFalse(CommandScope.consumes(key, menu: menu))
     }
 
-    func testBandEscapeRestoresTerminalAndWebviewResponders() throws {
+    func testMoveEscapeRestoresTerminalAndWebviewResponders() throws {
         let (owner, _) = try shown(twoFloats)
         let session = try XCTUnwrap(owner.testSession)
         let terminal = try XCTUnwrap(session.floatLayers.values.first)
@@ -1030,60 +1052,67 @@ import XCTest
             session.views.forEach { $0.updateFocusTreatment() }
             XCTAssertEqual(terminal.visualChromes.first { $0.pane == pane.pane }?.treatment, .plain)
             XCTAssertNotEqual(host.frame.origin, initial.origin)
-            let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: host.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
-            host.sendEvent(escape)
+            try escape(in: host)
             XCTAssertFalse(terminal.visualPaneDragging)
             XCTAssertEqual(host.frame, initial)
             XCTAssertTrue(host.firstResponder === pane.inputResponder)
         }
     }
 
-    func testFloatChromeHasOnlyDockAndCloseAboveTheGrid() throws {
+    func testFloatChromeHasMoveDockAndCloseAtTheTiledPlaces() throws {
         let (owner, _) = try shown(twoFloats)
         let session = try XCTUnwrap(owner.testSession)
         let view = try XCTUnwrap(session.pane(PaneID(number: 2)))
         let host = try XCTUnwrap(view.window as? FloatWindow)
         let chrome = try XCTUnwrap(session.floatLayers.values.flatMap(\.visualChromes).first { $0.pane == view.pane })
-        XCTAssertEqual(chrome.content.minY, 22)
+        let placement = PaneLayout(viewport: chrome.bounds, cell: view.cell, pixel: 1 / host.backingScaleFactor)
+        XCTAssertEqual(chrome.content, CGRect(x: placement.before.width, y: placement.before.height, width: 20 * view.cell.width, height: 6 * view.cell.height))
+        XCTAssertEqual(chrome.bounds.maxY - chrome.content.maxY, placement.after.height)
         view.layoutSubtreeIfNeeded()
-        XCTAssertEqual(try XCTUnwrap(chrome.subviews.first { $0 is RuntimePill }).frame.minY, 30)
-        XCTAssertEqual(chrome.stripeTop, 19)
-        XCTAssertEqual(chrome.toolbarFrame.width, 67)
-        chrome.hover(chrome, CGPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.midY))
-        let toolbar = try XCTUnwrap(chrome.subviews.first { $0 is PaneToolbar })
-        XCTAssertEqual(toolbar.subviews.compactMap { $0 as? IconButton }.filter { !$0.isHidden }.map { $0.frame.minX }, [3, 38])
-        host.content.handles.layoutSubtreeIfNeeded()
-        XCTAssertEqual(host.content.handles.layer?.sublayers?.first?.frame, CGRect(x: host.content.chrome.width / 2 - 18, y: 9, width: 36, height: 4))
+        XCTAssertEqual(try XCTUnwrap(chrome.subviews.first { $0 is RuntimePill }).frame.minY, 8)
+        XCTAssertEqual(chrome.toolbarFrame, CGRect(x: chrome.bounds.width - 101, y: 8, width: 93, height: 32))
+        let layer = try XCTUnwrap(session.floatLayer(of: view.pane))
+        XCTAssertFalse(layer.floatCursorRects(view.pane).contains { $0.1 === NSCursor.openHand })
+        let toolbar = try toolbar(chrome)
+        XCTAssertEqual(toolbar.subviews.compactMap { $0 as? IconButton }.filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }.map { [$0.toolTip, "\($0.frame.minX)"] },
+                       [["Move pane", "3.0"], ["Dock pane", "29.0"], ["Close pane", "64.0"]])
+        XCTAssertEqual(layer.floatCursorRects(view.pane).filter { $0.1 === NSCursor.openHand }.map(\.0),
+                       [CGRect(x: chrome.frame.maxX - 98, y: chrome.frame.minY + 11, width: 26, height: 26)])
         view.showFind()
         view.layoutSubtreeIfNeeded()
         let find = try XCTUnwrap(view.find)
-        XCTAssertEqual(find.frame.minY, 30)
+        XCTAssertEqual(find.frame.minY, 8)
         XCTAssertEqual(find.frame.maxX, chrome.bounds.width - 8)
-        XCTAssertEqual(chrome.toolbarFrame.minY, 70)
-        let bar = chrome.toolbarFrame.offsetBy(dx: chrome.frame.minX, dy: chrome.frame.minY)
-        XCTAssertNil(FloatContent.zone(at: CGPoint(x: bar.midX, y: bar.midY), in: host.content.chrome, grid: host.content.grid, toolbar: bar))
+        XCTAssertEqual(chrome.toolbarFrame.minY, 48)
         view.find?.close()
         view.layoutSubtreeIfNeeded()
         XCTAssertEqual(chrome.toolbarFrame.minY, 8)
+        XCTAssertTrue(host.content.subviews.last === host.content.handles, "the edge line is over the content")
+    }
+
+    func testTheCornerMarkRunsFromTheLowerLeftToTheUpperRight() throws {
+        let handles = FloatHandles(frame: CGRect(x: 0, y: 0, width: 100, height: 80))
+        handles.layoutSubtreeIfNeeded()
+        var points: [CGPoint] = []
+        try XCTUnwrap(handles.layer?.sublayers?.compactMap { ($0 as? CAShapeLayer)?.path }.first).applyWithBlock { points.append($0.pointee.points[0]) }
+        XCTAssertEqual(points, [CGPoint(x: 89, y: 77), CGPoint(x: 97, y: 69), CGPoint(x: 93, y: 77), CGPoint(x: 97, y: 73)])
     }
 
     func testTheHandlesHitInPrecedenceOutsideIn() {
         let r = CGRect(x: 27, y: 27, width: 300, height: 200)
-        let grid = CGRect(x: r.minX + 4, y: r.minY + 22, width: r.width - 8, height: r.height - 26)
-        let toolbar = CGRect(x: r.maxX - 75, y: r.minY + 8, width: 67, height: 32)
-        func zone(_ x: CGFloat, _ y: CGFloat, toolbar: CGRect? = nil) -> FloatContent.Zone? { FloatContent.zone(at: CGPoint(x: x, y: y), in: r, grid: grid, toolbar: toolbar) }
-        XCTAssertEqual(zone(r.maxX + 7, r.maxY + 7), .resize(.bottomRight), "the bottom-right corner reaches 8pt out")
-        XCTAssertEqual(zone(r.maxX - 3, r.maxY - 3), .resize(.bottomRight), "and 12pt in, outside the grid")
+        let grid = CGRect(x: r.minX + 4, y: r.minY + 8, width: r.width - 8, height: r.height - 16)
+        func zone(_ x: CGFloat, _ y: CGFloat) -> NSCursor.FrameResizePosition? { FloatContent.zone(at: CGPoint(x: x, y: y), in: r, grid: grid) }
+        XCTAssertEqual(zone(r.maxX + 7, r.maxY + 7), .bottomRight, "the bottom-right corner reaches 8pt out")
+        XCTAssertEqual(zone(r.maxX - 3, r.maxY - 3), .bottomRight, "and 12pt in, outside the grid")
         XCTAssertNil(zone(r.maxX - 11, r.maxY - 11), "no zone covers a grid cell")
-        XCTAssertEqual(zone(r.minX + 2, r.minY + 5), .resize(.topLeft), "the other corners are 12pt squares")
-        XCTAssertEqual(zone(r.minX + 2, r.maxY - 11), .resize(.left), "the corner square ends 6pt in, where the edge band continues")
-        XCTAssertEqual(zone(r.midX, r.minY + 3), .resize(.top), "the top edge band wins over the move band in its 4pt")
-        XCTAssertEqual(zone(r.midX, r.minY - 5), .move, "the move band reaches 6pt out")
-        XCTAssertEqual(zone(r.midX, r.minY + 21), .move, "and 22pt in")
-        XCTAssertNil(zone(r.midX, r.minY + 23), "below the band is the padding and the grid")
-        XCTAssertNil(zone(r.maxX - 50, r.minY + 9, toolbar: toolbar), "the toolbar wins over the move band")
-        XCTAssertEqual(zone(r.maxX - 50, r.minY - 5, toolbar: toolbar), .move)
-        XCTAssertEqual(zone(r.maxX - 2, r.minY + 9, toolbar: toolbar), .resize(.right), "the edges win over the toolbar")
+        XCTAssertEqual(zone(r.minX + 2, r.minY + 5), .topLeft, "the other corners are 12pt squares")
+        XCTAssertEqual(zone(r.minX + 2, r.maxY - 11), .left, "the corner square ends 6pt in, where the edge band continues")
+        for x in [r.minX + 7, r.midX, r.maxX - 7] {
+            XCTAssertEqual(zone(x, r.minY - 4), .top, "the top edge resizes 4pt out")
+            XCTAssertEqual(zone(x, r.minY + 3.9), .top, "and 4pt in")
+            XCTAssertNil(zone(x, r.minY + 5), "the rest of the top margin is no handle")
+            XCTAssertNil(zone(x, r.minY - 5))
+        }
     }
 
     func testAPressInAGridCornerCellGoesToTheTerminal() throws {
@@ -1202,7 +1231,7 @@ import XCTest
         XCTAssertEqual(try client.model().layout.layout.locate(id)?.session.id, SessionID(number: 1))
     }
 
-    func testOptionBandDragDocksIntoAnotherWindowAndFloatsAgainThere() async throws {
+    func testOptionDragDocksIntoAnotherWindowAndFloatsAgainThere() async throws {
         let pane = String(sleep.dropFirst(8).dropLast())
         let (owner, client) = try await shownAsync(#""windows":[{"name":"source","tree":\#(sleep)},{"name":"other","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}],"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":20,"rows":6}]"#)
         let board = NSPasteboard(name: .init("cross-window-" + UUID().uuidString))
@@ -1310,7 +1339,7 @@ import XCTest
         XCTAssertEqual(restored.frame.origin.y, released.origin.y, accuracy: 1)
     }
 
-    func testBandMovesCancelAndOnlyOptionOffersPaneEdgeDocking() throws {
+    func testMovesCancelAndOnlyOptionOffersPaneEdgeDocking() throws {
         let (owner, client) = try shown(floatLayout(border: false, tree: split))
         owner.window.orderFront(nil)
         let session = try XCTUnwrap(owner.testSession)
@@ -1333,7 +1362,7 @@ import XCTest
         XCTAssertNotEqual(host.frame.origin, initial.origin)
         driver.cancelDrag()
         XCTAssertEqual(host.frame, initial)
-        XCTAssertTrue(edits.isEmpty, "a cancelled band move sends no edit")
+        XCTAssertTrue(edits.isEmpty, "a cancelled move sends no edit")
         driver.visualBeginDrag(id, try mouse(.leftMouseDown, start, in: host))
         driver.continueDrag(try mouse(.leftMouseDragged, targetPoint, in: host, flags: .option))
         XCTAssertNotNil(terminal.visualPreview.rect)
@@ -1348,19 +1377,139 @@ import XCTest
         XCTAssertTrue(session.pane(id)?.window === owner.window)
     }
 
-    func testADragFromTheMoveBandMovesTheFloat() throws {
+    private func escape(in host: FloatWindow) throws {
+        host.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: host.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+    }
+
+    private func toolbar(_ chrome: PaneChrome) throws -> PaneToolbar {
+        chrome.hover(chrome, CGPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.midY))
+        return try XCTUnwrap(chrome.subviews.compactMap { $0 as? PaneToolbar }.first)
+    }
+
+    private func grip(_ chrome: PaneChrome) throws -> IconButton {
+        let bar = try toolbar(chrome)
+        wait("the toolbar takes a click") { bar.alphaValue > 0 }
+        return try XCTUnwrap(bar.subviews.compactMap { $0 as? IconButton }.first { $0.accessibilityLabel() == "Move pane" })
+    }
+
+    func testMoveDragsAFloatThatIsNotKeyAndItsMarginDoesNot() throws {
+        let (owner, client) = try shown(twoFloats)
+        let session = try XCTUnwrap(owner.testSession)
+        let id = PaneID(number: 2)
+        let pane = try XCTUnwrap(session.pane(id)), host = try XCTUnwrap(pane.window as? FloatWindow)
+        let layer = try XCTUnwrap(session.floatLayer(of: id))
+        let chrome = try XCTUnwrap(layer.visualChromes.first { $0.pane == id })
+        XCTAssertFalse(host.isKeyWindow)
+        XCTAssertNotEqual(owner.testModel?.selection.pane, id)
+        let home = host.frame, before = try XCTUnwrap(floats(client).first { $0.pane == id })
+        func press() throws -> CGPoint {
+            let grip = try grip(chrome)
+            let start = host.convertPoint(toScreen: grip.convert(CGPoint(x: grip.bounds.midX, y: grip.bounds.midY), to: nil))
+            let down = try mouse(.leftMouseDown, start, in: host)
+            XCTAssertTrue(host.content.hitTest(down.locationInWindow) === grip)
+            XCTAssertTrue(grip.acceptsFirstMouse(for: down))
+            host.sendEvent(down)
+            XCTAssertTrue(layer.visualPaneDragging, "the first click starts the move")
+            return start
+        }
+        func move(_ start: CGPoint, _ type: NSEvent.EventType = .leftMouseDragged) throws {
+            host.sendEvent(try mouse(type, CGPoint(x: start.x + 40, y: start.y - 80), in: host))
+        }
+
+        var start = try press()
+        try move(start)
+        XCTAssertEqual(host.frame.origin, CGPoint(x: home.minX + 40, y: home.minY - 80))
+        wait("the press selects the float") { owner.testModel?.selection.pane == id && owner.testNavigationIdle && !session.editing() }
+        host.sendEvent(try mouse(.leftMouseDragged, CGPoint(x: start.x + 60, y: start.y - 90), in: host))
+        XCTAssertEqual(host.frame.origin, CGPoint(x: home.minX + 60, y: home.minY - 90), "the button keeps the drag after the selection raised the float")
+        XCTAssertTrue(host.firstResponder === host.content, "the selection leaves the keyboard with the drag")
+        try escape(in: host)
+        XCTAssertFalse(layer.visualPaneDragging)
+        try move(start, .leftMouseUp)
+        XCTAssertEqual(host.frame, home, "Escape returns the float")
+        XCTAssertTrue(host.firstResponder === pane.inputResponder)
+
+        start = try press()
+        host.sendEvent(try mouse(.leftMouseUp, start, in: host))
+        XCTAssertFalse(layer.visualPaneDragging)
+        XCTAssertEqual(host.frame, home, "a press without movement moves nothing")
+        XCTAssertTrue(host.firstResponder === pane.inputResponder)
+
+        start = try press()
+        try move(start)
+        try move(start, .leftMouseUp)
+        wait("the float moved down") { (self.floats(client).first { $0.pane == id }?.y ?? 0) > before.y && !session.editing() }
+
+        let moved = host.frame
+        start = local(host, CGPoint(x: host.content.chrome.midX, y: host.content.chrome.minY + 6))
+        host.sendEvent(try mouse(.leftMouseDown, start, in: host))
+        XCTAssertFalse(layer.visualPaneDragging, "the top margin is no handle")
+        XCTAssertTrue(host.firstResponder === pane.inputResponder, "a click in the margin keeps the keyboard in the pane")
+        try move(start)
+        try move(start, .leftMouseUp)
+        XCTAssertEqual(host.frame, moved)
+    }
+
+    func testAnotherFloatThatClosesLeavesTheGripWithItsDrag() throws {
+        let (owner, client) = try shown(twoFloats)
+        let session = try XCTUnwrap(owner.testSession)
+        let id = PaneID(number: 2), other = PaneID(number: 3)
+        let host = try XCTUnwrap(session.pane(id)?.window as? FloatWindow)
+        let layer = try XCTUnwrap(session.floatLayer(of: id))
+        let grip = try grip(try XCTUnwrap(layer.visualChromes.first { $0.pane == id }))
+        let start = host.convertPoint(toScreen: grip.convert(CGPoint(x: grip.bounds.midX, y: grip.bounds.midY), to: nil))
+        host.sendEvent(try mouse(.leftMouseDown, start, in: host))
+        host.sendEvent(try mouse(.leftMouseDragged, CGPoint(x: start.x + 20, y: start.y - 20), in: host))
+        let frame = host.frame
+        try client.delete(KO_DELETE_PANE, other)
+        wait("the other float closes") { session.hostWindows.count == 1 }
+        XCTAssertTrue(layer.visualPaneDragging)
+        XCTAssertTrue(grip.window === host, "the grip stays in the dragged float")
+        host.sendEvent(try mouse(.leftMouseDragged, CGPoint(x: start.x + 50, y: start.y - 60), in: host))
+        XCTAssertEqual(host.frame.origin, CGPoint(x: frame.minX + 30, y: frame.minY - 40))
+        layer.cancelDrag()
+    }
+
+    func testARightEdgeResizeKeepsALocalOriginThatDiffersFromTheCells() throws {
         let (owner, client) = try shown(twoFloats)
         let session = try XCTUnwrap(owner.testSession)
         let id = PaneID(number: 2)
         let host = try XCTUnwrap(session.pane(id)?.window as? FloatWindow)
-        let chrome = host.content.chrome, before = try XCTUnwrap(floats(client).first { $0.pane == id })
-        let start = local(host, CGPoint(x: chrome.midX, y: chrome.minY - 5))
-        XCTAssertTrue(host.content.hitTest(host.content.convert(CGPoint(x: chrome.midX, y: chrome.minY - 5), to: host.content.superview)) === host.content, "the band outside the float is the float window's")
-        host.content.mouseDown(with: try mouse(.leftMouseDown, start, in: host))
-        XCTAssertTrue(try XCTUnwrap(session.floatLayer(of: id)).visualPaneDragging, "the band starts the move")
-        for step in 1...4 { host.content.mouseDragged(with: try mouse(.leftMouseDragged, CGPoint(x: start.x, y: start.y - 20 * CGFloat(step)), in: host)) }
-        host.content.mouseUp(with: try mouse(.leftMouseUp, CGPoint(x: start.x, y: start.y - 80), in: host))
-        wait("the float moved down") { (self.floats(client).first { $0.pane == id }?.y ?? 0) > before.y }
+        let before = try XCTUnwrap(floats(client).first { $0.pane == id })
+        owner.window.setFrameOrigin(NSPoint(x: owner.window.frame.minX + 80, y: owner.window.frame.minY - 60))
+        wait("the float has a local frame") { host.position != .layout }
+        let origin = host.frame.origin
+        let edge = local(host, CGPoint(x: host.content.chrome.maxX, y: host.content.chrome.midY))
+        try edgeDrag(session, id, .right, from: edge, dx: 80, dy: 0)
+        wait("the float is wider") { (self.floats(client).first { $0.pane == id }?.cols ?? 0) > before.cols && !session.editing() }
+        XCTAssertEqual(floats(client).first { $0.pane == id }?.x, before.x)
+        XCTAssertEqual(host.frame.origin, origin)
+    }
+
+    func testADropPastTheScreensRightEdgeKeepsMoveOnTheScreenAndSendsTheDropsCells() throws {
+        let (owner, client) = try shown(twoFloats)
+        let session = try XCTUnwrap(owner.testSession)
+        let id = PaneID(number: 2)
+        let host = try XCTUnwrap(session.pane(id)?.window as? FloatWindow)
+        let layer = try XCTUnwrap(session.floatLayer(of: id)), cell = try XCTUnwrap(session.cell)
+        let visible = try XCTUnwrap(owner.window.screen).visibleFrame
+        owner.window.setFrameOrigin(CGPoint(x: visible.maxX + 300 - owner.window.frame.width, y: owner.window.frame.minY))
+        func drawn() -> CGRect { host.frame.insetBy(dx: FloatWindow.margin, dy: FloatWindow.margin) }
+        func cells(_ frame: CGRect) -> Geometry {
+            PaneLayout(viewport: layer.bounds, cell: cell, pixel: 1 / owner.window.backingScaleFactor)
+                .floatGeometry(layer.convert(owner.window.convertFromScreen(frame), from: nil))
+        }
+        let start = CGPoint(x: drawn().midX, y: drawn().midY), end = CGPoint(x: start.x + visible.maxX + 200 - drawn().maxX, y: start.y)
+        layer.visualBeginDrag(id, try mouse(.leftMouseDown, start, in: host))
+        layer.continueDrag(try mouse(.leftMouseDragged, end, in: host))
+        let released = drawn()
+        XCTAssertEqual(released.maxX, visible.maxX + 200, accuracy: 1)
+        layer.continueDrag(try mouse(.leftMouseUp, end, in: host))
+        XCTAssertEqual(drawn().maxX, visible.maxX + 64, accuracy: 1, "the drop returns Move to the screen")
+        wait("the move settles") { !session.editing() }
+        XCTAssertEqual(drawn().maxX, visible.maxX + 64, accuracy: 1)
+        XCTAssertEqual(floats(client).first { $0.pane == id }?.x, cells(released).x)
+        XCTAssertNotEqual(cells(released).x, cells(drawn()).x)
     }
 
     func testADragFromTheBottomRightCornerResizesTheFloat() throws {

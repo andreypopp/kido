@@ -570,7 +570,7 @@ import XCTest
            !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
     }
 
-    func testAFloatDraggedByItsFrameOnlyMoves() async throws {
+    func testAFloatDraggedWithoutOptionOnlyMoves() async throws {
         try await put(floatWindow(), floats: floatPanes)
         try await placed("the float") { _ in self.floats.count == 1 }
         let terminal = try XCTUnwrap(floatLayer), float = PaneID(number: 3)
@@ -580,7 +580,7 @@ import XCTest
             let start = NSPoint(x: home.midX, y: home.minY + 4)
             terminal.visualBeginDrag(float, try mouse(.leftMouseDown, start))
             terminal.mouseDragged(with: try mouse(.leftMouseDragged, end))
-            XCTAssertNil(self.terminal?.visualPreview.rect, "a frame drag shows no insertion bar")
+            XCTAssertNil(self.terminal?.visualPreview.rect, "a drag without Option shows no insertion bar")
             XCTAssertNotEqual(try rect(float).origin, home.origin, "the float follows the drag")
             terminal.mouseUp(with: try mouse(.leftMouseUp, end))
             try await placed("the float moved, not docked") {

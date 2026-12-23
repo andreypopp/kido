@@ -2369,13 +2369,11 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         guard let parent = copyLabel.superview else { return }
         let chrome = parent.bounds
         if let pageHost, let paneChrome = parent as? PaneChrome {
-            pageHost.frame = WebviewPaneView.contentFrame(chrome: chrome, top: paneChrome.kind == .floating ? PaneLayout.floatTop : chrome.minY,
-                stripeTop: paneChrome.runtimeMark == nil ? nil : paneChrome.stripeTop)
+            pageHost.frame = CGRect(x: 0, y: paneChrome.stripe, width: chrome.width, height: max(0, chrome.height - paneChrome.stripe))
         }
-        let contentOrigin = transparentPaper ? .zero : (parent as? PaneChrome)?.content.origin ?? .zero
         let capsule = min(420, max(200, chrome.width - 16))
-        find?.frame = NSRect(x: chrome.width - 8 - capsule, y: contentOrigin.y + 8, width: capsule, height: 32)
-        pausedCapsule?.place(paneWidth: chrome.width, y: contentOrigin.y, find: find?.frame)
+        find?.frame = NSRect(x: chrome.width - 8 - capsule, y: 8, width: capsule, height: 32)
+        pausedCapsule?.place(paneWidth: chrome.width, find: find?.frame)
         let copy = copyLabel.subviews[0]
         copy.frame = NSRect(origin: NSPoint(x: 7, y: 4), size: copy.fittingSize)
         let copyWidth = copy.frame.width + 14
@@ -2385,13 +2383,13 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         let obstacles = parent.subviews.filter { ($0 is PaneFind || $0 is PausedCapsule || ($0 is PaneToolbar && toolbarShown)) && !$0.isHidden }
         let right = obstacles.map { $0.frame.minX - 6 }.min() ?? chrome.width - 8
         let y: CGFloat = !obstacles.isEmpty && right - copyEnd < max(72, reconnectWidth) ? (pausedCapsule?.row == .second ? 88 : 48) : 8
-        copyLabel.frame = NSRect(x: contentOrigin.x + 8, y: contentOrigin.y + y, width: copyWidth, height: 22)
+        copyLabel.frame = NSRect(x: 8, y: y, width: copyWidth, height: 22)
         if let reconnectSize {
-            reconnectCapsule.frame = NSRect(x: contentOrigin.x + copyEnd, y: contentOrigin.y + y, width: reconnectWidth, height: 22)
+            reconnectCapsule.frame = NSRect(x: copyEnd, y: y, width: reconnectWidth, height: 22)
             reconnectLabel.frame = NSRect(x: 7, y: (22 - reconnectSize.height) / 2, width: ceil(reconnectSize.width), height: reconnectSize.height)
         }
         let width = runtimePill.fittingWidth
-        runtimePill.frame = NSRect(x: chrome.width - 8 - width, y: contentOrigin.y + 8, width: width, height: RuntimePill.height)
+        runtimePill.frame = NSRect(x: chrome.width - 8 - width, y: 8, width: width, height: RuntimePill.height)
         runtimePill.isHidden = runtimeMark == nil || find != nil || toolbarShown
             || (!copyLabel.isHidden && runtimePill.frame.minX < copyLabel.frame.maxX + 8)
             || (!reconnectCapsule.isHidden && runtimePill.frame.minX < reconnectCapsule.frame.maxX + 8)

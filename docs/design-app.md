@@ -1611,17 +1611,13 @@ name and the hashed colour and shows no state.
 - **The stripe.** `PaneChrome` draws a 3pt band in the runtime's
   colour across the top of the chrome. It is at 55% in an unfocused pane, dashed (8pt on, 6pt at 35%
   of it, still) while the runtime starts, and at full colour when it
-  failed: the pane's screen shows the message. A float's band is the
-  bottom of its top padding (`PaneLayout.floatTop`, 22pt), directly above
-  the first row, below the move band's pill; a zoomed pane keeps its
-  band.
+  failed: the pane's screen shows the message. A float has the band at
+  the same place, under its round corners; a zoomed pane keeps its band.
 - **The label pill.** `RuntimePill`, in the COPY pill's family, at the
   chrome's top-right (8pt in, 22pt high): a 6pt swatch, the name, then
   ` · tools` for a routed pi, ` · starting` with a spinner, or
   ` · failed: <message>` in red with the whole message as its tooltip.
   It is at most 300pt wide; the state text truncates, never the name.
-  In a float it is measured from the content's top, below the padding,
-  as the COPY pill and Find are.
   It is at 70% in an unfocused pane. It hides while the hover toolbar
   or the find capsule shows, and in copy mode when it would meet the
   COPY pill. It is not in the toolbar's hot zone.
@@ -1631,7 +1627,8 @@ name and the hashed colour and shows no state.
   never covers a cell. The content frame, the chrome, the cell count
   and every coordinate conversion stay those of the grid, so a host
   pane's geometry is unchanged, and a runtime pane loses no row: the
-  shortfall comes from the padding below the grid.
+  shortfall comes from the padding below the grid. A float's grid moves
+  by the same rule.
 - **The colour** is the configured `color` as given, else the hue
   `FNV-1a-32(name) mod 360` with saturation 0.73 and brightness 0.66
   on a light terminal background, 0.47 and 0.84 on a dark one
@@ -1872,15 +1869,16 @@ zone: the toolbar frame plus 24pt to its left and below, clipped to the
 pane. It splits, zooms and closes through the same commands as the menus.
 The toolbar's layout is a function of the pane's kind (`PaneChrome.Kind`,
 `PaneToolbar.width(for:)`): a tiled pane's toolbar has the grip, the
-splits, zoom, Float Pane and close in 171pt; a float's has only Dock Pane
-and close in 67pt (design: `app/design/floats/NOTES.md`, section F), because a
-float never splits or zooms and moves by its padding. Each button has its
+splits, zoom, Float Pane and close in 171pt; a float's has the grip
+("Move pane"), Dock Pane and close in 93pt (design:
+`app/design/floats/NOTES.md`, section G), because a float never splits
+or zooms. Each button has its
 label as its tooltip; Float Pane's follows its title. A button that can do
 nothing is drawn disabled at 35%, never hidden (design:
 `app/design/pane-drag/NOTES.md`). While Find is open,
-the toolbar sits 48pt below the content's top, under the Find capsule; a
-float's toolbar otherwise rests at 8pt from the frame's top, in the move
-band, and Find stays in the content below the padding.
+the toolbar sits 48pt below the content's top, under the Find capsule. In
+a float, Find, the toolbar, the capsule of a paused page and the pills are
+measured from the float's edges, never from the content.
 The toolbar's grip drags a tiled pane: the target's outer quarters dock
 left, right, above or below; its centre swaps. A 22pt
 band inside the tiled area's outer edges takes precedence, docking across the whole
@@ -1917,8 +1915,8 @@ the pointer after 4pt of movement. Its size is the pane's size, limited to
 keeps its position relative to the grip. Option over a target or over the
 source shows the ghost instead of the bar. The drop sends a `float` edit
 with the ghost's cell geometry (PaneLayout's inverse), and the float becomes
-the active pane. The last tiled pane shows no ghost. A float has no grip.
-A drag by its move band or padding moves it, with no targets, so a float
+the active pane. The last tiled pane shows no ghost. A drag by a float's
+grip moves the float, with no targets, so a float
 moved over the main window does not dock by accident. Only Option docks
 by drag: while Option is held (read on each move, on a change of the
 modifiers and on the drop) and the pointer is over a tiled pane that a
@@ -1948,39 +1946,38 @@ window-edge test runs only for a tiled source, so a float's outer pane
 edges stay targets; a float never shows the pop-out
 ghost. `PaneDrag` names the float's gesture (move or resize). A move
 keeps its frame local and sends one `float` edit on the drop; a resize
-streams its edits. The band drag makes the float's content first
-responder, so Escape reaches it; Escape or a second click cancels and the
+streams its edits. The grip's drag makes the float's content first
+responder, and the float window refuses every other first responder until
+the gesture ends (the selection that the press sends focuses the pane
+when it comes back), so Escape reaches it; Escape or a second click cancels and the
 float returns to its starting position, and the end of every gesture
 gives the first responder back to the pane. While a dock waits
 (`awaitingDock`), the raise of the active float sends no z-order `float`
 edit: the client core applies a `float` edit for a tiled pane as a new
 float, so a late raise would float the docked pane again.
-The move band and padding move the float, starting
-after 4pt of movement; resize edges follow the pointer immediately. A press
+The grip is the only handle that moves a float (design:
+`app/design/floats/NOTES.md`, section G). The move starts after 4pt of
+movement, and the grip takes the first click, so a float that is not key
+moves with no click before; resize edges follow the pointer immediately. A press
 without movement makes the float the active pane, which raises it ([Float
-windows](#float-windows)). A float's top padding is `PaneLayout.floatTop` (22pt) of
-chrome above the grid (`floatFrame` and `floatGeometry` are the float's frame
-and its inverse): padding, not border, so the user drags paper and no frame
-of another colour shows. The move band is that padding and 6pt outside the
-frame's top edge, the full width; its pill (36×4pt) is centred in the
-padding. Draggable
-padding is inside the drawn frame but outside the Ghostty grid, including the
-fractional right/bottom remainder. `FloatContent.zones` gives the handles' hit
-rects (design: `app/design/floats/NOTES.md`, section C): their outside halves
+windows](#float-windows)). A float has the cell grid's own margin on all
+four sides (`PaneLayout.frame`, with `floatGeometry` as its inverse), and a
+click in a margin only selects. `FloatContent.zones` gives the resize
+handles' hit rects (design: `app/design/floats/NOTES.md`, section C): their outside halves
 lie in the float window's shadow margin, so they work past the main window's
 edge. Precedence is outside-in: the resize corners, the resize edges, the
-toolbar, the move band, the padding, then the terminal. The zones exclude
-the grid, so a click on a cell stays Ghostty's also where the padding is
-thinner than a zone's inside part. The cursor rects follow the same zones. Padding and the
-move band show an open hand. `FloatHandles`, an overlay that takes no hit,
-fades in the band's pill while the pointer is in the band and the corner mark
-while it is over the float. A moving or resizing float holds its gesture cursor, with the window's
+toolbar, then the content. The zones exclude
+the grid, so a click on a cell stays Ghostty's also where the margin is
+thinner than a zone's inside part. The cursor rects follow the same zones,
+and the grip shows an open hand. `FloatHandles`, an overlay over the
+content that takes no hit, draws the float's edge line and fades in the
+corner mark while the pointer is over the float. The line is not a border
+of the backing, because a page covers the backing to the float's edge. A moving or resizing float holds its gesture cursor, with the window's
 cursor rects disabled until release or cancellation. Disconnect, removal from the
 window, window resignation or closing, and app deactivation cancel the gesture.
 Placement requests no cursor invalidation during that gesture; release enables
 and invalidates the acquired window's rects once, so overlapping floats use their
-current frames immediately. Tiled padding
-still only selects. A gesture sends the float's rounded cell geometry as a
+current frames immediately. A gesture sends the float's rounded cell geometry as a
 `float` edit; [Float windows](#float-windows) gives the frame that the
 float keeps. PaneLayout owns the point-to-cell inverse and floating bounds.
 A changed placement cancels an active gesture. Nothing is persisted.
@@ -1996,8 +1993,8 @@ than assigning it again. Escape stops further edits, not edits that the server a
 applied. A refused edit shows a transient card.
 
 Option means "the other layer" in each pane drag: on a tiled grip it
-pops the pane out, on a float's band it docks the float. A drag that
-moves a pane starts only at the pane (the grip, a float's band); a
+pops the pane out, on a float's grip it docks the float. A drag that
+moves a pane starts only at the pane's grip; a
 drag that starts on a sidebar row or a tab changes the order of
 windows only. So the marks never mix: a line is "between" (a pane
 edge, a window's place in the order), a tint is "this region", an
@@ -2065,7 +2062,7 @@ drag on the sidebar's spring-load; a pop out after a spring-load
 commands of the relayout review (Swap with Next or Previous Pane,
 Equalize Panes, Move Window Left or Right).
 
-The commit drags (the grip and a float's move or Option dock) send one edit
+The commit drags (a tiled grip and a float's move or Option dock) send one edit
 on the drop, so a cancel restores the layout, the float's frame and the shown
 window of the press; a selection that the press made stays. The streamed
 drags are the one exception: a float's resize and a divider send their edits
@@ -2221,11 +2218,17 @@ that shrank, shows the float at its real size. A change of the app's cell
 size sends one `float` edit with the new `cell_px` for each float that
 this owner shows; a layout whose `cell_px` differs from this Mac's sends
 nothing, so two Macs on one server do not alternate. The one
-screen constraint (`FloatWindow.reachable`, `constrainFloats`) runs at
-a resize of the main window (not at a change of the sidebar's width), a
-change of the float's screen or of the screens, and an adoption, as a move
-of the least distance and never a resize: the move band and 60pt of the
-width stay inside the visible frame of the screen that holds the float.
+screen constraint (`FloatWindow.reachable`, `constrainFloats`) keeps the
+grip, the only handle, on the screen: the grip's place in the toolbar at
+rest, with 8pt around it and up to the float's top edge, stays inside the
+visible frame of the screen that holds the most of it. It runs after each
+placement of the floats, at the end of a move or a resize, when the edits
+settle, at a resize of the main window and at a change of the float's
+screen or of the screens, as a move of the least distance and never a
+resize. It changes only the local frame, not the cells that the gesture
+sent; a float with the layout's position that it moves gets a local frame.
+It leaves a float alone while the pointer drags it and while its dock
+waits.
 A pop out holds the ghost's frame until the float appears, and a dock
 holds the release frame until the layout shows the dock.
 
@@ -2550,9 +2553,8 @@ state) redraws asynchronously when it resumes, so the layer would show
 an old frame after `leave`.
 
 The page fills the pane's chrome, below the runtime stripe when the
-pane has one and below a float's move band,
-so the stripe and the band, which the chrome draws,
-are never under the page. The page does not keep the terminal's cell
+pane has one, so the stripe, which the chrome draws,
+is never under the page. A float's edge line is over the page. The page does not keep the terminal's cell
 grid: the grid's remainder at the chrome's edges would show as an empty
 strip beside the page. A focus change does not resize the page.
 Edit → Reload Page (⌘R) reloads the focused pane's page; it is enabled

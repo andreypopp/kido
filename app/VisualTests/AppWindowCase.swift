@@ -176,8 +176,11 @@ import XCTest
         }
         session.paneDrop = { _, _, _ in .panes }
         session.canDrag = { [weak self] pane in
-            guard let location = self?.koModel?.layout.layout.locate(pane), case .tiled(let window) = location.place else { return false }
-            return location.session.canDrag(pane, in: window)
+            guard let location = self?.koModel?.layout.layout.locate(pane) else { return false }
+            return switch location.place {
+            case .tiled(let window): location.session.canDrag(pane, in: window)
+            case .float: true
+            }
         }
         session.zoomed = { [weak self] window in self?.koModel?.layout.layout.window(window)?.effectiveZoom != nil }
         session.canZoom = { [weak self] pane in
@@ -242,8 +245,12 @@ import XCTest
         let chrome = try XCTUnwrap(session.views.flatMap(\.visualChromes).first { $0.pane == pane.pane })
         let ended = chrome.subviews.compactMap { $0 as? PaneToolbar }.first?.visualAnimationsEnded ?? 0
         let point = inside ? NSPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.maxY + 4) : NSPoint(x: 20, y: chrome.bounds.maxY - 20)
-        chrome.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: chrome.convert(point, to: nil), modifierFlags: [], timestamp: 0,
-                                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)))
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: chrome.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                                                     windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+        chrome.mouseMoved(with: event)
+        if let float = chrome.window as? FloatWindow {
+            if inside { float.content.mouseMoved(with: event) } else { float.content.mouseExited(with: event) }
+        }
         try await wait("toolbar fade settled", within: 2) {
             guard let toolbar = chrome.subviews.compactMap({ $0 as? PaneToolbar }).first else { return true }
             return toolbar.visualAnimationsEnded > ended && (inside ? toolbar.alphaValue == 1 : toolbar.alphaValue == 0)

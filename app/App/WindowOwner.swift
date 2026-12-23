@@ -1411,8 +1411,11 @@ private class AlertEscape: NSView {
         view.editSelecting = { [weak self] in self?.submitSelecting($0) }
         view.floatState = { [weak self] in self?.floatState($0) }
         view.canDrag = { [weak self] pane in
-            guard let location = self?.koModel?.layout.layout.locate(pane), case .tiled(let window) = location.place else { return false }
-            return location.session.canDrag(pane, in: window)
+            guard let location = self?.koModel?.layout.layout.locate(pane) else { return false }
+            return switch location.place {
+            case .tiled(let window): location.session.canDrag(pane, in: window)
+            case .float: true
+            }
         }
         view.zoomed = { [weak self] window in self?.koModel?.layout.layout.window(window)?.effectiveZoom != nil }
         view.canZoom = { [weak self] pane in

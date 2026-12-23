@@ -90,10 +90,9 @@ band never crosses a divider.
 across the full area (state `zoomed`). The hidden panes draw nothing.
 
 **Float.** The float's chrome is the rounded card; the stripe is its
-top 3pt, but it sits at the top of the grid's padding: 10pt
-(`PaneLayout.floatTop`) below the card's top edge, directly above the
-first row; the card's top band, with the move handle, stays above it
-(state `float`). Tiled panes keep the stripe at the chrome's top. The
+top 3pt, at the card's top edge under the round corners, as in a tiled
+pane (`app/design/floats/NOTES.md`, section G; the state `float` here
+shows the older place, under a top strip that is gone). The
 pill sits at the float's own top-right. The pane under the float is
 unchanged.
 

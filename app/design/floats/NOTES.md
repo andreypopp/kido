@@ -685,7 +685,7 @@ remove the top strip completely". The top strip is the 22 pt of
 padding over the content (`PaneLayout.floatTop`, section F, "No
 grip; a taller top padding"). This section replaces that decision.
 "Completely" is decided: no thinner strip, and no strip that comes
-back and moves the content. Nothing here is built.
+back and moves the content. Built (2026-12-23).
 
 The drawings are in `no-strip/`: `index.html` (a Dark box; `#dark`;
 `?only=today|rest|move|parts`), `shots/` (each section, light and
@@ -709,9 +709,14 @@ app's numbers.
   border of the float's backing box, the lowest view, and the page
   is a view over it that fills the full width. So the edge needs
   its own layer over the content.
-- The float keeps its size in cells. Its top edge stays where it is
-  on the screen, and the float is 14 pt lower at the default font
-  (22 pt go, the 8 pt margin comes). A page is 8 pt higher inside.
+- The float keeps its size in cells, and its rows stay where they
+  are on the screen (the designer, 2026-12-23, on the build's
+  finding): a float that has the server's cell position has its top
+  edge 14 pt further down at the default font (22 pt go, the margin
+  comes), and its bottom edge stays. To keep the top edge, the app
+  would need a fixed offset between a float's cells and its frame,
+  which is the strip's constant under another name. A page is 8 pt
+  higher inside.
 
 **How the float moves: the user chose B** (2026-12-23: "let's do
 B"), against the designer's recommendation of A. The rule:
@@ -753,7 +758,9 @@ as the system's resize mark: the long one from (x - 8, y) to
 (x, y) is the point 3 pt inside the corner and y grows downward.
 The app draws them from the upper left to the lower right
 (`FloatHandles.layout`, app/App/FloatWindow.swift): a fault.
-Section C did not give the direction.
+Section C did not give the direction. The mark is in the layer of
+the edge line, over the content, so it shows on a page float as on
+a terminal float.
 
 **The three alternatives, as a record.** At rest they look the
 same.
@@ -805,9 +812,3 @@ same.
 - The resize zones: the four corners and the four edges, as
   today. The move band goes.
 - `--ko-inset-top` stays 0 in a float.
-
-**Not decided, for the build:**
-
-- The float's place on the screen when the strip goes: the top
-  edge stays, and the tests that pin a float's frame change by
-  22 pt less the margin.

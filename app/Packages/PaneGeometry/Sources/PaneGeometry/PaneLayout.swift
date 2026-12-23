@@ -20,7 +20,6 @@ public struct PaneLayout: Equatable {
         public let chrome: CGRect
         public let insets: RenderInsets
     }
-    public static let floatTop: CGFloat = 22
     public static let minimumMargin = CGSize(width: 4, height: 12)
     public let client: CGSize
     public let before: CGSize
@@ -70,10 +69,11 @@ public struct PaneLayout: Equatable {
                       width: grid.width + before.width + after.width, height: grid.height + before.height + after.height)
     }
 
-    public func floatFrame(_ g: Geometry) -> CGRect {
-        let grid = grid(g)
-        return CGRect(x: grid.minX - before.width, y: grid.minY - Self.floatTop,
-                      width: grid.width + before.width + after.width, height: grid.height + Self.floatTop + after.height)
+    private func lift(_ band: CGFloat, gap: CGFloat, room: CGFloat) -> CGFloat { min(max(0, band - gap), max(0, room)) }
+
+    // The grid of a float, relative to its frame.
+    public func floatGrid(_ g: Geometry, band: CGFloat = 0) -> CGRect {
+        CGRect(origin: CGPoint(x: before.width, y: before.height + lift(band, gap: before.height, room: after.height)), size: grid(g).size)
     }
 
     // `band` is the height at the chrome top that a runtime pane's stripe covers. The grid moves down
@@ -90,7 +90,7 @@ public struct PaneLayout: Equatable {
         chrome.size.height = (grid.maxY == bottom ? bounds.maxY : min(grid.maxY + after.height, bounds.maxY)) - chrome.minY
         chrome = clip(chrome)
         let gap = max(0, grid.minY - chrome.minY)
-        let lift = min(max(0, band - gap), max(0, chrome.maxY - grid.maxY))
+        let lift = lift(band, gap: gap, room: chrome.maxY - grid.maxY)
         var insets = alternate ? RenderInsets() : RenderInsets(
             top: gap,
             bottom: grid.maxY == bottom ? bounds.maxY - grid.maxY : after.height)
@@ -107,9 +107,9 @@ public struct PaneLayout: Equatable {
 
     public func floatGeometry(_ frame: CGRect) -> Geometry {
         Geometry(x: Int(((frame.minX + before.width - origin.x) / cell.width).rounded()),
-                 y: Int(((frame.minY + Self.floatTop - origin.y) / cell.height).rounded()),
+                 y: Int(((frame.minY + before.height - origin.y) / cell.height).rounded()),
                  width: max(2, Int(((frame.width - before.width - after.width) / cell.width).rounded())),
-                 height: max(2, Int(((frame.height - Self.floatTop - after.height) / cell.height).rounded())))
+                 height: max(2, Int(((frame.height - before.height - after.height) / cell.height).rounded())))
     }
 
     public var floatingBounds: CGRect {

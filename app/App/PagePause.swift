@@ -172,7 +172,7 @@ final class PausedCapsule: PaneCapsule {
         resume.toolTip = "The page runs again, and \(name)’s inspection ends."
     }
 
-    func place(paneWidth: CGFloat, y: CGFloat, find: CGRect?) {
+    func place(paneWidth: CGFloat, find: CGRect?) {
         let limit = max(0, paneWidth - 16), fixed = Self.leading + 13 + resumeWidth + 3
         let prefix = Self.width(Self.prefix, Self.regular), name = Self.width(self.name, Self.medium)
         let named = limit - fixed >= prefix + min(Self.minimumName, name)
@@ -183,9 +183,9 @@ final class PausedCapsule: PaneCapsule {
         text.addAttributes([.foregroundColor: Chrome.ink, .paragraphStyle: paragraph], range: NSRange(location: 0, length: text.length))
         label.attributedStringValue = text
         let width = min(limit, fixed + (named ? prefix + name : Self.width("Paused", Self.regular)))
-        frame = NSRect(x: ((paneWidth - width) / 2).rounded(), y: y + 8, width: width, height: 32)
+        frame = NSRect(x: ((paneWidth - width) / 2).rounded(), y: 8, width: width, height: 32)
         row = find.map(frame.insetBy(dx: -8, dy: 0).intersects) == true ? .second : .first
-        if row == .second { frame.origin.y = y + 48 }
+        if row == .second { frame.origin.y = 48 }
         needsLayout = true
     }
 
