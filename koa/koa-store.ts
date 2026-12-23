@@ -13,7 +13,7 @@ import { defineDoc, type EntryDraft, type InputEntry } from '@earendil-works/pi-
 import { CURRENT_SQLITE_SCHEMA_VERSION, SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite';
 import { openNodeSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/node';
 import type { Input, ListSessions, OpenStore, Problem, SessionRow, StoredEntry, ToSessionEntry } from './koa-contract.ts';
-import { decodeBash, decodeFact, envelope, hasSession, indexDatabase, object, readSession } from './koa-index.ts';
+import { decodeBash, decodeFact, envelope, hasSession, indexDatabase, messageTime, object, readSession } from './koa-index.ts';
 import type { BashExecution } from './koa-topics.ts';
 import { contentText, errorText, isRecord } from './text.ts';
 
@@ -54,8 +54,13 @@ export const sessionEntry: ToSessionEntry = entry => {
   const { kind, data } = entry, message = entry.model?.[0], custom = envelope(data);
   const base = (at: number) => ({ id: String(entry.id), parentId: null, timestamp: new Date(Math.abs(at) <= 8.64e15 ? at : 0).toISOString() });
   switch (kind) {
-    case 'pi.user': case 'koa.user': case 'pi.assistant': case 'pi.system':
-      if (message) return { ...base(message.timestamp), type: 'message', message, ...(kind === 'koa.user' && inputOf(object(data))) };
+    case 'koa.user': {
+      if (!message) break;
+      const timestamp = messageTime(entry, message);
+      return { ...base(timestamp), type: 'message', message: { ...message, timestamp }, ...inputOf(object(data)) };
+    }
+    case 'pi.user': case 'pi.assistant': case 'pi.system':
+      if (message) return { ...base(message.timestamp), type: 'message', message };
       break;
     case 'pi.tool-result': {
       if (message?.role !== 'toolResult') break;
@@ -79,8 +84,8 @@ export const sessionEntry: ToSessionEntry = entry => {
     }
     case 'koa.custom': {
       const facts = object(data);
-      if (message?.role === 'user' && facts?.customType === 'branch_summary') return { ...base(message.timestamp), type: 'branch_summary', fromId: 'root', summary: unwrapped(contentText(message.content), BRANCH_WRAPPER) };
-      if (message?.role === 'user' && typeof facts?.customType === 'string') return { ...base(message.timestamp), type: 'custom_message', customType: facts.customType,
+      if (message?.role === 'user' && facts?.customType === 'branch_summary') return { ...base(messageTime(entry, message)), type: 'branch_summary', fromId: 'root', summary: unwrapped(contentText(message.content), BRANCH_WRAPPER) };
+      if (message?.role === 'user' && typeof facts?.customType === 'string') return { ...base(messageTime(entry, message)), type: 'custom_message', customType: facts.customType,
         content: typeof message.content === 'string' ? message.content : [...message.content], display: facts.display === true, ...(facts.details !== undefined && { details: facts.details }), ...inputOf(facts) };
       break;
     }
