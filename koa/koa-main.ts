@@ -1076,8 +1076,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       env: { KOA_RELOAD: moving && !moving.cut ? 'reload' : 'restart', KOA_UPLOADS: uploadLifetime, KOA_CWD: rootView.state.cwd,
         ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) },
     }) };
-}, async (args, { env, cwd: launch }) => {
-  const cwd = env.KOA_CWD ?? launch;
+}, async (args, { taken, cwd: launch }) => {
+  const cwd = taken.KOA_CWD ?? launch;
   const { pi } = await loadSdk(), agentDir = pi.getAgentDir();
   const trusted = await resolveTrust({ agentDir, cwd, ui: { select: async () => undefined } });
   const plugins = await loadPlugins({ agentDir, cwd, trusted }), mcp = await loadMcp({ agentDir, cwd, trusted, plugins });

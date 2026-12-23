@@ -307,3 +307,26 @@ for (const command of ['/reload', '/restart']) test(`${command} stays in the dir
   assert.deepEqual([now(next)?.sessionFile, now(next)?.cwd], [path, other]);
   await pollUntil(() => app.stdout().split(':cwd=').at(-1)?.startsWith(Buffer.from(other).toString('base64')) === true, 5000, 'the restore command of the other directory');
 });
+
+test('/reload checks the plugins of the directory of the session that the user resumed', async t => {
+  const dir = await copiedBuild(t);
+  let plugins = '';
+  const app = await realFixture(t, {
+    replies: [], program: join(dir, 'server.js'), env: onPath(dir),
+    extensions: { 'trust.ts': `export default pi => { pi.on('project_trust', () => ({ trusted: 'yes' })); };\n` },
+    setup: async ({ dir, sessions }) => {
+      const other = join(dir, 'other');
+      plugins = join(other, '.pi/extensions');
+      await mkdir(plugins, { recursive: true });
+      await writeSession(other, sessions, 1, 'other');
+    },
+  });
+  const now = () => app.records().findLast(ofType('state'));
+  const { path } = (await (await app.call('sessionsList', { scope: 'all' })).json()).rows.find((row: { name?: string }) => row.name === 'other');
+  assert.equal((await app.call('sessionsSwitch', { path })).status, 200);
+  await pollUntil(() => now()?.sessionFile === path && now()?.life.type === 'ready', 10000, 'the session of the other directory');
+  await writeFile(join(plugins, 'broken.ts'), "throw new Error('no such luck');\n");
+  assert.equal((await reload(app)).status, 200);
+  await waitNotice(app, row => row.level === 'error' && row.content.type === 'text' && /^\/reload: the new koa cannot start\n.*broken\.ts: .*no such luck/.test(row.content.text), AbortSignal.timeout(15000));
+  assert.deepEqual([now()?.sessionFile, now()?.life.type, urls(app)], [path, 'ready', 1]);
+});
