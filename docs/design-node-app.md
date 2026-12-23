@@ -276,6 +276,14 @@ each stub ends with the log's tail. The SDK's `Remote` target lets
 the stub, not the SDK, run the serve bridge (docs/design-koa.md,
 "The webview SDK").
 
+**The start of Node.** The launcher starts Node one time. Node loads
+`start.cjs` before the imports of `server.js`: it refuses a Node
+below 24 and turns on the compile cache, which else would miss the
+packages outside the bundle. The launcher reads the size of the
+memory with `sysctl` or from `/proc/meminfo`. The `package.json`
+beside `server.js` only gives the module type, so that Node does not
+parse the bundle to find it.
+
 **Generations.** An app can move one tree to a new host while the
 other trees of its host stay: the reload of koa
 (docs/design-koa.md). A *generation* is an id that the app chooses.

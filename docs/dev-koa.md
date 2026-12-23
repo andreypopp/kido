@@ -102,7 +102,16 @@ contain. `koa/scripts/packages.ts` makes `build/koa/node_modules/`
 with `npm ci --omit=dev` and removes what the program does not load:
 source maps, types, tests, documents and esbuild. It keeps the
 licences, and pi's `README.md`, `docs/` and `examples/`, because the
-system prompt names them. The result has about 69 MB. The step runs
+system prompt names them. Then esbuild joins the modules of
+`@earendil-works` and `typebox` into the chunks of
+`node_modules/.koa/`, because the load of pi's 1580 single files took
+most of the start. Each entry file of a package becomes a re-export
+of its chunk, so koa, pi and an extension share one copy of a module.
+The other files stay for the code that finds a file beside itself: a
+joined module keeps the `import.meta.url` of its own file. A file
+that koa or a package loads by its path, and not by an export, must
+be in the list `loaded` of the script; else it brings a second copy,
+and `koa/koa-build.test.ts` fails. The result has about 85 MB. The step runs
 again only when the lockfile or the script changes. A test of
 `koa/koa-build.test.ts` starts `koa/testdata/packages-probe.ts` in an
 installed tree under `/tmp`; add a call there for a package that

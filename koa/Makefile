@@ -30,7 +30,7 @@ verify: check visual
 
 build: $(SHARE)/build.json $(PACKAGES)/.package-lock.json
 
-$(PACKAGES)/.package-lock.json: package-lock.json scripts/packages.ts
+$(PACKAGES)/.package-lock.json: package-lock.json scripts/packages.ts node_modules/.package-lock.json
 	node scripts/packages.ts $(PACKAGES)
 	@touch $@
 

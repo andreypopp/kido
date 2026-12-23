@@ -372,7 +372,7 @@ export async function assemble(o: AppOptions, { script, style, code, serverMap, 
 type Output = { path: string; contents: string; mode?: number };
 
 export async function writeApp(dir: string, { build, server, document, code, serverMap, preamble, mapRoot }: Awaited<ReturnType<typeof assemble>>,
-  target: { type: "app"; launcher?: Output } | { type: "page" }) {
+  target: { type: "app"; installed?: Output[] } | { type: "page" }) {
   const files: Output[] = [{ path: join(dir, "index.html"), contents: document }];
   let mapHash: string | undefined;
   if (target.type === "app") {
@@ -382,7 +382,7 @@ export async function writeApp(dir: string, { build, server, document, code, ser
     const contents = quote(map);
     mapHash = documentHash([contents]);
     files.push({ path: join(dir, "server.js"), contents: preamble + code }, { path: join(dir, "server.js.map"), contents });
-    if (target.launcher) files.push(target.launcher);
+    files.push(...target.installed ?? []);
   }
   const manifest = join(dir, "build.json");
   files.push({ path: manifest, contents: quote({ build, server }) });
@@ -406,26 +406,29 @@ export async function writeApp(dir: string, { build, server, document, code, ser
 export async function installApp({ out, name, shared }: { out: string; name: string; shared?: BuildFlags["shared"] }, assembled: Awaited<ReturnType<typeof assemble>>) {
   if (!/^[\w-][\w.-]*$/.test(name)) throw new Error(`Invalid app name: ${name}`);
   const share = join(out, "share", name), bin = join(out, "bin");
-  const nodeOnPath = `if ! command -v node >/dev/null 2>&1; then
-  echo '${name}: node 24 or later is required on this host; none found on PATH' >&2
-  exit 127
-fi`;
-  const nodeChecks = `${nodeOnPath}
-if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)'; then
-  echo "${name}: node 24 or later is required on this host; found $(node --version)" >&2
-  exit 127
-fi`;
+  // Node loads this before the imports of server.js, which need the version and gain from the cache.
+  const start = `const major = Number(process.versions.node.split(".")[0]);
+if (major < 24) {
+  console.error("${name}: node 24 or later is required on this host; found " + process.version);
+  process.exit(127);
+}
+require("node:module").enableCompileCache();
+`;
   const launcher = `#!/bin/sh
 share="\${0%/*}/../share/${name}"
-${shared ? `check_node() {
-${nodeChecks}
+run() {
+  if ! command -v node >/dev/null 2>&1; then
+    echo '${name}: node 24 or later is required on this host; none found on PATH' >&2
+    exit 127
+  fi
+  exec node --require "$share/start.cjs" --enable-source-maps "$@"
 }
-own() { check_node; exec node --enable-source-maps "$share/server.js" "$@"; }
+${shared ? `own() { run "$share/server.js" "$@"; }
 case "\${1-}" in
   --ko-host=?*)
-    ${nodeOnPath}
-    heap="$(node -e 'if (Number(process.versions.node.split(".")[0]) < 24) { console.error("${name}: node 24 or later is required on this host; found " + process.version); process.exit(127); } console.log(Math.floor(require("os").totalmem()/2097152))')" || exit "$?"
-    exec node --max-old-space-size="$heap" --enable-source-maps "$share/server.js" "$@" ;;
+    if bytes="$(/usr/sbin/sysctl -n hw.memsize 2>/dev/null)"; then heap=$((bytes / 2097152))
+    else heap=$(($(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 2048)); fi
+    run --max-old-space-size="$heap" "$share/server.js" "$@" ;;
 esac
 ko_accept() { case $1 in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac; [ "\${#1}" -le 64 ] && ko_generation=$1; }
 ko_generation=
@@ -443,12 +446,11 @@ for a do
   esac
 done
 [ -n "\${KO_PANE-}" ] && command -v ko >/dev/null 2>&1 || own "$@"
-exec ko webview attach --key "${assembled.server}${shared.vars.map(name => `:${name}=\${${name}-}`).join("")}\${ko_generation:+:generation=$ko_generation}"${shared.vars.map(name => ` --host-env ${name}`).join("")} --program ${name} -- "$@"` : `${nodeChecks}
-exec node --enable-source-maps "$share/server.js" "$@"`}
+exec ko webview attach --key "${assembled.server}${shared.vars.map(name => `:${name}=\${${name}-}`).join("")}\${ko_generation:+:generation=$ko_generation}"${shared.vars.map(name => ` --host-env ${name}`).join("")} --program ${name} -- "$@"` : `run "$share/server.js" "$@"`}
 `;
   await Promise.all([mkdir(share, { recursive: true }), mkdir(bin, { recursive: true })]);
   await writeApp(share, { ...assembled, preamble: assembled.preamble + `const __APP_NAME__ = ${quote(name)};\n` },
-    { type: "app", launcher: { path: join(bin, name), contents: launcher, mode: 0o755 } });
+    { type: "app", installed: [{ path: join(share, "package.json"), contents: '{"type":"module"}\n' }, { path: join(share, "start.cjs"), contents: start }, { path: join(bin, name), contents: launcher, mode: 0o755 }] });
   return assembled.build;
 }
 

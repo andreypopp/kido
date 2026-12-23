@@ -17,7 +17,7 @@ import { install } from './scripts/install.ts';
 const out = join(share, '../..');
 
 test('koa builds only the launcher and bundle', async () => {
-  assert.deepEqual((await readdir(share)).sort(), ['build.json', 'index.html', 'server.js', 'server.js.map']);
+  assert.deepEqual((await readdir(share)).sort(), ['build.json', 'index.html', 'package.json', 'server.js', 'server.js.map', 'start.cjs']);
   assert.notEqual((await stat(join(out, 'bin', programName))).mode & 0o111, 0);
 });
 test('the installed launcher attaches with both host variables', async () => {
@@ -74,6 +74,14 @@ test('an install keeps the files of a running host and removes unused builds lat
   await mkdir(join(prefix, 'share', programName));
   assert.throws(() => install(join(dir, 'd'), prefix, () => ''), /is not a link/);
 });
+test('each file of pi that koa loads by its path is a joined module', async () => {
+  const root = fileURLToPath(new URL('.', import.meta.url)), named = new Set<string>();
+  for (const file of (await readdir(root)).filter(name => /^koa-.*\.ts$/.test(name) && !/(test|fixture)\.ts$/.test(name))) {
+    for (const [, path] of (await readFile(join(root, file), 'utf8')).matchAll(/'((?:core|cli|extensions|modes|utils)\/[\w/-]+\.js)'/g)) named.add(path);
+  }
+  assert.ok(named.size > 15);
+  for (const path of named) assert.match(await readFile(join(out, 'node_modules/@earendil-works/pi-coding-agent/dist', path), 'utf8'), /^export \* from/, path);
+});
 test('an installed tree has all packages that koa loads', async t => {
   const dir = await realpath(await mkdtemp('/tmp/koa-installed-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -83,7 +91,15 @@ test('an installed tree has all packages that koa loads', async t => {
   assert.match((await run(join(dir, 'bin', programName), ['--help'], { env, cwd: dir })).stdout, /Usage/);
   const probe = join(await realpath(join(dir, 'share', programName)), '../probe.mjs');
   await build({ entryPoints: [fileURLToPath(new URL('./testdata/packages-probe.ts', import.meta.url))], outfile: probe, bundle: true, format: 'esm', platform: 'node', external: Object.keys(pkg.dependencies) });
-  assert.equal((await run(process.execPath, [probe, dir], { env, cwd: dir })).stdout, 'extension:tool codemode:42 mcp:function images:16x16,16x16 workers:2\n');
+  const watch = join(dir, 'watch.mjs');
+  await writeFile(watch, `import { registerHooks } from 'node:module';
+import { isMainThread } from 'node:worker_threads';
+if (isMainThread) registerHooks({ load(url, context, next) {
+  const loaded = next(url, context);
+  if (/\\/(@earendil-works|typebox)\\//.test(url) && !String(loaded.source).startsWith('export * from')) console.log('a second copy: ' + url.split('node_modules/').slice(1).join());
+  return loaded;
+} });`);
+  assert.equal((await run(process.execPath, ['--import', watch, probe, dir], { env, cwd: dir })).stdout, 'extension:tool codemode:42 mcp:function images:16x16,16x16 workers:2\n');
 });
 test('React and the shared UI stay within the page budget', async () => {
   const typescript = await import('typescript/unstable/sync');
