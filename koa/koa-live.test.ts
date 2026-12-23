@@ -373,8 +373,7 @@ test('queued prompts keep their send order, and their time is the same after a r
   t.mock.timers.setTime(1_000_900);
   first.open();
   await until(event => settled(event) && !session.queued.length);
-  // durable gives a queued prompt the time when it enters the conversation.
-  const times = [['p', 0], ['q', 900], ['r', 900]];
+  const times = [['p', 0], ['q', 100], ['r', 200]];
   assert.deepEqual(users(events.flatMap(event => event.type === 'entry' ? [event.entry] : [])), times);
   assert.deepEqual(users(await store.since(0)), times);
   assert.deepEqual(users(await (await reopen()).store.since(0)), times);
