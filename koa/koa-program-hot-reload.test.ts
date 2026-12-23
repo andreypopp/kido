@@ -31,7 +31,6 @@ async function version(app: App, reader: Pick<App, 'call'>, text: string): Promi
 
 for (const changed of ['a plugin', 'koa'] as const) test(`/reload runs the new code of ${changed} while a subagent's command and a job go on`, async t => {
   const dir = await copiedBuild(t), work = await mkdtemp('/tmp/koa-hot-');
-  t.after(() => rm(work, { recursive: true, force: true }));
   const file = (name: string) => join(work, name), lines = async (name: string) => (await readFile(file(name), 'utf8').catch(() => '')).split('\n').filter(Boolean);
   const held = (name: string) => {
     execFileSync('mkfifo', [file(`${name}.gate`)]);
@@ -49,6 +48,7 @@ for (const changed of ['a plugin', 'koa'] as const) test(`/reload runs the new c
     ],
     program: join(dir, 'server.js'), setup: sessionWithTopic, env: onPath(dir), extensions: { 'version.ts': plugin('one') },
   });
+  t.after(() => rm(work, { recursive: true, force: true }));
   assert.equal(await version(app, app, 'version before'), 'plugin one');
   await prompt(app, 'start both');
   await pollUntil(async () => (await lines('command')).length > 0 && (await lines('job')).length > 0 && requestsOf(app, 'start both').length === 2, 10000, 'the command and the job');
@@ -72,12 +72,13 @@ for (const changed of ['a plugin', 'koa'] as const) test(`/reload runs the new c
   assert.equal(await version(app, next, 'version after'), `plugin ${now}`);
   assert.deepEqual([await lines('command'), await lines('job')], [['start'], ['start']]);
 
+  const cursor = next.records().length;
   await writeFile(file('job.gate'), 'go\n');
   await pollUntil(() => requestsOf(app, 'notice from build').length > 0, 10000, 'the notice of the job');
   await writeFile(file('command.gate'), 'go\n');
   await pollUntil(() => requestsOf(app, 'notice from kid').length > 0, 10000, 'the report of the subagent');
   assert.match(toolResults(app, 'do the work'), new RegExp(`command output.*plugin ${now}`));
-  await next.until(ofType('state', record => !record.turn && !record.jobs.length));
+  await next.until(ofType('state', record => !record.turn && !record.jobs.length), cursor);
   assert.deepEqual([await lines('command'), await lines('job')], [['start', 'end'], ['start', 'end']]);
   assert.deepEqual([requestsOf(app, 'notice from build').length, requestsOf(app, 'notice from kid').length], [1, 1]);
   assert.deepEqual(app.provider.violations, []);
