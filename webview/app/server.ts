@@ -623,17 +623,21 @@ export async function loadPage() {
   })().finally(() => { loadingPage = undefined; }));
 }
 
+export type AppView = Webview & { readonly asked: Promise<void> };
+
 export async function serve({ target, port, tree, env, cwd }: {
   target: "pane" | "browser" | Remote; port?: number; tree: RpcTree; env: NodeJS.ProcessEnv; cwd?: string;
-}): Promise<Webview> {
+}): Promise<AppView> {
   if (!app) throw new Error("App is not registered");
   const { modules, install, document: path } = app;
   const state = await loadPage();
   const entry = { route: routing(modules, state.build, undefined, tree), tree };
   routes.add(entry);
   const retire = () => { if (routes.delete(entry)) entry.route.retire(); };
+  const asked = Promise.withResolvers<void>();
   const server = createServer((request, response) => {
     const path = request.url?.split("?", 1)[0];
+    if (request.method === "GET" && path === "/") asked.resolve();
     if (entry.route.handle(request, response)) return;
     if (request.method === "GET" && path === "/") {
       response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(state.document);
@@ -652,6 +656,6 @@ export async function serve({ target, port, tree, env, cwd }: {
         catch (error) { await view.close(false); throw error; }
       }
     }
-    return view;
+    return Object.assign(view, { asked: asked.promise });
   } catch (error) { retire(); throw error; }
 }

@@ -1,12 +1,11 @@
-import type { Webview } from "../index.ts";
 import { parse, UsageError, usesBrowser, type Args, type ArgSpec } from "./args.ts";
 import { checkHost, host, remote, type Link, type Problem } from "./host.ts";
-import { checkCommand, loadPage, restartCommand, rpcAdmission, saveGeneration, serve, stopWatching, type RestartMode, type RpcTree } from "./server.ts";
+import { checkCommand, loadPage, restartCommand, rpcAdmission, saveGeneration, serve, stopWatching, type AppView, type RestartMode, type RpcTree } from "./server.ts";
 
 export { UsageError, type Args, type ArgSpec, type Problem };
 export type StopReason = "user" | "shutdown" | "restart" | "failed";
 export type Init = {
-  view: Webview;
+  view: AppView;
   argv: readonly string[];
   taken: Readonly<Record<string, string | undefined>>;
   env: NodeJS.ProcessEnv;
@@ -42,7 +41,7 @@ type AppTree = RpcTree & {
   argv: string[];
   results: Lifecycle[];
   pending?: Promise<void>;
-  view?: Promise<Webview>;
+  view?: Promise<AppView>;
   state: { type: "running" } | { type: "stopping" | "expired"; reason: StopReason };
 };
 type CheckTree = {

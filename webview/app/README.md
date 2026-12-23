@@ -456,6 +456,9 @@ The context (`Init` in `lifecycle.ts`):
 - `view` is the `Webview` of the webview SDK (`webview/index.ts`).
   `view.status(…)` reports the pane's status record, with its
   title (`RootStatus` there). `view.url` exists only in a browser.
+  `view.asked` resolves when the page is asked for the first time:
+  Kido.app does this when the pane is first shown. It never rejects,
+  and it can stay pending.
 - `argv` is the app's arguments without the runtime's own options.
 
 ### The order of the start
