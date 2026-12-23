@@ -21,6 +21,11 @@ Start at these owners rather than duplicating their contracts:
   `koa/koa-bridge.ts`, `koa/koa-mcp.ts`: the pi packages, the prompt's
   files and trust, the user's extensions, the signals of a provider, and
   the MCP servers.
+- `koa/koa-extensions-*.ts`: the parts of the user's extensions for one
+  agent. `context` has the session, the entries and the `ctx` of a
+  plugin; `events`, `tools`, `commands`, `compaction` and `requests`
+  have what their names say. `bind()` in `koa/koa-extensions.ts` joins
+  them.
 - `koa/koa-agents.ts`, `koa/koa-view.ts`, `koa/koa-inbox.ts`: the tree of
   agents, the view of a session and the pane's messages.
 - `koa/koa-generation.ts`, `koa/koa-reload.ts`: the move to a new host
@@ -281,7 +286,7 @@ and pi-claude-bridge on durable with short turns of Haiku. The fakes
 cannot show how the bridge's Claude Code child behaves: one child for
 each run, a warm cache, an abort, a reload in an answer or a tool, a
 compaction with the memory. Run it by hand after a change of
-`koa/koa-extensions.ts`, `koa/koa-bridge.ts`, `koa/koa-mcp.ts` or of the
+`koa/koa-extensions*.ts`, `koa/koa-bridge.ts`, `koa/koa-mcp.ts` or of the
 versions of pi or the bridge. No make target and no CI runs it.
 
 ```sh
