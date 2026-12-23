@@ -239,6 +239,17 @@ decisions. They do not stop the trial.
 30. **An answer that ends at the output limit in a tool call is asked again at
     most twice in a row.** The third one ends the run with a notice. pi has no
     limit. Reason: no endless loop. Test: `koa-session`.
+31. **A known limit: the text of an old `ko prompt` without a topic is only in
+    a notice.** This occurs when a root opens in another place before the
+    prompt started. The prompt has no row in the queue, so koa puts its text
+    into the notice and withdraws it. The notice is not stored: after a
+    `/reload` the text is gone. For a subagent the text is stored in the
+    session of its parent. Test: `koa-tree-place`.
+32. **A slow git does not take the trust of a subagent.** Today koa waits 1 s,
+    and then the subagent has no trust, with no warning. Now it waits 10 s,
+    and then the spawn fails, or the subagent that opens again stays as failed
+    with Start again. An error of git, or no git, gives no trust and one
+    warning. Test: `koa-agent-trust`.
 
 ## Gone, with the reason
 

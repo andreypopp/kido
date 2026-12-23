@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 05:50.
+Last change: 2026-12-23, 05:56.
 
 ## Your decisions
 
@@ -397,6 +397,16 @@ worktree of a trusted project is trusted as today. koa works this out
 again from its parent each time the subagent opens. So a trust that you
 withdraw ends at the next `/reload` or `/restart`, for the subagents
 too.
+
+To know that another directory is a worktree of the same project, koa
+asks git. Today it waits 1 second, and without an answer the subagent has
+no trust and nobody is told. Now:
+
+- **git gives no answer in 10 seconds:** the start of the subagent fails.
+  A subagent that opens again stays as failed, with Start again. So a
+  slow disk never takes the trust away in silence.
+- **git gives an error, or there is no git:** the subagent starts without
+  the trust, and one warning says so.
 
 ## Decisions of the session package
 

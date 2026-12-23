@@ -305,8 +305,9 @@ that a listener can rely on:
   for the next step, so a tool never waits for it.
 
 **The order of an open.** The extensions bind, the Harness opens, the
-extensions start (`session_start`), and then the tree connects the view,
-the agent part and the jobs. No model request and no tool starts before
+tree decides about work from another place (`opened`, "A session in
+another place"), the extensions start (`session_start`), and then the
+tree connects the view, the agent part and the jobs. No model request and no tool starts before
 `resume()`, and the tree calls it when all its agents are open. Without
 this gate a subagent could report to a parent that does not exist yet.
 The prompt and the tools are complete at `resume()`, so the first
@@ -766,9 +767,10 @@ of session in a koa with another runtime, and from a spawn that resumes a
 subagent in another runtime.
 
 `settle` in `koa/koa-agents.ts` compares the places at each open of an
-agent, before `resume()`, so before anything can start. A session that
-this koa made, also a fork, only stores its place. A session in another
-place with no unfinished work stores the new place, with no notice.
+agent, before `resume()`, so before anything can start. It is also before
+the extensions start: a turn that an extension starts at `session_start`
+is new work of this place, so it runs and is not taken for old work. A
+session with no unfinished work stores the new place, with no notice.
 Otherwise `interrupt()` of the session ends the stored work:
 
 - Its first commit stores the new place and the wait (`koa.waiting`)
@@ -787,14 +789,20 @@ Otherwise `interrupt()` of the session ends the stored work:
 - **The user's old prompts stay in the queue also after that,** until the
   user takes them back or removes them: they were written for the old
   place. A move into the field would need a new field in the page's
-  state, and the phone would refuse the feed.
+  state, and the phone would refuse the feed. `koa.place` keeps their
+  ids, because they are not work: a subagent that has only such prompts
+  left has ended its work and can report.
 
 The notice names both places. It comes again at each open until an input
 wakes the session.
 
 An old user input without a send id has no row on the page: the task of a
 subagent, or a `ko prompt` with no topic. koa puts its text into the
-notice and withdraws it, so it cannot get lost unseen. For a subagent the
+notice and withdraws it, so it cannot get lost unseen. The ids in
+`koa.place` say which inputs these are. So when koa ends before the
+withdrawal, the next open tells and withdraws them, also after an input
+woke the session, and a new prompt is never taken for an old one. For a
+subagent the
 parent gets the notice with this text as a system message, and it is not
 among the subagents that "continue". Only the parent can decide if the
 task is still right in the new place. The message to a parent is stored
