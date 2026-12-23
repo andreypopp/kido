@@ -24,6 +24,20 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
   const env = { PATH: `${dir}/bin:${dir}:${fakeBrowserPath(dir)}`, HOME: dir, TMPDIR: dir, SHELF_KEY: "v", KO_PANE: "pane_1" };
   assert.deepEqual((await exec(launcher, ["x"], { env, timeout: 5000 })).stdout.trim().split("\n"),
     ["webview", "attach", "--key", `${hash}:SHELF_KEY=v`, "--host-env", "SHELF_KEY", "--program", "shelf", "--", "x"]);
+  const state = join(dir, ".local/state/shelf/generation");
+  const key = async (extra: NodeJS.ProcessEnv = {}) =>
+    (await exec(launcher, [], { env: { ...env, ...extra }, timeout: 5000 })).stdout.split("\n")[3]!.slice(`${hash}:SHELF_KEY=v`.length);
+  assert.equal(await key({ KO_APP_GENERATION: "a.1" }), ":generation=a.1");
+  await mkdir(join(state, ".."), { recursive: true });
+  for (const [saved, expected] of [["b_2\n", ":generation=b_2"], ["b 2\n", ""], ["x".repeat(65), ""]] as const) {
+    await writeFile(state, saved);
+    assert.equal(await key(), expected);
+  }
+  await writeFile(state, "b_2");
+  assert.equal(await key({ KO_APP_GENERATION: "a/1" }), ":generation=b_2");
+  assert.equal(await key({ KO_APP_GENERATION: "a.1" }), ":generation=a.1");
+  assert.equal(await key({ XDG_STATE_HOME: join(dir, "none") }), "");
+  await rm(state);
   await Promise.all(([ [[], undefined], [["--ko-browser"], env.KO_PANE] ] as const).map(async ([args, pane]) => {
     const child = spawn(launcher, [...args], { cwd: dir, env: { ...env, KO_PANE: pane }, stdio: ["ignore", "pipe", "pipe"] });
     const closed = once(child, "close");
@@ -31,30 +45,34 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
     const stdout = createInterface({ input: child.stdout });
     const [url] = await once(stdout, "line", { signal: AbortSignal.timeout(5000) });
     assert.match(url, /^http:\/\/127\.0\.0\.1:/);
+    const build = buildId(await (await fetch(url)).text());
+    const checked = await fetch(new URL(`/@rpc/${module}/prepare`, url), { method: "POST", body: '["own"]', signal: AbortSignal.timeout(5000),
+      headers: { "Content-Type": "application/json", "X-App-Build": build } });
+    assert.deepEqual(await checked.json(), []);
     child.kill();
     assert.deepEqual(await closed, [0, null]);
   }));
-  async function boot() {
-    const child = spawn(launcher, [`--ko-host=${socket}`], { env: { ...env, PATH: fakeBrowserPath(dir) }, stdio: ["ignore", "ignore", "pipe"] });
+  async function boot(path = socket) {
+    const child = spawn(launcher, [`--ko-host=${path}`], { env: { ...env, PATH: fakeBrowserPath(dir) }, stdio: ["ignore", "ignore", "pipe"] });
     const closed = once(child, "close");
     let stderr = "";
     child.stderr.setEncoding("utf8").on("data", part => { stderr += part; });
     t.after(async () => { child.kill(); await closed; });
     const until = Date.now() + 5000;
     while (true) {
-      const mode = await stat(socket).then(info => info.mode & 0o777, () => undefined);
+      const mode = await stat(path).then(info => info.mode & 0o777, () => undefined);
       if (mode === 0o600) return { closed, stderr: () => stderr };
       if (child.exitCode !== null || Date.now() >= until) throw Error(`Host did not listen: ${stderr}`);
       await setTimeout(10);
     }
   }
   let nextPid = 100;
-  async function link(name: string, args: string[] = []) {
+  async function link(name: string, args: string[] = [], extra: Record<string, string> = {}, path = socket) {
     const pid = ++nextPid;
-    const facts = { SHELF_DIR: `images-${name}`, LABEL: name };
+    const facts = { SHELF_DIR: `images-${name}`, LABEL: name, ...extra };
     const cwd = join(dir, name);
     await mkdir(cwd, { recursive: true });
-    return { facts, args, pid, ...stub(t, socket, { args, cwd, env: facts, pid }) };
+    return { facts, args, pid, ...stub(t, path, { args, cwd, env: facts, pid }) };
   }
   async function rpc(socketPath: string, path: string, init?: RequestInit): Promise<Response> {
     const body = init?.body == null ? undefined : Buffer.from(await new Response(init.body).arrayBuffer());
@@ -69,8 +87,8 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
       req.on("error", reject).end(body);
     });
   }
-  async function tree(name: string, args: string[] = []) {
-    const stub = await link(name, args);
+  async function tree(name: string, args: string[] = [], extra: Record<string, string> = {}, path = socket) {
+    const stub = await link(name, args, extra, path);
     const ready = await stub.read();
     assert.equal(ready?.type, "socket");
     assert.ok(ready?.type === "socket");
@@ -79,8 +97,8 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
     const page = await rpc(ready.path, "/");
     assert.equal(page.status, 200);
     const build = buildId(await page.text());
-    return { ...stub, build, path: ready.path, call: (name: string) => rpc(ready.path, `/@rpc/${module}/${name}`, {
-      method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": build }, body: "[]",
+    return { ...stub, build, path: ready.path, call: (name: string, ...args: string[]) => rpc(ready.path, `/@rpc/${module}/${name}`, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": build }, body: JSON.stringify(args),
     }) };
   }
   const host = await boot();
@@ -136,4 +154,55 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
   const only = await tree("first");
   only.close();
   assert.deepEqual(await last.closed, [0, null], last.stderr());
+
+  const nextSocket = join(dir, "next.sock"), bin = join(dir, "next-bin");
+  await mkdir(bin);
+  await writeFile(join(bin, "ko"), `#!${process.execPath}
+    const { NEXT_SOCKET, ...env } = process.env, args = process.argv.slice(process.argv.indexOf("--") + 1);
+    if (!NEXT_SOCKET) { console.error("no host"); process.exit(1); }
+    process.stdin.on("end", () => process.exit(0)).resume();
+    const conn = require("node:net").connect(NEXT_SOCKET);
+    conn.write(JSON.stringify({ type: "attach", args, cwd: process.cwd(), env, pid: process.pid }) + "\\n");
+    require("node:readline").createInterface({ input: conn }).on("line", line => {
+      const record = JSON.parse(line);
+      if (record.type === "output") process.stdout.write(record.data);
+      if (record.type === "exit") process.exit(record.code);
+    });
+  `, { mode: 0o700 });
+  const [current, next] = await Promise.all([boot(), boot(nextSocket)]);
+  const paneEnv = { KO_PANE: "pane_1", HOME: dir, PATH: `${bin}:${env.PATH}` };
+  const [moving, staying] = await Promise.all([tree("first", ["--"], { ...paneEnv, NEXT_SOCKET: nextSocket }), tree("second", [], paneEnv)]);
+  assert.deepEqual(await (await staying.call("prepare", "g2")).json(), [{ path: launcher, message: "no host" }]);
+  assert.equal((await staying.call("prepare", "g 2")).status, 500);
+  assert.deepEqual(await (await moving.call("prepare", "g2")).json(), []);
+  for (const [args, facts, problem] of [
+    [["extra"], {}, { path: join(dir, "share/shelf/server.js"), message: "Extra positional argument: extra" }],
+    [[], { SHELF_DIR: launcher }, { path: launcher, message: "Not a directory" }],
+  ] as const) {
+    const check = await link("check", ["--ko-check", ...args], facts, nextSocket);
+    const output = await check.read();
+    assert.ok(output?.type === "output");
+    assert.deepEqual(JSON.parse(output.data).map((found: { path: string; message: string }) => ({ ...found, path: found.path.replace("/bin/../", "/") })), [problem]);
+    assert.deepEqual(await check.read(), { type: "exit", code: 1, message: "" });
+  }
+  const lost = await tree("lost", [], { ...paneEnv, PATH: "/usr/bin:/bin" });
+  assert.match(await (await lost.call("reload", "g2")).text(), /shelf was not found on PATH/);
+  assert.equal((await lost.call("list")).status, 200);
+  lost.close();
+  await lost.closed;
+  await moving.call("reload", "g2").catch(() => undefined);
+  const moved = { type: "restart", args: ["--"], env: { ...moving.facts, KO_APP_GENERATION: "g2" } } as const;
+  assert.deepEqual(await moving.read(), moved);
+  assert.equal(await readFile(state, "utf8"), "g2\n");
+  assert.equal((await staying.call("list")).status, 200);
+  const arrived = await tree("first", moved.args.slice(), moved.env, nextSocket);
+  const attached = await link("check", ["--ko-check"], {}, nextSocket);
+  assert.deepEqual(await attached.read(), { type: "output", data: "[]\n" });
+  assert.deepEqual(await attached.read(), { type: "exit", code: 0, message: "" });
+  await arrived.call("reopen").catch(() => undefined);
+  assert.deepEqual(await arrived.read(), moved);
+  assert.deepEqual(await next.closed, [0, null], next.stderr());
+  await staying.call("reload", "g3").catch(() => undefined);
+  assert.deepEqual(await staying.read(), { type: "restart", args: [], env: { ...staying.facts, KO_APP_GENERATION: "g3" } });
+  assert.deepEqual(await current.closed, [0, null], current.stderr());
 });

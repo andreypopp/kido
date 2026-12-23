@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { appendFileSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { appendFileSync, chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test, type TestContext } from 'node:test';
 import timers from 'node:timers/promises';
@@ -19,15 +19,31 @@ const source = JSON.stringify(fileURLToPath(new URL('./koa-job-run.ts', import.m
 function scratch(t: TestContext): string {
   const root = mkdtempSync('/tmp/koa-run-');
   const alive = setInterval(() => {}, 1000);
-  t.after(() => { clearInterval(alive); rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => {
+    for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+      if (basename(file) !== 'socket') continue;
+      const run = await attachRun(join(root, dirname(file)));
+      run?.stop(0);
+      await run?.ended;
+    }
+    clearInterval(alive);
+    rmSync(root, { recursive: true, force: true });
+  });
   return root;
 }
 
-// `cat GATE` in a command waits until the test opens the gate with writeFile().
+// `read _ < GATE` in a command waits until the test calls openGate().
 function gateIn(root: string, name = 'gate'): string {
   const gate = join(root, name);
   execFileSync('mkfifo', [gate]);
   return gate;
+}
+
+// It stays open: on macOS a reader that still wakes up from its open() sleeps again when the last writer has gone.
+async function openGate(t: TestContext, gate: string): Promise<void> {
+  const file = await open(gate, 'w');
+  t.after(() => file.close());
+  await file.write('\n');
 }
 
 const sh = (dir: string, script: string) => ({ dir, argv: ['/bin/sh', '-c', script], cwd: '/', env });
@@ -42,9 +58,9 @@ const logHas = (run: Run, part: string) => new Promise<void>(done => {
 });
 
 // A host process of its own. It lives until the test kills it.
-function host(t: TestContext, body: string): { child: ChildProcess; line(): Promise<unknown> } {
+function host(t: TestContext, body: string, node = process.execPath): { child: ChildProcess; line(): Promise<unknown> } {
   const program = `import { startRun } from ${source}; setInterval(() => {}, 1000); const say = value => process.stdout.write(JSON.stringify(value) + '\\n'); ${body}`;
-  const child = spawn(process.execPath, ['--input-type=module', '-e', program], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn(node, ['--input-type=module', '-e', program], { stdio: ['pipe', 'pipe', 'inherit'] });
   t.after(() => { child.kill('SIGKILL'); });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   return { child, line: async () => {
@@ -71,7 +87,7 @@ test('output of both streams, cwd, env and each kind of end arrive', async t => 
 test('onLog reports a write between its first call and the registration of the watch', async t => {
   const root = scratch(t);
   const gate = gateIn(root);
-  const run = await startRun(sh(join(root, 'run'), `cat ${gate}`));
+  const run = await startRun(sh(join(root, 'run'), `read _ < ${gate}`));
   const sizes: number[] = [];
   run.onLog(bytes => {
     sizes.push(bytes);
@@ -79,21 +95,49 @@ test('onLog reports a write between its first call and the registration of the w
   });
   await until('second call of the listener', () => sizes.length > 1);
   assert.deepEqual(sizes, [0, 6]);
-  await writeFile(gate, '');
+  await openGate(t, gate);
   await run.ended;
+});
+
+test('an end without an exit file and a run without a log still arrive', async t => {
+  const root = scratch(t);
+  const gate = gateIn(root);
+  const run = await startRun(sh(join(root, 'run'), `read _ < ${gate}; exit 5`));
+  rmSync(run.log);
+  run.onLog(() => assert.fail('there is no log'));
+  chmodSync(run.dir, 0o500);
+  await openGate(t, gate);
+  const end = await run.ended;
+  chmodSync(run.dir, 0o700);
+  assert.deepEqual(end, { type: 'exit', code: 5 });
+  assert.equal(existsSync(join(run.dir, 'exit')), false);
+});
+
+test('a host whose node was removed starts a command with the node of the PATH', async t => {
+  const root = scratch(t);
+  const node = join(root, 'keg/bin/node');
+  mkdirSync(dirname(node), { recursive: true });
+  copyFileSync(process.execPath, node, constants.COPYFILE_FICLONE);
+  symlinkSync(join(dirname(process.execPath), '../lib'), join(root, 'keg/lib'));
+  const plan = { ...sh(join(root, 'run'), 'exit 6'), env: { PATH: dirname(process.execPath) } };
+  const upgraded = host(t, `process.stdin.once('data', async () => { say(await (await startRun(${JSON.stringify(plan)})).ended); }); say(process.execPath);`, node);
+  assert.match(String(await upgraded.line()), /keg\/bin\/node$/);
+  rmSync(node);
+  upgraded.child.stdin?.write('go\n');
+  assert.deepEqual(await upgraded.line(), { type: 'exit', code: 6 });
 });
 
 test('one dir is one run, also after its end, and remove() refuses a command that runs', async t => {
   const root = scratch(t);
   const gate = gateIn(root);
-  const plan = sh(join(root, 'run'), `echo x >> ${root}/count; cat ${gate}; echo done`);
+  const plan = sh(join(root, 'run'), `echo x >> ${root}/count; read _ < ${gate}; echo done`);
   assert.equal(await attachRun(plan.dir), undefined);
   mkdirSync(plan.dir);
   assert.equal(await attachRun(plan.dir), undefined);
   const [first, second] = await Promise.all([startRun(plan), startRun(plan)]);
   await assert.rejects(first.remove(), /not ended/);
   second.detach();
-  await writeFile(gate, '');
+  await openGate(t, gate);
   assert.deepEqual(await first.ended, { type: 'exit', code: 0 });
   const later = await startRun(plan);
   assert.deepEqual(await later.ended, { type: 'exit', code: 0 });
@@ -136,7 +180,7 @@ test('two sessions with one task id have two runs', async t => {
 test('a command outlives its killed host, and its supervisor ends after it', async t => {
   const root = scratch(t);
   const gate = gateIn(root);
-  const plan = sh(join(root, 'run'), `echo x >> ${root}/count; echo one; cat ${gate}; echo two; exit 4`);
+  const plan = sh(join(root, 'run'), `echo x >> ${root}/count; echo one; read _ < ${gate}; echo two; exit 4`);
   const first = host(t, `await startRun(${JSON.stringify(plan)}); say('started');`);
   await first.line();
   const socket = readFileSync(join(plan.dir, 'socket'), 'utf8');
@@ -147,7 +191,7 @@ test('a command outlives its killed host, and its supervisor ends after it', asy
   assert.ok(run);
   await logHas(run, 'one\n');
   const grown = logHas(run, 'two\n');
-  await writeFile(gate, '');
+  await openGate(t, gate);
   await grown;
   assert.deepEqual(await run.ended, { type: 'exit', code: 4 });
   assert.equal(text(run), 'one\ntwo\n');
@@ -156,7 +200,7 @@ test('a command outlives its killed host, and its supervisor ends after it', asy
 });
 
 // The shell dies of SIGTERM. Its child ignores it, and writes `survived` if it still lives when the test opens the gate.
-const stubborn = (gate: string) => `(trap '' TERM; echo ready; cat ${gate}; echo survived) & wait`;
+const stubborn = (gate: string) => `(trap '' TERM; echo ready; read _ < ${gate}; echo survived) & wait`;
 
 async function assertDead(run: Run, gate: string): Promise<void> {
   await until('end of the group', () => {
@@ -199,7 +243,7 @@ test('a new host with its own supervisor stops the command of a killed host', as
   const first = host(t, `await startRun(${JSON.stringify(plan)}); say('started');`);
   await first.line();
   first.child.kill('SIGKILL');
-  const mine = await startRun(sh(join(root, 'own'), `cat ${own}; echo mine`));
+  const mine = await startRun(sh(join(root, 'own'), `read _ < ${own}; echo mine`));
   const run = await attachRun(plan.dir);
   assert.ok(run);
   await logHas(run, 'ready');
@@ -209,7 +253,7 @@ test('a new host with its own supervisor stops the command of a killed host', as
   assert.deepEqual(await run.ended, { type: 'signal', signal: 'SIGTERM' });
   await assertDead(run, old);
   await until('end of the old supervisor', () => !existsSync(socket));
-  await writeFile(own, '');
+  await openGate(t, own);
   assert.deepEqual(await mine.ended, { type: 'exit', code: 0 });
   assert.equal(text(mine), 'mine\n');
 });
@@ -217,10 +261,10 @@ test('a new host with its own supervisor stops the command of a killed host', as
 test('a background process of a command does not hold its end', async t => {
   const root = scratch(t);
   const gate = gateIn(root);
-  const run = await startRun(sh(join(root, 'run'), `(cat ${gate}; echo late) & echo now`));
+  const run = await startRun(sh(join(root, 'run'), `(read _ < ${gate}; echo late) & echo now`));
   assert.deepEqual(await run.ended, { type: 'exit', code: 0 });
   assert.equal(text(run), 'now\n');
-  await writeFile(gate, '');
+  await openGate(t, gate);
   await until('output of the background process', () => text(run) === 'now\nlate\n');
 });
 
@@ -230,7 +274,7 @@ test('the timeout and the bound of the log stop a command', async t => {
   const timed = await startRun({ ...sh(join(root, 'timed'), `exec cat ${gate}`), timeoutMs: 50 });
   assert.deepEqual(await timed.ended, { type: 'timeout' });
   const loud = await runner(1000)(sh(join(root, 'loud'), `head -c 2000 /dev/zero; exec cat ${gate}`));
-  assert.deepEqual(await loud.ended, { type: 'failed', message: 'the log passed 2 GB, so the command was stopped' });
+  assert.deepEqual(await loud.ended, { type: 'failed', message: 'its log passed the limit, so the command was stopped' });
 });
 
 test('a dead supervisor makes its run lost, and the next start has a new one', async t => {
@@ -253,10 +297,10 @@ test('a command in a runtime goes through ko', async t => {
   const fake = { ...env, KO_FAKE_RUNTIMES: join(root, 'runtimes.json'), KO_FAKE_EXEC_LOG: join(root, 'exec.jsonl') };
   const start = (dir: string, script: string, name = 'dev') => startRun({ dir: join(root, dir), argv: ['/bin/sh', '-c', script], cwd: '/usr/bin', env: fake, runtime: { ko, name } });
 
-  const script = `printf '\\342'; cat ${gate}; printf '\\202\\254'; pwd >&2; exit 5`;
+  const script = `printf '\\342'; read _ < ${gate}; printf '\\202\\254'; pwd >&2; exit 5`;
   const cut = await start('cut', script);
   await new Promise<void>(done => { cut.onLog(bytes => { if (bytes === 1) done(); }); });
-  await writeFile(gate, '');
+  await openGate(t, gate);
   assert.deepEqual(await cut.ended, { type: 'exit', code: 5 });
   const bytes = readFileSync(cut.log);
   assert.equal(bytes.toString('hex').replace(Buffer.from('/usr/bin\n').toString('hex'), ''), 'e282ac');
@@ -284,14 +328,14 @@ test('the bundle of esbuild runs a command, which does not keep its host alive',
   const root = scratch(t);
   const gate = gateIn(root);
   const outfile = join(root, 'server.mjs');
-  const contents = `import { startRun } from ${source}; const run = await startRun(${JSON.stringify(sh(join(root, 'run'), `echo bundled; cat ${gate}`))}); run.onLog(() => {});`;
+  const contents = `import { startRun } from ${source}; const run = await startRun(${JSON.stringify(sh(join(root, 'run'), `echo bundled; read _ < ${gate}`))}); run.onLog(() => {});`;
   await build({ stdin: { contents, resolveDir: root }, bundle: true, platform: 'node', format: 'esm', target: 'node24', outfile, logLevel: 'silent' });
   const child = spawn(process.execPath, [outfile], { stdio: ['ignore', 'inherit', 'inherit'] });
   t.after(() => { child.kill('SIGKILL'); });
   assert.equal(await new Promise(done => { child.once('exit', done); }), 0);
   const run = await attachRun(join(root, 'run'));
   assert.ok(run);
-  await writeFile(gate, '');
+  await openGate(t, gate);
   assert.deepEqual(await run.ended, { type: 'exit', code: 0 });
   assert.equal(text(run), 'bundled\n');
 });

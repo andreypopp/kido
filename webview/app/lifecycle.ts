@@ -1,9 +1,9 @@
 import type { Webview } from "../index.ts";
 import { parse, UsageError, usesBrowser, type Args, type ArgSpec } from "./args.ts";
-import { host, remote, type Link } from "./host.ts";
-import { restartCommand, rpcAdmission, serve, stopWatching, type RestartMode, type RpcTree } from "./server.ts";
+import { checkHost, host, remote, type Link, type Problem } from "./host.ts";
+import { checkCommand, loadPage, restartCommand, rpcAdmission, saveGeneration, serve, stopWatching, type RestartMode, type RpcTree } from "./server.ts";
 
-export { UsageError, type Args, type ArgSpec };
+export { UsageError, type Args, type ArgSpec, type Problem };
 export type StopReason = "user" | "shutdown" | "restart" | "failed";
 export type Init = {
   view: Webview;
@@ -15,7 +15,13 @@ export type Init = {
   tty: boolean;
   write(text: string): void;
   stop(reason: "user" | "shutdown"): void;
+  generation: {
+    readonly id: string | undefined;
+    check(id: string): Promise<Problem[]>;
+    prepare(id: string): () => void;
+  };
 };
+export type Check<S extends ArgSpec = {}> = (args: Args<S>, ctx: Pick<Init, "argv" | "env" | "cwd">) => Promise<Problem[]>;
 export type Teardown = (reason: StopReason) => void | Promise<void>;
 export type Lifecycle<T = unknown> = {
   stop?: Teardown;
@@ -25,11 +31,13 @@ export type Lifecycle<T = unknown> = {
   value?: T;
 };
 type Callback = (args: never, ctx: Init) => Promise<void | Lifecycle>;
-const inits: { spec: ArgSpec; run: Callback }[] = [];
+const inits: { spec: ArgSpec; run: Callback; check?: Check<never> }[] = [];
 let registering = true;
 type Binding = { type: "own"; browser: boolean } | { type: "attached"; link: Link; pid: number };
-type Tree = RpcTree & {
+type AppTree = RpcTree & {
+  type: "app";
   binding: Binding;
+  generation: string | undefined;
   env: NodeJS.ProcessEnv;
   argv: string[];
   results: Lifecycle[];
@@ -37,22 +45,29 @@ type Tree = RpcTree & {
   view?: Promise<Webview>;
   state: { type: "running" } | { type: "stopping" | "expired"; reason: StopReason };
 };
+type CheckTree = {
+  type: "check";
+  binding: Binding;
+  state: { type: "running" | "holding"; timer: ReturnType<typeof setTimeout> } | { type: "stopping" };
+};
+type Tree = AppTree | CheckTree;
 type Answer = { args: string[]; env: NodeJS.ProcessEnv };
 type Replacement = { type: "own"; mode: RestartMode; command: string[]; answer?: Answer }
-  | { type: "attached"; collected(): void; ready: Promise<void> };
+  | { type: "attached"; collected(): void; ready: Promise<void> }
+  | { type: "moved"; answer: Answer };
 type Halt = { reason: "user" | "shutdown" } | { reason: "failed"; code: number; message: string }
   | { reason: "restart"; replacement: Replacement };
 const trees = new Set<Tree>();
-const owners = new WeakMap<AbortSignal, Tree>();
+const owners = new WeakMap<AbortSignal, AppTree>();
 let stopListening: (() => Promise<void>) | undefined;
 let replacing = false;
 
 export function onInit<T>(run: (args: Args<{}>, ctx: Init) => Promise<void | Lifecycle<T>>): (signal: AbortSignal) => T;
-export function onInit<const S extends ArgSpec, T>(spec: S, run: (args: Args<S>, ctx: Init) => Promise<void | Lifecycle<T>>): (signal: AbortSignal) => T;
-export function onInit(spec: ArgSpec | Callback, run?: Callback): (signal: AbortSignal) => unknown {
+export function onInit<const S extends ArgSpec, T>(spec: S, run: (args: Args<S>, ctx: Init) => Promise<void | Lifecycle<T>>, check?: Check<S>): (signal: AbortSignal) => T;
+export function onInit(spec: ArgSpec | Callback, run?: Callback, check?: Check<never>): (signal: AbortSignal) => unknown {
   if (!registering) throw new Error("onInit must run while the server bundle evaluates");
   const index = inits.length;
-  inits.push(typeof spec === "function" ? { spec: {}, run: spec } : { spec, run: run! });
+  inits.push(typeof spec === "function" ? { spec: {}, run: spec } : { spec, run: run!, check });
   return signal => {
     const tree = owners.get(signal);
     if (!tree || !trees.has(tree)) throw new Error("Signal does not belong to a live app tree");
@@ -62,6 +77,8 @@ export function onInit(spec: ArgSpec | Callback, run?: Callback): (signal: Abort
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const report = (error: unknown) => process.stderr.write(`${message(error)}\n`);
+const apps = () => [...trees].filter(tree => tree.type === "app");
+const live = ({ state }: Tree) => state.type === "running" || state.type === "holding";
 const code = (error: unknown) => error instanceof UsageError ? 124 : 1;
 const drain = () => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => stream.write("", () => resolve()))));
 
@@ -72,7 +89,7 @@ function invoke(hook: (() => void) | undefined) {
 function fault(error: unknown): never {
   void stopListening?.();
   process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-  for (const tree of trees) if (tree.binding.type === "own") for (const result of tree.results) invoke(result.fault);
+  for (const tree of apps()) if (tree.binding.type === "own") for (const result of tree.results) invoke(result.fault);
   process.exit(1);
 }
 
@@ -85,9 +102,25 @@ export function restart(after?: Promise<void>): void {
   else run();
 }
 
-function restartAnswer(tree: Tree): Answer {
+const validGeneration = (id: string | undefined) => id !== undefined && /^[A-Za-z0-9._-]{1,64}$/.test(id);
+
+function takeGeneration(env: NodeJS.ProcessEnv) {
+  const id = env.KO_APP_GENERATION;
+  delete env.KO_APP_GENERATION;
+  return validGeneration(id) ? id : undefined;
+}
+
+function generationAnswer(tree: AppTree, id: string): Answer {
+  if (!validGeneration(id)) throw new Error(`Invalid generation: ${id}`);
+  if (tree.pending) throw new Error("App has not started");
+  return restartAnswer(tree, id);
+}
+
+const ownArgs = ({ browser }: { browser: boolean }, args: string[]) => browser && !usesBrowser(args) ? ["--ko-browser", ...args] : args;
+
+function restartAnswer(tree: AppTree, generation = tree.generation): Answer {
   const { args, env } = tree.results.find(result => result.restart)?.restart?.() ?? { args: tree.argv, env: {} };
-  return { args, env: { ...tree.env, ...env } };
+  return { args, env: { ...tree.env, ...env, ...(generation === undefined ? {} : { KO_APP_GENERATION: generation }) } };
 }
 
 export function prepareAppRestart(mode: RestartMode) {
@@ -97,7 +130,8 @@ export function prepareAppRestart(mode: RestartMode) {
     if (replacing) return;
     replacing = true;
     void stopHost();
-    const live = [...trees].filter(tree => tree.state.type === "running");
+    for (const tree of trees) if (tree.type === "check") void release(tree);
+    const live = apps().filter(tree => tree.state.type === "running");
     const ready = Promise.withResolvers<void>();
     let pending = live.length;
     const replacement: Replacement = {
@@ -109,7 +143,7 @@ export function prepareAppRestart(mode: RestartMode) {
   if (!process.execve) throw new Error("Node does not support restarting this app in place");
   const command = restartCommand(mode);
   return () => {
-    const tree = trees.values().next().value;
+    const [tree] = apps();
     if (tree?.state.type === "running") {
       const answer = tree.pending ? undefined : restartAnswer(tree);
       void fell(tree, { reason: "restart", replacement: { type: "own", mode, command, answer } });
@@ -144,10 +178,18 @@ async function drop(tree: Tree, link: Link) {
 }
 
 function stopIfLast() {
-  if (stopListening && [...trees].every(tree => tree.state.type !== "running")) void stopListening();
+  if (stopListening && [...trees].every(tree => !live(tree))) void stopListening();
 }
 
-async function fell(tree: Tree, halt: Halt) {
+async function release(tree: CheckTree, status = 0, output?: string) {
+  if (tree.state.type === "stopping") return;
+  clearTimeout(tree.state.timer);
+  tree.state = { type: "stopping" };
+  stopIfLast();
+  await finish(tree, status, "", output);
+}
+
+async function fell(tree: AppTree, halt: Halt) {
   if (tree.state.type !== "running") return;
   const { reason } = halt;
   tree.state = { type: "stopping", reason };
@@ -169,7 +211,7 @@ async function fell(tree: Tree, halt: Halt) {
   try {
     if (tree.pending) await Promise.race([deadline.promise, tree.pending.catch(() => {})]);
     if (replacement) {
-      try { answer = (replacement.type === "own" ? replacement.answer : undefined) ?? restartAnswer(tree); }
+      try { answer = (replacement.type === "attached" ? undefined : replacement.answer) ?? restartAnswer(tree); }
       catch (error) { fault(error); }
       if (replacement.type === "attached") replacement.collected();
     }
@@ -195,12 +237,12 @@ async function fell(tree: Tree, halt: Halt) {
   if (!replacement || !answer) return finish(tree, 0, "");
   if (replacement.type === "own" && binding.type === "own") {
     for (const result of results.slice(initialized)) invoke(result.exit);
-    const args = [...replacement.command, ...(binding.browser && !usesBrowser(answer.args) ? ["--ko-browser"] : []), ...answer.args];
+    const args = [...replacement.command, ...ownArgs(binding, answer.args)];
     await drain();
     try { process.execve!(args[0]!, args, answer.env); }
     catch (error) { await finish(tree, 1, message(error)); }
-  } else if (replacement.type === "attached" && binding.type === "attached") {
-    await replacement.ready;
+  } else if (replacement.type !== "own" && binding.type === "attached") {
+    if (replacement.type === "attached") await replacement.ready;
     const env: Record<string, string> = Object.create(null);
     for (const [name, value] of Object.entries(answer.env)) if (value !== undefined) env[name] = value;
     binding.link.send({ type: "restart", args: answer.args, env });
@@ -208,10 +250,48 @@ async function fell(tree: Tree, halt: Halt) {
   }
 }
 
+function take({ take = [] }: ArgSpec, env: NodeJS.ProcessEnv) {
+  const taken: Record<string, string | undefined> = Object.create(null);
+  for (const name of take) {
+    taken[name] = env[name];
+    delete env[name];
+  }
+  return taken;
+}
+
+async function inspect(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd: string) {
+  const answer = (problems: Problem[]) => JSON.stringify(problems) + "\n";
+  const tree: CheckTree = { type: "check", binding, state: { type: "running", timer: setTimeout(() => {
+    void release(tree, 1, answer([{ path: process.argv[1]!, message: "The check did not end in 60 s" }]));
+  }, 60_000) } };
+  trees.add(tree);
+  if (binding.type === "attached") binding.link.onEnd(() => { void release(tree); });
+  takeGeneration(env);
+  const problems: Problem[] = [];
+  const failed = (error: unknown) => { problems.push({ path: process.argv[1]!, message: message(error) }); };
+  try {
+    await loadPage();
+    const parsed = parse(inits.map(({ spec }) => spec), raw);
+    for (const { spec } of inits) take(spec, env);
+    if (parsed.type === "run") for (const [i, { check }] of inits.entries()) {
+      try { problems.push(...await check?.(parsed.args[i] as never, { argv: parsed.argv, env, cwd }) ?? []); }
+      catch (error) { failed(error); }
+    }
+  } catch (error) { failed(error); }
+  if (tree.state.type === "stopping") return;
+  const output = answer(problems);
+  if (problems.length) return release(tree, 1, output);
+  if (binding.type === "own" || apps().some(live)) return release(tree, 0, output);
+  binding.link.send({ type: "output", data: output });
+  clearTimeout(tree.state.timer);
+  tree.state = { type: "holding", timer: setTimeout(() => { void release(tree); }, 5 * 60_000) };
+}
+
 async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd: string, presentation: "app" | "placeholder" = "app") {
-  const tree: Tree = { binding, env, argv: raw, admission: rpcAdmission(), results: [], state: { type: "running" },
+  const tree: AppTree = { type: "app", binding, generation: takeGeneration(env), env, argv: raw, admission: rpcAdmission(), results: [], state: { type: "running" },
     bindCall(signal) { owners.set(signal, tree); } };
   trees.add(tree);
+  for (const other of trees) if (other.type === "check" && other.state.type === "holding") void release(other);
   const stop = (reason: "user" | "shutdown") => { void fell(tree, { reason }); };
   if (binding.type === "attached") binding.link.onEnd(() => stop("shutdown"));
   const stopping = () => tree.state.type !== "running";
@@ -225,14 +305,7 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
       return;
     }
     if (presentation === "app") tree.argv = parsed.argv;
-    const prepared = inits.map(({ spec, run }) => {
-      const taken: Record<string, string | undefined> = Object.create(null);
-      for (const name of spec.take ?? []) {
-        taken[name] = env[name];
-        delete env[name];
-      }
-      return { run, taken };
-    });
+    const prepared = inits.map(({ spec, run }) => ({ run, taken: take(spec, env) }));
     tree.view = serve({ target: binding.type === "attached" ? remote(binding.link) : binding.browser || !env.KO_PANE ? "browser" : "pane",
       tree, env, cwd });
     const view = await tree.view;
@@ -247,7 +320,23 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
       }
     }
     if (stopping()) return;
-    const ctx: Omit<Init, "taken"> = { view, argv: parsed.argv, env, cwd, stop,
+    const generation: Init["generation"] = {
+      id: tree.generation,
+      async check(id) {
+        const answer = generationAnswer(tree, id);
+        const command = checkCommand(answer.env.PATH);
+        return command ? checkHost([...command, "--ko-check", ...binding.type === "own" ? ownArgs(binding, answer.args) : answer.args], answer.env, cwd) : [];
+      },
+      prepare(id) {
+        const answer = generationAnswer(tree, id), command = restartCommand("fresh", answer.env.PATH);
+        return () => {
+          if (stopping()) return;
+          if (binding.type === "attached") try { saveGeneration(id, answer.env, cwd); } catch (error) { report(error); }
+          void fell(tree, { reason: "restart", replacement: binding.type === "own" ? { type: "own", mode: "fresh", command, answer } : { type: "moved", answer } });
+        };
+      },
+    };
+    const ctx: Omit<Init, "taken"> = { view, argv: parsed.argv, env, cwd, stop, generation,
       pid: binding.type === "own" ? process.pid : binding.pid,
       tty: binding.type === "own" ? !!process.stdout.isTTY : view.surface?.type === "terminal",
       write: binding.type === "own" ? text => { process.stdout.write(text); } : data => binding.link.send({ type: "output", data }) };
@@ -278,19 +367,24 @@ export async function start(raw = process.argv.slice(2), presentation: "app" | "
   process.stdout.on("error", () => {});
   process.stderr.on("error", () => {});
   process.on("uncaughtException", fault);
-  process.on("exit", () => { for (const tree of trees) for (const result of tree.results) invoke(result.exit); });
+  process.on("exit", () => { for (const tree of apps()) for (const result of tree.results) invoke(result.exit); });
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(signal, () => {
       if (stopListening) {
         const closed = stopListening();
         if (!trees.size) void closed.then(() => process.exit(0));
       }
-      for (const tree of trees) void fell(tree, { reason: !stopListening && signal === "SIGINT" ? "user" : "shutdown" });
+      for (const tree of trees) if (tree.type === "check") void release(tree);
+      else void fell(tree, { reason: !stopListening && signal === "SIGINT" ? "user" : "shutdown" });
     });
   }
   if (path !== undefined) {
-    stopListening = host(path, (link, args, env, cwd, pid) => { void grow({ type: "attached", link, pid }, args, env, cwd); }, () => {
+    stopListening = host(path, (link, args, env, cwd, pid) => {
+      const binding = { type: "attached", link, pid } as const;
+      void (args[0] === "--ko-check" ? inspect(binding, args.slice(1), env, cwd) : grow(binding, args, env, cwd));
+    }, () => {
       void stopListening?.().then(() => process.exit(0));
     });
-  } else await grow({ type: "own", browser: usesBrowser(raw) }, raw, process.env, process.cwd(), presentation);
+  } else if (raw[0] === "--ko-check") await inspect({ type: "own", browser: usesBrowser(raw) }, raw.slice(1), process.env, process.cwd());
+  else await grow({ type: "own", browser: usesBrowser(raw) }, raw, process.env, process.cwd(), presentation);
 }

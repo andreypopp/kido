@@ -3997,6 +3997,44 @@ delivers the output and endings held in the gap. Session replacement
 and shutdown stop jobs instead. Do not keep a stale extension context
 in a child-process callback.
 
+### The command supervisor
+
+A shell command outlives the koa process that started it, so a crash or
+a reload stops no command. `koa/koa-job-run.ts` (`startRun`,
+`attachRun`) is koa's side, and `koa/koa-supervise.ts` is the program of
+a small Node process, the supervisor.
+
+- **One supervisor for each host process,** not for each command,
+  because a Node process costs about 41 MB and 50 ms. The first command
+  starts it. It ends when its host is gone and its last command has
+  ended; a pipe on descriptor 3 tells it that the host is gone. Its
+  program goes to Node as text and imports nothing of koa, so an
+  install cannot change it while it runs. For the same reason it
+  decodes the exec stream of `ko api` itself.
+- **The run directory is the record of a command:** `log`, `exit` (the
+  end, as JSON) and `socket` (the path of the supervisor's socket, in
+  `/tmp/koa-UID`, because a socket path has a limit of 104 bytes). The
+  supervisor makes it under a temporary name and renames it before it
+  starts the command. So two starts of one directory give one command,
+  and a directory with no `exit` and no supervisor is `lost`. The
+  directory's name is the session id and the task id (`runDir`),
+  because a task id is unique only in its session.
+- **The log** is the stdout and stderr of a host command: no pipe and no
+  copy. For a runtime the supervisor writes the decoded output. A
+  command whose log passes the limit is stopped.
+- **Signals.** koa sends `stop` over the socket and never a pid. The
+  supervisor signals only the group of its own child: `SIGTERM`, then
+  `SIGKILL` at the end of the grace. After the leader has ended it
+  probes the group, and it sends nothing after the group is gone. The
+  timeout and the grace are timers of the supervisor, so they do not
+  start again at a reload.
+- **The end** is the end of the process that koa started. A background
+  process that it leaves goes on and holds nothing, and then has no
+  stop, timeout or log limit, as with `&` in a shell.
+- **A supervisor that dies** makes its runs `lost`. Its host commands
+  can go on and nobody can stop them; its runtime commands end with
+  their stream.
+
 ### Status records and signals
 
 The topic, subagent and job records are derived, never written one

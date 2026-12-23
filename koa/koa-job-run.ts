@@ -1,16 +1,17 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { readFile, readdir, rm } from 'node:fs/promises';
 import net from 'node:net';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import type { AttachRun, Run, RunEnd, StartRun } from './koa-contract.ts';
-import { supervise, type ClientMessage, type ServerMessage } from './koa-supervise.ts';
+import { supervise, type Answer, type ClientMessage } from './koa-supervise.ts';
 import { isRecord } from './text.ts';
 
-type Connection = { socket: net.Socket; closed: Promise<void> };
+type Connection = { socket: net.Socket; closed: Promise<RunEnd | undefined> };
 
-function isAnswer(value: unknown): value is ServerMessage {
+function isAnswer(value: unknown): value is Answer {
   return isRecord(value) && (value.type === 'running' || value.type === 'exists' || value.type === 'failed' && typeof value.message === 'string');
 }
 
@@ -28,22 +29,25 @@ async function readEnd(dir: string): Promise<RunEnd | undefined> {
 
 const send = (socket: net.Socket, message: ClientMessage): boolean => socket.write(JSON.stringify(message) + '\n');
 
-async function connect(path: string, message: ClientMessage): Promise<Connection & { answer: ServerMessage | { type: 'closed' } }> {
+async function connect(path: string, message: ClientMessage): Promise<Connection & { answer: Answer | { type: 'closed' } }> {
   const socket = net.connect({ path });
-  const closed = new Promise<void>(done => { socket.on('error', () => {}).on('close', () => done()); });
-  const answer = new Promise<ServerMessage | { type: 'closed' }>((done, fail) => {
-    let text = '';
-    socket.setEncoding('utf8').on('data', (chunk: string) => {
-      text += chunk;
-      if (!text.includes('\n')) return;
-      const value: unknown = JSON.parse(text);
+  let end: RunEnd | undefined;
+  const closed = new Promise<RunEnd | undefined>(done => { socket.on('error', () => {}).on('close', () => done(end)); });
+  let deadline: NodeJS.Timeout | undefined;
+  const answer = new Promise<Answer | { type: 'closed' }>((done, fail) => {
+    const refuse = (reason: string): void => { fail(new Error(reason)); socket.destroy(); };
+    deadline = setTimeout(refuse, 10_000, 'the command supervisor did not answer in 10 s, so it is not known if the command runs');
+    createInterface({ input: socket }).on('error', () => {}).on('line', line => {
+      let value: unknown;
+      try { value = JSON.parse(line); } catch {}
       if (isAnswer(value)) done(value);
-      else fail(new Error('the answer of the command supervisor is not valid'));
+      else if (isRecord(value) && value.type === 'ended' && isRunEnd(value.end)) end = value.end;
+      else refuse('the answer of the command supervisor is not valid');
     });
     void closed.then(() => done({ type: 'closed' }));
   });
   send(socket, message);
-  return { socket, closed, answer: await answer };
+  try { return { socket, closed, answer: await answer }; } finally { clearTimeout(deadline); }
 }
 
 function runOf(dir: string, from: Connection | RunEnd): Run {
@@ -70,8 +74,8 @@ function runOf(dir: string, from: Connection | RunEnd): Run {
   };
   const follow = async ({ socket, closed }: Connection): Promise<RunEnd> => {
     socket.unref();
-    await closed;
-    const end = await readEnd(dir) ?? { type: 'lost' };
+    const sent = await closed;
+    const end = await readEnd(dir) ?? sent ?? { type: 'lost' };
     if (state.type === 'detached') return new Promise(() => {});
     look();
     unwatch();
@@ -87,9 +91,11 @@ function runOf(dir: string, from: Connection | RunEnd): Run {
       if (state.type === 'detached') return () => {};
       listeners.set(listener, undefined);
       if (state.type === 'running' && !watcher) {
-        watcher = watch(log, { persistent: false }, () => {
-          timer ??= setTimeout(() => { timer = undefined; look(); }, 30).unref();
-        }).on('error', unwatch);
+        try {
+          watcher = watch(log, { persistent: false }, () => {
+            timer ??= setTimeout(() => { timer = undefined; look(); }, 30).unref();
+          }).on('error', unwatch);
+        } catch {}
         // On macOS libuv registers a file's watch at the start of the next poll phase; the second setImmediate runs after a whole one.
         setImmediate(() => setImmediate(look));
       }
@@ -137,14 +143,16 @@ export const attachRun: AttachRun = async path => {
 };
 
 // Resolves when the supervisor listens. The pipe on its descriptor 3 stays open for the life of this process.
-function launch(logLimit: number, onExit: () => void): Promise<string> {
+function launch(logLimit: number, searchPath: string | undefined, onExit: () => void): Promise<string> {
   const uid = process.getuid?.();
   const home = `/tmp/koa-${uid}`;
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const found = lstatSync(home);
   if (!found.isDirectory() || found.uid !== uid || (found.mode & 0o777) !== 0o700) throw new Error(`${home} is not a private directory of this user`);
   const path = join(home, `${randomBytes(8).toString('hex')}.sock`);
-  const child = spawn(process.execPath, ['--input-type=module', '-'], { detached: true, cwd: '/', env: {}, stdio: ['pipe', 'ignore', 'ignore', 'pipe'] });
+  // An upgrade by Homebrew removes the versioned directory of a running node.
+  const [node, env] = existsSync(process.execPath) ? [process.execPath, {}] : ['node', { PATH: searchPath }];
+  const child = spawn(node, ['--input-type=module', '-'], { detached: true, cwd: '/', env, stdio: ['pipe', 'ignore', 'ignore', 'pipe'] });
   return new Promise((done, fail) => {
     child.on('error', error => { onExit(); fail(error); });
     child.on('exit', () => { onExit(); fail(new Error('the command supervisor did not start')); });
@@ -171,7 +179,7 @@ export function runner(logLimit: number): StartRun {
     for (let attempt = 0; attempt < 2; attempt++) {
       const found = await attachRun(dir);
       if (found) return found;
-      const current = supervisor ??= (async () => launch(logLimit, () => drop(current)))();
+      const current = supervisor ??= (async () => launch(logLimit, plan.env.PATH, () => drop(current)))();
       current.catch(() => drop(current));
       const connection = await connect(await current, { ...plan, type: 'start', dir, cwd });
       if (connection.answer.type === 'running') return runOf(dir, connection);

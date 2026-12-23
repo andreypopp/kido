@@ -8,17 +8,22 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { onInit, restart, type Upload } from "ko:app";
+import { onInit, restart, type Problem, type Upload } from "ko:app";
 
-const shelf = onInit(async (_args, { env, cwd, pid }) => {
+const shelf = onInit({}, async (_args, { env, cwd, pid, generation }) => {
   const configured = env.SHELF_DIR;
   const dir = configured ? resolve(cwd, configured) : await mkdtemp(join(tmpdir(), "kido-shelf-"));
   if (configured) await mkdir(dir, { recursive: true });
   return {
-    value: { dir, pid },
+    value: { dir, pid, generation },
     stop: () => { if (!configured) return rm(dir, { recursive: true, force: true }); },
     fault: () => writeFileSync(join(dir, "fault"), "fault"),
   };
+}, async (_args, { env, cwd }) => {
+  if (!env.SHELF_DIR) return [];
+  const path = resolve(cwd, env.SHELF_DIR);
+  const info = await stat(path).catch(() => undefined);
+  return !info || info.isDirectory() ? [] : [{ path, message: "Not a directory" }];
 });
 const validId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const imageType = /^image\/(?:png|jpeg|gif|webp|avif)$/;
@@ -98,6 +103,10 @@ export async function reopen(signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   restart();
 }
+
+export async function prepare(id: string, signal: AbortSignal): Promise<Problem[]> { return shelf(signal).generation.check(id); }
+
+export async function reload(id: string, signal: AbortSignal): Promise<void> { shelf(signal).generation.prepare(id)(); }
 
 export async function pid(signal: AbortSignal): Promise<number> { return shelf(signal).pid; }
 
