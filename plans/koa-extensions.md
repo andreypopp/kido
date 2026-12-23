@@ -9,6 +9,7 @@ code.
 - New extensions are native extensions of pi-durable (user).
 - pi-claude-bridge and the memory (pi-observational-memory) are part of
   koa's build. Nobody installs them (user).
+- The bridge runs the `claude` of `PATH` (user). koa installs no copy.
 
 ## 1. The bundled bridge and memory
 
@@ -43,25 +44,89 @@ TypeScript, because pi's loader loads it. From the pruned tree both
 load with no problem: the bridge with its models, the memory with
 `recall` and its four commands `[V]`.
 
-**Size** on darwin-arm64: `node_modules` goes from 85 MB to 421 MB
-`[V]`. The native Claude Code binary is 320 MB of that. The rest of the
-bridge, its SDK and the memory is about 16 MB. The binary has 324 to
-346 MB on each platform, and npm installs only that of the machine.
-`koa/scripts/install.ts` keeps one `node_modules` for each lockfile, so
-two can be on the disk after an update. Each worktree with
-`koa/node_modules` and each CI job gets the binary too.
+**Claude Code comes from `PATH`.** The bridge has a safe way to resume a
+turn (its issue 274). It turns it off when `pathToClaudeCodeExecutable`
+is set, and on when `bundledClaudeExecutable()` finds the binary package
+of the SDK. So koa puts a small package in the place of that package,
+and the bridge stays unchanged. A new `koa/claude-on-path/` has a
+`package.json` and one script, `claude`:
 
-**The bridge uses the binary of its SDK (2.1.321), not the user's
-`claude`** (2.1.355). Keep that. With `pathToClaudeCodeExecutable` the
-bridge takes another prompt path, which can give an empty answer (its
-issue 274). `claude-bridge.json` in CONFIG can still name another one.
+```sh
+#!/bin/sh
+for arg do
+  if [ "$arg" = --await-initialize ]; then
+    set -- "$@" --mcp-config '{"mcpServers":{"custom-tools":{"type":"sdk","name":"custom-tools"}}}'
+    break
+  fi
+done
+exec claude "$@"
+```
 
-**The release.** koa's tarball is made on one machine and is public. The
-SDK's licence is "all rights reserved". So the tarball leaves out
-`@anthropic-ai/claude-agent-sdk-*`, and the formula gets the package of
-the platform from the npm registry as a `resource` with its checksum.
-This also gives each platform its own binary. A local `make install`
-has it from `npm ci`.
+`overrides` in `koa/package.json` gives
+`file:../../../claude-on-path` for the four packages
+`@anthropic-ai/claude-agent-sdk-{darwin,linux}-{arm64,x64}`. The path
+starts at the SDK's directory. npm then never downloads a binary, in an
+install, a worktree or CI, and no version in the lockfile changes `[V]`.
+Do not replace the musl and Windows packages: npm skips them on the
+other systems, and two Linux packages would start the slow libc check of
+the bridge's issue 287. `koa/scripts/packages.ts` also copies
+`claude-on-path` to its stage and runs npm with `--install-links`, so the
+install has files and no links `[V]`.
+*Rejected:* `--omit=optional`, which also removes the binaries of
+esbuild, oxc and TypeScript `[V]`; a patch of the bridge at the build,
+which a run from source does not have.
+
+- **The added flag is necessary.** Without it 2.1.355 tells the model
+  "You have no tools that can run commands" in each turn that resumes
+  after a tool result, and the model believes it: 4 of 4 reloads at a
+  tool call. With the flag the line does not come `[V]`. 2.1.321 does
+  not have this line. The flag goes away when the bridge passes it.
+- **Which `claude`.** That of the host's `PATH`, which is the login
+  environment. The shell looks at each start of a child, and nobody
+  stores the path. So `brew upgrade` is safe: a running child keeps its
+  file, and the next one is the new version.
+- **`pathToClaudeCodeExecutable`** in `claude-bridge.json` still wins,
+  with the other prompt path that it has today.
+- **The oldest version** is `claudeCodeVersion` in the `package.json` of
+  the SDK, now 2.1.321: the version that the bridge was made for. koa
+  runs `claude --version` one time after the load of the bridge, in the
+  background (about 30 ms `[V]`). An older version gives a warning with
+  both numbers. koa does not refuse it.
+- **An update of Claude Code can break the bridge**, and koa does not
+  hide that with a second binary. The bridge's own contract tests
+  (`tests/int-cc-contracts.mjs`, 33 tests, about 80 s) and
+  `koa/scripts/durable-check.ts` show it before the user's tap takes a
+  new version. `durable-check.ts` gets a check that a reload at a tool
+  call leaves no "You have no tools" in the transcript. The way back is
+  the older version in the tap.
+
+**What was tested.** Bridge 0.13.4 and SDK 0.3.321 with the user's
+2.1.355, on Haiku `[V]`:
+
+| Case | Result |
+| --- | --- |
+| First turn, tools, parallel tools | passes |
+| Reload in an answer and at a tool call (274) | passes with the flag; no "No response requested." |
+| Quit at a tool call, then a new prompt | passes with the flag |
+| Steer, abort in an answer and in a tool | passes |
+| Compaction, also inside a turn; the memory | passes |
+| Image; two agents at once | passes |
+| Cache over a reload | passes: 16972 tokens read, 14 written |
+| Contract tests of the bridge | 31 of 33 |
+
+The two others do not touch the bridge. One reads the request for a
+session title, which the bridge turns off; with the bridge's environment
+it passes. The other expects an error for a cut at a hidden message, and
+the bridge never cuts there. Both pass on 2.1.321.
+
+**Size** on darwin-arm64: `node_modules` goes from 85 MB to 107 MB
+`[V]`, and not to 421 MB as with the binary.
+
+**The release.** The tarball has no binary and is the same for each
+platform. The JavaScript of the SDK (5 MB) is also "all rights
+reserved". So the tarball leaves out `@anthropic-ai/claude-agent-sdk`,
+and the formula gets it from the npm registry as a `resource` with its
+checksum.
 
 **Two copies are impossible.** `loadSources` in `koa/koa-extensions.ts`
 adds the two paths of koa's own `node_modules` itself. It skips each
@@ -79,17 +144,19 @@ the key `observational-memory`.
 
 **Claude Code is missing or not logged in.** Today the bridge writes
 the error as the answer of the model, and koa gives no notice `[V]`:
+"Claude Code process exited with code 127", or "Not logged in · Please
+run /login". The second is wrong in koa: its `/login` does not log in
+Claude Code. So koa gives one notice for each:
 
-- "Not logged in · Please run /login". This is wrong in koa: its
-  `/login` does not log in Claude Code.
-- "Native CLI binary for … not found. Reinstall …".
+- No `claude` on `PATH`, from the check of the version: "Claude Code is
+  not on PATH, so the claude-bridge models do not work. Install it:
+  https://code.claude.com/docs/en/setup". No notice when
+  `pathToClaudeCodeExecutable` is set.
+- Not logged in, from the text of the answer: "Run `claude auth login`
+  in a terminal". There is one login on the machine.
 
-koa adds an error notice for these two texts from a `claude-bridge`
-model. The first names the command with the full path of the bundled
-binary: `PATH/claude auth login`. The second says to install koa again.
-A login that the user made with their own `claude` works too: the
-user's bridge has no `pathToClaudeCodeExecutable`, so it runs the SDK's
-binary each day.
+koa's tests need no `claude`. They put a script with that name on
+`PATH`, which writes its arguments to a file.
 
 ## 2. The form
 
@@ -331,7 +398,7 @@ the edge of each file change; the search and fetch code is copied.
 
 ## 7. The general pi adapter goes away
 
-**Recommendation: delete it** when sections 5 and 6 work (question 1).
+**Recommendation: delete it** when sections 5 and 6 work (see the question).
 
 - Code: `koa/koa-extensions-commands.ts`, `-compaction.ts`,
   `-context.ts`, `-events.ts`, `-requests.ts` and `-tools.ts` (997
@@ -387,34 +454,31 @@ lines, without the lockfile.
 
 | Unit | Content | Lines | Tests |
 | --- | --- | --- | --- |
-| 1 | Section 1: bundled bridge and memory. After the directories work. | 150 | a source that names one of them is skipped with a notice; each switch; the two Claude Code texts; `koa/testdata/packages-probe.ts` loads both from an installed tree |
+| 1 | Section 1: bundled bridge and memory, `claude` from `PATH`. After the directories work. | 200 | a source that names one of them is skipped with a notice; each switch; the two notices; the bridge's own `bundledClaudeExecutable()` gives koa's script, so a changed lookup fails; the script adds the flag only with `--await-initialize`; `koa/testdata/packages-probe.ts` loads both from an installed tree |
 | 2 | Sections 2 to 4: the form, the loader, packages and `.koa/extensions`, the guard, the skill. CONFIG`/extensions` still belongs to the adapter. | 700 | the three examples; a refused name; a failed import; a missing `replay`; `.koa` without trust; state after a restart and a fork; a guard that throws |
 | 3 | Section 6: the two web tools and `pi-infer-questions`. In the same step CONFIG`/extensions` changes to the native loader. | 300, and the copied code | each tool on the faux provider; annotations of a post |
 | 4 | Section 5: the bridge host and the memory in the new form. | 350 | the bridge's events, session id and run signal; a compaction with the memory; `koa/scripts/durable-check.ts` with real models |
 | 5 | Section 7: delete the adapter. Docs: "Extensions, memory and MCP" in `docs/design-koa.md`, `docs/dev-koa.md`, `docs/reply-annotations.md`. | −2600 | the suite passes |
 
 Units 1 to 4 can go back one at a time. At the merge kow drops its pins
-of the bridge and the memory (`docs/kow.md`), and each kow server then
-gets the 320 MB binary beside its own `claude`.
+of the bridge and the memory (`docs/kow.md`). Its Claude Code (2.1.295)
+is older than 2.1.321 and must move up.
 
 ## Risks
 
 - **The bridge changes often.** An exact pin and a host that throws on
   an unknown member make each update a deliberate step with a test.
-- **An old binary.** Claude Code in the SDK does not update itself. A new
-  model can need a new pin and a new koa.
+- **A new Claude Code can break the bridge** without a change of koa, as
+  the "no tools" line shows. It gave no error: only the answers were
+  worse. So the checks of section 1 run before each update of the tap.
 - **`koa:extension` exports all of durable.** An update of durable can
   break extensions. koa has no compatibility layer; the examples in the
   lint show the break first.
 - **Unit 3 changes the user's own files.** The originals stay in
   `~/.pi/agent/extensions`, so an older build still has them.
 
-## Questions
+## Question
 
-1. May unit 5 delete the pi adapter, so that a pi package with no koa
-   entry no longer runs in koa? Recommendation: yes, after unit 4 was in
-   daily use for some days.
-2. For the release only: may the release get the Claude Code binary from
-   npm and not from koa's own tarball? Recommendation: yes. The user's own
-   `claude` would save the space, but the bridge can then give empty
-   answers.
+May unit 5 delete the pi adapter, so that a pi package with no koa
+entry no longer runs in koa? Recommendation: yes, after unit 4 was in
+daily use for some days.
