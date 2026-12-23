@@ -350,7 +350,7 @@ Measurements on copies [V]:
 | durable: memory of the process | 45 MB | 42 MB | 42 MB |
 | durable: the model's context | 34 ms | 6 ms | 6 ms |
 | durable: read all entries once | 1,010 ms | 941 ms | 270 ms |
-| Import | 2.9 s | 2.8 s | 0.7 s |
+| Import in the spike, without the index | 2.9 s | 2.8 s | 0.7 s |
 | Size after the import | 500 MB | 307 MB | 84 MB |
 
 The files do not get smaller, and nothing prunes them (#12460). The
@@ -436,8 +436,11 @@ A close of the source waits for the end of step 1, because a close
 truncates the `-wal` file and blocked the loop for 973 ms [V].
 
 koa has no command of its own for a fork at an earlier entry, as today.
-A plugin's `ctx.fork()` needs one: `ForkSession` gets `at` for it in the
-next edit of the contract.
+A plugin's `ctx.fork()` needs one: `at` of `ForkSession` cuts there. The
+copy hides the later entries, but its file still has them and is as large
+as the source. `ForkSession` does not write `koa.edge`: who starts a
+subagent from a fork writes it, or `no-git-writes` does not guard the
+child.
 
 ### The transcript: bodies stay in storage
 
@@ -724,7 +727,10 @@ theirs. `durable-ext` builds it. For the trial it holds:
 
 `koa-durable --import FILE` copies one root with a new session id. It
 changes the ids in `om.*` and `koa.message` data and leaves the source
-as it is. B takes 4.8 s [V]. Subagents are not imported (user
+as it is. B takes 5 to 13 s, by the load of the machine, and the import
+of A used at most 481 MB of memory [V, by `durable-store`]. A line that
+is not valid is left out, and the user gets a notice with these lines
+(`left`). Subagents are not imported (user
 decision): the importer writes their names and ids into one entry
 `koa.import`, and a `message_agent` or `resume_from` to one is refused:
 "This agent stayed in the old koa. Start a new one." A missing file is

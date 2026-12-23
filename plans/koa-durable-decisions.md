@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:26.
+Last change: 2026-12-23, 02:46.
 
 ## Your decisions
 
@@ -256,6 +256,18 @@ Your own waiting prompts go back to the editor, as today.
   lost in a test.
 - **Else:** durable's normal behaviour.
 - **To change later:** easy.
+
+## Decisions of the storage package
+
+Taken by its manager, `durable-store`. These are the ones that you can
+notice.
+
+| Decision | Why | Else | To change later |
+| --- | --- | --- | --- |
+| 23. A fork at an earlier message hides what came after it. The file of the fork still has the hidden text and is as large as the source. Only an extension can make such a fork | durable's data stays untouched | Build a new file without the later text | Medium |
+| 24. The cost that `/session` shows starts at 0 in a fork | durable's rule | Copy the cost of the source | Easy |
+| 25. An answer that was cut is hidden when its second try is stored | You do not see the answer twice | Show both | Easy |
+| 26. The import leaves out broken lines of an old session and tells you which | pi opens such files too | Refuse the file | Easy |
 
 ## Open
 
