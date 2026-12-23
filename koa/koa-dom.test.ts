@@ -3592,6 +3592,22 @@ test('a late startup choice refusal does not reopen Sessions over the winner', a
   assert.equal(run('sessionsOpen()'), false);
 });
 
+for (const cut of [false, true]) test(`a ${cut ? 'cut answer' : 'refusal'} of a session choice that comes before the end of the switch ${cut ? 'stays silent' : 'shows, also after the switch ends'}`, async () => {
+  const app = await page(), run = app.repl();
+  await run(`globalThis.requests=[];
+    callApi=async path=>{
+      requests.push(path);
+      if(path==='/sessionsSwitch')return new Promise((_resolve,reject)=>globalThis.lose=reject);
+      return {rows:[{id:'one',path:'/one',cwd:'/work',firstMessage:'hello',modified:1,messageCount:2}]};
+    };
+    applyState({...state,life:{type:'ready'},sessionId:'old'});openSessions()`);
+  const choosing = run("chooseSession({type:'switch',path:'/one'})");
+  run(`applyState({...state,life:{type:'switching'}});lose(${cut ? "new TransportError('RPC request failed')" : "Error('the directory is gone')"})`);
+  await choosing;
+  run("applyState({...state,life:{type:'ready'}})");
+  assert.deepEqual([run('alertText'), run('sessionsOpen()')], cut ? ['', false] : ['the directory is gone', true]);
+});
+
 test('Escape from session confirmation returns focus to the composer and Enter acts', async () => {
   const app = await page(), evaluate = app.repl();
   await evaluate("state={...state,life:{type:'ready'},sessionId:'old',turn:{since:0,from:0,topics:[]}};sessionCommand('resume')");

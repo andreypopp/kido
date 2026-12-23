@@ -1753,7 +1753,9 @@ async function chooseSession(choice: { type: 'switch'; path: string } | { type: 
   closeSessions(); sessionPicker = 'switching'; refreshComposer();
   try { await (choice.type === 'switch' ? calls.sessionsSwitch({ ...session, path: choice.path }, callSignal()) : calls.sessionsNew(session, callSignal())); }
   catch (error) {
-    if (state.life.type === life && state.sessionId === session.sessionId && sessionOf(state).view === session.view) {
+    // The refusal can come before the record that ends 'switching'. After a cut answer the switch can still go through.
+    const refused = state.life.type === life || state.life.type === 'switching' && !(error instanceof TransportError);
+    if (refused && state.sessionId === session.sessionId && sessionOf(state).view === session.view) {
       reportError(error);
       if (life === 'picking' || choice.type === 'switch' && life === 'ready') await openSessions(sessionScope); else commandDraft = undefined;
     }
