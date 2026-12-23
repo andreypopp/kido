@@ -78,6 +78,11 @@ export function agentTools({ cwd, settings, images, routed = [] }: {
   ];
 }
 
+// As in pi, a reload keeps only these off. It opens the tool of an extension again.
+const BUILT_IN = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
+
+export type Switched = { off?: string[]; on?: string[] };   // the tools that setActive() switched, for the next process
+
 // Installs each extension of an agent. offer() adds codemode when the settings or a server need it, and codemode stays.
 // The setting codemode.mode "only": the model then gets codemode, and scripts call the other tools.
 // setActive() is for this process. It closes a tool to the model and to scripts, as pi does; the tools that only scripts
@@ -85,13 +90,13 @@ export function agentTools({ cwd, settings, images, routed = [] }: {
 export async function codemodeInstaller({ registry, settings, sandbox, loaded }: {
   registry: Registry; settings: SettingsManager; sandbox: CodemodeSandbox;
   loaded(): readonly string[];                          // the deferred tools that the conversation has loaded: modelTools.add
-}): Promise<{ install(extension: Extension): void; offer(needed: boolean): void; tools(): SessionTool[]; setActive(names: readonly string[], added?: readonly string[]): string[]; offered(): Pick<Agent, 'tools' | 'callable'> }> {
+}): Promise<{ install(extension: Extension): void; offer(needed: boolean): void; tools(): SessionTool[]; setActive(names: readonly string[], added?: readonly string[]): string[]; switched(): Switched; restore(next: Switched): void; offered(): Pick<Agent, 'tools' | 'callable'> }> {
   const { codemodeToolSystemPromptContribution: { snippet, guidelines } } = await fromPi<CodemodeModule>('extensions/codemode/tool.js');
   const { inlineBudget = 0, mode } = settings.getSettings().codemode ?? {}, only = mode === 'only';
   const scripts = createCodemodeExtension({ sandbox, inlineBudget }), installed = new Map<string, Extension>();
   const known = new Set<string>(), inactive = new Set<string>(), woken = new Set<string>();   // woken: deferred tools that setActive() named
   const forModel = ({ callers }: ToolRegistration) => !callers || callers.includes('model'), forTools = ({ callers }: ToolRegistration) => !callers || callers.includes('tools');
-  let offered = false;
+  let offered = false, kept: Switched = {};
   const hidden = (tool: ToolRegistration): PromptedTool => tool.deferred || !forModel(tool) || !forTools(tool) ? tool : { ...tool, callers: ['tools'], scriptsOnly: true };
   const isHidden = (tool: PromptedTool) => tool.scriptsOnly === true;
   const chosen = (raw: ToolRegistration, extension: Extension): ToolRegistration => {
@@ -103,7 +108,11 @@ export async function codemodeInstaller({ registry, settings, sandbox, loaded }:
   };
   const install = (extension: Extension) => {
     const added: readonly PromptedTool[] = extension.tools ?? [];
-    for (const tool of added) if (tool.defaultActive === false && !tool.deferred && !known.has(tool.name) && !activeTools(settings).includes(tool.name)) inactive.add(tool.name);
+    for (const { name, deferred, defaultActive } of added) if (!known.has(name)) {
+      if (kept.off?.includes(name) && BUILT_IN.includes(name)) inactive.add(name);
+      else if (kept.on?.includes(name)) { if (deferred) woken.add(name); }
+      else if (defaultActive === false && !deferred && !activeTools(settings).includes(name)) inactive.add(name);
+    }
     for (const { name } of added) known.add(name);
     installed.set(extension.name, extension);
     registry.install(extension.tools ? { ...extension, tools: extension.tools.map(tool => chosen(tool, extension)) } : extension);
@@ -144,6 +153,16 @@ export async function codemodeInstaller({ registry, settings, sandbox, loaded }:
       const after = new Set([...inactive, ...woken]);
       for (const extension of [...installed.values()]) if (extension.tools?.some(({ name }) => before.has(name) !== after.has(name))) install(extension);
       return added.filter(name => names.includes(name));
+    },
+    // An open tool that is not registered keeps its place: its server can still connect.
+    switched() {
+      const opened = [...installed.values()].flatMap(({ tools = [] }: { tools?: readonly PromptedTool[] }) => tools.flatMap(({ name, deferred, defaultActive }) => defaultActive === false && !deferred && !inactive.has(name) ? [name] : []));
+      return { off: [...inactive], on: [...woken, ...opened, ...(kept.on ?? []).filter(name => !known.has(name))] };
+    },
+    restore(next) {
+      kept = next;
+      known.clear(); inactive.clear(); woken.clear();
+      for (const extension of [...installed.values()]) install(extension);
     },
     offered() {
       const tools = [...present().values()], added = loaded();

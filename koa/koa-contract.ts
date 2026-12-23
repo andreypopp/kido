@@ -93,7 +93,7 @@ export type Session = {
   subscribe(listener: (event: SessionEvent) => void): () => void;
   setModel(model: Model<Api>): Promise<void>; setThinking(level: string): Promise<void>; setName(name: string): Promise<void>;
   readonly tools: readonly SessionTool[];
-  setActiveTools(names: readonly string[]): Promise<void>;   // for this process; tools of scripts and tool_search stay reachable; a later new tool becomes active by itself, unless its defaultActive is false
+  setActiveTools(names: readonly string[]): Promise<void>;   // for this process, and over a /reload; tools of scripts and tool_search stay reachable; a later new tool becomes active by itself, unless its defaultActive is false
   systemPrompt(): { text: string; options: BuildSystemPromptOptions };   // built at the call
   abort(): Promise<void>;                               // ends the run and withdraws nothing; a run for the queue follows
   compact(instructions?: string): Promise<void>;

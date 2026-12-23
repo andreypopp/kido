@@ -7,11 +7,11 @@ import { AgentDoc, type AgentState, type ConversationId, AssistantEntry, Compact
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import type { CloseReason, Drain, Input, LoadContext, Memory, OpenSession, PluginMessage, Session, SessionEvent, Usage } from './koa-contract.ts';
 import { idleCompactionDue, loadContext } from './koa-context.ts';
-import { liveEvents } from './koa-live.ts';
+import { liveEvents, nothingToCompact } from './koa-live.ts';
 import { loadSdk, ownSettingsPath, type Sdk } from './koa-sdk.ts';
 import { bashDraft, customDraft, inputEntry, messageDraft, sessionEntry } from './koa-store.ts';
 import { summaryModels } from './koa-summary.ts';
-import { agentTools, codemodeInstaller, fromPi, promptExtension } from './koa-tools.ts';
+import { agentTools, codemodeInstaller, fromPi, promptExtension, type Switched } from './koa-tools.ts';
 import { cacheWarming, type CacheWarmerClass } from './koa-warm.ts';
 import { contentText, errorText, isRecord, isString } from './text.ts';
 
@@ -84,6 +84,7 @@ const newest = (view: ConversationView): number => view.entries.at(-1)?.id ?? 0;
 const liveOf = ({ docs }: ConversationView): LiveState => docs[LiveDoc.definition.kind] ?? {};
 const isEntry = (value: unknown): value is EntryRecord => isRecord(value) && typeof value.id === 'number' && isString(value.kind);
 const entriesOf = (values: readonly unknown[]): EntryRecord[] => values.filter(isEntry);
+const SwitchedDoc = defineDoc<Switched>({ kind: 'koa.switched-tools', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
 // The input that found the session idle for long: a compaction comes before its answer. `old` is a failure from before.
 const IdleDoc = defineDoc<{ input?: string; old?: TaskId }>({ kind: 'koa.idle', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
 // The model that the user chose, while the session uses another one because it is missing.
@@ -146,7 +147,7 @@ export function inputOf(item: InboxItem): Input | undefined {
 }
 
 // Holds the agent before its next model request or tool while a drain is open, and all work until start().
-function createGates() {
+function createGates(compacts: (task: number) => void) {
   const drains = new Set<() => void>(), held = new Map<number, number | undefined>(), tools = new Map<number, { name: string; safe: boolean }>(), signals = new Map<number, AbortSignal>();
   const starting = Promise.withResolvers<void>();
   let opened = Promise.withResolvers<void>(), graph: TaskGraph = { tasks: {} }, ended = false, started = false;
@@ -184,7 +185,7 @@ function createGates() {
         await pass(api.taskId, call.parent?.taskId, abortSignal);
         return undefined;
       } }),
-      hook(CompactionTask, { beforeCompact: async (_compaction, _api, { abortSignal }) => { await begun(abortSignal); return undefined; } }),
+      hook(CompactionTask, { beforeCompact: async (_compaction, api, { abortSignal }) => { compacts(api.taskId); await begun(abortSignal); return undefined; } }),
     ] }),
     // Durable asks no hook before the request of a compaction that it continues, or before it polls for an answer.
     models: (models: ModelRuntime): ModelRuntime => new Proxy(models, {
@@ -211,6 +212,7 @@ function createGates() {
     })) },
     show(next: TaskGraph) {
       graph = next;
+      for (const { id, kind, abortRequested } of Object.values(graph.tasks)) if (kind === CompactionTask.definition.name && abortRequested) compacts(id);
       for (const id of tools.keys()) if (!graph.tasks[id]) tools.delete(id);
       for (const id of signals.keys()) if (!graph.tasks[id]) signals.delete(id);
       check();
@@ -258,9 +260,11 @@ async function chooseModel({ sdk, models, settings, agentDir, cliModel, stored }
 
 export async function openSession(plan: Parameters<OpenSession>[0], parts: SessionParts = { loadContext, idleCompactionDue }): Promise<Session> {
   const { store, models, plugins, ui, agentDir, trusted } = plan, facts = store.facts();
-  const gates = createGates();
+  // The compactions that have messages to summarize, or that were aborted.
+  const compacting = new Set<number>();
+  const gates = createGates(task => { compacting.add(task); });
   const listeners = new Set<(event: SessionEvent) => void>();
-  const live = liveEvents(sessionEntry);
+  const live = liveEvents(sessionEntry, task => compacting.has(task));
   let closing: Promise<void> | undefined, idle: Idle = {}, latest: ConversationView | undefined, over = false, ready = false, stopped = false, withheld = false, recovering: TaskId | undefined, resumed = false, ending = false;
   const arriving = new Set<{ id: string }>(), waits = new Set<(error: unknown) => void>();
   // A plugin or a write can wait for ever; the close ends the call.
@@ -442,6 +446,11 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     current = observation.value;
     latest ??= current;
     idle = { ...await harness.snapshot(IdleDoc, root.id, context) };
+    const switched = await harness.snapshot(SwitchedDoc, root.id, context);
+    if (switched?.off || switched?.on) {
+      if (plan.reason === 'reload') toolset.restore({ ...switched });
+      else await harness.commit(async tx => { const kept = await tx.doc(SwitchedDoc, root.id); delete kept.off; delete kept.on; }, context);
+    }
     detach.push(await warm.follow(harness, root.id));
     ready = true;
     const graph = await harness.observeTaskGraph({ advance(call) { if (call.kind === 'value') gates.show(call.value); }, end() {} }, context);
@@ -742,6 +751,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       setActiveTools: names => untilClosed((async () => {
         await harness.commit(async tx => {
           const agent = await tx.doc(AgentDoc, root.id), added = loadedTools(agent), add = toolset.setActive(names, added);
+          Object.assign(await tx.doc(SwitchedDoc, root.id), toolset.switched());
           if (add.length < added.length) agent.modelTools = { ...Array.isArray(agent.modelTools) ? {} : agent.modelTools, add };
         }, context);
         await settled();
@@ -759,11 +769,11 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         try {
           // Durable starts a run with the queue when it stores the summary.
           await harness.commit(async tx => { if (!(await tx.doc(LiveDoc, root.id)).run) hold((await tx.doc(InboxDoc, root.id)).items, () => true); }, context);
-          const { outcome } = (await harness.waitForTask(await root.compact(instructions, context), context)).state;
+          const task = await root.compact(instructions, context), { outcome } = (await harness.waitForTask(task, context)).state;
           if (outcome.status === 'aborted') throw Error('Compaction cancelled');
           if (outcome.status === 'orphaned') throw Error(outcome.reason);
           if (outcome.status !== 'completed') throw Error(outcome.error?.message ?? 'Compaction failed');
-          if (outcome.result.submissionId === undefined) throw Error('Nothing to compact');
+          if (outcome.result.submissionId === undefined) throw Error(compacting.has(task) ? 'Compaction cancelled' : nothingToCompact(current));
           const summary = await harness.submission(outcome.result.submissionId, context);
           if ((await summary?.wait(context))?.status !== 'done') throw Error('Compaction cancelled');
         } finally { if (!closing) await pump(); }

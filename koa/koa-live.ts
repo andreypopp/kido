@@ -11,6 +11,7 @@ const FAILED = { manual: 'Compaction failed', threshold: 'Auto-compaction failed
 
 const liveOf = (view: ConversationView): LiveState | undefined => view.docs['pi.live'];
 const inboxOf = (view: ConversationView): Partial<InboxState> => view.docs['pi.inbox'] ?? {};
+export const nothingToCompact = (view: ConversationView): string => view.entries.at(-1)?.kind === 'pi.compaction' ? 'Already compacted' : 'Nothing to compact (session too small)';
 const json = (value: unknown): string => JSON.stringify(value) ?? '';
 
 function growth(before: AssistantMessage, after: AssistantMessage, ended: boolean): AssistantMessageEvent[] {
@@ -36,7 +37,8 @@ function growth(before: AssistantMessage, after: AssistantMessage, ended: boolea
   });
 }
 
-export function liveEvents(sessionEntry: ToSessionEntry): { start(view: ConversationView): SessionEvent[]; advance(view: ConversationView, added?: readonly EntryRecord[]): SessionEvent[] } {
+// The views do not tell a manual compaction with nothing to do from a cancelled one: `cancelled` does. Durable starts no automatic one with nothing to do.
+export function liveEvents(sessionEntry: ToSessionEntry, cancelled: (compaction: number) => boolean = () => true): { start(view: ConversationView): SessionEvent[]; advance(view: ConversationView, added?: readonly EntryRecord[]): SessionEvent[] } {
   let last = 0, running = false, failed = false;
   let partial: AssistantMessage | undefined, round: Round | undefined, compactions: Compaction[] = [];
   let events: SessionEvent[] = [];
@@ -130,7 +132,8 @@ export function liveEvents(sessionEntry: ToSessionEntry): { start(view: Conversa
       if (live?.compactions?.some(status => status.taskId === taskId)) return true;
       const failure = live?.compactionFailure?.taskId === taskId ? live.compactionFailure : undefined;
       if (!failure && queued) return true;
-      emit({ type: 'compaction_end', reason, result: undefined, aborted: !failure, willRetry: false, ...(failure ? { errorMessage: `${FAILED[reason]}: ${failure.error}` } : {}) });
+      const error = failure?.error ?? (reason === 'manual' && !cancelled(taskId) ? nothingToCompact(view) : undefined);
+      emit({ type: 'compaction_end', reason, result: undefined, aborted: error === undefined, willRetry: false, ...(error === undefined ? {} : { errorMessage: `${FAILED[reason]}: ${error}` }) });
       return false;
     });
     if (running && !live?.run) {

@@ -279,6 +279,14 @@ test('pi and koa\'s session give the same events: an answer with a tool call cut
   assert.deepEqual(cut, lines(pi).map(line => line.replace('"stopReason":"length"', '"stopReason":"toolUse"')));
 });
 
+test('pi and koa\'s session give the same events: a manual compaction with nothing to do', { timeout: 10_000 }, async t => {
+  const pi = await onPi(t, { steps: [], play: async () => {} }), { session, events } = await sessionFixture(t);
+  const errors = await Promise.all([pi, session].map(side => side.compact().then(() => '', (error: Error) => error.message)));
+  assert.equal(errors[1], errors[0]);
+  assert.match(errors[0], /^Nothing to compact/);
+  assert.deepEqual(lines({ events, dropped: new Set() }), lines(pi));
+});
+
 test('the entry of an abort without an answer gives only its entry', { timeout: 10_000 }, async t => {
   const item = cases['an abort in a tool'], side = await onDurable(t, item);
   await item.play(side);

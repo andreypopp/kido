@@ -396,7 +396,6 @@ test('three cut answers in a row stop with a notice', async t => {
 
 test('compact reports nothing to compact, a summary and a stop', async t => {
   const { session, until, events, faux } = await sessionFixture(t, { settings: { compaction: { keepRecentTokens: 1 } }, replies: [fauxAssistantMessage('one')] });
-  await assert.rejects(session.compact(), /Nothing to compact/);
   await session.submit(prompt('p', 'words '.repeat(200)));
   await until(settled);
   faux.setResponses([fauxAssistantMessage('two')]);
@@ -406,6 +405,64 @@ test('compact reports nothing to compact, a summary and a stop', async t => {
   faux.setResponses([fauxAssistantMessage('the summary')]);
   await session.compact('short');
   assert.ok(events.some(event => event.type === 'entry' && event.entry.type === 'compaction' && event.entry.summary.includes('the summary')));
+});
+
+test('a compaction with nothing to do is an error, and a stop or a plugin cancels one', async t => {
+  let declines = false;
+  const plugin = defineExtension({ name: 'plugin', hooks: [hook(CompactionTask, { beforeCompact: async () => declines ? { kind: 'decline' } : undefined })] });
+  const { session, until, events, faux, notices } = await sessionFixture(t, { extensions: [plugin], settings: { compaction: { keepRecentTokens: 5000 } }, replies: [fauxAssistantMessage('one')] });
+  const compact = async () => {
+    const from = events.length;
+    let error = '';
+    await session.compact().catch((failed: Error) => { error = failed.message; });
+    // The event comes before compact() settles.
+    return { error, events: events.slice(from).flatMap(event => event.type === 'compaction_start' ? [event.reason] : event.type === 'compaction_end' ? [[event.aborted, event.errorMessage, !!event.result]] : []) };
+  };
+  await session.submit(prompt('p'));
+  await until(settled);
+  assert.deepEqual(await compact(), { error: 'Nothing to compact (session too small)', events: ['manual', [false, 'Compaction failed: Nothing to compact (session too small)', false]] });
+  const from = events.length;
+  faux.setResponses([fauxAssistantMessage('two')]);
+  await session.submit(prompt('q', 'words '.repeat(5000)));
+  await until(settled, from);
+  declines = true;
+  assert.deepEqual(await compact(), { error: 'Compaction cancelled', events: ['manual', [true, undefined, false]] });
+  declines = false;
+  const summary = gate(fauxAssistantMessage('the summary'));
+  faux.setResponses([summary.reply]);
+  const stopped = compact();
+  await summary.entered;
+  await session.abort();
+  assert.deepEqual(await stopped, { error: 'Compaction cancelled', events: ['manual', [true, undefined, false]] });
+  faux.setResponses([fauxAssistantMessage('the summary')]);
+  assert.deepEqual(await compact(), { error: '', events: ['manual', [false, undefined, true]] });
+  assert.deepEqual(await compact(), { error: 'Already compacted', events: ['manual', [false, 'Compaction failed: Already compacted', false]] });
+  assert.deepEqual(notices, []);
+});
+
+test('a stop of a compaction that a reload continued is no error', async t => {
+  const first = gate(fauxAssistantMessage('cut')), second = gate(fauxAssistantMessage('the summary'));
+  const { session, until, faux, reopen } = await sessionFixture(t, { settings: { compaction: { keepRecentTokens: 1 } }, replies: [fauxAssistantMessage('one'), first.reply] });
+  await session.submit(prompt('p'));
+  await until(settled);
+  const compacted = session.compact().catch(() => {});
+  await first.entered;
+  faux.setResponses([second.reply]);
+  const next = await reopen();
+  await compacted;
+  await second.entered;
+  await next.session.abort();
+  const end = await next.until(event => event.type === 'compaction_end');
+  assert.ok(end.type === 'compaction_end' && end.aborted && !end.errorMessage);
+});
+
+test('an automatic compaction with nothing to do gives no event', async t => {
+  let asked = 0;
+  const { session, until, events, notices } = await sessionFixture(t, { replies: [fauxAssistantMessage('one'), fauxAssistantMessage('two')], parts: { idleCompactionDue: async () => { asked++; return true; } } });
+  for (const id of ['p', 'q']) { const from = events.length; await session.submit(prompt(id)); await until(settled, from); }
+  assert.ok(asked);
+  assert.deepEqual(events.filter(({ type }) => type.startsWith('compaction')), []);
+  assert.deepEqual(notices, []);
 });
 
 test('an idle session compacts after the prompt is stored and before its request', async t => {
@@ -1268,6 +1325,7 @@ test('the active tools are of this process, and the prompt text is the one of th
   assert.deepEqual(requests[0]?.tools, ['read']);
   assert.ok(text && requests[0]?.prompt.includes(text));
   assert.equal(events.filter(settled).length, 1);
+  // As in pi, a reload opens the tool of an extension again.
   const next = await reopen();
   assert.deepEqual(next.session.tools.map(({ active }) => active), [true, true]);
   await next.session.submit(prompt('q'));
@@ -1283,6 +1341,36 @@ test('setActiveTools forgets a loaded tool that it leaves out, and keeps the oth
   assert.deepEqual((await session.harness.snapshot(AgentDoc, root.id, BACKGROUND_CONTEXT))?.modelTools, { remove: ['x'], add: ['two'] });
   assert.deepEqual(session.tools.flatMap(({ name, active, deferred }) => deferred ? [[name, active]] : []), [['one', false], ['two', true]]);
   assert.deepEqual((await reopen()).session.tools.flatMap(({ name, active, deferred }) => deferred ? [[name, active]] : []), [['one', false], ['two', true]]);
+});
+
+test('a reload keeps a built-in tool off and an opened tool open, also for the request that it cut', async t => {
+  const small = (name: string, more: object = {}) => defineExtension({ name, tools: [{ ...defineTool({ name, description: name, parameters: obj({}), execute: async () => ({}) }), ...more }] });
+  const late = [small('found', { deferred: true }), small('quiet', { defaultActive: false })], extensions = [...late];
+  const held = gate(fauxAssistantMessage('cut')), offered: string[][] = [];
+  const look: FauxResponseFactory = ({ messages }) => { offered.push(messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(({ name }) => name) ?? [] : []).toSorted()); return fauxAssistantMessage('done'); };
+  const { session, faux, reopen } = await sessionFixture(t, { extensions, settings: { defaultTools: ['read', 'write'] } });
+  const active = (at: typeof session) => at.tools.flatMap(({ name, active }) => active ? [name] : []);
+  assert.deepEqual(active(session), ['read', 'write']);
+  await session.setActiveTools(['read', 'found', 'quiet']);
+  const text = session.systemPrompt().text;
+  faux.setResponses([held.reply]);
+  await session.submit(prompt('p'));
+  await held.entered;
+  faux.setResponses([look]);
+  const cut = await reopen();
+  await cut.until(settled);
+  assert.deepEqual([active(cut.session), cut.session.systemPrompt().text, offered], [['read', 'found', 'quiet'], text, [['found', 'quiet', 'read']]]);
+  // A tool that is gone opens when it registers, and a new tool is open.
+  extensions.length = 0;
+  const without = await cut.reopen();
+  await without.session.setActiveTools(['read']);
+  extensions.push(...late, small('fresh'));
+  const back = await without.reopen();
+  assert.deepEqual(active(back.session), ['read', 'found', 'quiet', 'fresh']);
+  // A new start has the default set, and forgets the switch.
+  const started = await back.reopen('lost');
+  assert.deepEqual(active(started.session), ['read', 'write', 'fresh']);
+  assert.deepEqual(active((await started.reopen()).session), ['read', 'write', 'fresh']);
 });
 
 test('a real plugin routes a virtual model, adds a message to a prompt and switches a tool off', async t => {
