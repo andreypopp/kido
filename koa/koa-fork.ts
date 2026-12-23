@@ -29,7 +29,11 @@ async function separate(file: string, facts: SessionFacts): Promise<void> {
     for (const { id } of records) await (await host.conversation(id, context))?.abort(context, { background: true });
     for (const { id } of await all<SubmissionRecord, Parameters<typeof storage.scanSubmissions>[2]>(cursor => storage.scanSubmissions({ status: 'queued' }, PAGE, cursor, context))) await host.abortSubmission(id, context);
     const self = await store.conversation(), record = records.find(({ id }) => id === self), current = record && await host.conversation(record.id, context) || root;
-    const named = await current.commit(tx => tx.appendEntry(current.id, customDraft('koa.session', { name: facts.name ?? store.facts().name ?? null }, Date.now())), context);
+    const turn = (await store.items()).findLast(row => row.kind === 'user' || row.kind === 'assistant' || row.starts), at = Date.now();
+    const named = await current.commit(async tx => {
+      if (turn && turn.role !== 'terminal') await tx.appendEntry(current.id, { kind: 'koa.aborted', data: { at } });
+      return tx.appendEntry(current.id, customDraft('koa.session', { name: facts.name ?? store.facts().name ?? null }, at));
+    }, context);
     const fork = await current.fork(named.id, { ownership: { kind: 'ownerless' } }, context);
     await fork.commit(async tx => { (await tx.doc(Self)).conversation = fork.id; }, context);
     await host.close(context);

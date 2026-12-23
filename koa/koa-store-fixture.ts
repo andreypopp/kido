@@ -28,8 +28,8 @@ export async function open(file: string, create?: SessionFacts): Promise<Store> 
 }
 export const dump = async (store: Store) => ({ items: await store.items(), ...await store.topics(), facts: store.facts(), ledger: (await store.ledger()).map(entry => entry.id), custom: (await store.custom()).map(entry => entry.id), imported: await store.importedAgents() });
 
-export async function harness(store: Store, responses: FauxResponseStep[] = [], hold: (context: Context) => Promise<void> = async () => {}) {
-  const faux = fauxProvider(), models = createModels(), registry = createRegistry();
+export async function harness(store: Store, responses: FauxResponseStep[] = [], hold: (context: Context) => Promise<void> = async () => {}, tokensPerSecond?: number) {
+  const faux = fauxProvider({ ...(tokensPerSecond !== undefined && { tokensPerSecond }) }), models = createModels(), registry = createRegistry();
   faux.setResponses(responses); models.setProvider(faux.provider);
   const parameters = { type: 'object', properties: { topic: { type: 'string' }, message: { type: 'string' } }, required: ['topic', 'message'] };
   registry.install(defineExtension({ name: 'test', tools: [
@@ -42,7 +42,7 @@ export async function harness(store: Store, responses: FauxResponseStep[] = [], 
     defineTool({ name: 'work', description: 'work', parameters: { type: 'object', properties: {} }, async execute() { throw Error('failed work'); } }),
     defineTool({ name: 'hold', description: 'hold', parameters: { type: 'object', properties: {} }, async execute(_args, _api, context) { await hold(context); return { output: [{ type: 'text', text: 'held' }] }; } }),
   ] }));
-  const host = await Harness.open(store.storage, { models, registry }, context);
+  const host = await Harness.open(store.storage, { models, registry, settings: { retry: { baseDelayMs: 1 }, progress: { partialIntervalMs: 1, persistWithinMs: 1 } } }, context);
   const first = await host.root(context, { agent: { model: { provider: 'faux', modelId: 'faux-1' } } }), self = await store.conversation();
   const record = (await store.storage.scanConversations({}, 100, undefined, context)).items.find(record => record.id === self);
   const root = record ? await host.conversation(record.id, context) : first;
@@ -69,3 +69,13 @@ export async function sameAsNewBuild(file: string, live: Awaited<ReturnType<type
 
 export const topic = (id: string, change: JsonValue, at = 1): EntryDraft => customDraft('koa.topic', { topic: id, change }, at);
 export const post = (id: string, message: string, to = A) => fauxToolCall('post_message', { topic: to, message }, { id });
+// Calls the action in the commit that stores a part of a streamed answer with this text.
+export function atPartial(text: string, action: () => void): void {
+  const { exec } = DatabaseSync.prototype;
+  DatabaseSync.prototype.exec = function (sql) {
+    exec.call(this, sql);
+    if (sql !== 'COMMIT' || !this.prepare("SELECT 1 FROM document_revisions WHERE content LIKE '%' || ? || '%' LIMIT 1").get(text)) return;
+    DatabaseSync.prototype.exec = exec;
+    action();
+  };
+}
