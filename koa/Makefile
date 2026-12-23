@@ -3,7 +3,8 @@ OUT ?= ../build/koa
 PREFIX ?= $(HOME)/.local
 KOAPP := ../webview/app/bin/koapp
 NAME := $(shell sed -n 's/^  "name": "\(.*\)",$$/\1/p' package.json)
-EXTERNAL := $(shell sed -n '/^  "dependencies"/,/}/s/^    "\(.*\)": .*/--ko-external=\1/p' package.json)
+# koa imports no module of the memory, and koapp cannot resolve it: the package has no main entry.
+EXTERNAL := $(shell sed -n '/^  "dependencies"/,/}/{/"pi-observational-memory"/!s/^    "\(.*\)": .*/--ko-external=\1/p;}' package.json)
 SHARED := --ko-shared=XDG_CONFIG_HOME,XDG_STATE_HOME,XDG_CACHE_HOME,HOME,PI_OFFLINE --ko-host-file=koa-sdk.ts --ko-host-file=koa-supervise.ts
 
 DEPS := node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json ../webview/app/node_modules/.package-lock.json
@@ -46,7 +47,7 @@ koapp-schema: deps
 	@$(KOAPP) schema page/page.ts $(SHARED) $(EXTERNAL)
 
 node_modules/.package-lock.json: package-lock.json package.json
-	npm ci --silent
+	npm ci --allow-git=root --silent
 	@touch $@
 
 ../webview/ui/node_modules/.package-lock.json: ../webview/ui/package-lock.json ../webview/ui/package.json

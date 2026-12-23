@@ -6,6 +6,7 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { createTree, hostFacts, type Agent, type Kit, type RootStart, type Tree, type TreeOptions } from './koa-agents.ts';
 import { resolveTrust } from './koa-context.ts';
+import { fixtureSettings } from './koa-fake-provider.ts';
 import { endRuns } from './koa-run-fixture.ts';
 import type { Input, Session, SessionEvent } from './koa-contract.ts';
 import { createHostEnv, openEnv, runtimePrompt, shellRun } from './koa-env.ts';
@@ -64,7 +65,7 @@ export async function treeFixture(t: { after(hook: () => unknown): void }, { ans
   const trees: Tree[] = [];
   t.after(async () => { await Promise.all(trees.map(tree => tree.close('quit'))); if (!given) await endRuns(dir); await rm(dir, { recursive: true, force: true }); });
   await mkdir(dirs.config, { recursive: true });
-  await writeFile(join(dirs.config, 'settings.json'), JSON.stringify({ retry: { baseDelayMs: 1 }, koa: { topics: { model: 'off' } }, ...settings }));
+  await writeFile(join(dirs.config, 'settings.json'), JSON.stringify(fixtureSettings({ retry: { baseDelayMs: 1 }, koa: { topics: { model: 'off' } }, ...settings })));
   const faux = createFauxCore(tokensPerSecond ? { tokensPerSecond } : {}), library = await loadSdk(), said: string[] = [];
   faux.setResponses(Array.from({ length: 200 }, () => async (context: Context, call?: { signal?: AbortSignal }) => {
     const cut = new Promise<string>(resolve => { if (!deaf) call?.signal?.addEventListener('abort', () => { resolve('cut'); }, { once: true }); });
@@ -90,7 +91,8 @@ export async function treeFixture(t: { after(hook: () => unknown): void }, { ans
       jobOutput() {}, jobChanged() {}, editors: () => [], pageAsked: () => undefined, commands: { holds: () => [], settled: async () => {}, cancel: async () => {} }, beforeStop() {}, changed() {}, shutdown() {}, reload: async () => {}, resumed() {}, closeRoot: () => 'ack', ...options,
     });
     trees.push(tree);
-    return { tree, ...await tree.start(selection, cwd) };
+    const { continued, notices } = await tree.start(selection, cwd);
+    return { tree, continued, notices: notices.map(({ text }) => text), levels: notices.map(({ level }) => level) };
   };
   return { dir, dirs, said, kit, start, trees };
 }

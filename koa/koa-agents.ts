@@ -9,7 +9,7 @@ import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { SessionStartEvent } from '@earendil-works/pi-coding-agent';
 import { defineTool, hook, section, ToolTask, type Extension } from '@earendil-works/pi-durable';
 import type { AttachRun, Bound, CloseReason, Command, Dirs, Drain, ForkSession, HostActions, ImportSession, Installed, ListSessions, LoadMcp, LoadPlugins, MovableTree, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, Session, SessionFacts, StartRun, Store } from './koa-contract.ts';
-import { koaDirs, programName, type Sdk } from './koa-sdk.ts';
+import { koaDirs, koaSettings, programName, type Sdk } from './koa-sdk.ts';
 import { agentExtension, gitCommonDir, writeEdge, type AgentPart } from './koa-agent.ts';
 import { createJobs, endSessionRuns, QUIT_KILL_MS, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
 import { openInbox, type Inbox } from './koa-inbox.ts';
@@ -124,12 +124,14 @@ export type Tree = MovableTree & {
   all(): Agent[]; resolveView(id: string): ResolvedView | undefined;
   problems(): readonly Problem[];
   changed(): void; retry(agent: Agent): Promise<void>; stop(agent: Agent, cause: AgentEnd): Promise<string>;
-  start(selection: RootStart, cwd: string | undefined): Promise<{ continued: string[]; notices: string[] }>;
+  start(selection: RootStart, cwd: string | undefined): Promise<{ continued: string[]; notices: Notice[] }>;
   newSession(): Promise<{ cancelled: boolean }>; switchSession(file: string): Promise<{ cancelled: boolean }>;
   openInbox(): void; exit(): void;
 };
 
 export type RootStart = { type: 'session'; file: string } | { type: 'fork'; file: string; id?: string } | { type: 'import'; file: string } | { type: 'continue' } | { type: 'new'; id?: string };
+
+type Notice = { text: string; level: 'info' | 'warning' };
 
 export type TreeOptions = {
   kit: Kit;
@@ -183,17 +185,16 @@ export const missingDirectory = (cwd: string, file: string | undefined): string 
 
 export function createTree(options: TreeOptions): Tree {
   const { kit, facts, dirs, sessionDirectory } = options, { library } = kit;
-  const notices: string[] = [];
-  const note = (line: string): void => { if (!notices.includes(line)) notices.push(line); };
-  const showNotices = (): void => { for (const line of notices.splice(0)) root.view.hooks.notify(line, 'warning'); };
+  const notices: Notice[] = [];
+  const note = (text: string, level: Notice['level'] = 'warning'): void => { if (!notices.some(known => known.text === text)) notices.push({ text, level }); };
+  const showNotices = (): void => { for (const { text, level } of notices.splice(0)) root.view.hooks.notify(text, level); };
   const settingsOf = (cwd: string, trusted: boolean) => {
     const settings = library.settings({ dirs, cwd, trusted });
     for (const { scope, error } of settings.drainErrors()) note(`settings (${scope}): ${errorText(error)}`);
     return settings;
   };
   const smallModel = (): Small | undefined => {
-    const global: unknown = settingsOf(facts.cwd, false).getGlobalSettings(), koa = isRecord(global) && isRecord(global.koa) ? global.koa : undefined;
-    const configured: unknown = koa && isRecord(koa.topics) ? koa.topics.model : undefined, modelName = configured === undefined ? 'openai-codex/gpt-6-luna' : configured;
+    const { topics } = koaSettings(settingsOf(facts.cwd, false)), configured: unknown = isRecord(topics) ? topics.model : undefined, modelName = configured === undefined ? 'openai-codex/gpt-6-luna' : configured;
     if (modelName === 'off') return undefined;
     const parts = typeof modelName === 'string' ? /^([^/]+)\/(.+)$/.exec(modelName) : null;
     return { async complete(context, signal) {
@@ -404,7 +405,7 @@ export function createTree(options: TreeOptions): Tree {
       const key = JSON.stringify([cwd, trusted]), known = plugins.has(key), loaded = await untilStopped(once(plugins, key, () => kit.loadPlugins({ dirs, cwd, trusted })));
       if (known) await untilStopped(loaded.models.refresh({ allowNetwork: false }));
       const problems = loaded.problems.map(({ path, message }) => path ? `${path}: ${message}` : message), modelsError = loaded.models.getError();
-      if (!agent.parent) { if (modelsError) note(`models.json error: ${modelsError}`); problems.forEach(note); }
+      if (!agent.parent) { if (modelsError) note(`models.json error: ${modelsError}`); for (const problem of problems) note(problem); for (const notice of loaded.notices) note(notice, 'info'); }
       const settings = settingsOf(cwd, trusted);
       loadedPlugins.add(loaded);
       Object.assign(agent, { trusted });
@@ -612,7 +613,7 @@ export function createTree(options: TreeOptions): Tree {
       const agent = await place(parent, { id, name: row.name, cwd: row.cwd, model: row.model || undefined, override: false, runtime: row.runtime, topic: undefined, mode: { kind: 'continue', file: row.file } });
       if ('error' in agent) {
         if (ended || agent.error === STOPPING) return { agents: [], continued: [], after: [] };
-        notices.push(failedText(parent, row.name, agent.error));
+        note(failedText(parent, row.name, agent.error));
         return { agents: [], continued: [], after: [tellFailed(parent, { id, name: row.name }, agent.error)] };
       }
       const below = await reopenChildren(agent), works = !stays(agent) && (row.owes || agent.session?.working || !!agent.session?.queued.some(({ id }) => !agent.old.includes(id)));
@@ -752,11 +753,11 @@ export function createTree(options: TreeOptions): Tree {
         const copy = (await saved()).find(({ imported }) => imported && imported.session === session);
         if (copy?.imported) {
           const store = await openStore(copy.file), { at } = copy.imported, newer = (await stat(source)).mtimeMs > at;
-          notices.push(`This session was imported on ${new Date(at).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' })}. Opened that copy: ${copy.file}${newer ? '\nThe old file has changed since then; its newer messages are not in the copy. To import it again, delete the copy first.' : ''}`);
+          note(`This session was imported on ${new Date(at).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' })}. Opened that copy: ${copy.file}${newer ? '\nThe old file has changed since then; its newer messages are not in the copy. To import it again, delete the copy first.' : ''}`);
           return store;
         }
         const id = randomUUID(), target = newFile(id), { left } = await kit.importSession({ source, target, id });
-        if (left.length) notices.push(`Some parts of the file were not imported: ${left.map(notImported).join(', ')}.`);
+        if (left.length) note(`Some parts of the file were not imported: ${left.map(notImported).join(', ')}.`);
         return openStore(target);
       }
     }
@@ -767,7 +768,7 @@ export function createTree(options: TreeOptions): Tree {
     if (first && !options.reloaded && options.name !== undefined) await session.setName(options.name.trim());
     if (mcp) {
       await untilStopped(mcp.loaded);
-      for (const { path, message } of mcp.value?.problems ?? []) notices.push(path ? `${path}: ${message}` : message);
+      for (const { path, message } of mcp.value?.problems ?? []) note(path ? `${path}: ${message}` : message);
     }
     const { agents, continued, after } = await reopenChildren(root);
     running();

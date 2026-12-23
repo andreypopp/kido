@@ -21,6 +21,7 @@ async function open(t: TestContext, code: string, plan: { model?: string; files?
   const dir = await mkdtemp('/tmp/koa-plugins-'), dirs = koaDirs({}, dir);
   Object.assign(process.env, xdgEnv(dir));
   await mkdir(join(dirs.config, 'extensions'), { recursive: true });
+  await writeFile(join(dirs.config, 'settings.json'), '{"koa":{"memory":false}}');
   await writeFile(join(dirs.config, 'extensions/one.ts'), `const seen = globalThis.koaPluginsTest;\nexport default pi => {${code}};`);
   for (const [name, text] of Object.entries(plan.files ?? {})) { await mkdir(join(dir, name, '..'), { recursive: true }); await writeFile(join(dir, name), text); }
   const { loadPlugins } = await import('./koa-extensions.ts'), { loadContext } = await import('./koa-context.ts'), { loadSdk } = await import('./koa-sdk.ts');

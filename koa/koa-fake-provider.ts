@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { isRecord } from "./text.ts";
 
 const providerName = "fake";
 const modelId = "fake-model";
@@ -108,6 +109,9 @@ export async function startProvider(script: Reply[], deadlineMs = 10000, accepte
 // The directories of koaDirs() below dir.
 export const xdgEnv = (dir: string): Record<'XDG_CONFIG_HOME' | 'XDG_STATE_HOME' | 'XDG_CACHE_HOME', string> => ({ XDG_CONFIG_HOME: join(dir, '.config'), XDG_STATE_HOME: join(dir, '.local/state'), XDG_CACHE_HOME: join(dir, '.cache') });
 
+// Without the memory of koa, unless the test names it: its commands and its requests are not in the script of a test.
+export const fixtureSettings = (settings: object): object => ({ ...settings, koa: { memory: false, ...('koa' in settings && isRecord(settings.koa) ? settings.koa : {}) } });
+
 export async function writeAgentDir(dir: string, baseUrl: string, settings: object = {}, models: Model[] = [{ provider: providerName, id: modelId, name: "Fake model" }]) {
   await mkdir(dir, { recursive: true });
   const grouped = new Map<string, object[]>();
@@ -118,7 +122,7 @@ export async function writeAgentDir(dir: string, baseUrl: string, settings: obje
   const providers = Object.fromEntries([...grouped].map(([name, models]) => [name, { baseUrl, api: "openai-completions", apiKey, compat: { supportsDeveloperRole: false }, models }]));
   const first = models[0];
   await writeFile(join(dir, "models.json"), JSON.stringify({ providers }));
-  await writeFile(join(dir, "settings.json"), JSON.stringify({ defaultProvider: first?.provider, defaultModel: first?.id, quietStartup: true, ...settings }));
+  await writeFile(join(dir, "settings.json"), JSON.stringify({ defaultProvider: first?.provider, defaultModel: first?.id, quietStartup: true, ...fixtureSettings(settings) }));
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

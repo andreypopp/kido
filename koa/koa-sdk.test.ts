@@ -8,11 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { hostFacts } from './koa-agents.ts';
 import { loadPlugins } from './koa-extensions.ts';
 import { koaDirs, loadSdk, piCommand } from './koa-sdk.ts';
-import { xdgEnv } from './koa-fake-provider.ts';
+import { fixtureSettings, xdgEnv } from './koa-fake-provider.ts';
 
 const home = mkdtempSync('/tmp/koa-sdk-');
 process.on('exit', () => rmSync(home, { recursive: true, force: true }));
 Object.assign(process.env, xdgEnv(home));
+const { config } = koaDirs(process.env, home);
+await mkdir(config, { recursive: true });
+await writeFile(join(config, 'settings.json'), JSON.stringify(fixtureSettings({})));
 
 test('the sdk is the pi of koa\'s node_modules and its loader loads an extension', async t => {
   const dir = await mkdtemp('/tmp/koa-sdk-');

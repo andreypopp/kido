@@ -6,6 +6,8 @@ export default ({ production }: { production: boolean }) => ({
   ignoreExportsUsedInFile: production,
   // unlisted: the page takes react from webview/ui through the paths of tsconfig.json. binaries: a test runs make.
   exclude: ['unlisted', 'binaries'],
+  // koa finds it by its path, and pi's loader imports it.
+  ignoreDependencies: ['pi-observational-memory'],
   // koapp schema puts the types that a server module exports into openapi.json, for a client that is not the page.
   ignoreIssues: { 'koa-api.ts': ['types'] },
 });

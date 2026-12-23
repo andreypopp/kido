@@ -119,27 +119,30 @@ ships this tree prebuilt, so an installed host runs no npm. The
 bundle is unminified for WebKit inspection and is not committed.
 
 The "dependencies" of `koa/package.json` stay outside the bundle
-(`--ko-external`, `EXTERNAL` in `koa/Makefile`), so the program and
-the extensions that it loads share one copy of each package. The
+(`--ko-external`, `EXTERNAL` in `koa/Makefile`), so the program and the
+extensions that it loads share one copy of each package. The
 "devDependencies" are the tools and the packages that the bundles
-contain. `koa/scripts/packages.ts` makes `build/koa/node_modules/`
-with `npm ci --omit=dev` and removes what the program does not load:
-source maps, types, tests, documents and esbuild. It keeps the
-licences, and pi's `README.md`, `docs/` and `examples/`, because the
-system prompt names them. Then esbuild joins the modules of
-`@earendil-works` and `typebox` into the chunks of
+contain. The memory is a dependency that is not in `EXTERNAL`: no module
+of koa imports it, and koapp cannot resolve a package without a main
+entry. koa finds it beside pi. `koa/scripts/packages.ts` makes
+`build/koa/node_modules/` with `npm ci --omit=dev` and removes what the
+program does not load: source maps, types, tests, documents and esbuild.
+It keeps the licences, pi's `README.md`, `docs/` and `examples/`,
+because the system prompt names them, and the `dist/` of the memory,
+which is TypeScript that pi's loader loads. Then esbuild joins the
+modules of `@earendil-works` and `typebox` into the chunks of
 `node_modules/.koa/`, because the load of pi's 1580 single files took
-most of the start. Each entry file of a package becomes a re-export
-of its chunk, so koa, pi and an extension share one copy of a module.
-The other files stay for the code that finds a file beside itself: a
-joined module keeps the `import.meta.url` of its own file. A file
-that koa or a package loads by its path, and not by an export, must
-be in the list `loaded` of the script; else it brings a second copy,
-and `koa/koa-build.test.ts` fails. The result has about 85 MB. The step runs
+most of the start. Each entry file of a package becomes a re-export of
+its chunk, so koa, pi and an extension share one copy of a module. The
+other files stay for the code that finds a file beside itself: a joined
+module keeps the `import.meta.url` of its own file. A file that koa or a
+package loads by its path, and not by an export, must be in the list
+`loaded` of the script; else it brings a second copy, and
+`koa/koa-build.test.ts` fails. The result has about 85 MB. The step runs
 again only when the lockfile or the script changes. A test of
 `koa/koa-build.test.ts` starts `koa/testdata/packages-probe.ts` in an
-installed tree under `/tmp`; add a call there for a package that
-starts a worker or loads a file by path.
+installed tree under `/tmp`; add a call there for a package that starts
+a worker or loads a file by path.
 
 `make -C koa install` installs the build under `PREFIX`, default
 `~/.local` (design-koa.md, "Reload, restart and failure"). A test
@@ -184,6 +187,17 @@ environment does not select the preview.
 
 Use a private ko server under `/tmp` for integration work. Do not
 stop or change the live server that runs the developer's pane.
+
+**The memory** is a git dependency with the hash of a commit of the
+branch `durable` of `andreypopp/pi-observational-memory`, because no npm
+release has the entry for koa. Its `dist/` is in git, so build it there
+and commit it before you move the hash. npm 12 refuses a git dependency
+unless the command has `--allow-git=root`, so each `npm ci` of koa has
+it. To try a local copy, run `npm install --no-save --allow-git=root
+PATH` in `koa/` and start koa from source; `npm ci` brings the pinned
+one back. The shared fixtures of the tests set `koa.memory: false`, so a
+scripted model gets no request of the memory; a test of the memory turns
+it on.
 
 ## Checks
 
@@ -311,8 +325,8 @@ tokens and the cost at the end.
   copy would end the login of the user.
 - The Claude Code child writes the transcript of each conversation to
   `~/.claude/projects`, and the check does not remove it.
-- It expects the packages `~/Workspace/pi-infer-questions` and
-  `~/Workspace/om-durable`, the latter built.
+- It expects the package `~/Workspace/pi-infer-questions`. The memory is
+  koa's own.
 
 ## Replay scenarios and snapshots
 

@@ -485,8 +485,8 @@ events. An extension that asks for something that koa does not have gets
   extension can change neither. It can give the summary.
 - `getBranch()` gives a list and not the whole session: `koa.edge` for a
   subagent, all entries of extensions, and the newest messages.
-- koa installs no package. A package that the settings name and that is
-  not there gives a notice.
+- koa installs no package at a start. A package that the settings name
+  and that is not there gives a notice.
 
 **Provider signals** (`koa/koa-bridge.ts`). Durable aborts the signal of
 a request when the phase of the request ends. pi-claude-bridge reads an
@@ -495,11 +495,28 @@ would start a new child and lose the cache. koa gives a provider one
 signal for each run: an abort passes through only while a request
 streams, and the end of the run ends the signal.
 
-**The memory** is an extension of another form. A package can name a file
-in `"koa": { "extensions": [...] }` of its `package.json`. koa takes its
-default export as `Memory` (`koa/koa-contract.ts`), passes durable's API
-to it as an argument, because a package outside koa's tree cannot import
-durable, and does not load the pi extension of that package. The memory
+**The memory** (pi-observational-memory) is a part of koa: an exact
+commit in `koa/package.json`, loaded from koa's own `node_modules`. Its
+settings stay under `observational-memory` in `settings.json`, and
+`koa.memory: false` in the user's settings turns it off. A project cannot
+turn it off.
+
+- A source of the settings that names the memory too is skipped, so
+  there are never two copies. The root shows one line that names it and,
+  for a package of the user's settings, the command that removes it. A
+  fork with another package name and no entry for koa is not known as
+  the memory; it needs `koa.memory: false`. The line is a notice of
+  `Plugins` and not a problem, because a new problem makes a `/reload`
+  refuse the new host.
+- It is an extension of another form. A package can name a file in
+  `"koa": { "extensions": [...] }` of its `package.json`. koa takes its
+  default export as `Memory` (`koa/koa-contract.ts`) and does not load
+  the pi extension of that package. koa passes durable's API to it as an
+  argument, because a package outside koa's tree cannot import durable.
+  A package of the settings with another name and such an entry replaces
+  koa's memory.
+
+The memory
 reads its records with `ledger`, writes them with `append`, and gives a
 compaction its summary with no model call. `backgroundTokens` is 0:
 durable's background compaction would start before the memory's own

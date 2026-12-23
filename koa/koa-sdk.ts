@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { ToolResultMessage } from '@earendil-works/pi-ai';
 import type { Dirs } from './koa-contract.ts';
+import { isRecord } from './text.ts';
 import pkg from './package.json' with { type: 'json' };
 
 type ModelRuntime = import('@earendil-works/pi-coding-agent').ModelRuntime;
@@ -62,6 +63,12 @@ export const shellCommand = (...words: string[]): string => words.map(quoted).jo
 export const piCommand = ({ config }: Dirs, ...args: string[]): string => shellCommand('pi', '--agent-dir', config, ...args);
 
 const offline = (): boolean => /^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? '');
+
+// koa's own part of the user's settings. A project cannot set it.
+export function koaSettings(settings: SettingsManager): Record<string, unknown> {
+  const global: unknown = settings.getGlobalSettings();
+  return isRecord(global) && isRecord(global.koa) ? global.koa : {};
+}
 
 export async function loadSdk(): Promise<Sdk> {
   if (process.env.PI_OFFLINE) process.env.PI_SKIP_VERSION_CHECK = "1";

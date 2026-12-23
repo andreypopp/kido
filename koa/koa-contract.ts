@@ -144,7 +144,8 @@ export type Installed = {
 };
 export type Plugins = {
   readonly models: ModelRuntime; readonly problems: readonly Problem[];
-  readonly memory: Memory | undefined;                  // the default export that a package names in "koa": { "extensions": [...] }
+  readonly notices: readonly string[];                  // for the user of the root, as information; unlike problems they do not stop a reload
+  readonly memory: Memory | undefined;                  // the default export that a package names in "koa": { "extensions": [...] }: of a package of the settings, else of koa's own memory, which "koa": { "memory": false } in the user's settings turns off
   readonly mcpServers: { list(): readonly { name: string; config: McpServerConfig; extensionPath: string }[]; onChange(listener: () => void): () => void;
     onCall(start: (tool: string, signal?: AbortSignal) => Promise<void>): () => void };   // LoadMcp gives start; a plugin's executeTool() awaits it, so that a server which was never listed connects first
   bind(plan: { id: string; cwd: string; parent?: string; ui: Dialogs; session(): Session; host?: HostActions }): Bound;   // before Harness.open(); session() is called from start() on

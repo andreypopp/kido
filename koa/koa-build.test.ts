@@ -109,7 +109,8 @@ if (isMainThread) registerHooks({ load(url, context, next) {
   if (/\\/(@earendil-works|typebox)\\//.test(url) && !String(loaded.source).startsWith('export * from')) console.log('a second copy: ' + url.split('node_modules/').slice(1).join());
   return loaded;
 } });`);
-  assert.equal((await run(process.execPath, ['--import', watch, probe, dir], { env, cwd: dir })).stdout, 'extension:tool codemode:42 mcp:function images:16x16,16x16 workers:2\n');
+  assert.equal((await run(process.execPath, ['--import', watch, probe, dir], { env, cwd: dir })).stdout, 'extension:tool codemode:42 mcp:function images:16x16,16x16 workers:2 memory:function bridge:function,function,function\n');
+  await access(join(await realpath(join(dir, 'share', programName)), '../node_modules/pi-observational-memory/LICENSE'));
 });
 test('React and the shared UI stay within the page budget', async () => {
   const typescript = await import('typescript/unstable/sync');

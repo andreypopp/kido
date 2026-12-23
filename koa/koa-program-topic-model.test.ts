@@ -73,7 +73,7 @@ test('/reload applies a changed koa.topics.model to the next topic name', async 
   const app = await realFixture(t, { models: [{ provider: 'fake', id: 'fake-model' }, { provider: 'fake', id: 'small' }, { provider: 'fake', id: 'small2' }], settings: { koa: { topics: { model: 'fake/small' } } }, setup: async ({ config }) => { settings = join(config, 'settings.json'); }, replies: [...posted(A, 'A'), ...posted(B, 'B'), { model: 'small', when: 'Alpha context', text: 'Alpha named' }, { model: 'small2', when: 'Beta context', text: 'Beta named' }] });
   await finished(app, 'Alpha context', A);
   await pollUntil(() => { const s = state(app); return 'topics' in s && s.topics.some(row => row.id === A && row.name === 'Alpha named'); }, 5000, 'Alpha name');
-  await writeFile(settings, JSON.stringify({ ...JSON.parse(await readFile(settings, 'utf8')), koa: { topics: { model: 'fake/small2' } } }));
+  await writeFile(settings, JSON.stringify({ ...JSON.parse(await readFile(settings, 'utf8')), koa: { memory: false, topics: { model: 'fake/small2' } } }));
   assert.equal((await (await send(app, '/reload', A)).json()).row, false);
   const next = { ...app, ...await app.next() };
   await waitNotice(next, row => row.content.type === 'text' && row.content.text.startsWith('reloaded'));

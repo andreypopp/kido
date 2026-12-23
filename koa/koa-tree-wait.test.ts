@@ -464,6 +464,20 @@ test('a problem that a new session finds shows below its line, and a problem of 
   assert.deepEqual([said[0], said[1]?.startsWith('models.json error: '), said.slice(2)], ['new session', true, ['odd.ts: no such luck']]);
 });
 
+test('a notice of the plugins is information in the root, once for each session, and not in a subagent', async t => {
+  const { said, start, kit } = await treeFixture(t, { answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'the task' }) : 'x' }), faux = kit.loadPlugins;
+  kit.loadPlugins = async plan => ({ ...await faux(plan), notices: ['a line'] });
+  const { tree, notices, levels } = await start({ type: 'new' });
+  assert.deepEqual([notices, levels], [['a line'], ['info']]);
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => children(tree).some(kid => !open(kid).working && kid.view.feed.items().some(({ kind }) => kind === 'assistant')), 'the answer of the subagent');
+  assert.equal(said.includes('a line'), false);
+  const shown: unknown[] = [], { feed } = tree.root.view, { notify } = feed;
+  feed.notify = (message, level, ...rest) => { shown.push([message, level]); return notify(message, level, ...rest); };
+  await tree.newSession();
+  assert.deepEqual(shown, [['new session', 'info'], ['a line', 'info']]);
+});
+
 test('each session reads models.json again and keeps the providers of the plugins', async t => {
   const { dirs, said, start } = await treeFixture(t, { answer: () => 'x' }), { tree } = await start({ type: 'new' }), first = open(tree.root).model;
   const file = join(dirs.config, 'models.json'), late = () => open(tree.root).models.getModel('late', 'm')?.name;

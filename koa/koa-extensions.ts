@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
+import { createRequire } from 'node:module';
 import timers from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -15,13 +16,13 @@ import { cancelled, createAnswers, createSessionEvents, refusedEvents } from './
 import { createPrompt, createRequests } from './koa-extensions-requests.ts';
 import { createTools, type StartServers, type Tools } from './koa-extensions-tools.ts';
 import { registerRouter, routerKey } from './koa-requests.ts';
-import { loadSdk, piCommand, programName, shellCommand, type Sdk } from './koa-sdk.ts';
+import { koaSettings, loadSdk, piCommand, programName, shellCommand, type Sdk } from './koa-sdk.ts';
 import { errorText, isRecord, mintId } from './text.ts';
 
 const SHUTDOWN_MS = 5000, SCOPE_MS = 15_000;
 const SHUTDOWN: Record<Exclude<CloseReason, 'switch'>, 'quit' | 'reload'> = { stop: 'quit', quit: 'quit', reload: 'reload', lost: 'reload' };
 const OWN = new Set(['pi-idle-compact', 'pi-minimalist']);
-const QUESTIONS = '@andreypopp/pi-infer-questions';
+const QUESTIONS = '@andreypopp/pi-infer-questions', MEMORY = 'pi-observational-memory';
 
 const runs = createRuns();
 const sources = new Map<string, Promise<Source | Problem>>();
@@ -32,6 +33,12 @@ function manifest(directory: string): Record<string, unknown> | undefined {
   const file = join(directory, 'package.json');
   const parsed: unknown = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined;
   return isRecord(parsed) ? parsed : undefined;
+}
+
+// The entries of a package for koa, or undefined.
+function koaEntries(directory: string): string[] | undefined {
+  const koa = manifest(directory)?.koa;
+  return isRecord(koa) && Array.isArray(koa.extensions) ? koa.extensions.map(entry => join(directory, String(entry))) : undefined;
 }
 
 function packageOf(path: string): { name: string; version: string } | undefined {
@@ -120,31 +127,41 @@ async function loadSource(sdk: Sdk, path: string, { dirs, cwd }: Pick<Parameters
 const toInstall = (dirs: Dirs, { source, scope }: { source: string; scope: 'user' | 'project' }): string =>
   /^(?:npm|git|https?|ssh):/.test(source) ? ` To install it: ${scope === 'project' ? piCommand(dirs, 'install', '-l', source) : shellCommand(programName, 'install', source)}` : '';
 
-async function loadSources(sdk: Sdk, plan: Parameters<LoadPlugins>[0]): Promise<{ loaded: Source[]; durable: string[]; problems: Problem[] }> {
-  const { dirs, cwd } = plan, problems: Problem[] = [], paths: string[] = [], durable = new Set<string>();
-  const manager = new sdk.pi.DefaultPackageManager({ cwd, agentDir: dirs.config, settingsManager: sdk.settings(plan), builtinExtensions: ['llama.cpp'] });
+// For a source that is not installed, so it has no package.json that gives the name.
+const namesMemory = (source: string): boolean => /^npm:pi-observational-memory(@|$)|^(git|https?|ssh):.*[/:]pi-observational-memory(\.git)?\/?([@#]|$)/.test(source);
+const skipped = (what: string): string => `The memory is a part of koa, so koa does not load ${what}.`;
+const skippedPackage = ({ source, scope }: { source: string; scope: string }): string => scope === 'project' ? skipped(`${source} of the settings of this project`)
+  : `${skipped(`${source} of your settings`)} To remove it: ${shellCommand(programName, 'remove', source)}`;
+
+async function loadSources(sdk: Sdk, plan: Parameters<LoadPlugins>[0]): Promise<{ loaded: Source[]; durable: string[]; problems: Problem[]; notices: string[] }> {
+  const { dirs, cwd } = plan, settings = sdk.settings(plan), problems: Problem[] = [], paths: string[] = [], durable = new Set<string>(), notices = new Set<string>();
+  const manager = new sdk.pi.DefaultPackageManager({ cwd, agentDir: dirs.config, settingsManager: settings, builtinExtensions: ['llama.cpp'] });
   // The other built-in extensions of pi are in durable or in koa-mcp.ts.
   const llama: unknown = sdk.builtInExtensions.find(({ name }) => name === 'llama.cpp');
   // pi does not ask about a local path, or about any package with PI_OFFLINE.
   const configured = manager.listConfiguredPackages(), absent = configured.filter(({ installedPath }) => !installedPath);
-  for (const found of absent) problems.push({ path: found.source, message: `The package ${found.source} that the settings name is not installed. koa does not load it.${toInstall(dirs, found)}` });
+  for (const found of absent) if (namesMemory(found.source)) notices.add(skippedPackage(found)); else problems.push({ path: found.source, message: `The package ${found.source} that the settings name is not installed. koa does not load it.${toInstall(dirs, found)}` });
   const { extensions } = await manager.resolve(async source => {
     const found = configured.find(one => one.source === source);
-    if (!absent.some(one => one.source === source)) problems.push({ path: source, message: `The version of ${source} that the settings name is not installed. koa does not load it.${found ? toInstall(dirs, found) : ''}` });
+    if (found && namesMemory(source)) notices.add(skippedPackage(found));
+    else if (!absent.some(one => one.source === source)) problems.push({ path: source, message: `The version of ${source} that the settings name is not installed. koa does not load it.${found ? toInstall(dirs, found) : ''}` });
     return 'skip';
   });
   // With PI_OFFLINE, pi loads another version than the one that the settings name, and does not say so.
   if (sdk.offline()) for (const found of configured) {
     const { source, installedPath } = found, wanted = /^npm:@?[^@]+@(\d[\w.+-]*)$/.exec(source)?.[1], version = installedPath && manifest(installedPath)?.version;
-    if (wanted && version && version !== wanted) problems.push({ path: source, message: `The settings name ${source}, but version ${version} is installed. koa loads that version, because PI_OFFLINE is set.${toInstall(dirs, found)}` });
+    if (!wanted || !version || version === wanted) continue;
+    if (namesMemory(source)) notices.add(skippedPackage(found)); else problems.push({ path: source, message: `The settings name ${source}, but version ${version} is installed. koa loads that version, because PI_OFFLINE is set.${toInstall(dirs, found)}` });
   }
-  for (const { path, enabled, metadata: { packageRoot } } of extensions) {
-    const name = nameOf(path), koa = packageRoot ? manifest(packageRoot)?.koa : undefined;
+  for (const { path, enabled, metadata } of extensions) {
+    const name = nameOf(path), { packageRoot } = metadata, entries = packageRoot ? koaEntries(packageRoot) : undefined;
     if (!enabled || OWN.has(name)) continue;
-    if (packageRoot && isRecord(koa) && Array.isArray(koa.extensions)) for (const entry of koa.extensions) durable.add(join(packageRoot, String(entry)));
-    else if (name === 'pi-observational-memory') problems.push({ path, message: 'pi-observational-memory has no entry for koa in its package.json. koa does not load it.' });
+    if ((packageRoot ? manifest(packageRoot)?.name : name) === MEMORY) notices.add(metadata.origin === 'package' ? skippedPackage(metadata) : skipped(path));
+    else if (entries) for (const entry of entries) durable.add(entry);
     else paths.push(path);
   }
+  // The last one, so that a memory of the settings wins. It is beside pi: koapp runs a checkout from its cache, which has no node_modules.
+  if (koaSettings(settings).memory !== false) for (const entry of koaEntries(dirname(createRequire(join(sdk.pi.getPackageDir(), 'package.json')).resolve(`${MEMORY}/package.json`))) ?? []) durable.add(entry);
   const loaded: Source[] = [];
   for (const path of paths) {
     const pending = sources.get(path) ?? loadSource(sdk, path, plan, path === 'builtin:llama.cpp' && isRecord(llama) && isFunction<ExtensionFactory>(llama.factory) ? llama.factory : undefined);
@@ -152,7 +169,7 @@ async function loadSources(sdk: Sdk, plan: Parameters<LoadPlugins>[0]): Promise<
     const source = await pending;
     if ('template' in source) { loaded.push(source); problems.push(...source.problems); } else problems.push(source);
   }
-  return { loaded, durable: [...durable], problems };
+  return { loaded, durable: [...durable], problems, notices: [...notices] };
 }
 
 export async function userExtensions(sdk: Sdk, plan: { dirs: Dirs; cwd: string }): Promise<PiExtension[]> {
@@ -161,13 +178,14 @@ export async function userExtensions(sdk: Sdk, plan: { dirs: Dirs; cwd: string }
 
 export async function loadPlugins(plan: Parameters<LoadPlugins>[0]): Promise<Plugins> {
   const sdk = await loadSdk(), models = await sdk.modelRuntime(), modelRegistry = new sdk.pi.ModelRegistry(models), settings = sdk.settings(plan);
-  const { loaded, durable, problems } = await loadSources(sdk, plan);
+  const { loaded, durable, problems, notices } = await loadSources(sdk, plan);
   let memory: Memory | undefined;
   for (const path of durable) {
+    if (memory) break;
     try {
       const value = await importDefault(sdk, path, plan.dirs);
       if (!isFunction<Memory>(value)) throw new Error('The file has no default export that is a function.');
-      memory ??= value;
+      memory = value;
     } catch (error) { problems.push({ path, message: `${nameOf(path)}: ${errorText(error)}` }); }
   }
 
@@ -182,7 +200,7 @@ export async function loadPlugins(plan: Parameters<LoadPlugins>[0]): Promise<Plu
   };
 
   return {
-    models, problems, memory,
+    models, problems, notices, memory,
     mcpServers: {
       list: () => listed,
       onChange(listener) { serverListeners.add(listener); return () => { serverListeners.delete(listener); }; },

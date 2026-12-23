@@ -109,13 +109,21 @@ test('a refused /reload or /restart is the answer of the command and no row, wit
   assert.equal(urls(app), 1);
 });
 
-test("/reload starts the installed program", async t => {
+test("/reload starts the installed program, also when the settings name a memory, which gives one line of information", async t => {
   const dir = await copiedBuild(t);
-  const app = await realFixture(t, { replies: [], program: join(dir, "server.js"), setup: saved, env: onPath(dir) });
+  const app = await realFixture(t, { replies: [], program: join(dir, "server.js"), env: onPath(dir), settings: { packages: ['./memory'] }, async setup(paths) {
+    await mkdir(join(paths.config, 'memory'));
+    await writeFile(join(paths.config, 'memory/package.json'), JSON.stringify({ name: 'pi-observational-memory', version: '3.1.4', pi: { extensions: ['./index.ts'] } }));
+    await writeFile(join(paths.config, 'memory/index.ts'), 'throw Error("koa loads it");\n');
+    return saved(paths);
+  } });
   const server = join(dir, 'server.js');
   await writeFile(server, `${await readFile(server, 'utf8')}\nprocess.stderr.write('installed later\\n');\n`);
   assert.equal((await reload(app)).status, 200);
-  await waitNotice(await app.next(), note("reloaded"));
+  const next = await app.next();
+  await waitNotice(next, note("reloaded"));
+  await waitNotice(next, ({ content }) => content.type === 'text' && content.text.startsWith('The memory is a part of koa'));
+  assert.deepEqual((await allNotices(next)).flatMap(({ level, content }) => content.type === 'text' && content.text !== 'reloaded' ? [[level, content.text]] : []), [[undefined, 'The memory is a part of koa, so koa does not load ./memory of your settings. To remove it: koa-durable remove ./memory']]);
   assert.match(app.stderr(), /installed later/);
 });
 
@@ -252,9 +260,11 @@ async function checkout(t: TestContext) {
 
 const externals = () => execFileSync('make', ['-s', '--no-print-directory', 'run-flags'], { cwd: import.meta.dirname, encoding: 'utf8' }).trim().split(' ');
 
-test('watch restarts koa on the current session after a server edit', async t => {
+test('koapp runs a checkout with the memory of koa, and watch restarts it on the current session after a server edit', async t => {
   const { source, program, cache, scope } = await checkout(t);
-  const app = await realFixture(scope, { replies: [{ text: 'watch response' }], program: [...program, '--ko-watch', ...externals()], env: { XDG_CACHE_HOME: cache } });
+  const app = await realFixture(scope, { replies: [{ text: 'watch response' }], settings: { koa: { memory: true, topics: { model: 'off' } } }, program: [...program, '--ko-watch', ...externals()], env: { XDG_CACHE_HOME: cache } });
+  const { options } = await (await app.call('complete', { text: '/om:', pos: 4 })).json();
+  assert.ok(options.some(({ label }: { label: string }) => label.includes('om:status')), JSON.stringify(options));
   const cursor = app.count();
   assert.equal((await app.call('prompt', { text: 'save this session', mode: 'prompt', attachments: [] })).status, 200);
   const active = await app.until(ofType('state', record => !!record.turn), cursor);

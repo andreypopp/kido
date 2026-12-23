@@ -1,4 +1,4 @@
-import { access, readdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -9,6 +9,7 @@ import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
+import { loadPlugins } from '../koa-extensions.ts';
 import { loadSdk } from '../koa-sdk.ts';
 import { openStore } from '../koa-store.ts';
 
@@ -26,6 +27,20 @@ import '@earendil-works/pi-tui';
 export default (pi: any) => { pi.registerTool(defineTool({ name: 'tool', label: 'tool', description: 'x', parameters: Type.Object({}), execute: async () => ({ content: [], details: {} }) })); };`);
 const { extensions, errors } = await sdk.loader.loadExtensions([file], dir, sdk.pi.createEventBus(), sdk.loader.createExtensionRuntime());
 if (errors.length) throw Error(JSON.stringify(errors));
+
+// A package with the shape of pi-claude-bridge.
+const bridge = join(sdk.dirs.config, 'npm/node_modules/bridge');
+await mkdir(join(bridge, 'src'), { recursive: true });
+await writeFile(join(sdk.dirs.config, 'settings.json'), JSON.stringify({ packages: ['npm:bridge'] }));
+await writeFile(join(bridge, 'package.json'), JSON.stringify({ name: 'bridge', version: '1.0.0', type: 'module', pi: { extensions: ['./src/index.ts'] } }));
+await writeFile(join(bridge, 'src/index.ts'), `import { calculateCost, createAssistantMessageEventStream, type Model } from '@earendil-works/pi-ai';
+import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { Text } from '@earendil-works/pi-tui';
+import { Type } from 'typebox';
+export default (pi: ExtensionAPI) => { pi.registerProvider('bridge', { api: 'bridge', baseUrl: getAgentDir(), apiKey: 'unused', streamSimple: () => createAssistantMessageEventStream(), models: [{
+  id: 'one', name: [calculateCost, Text, Type.Object].map(value => typeof value).join(), reasoning: false, input: ['text'], contextWindow: 1000, maxTokens: 100, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] }); };`);
+const plugins = await loadPlugins({ dirs: sdk.dirs, cwd: dir, trusted: false });
+if (plugins.problems.length) throw Error(JSON.stringify(plugins.problems));
 
 const faux = fauxProvider(), models = createModels(), registry = createRegistry(), sandbox = new CodemodeSandbox();
 models.setProvider(faux.provider);
@@ -62,4 +77,4 @@ process.on('worker', worker => { workers++; worker.on('error', error => { consol
 const limits = { maxWidth: 16, maxHeight: 16, maxBytes: 100_000 };
 const pi = await sdk.processImage(png(64), 'image/png', { resizeOptions: limits });
 const durable = await (await createNodePhotonImages()).prepare(png(64), 'image/png', limits);
-console.log(`extension:${[...extensions[0].tools.keys()]} codemode:${ran ? 42 : 'failed'} mcp:${typeof (await sdk.mcp()).McpServerConnection} images:${pi.ok ? sizeOf(pi) : pi.message},${durable && sizeOf(durable)} workers:${workers}`);
+console.log(`extension:${[...extensions[0].tools.keys()]} codemode:${ran ? 42 : 'failed'} mcp:${typeof (await sdk.mcp()).McpServerConnection} images:${pi.ok ? sizeOf(pi) : pi.message},${durable && sizeOf(durable)} workers:${workers} memory:${typeof plugins.memory} bridge:${plugins.models.getModel('bridge', 'one')?.name}`);

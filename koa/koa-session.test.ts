@@ -1807,6 +1807,7 @@ test('a reload keeps a built-in tool off and an opened tool open, also for the r
 test('a real plugin routes a virtual model, adds a message to a prompt and switches a tool off', async t => {
   const dir = await mkdtemp('/tmp/koa-session-'), dirs = koaDirs({}, dir);
   await mkdir(join(dirs.config, 'extensions'), { recursive: true });
+  await writeFile(join(dirs.config, 'settings.json'), '{"koa":{"memory":false}}');
   await writeFile(join(dirs.config, 'extensions/plan.ts'), `export default pi => {
     pi.registerVirtualModel({ provider: 'auto', id: 'pick', name: 'Pick', thinkingLevels: ['off'], route: (_request, ctx) => ({ model: ctx.modelRegistry.find('faux', 'faux-1'), thinkingLevel: 'off' }) });
     pi.on('before_agent_start', ({ prompt }) => ({ message: { customType: 'fact', content: 'about ' + prompt, display: true } }));

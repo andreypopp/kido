@@ -16,8 +16,8 @@ const unused: { reason: string; file?: RegExp; directory?: RegExp }[] = [
   { reason: 'the plugin builder of chord', directory: /^(@esbuild|esbuild)$/ },
 ];
 
-// The system prompt names these paths, and the agent reads them to write an extension.
-const kept = /^@earendil-works\/pi-coding-agent\/(README\.md|docs|examples)$/;
+// The system prompt names the paths of pi, and the agent reads them to write an extension. pi's jiti loads the memory from its TypeScript.
+const kept = /^(@earendil-works\/pi-coding-agent\/(README\.md|docs|examples)|pi-observational-memory\/dist)$/;
 
 function prune(directory: string): void {
   for (const entry of readdirSync(join(stage, 'node_modules', directory), { withFileTypes: true })) {
@@ -79,7 +79,7 @@ async function joinModules(modules: string): Promise<void> {
 rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
 for (const name of ['package.json', 'package-lock.json']) cpSync(join(root, name), join(stage, name));
-execFileSync('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--silent'], { cwd: stage, stdio: 'inherit' });
+execFileSync('npm', ['ci', '--allow-git=root', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--silent'], { cwd: stage, stdio: 'inherit' });
 prune('');
 await joinModules(realpathSync(join(stage, 'node_modules')));
 rmSync(target, { recursive: true, force: true });

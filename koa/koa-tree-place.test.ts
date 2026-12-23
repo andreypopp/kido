@@ -158,7 +158,7 @@ for (const how of ['open', 'resumed'] as const) test(`a subagent loses the trust
   kid = made.id;
   assert.deepEqual([first.root.host.trusted, made.host.trusted], [true, true]);
   await first.close(how === 'open' ? 'reload' : 'quit');
-  await writeFile(join(dirs.config, 'settings.json'), JSON.stringify({ koa: { topics: { model: 'off' } }, defaultProjectTrust: 'never' }));
+  await writeFile(join(dirs.config, 'settings.json'), JSON.stringify({ koa: { memory: false, topics: { model: 'off' } }, defaultProjectTrust: 'never' }));
   const { tree } = await start(undefined, how === 'open' ? { KOA_RELOAD: '1' } : {});
   if (how === 'resumed') await open(tree.root).submit(prompt('again'));
   await eventually(() => children(tree).length === 1, 'the subagent again');

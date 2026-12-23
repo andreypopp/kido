@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import timers from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -13,7 +13,7 @@ import { contentText, isRecord } from './text.ts';
 import type { StreamSimple } from './koa-bridge.ts';
 import type { Dialogs, Dirs, Installed, Plugins, SessionEvent } from './koa-contract.ts';
 import type { PromptedTool } from './koa-tools.ts';
-import { xdgEnv } from './koa-fake-provider.ts';
+import { fixtureSettings, xdgEnv } from './koa-fake-provider.ts';
 
 const root = mkdtempSync('/tmp/koa-extensions-');
 // pi writes its model store in the background, also after the last test.
@@ -36,7 +36,8 @@ const faux = fauxProvider();
 (await (await loadSdk()).modelRuntime()).registerNativeProvider(faux.provider);
 const model = { provider: 'faux', modelId: 'faux-1' };
 
-function agentDir(files: Record<string, string | object>): string {
+type Files = Record<string, string | object>;
+function written(files: Files): string {
   const dir = mkdtempSync(join(root, 'case-'));
   for (const [name, content] of Object.entries(files)) {
     const file = join(dir, name);
@@ -45,10 +46,12 @@ function agentDir(files: Record<string, string | object>): string {
   }
   return dir;
 }
+const agentDir = ({ 'settings.json': settings = {}, ...files }: Files): string => written({ ...files, 'settings.json': typeof settings === 'string' ? settings : fixtureSettings(settings) });
 const dirsOf = (dir: string): Dirs => ({ config: dir, state: join(dir, 'state'), cache: join(dir, 'cache') });
 const load = (dir: string) => loadPlugins({ dirs: dirsOf(dir), cwd: dir, trusted: false });
 const open = (plugins: Plugins, id: string, plan: Partial<Parameters<typeof openTestSession>[0]> = {}) => openTestSession({ id, cwd: root, plugins, model, ...plan });
 const messages = (plugins: Plugins) => plugins.problems.map(({ message }) => message);
+const imported = (dir: string, text: string) => readdirSync(join(dir, 'cache/import')).filter(name => readFileSync(join(dir, 'cache/import', name), 'utf8').includes(text));
 const none = async () => undefined;
 const quiet: Dialogs = { select: none, input: none, editor: none, confirm: async () => false, notify() {}, setStatus() {}, setEditorText() {} };
 async function until(done: () => boolean | Promise<boolean>) {
@@ -469,11 +472,11 @@ test('a tool and an MCP server that come later reach the host', async () => {
   assert.deepEqual(seen, [['later'], []]);
 });
 
-test('packages: koa takes the field koa, skips what is not installed and installs nothing', async () => {
+test('packages: koa takes the field koa before its own memory, skips what is not installed and installs nothing', async () => {
   const pkg = (name: string, version: string, more: object) => ({ name, version, type: 'module', ...more });
-  const dir = agentDir({
+  const dir = written({
     'settings.json': { packages: ['./memory', './questions', './moved', 'npm:absent-package', 'npm:pinned@2.0.0'] },
-    'memory/package.json': pkg('pi-observational-memory', '4.0.0', { pi: { extensions: ['./pi.ts'] }, koa: { extensions: ['./durable.ts'] } }),
+    'memory/package.json': pkg('other-memory', '4.0.0', { pi: { extensions: ['./pi.ts'] }, koa: { extensions: ['./durable.ts'] } }),
     'memory/pi.ts': 'koaTest.memoryRanTwice = true; export default () => {};',
     'memory/durable.ts': 'import { estimateTokens } from "@earendil-works/pi-coding-agent"; export default async function memory() { return typeof estimateTokens; }',
     'questions/package.json': pkg('@andreypopp/pi-infer-questions', '0.1.7', { pi: { extensions: ['./extension.ts'] } }),
@@ -487,6 +490,7 @@ test('packages: koa takes the field koa, skips what is not installed and install
   const plugins = await load(dir).finally(() => { process.env.PI_OFFLINE = '1'; });
   assert.equal(await Reflect.apply(plugins.memory ?? assert.fail(), undefined, []), 'function');
   assert.equal(shared.memoryRanTwice, false);
+  assert.deepEqual(imported(dir, 'pi-observational-memory'), []);
   assert.deepEqual(messages(plugins).sort(), [
     'The package ./moved that the settings name is not installed. koa does not load it.',
     `The package npm:absent-package that the settings name is not installed. koa does not load it. To install it: koa-durable install npm:absent-package`,
@@ -498,6 +502,41 @@ test('packages: koa takes the field koa, skips what is not installed and install
   assert.ok(offline.includes(`The settings name npm:pinned@2.0.0, but version 1.0.0 is installed. koa loads that version, because PI_OFFLINE is set. To install it: koa-durable install npm:pinned@2.0.0`));
   assert.deepEqual(readdirSync(join(dir, 'npm/node_modules')), installed);
   assert.equal(existsSync(join(dir, 'npm/package.json')), false);
+});
+
+test('the memory of koa loads with no settings, and only the settings of the user turn it off', async () => {
+  const dir = written({}), plugins = await load(dir), own = join(import.meta.dirname, 'node_modules/pi-observational-memory/dist/durable.ts');
+  assert.deepEqual([typeof plugins.memory, plugins.problems, plugins.notices], ['function', [], []]);
+  assert.equal(imported(dir, `from ${JSON.stringify(own)}`).length, 1);
+  assert.equal((await load(written({ 'settings.json': { koa: { memory: false } } }))).memory, undefined);
+  const project = written({ 'own/.pi/settings.json': { koa: { memory: false } } });
+  assert.equal((await loadPlugins({ dirs: dirsOf(project), cwd: join(project, 'own'), trusted: true })).memory, plugins.memory);
+});
+
+test('each source that names the memory gives one line, no problem and no code', async () => {
+  const memory = (directory: string, koa?: object): Files => ({
+    [`${directory}/package.json`]: { name: 'pi-observational-memory', version: '3.1.4', type: 'module', pi: { extensions: ['./one.ts', './two.ts'] }, koa },
+    ...Object.fromEntries(['one', 'two', 'durable'].map(name => [`${directory}/${name}.ts`, 'koaTest.memoryRanTwice = true; export default () => {};'])),
+  }), koa = { extensions: ['./durable.ts'] };
+  const files: Files = {
+    ...memory('path', koa), ...memory("it's", koa), ...memory('off'), ...memory('npm/node_modules/pi-observational-memory'), ...memory('git/github.com/a/pi-observational-memory', koa),
+    ...memory('extensions/om'), ...memory('own/.pi/pack', koa), 'own/.pi/settings.json': { packages: ['./pack'] },
+  };
+  const packages = ['./path', { source: "./it's" }, { source: './off', extensions: [] }, { source: 'npm:pi-observational-memory@3.0.0' }, 'git:github.com/a/pi-observational-memory@durable', 'https://github.com/b/pi-observational-memory.git'];
+  const line = (source: string, quoted = source) => `The memory is a part of koa, so koa does not load ${source} of your settings. To remove it: koa-durable remove ${quoted}`;
+  const loaded = async (more: object, offline: boolean) => {
+    const dir = written({ ...files, 'settings.json': { packages, ...more } });
+    if (!offline) delete process.env.PI_OFFLINE;
+    const plugins = await loadPlugins({ dirs: dirsOf(dir), cwd: join(dir, 'own'), trusted: true }).finally(() => { process.env.PI_OFFLINE = '1'; });
+    assert.deepEqual(plugins.notices.toSorted(), [
+      line('./path'), line("./it's", "'./it'\\''s'"), line('npm:pi-observational-memory@3.0.0'), line('git:github.com/a/pi-observational-memory@durable'), line('https://github.com/b/pi-observational-memory.git'),
+      'The memory is a part of koa, so koa does not load ./pack of the settings of this project.',
+      ...['one', 'two'].map(name => `The memory is a part of koa, so koa does not load ${join(dir, 'extensions/om', `${name}.ts`)}.`),
+    ].toSorted());
+    assert.deepEqual([plugins.problems, shared.memoryRanTwice], [[], false]);
+    return typeof plugins.memory;
+  };
+  assert.deepEqual([await loaded({}, true), await loaded({}, false), await loaded({ koa: { memory: false } }, true)], ['function', 'function', 'undefined']);
 });
 
 test('a virtual model of an extension is routed in each request, and its state is there after a new open', async () => {

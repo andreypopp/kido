@@ -32,7 +32,7 @@ for (const [from, to, names] of [[user.config, dirs.config, ['settings.json', 'm
 }
 // The memory works with the smallest model and after a short conversation.
 const small = { provider: 'claude-bridge', id: 'claude-haiku-5-5', thinking: 'low' }, settingsFile = join(dirs.config, 'settings.json');
-writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(readFileSync(settingsFile, 'utf8')), packages: ['npm:pi-claude-bridge', join(homedir(), 'Workspace/pi-infer-questions'), join(homedir(), 'Workspace/om-durable')], 'observational-memory': { model: small, reflectorModel: small, fallbackModel: small, observeAfterTokens: 200, reflectAfterTokens: 100_000, showWorkerNotifications: true } }));
+writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(readFileSync(settingsFile, 'utf8')), packages: ['npm:pi-claude-bridge', join(homedir(), 'Workspace/pi-infer-questions')], 'observational-memory': { model: small, reflectorModel: small, fallbackModel: small, observeAfterTokens: 200, reflectAfterTokens: 100_000, showWorkerNotifications: true } }));
 // A clone, because the packages have 470 MB.
 execFileSync('cp', ['-cR', join(user.config, 'npm'), join(user.config, 'extensions'), dirs.config]);
 writeFileSync(join(dirs.config, 'extensions/check-router.ts'), `export default pi => pi.registerVirtualModel({ provider: 'check', id: 'router', name: 'Router', thinkingLevels: ['off'],
@@ -295,7 +295,7 @@ const checks: Record<string, () => Promise<void>> = {
     try {
       const f = await treeFixture({ after: hook => { after.push(hook); } }, {
         dir, answer: () => 'not used', kit: { loadPlugins }, options: { model: 'claude-bridge/claude-haiku-5-5' },
-        settings: { ...JSON.parse(settings), koa: { topics: { model: 'off' } }, 'observational-memory': { model: small, reflectorModel: small, fallbackModel: small, observeAfterTokens: 100_000, reflectAfterTokens: 100_000 } },
+        settings: { ...JSON.parse(settings), koa: { memory: true, topics: { model: 'off' } }, 'observational-memory': { model: small, reflectorModel: small, fallbackModel: small, observeAfterTokens: 100_000, reflectAfterTokens: 100_000 } },
       });
       let { tree } = await f.start({ type: 'new' });
       const live = () => { const { session } = tree.root; check(session, 'the root has no session'); return session; };

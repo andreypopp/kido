@@ -589,7 +589,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           started = true; tree.openInbox(); publishRoot(); loaded.kit.library.refreshModels();
           if (reloaded !== undefined) v.feed.notify((reloaded === 'restart' ? 'restarted' : 'reloaded') + (continued.length ? ` · ${continued.length} ${continued.length === 1 ? 'agent continues' : 'agents continue'}` : ''), 'info', parseTopicId(surfaceQuery?.get('topic')));
         }
-        for (const text of notices) v.feed.notify(text, 'warning');
+        for (const { text, level } of notices) v.feed.notify(text, level);
       } catch (error) { if (!stopping()) v.fail(error); }
       finally { pendingLibrary = undefined; }
     };
