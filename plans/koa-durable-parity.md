@@ -197,7 +197,10 @@ decisions. They do not stop the trial.
     `/reload` stays as failed with Start again. New is that a message to it or
     a `resume_from` also tries the start, and that the notice to the agent that
     spawned it ends with "message it to try again, or stop_agent to end it".
-    Test: `koa-tree-failed`.
+    The same applies when no model can answer the task: the agent that
+    spawned or resumed the subagent gets the reason. A new or forked subagent
+    leaves no row and no file, and a resumed one stays as it was.
+    Tests: `koa-tree-failed`, `koa-agent-refused`.
 22. **A prompt that a plugin queues with `pi.sendUserMessage()` is a row in the
     queue of the page,** and the user can remove it. Today the queue has only
     the prompts of the page.
@@ -233,6 +236,9 @@ decisions. They do not stop the trial.
     `/session` and `/mcp`, and the row of a model change. Today they stay until
     `/restart`. Reason: `/reload` starts a new process, and these rows are only
     in memory.
+30. **An answer that ends at the output limit in a tool call is asked again at
+    most twice in a row.** The third one ends the run with a notice. pi has no
+    limit. Reason: no endless loop. Test: `koa-session`.
 
 ## Gone, with the reason
 
