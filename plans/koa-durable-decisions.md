@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:50.
+Last change: 2026-12-23, 02:54.
 
 ## Your decisions
 
@@ -280,6 +280,11 @@ notice. That an MCP server starts at its first use is decision 19.
 | 28. koa never installs the package of an extension. If one is missing, you get a notice | pi keeps one version of each package, and an install could replace the one that your koa and pi use | Install it, as pi does | Easy |
 | 29. The settings of an extension itself (memory, web search) come only from your settings file. The same keys in koa's own file do nothing | The extensions read your file themselves | Give them the settings of both files | Medium |
 | 30. An extension cannot store anything when its session closes. It gets a notice if it tries | koa closes the session first. The other order lost an answer at a reload | Two orders, one for a reload and one for the rest | Medium |
+| 31. koa does not ask if you trust a project. A project that you have not decided on is not trusted: its own extensions, settings and MCP servers are not loaded | Today's koa does the same | A dialog on the page. That is a new feature | Easy |
+
+For decision 31: you decide about a project in pi, which asks when you
+start it there. koa reads the same answer. A subagent in another
+worktree of a trusted project is trusted as today.
 
 ## Open
 

@@ -230,7 +230,7 @@ days [V].
 | `!` commands, `--continue`, `--session-id` | 53 `!` commands | Keep. A `!` command is an entry with its model text |
 | `/export` | Not seen | Drop (user decision) |
 | Images | 7,878 | Keep. They stay as base64 in the entries, as in pi |
-| Project trust | `defaultProjectTrust: ask` | Keep, with pi's `ProjectTrustStore` and the same `trust.json` |
+| Project trust | `defaultProjectTrust: ask` | Keep, with pi's `ProjectTrustStore` and the same `trust.json`. As today, koa does not ask: an undecided project is not trusted |
 | Login | Several providers | Keep, the same `auth.json`. No new login |
 | Tree navigation (branches) | 2 of 2,110 sessions | koa has none today. The importer takes the active branch |
 | `context_edit` | 181 entries | koa has no code for it. The importer puts the replacement in the model's text [I] |
