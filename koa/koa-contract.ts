@@ -100,7 +100,7 @@ export type Session = {
 export type OpenSession = (plan: {
   store: Store; models: ModelRuntime; plugins: Plugins; extensions: Extension[]; installed?: Installed[]; model?: string; root: boolean;
   agentDir: string; trusted: boolean; ui: Dialogs; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
-  env?: ExecutionEnv; routed?: Extension[];             // of OpenEnv
+  env: ExecutionEnv; routed?: Extension[];             // of OpenEnv
   prompt: { guidelines: string[]; sections?: Record<string, string>; contextFiles?: { path: string; content: string }[]; cwd?: string };
 }) => Promise<Session>;                                 // then subscribe(), then session.resume(), when all agents of the tree are open; never harness.resume()
 
