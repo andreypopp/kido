@@ -4091,19 +4091,6 @@ test('transcript shortcuts send, follow up and take back without composer focus'
   assert.equal(evaluate("JSON.stringify(actions)"), '["prompt","follow_up","take-back"]');
 });
 
-test('Ctrl-d quits from the transcript only with an empty draft', async () => {
-  const app = await page();
-  const requests: string[] = [];
-  app.context.rpc = async (path?: string) => { requests.push(path ?? ''); return {}; };
-  const evaluate = app.repl();
-  evaluate("state={...state,life:{type:'ready'},sessionId:'s1'};refreshComposer();element('messages').focus()");
-  const key = () => app.listeners.get('keydown')?.({ key: 'd', ctrlKey: true, target: app.context.document.activeElement, preventDefault() {} });
-  evaluate("editor.setText('draft')"); key();
-  assert.deepEqual(requests, []);
-  evaluate("editor.setText('')"); key();
-  assert.deepEqual(requests, ['/quit']);
-});
-
 test('completion Enter stays handled before page send shortcuts', async t => {
   const f = await feedbackFixture(t, true);
   f.key('Tab');

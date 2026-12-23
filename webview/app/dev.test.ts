@@ -326,6 +326,7 @@ test("koapp run --ko-watch serves a first-build error until the app builds", asy
   assert.deepEqual(await diagnostics(stream), { source: "build", items: [{ location: "page.ts:1",
     message: 'Expected identifier but found "="', excerpt: "export const = ;" }] });
   await stream.close();
+  assert.match(placeholder, /@rpc\/@stop/);
 
   const reopened = child.address();
   await writeFile(entry, 'import { pid } from "./server.ts"; document.title = "app ready " + await pid();');
@@ -335,4 +336,8 @@ test("koapp run --ko-watch serves a first-build error until the app builds", asy
   const response = await get(`${url}@rpc/server/pid`, { method: "POST",
     headers: { "X-App-Build": buildId(html), "Content-Type": "application/json" }, body: "[]" });
   assert.equal(await response.json(), child.pid);
+  await writeFile(entry, "export const = ;");
+  await using broken = browserChild(process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", "--ko-watch"], { cwd: dir, env: { XDG_CACHE_HOME: dir } });
+  assert.equal((await get(`${await broken.address()}@rpc/@stop`, { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": "any" } })).status, 204);
+  assert.equal(await broken.closed, 0);
 });

@@ -301,7 +301,9 @@ async function inspect(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, 
 async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd: string, presentation: "app" | "placeholder" = "app") {
   const port = takePort(env);
   const tree: AppTree = { type: "app", binding, generation: takeGeneration(env), env, cwd, argv: raw, admission: rpcAdmission(), results: [], state: { type: "running" },
-    bindCall(signal) { owners.set(signal, tree); } };
+    bindCall(signal) { owners.set(signal, tree); },
+    restarting: () => tree.state.type !== "running" && tree.state.reason === "restart",
+    end() { stop("user"); } };
   trees.add(tree);
   for (const other of trees) if (other.type === "check" && other.state.type === "holding") void release(other);
   const stop = (reason: "user" | "shutdown") => { void fell(tree, { reason }); };

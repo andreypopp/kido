@@ -142,7 +142,9 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
     await setTimeout(10);
   }
   assert.equal((await second.call("list")).status, 200);
-  const third = await tree("third");
+  const third = await tree("third"), leaving = await tree("leaving");
+  assert.equal((await rpc(leaving.path, "/@rpc/@stop", { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": "any" } })).status, 204);
+  assert.deepEqual(await leaving.read(), { type: "exit", code: 0, message: "" });
   await second.call("reopen").catch(() => undefined);
   for (const stub of [second, third]) {
     assert.deepEqual(await stub.read(), { type: "restart", args: stub.args, env: { ...stub.facts, KO_APP_CWD: stub.cwd } });

@@ -16,10 +16,10 @@ import { newTopicId } from './records.ts';
 import type { components } from "../webview/ko-api.d.ts";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { cp, mkdtemp, mkdir, readFile, writeFile, appendFile, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { once } from "node:events";
 import { scheduler } from "node:timers/promises";
 import { createServer, request } from "node:http";
@@ -71,6 +71,8 @@ export async function linkFakeKo(dir: string, fake = process.env.KO_FAKE_KO) {
   await stat(fake);
   await symlink(fake, join(dir, "ko"));
 }
+// A koa that the user installed is never the koa of a test.
+process.env.PATH = process.env.PATH?.split(delimiter).filter(dir => !existsSync(join(dir, programName))).join(delimiter);
 const hostEnv = Object.fromEntries(["PATH", "LANG", "LC_ALL", "TERM", "NODE_COMPILE_CACHE"].flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]]));
 export async function stopChild(child: ChildProcess, closed: Promise<unknown>, ms = 5000) {
   for (const stream of child.stdio) stream?.destroy();

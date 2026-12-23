@@ -2825,7 +2825,9 @@ path popup, which close;
 the widget or row mode, which give the focus to the main composer;
 else composer mode, which leaves to row mode with the mark on that
 composer. Escape never stops work and never clears the draft (user
-decision). Kido.app's find
+decision). **Control-D** ends koa from every screen, always (user
+decision). It is a key of `ko:app` (docs/design-node-app.md,
+"Control-D"), so koa has no handler for it. Kido.app's find
 bar is native, so its Escape never reaches the page, and a find
 navigation does not set the mark.
 

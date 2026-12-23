@@ -81,7 +81,7 @@ Both sides import the runtime under the one name `ko:app`. The build
 gives each side its own half:
 
 - In the page, `ko:app` is `client.ts`: `url`, `onProgress`,
-  `RpcError`, `TransportError` and the type `Upload`.
+  `keepControlD`, `RpcError`, `TransportError` and the type `Upload`.
 - In a server module, `ko:app` is `app.ts`, which lists every name
   that server code can import.
 
@@ -485,6 +485,23 @@ At a stop, new calls and streams are refused, and the teardowns run
 in reverse order with the reason (`StopReason` in `lifecycle.ts`).
 All teardowns together have 5 s. After that the app exits, also if a
 teardown has not ended.
+
+**Control-D ends the app**, as it ends a shell. The runtime owns this
+key in each page. The app stops with the reason `user`, with no
+question, also when a text field has the focus or holds text, while
+the app starts, and when the page's own code failed. The app writes
+no code for it. An app whose page uses Control-D for itself calls
+`keepControlD()` once at its start:
+
+```ts
+// page
+import { keepControlD } from "ko:app";
+
+keepControlD();
+```
+
+The app must then have another way to end. In a browser, Control-D
+ends the app too; the tab stays open, and its page has no server.
 
 ### Restart
 

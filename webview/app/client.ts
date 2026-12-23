@@ -3,6 +3,10 @@ import { RpcError } from "./types.ts";
 export { RpcError, type Upload } from "./types.ts";
 
 declare const __APP_BUILD__: string;
+declare global { interface Window { __koKeepsControlD?: boolean } }
+
+/** The page handles Control-D itself. Without this call the key ends the app. */
+export function keepControlD(): void { window.__koKeepsControlD = true; }
 
 const MAX_STREAMS = 4;
 let active = 0;

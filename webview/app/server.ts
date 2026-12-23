@@ -73,7 +73,7 @@ function parameters(list: unknown, url: URL, values: number, signal: AbortSignal
   return list;
 }
 
-export type RpcTree = { admission: RpcAdmission; bindCall(signal: AbortSignal): void };
+export type RpcTree = { admission: RpcAdmission; bindCall(signal: AbortSignal): void; restarting(): boolean; end(): void };
 
 function routing(modules: Record<string, Module>, build: string, idleMs = 30_000, tree?: RpcTree) {
   const uploads = new Map<string, UploadCall>(), lifetime = new AbortController();
@@ -109,6 +109,15 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
     response.write(diagnosticsFrame(diagnostic));
     streams.add(response);
     response.once("close", () => streams.delete(response));
+    return;
+  }
+  // Before the admission, because an app that starts ends too, and with no check of the build, because an old page must end the app.
+  if (tree && url.pathname === "/@rpc/@stop") {
+    if (request.method !== "POST") response.writeHead(405).end();
+    else if (!request.headers["x-app-build"]) response.writeHead(400).end();
+    else if (request.headers["content-type"] !== "application/json") response.writeHead(415).end();
+    else if (tree.restarting()) response.writeHead(503).end();
+    else response.once("close", () => tree.end()).writeHead(204).end();
     return;
   }
   if (tree && !await tree.admission.wait(response)) {

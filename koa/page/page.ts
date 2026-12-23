@@ -466,7 +466,6 @@ const draft = mountAttachments(refreshComposer, () => composerBlocked() && !typi
   return focusedReply ? { type: 'reply', key: focusedReply.key } : { type: 'dock' };
 });
 function leave(token?: string) { if (token) void calls.leave({ token }, callSignal()).catch(() => {}); }
-function quit() { if (!draft.count && !draft.busy) void calls.quit(sessionOf(state), callSignal()).then(({ token }) => leave(token)).catch(reportError); }
 let switchingInput = false;
 async function loadPromptHistory(topic = activeTopic()) {
   const scope = topic && !topics.provisional(topic) ? topic : 'all';
@@ -2302,7 +2301,6 @@ document.addEventListener('keydown', event => {
   if (state.view.type === 'job' || !available) return;
   if (event.ctrlKey && !event.altKey && !event.shiftKey) {
     if (event.key === 'g' && (composerReceivesKeys() || rows) && !editing()) { event.preventDefault(); void openEditor(); return; }
-    if (event.key === 'd' && composerReceivesKeys() && (activeBinding().editor.hasFocus() || !isControl(event.target)) && !activeBinding().editor.text()) { event.preventDefault(); quit(); }
     return;
   }
   if (event.ctrlKey) return;

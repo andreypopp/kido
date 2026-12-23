@@ -53,8 +53,8 @@ export function browserChild(command: string, args: string[], { cwd, env }: { cw
   delete childEnv.KO_PANE_TOKEN;
   const child = spawn(command, args, { cwd, env: childEnv,
     stdio: ["ignore", "pipe", "pipe"] } satisfies SpawnOptionsWithStdioTuple<"ignore", "pipe", "pipe">);
-  const closed = Promise.withResolvers<void>();
-  child.once("close", () => closed.resolve());
+  const closed = Promise.withResolvers<number | null>();
+  child.once("close", code => closed.resolve(code));
   const stdout = createInterface({ input: child.stdout });
   const stderr = createInterface({ input: child.stderr });
   const errors: string[] = [];
@@ -77,6 +77,7 @@ export function browserChild(command: string, args: string[], { cwd, env }: { cw
       await Promise.race([closed.promise, abort]);
     },
     pid: child.pid,
+    closed: closed.promise,
     address: () => line(stdout, /^http:\/\/127\.0\.0\.1:\d+\/$/),
     stdout: (match: RegExp) => line(stdout, match),
     stderr: (match: RegExp) => line(stderr, match),

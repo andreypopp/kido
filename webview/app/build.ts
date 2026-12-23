@@ -9,6 +9,7 @@ import type { BuildResult, Plugin } from "esbuild";
 import type * as Ast from "typescript/unstable/ast";
 import type * as Sync from "typescript/unstable/sync";
 import { documentHash, inlineDocument } from "../document.ts";
+import { controlD } from "./control-d.ts";
 import type { Diagnostic } from "./dev-diagnostics.ts";
 import { cacheDirectory, checkDir, missing, type BuildFlags } from "./slot.ts";
 
@@ -253,7 +254,7 @@ function appConfig(root: string, api: Sync.API, track?: Set<string>) {
     ...moduleOptions, paths }, declarations: parsed?.fileNames.filter(isDeclaration) ?? [] };
 }
 
-export const buildSources = [import.meta.filename, join(runtime, "slot.ts"), join(runtime, "package.json"), join(runtime, "package-lock.json"),
+export const buildSources = [import.meta.filename, join(runtime, "control-d.ts"), join(runtime, "slot.ts"), join(runtime, "package.json"), join(runtime, "package-lock.json"),
   fileURLToPath(new URL("../document.ts", import.meta.url))];
 
 export type AppInput = BuildFlags & { root: string; entry: string; html?: string };
@@ -348,11 +349,17 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
 
 export const schemaPath = (root: string) => join(root, "openapi.json");
 
+// The key has its own script, so it works also when the script of the app fails.
+export function appDocument(source: string, style: string, script: string, build: string): string {
+  return inlineDocument(source.replace("<!-- script -->", key => `<script>(${controlD.toString()})(${quote(build)});</script>${key}`),
+    style, `const __APP_BUILD__ = ${quote(build)};\n${script}`);
+}
+
 export async function assemble(o: AppOptions, { script, style, code, serverMap, dir }: AppBuild) {
   const source = o.html ? await readFile(resolve(o.root, o.html), "utf8") : defaultHtml;
   const path = schemaPath(o.root);
   const schema = await readFile(path, "utf8").catch(missing);
-  const parts = [script, style, code, source];
+  const parts = [script, style, code, source, controlD.toString()];
   let declaration = "";
   if (schema !== undefined) {
     const version: unknown = JSON.parse(schema)?.info?.version;
@@ -362,10 +369,9 @@ export async function assemble(o: AppOptions, { script, style, code, serverMap, 
     declaration = `const __APP_SCHEMA__ = ${quote(version)};\n`;
   }
   const build = documentHash(parts);
-  const identity = `const __APP_BUILD__ = ${quote(build)};\n`;
   const server = documentHash([code]);
   const preamble = `const __APP_SERVER__ = ${quote(server)};\n`;
-  return { build, server, document: inlineDocument(source, style, identity + declaration + script), code, serverMap, preamble,
+  return { build, server, document: appDocument(source, style, declaration + script, build), code, serverMap, preamble,
     mapRoot: o.runtime !== "external" ? { root: o.root, dir } : undefined };
 }
 

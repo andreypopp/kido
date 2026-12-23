@@ -222,6 +222,22 @@ of the app, because it exists only at the stop. The close keeps
 webview mode only for `restart`, where the next process shows the
 same page. A second signal during a stop changes nothing.
 
+**Control-D** stops the tree with the reason `user` (user decision: the
+key ends each app from each screen, always). The runtime owns it and
+not the app, because an app would need a handler for each of its
+screens and has none before its code runs. `control-d.ts` is one
+function. The build puts its text into the document as a script of its
+own before the app's script, also in the watch's placeholder. So the
+key works when the app's script fails or is not there yet. It listens
+on the window in the capture phase and takes the key from the page,
+also from a text field and while an input method composes. A held key
+counts once. `keepControlD()` in the page is the only way to keep the
+key. The runtime does not look at who handled the event, because an
+editor component can bind Control-D without the app's knowledge
+(CodeMirror does). kodiff keeps it for half a page down. A native
+field of Kido.app that has the focus, such as the find bar, gets the
+key before the page.
+
 An installed server serves only a page built beside it. The start
 reads the manifest, the document and the manifest again ("The
 build"); a manifest that names another server hash, or none, makes
@@ -711,6 +727,20 @@ is refused, so no request that another origin can make is a call;
 another identity is 409 with `reload`. The reply is the result as
 JSON, or 204 for none. The client refuses a body over ko's request
 limit (`MAX_BODY`) before it sends.
+
+**The stop** is `POST /@rpc/@stop` with the build identity and
+`Content-Type: application/json`, and no body ("Control-D"). It
+does not wait for the inits, because an app that starts must end too,
+and it accepts each build identity, because a page of an old build must
+end the app. The header must be there, so another origin cannot send
+it. The reply is 204, and the stop starts when the reply is out. A
+tree that stops for a restart answers 503. The page then sends the
+request again each 250 ms for at most 10 s, until one 204, so the next
+process gets the key once. Two limits, both only in a browser: after
+`restart()` or a restart of the watch the new process has another port,
+so the old tab cannot reach it; and an app whose first calls use all
+connections of the browser while a slow init runs gets the key only when
+one of them ends.
 
 **A stream** is `GET /@rpc/MODULE/EXPORT?a=ARGS&b=BUILD` through
 `EventSource`, with the arguments as a JSON array in the URL; the

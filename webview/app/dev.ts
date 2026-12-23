@@ -2,8 +2,8 @@ import { accessSync, constants } from "node:fs";
 import { mkdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { documentHash, inlineDocument } from "../document.ts";
-import { assemble, buildApp, checkApp, schemaPath, writeApp } from "./build.ts";
+import { documentHash } from "../document.ts";
+import { appDocument, assemble, buildApp, checkApp, schemaPath, writeApp } from "./build.ts";
 import { prepareAppRestart, start } from "./lifecycle.ts";
 import type { RunInput } from "./run.ts";
 import { buildFlags, slot, sweep, watchDirectory } from "./slot.ts";
@@ -157,8 +157,8 @@ export async function watchRun(o: RunInput, args: string[],
       register(bundle.modules, { type: "watch", server: bundle.server, watching }, pathToFileURL(html));
     } else {
       const build = documentHash([script]);
-      const document = inlineDocument('<!doctype html><html><head><meta charset="utf-8"><!-- style --></head><body><!-- script --></body></html>',
-        "", `const __APP_BUILD__ = ${JSON.stringify(build)};\n${script}`);
+      const document = appDocument('<!doctype html><html><head><meta charset="utf-8"><!-- style --></head><body><!-- script --></body></html>',
+        "", script, build);
       await mkdir(dir, { recursive: true });
       await writeFile(html, document);
       register({}, { type: "placeholder", build, watching }, pathToFileURL(html));

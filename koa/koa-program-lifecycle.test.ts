@@ -166,6 +166,17 @@ test('a call after a failed start gives the reason, and Start again and a prompt
   assert.ok(app.provider.requests.some(({ body }) => body.messages.some(({ role, content }) => role === 'tool' && JSON.stringify(content).includes('KIWI'))), 'the tool runs');
 });
 
+for (const life of ['picking', 'starting', 'failed'] as const) test(`Control-D ends koa while it is ${life}`, { timeout: 10000 }, async t => {
+  const token = 'control-d-test';
+  const app = await realFixture(t, { replies: [], start: false, env: { OSC7577_TOKEN: token }, args: life === 'picking' ? ['--resume'] : [],
+    ...(life === 'starting' ? { extensions: { 'gate.ts': 'await new Promise(() => {}); export default () => {};' } } : {}),
+    ...(life === 'failed' ? { setup: async ({ sessions }: { sessions: string }) => [`--session=${join(sessions, 'missing.sqlite')}`] } : {}) });
+  await app.until(ofType('state', record => record.life.type === life));
+  assert.equal((await fetch(`${app.base}@rpc/@stop`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': 'any' } })).status, 204);
+  assert.equal((await app.close)[0], 0);
+  assert.match(app.stdout(), /:clear=1:mac=/);
+});
+
 test("quit emits the session shutdown once and exits 0", async t => {
   const dir = await mkdtemp(join(tmpdir(), "koa-quit-log-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
