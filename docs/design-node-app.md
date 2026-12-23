@@ -276,6 +276,43 @@ each stub ends with the log's tail. The SDK's `Remote` target lets
 the stub, not the SDK, run the serve bridge (docs/design-koa.md,
 "The webview SDK").
 
+**Generations.** An app can move one tree to a new host while the
+other trees of its host stay: the reload of koa
+(docs/design-koa.md). A *generation* is an id that the app chooses.
+The launcher takes it from `KO_APP_GENERATION`, else from the file
+`NAME/generation` in `$XDG_STATE_HOME` or `~/.local/state`, and adds
+it to the key, so another generation is another host, with the same
+server hash too. An id that is not valid counts as none. The runtime
+takes the variable out of a tree's environment, so no child gets it,
+and puts it back into each restart answer.
+
+`Init.generation` has the current `id` and two steps:
+
+1. `check(id)` runs the app's launcher with `--ko-check` and the
+   tree's restart answer. The stub starts the new host, as for a pane,
+   because only `ko webview attach` knows the name of its socket. The
+   host makes a *check tree*: it serves nothing, runs the optional
+   `check` of each `onInit` with the parsed arguments, and prints the
+   problems as one JSON line. With no problem it stays, so that the
+   host does not end before a normal tree attaches; it goes at the
+   first one, or after 5 minutes. A check has 60 s. The stub's stdin
+   is a FIFO that is open in both directions, because the stub of a
+   page pane ends at the end of its stdin and must outlive the old
+   host.
+2. `prepare(id)` takes the restart answer and finds the command, and
+   throws while the app still works. The function that it returns
+   writes the generation file and ends the tree with the `restart`
+   record to its stub only. So the pane joins the new host, and each
+   new pane finds it through the file. A file that cannot be written
+   is reported, and the pane still moves.
+
+The file is written at the move and not at the check, so a reload that
+is cancelled sends no new pane to the new host. An `own` tree writes no
+file: its check is a child process that prints and exits, and its move
+is `execve`. A watched run has no check. An id that the running host
+has joins that host again, with its loaded modules, so a reload needs
+a new id.
+
 A shared app keeps its state for a pane in its init's value, because
 a module-level variable is state of the host, shared by every pane.
 Its teardown releases everything of its tree, because the host

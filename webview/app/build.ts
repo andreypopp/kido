@@ -427,6 +427,15 @@ case "\${1-}" in
     heap="$(node -e 'if (Number(process.versions.node.split(".")[0]) < 24) { console.error("${name}: node 24 or later is required on this host; found " + process.version); process.exit(127); } console.log(Math.floor(require("os").totalmem()/2097152))')" || exit "$?"
     exec node --max-old-space-size="$heap" --enable-source-maps "$share/server.js" "$@" ;;
 esac
+ko_accept() { case $1 in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac; [ "\${#1}" -le 64 ] && ko_generation=$1; }
+ko_generation=
+ko_state="\${XDG_STATE_HOME:-$HOME/.local/state}/${name}/generation"
+if ! ko_accept "\${KO_APP_GENERATION-}" && [ -f "$ko_state" ]; then
+  IFS= read -r ko_saved < "$ko_state"
+  ko_accept "$ko_saved"
+fi
+export KO_APP_GENERATION="$ko_generation"
+[ -n "$ko_generation" ] || unset KO_APP_GENERATION
 for a do
   case $a in
     --) break ;;
@@ -434,7 +443,7 @@ for a do
   esac
 done
 [ -n "\${KO_PANE-}" ] && command -v ko >/dev/null 2>&1 || own "$@"
-exec ko webview attach --key "${assembled.server}${shared.vars.map(name => `:${name}=\${${name}-}`).join("")}"${shared.vars.map(name => ` --host-env ${name}`).join("")} --program ${name} -- "$@"` : `${nodeChecks}
+exec ko webview attach --key "${assembled.server}${shared.vars.map(name => `:${name}=\${${name}-}`).join("")}\${ko_generation:+:generation=$ko_generation}"${shared.vars.map(name => ` --host-env ${name}`).join("")} --program ${name} -- "$@"` : `${nodeChecks}
 exec node --enable-source-maps "$share/server.js" "$@"`}
 `;
   await Promise.all([mkdir(share, { recursive: true }), mkdir(bin, { recursive: true })]);

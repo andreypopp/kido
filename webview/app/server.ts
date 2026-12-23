@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { basename } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -470,7 +471,23 @@ export function register(modules: Record<string, Module>, install: Install, docu
   app = { modules, install, document };
 }
 
-export function restartCommand(mode: RestartMode) {
+export function saveGeneration(id: string, env: NodeJS.ProcessEnv, cwd: string) {
+  if (app?.install.type !== "bundle") throw new Error("App is not a built bundle");
+  const dir = resolve(cwd, env.XDG_STATE_HOME || `${env.HOME ?? ""}/.local/state`, app.install.name);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const temporary = join(dir, `.generation-${randomUUID()}`);
+  try {
+    writeFileSync(temporary, `${id}\n`, { flag: "wx", mode: 0o600 });
+    renameSync(temporary, join(dir, "generation"));
+  } finally { rmSync(temporary, { force: true }); }
+}
+
+export function checkCommand(path: string | undefined) {
+  const type = app?.install.type;
+  return type === "watch" || type === "placeholder" ? undefined : restartCommand("fresh", path);
+}
+
+export function restartCommand(mode: RestartMode, path = process.env.PATH) {
   if (!app) throw new Error("App is not registered");
   const { install, document } = app;
   switch (install.type) {
@@ -480,7 +497,7 @@ export function restartCommand(mode: RestartMode) {
       return [process.execPath, cli, "run", page, ...flags];
     }
     case "bundle": {
-      const file = findOnPath(install.name, process.env.PATH, "cwd");
+      const file = findOnPath(install.name, path, "cwd");
       if (!file) throw new Error(`${install.name} was not found on PATH`);
       return [file];
     }
@@ -592,12 +609,10 @@ export function rpcAdmission() {
   };
 }
 
-export async function serve({ target, tree, env, cwd }: {
-  target: "pane" | "browser" | Remote; tree: RpcTree; env: NodeJS.ProcessEnv; cwd?: string;
-}): Promise<Webview> {
+export async function loadPage() {
   if (!app) throw new Error("App is not registered");
-  const { modules, install, document: path } = app;
-  const state = page ?? await (loadingPage ??= (async () => {
+  const { install, document: path } = app;
+  return page ?? await (loadingPage ??= (async () => {
     if (install.type === "placeholder") return page = { build: install.build, document: await readFile(path, "utf8") };
     const manifest = new URL("./build.json", path);
     const before = await readFile(manifest, "utf8");
@@ -606,6 +621,14 @@ export async function serve({ target, tree, env, cwd }: {
     const document = await publishedDocument(install, path, manifest, before);
     return page = { build: installed.build, document };
   })().finally(() => { loadingPage = undefined; }));
+}
+
+export async function serve({ target, tree, env, cwd }: {
+  target: "pane" | "browser" | Remote; tree: RpcTree; env: NodeJS.ProcessEnv; cwd?: string;
+}): Promise<Webview> {
+  if (!app) throw new Error("App is not registered");
+  const { modules, install, document: path } = app;
+  const state = await loadPage();
   const entry = { route: routing(modules, state.build, undefined, tree), tree };
   routes.add(entry);
   const retire = () => { if (routes.delete(entry)) entry.route.retire(); };

@@ -80,7 +80,7 @@ test("shared builds check pane reads and key the launcher by the server", async 
   await cli(["check", page]);
   await cli(["build", page, "--name", "fixture", "--out", dir, "--ko-shared=FIXTURE", `--ko-host-file=${notes}`]);
   const { server } = JSON.parse(await readFile(join(dir, "share/fixture/build.json"), "utf8"));
-  assert.ok((await readFile(join(dir, "bin/fixture"), "utf8")).includes(`exec ko webview attach --key "${server}:FIXTURE=\${FIXTURE-}" --host-env FIXTURE --program fixture -- "$@"`));
+  assert.ok((await readFile(join(dir, "bin/fixture"), "utf8")).includes(`exec ko webview attach --key "${server}:FIXTURE=\${FIXTURE-}\${ko_generation:+:generation=$ko_generation}" --host-env FIXTURE --program fixture -- "$@"`));
 });
 
 test("koapp reports one line for each invalid RPC value", async t => {

@@ -517,6 +517,30 @@ export async function upgrade(): Promise<void> {
 - A restart loses the state of the server. Keep the state that must
   survive in files.
 
+### Move one pane to a new process
+
+`restart()` of an app with `--ko-shared` restarts all panes of its
+host. The context's `generation` moves only its own pane, and it can
+check the new process first:
+
+```ts
+const problems = await generation.check(id);
+if (!problems.length) {
+  const move = generation.prepare(id);
+  await finishWork();
+  move();
+}
+```
+
+- `id` names the new process: letters, digits, `.`, `_` and `-`, at
+  most 64. Use a new id for each reload. Panes that move to the same
+  id share one process.
+- `check(id)` starts the new process and runs the third argument of
+  `onInit` there, `check(args, { argv, env, cwd })`. It returns a list
+  of problems (`Problem`), and this process continues.
+- `prepare(id)` throws if the move is not possible. The function that
+  it returns stops this pane with the reason `restart`.
+
 ### `refresh`
 
 `refresh()` takes a newer build of the page without a restart, for
