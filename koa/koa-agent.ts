@@ -7,7 +7,7 @@ import timers, { scheduler } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { Message } from '@earendil-works/pi-ai';
-import { AssistantEntry, defineDoc, defineTool, GenerationTask, hook, InboxDoc, LiveDoc, type Conversation, type ConversationId, type EntryRecord, type Extension, type LiveState, type RunEnd, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
+import { AssistantEntry, defineDoc, defineTool, GenerationTask, hook, InboxDoc, LiveDoc, type Conversation, type EntryRecord, type Extension, type LiveState, type RunEnd, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { Type, type Static, type TSchema } from 'typebox';
 import type { components } from '../webview/ko-api.d.ts';
 import { koaAgent, MIN_ID_PREFIX, parsePanes, peerPanes, placesOf, reconnectBackoff, runningRows, VAR_ACTIVITY, VAR_NAME, VAR_RUNTIME, VAR_SESSION, VAR_TASK, type AgentRow, type PaneInfo, type Where } from './agents.ts';
@@ -17,11 +17,12 @@ import type { AgentsDoc, CloseReason, Input, Session, StoredEntry } from './koa-
 import { agentDetails } from './koa-delivery.ts';
 import { envelope } from './koa-index.ts';
 import { failureText, settledEvent } from './koa-live.ts';
+import { isThinkingLevel, THINKING_LEVELS } from './koa-records.ts';
 import { programName } from './koa-sdk.ts';
-import { customDraft, listedSession } from './koa-store.ts';
+import { conversationOf, customDraft, listedSession } from './koa-store.ts';
 import { AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, topicLabel, storedLine } from './koa-topics.ts';
 import { isAgentFailure, parseTopicId, type AgentOutcome, type AgentRef, type InProcessMessage, type MessageDetails, type NoticeDetails, type Relation, type SteerDetails, type TopicId } from './records.ts';
-import { apiCall, apiCallSync, KO_TIMEOUT_MS, lineReader, openStream, runCommand, type CommandEnv, type Reply } from './runtime-exec.ts';
+import { apiCall, apiCallSync, envMs, KO_TIMEOUT_MS, lineReader, openStream, runCommand, type CommandEnv, type Reply } from './runtime-exec.ts';
 import { isRuntimeInfo } from './koa-env.ts';
 import { contentText, errorText, isRecord, isString, str, utf8Prefix } from './text.ts';
 
@@ -141,7 +142,7 @@ const SUBAGENT_INSTRUCTION =
 
 const TOPICS_RULE = 'You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A new input can arrive before it gets its topic. If it has no topic line yet, choose the topic of your answer. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. A post or work in an archived topic restores it. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. Put a question for the user at the end of a post, and make that post your last post of the turn. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.';
 
-export const NEVER_SLEEP_RULE =
+const NEVER_SLEEP_RULE =
   "Never run `sleep` in bash to wait for anything - an async job, a subagent, a message, or another agent's work settling. What you are waiting for arrives as a notice or message that wakes you after you end your turn; if a build breaks because of another agent's half-done work, report that rather than sleeping until it clears. Ending your turn while you wait is always safe: a running async job or subagent of yours keeps you alive, and its notice starts your next turn.";
 
 export const NOT_THE_USER_RULE =
@@ -181,12 +182,11 @@ type ModelRow = { provider: string; model: string };
 function validateModelRows(argument: string, rows: ModelRow[]): string | null {
   const configured = (id: string): boolean => rows.some((r) => `${r.provider}/${r.model}` === id);
   if (configured(argument)) return null;
-  const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
   let model = argument;
   const at = argument.lastIndexOf(":");
   if (at >= 0) {
     const level = argument.slice(at + 1);
-    if (!levels.includes(level)) return `unknown thinking level ${quote(level)}; valid levels: ${levels.join(", ")}`;
+    if (!isThinkingLevel(level)) return `unknown thinking level ${quote(level)}; valid levels: ${THINKING_LEVELS.join(", ")}`;
     model = argument.slice(0, at);
   }
   if (configured(model)) return null;
@@ -197,8 +197,6 @@ function validateModelRows(argument: string, rows: ModelRow[]): string | null {
     .join(", ");
   return `model ${quote(argument)} is not a model of a configured provider; configured: ${configuredList}`;
 }
-
-const envMs = (env: NodeJS.ProcessEnv, key: string, fallback: number): number => Number(env[key]) || fallback;
 
 // dir: undefined when the directory is in no repository; problem: git's own error. A git that ended without an exit code gave no answer, so it throws.
 export async function gitCommonDir(cwd: string, treeEnv: NodeJS.ProcessEnv): Promise<{ dir: string | undefined } | { problem: string }> {
@@ -213,7 +211,7 @@ export async function gitCommonDir(cwd: string, treeEnv: NodeJS.ProcessEnv): Pro
   throw Error(`git cannot tell the repository of ${cwd}: ${result.error}`);
 }
 
-export const stableId = (...parts: (string | number)[]): string => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);
+const stableId = (...parts: (string | number)[]): string => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);
 
 export const Agents = defineDoc<AgentsDoc>({ kind: 'koa.agents', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ children: {}, peers: {} }), checkpointWhen: () => true });
 
@@ -229,14 +227,6 @@ export const writeEdge = ({ harness }: Pick<Session, 'harness'>, { id }: Convers
   await tx.appendEntry(id, customDraft('koa.edge', { ...edge, at }, at));
 }, background);
 
-const isConversationId = (id: number): id is ConversationId => Number.isSafeInteger(id) && id > 0;
-export async function conversationOf({ harness, store }: Pick<Session, 'harness' | 'store'>): Promise<Conversation> {
-  const self = await store.conversation();
-  if (self === undefined) return harness.root(background);
-  const found = isConversationId(self) ? await harness.conversation(self, background) : undefined;
-  if (!found) throw Error(`The session has no conversation ${self}`);
-  return found;
-}
 
 type ChildInfo = AgentsDoc['children'][string] & { session: string };
 type PeerData = AgentsDoc['peers'][string] & { session: string };

@@ -5,7 +5,7 @@ import { fallbacks, instrument } from './markdown.ts';
 type Label = { type: 'frame'; gap?: number } | { type: 'apply'; record: ProbeRecord };
 type Scope = { kind: Label['type']; source: WriteSource; lex: number; strays: number; by: Partial<Record<WriteSource, number>> };
 
-export function strayReads(schedule: () => void) {
+function strayReads(schedule: () => void) {
   let dirty = false, scheduled = false, outside = false;
   return {
     write(inFrame: boolean) { dirty = true; if (!inFrame) outside = true; if (!scheduled) { scheduled = true; schedule(); } },

@@ -5,7 +5,7 @@ import type { EntryDraft } from '@earendil-works/pi-durable';
 import { parseTopicId, parseTopicName, type TopicId } from './records.ts';
 import { bashDraft, customDraft, messageDraft } from './koa-store.ts';
 import { piDraft, storeFixture } from './koa-transcript-fixture.ts';
-import { setWorkTopics, topicListing, watchTopics, type TopicChange, MESSAGE, TOPIC, JOB, AGENT, applyTopics, loadTopics, nameSession, topicList, allTopics, messageTopic, postMessage, seenAt, resolveTopicRef, fallbackTopic, topicLabel, nameTopic, parseTopicAnswer, topicSnapshot, firstTopic, hasTopic, resolveTopic, nameable, canClaimFirstTopic } from './koa-topics.ts';
+import { setWorkTopics, topicListing, watchTopics, type TopicChange, MESSAGE, TOPIC, JOB, AGENT, applyTopics, loadTopics, nameSession, allTopics, messageTopic, postMessage, seenAt, resolveTopicRef, fallbackTopic, topicLabel, nameTopic, parseTopicAnswer, topicSnapshot, firstTopic, hasTopic, resolveTopic, nameable, canClaimFirstTopic, type Topics } from './koa-topics.ts';
 import { SEEN } from './koa-seen.ts';
 
 const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc');
@@ -42,8 +42,9 @@ async function fixture(t: TestContext, ...drafts: EntryDraft[]) {
   for (const draft of drafts) await step(draft);
   return { topics, step };
 }
-const ids = (topics: Parameters<typeof topicList>[0]) => topicList(topics).map(row => row.id);
-const times = (topics: Parameters<typeof topicList>[0]) => allTopics(topics).map(row => [row.id, row.at]);
+const topicList = (topics: Topics) => allTopics(topics).filter(row => topicListing(topics, row.id) !== 'unlisted');
+const ids = (topics: Topics) => topicList(topics).map(row => row.id);
+const times = (topics: Topics) => allTopics(topics).map(row => [row.id, row.at]);
 
 test('messages with the same timestamp have independent topics and moves', async t => {
   const { topics, step } = await fixture(t, made(A), made(B));

@@ -11,13 +11,12 @@ import type { Dialogs, Edit, IndexChange, Input, Session, SessionEvent, Store, S
 import { later } from "./koa-timer.ts";
 import { cleanLine, errorText, replaceControlCharacters, utf8Prefix, contentText } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
-import { newestActivityFirst, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type DialogAnswer, type CommandResult, type Item, type QueuedPrompt, type SessionStats, type ThinkingLevel } from "./koa-records.ts";
+import { isThinkingLevel, newestActivityFirst, THINKING_LEVELS, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type DialogAnswer, type CommandResult, type Item, type QueuedPrompt, type SessionStats } from "./koa-records.ts";
 import { agentDetails } from './koa-delivery.ts';
 import { refuse } from './koa-program.ts';
 import { isInputForm } from './runs.ts';
 
 const FLUSH_MS = 50;
-const LEVELS: readonly ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 type Root = { value: "idle" | "working" | "done" | "error"; message: string };
 export type Own = Omit<StateData, "agents" | "edit" | "pathEditor" | "jobs">;
@@ -248,7 +247,7 @@ export function createView(options: ViewOptions) {
     }));
   };
   const readModel = ({ model, thinking, levels }: Session) => {
-    state.model = model; state.thinking = LEVELS.find(level => level === thinking); state.levels = LEVELS.filter(level => levels.includes(level));
+    state.model = model; state.thinking = isThinkingLevel(thinking) ? thinking : undefined; state.levels = THINKING_LEVELS.filter(level => levels.includes(level));
   };
   const itemLine = (item: Item): string => {
     if (item.kind === 'user' && !item.text.startsWith('/')) return sidebarLine(item.text);

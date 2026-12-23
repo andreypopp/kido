@@ -10,11 +10,11 @@ import type { SessionStartEvent } from '@earendil-works/pi-coding-agent';
 import { defineTool, hook, section, ToolTask, type Extension } from '@earendil-works/pi-durable';
 import type { AttachRun, Bound, CloseReason, Command, Drain, ForkSession, HostActions, ImportSession, Installed, ListSessions, LoadMcp, LoadPlugins, MovableTree, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, Session, SessionFacts, StartRun, Store } from './koa-contract.ts';
 import { programName, type Sdk } from './koa-sdk.ts';
-import { agentExtension, conversationOf, gitCommonDir, writeEdge, type AgentPart } from './koa-agent.ts';
+import { agentExtension, gitCommonDir, writeEdge, type AgentPart } from './koa-agent.ts';
 import { createJobs, endSessionRuns, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
 import { openInbox, type Inbox } from './koa-inbox.ts';
 import { sourceSession } from './koa-import.ts';
-import { sessionFile } from './koa-store.ts';
+import { conversationOf, sessionFile } from './koa-store.ts';
 import { activeTools } from './koa-tools.ts';
 import { placeOf, placeText, readPlace, samePlace, writePlace, type Place } from './koa-place.ts';
 import { setWorkTopics, type Small } from './koa-topics.ts';
@@ -97,7 +97,6 @@ export type Agent = {
 export type Relationship = 'own' | 'peer' | 'parent' | 'relative';
 export type Scoped = { agent: Agent; relationship: Relationship };
 export type ResolvedView = { type: 'agent'; agent: Agent } | { type: 'job'; agent: Agent; job: BackgroundJob };
-export type JobsView = { output(job: BackgroundJob): void; changed(job: BackgroundJob): void };
 export type Records = Pick<ReturnType<typeof createPublisher>, 'active' | 'changed' | 'drain'>;
 
 export type AgentHost = {

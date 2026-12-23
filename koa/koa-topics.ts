@@ -95,7 +95,6 @@ export function firstTopic(topics: Topics): TopicId | undefined {
   const data = topics[state], first = data.firstPositions.root?.first;
   return first === undefined ? undefined : resolveTopic(topics, data.positions[first].id);
 }
-export function topicList(topics: Topics): Topic[] { return allTopics(topics).filter(row => topicListing(topics, row.id) !== 'unlisted'); }
 const liveRow = (data: Data, resolved: TopicId): TopicData | undefined => {
   const topic = data.rows.get(resolved);
   return topic && !topic.row.dropped && !topic.into ? topic : undefined;

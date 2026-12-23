@@ -9,15 +9,13 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { copyJson, type JsonValue } from '@earendil-works/chord/json';
 import type { SqliteDatabase } from '@earendil-works/chord/sqlite';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
-import { defineDoc, type EntryDraft, type InputEntry } from '@earendil-works/pi-durable';
+import { defineDoc, type Conversation, type ConversationId, type EntryDraft, type InputEntry } from '@earendil-works/pi-durable';
 import { CURRENT_SQLITE_SCHEMA_VERSION, SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite';
 import { openNodeSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/node';
-import type { Input, ListSessions, OpenStore, Problem, SessionRow, StoredEntry, ToSessionEntry } from './koa-contract.ts';
+import type { Input, ListSessions, OpenStore, Problem, Session, SessionRow, StoredEntry, ToSessionEntry } from './koa-contract.ts';
 import { decodeBash, decodeFact, diskError, envelope, hasSession, indexDatabase, messageTime, object, readSession } from './koa-index.ts';
 import type { BashExecution } from './koa-topics.ts';
 import { contentText, errorText, isRecord } from './text.ts';
-
-export { isKoaType } from './koa-index.ts';
 
 export const customDraft = (customType: string, data: JsonValue, at: number): EntryDraft => ({ kind: customType, data: { at, value: data } });
 
@@ -195,6 +193,15 @@ export const listSessions: ListSessions = async (dir, signal) => {
   }
   return rows.sort((a, b) => b.at - a.at);
 };
+
+const isConversationId = (id: number): id is ConversationId => Number.isSafeInteger(id) && id > 0;
+export async function conversationOf({ harness, store }: Pick<Session, 'harness' | 'store'>): Promise<Conversation> {
+  const self = await store.conversation();
+  if (self === undefined) return harness.root(BACKGROUND_CONTEXT);
+  const found = isConversationId(self) ? await harness.conversation(self, BACKGROUND_CONTEXT) : undefined;
+  if (!found) throw Error(`The session has no conversation ${self}`);
+  return found;
+}
 
 const copies = new Map<string, Set<Promise<void>>>();
 

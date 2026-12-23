@@ -29,6 +29,8 @@ export type SessionScope = "current" | "all";
 export type SessionRow = { path: string; id: string; cwd: string; name?: string; firstMessage: string; modified: number; messageCount: number };
 export type PromptMode = "prompt" | "follow_up";
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+export const isThinkingLevel = (value: string | undefined): value is ThinkingLevel => THINKING_LEVELS.some(known => known === value);
 export type Text = { text: string; cut: number };
 export type NotifyLevel = "info" | "warning" | "error";
 export type Attachment = { id: string; name: string; size: number; path: string } & ({ kind: "image"; mimeType: string; width?: number; height?: number } | { kind: "file" });

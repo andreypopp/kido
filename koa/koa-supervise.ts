@@ -9,7 +9,7 @@ import type { RunEnd } from './koa-contract.ts';
 export type StartMessage = { type: 'start'; dir: string; argv: string[]; cwd: string; env: NodeJS.ProcessEnv; timeoutMs?: number; runtime?: { ko: string; name: string } };
 export type ClientMessage = StartMessage | { type: 'attach'; dir: string } | { type: 'stop'; graceMs: number };
 export type Answer = { type: 'running' } | { type: 'exists' } | { type: 'failed'; message: string };
-export type ServerMessage = Answer | { type: 'ended'; end: RunEnd };
+type ServerMessage = Answer | { type: 'ended'; end: RunEnd };
 
 // Its source text is the program of the supervisor process, so it uses only its parameters and globals.
 export function supervise(net: typeof netModule, fs: typeof fsModule, childProcess: typeof childProcessModule, socketPath: string): void {

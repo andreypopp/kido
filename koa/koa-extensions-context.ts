@@ -3,8 +3,9 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import type { ContextUsage, ExtensionCommandContext, ExtensionContext, ExtensionEvent, ExtensionFactory, ExtensionRuntime, ExtensionToolContext, ExtensionUIContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { ConversationId } from '@earendil-works/pi-durable';
 import type { Dialogs, Plugins, Problem, Session } from './koa-contract.ts';
+import { isThinkingLevel, type ThinkingLevel } from './koa-records.ts';
 import type { Sdk } from './koa-sdk.ts';
-import { isKoaType } from './koa-store.ts';
+import { isKoaType } from './koa-index.ts';
 import { errorText, isRecord, mintId } from './text.ts';
 
 export type PiExtension = Awaited<ReturnType<Sdk['loader']['loadExtensionFromFactory']>>;
@@ -28,8 +29,6 @@ export type History = ReturnType<typeof createHistory>;
 export type Contexts = ReturnType<typeof createContexts>;
 export type Emit = Contexts['emit'];
 
-type ThinkingLevel = ReturnType<ExtensionRuntime['getThinkingLevel']>;
-const THINKING: readonly ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const HISTORY = 200;
 // Store.custom() gives back the entries of this type.
 export const LABEL = 'label';
@@ -109,7 +108,7 @@ export function createLink({ once, failed }: Notices) {
 
   const level = (source: Source, name: string): ThinkingLevel => {
     const current = live(source, name, 'off', session => session.thinking);
-    return THINKING.find(known => known === current) ?? 'off';
+    return isThinkingLevel(current) ? current : 'off';
   };
 
   const conversationOf = async ({ harness }: Session) => {

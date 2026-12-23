@@ -1,15 +1,16 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
-import { clampThinkingLevel, getSupportedThinkingLevels, type Message, type Model, type Api, type ImageContent, type ModelThinkingLevel } from '@earendil-works/pi-ai';
+import { clampThinkingLevel, getSupportedThinkingLevels, type Message, type Model, type Api, type ImageContent } from '@earendil-works/pi-ai';
 import type { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { AgentDoc, type AgentState, type ConversationId, AssistantEntry, CompactionTask, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryId, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask, type Tx } from '@earendil-works/pi-durable';
+import { AgentDoc, type AgentState, AssistantEntry, CompactionTask, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryId, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask, type Tx } from '@earendil-works/pi-durable';
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import type { CloseReason, Drain, Input, LoadContext, Memory, OpenSession, PluginMessage, Session, SessionEvent, Usage } from './koa-contract.ts';
 import { idleCompactionDue, loadContext } from './koa-context.ts';
 import { compactionOf, liveEvents, nothingToCompact, settledEvent } from './koa-live.ts';
 import { loadSdk, ownSettingsPath, type Sdk } from './koa-sdk.ts';
-import { bashDraft, customDraft, inputEntry, messageDraft, sessionEntry } from './koa-store.ts';
+import { isThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from './koa-records.ts';
+import { bashDraft, conversationOf, customDraft, inputEntry, messageDraft, sessionEntry } from './koa-store.ts';
 import { summaryModels } from './koa-summary.ts';
 import { agentTools, codemodeInstaller, fromPi, promptExtension, type Switched } from './koa-tools.ts';
 import { cacheWarming, type CacheWarmerClass } from './koa-warm.ts';
@@ -24,8 +25,6 @@ const ABORTS: Record<CloseReason, boolean> = { stop: true, switch: true, quit: t
 
 const context = BACKGROUND_CONTEXT, CLOSED = 'The session is closed';
 let images: ReturnType<typeof createNodePhotonImages> | undefined;
-const THINKING: readonly ModelThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-const isThinking = (level: string | undefined): level is ModelThinkingLevel => THINKING.some(known => known === level);
 // An entry of append() has no input id.
 const isInput = ({ kind, data }: Pick<EntryRecord, 'kind' | 'data'>): boolean => (kind === 'koa.user' || kind === 'koa.custom') && isRecord(data) && isString(data.id);
 const isDraft = (entry: object): entry is EntryDraft => 'kind' in entry && isString(entry.kind);
@@ -96,7 +95,6 @@ const WantedDoc = defineDoc<{ model?: ModelRef; thinkingLevel?: string }>({ kind
 type Idle = { input?: string; old?: TaskId; without?: TaskId };
 // The deferred tools that tool_search loaded.
 const isEntryId = (id: unknown): id is EntryId => typeof id === 'number';
-const isConversation = (id: number): id is ConversationId => Number.isSafeInteger(id);
 const loadedTools = ({ modelTools }: AgentState): string[] => Array.isArray(modelTools) ? [] : [...modelTools?.add ?? []];
 // The entries after an input, or none for one that is not in the view.
 const after = ({ entries }: ConversationView, id: string): readonly EntryRecord[] | undefined => {
@@ -250,7 +248,7 @@ async function chooseModel({ sdk, models, settings, agentDir, cliModel, stored }
   });
   const model = found.model, is = (ref: ModelRef) => model?.provider === ref.provider && model.id === ref.modelId;
   const [, cliProvider, cliId = '', suffix] = /^([^/]+)\/(.+?)(?::([^:/]+))?$/.exec(cliModel ?? '') ?? [];
-  const cliRef = cliProvider ? { provider: cliProvider, modelId: isThinking(suffix) || !suffix ? cliId : `${cliId}:${suffix}` } : undefined;
+  const cliRef = cliProvider ? { provider: cliProvider, modelId: isThinkingLevel(suffix) || !suffix ? cliId : `${cliId}:${suffix}` } : undefined;
   const unnamed = cliModel && !named ? cliModel : undefined, wanted = unnamed ? cliRef : asked ?? preferred;
   const missing = unnamed !== undefined || !model || !!wanted && !is(wanted);
   if (missing && (unnamed || wanted)) {
@@ -259,7 +257,7 @@ async function chooseModel({ sdk, models, settings, agentDir, cliModel, stored }
     notices.push(`The model ${unnamed ?? `${wanted?.provider}/${wanted?.modelId}`} is not available: ${reason}. ${model ? `koa uses ${model.provider}/${model.id}.` : 'There is no other model.'}`);
   } else if (!model) notices.push('No model is available. Log in to a provider first.');
   return {
-    model, notices, defaultLevel: found.thinkingLevel, thinkingLevel: chosen?.thinkingLevel ?? (unnamed && isThinking(suffix) ? suffix : undefined), wanted: missing ? wanted : undefined,
+    model, notices, defaultLevel: found.thinkingLevel, thinkingLevel: chosen?.thinkingLevel ?? (unnamed && isThinkingLevel(suffix) ? suffix : undefined), wanted: missing ? wanted : undefined,
     // An extension can still register the provider.
     settled: !missing,
   };
@@ -380,10 +378,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     }, context);
 
     open = { harness };
-    const self = await store.conversation();
-    const stored = self !== undefined && isConversation(self) ? await store.storage.conversation(self, context) : undefined;
-    const root = self === undefined ? await harness.root(context) : stored && await harness.conversation(stored.id, context);
-    if (!root) throw Error(`The session has no conversation ${self}`);
+    const root = await conversationOf({ harness, store });
     open.root = root;
 
     type Held = { newest: number; view: ConversationView; added: EntryRecord[]; pause: Waiting };
@@ -488,8 +483,8 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     if (cutRun?.restarts && 'checkpoint' in cutRun.state && isRecord(cutRun.state.checkpoint) && ['request', 'poll'].includes(String(cutRun.state.checkpoint.phase))) recovering = cutRun.id;
     const queued = (): Input[] => doc.inbox().flatMap(item => inputOf(item) ?? []);
     const model = () => { const ref = doc.agent().model; return ref && view.getModel(ref.provider, ref.modelId); };
-    const thinking = (): ModelThinkingLevel => { const level = doc.agent().thinkingLevel; return isThinking(level) ? level : 'off'; };
-    const configure = async (next: Model<Api>, level: ModelThinkingLevel) => {
+    const thinking = (): ThinkingLevel => { const level = doc.agent().thinkingLevel; return isThinkingLevel(level) ? level : 'off'; };
+    const configure = async (next: Model<Api>, level: ThinkingLevel) => {
       await root.configure({ model: { provider: next.provider, modelId: next.id }, thinkingLevel: clampThinkingLevel(next, level) }, context);
       await settled();
     };
@@ -781,7 +776,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       get waits() { return waits(); },
       get model() { return model(); },
       get thinking() { return thinking(); },
-      get levels() { const at = model(); return at ? getSupportedThinkingLevels(at) : [...THINKING]; },
+      get levels() { const at = model(); return at ? getSupportedThinkingLevels(at) : [...THINKING_LEVELS]; },
       submit(input, { aborts = false } = {}) {
         if (halted) return Promise.reject(Error(CLOSED));
         if (input.type === 'custom') return untilClosed(admitNext(input, aborts));
@@ -847,7 +842,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       })()),
       setThinking: level => untilClosed((async () => {
         const at = model();
-        if (!at || !isThinking(level)) return;
+        if (!at || !isThinkingLevel(level)) return;
         await configure(at, level);
       })()),
       get tools() { return toolset.tools(); },
@@ -923,7 +918,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       if (!last && !choice.settled) return false;
       for (const notice of choice.notices) ui.notify(notice, 'warning');
       if (!next) return true;
-      const kept = wanted?.model ? wanted.thinkingLevel : thinkingLevel, asked = choice.thinkingLevel ?? (isThinking(kept) ? kept : undefined), level = asked ?? choice.defaultLevel;
+      const kept = wanted?.model ? wanted.thinkingLevel : thinkingLevel, asked = choice.thinkingLevel ?? (isThinkingLevel(kept) ? kept : undefined), level = asked ?? choice.defaultLevel;
       if (choice.wanted) await want(choice.wanted, asked);
       if (ref?.provider !== next.provider || ref.modelId !== next.id || clampThinkingLevel(next, level) !== thinkingLevel) await configure(next, level);
       if (!choice.wanted && wanted?.model) await want(undefined);

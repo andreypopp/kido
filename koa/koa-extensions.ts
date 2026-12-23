@@ -18,8 +18,6 @@ import { registerRouter, routerKey } from './koa-requests.ts';
 import { loadSdk, programName, type Sdk } from './koa-sdk.ts';
 import { errorText, isRecord, mintId } from './text.ts';
 
-export type { PromptedTool } from './koa-extensions-tools.ts';
-
 const SHUTDOWN_MS = 5000, SCOPE_MS = 15_000;
 const SHUTDOWN: Record<Exclude<CloseReason, 'switch'>, 'quit' | 'reload'> = { stop: 'quit', quit: 'quit', reload: 'reload', lost: 'reload' };
 const OWN = new Set(['pi-idle-compact', 'pi-minimalist']);

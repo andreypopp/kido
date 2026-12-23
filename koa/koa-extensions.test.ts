@@ -12,7 +12,7 @@ import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { contentText, isRecord } from './text.ts';
 import type { StreamSimple } from './koa-bridge.ts';
 import type { Dialogs, Installed, Plugins, SessionEvent } from './koa-contract.ts';
-import type { PromptedTool } from './koa-extensions.ts';
+import type { PromptedTool } from './koa-tools.ts';
 
 const root = mkdtempSync('/tmp/koa-extensions-');
 // pi writes its model store in the background, also after the last test.

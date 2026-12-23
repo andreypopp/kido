@@ -69,10 +69,6 @@ export function whenWritten(subscriber: Subscriber, written: () => void): void {
   subscriber.wake?.();
 }
 
-export function reloadPages(): void {
-  for (const subscriber of owners.keys()) send(subscriber, JSON.stringify({ type: "reload" } satisfies PageRecord), "end");
-}
-
 export function expire(set: Set<Subscriber>, parent: string): void {
   for (const subscriber of [...set]) {
     const owner = owners.get(subscriber);

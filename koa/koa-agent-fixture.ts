@@ -10,14 +10,14 @@ import assert from "node:assert/strict";
 import { fauxAssistantMessage, type AssistantMessage } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Extension } from "@earendil-works/pi-durable";
-import { Agents, conversationOf } from "./koa-agent.ts";
+import { Agents } from "./koa-agent.ts";
 import { endRuns } from "./koa-run-fixture.ts";
 import { attachments } from "./koa-attach.ts";
 import type { Agent, RootStart, Tree } from "./koa-agents.ts";
 import type { Input, Plugins, StoredEntry } from "./koa-contract.ts";
 import { createView, type AgentView, type TopicModels } from "./koa-view.ts";
 import type { RowFeedRecord } from "./koa-records.ts";
-import { openStore, sessionFile } from "./koa-store.ts";
+import { conversationOf, openStore, sessionFile } from "./koa-store.ts";
 import { noTopics, storedLine, topicSnapshot } from "./koa-topics.ts";
 import { parseTopicId } from "./records.ts";
 import { call, open, treeFixture, type Answer, type Asked, type TreeFixture } from "./koa-tree-fixture.ts";
@@ -51,7 +51,7 @@ export function getList(value: unknown, ...path: string[]): unknown[] {
   return found;
 }
 
-export function getRecord(value: unknown, ...path: string[]): Record<string, unknown> {
+function getRecord(value: unknown, ...path: string[]): Record<string, unknown> {
   const found = get(value, ...path);
   if (!isRecord(found)) throw new Error(`${path.join(".")} is not an object`);
   return found;
@@ -65,14 +65,6 @@ export function getRows(value: unknown, ...path: string[]): Array<Record<string,
 }
 
 export const jsonRows = (result: ToolResult): Array<Record<string, unknown>> => getRows(JSON.parse(text(result)));
-
-export const envOf = (body: Record<string, unknown>, name: string): unknown => getRows(body, "env").find((variable) => variable.name === name)?.value;
-
-export function rowWhere(rows: Array<Record<string, unknown>>, key: string, value: unknown): Record<string, unknown> {
-  const row = rows.find((candidate) => candidate[key] === value);
-  if (!row) throw new Error(`no row with ${key} ${String(value)}`);
-  return row;
-}
 
 export type ToolResult = { content: Array<{ type: string; text?: string }>; isError?: boolean; details?: unknown; structuredContent?: unknown };
 const statusRecords: string[] = [];
@@ -421,7 +413,7 @@ export const stubAgent = (fields: object): Agent => {
 
 type Of<T extends RowFeedRecord["type"]> = Extract<RowFeedRecord, { type: T }>;
 
-export const isType = <T extends RowFeedRecord["type"]>(record: RowFeedRecord, type: T): record is Of<T> => record.type === type;
+const isType = <T extends RowFeedRecord["type"]>(record: RowFeedRecord, type: T): record is Of<T> => record.type === type;
 
 export const ofType = <T extends RowFeedRecord["type"]>(type: T, where: (record: Of<T>) => unknown = () => true) => (record: RowFeedRecord): record is Of<T> => isType(record, type) && !!where(record);
 
@@ -506,10 +498,6 @@ export function gatedCommand(gate: string, before = "", after = "", code = 0): s
 export const fileGate = (path: string) => ({
   wait: `i=0; until [ -e '${path}' ]; do i=$((i+1)); [ "$i" -le 3000 ] || exit 99; /bin/sleep 0.01; done; cat '${path}'`,
   async open(text = "") { await writeFile(`${path}.new`, text); await rename(`${path}.new`, path); },
-});
-
-export const processGone = (marker: string): Promise<boolean> => new Promise((resolve) => {
-  childProcess.execFile("/usr/bin/pgrep", ["-f", marker], (error) => resolve(error !== null));
 });
 
 export function movedId(result: Parameters<typeof text>[0] & { isError?: boolean }): string {

@@ -24,7 +24,7 @@ import { once } from "node:events";
 import { scheduler } from "node:timers/promises";
 import { createServer, request } from "node:http";
 import { Readable } from "node:stream";
-import { pollUntil, assistant, sse, ofType, selfPane } from "./koa-agent-fixture.ts";
+import { pollUntil, sse, ofType, selfPane } from "./koa-agent-fixture.ts";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { programName } from "./koa-sdk.ts";
 import { importSession } from "./koa-import.ts";
@@ -223,8 +223,6 @@ export async function fresh(app: { base: string }, t: After) {
   t.after(() => controller.abort());
   return rowFeed(Readable.from((await fetch(feedUrl(app.base), { signal: controller.signal })).body ?? []));
 }
-
-export const assistantMessage = { ...assistant("stop"), api: "test", provider: "test", model: "test", usage: {}, timestamp: 42 };
 
 const isApiCall = (value: unknown): value is { method: string; path: string; body: string } => typeof value === "object" && value !== null && "method" in value && typeof value.method === "string" && "path" in value && typeof value.path === "string" && "body" in value && typeof value.body === "string";
 export async function apiCalls(path: string) {

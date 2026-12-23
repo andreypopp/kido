@@ -6,9 +6,9 @@ import type { ExtensionToolContext, ToolCallEventResult, ToolDefinition, ToolExp
 import { hook, LiveDoc, ToolTask, type HookApi, type JsonObject, type TaskId, type ToolExecutionApi, type ToolExecutionResult, type ToolHookCall, type ToolRegistration } from '@earendil-works/pi-durable';
 import type { Plugins } from './koa-contract.ts';
 import { json, type Contexts, type Link, type Notices, type Plugin, type Source } from './koa-extensions-context.ts';
+import type { PromptedTool } from './koa-tools.ts';
 import { contentText, errorText } from './text.ts';
 
-export type PromptedTool = ToolRegistration & { promptSnippet?: string; promptGuidelines?: string[]; defaultActive?: false };   // defaultActive: closed until setActiveTools() names it
 export type StartServers = Parameters<Plugins['mcpServers']['onCall']>[0];
 export type Tools = ReturnType<typeof createTools>;
 type Decision = { block?: string; terminate?: true; arguments?: JsonObject };

@@ -1,12 +1,13 @@
 import { open, stat } from 'node:fs/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
-import type { Message, ModelThinkingLevel, Usage } from '@earendil-works/pi-ai';
+import type { Message, Usage } from '@earendil-works/pi-ai';
 import { createModels } from '@earendil-works/pi-ai/models';
 import type { CompactionEntry, CustomEntry, CustomMessageEntry, SessionEntry, SessionHeader } from '@earendil-works/pi-coding-agent';
 import { createRegistry, Harness, recordUsage, type ContextEdit, type EntryDraft, type EntryId, type ModelRef, type Tx } from '@earendil-works/pi-durable';
 import { agentDetails } from './koa-delivery.ts';
 import type { ImportSession } from './koa-contract.ts';
+import { isThinkingLevel, type ThinkingLevel } from './koa-records.ts';
 import { SEEN } from './koa-seen.ts';
 import { bashDraft, BRANCH_WRAPPER, buildSession, COMPACTION_WRAPPER, customDraft, openStore } from './koa-store.ts';
 import { AGENT, JOB, MESSAGE, TOPIC } from './koa-topics.ts';
@@ -51,8 +52,6 @@ async function* read(source: string, size: number): AsyncGenerator<Line[]> {
 
 // Durable gives the model this result for a call without one.
 const MISSING_RESULT = 'Tool result unavailable: history ends before this call completed.';
-const thinkingLevels = new Set<string>(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] satisfies ModelThinkingLevel[]);
-const isThinkingLevel = (value: string): value is ModelThinkingLevel => thinkingLevels.has(value);
 
 type Start = { key: { job: string } | { session: string }; topic?: TopicId; at?: number };
 async function survey(source: string, size: number, branch?: ReadonlySet<string>) {
@@ -61,7 +60,7 @@ async function survey(source: string, size: number, branch?: ReadonlySet<string>
   const calls = new Set<string>(), results = new Map<string, boolean>();
   const spawns: Start[] = [], jobs = new Map<string, Start>();
   let header: SessionHeader | undefined, last: string | undefined;
-  let model: ModelRef | undefined, thinkingLevel: ModelThinkingLevel | undefined;
+  let model: ModelRef | undefined, thinkingLevel: ThinkingLevel | undefined;
   const job = (id: string, change: Pick<Start, 'topic' | 'at'>) => jobs.set(id, { key: { job: id }, ...jobs.get(id), ...change });
   const step = (entry: PiEntry) => {
     stepPiTopics(topics, entry);

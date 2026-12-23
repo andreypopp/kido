@@ -8,12 +8,14 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import type { BashOperations } from '@earendil-works/pi-coding-agent';
 import { defineDoc, defineExtension, defineTool, GenerationTask, hook, type ConversationId, type Extension, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { bool, obj, opt, str } from '@earendil-works/pi-schema';
-import { checkName, conversationOf, noticeHeader, NOT_THE_USER_RULE, quote, SUBAGENT_RESULT_RULE } from './koa-agent.ts';
+import { checkName, noticeHeader, NOT_THE_USER_RULE, quote, SUBAGENT_RESULT_RULE } from './koa-agent.ts';
 import type { AttachRun, CloseReason, Input, JobsDoc, Run, RunEnd, Session, StartRun } from './koa-contract.ts';
 import { runDir } from './koa-job-run.ts';
 import type { Sdk } from './koa-sdk.ts';
 import { isClosing } from './koa-session.ts';
+import { conversationOf } from './koa-store.ts';
 import { jobEndText, parseTopicId, type JobEnd, type JobPlace, type JobRef, type JobSnapshot, type NoticeDetails, type StreamDetails, type TopicId } from './records.ts';
+import { envMs } from './runtime-exec.ts';
 import { cleanLine, errorText, utf8Suffix } from './text.ts';
 
 type JobRecord = JobsDoc['jobs'][string] & {
@@ -93,7 +95,6 @@ const RETRIES = [1, 2, 6, 12], RETRY_LIMIT = 120;         // times KO_JOB_RETRY_
 const KEEP_RUNS_MS = 7 * 24 * 60 * 60 * 1000;
 const LOST = 'This command was interrupted and may still run. Check before you run it again.';
 
-const envMs = (env: NodeJS.ProcessEnv, key: string, fallback: number): number => Number(env[key]) || fallback;
 const reply = (text: string, details?: JsonValue): ToolExecutionResult => ({ output: [{ type: 'text', text }], ...(details === undefined ? {} : { details }) });
 const refuse = (text: string): ToolExecutionResult => ({ ...reply(text), isError: true });
 

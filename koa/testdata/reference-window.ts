@@ -1,5 +1,5 @@
 import type { Item, FullItem as WireItem } from '../koa-records.ts';
-import { firstTopic, topicList, resolveTopic, type Topics } from '../koa-topics.ts';
+import { allTopics, firstTopic, resolveTopic, topicListing, type Topics } from '../koa-topics.ts';
 import type { RootSelection, TopicId } from '../records.ts';
 import { projectRows, segmentTopics, countedMessage, runParts, runs, sourceKey, placeInTopic, fileSegments, segmentContext, isWork, type Placed } from './reference-runs.ts';
 
@@ -20,7 +20,7 @@ export function referenceWindow(items: readonly Item[], topicAt: (seq: number) =
     };
     const end = Math.min(before, items.length);
     const placed = (item: Item): Placed => ({ kind: item.kind, topic: itemTopic(item), ...('starts' in item && { starts: item.starts }), ...(item.kind === 'assistant' ? { stop: item.stop, error: item.error, blocks: item.blocks, final: item.final } : item.kind === 'agent' ? { inbound: item.inbound } : {}) });
-    const live = new Set(topicList(topics).filter(row => !row.archived).map(row => row.id));
+    const live = new Set(allTopics(topics).map(row => row.id).filter(id => topicListing(topics, id) === 'live'));
     const filing = fileSegments(items, placed), primary = selection.type === 'topic' && firstTopic(topics) === selection.topic;
     const joinedPosts = new Map([...new Set(filing.folded.values())].flatMap(segment =>
       segment.end.type === 'posts' ? segment.end.messages.map(post => [post.seq, segment] as const) : []));

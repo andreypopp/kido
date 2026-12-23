@@ -1101,15 +1101,6 @@ about 5%); a containment of each tree.
 `/restart` runs `koapp run` again (docs/dev-koa.md, "Build, install
 and run").
 
-A page swap writes the reload record to each open event stream,
-agent feeds and job feeds, and ends it (`reloadPages` in
-`koa/koa-feed.ts`). The page that
-sent `/reload` gets its reload on its stream as every other page
-does; the notice is a koa-owned item, so the new document shows it.
-Browser mode keeps its port and tab. The swap takes no cause, so a
-later caller (a UI extension's page files, a session switch) can use
-it.
-
 ### Requests and delivery
 
 koa uses the calls and one stream of `ko:app`, not a WebSocket

@@ -5,6 +5,7 @@ import type { components } from "../webview/ko-api.d.ts";
 import type { JobEnd } from "./records.ts";
 type Api = components["schemas"];
 export const KO_TIMEOUT_MS = 5000;
+export const envMs = (env: NodeJS.ProcessEnv, key: string, fallback: number): number => Number(env[key]) || fallback;
 export type RunResult = { ok: true; out: string; raw: string } | { ok: false; error: string; code?: number; out: string; err: string };
 
 export type ExecResult = { end: JobEnd };
