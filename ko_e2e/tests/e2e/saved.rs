@@ -141,7 +141,9 @@ read answer
         page_client.event("surface")["surface"]["page"]["path"],
         "/resume?topic=combined"
     );
-    poll("the page to check its environment", || page_token.is_file());
+    poll("the page to check its environment", || {
+        std::fs::metadata(&page_token).is_ok_and(|token| token.len() > 0)
+    });
     assert_eq!(std::fs::read_to_string(page_token).unwrap(), "unset");
     let runtime = server.ko_as(
         Some(panes[0]["pane"].as_str().unwrap()),
