@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:22.
+Last change: 2026-12-23, 02:24.
 
 ## Your decisions
 
@@ -251,15 +251,23 @@ Nothing waits for your answer today.
 
 None of this matters for the trial.
 
-- **Decide: the name of the program.** It is `koa-durable` now. To call it
-  `koa` again is one line in `koa/package.json`. But then the old
-  directory `share/koa` of an installed koa must move away once, because
-  the new koa puts a link in its place.
+- **Decide: the name of the program.** It is `koa-durable` now.
+  - *Keep `koa-durable`:* five places expect the name `koa` and must
+    change: `kow/kow:737` and `kow/kow:3319`, `scripts/release.sh:249`,
+    `website/shots/run.py:122` and
+    `app/VisualTests/WebviewPaneTests.swift:579`.
+  - *Back to `koa`:* one line in `koa/package.json`, and these places
+    work again. But the old directory `share/koa` of an installed koa
+    must move away once, because the new koa puts a link in its place.
 - **Decide: old versions under Homebrew.** `brew cleanup` can remove an
   old version of koa while a host of that version still runs. The host
   loads some of its files late, so it can then fail.
-- **To build: the release script.** `scripts/release.sh` knows only
-  `koa`. It must also ship `share/koa-durable-builds` and the link to it.
+- **To build, with each name: the packages.** koa now has its own
+  packages beside `server.js`. `scripts/release.sh` and `kow/kow` must
+  ship them too. With the name `koa-durable` they are in
+  `share/koa-durable-builds`, with a link to it.
+- **To correct: the text about pi's version** in `docs/kow.md:208`. koa
+  does not check the installed pi any more.
 
 ## What you must do
 
