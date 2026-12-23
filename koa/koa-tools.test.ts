@@ -10,7 +10,7 @@ import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { createRegistry, defineExtension, Harness, MemoryStorage, type Extension } from '@earendil-works/pi-durable';
+import { createRegistry, defineExtension, Harness, MemoryStorage, type Conversation, type Extension } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import { imageInfo } from './koa-image.ts';
@@ -18,6 +18,7 @@ import { agentTools, codemodeInstaller, promptExtension, type PromptedTool } fro
 import { contentText } from './text.ts';
 
 type Settings = Parameters<typeof SettingsManager.inMemory>[0];
+type Remote = NonNullable<Parameters<typeof promptExtension>[0]['prompt']['context']>;
 type Call = { name: string; arguments: ToolCall['arguments'] };
 const ctx = BACKGROUND_CONTEXT;
 const images = await createNodePhotonImages({ worker: false });
@@ -74,17 +75,18 @@ async function onPi(t: TestContext, at: Place, settings: Settings, calls: Call[]
   return requests;
 }
 
-async function onDurable(t: TestContext, at: Place, settings: Settings, calls: Call[] = [], { routed, codemode, models: names = ['one'] }: { routed?: Extension[]; codemode?: boolean | 'late'; models?: string[] } = {}) {
+async function onDurable(t: TestContext, at: Place, settings: Settings, calls: Call[] = [], { routed, codemode, models: names = ['one'], context, play }: { routed?: Extension[]; codemode?: boolean | 'late'; models?: string[]; context?: Remote; play?(root: Conversation, requests: Message[][]): Promise<void> } = {}) {
   const { requests, models, settingsManager, loader } = await start(at, settings, calls), registry = createRegistry(), sandbox = new CodemodeSandbox(), reports: unknown[] = [];
   const append = loader.getAppendSystemPrompt().join('\n\n'), system = loader.getSystemPrompt();
   const { install, offer } = await codemodeInstaller({ registry, settings: settingsManager, sandbox });
-  install(await promptExtension({ ...at, settings: settingsManager, prompt, models, context: { files: loader.getAgentsFiles().agentsFiles, skills: loader.getSkills().skills, append, ...(system ? { system } : {}) } }));
+  install(await promptExtension({ ...at, settings: settingsManager, prompt: { ...prompt, ...(context ? { context } : {}) }, models, context: { files: loader.getAgentsFiles().agentsFiles, skills: loader.getSkills().skills, append, ...(system ? { system } : {}) } }));
   const tools: PromptedTool[] = [bash, extra].map(tool => ({ ...tool, execute: async () => ({}) }));
   for (const extension of [...agentTools({ cwd: at.cwd, settings: settingsManager, images, routed }), defineExtension({ name: 'test', tools })]) install(extension);
   offer(codemode === true);
   const harness = await Harness.open(new MemoryStorage(), { models, registry, env: () => new NodeExecutionEnv({ cwd: at.cwd }), onReport: ({ error }) => reports.push(error) }, ctx);
   t.after(async () => { await harness.close(ctx); assert.deepEqual(reports, []); });
   const root = await harness.root(ctx);
+  if (play) { await root.configure({ model: { provider: 'script', modelId: 'one' } }, ctx); await play(root, requests); return requests; }
   for (const [at, modelId] of names.entries()) {
     if (at && codemode === 'late') { offer(true); install(defineExtension({ name: 'test', tools: [...tools, { ...tools[1], name: 'later' }] })); }
     await root.configure({ model: { provider: 'script', modelId } }, ctx);
@@ -206,4 +208,60 @@ for (const [name, routed] of [['no routed extension', []], ['a routed extension 
   const at = await place(t, { 'work/a.txt': 'one' }), requests = await onDurable(t, at, { defaultTools: ['+grep', '+find', '+ls'] }, [{ name: 'ls', arguments: {} }], { routed });
   assert.deepEqual(offered(requests[0]).flatMap(({ name }) => ['grep', 'find', 'ls'].includes(name) ? [name] : []).toSorted(), ['find', 'grep', 'ls']);
   assert.equal(contentText(results(requests[1])[0]?.content ?? ''), 'a.txt');
+});
+
+const REMOTE = { contextFiles: [{ path: '/srv/AGENTS.md', content: 'Rules of the runtime' }], cwd: '/srv' };
+const ask = async (root: Conversation) => (await root.submit({ type: 'input', content: 'Go' }, ctx)).wait(ctx);
+const shownText = (messages: Message[] | undefined, wanted: string) => sections(messages).findLast(([key]) => key === wanted)?.[1] ?? '';
+
+test('the context of a runtime is asked for at the first request, which waits for it, and is kept', async t => {
+  const at = await place(t, FILES), late = Promise.withResolvers<typeof REMOTE>(), asked = Promise.withResolvers<void>();
+  let calls = 0;
+  const requests = await onDurable(t, at, {}, [], { context: () => { calls++; asked.resolve(); return late.promise; }, play: async (root, requests) => {
+    assert.equal(calls, 0);
+    const first = ask(root);
+    await asked.promise;
+    assert.equal(requests.length, 0);
+    late.resolve(REMOTE);
+    await first;
+    await ask(root);
+  } });
+  assert.equal(calls, 1);
+  assert.match(shownText(requests[0], 'project_context'), /Global rules[^]*Rules of the runtime/);
+  assert.doesNotMatch(shownText(requests[0], 'project_context'), /Rules of the project/);
+  assert.match(shownText(requests[0], 'cwd'), /\/srv/);
+  assert.deepEqual(systems(requests[1]), systems(requests[0]));
+});
+
+test('without the context of the runtime a request has only the global files, and the next one asks again', async t => {
+  const at = await place(t, FILES), answers: Remote[] = [() => { throw Error('no runtime'); }, async () => undefined, async () => REMOTE];
+  const requests = await onDurable(t, at, {}, [], { context: signal => { const answer = answers.shift(); assert.ok(answer); return answer(signal); }, play: async root => { for (let turn = 0; turn < 4; turn++) await ask(root); } });
+  assert.equal(answers.length, 0);
+  for (const request of requests.slice(0, 2)) {
+    assert.match(shownText(request, 'project_context'), /Global rules/);
+    assert.doesNotMatch(shownText(request, 'project_context'), /Rules of the/);
+    assert.ok(shownText(request, 'cwd').includes(at.cwd));
+  }
+  for (const request of requests.slice(2)) {
+    assert.match(shownText(request, 'project_context'), /Rules of the runtime/);
+    assert.match(shownText(request, 'cwd'), /\/srv/);
+  }
+});
+
+test('an abort ends the wait for the context of a runtime, and its late result serves the next request', async t => {
+  const at = await place(t, FILES), late = Promise.withResolvers<typeof REMOTE>(), asked = Promise.withResolvers<AbortSignal>();
+  let calls = 0;
+  const requests = await onDurable(t, at, {}, [], { context: signal => { calls++; asked.resolve(signal); return late.promise; }, play: async (root, requests) => {
+    const first = ask(root), signal = await asked.promise;
+    await root.abort(ctx);
+    await first;
+    assert.ok(signal.aborted);
+    assert.equal(requests.length, 0);
+    const second = ask(root);
+    late.resolve(REMOTE);
+    await second;
+  } });
+  assert.equal(calls, 1);
+  assert.equal(requests.length, 1);
+  assert.match(shownText(requests[0], 'project_context'), /Rules of the runtime/);
 });

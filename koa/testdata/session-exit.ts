@@ -12,17 +12,19 @@ const held = gate(fauxAssistantMessage('never'));
 const replies: Record<string, FixtureReply[]> = {
   submitted: [held.reply], queued: [held.reply], request: [exit], stream: [fauxAssistantMessage('word '.repeat(2000))],
   safe: [fauxAssistantMessage(fauxToolCall('safe', {}), { stopReason: 'toolUse' })], unsafe: [fauxAssistantMessage(fauxToolCall('unsafe', {}), { stopReason: 'toolUse' })],
-  cut: [fauxAssistantMessage(fauxToolCall('safe', {}), { stopReason: 'length' })], compaction: [fauxAssistantMessage('first'), exit],
+  cut: [fauxAssistantMessage(fauxToolCall('safe', {}), { stopReason: 'length' })], compaction: [fauxAssistantMessage('first'), exit], summary: [fauxAssistantMessage('first'), exit],
+  uncompacted: [fauxAssistantMessage('first'), fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'no summary' })],
 };
 let due = false;
 const { session, store, until } = await sessionFixture({ after() {} }, {
-  dir, replies: replies[at] ?? [], settings: { compaction: { keepRecentTokens: 1 } }, extensions: [defineExtension({ name: 'exit', tools: [tool('safe', 'safe'), tool('unsafe', 'unsafe')] })],
+  dir, replies: replies[at] ?? [], settings: { compaction: { keepRecentTokens: 1 }, retry: { enabled: at !== 'uncompacted' } }, extensions: [defineExtension({ name: 'exit', tools: [tool('safe', 'safe'), tool('unsafe', 'unsafe')] })],
   ...(at === 'stream' ? { tokensPerSecond: 200 } : {}), parts: { idleCompactionDue: async () => due },
 });
 if (at === 'unsent') store.storage.commit = async () => exit();
 if (at === 'stream') session.subscribe(event => { if (event.type === 'message_update') exit(); });
 if (at === 'cut') session.subscribe(event => { if (event.type === 'turn_end') exit(); });
-if (at === 'compaction') { await session.submit(prompt('old')); await until(event => event.type === 'agent_settled'); due = true; }
+if (at === 'uncompacted') session.subscribe(event => { if (event.type === 'compaction_end') exit(); });
+if (['compaction', 'summary', 'uncompacted'].includes(at)) { await session.submit(prompt('old')); await until(event => event.type === 'agent_settled'); due = true; }
 await session.submit(prompt('p'));
 if (at === 'submitted') exit();
 if (at === 'queued') { await held.entered; await session.submit(prompt('q')); await session.submit(prompt('r', 'r', { mode: 'steer' })); exit(); }

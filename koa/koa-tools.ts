@@ -13,7 +13,7 @@ import type { LoadContext, OpenSession } from './koa-contract.ts';
 export type PromptedTool = ToolRegistration & { promptSnippet?: string; promptGuidelines?: string[]; scriptsOnly?: true };
 type Definition = Pick<ToolDefinition, 'name' | 'promptSnippet' | 'promptGuidelines' | 'constrainedSampling'>;
 
-const fromPi = <T>(file: string): Promise<T> => import(pathToFileURL(join(getPackageDir(), 'dist', file)).href);
+export const fromPi = <T>(file: string): Promise<T> => import(pathToFileURL(join(getPackageDir(), 'dist', file)).href);
 type PromptModule = typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js');
 type CodemodeModule = typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/extensions/codemode/tool.js');
 
@@ -102,32 +102,59 @@ export async function codemodeInstaller({ registry, settings, sandbox }: { regis
   };
 }
 
+type Prompt = Parameters<OpenSession>[0]['prompt'];
+type RemoteContext = Awaited<ReturnType<NonNullable<Prompt['context']>>>;
+
+// Asks at the first request, one call at a time, and keeps the first result: the prompt must not change between turns.
+function remoteContext(load: NonNullable<Prompt['context']>) {
+  let kept: RemoteContext, asking: Promise<void> | undefined;
+  return async (signal: AbortSignal): Promise<RemoteContext> => {
+    signal.throwIfAborted();
+    const aborted = Promise.withResolvers<never>(), abort = () => aborted.reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      while (asking) await Promise.race([asking, aborted.promise]);
+      if (kept) return kept;
+      // After a failure the next request asks again.
+      asking = Promise.resolve(signal).then(load).then(found => { kept = found; }, () => {}).finally(() => { asking = undefined; });
+      await Promise.race([asking, aborted.promise]);
+      return kept;
+    } finally { signal.removeEventListener('abort', abort); }
+  };
+}
+
 // pi's sections. Install it before the extensions with other sections, which pi puts after these.
 export async function promptExtension({ settings, agentDir, cwd, prompt, context, models }: {
-  settings: SettingsManager; agentDir: string; cwd: string; prompt: Parameters<OpenSession>[0]['prompt'];
+  settings: SettingsManager; agentDir: string; cwd: string; prompt: Prompt;
   context: Pick<Awaited<ReturnType<LoadContext>>, 'files' | 'skills' | 'system' | 'append'>; models: Pick<ModelRuntime, 'getModel'>;
 }): Promise<Extension> {
   const { buildSystemPromptSections } = await fromPi<PromptModule>('core/system-prompt.js');
   const global = context.files.filter(({ path }) => resolve(dirname(path)) === resolve(agentDir));
-  const contextFiles = prompt.contextFiles ? [...global, ...prompt.contextFiles] : context.files;
+  const remote = prompt.context && remoteContext(signal => prompt.context?.(signal) ?? Promise.resolve(undefined));
+  const local = { contextFiles: prompt.contextFiles ? [...global, ...prompt.contextFiles] : context.files, cwd: prompt.cwd ?? cwd };
   const order = activeTools(settings);
-  let last: { input: PromptInput; sections: Record<string, string> } | undefined;
-  const sections = (input: PromptInput) => {
-    if (last?.input === input) return last.sections;
+  let last: { input: PromptInput; sections: Promise<Record<string, string>> } | undefined;
+  const render = async (input: PromptInput, signal: AbortSignal) => {
+    const found = await remote?.(signal);
+    const { contextFiles, cwd: at } = remote ? { contextFiles: [...global, ...found?.contextFiles ?? []], cwd: found?.cwd ?? cwd } : local;
     const offered: readonly PromptedTool[] = input.agent.tools, ref = input.agent.model;
     const tools = [...order.flatMap(name => offered.filter(tool => tool.name === name)), ...offered.filter(({ name }) => !order.includes(name))];
     // Not listed, but skills name a reader that only scripts reach.
     const hidden = input.agent.callable.flatMap(({ name }) => offered.some(tool => tool.name === name) ? [] : [name]);
     const model = ref && models.getModel(ref.provider, ref.modelId);
-    last = { input, sections: buildSystemPromptSections({
-      cwd: prompt.cwd ?? cwd, contextFiles, skills: context.skills, sections: prompt.sections, promptGuidelines: prompt.guidelines,
+    return buildSystemPromptSections({
+      cwd: at, contextFiles, skills: context.skills, sections: prompt.sections, promptGuidelines: prompt.guidelines,
       customPrompt: context.system, appendSystemPrompt: context.append, selectedTools: [...tools.map(({ name }) => name), ...hidden], hiddenTools: hidden,
       toolSnippets: Object.fromEntries(tools.flatMap(({ name, promptSnippet }) => promptSnippet ? [[name, promptSnippet.replace(/\s+/g, ' ').trim()]] : [])),
       toolGuidelines: Object.fromEntries(tools.map(({ name, promptGuidelines = [] }) => [name, promptGuidelines])),
       ...(model ? { model: { id: model.id, name: model.name, provider: model.provider } } : {}),
-    }) };
+    });
+  };
+  // All sections of one request have the same input, so they use one result.
+  const sections = (input: PromptInput, signal = new AbortController().signal) => {
+    if (last?.input !== input) last = { input, sections: render(input, signal) };
     return last.sections;
   };
   const keys = ['preamble', 'tools', 'rules', 'docs', 'addendum', 'project_context', 'skills', 'model', 'cwd', ...Object.keys(prompt.sections ?? {})];
-  return defineExtension({ name: 'koa.prompt', sections: keys.map(key => section(key, input => sections(input)[key], { tag: false })) });
+  return defineExtension({ name: 'koa.prompt', sections: keys.map(key => section(key, async (input, { abortSignal }) => (await sections(input, abortSignal))[key], { tag: false })) });
 }

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { fauxAssistantMessage, fauxToolCall, type AssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai';
-import { defineExtension, defineTool, hook, ToolTask, type Extension } from '@earendil-works/pi-durable';
+import { defineExtension, defineTool, CompactionEntry, hook, ToolTask, type Extension } from '@earendil-works/pi-durable';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { MemoryHost, SessionEvent, Store } from './koa-contract.ts';
 import { bare, gate, notice, prompt, sessionFixture, type FixtureOptions } from './koa-session-fixture.ts';
@@ -376,14 +376,14 @@ test('a storage fault rejects each call and is told once', async t => {
   assert.deepEqual(events.filter(event => event.type === 'failed').map(event => event.message), ['disk full']);
 });
 
-const EXITS = { unsent: ['p'], submitted: ['p'], request: ['p'], stream: ['p'], safe: ['p'], unsafe: ['p'], cut: ['p'], compaction: ['old', 'p'], queued: ['p', 'q', 'r'] };
+const EXITS = { unsent: ['p'], submitted: ['p'], request: ['p'], stream: ['p'], safe: ['p'], unsafe: ['p'], cut: ['p'], compaction: ['old', 'p'], summary: ['old', 'p'], uncompacted: ['old', 'p'], queued: ['p', 'q', 'r'] };
 for (const [at, ids] of Object.entries(EXITS)) {
   test(`an exit loses and doubles no input: ${at}`, async t => {
     const dir = await mkdtemp('/tmp/koa-session-exit-');
     const code = await new Promise(resolve => { execFile(process.execPath, ['--experimental-import-text', join(import.meta.dirname, 'testdata/session-exit.ts'), dir, at], error => resolve(error?.code ?? 0)); });
     assert.equal(code, 9);
     const { session, store, until, events, notices } = await sessionFixture(t, {
-      dir, settings: { compaction: { keepRecentTokens: 1 }, retry: { enabled: false } }, extensions: [tool('safe', () => 'again', 'safe'), tool('unsafe', () => 'again')], replies: Array.from({ length: 6 }, () => fauxAssistantMessage('done')),
+      dir, settings: { compaction: { keepRecentTokens: 1 }, retry: { enabled: false } }, extensions: [tool('safe', () => 'again', 'safe'), tool('unsafe', () => 'again')], replies: [...at === 'summary' ? [fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'no summary' })] : [], ...Array.from({ length: 6 }, () => fauxAssistantMessage('done'))],
     });
     const answers = await Promise.all(ids.map(id => session.submit(prompt(id))));
     assert.deepEqual(answers, ids.map(() => at === 'unsent' ? 'accepted' : 'duplicate'));
@@ -392,7 +392,8 @@ for (const [at, ids] of Object.entries(EXITS)) {
     for (const id of ids) assert.equal(entries.filter(row => row === `user: ${id}`).length, 1);
     assert.equal(entries.at(-1), 'assistant: done');
     assert.deepEqual(events.filter(settled), [{ type: 'agent_settled', aborted: false }]);
-    assert.deepEqual([events.filter(({ type }) => type === 'failed'), notices], [[], []]);
+    assert.deepEqual(events.filter(({ type }) => type === 'failed'), []);
+    assert.deepEqual(notices.map(({ message }) => message.replace(/: .*/, '')), at === 'summary' || at === 'uncompacted' ? ['The session was not compacted'] : []);
     const results = entries.filter(row => row.startsWith('toolResult'));
     if (at === 'safe') assert.deepEqual([results, await readFile(join(dir, 'effects'), 'utf8')], [['toolResult: again'], 'safe\n']);
     if (at === 'unsafe') { assert.equal(results.length, 1); assert.doesNotMatch(results[0] ?? '', /again/); }
@@ -550,9 +551,9 @@ async function crash(t: TestContext, from: { file: string; dir: string }, option
 }
 const overloaded = () => fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'overloaded_error' });
 
-test('a crash goes on when the attempts are used up', async t => {
-  const held = gate(fauxAssistantMessage('never')), settings = { retry: { maxRetries: 1, baseDelayMs: 1 } };
-  const one = await sessionFixture(t, { settings, replies: [overloaded(), held.reply] });
+for (const maxRetries of [1, 6]) test(`a crash goes on when the attempts are used up: ${maxRetries}`, async t => {
+  const held = gate(fauxAssistantMessage('never')), settings = { retry: { maxRetries, baseDelayMs: 0 } };
+  const one = await sessionFixture(t, { settings, replies: [...Array.from({ length: maxRetries }, overloaded), held.reply] });
   await one.session.submit(prompt('p'));
   await held.entered;
   const next = await crash(t, one, { settings, replies: [fauxAssistantMessage('done')] });
@@ -608,7 +609,7 @@ test('memory does not compact while a prompt arrives, waits for its compaction o
   };
   const { session, store, until, events, faux } = await sessionFixture(t, {
     settings: { compaction: { keepRecentTokens: 1, enabled: false } }, replies: [fauxAssistantMessage('one')],
-    plugins: { memory: async given => { host = given; return { extensions: [], commands: [], shutdown: async () => {} }; }, bind: () => ({ ...bare(), input: async () => { if (due) void compact('input'); return { action: 'continue' }; } }) },
+    plugins: { memory: async given => { host = given; return { extensions: [], commands: [], shutdown: async () => {} }; }, },
     parts: { idleCompactionDue: async () => { if (due) void compact('due'); return due; } },
   });
   await session.submit(prompt('p', 'old '.repeat(200)));
@@ -621,15 +622,11 @@ test('memory does not compact while a prompt arrives, waits for its compaction o
   store.follow(() => { if (due) void compact('commit'); });
   session.subscribe(event => { if (settled(event)) { due = false; working.push(session.working); } else void compact(event.type); });
   faux.setResponses([fauxAssistantMessage('the summary'), fauxAssistantMessage('two')]);
-  const sent = session.submit(prompt('q'));
-  void compact('submit');
-  assert.equal(await sent, 'accepted');
+  assert.equal(await session.submit(prompt('q')), 'accepted');
   await until(settled, from);
   assert.deepEqual([compactions, working], [[], [false]]);
   assert.equal((await rows(store)).filter(row => row === 'assistant: two').length, 1);
-  const again = session.submit(prompt('q'));
-  assert.equal(session.working, true);
-  assert.equal(await again, 'duplicate');
+  assert.equal(await session.submit(prompt('q')), 'duplicate');
   assert.equal(session.working, false);
 });
 
@@ -703,4 +700,97 @@ test('an unsafe tool in a codemode script holds a drain', async t => {
   finish.resolve();
   await drain.safe;
   assert.equal(faux.state.callCount, 1);
+});
+
+test('a model that was missing comes back at the next open', async t => {
+  const { session, faux, models, notices, reopen } = await sessionFixture(t, { models: [{ id: 'one' }, { id: 'two', reasoning: true }] });
+  const offer = async (ids: string[]) => {
+    models.registerProvider(faux.provider, { api: faux.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'faux', streamSimple: faux.streamSimple, models: faux.models.filter(({ id }) => ids.includes(id)).map(({ id, name, reasoning, input, cost, contextWindow, maxTokens }) => ({ id, name, reasoning, input, cost, contextWindow, maxTokens })) });
+    await models.getAvailable();
+  };
+  const two = models.getModel(faux.provider, 'two');
+  assert.ok(two);
+  await session.setModel(two);
+  await session.setThinking('high');
+  await offer(['one']);
+  const fallback = await reopen(), again = await fallback.reopen();
+  assert.deepEqual([fallback.session.model?.id, again.session.model?.id, notices.length], ['one', 'one', 2]);
+  await offer(['one', 'two']);
+  const back = await again.reopen();
+  assert.deepEqual([back.session.model?.id, back.session.thinking, notices.length], ['two', 'high', 2]);
+  await offer(['one']);
+  const last = await back.reopen(), one = models.getModel(faux.provider, 'one');
+  assert.ok(one);
+  await last.session.setModel(one);
+  await offer(['one', 'two']);
+  assert.equal((await last.reopen()).session.model?.id, 'one');
+});
+
+test('a commit of many entries gives an event for each', async t => {
+  const { session, events } = await sessionFixture(t);
+  const ids = await session.commit(Array.from({ length: 120 }, (_, data) => ({ type: 'koa.note', data })));
+  assert.deepEqual(events.flatMap(event => event.type === 'entry' && event.entry.type === 'custom' ? [event.entry.id] : []), ids.map(String));
+});
+
+test('a plugin that never answers holds only the prompts of the user', async t => {
+  const asked: string[] = [], first = signalled();
+  const { session, store, until } = await sessionFixture(t, { replies: [fauxAssistantMessage('done')], plugins: { bind: () => ({ ...bare(), input: async ({ text }) => { asked.push(text); first.resolve(); return new Promise(() => {}); } }) } });
+  const waiting = ['p', 'q'].map(id => session.submit(prompt(id)).then(() => 'done', () => 'rejected'));
+  await first.promise;
+  assert.equal(session.working, false);
+  assert.equal(await session.submit(notice('n')), 'accepted');
+  await until(settled);
+  assert.equal(await session.submit(prompt('l', 'l', { literal: true })), 'accepted');
+  assert.deepEqual([asked, (await rows(store)).slice(0, 3)], [['p'], ['custom: n', 'assistant: done', 'user: l']]);
+  await session.close('stop');
+  assert.deepEqual(await Promise.all(waiting), ['rejected', 'rejected']);
+  await assert.rejects(session.submit(prompt('r')));
+});
+
+test('an idle session with nothing to compact does not compact later in the run', async t => {
+  const { session, store, until, faux } = await sessionFixture(t, {
+    settings: { compaction: { keepRecentTokens: 1 } }, extensions: [tool('large', () => 'word '.repeat(5000))], replies: [call('large'), fauxAssistantMessage('done')], parts: { idleCompactionDue: async () => true },
+  });
+  await session.submit(prompt('p'));
+  await until(settled);
+  assert.equal(faux.state.callCount, 2);
+  assert.ok((await store.since(0)).every(({ type }) => type !== 'compaction'));
+});
+
+test('a failed bind leaves the file free, and a warning about the model is shown', async t => {
+  let fails = true;
+  const dir = await mkdtemp('/tmp/koa-session-bind-'), options: FixtureOptions = { dir, plan: { model: 'faux/faux-1:huge' }, plugins: { bind: () => { if (fails) throw Error('bad bind'); return bare(); } } };
+  await assert.rejects(sessionFixture(t, options), /bad bind/);
+  fails = false;
+  assert.match((await sessionFixture(t, options)).notices.map(({ message }) => message).join(), /huge/);
+});
+
+test('a stop settles a summary that is older than the newest one', async t => {
+  const answer = gate(fauxAssistantMessage('never'));
+  const { session, faux } = await twoAnswers(t), root = await session.harness.root(BACKGROUND_CONTEXT);
+  const [old, newer] = (await root.entries({ order: 'ascending' }, 50, undefined, BACKGROUND_CONTEXT)).items.filter(({ kind }) => kind === 'koa.user').map(({ id }) => id);
+  assert.ok(old && newer);
+  faux.setResponses([answer.reply]);
+  await session.submit(prompt('p'));
+  await answer.entered;
+  const write = (head: typeof old) => root.submit({ type: 'write', entry: { kind: CompactionEntry.kind, head, model: [{ role: 'user', content: `summary ${head}`, timestamp: 1 }], data: { reason: 'manual' } } }, BACKGROUND_CONTEXT);
+  const summaries = [await write(newer), await write(old)];
+  await session.abort();
+  assert.deepEqual((await Promise.all(summaries.map(summary => summary.wait(BACKGROUND_CONTEXT)))).map(({ status }) => status), ['done', 'unanswered']);
+  assert.deepEqual(session.working, false);
+});
+
+test('a plugin decides to keep the cache of an idle session warm', async t => {
+  const warmed = signalled(), asked = [signalled(), signalled()];
+  let count = 0;
+  const { session, store, until, faux } = await sessionFixture(t, {
+    promptCache: { short: 10.05 }, replies: [fauxAssistantMessage('done'), () => { warmed.resolve(); return fauxAssistantMessage('w'); }],
+    plugins: { bind: () => ({ ...bare(), cacheWarming: async () => { asked[count]?.resolve(); return count++ ? 'stop' : 'warm'; } }) },
+  });
+  await session.submit(prompt('p'));
+  await until(settled);
+  await warmed.promise;
+  await asked[1]?.promise;
+  assert.equal(faux.state.callCount, 2);
+  assert.deepEqual(await rows(store), ['user: p', 'assistant: done']);
 });
