@@ -500,8 +500,13 @@ in a tool first finished its old turn at the next open [V].
 | --- | --- |
 | `stop_agent`, `/new`, a session switch, `/quit` | Abort, close, `session_shutdown`. Nothing continues |
 | `/reload`, `/restart`, an update | Close, `session_shutdown`. The work continues |
-| The link to the pane ends | koa asks ko. The pane is there (a restart of ko): `lost`, as for `/reload`. The pane is gone: as for `/quit`, and the jobs stop |
+| The link to the pane ends | koa asks ko for the pane, and then for ko's `instance`. The pane is gone and the instance is the one of koa's start: as for `/quit`, and the jobs stop. Else: `lost`, as for `/reload`. In a runtime koa cannot tell, so it is always `lost` |
 | A crash, a power failure | Nothing. The work continues |
+
+A missing pane alone is not enough: a restarted ko also does not know its
+panes until a client opens the session. The order of the two questions
+matters, or a restart between them looks like a close [I]. `durable-env`
+measured ko's answers on a real server [V].
 
 **At a start** the root opens first, then each child that has not
 ended, and that child its children. A child that waits for its job or

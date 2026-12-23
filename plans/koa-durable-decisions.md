@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 03:36.
+Last change: 2026-12-23, 03:37.
 
 ## Your decisions
 
@@ -328,7 +328,21 @@ More on 36:
 
 ## Open
 
-Nothing waits for your answer today.
+**After the demo: a small change in ko for jobs in a runtime?**
+
+- **Now:** when you close a pane, koa stops its jobs. When ko restarts,
+  the jobs go on, and koa finds them again. Today's koa stops them in
+  both cases.
+- **The gap:** when koa itself runs inside a runtime, it cannot tell a
+  closed pane from a restart of ko. It then keeps the jobs. After you
+  close such a pane, they run until they end or until you open the
+  session again. A server job can run on without your notice.
+- **Change ko:** ko remembers the panes that it removed and tells koa
+  that the pane is closed. The change is small and not written. koa then
+  stops the jobs there too.
+- **Leave it:** nothing to build. You stop such jobs before you close
+  the pane.
+- **To change later:** easy.
 
 ## Before a release
 
