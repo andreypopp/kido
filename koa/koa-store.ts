@@ -48,9 +48,24 @@ export const sessionEntry: ToSessionEntry = entry => {
   const { kind, data } = entry, message = entry.model?.[0], custom = envelope(data);
   const base = (at: number) => ({ id: String(entry.id), parentId: null, timestamp: new Date(Math.abs(at) <= 8.64e15 ? at : 0).toISOString() });
   switch (kind) {
-    case 'pi.user': case 'koa.user': case 'pi.assistant': case 'pi.tool-result': case 'pi.system':
+    case 'pi.user': case 'koa.user': case 'pi.assistant': case 'pi.system':
       if (message) return { ...base(message.timestamp), type: 'message', message, ...(kind === 'koa.user' && inputOf(object(data))) };
       break;
+    case 'pi.tool-result': {
+      if (message?.role !== 'toolResult') break;
+      const diagnostics = object(data)?.diagnostics, last = message.content.at(-1);
+      if (!Array.isArray(diagnostics) || !diagnostics.length || last?.type !== 'text' || !last.text.startsWith('<harness>\n') || !last.text.endsWith('\n</harness>')) return { ...base(message.timestamp), type: 'message', message };
+      return { ...base(message.timestamp), type: 'message', message: { ...message, content: [...message.content.slice(0, -1), ...diagnostics.flatMap(diagnostic => {
+        const text = object(diagnostic)?.message;
+        return typeof text === 'string' ? [{ type: 'text' as const, text }] : [];
+      })] } };
+    }
+    case 'koa.aborted': {
+      const at = object(data)?.at;
+      if (typeof at === 'number') return { ...base(at), type: 'message', message: { role: 'assistant', content: [], api: '', provider: '', model: '', stopReason: 'aborted', timestamp: at,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } };
+      break;
+    }
     case 'koa.bash': {
       const bash = decodeBash(data);
       if (bash) return { ...base(bash.timestamp), type: 'message', message: bash };

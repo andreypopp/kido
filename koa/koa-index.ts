@@ -117,7 +117,7 @@ function peerCall(name: string, args: Record<string, unknown>): { tool: 'spawn' 
   if (name === 'message_agent' && typeof args.to === 'string' && typeof args.message === 'string' && (mode === 'message' || mode === 'steer' || mode === 'interrupt-and-steer')) return { tool: 'message', to: { name: args.to.replace(/^@/, '') } };
 }
 
-const VERSION = 1, PAGE = 500;
+const VERSION = 2, PAGE = 500;
 const TABLES = `
 CREATE TABLE koa_index(one INTEGER PRIMARY KEY CHECK(one = 1), version INTEGER NOT NULL, epoch TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('complete', 'building', 'broken')), reason TEXT, through INTEGER NOT NULL) STRICT;
 CREATE TABLE koa_session(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, cwd TEXT NOT NULL, parent TEXT, given TEXT, made REAL NOT NULL, name TEXT, first TEXT, at REAL NOT NULL, messages INTEGER NOT NULL DEFAULT 0, imported INTEGER) STRICT;
@@ -227,7 +227,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
           const movable = !!agent && !topic && isInputForm(agent.inbound.form), starts = movable || delivery && await isIdle();
           const kind = agent ? 'agent' : job ? 'job' : 'notice';
           await insert({ ...plain({ entry: entry.id, kind, at, role: filingRole({ kind, topic, starts, inbound: agent?.inbound }).type }),
-            ...(topic && { topic }), starts, movable, failed: job?.failed ?? false, ...(agent && { peer: agent.agent, index: await counted('agent', at) }), ...(typeof data.sendId === 'string' && { sendId: data.sendId }) });
+            ...(topic && { topic }), starts, movable, failed: job?.failed ?? false, ...(agent && { peer: agent.agent, index: await counted('agent', at), ...(isInputForm(agent.inbound.form) && { input: true as const }) }), ...(typeof data.sendId === 'string' && { sendId: data.sendId }) });
           await touchSession(at, 0, movable ? firstLine(agent.body) : null);
           return;
         }
@@ -382,6 +382,13 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
     switch (kind) {
       case 'pi.user': case 'koa.user': case 'koa.custom': case 'pi.assistant': case 'pi.tool-result': case 'pi.system': await message(entry); return;
       case 'pi.compaction': await insert(plain({ entry: id, kind: 'summary', at: entry.model?.[0]?.timestamp ?? 0, role: 'inert' })); return;
+      case 'koa.aborted': {
+        const at = object(data)?.at;
+        if (!isTime(at)) return;
+        await insert({ ...plain({ entry: id, kind: 'assistant', at, role: 'terminal' }), shown: false, aborted: true, until: id }, { steps: false, end: at, failed: false, peers: [] });
+        await touchSession(at, 1);
+        return;
+      }
       case 'koa.bash': {
         const bash = decodeBash(data), owner = object(data), topic = parseTopicId(owner?.topic);
         if (!bash) return;
