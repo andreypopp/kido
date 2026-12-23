@@ -6,8 +6,8 @@ import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { ProviderConfig } from '@earendil-works/pi-coding-agent';
 import { CompactionEntry, CompactionTask, defineExtension, GenerationTask, hook, ProviderDoc, ToolTask, type ConversationId, type EntryId, type Extension, type Harness, type HookApi, type JsonObject } from '@earendil-works/pi-durable';
 import type { CloseReason, Dialogs, Dirs, RootUi, Session } from './koa-contract.ts';
-import { BRIDGE } from './koa-native.ts';
 import type { Sdk } from './koa-sdk.ts';
+import { BRIDGE } from './koa-sources.ts';
 import { contentText, errorText, mintId } from './text.ts';
 
 // The host of pi-claude-bridge, the one extension for pi that koa runs.
@@ -57,7 +57,7 @@ export function createRuns() {
 
 // Only pi's loader has the jiti with pi's aliases, and it calls each default export as a factory. Node loads no TypeScript below node_modules.
 // jiti caches by path and text. A file that stays keeps its cache, and jiti then does not load babel.
-export async function importWithPi(sdk: Pick<Sdk, 'pi' | 'loader'>, path: string, { cache }: Dirs): Promise<unknown> {
+async function importWithPi(sdk: Pick<Sdk, 'pi' | 'loader'>, path: string, { cache }: Dirs): Promise<unknown> {
   const text = `import value from ${JSON.stringify(realpathSync(path))};\nexport default pi => pi.events.emit('value', value);\n`;
   const directory = join(cache, 'import'), file = join(directory, `${createHash('sha256').update(text).digest('hex')}.ts`), bus = sdk.pi.createEventBus();
   if (!existsSync(file)) {

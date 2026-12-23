@@ -9,8 +9,9 @@ import { fauxAssistantMessage, fauxToolCall, type AssistantMessage, type FauxRes
 import { AgentDoc, CompactionEntry, CompactionTask, defineDoc, defineExtension, defineTool, hook, InboxDoc, ToolTask, type Extension } from '@earendil-works/pi-durable';
 import { ModelRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { obj, str } from '@earendil-works/pi-schema';
-import type { MemoryHost, Session, SessionEvent, Store } from './koa-contract.ts';
-import { bridgeOf, gate, notice, prompt, sessionFixture, type FixtureOptions } from './koa-session-fixture.ts';
+import type { Koa } from './extension/index.ts';
+import type { Session, SessionEvent, Store } from './koa-contract.ts';
+import { bridgeOf, gate, nativeOf, notice, prompt, sessionFixture, type FixtureOptions } from './koa-session-fixture.ts';
 import { saveDrafts, sentFiles } from './koa-drafts.ts';
 import { attachRun, startRun } from './koa-job-run.ts';
 import { endRuns } from './koa-run-fixture.ts';
@@ -563,15 +564,15 @@ test('a model that is missing gives a notice with the reason and the model in us
   }
 });
 
-test('memory gets the session and ends before the harness', async t => {
+test('an extension gets the session and ends before the harness and the bridge', async t => {
   const order: string[] = [];
   const { session } = await sessionFixture(t, { plugins: {
-    memory: async host => { assert.deepEqual(await host.ledger(), []); return { extensions: [], commands: [{ name: 'om', description: '', run: async () => {} }], shutdown: async () => { await host.append('om.last', 1); order.push('memory'); } }; },
+    native: [nativeOf(async koa => { assert.deepEqual(await koa.entries({ type: 'stored' }), []); return { commands: [{ name: 'om', description: '', run: async () => {} }], close: async () => { await koa.append('om.last', 1); order.push('own'); } }; })],
     bridge: bridgeOf({ shutdown: async () => { order.push('bridge'); } }),
   } });
   assert.deepEqual(session.commands.map(({ name }) => name), ['om']);
   await session.close('reload');
-  assert.deepEqual(order, ['memory', 'bridge']);
+  assert.deepEqual(order, ['own', 'bridge']);
 });
 
 const kinds = async (store: Store) => (await store.since(0)).flatMap(entry => entry.type === 'message' ? entry.message.role === 'system' ? [] : [entry.message.role === 'assistant' && !entry.message.model ? 'mark' : entry.message.role] : entry.type === 'custom_message' ? ['custom'] : entry.type === 'custom' ? [entry.customType] : [entry.type]);
@@ -884,7 +885,7 @@ for (const how of ['throws', 'throws in a script'] as const) for (const end of [
     throw Error('koa is stopping');
   } })] });
   // The harness stays open until the failure had its time to settle.
-  const plugins: FixtureOptions['plugins'] = { memory: async () => ({ extensions: [], commands: [], shutdown: async () => { release.resolve(); await failed.promise; await turns(); } }) };
+  const plugins: FixtureOptions['plugins'] = { native: [nativeOf(() => ({ close: async () => { release.resolve(); await failed.promise; await turns(); } }))] };
   const { session, store, until, reopen } = await sessionFixture(t, { settings, extensions: [own], plugins, replies: [fauxAssistantMessage(nested ? fauxToolCall('codemode', { code: 'return await tools.own({});' }) : fauxToolCall('own', {}), { stopReason: 'toolUse' }), fauxAssistantMessage('done'), fauxAssistantMessage('done')] });
   const results = async (of: Store) => (await rows(of)).filter(row => row.startsWith('toolResult'));
   await session.submit(prompt('p'));
@@ -1215,23 +1216,23 @@ test('a session that crashes in each answer stops after five recoveries', async 
   assert.deepEqual([next.events.filter(settled), next.notices], [[{ type: 'agent_settled', aborted: false, failure: { reason: 'interrupted', text: 'koa stopped while the model answered, and no attempt is left' } }], []]);
 });
 
-test('memory does not compact while a prompt arrives, waits for its compaction or runs', async t => {
-  let host: MemoryHost | undefined, due = false;
+test('an extension that asks koa.working does not compact while a prompt arrives, waits for its compaction or runs', async t => {
+  let koa: Koa | undefined, due = false;
   const compactions: string[] = [], usages: unknown[] = [];
   const compact = async (at: string) => {
-    if (!host || host.working()) return;
+    if (!koa || koa.working) return;
     compactions.push(at);
-    await host.compact().catch(() => {});
+    await koa.compact().catch(() => {});
   };
   const { session, store, until, events, faux } = await sessionFixture(t, {
     settings: { compaction: { keepRecentTokens: 1, enabled: false } }, replies: [fauxAssistantMessage('one')],
-    plugins: { memory: async given => { host = given; return { extensions: [], commands: [], shutdown: async () => {} }; }, },
+    plugins: { native: [nativeOf(given => { koa = given; return {}; })] },
     parts: { idleCompactionDue: async () => { if (due) void compact('due'); return due; } },
   });
   await session.submit(prompt('p', 'old '.repeat(200)));
   await until(settled);
-  assert.equal(host?.working(), false);
-  usages.push(await host?.usage());
+  assert.equal(koa?.working, false);
+  usages.push(await koa?.usage());
   assert.deepEqual(usages.map(usage => Object.keys(usage ?? {})), [['tokens', 'window']]);
   due = true;
   const from = events.length, working: boolean[] = [];
@@ -1411,7 +1412,7 @@ for (const [name, stored, model, expected] of [
   ['named with a level', undefined, 'late/agent-3:high', ['agent-3', 'high']],
 ] as const) for (const when of ['before', 'in']) test(`a model whose provider comes ${when} session_start: ${name}`, async t => {
   const usages: unknown[] = [];
-  let host: MemoryHost | undefined;
+  let koa: Koa | undefined;
   const plan = model ? { model } : {}, file = join(await mkdtemp('/tmp/koa-session-late-'), 'session.sqlite');
   t.after(() => rm(join(file, '..'), { recursive: true, force: true }));
   if (stored) {
@@ -1426,8 +1427,8 @@ for (const [name, stored, model, expected] of [
   const runtime = await ModelRuntime.create({ authPath: `${file}.auth`, modelsPath: null, refreshOnCreate: false });
   if (when === 'before') lateModels(runtime);
   const next = await sessionFixture(t, { file, plan: { ...plan, models: runtime }, plugins: {
-    memory: async given => { host = given; return { extensions: [], commands: [], shutdown: async () => {} }; },
-    bridge: bridgeOf({ start: async () => { usages.push(await host?.usage()); if (when === 'in') lateModels(runtime); } }),
+    native: [nativeOf(given => { koa = given; return {}; })],
+    bridge: bridgeOf({ start: async () => { usages.push(await koa?.usage()); if (when === 'in') lateModels(runtime); } }),
   } });
   assert.deepEqual([next.session.model?.id, next.session.thinking, next.notices], [...expected, []]);
   assert.equal(usages.length, 1);
@@ -1795,7 +1796,7 @@ for (const name of ['spawn_agent', 'message_agent', 'post_message']) test(`${nam
   let held = false;
   const { start, kit } = await treeFixture(t, { answer: ({ text }) => text === 'set up' ? ask('spawn_agent', { topic: 'Work', name: 'kid', task: 'wait' }) : text === 'go' ? ask(name, args[name] ?? {}) : 'done' });
   const { loadPlugins } = kit;
-  kit.loadPlugins = async (...given) => ({ ...await loadPlugins(...given), memory: async () => ({ extensions: [], commands: [], shutdown: async () => { if (!held) return; release.resolve(); await failed.promise; await turns(); } }) });
+  kit.loadPlugins = async (...given) => ({ ...await loadPlugins(...given), native: [nativeOf(() => ({ close: async () => { if (!held) return; release.resolve(); await failed.promise; await turns(); } }))] });
   // The tool starts its work only when koa closes.
   kit.openSession = (make => async plan => make({ ...plan, extensions: plan.extensions.map(extension => ({ ...extension, tools: (extension.tools ?? []).map(tool => ({ ...tool, execute: async (...given: Parameters<typeof tool.execute>) => {
     if (!held || tool.name !== name || failures.length) return tool.execute(...given);

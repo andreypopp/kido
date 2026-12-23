@@ -16,8 +16,8 @@ const unused: { reason: string; file?: RegExp; directory?: RegExp }[] = [
   { reason: 'the plugin builder of chord', directory: /^(@esbuild|esbuild)$/ },
 ];
 
-// An agent that writes an extension reads the document of durable. pi's jiti loads the memory from its TypeScript.
-const kept = /^(@earendil-works\/pi-durable\/README\.md|pi-observational-memory\/dist)$/;
+// An agent that writes an extension reads the document of durable.
+const kept = /^@earendil-works\/pi-durable\/README\.md$/;
 // For the type check of an extension of koa.
 const types = /^@earendil-works\/.*\.d\.ts$/;
 

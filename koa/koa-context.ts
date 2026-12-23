@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import type { SessionEntry, SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { Dialogs, Dirs, LoadContext, Problem, ResolveTrust, Store, Trust } from './koa-contract.ts';
-import { projectExtensions } from './koa-native.ts';
 import { loadSdk } from './koa-sdk.ts';
+import { projectExtensions } from './koa-sources.ts';
 import { contentText, isRecord } from './text.ts';
 
 export async function resolveTrust({ dirs, cwd, granted, ui }: Parameters<ResolveTrust>[0]): Promise<Trust> {

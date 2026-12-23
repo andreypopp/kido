@@ -19,15 +19,6 @@ const dir = process.argv[2];
 const sdk = await loadSdk();
 await sdk.modelRuntime();
 if (typeof sdk.executeBashWithOperations !== 'function') throw Error('pi has no executeBashWithOperations');
-const file = join(dir, 'extension.ts');
-await writeFile(file, `import { defineTool } from '@earendil-works/pi-coding-agent';
-import { Type } from 'typebox';
-import '@earendil-works/pi-ai';
-import '@earendil-works/pi-tui';
-export default (pi: any) => { pi.registerTool(defineTool({ name: 'tool', label: 'tool', description: 'x', parameters: Type.Object({}), execute: async () => ({ content: [], details: {} }) })); };`);
-const { extensions, errors } = await sdk.loader.loadExtensions([file], dir, sdk.pi.createEventBus());
-if (errors.length) throw Error(JSON.stringify(errors));
-
 // A package with the shape of pi-claude-bridge.
 const bridge = join(sdk.dirs.config, 'npm/node_modules/bridge');
 await mkdir(join(bridge, 'src'), { recursive: true });
@@ -85,5 +76,5 @@ process.on('worker', worker => { workers++; worker.on('error', error => { consol
 const limits = { maxWidth: 16, maxHeight: 16, maxBytes: 100_000 };
 const pi = await sdk.processImage(png(64), 'image/png', { resizeOptions: limits });
 const durable = await (await createNodePhotonImages()).prepare(png(64), 'image/png', limits);
-const parts: Parts = await Reflect.apply(plugins.native[0].extension.create, undefined, []);
-console.log(`native:${parts.sections?.[0].render(JSON.parse('{}'), BACKGROUND_CONTEXT)} extension:${[...extensions[0].tools.keys()]} codemode:${ran ? 42 : 'failed'} mcp:${typeof (await sdk.mcp()).McpServerConnection} images:${pi.ok ? sizeOf(pi) : pi.message},${durable && sizeOf(durable)} workers:${workers} memory:${typeof plugins.memory} bridge:${plugins.models.getModel('bridge', 'one')?.name}`);
+const parts: Parts = await Reflect.apply(plugins.native[1].extension.create, undefined, []);
+console.log(`native:${parts.sections?.[0].render(JSON.parse('{}'), BACKGROUND_CONTEXT)} codemode:${ran ? 42 : 'failed'} mcp:${typeof (await sdk.mcp()).McpServerConnection} images:${pi.ok ? sizeOf(pi) : pi.message},${durable && sizeOf(durable)} workers:${workers} memory:${plugins.native[0].name} bridge:${plugins.models.getModel('bridge', 'one')?.name}`);

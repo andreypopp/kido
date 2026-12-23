@@ -6,12 +6,12 @@ import { chmod, cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises
 import { setTimeout } from 'node:timers/promises';
 import { dirname, join } from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
-import { defineTool, extension, hook, obj, section, ToolTask, type JsonValue } from './extension/index.ts';
+import { defineTool, hook, obj, section, ToolTask, type JsonValue } from './extension/index.ts';
 import type { Agent } from './koa-agents.ts';
 import { askTrust } from './koa-context.ts';
 import type { Dialogs } from './koa-contract.ts';
 import { loadPlugins } from './koa-plugins.ts';
-import { sessionFixture } from './koa-session-fixture.ts';
+import { nativeOf, sessionFixture } from './koa-session-fixture.ts';
 import { call, children, eventually, open, prompt, treeFixture } from './koa-tree-fixture.ts';
 import { contentText } from './text.ts';
 
@@ -170,7 +170,7 @@ test('a guard holds for a call in a script of codemode, and one that throws bloc
 test('a safe tool that the close of a reload cuts runs again, and close() that throws gives a notice', async t => {
   let runs = 0;
   const entered = Promise.withResolvers<void>(), results: string[] = [];
-  const source = extension(koa => ({
+  const source = nativeOf(koa => ({
     tools: [defineTool({ name: 'long', description: '', parameters: obj({}), replay: 'safe', async execute() {
       if (++runs > 1) return { output: [{ type: 'text', text: 'the result' }] };
       entered.resolve();
@@ -181,7 +181,7 @@ test('a safe tool that the close of a reload cuts runs again, and close() that t
   }));
   const one = await sessionFixture(t, {
     replies: [fauxAssistantMessage(fauxToolCall('long', {}), { stopReason: 'toolUse' }), ({ messages }) => { results.push(contentText(messages.at(-1)?.content ?? '')); return fauxAssistantMessage('done'); }],
-    plugins: { native: [{ name: 'file:one', path: '', guards: false, extension: source }] },
+    plugins: { native: [source] },
   });
   await one.session.submit(prompt('go'));
   await entered.promise;
@@ -195,7 +195,7 @@ test('a safe tool that the close of a reload cuts runs again, and close() that t
 test('a hook, a wrap and a task that the close of a reload cuts store no failure', async t => {
   let cuts = true;
   const entered = Promise.withResolvers<void>(), results: string[] = [];
-  const source = extension(koa => ({
+  const source = nativeOf(koa => ({
     tools: [defineTool({ name: 'act', description: '', parameters: obj({}), replay: 'unsafe', execute: async () => ({ output: [{ type: 'text', text: 'the result' }] }) })],
     hooks: [hook(ToolTask, { async beforeTool() {
       if (!cuts) return undefined;
@@ -206,7 +206,7 @@ test('a hook, a wrap and a task that the close of a reload cuts store no failure
   }));
   const one = await sessionFixture(t, {
     replies: [fauxAssistantMessage(fauxToolCall('act', {}), { stopReason: 'toolUse' }), ({ messages }) => { results.push(contentText(messages.at(-1)?.content ?? '')); return fauxAssistantMessage('done'); }],
-    plugins: { native: [{ name: 'file:one', path: '', guards: false, extension: source }] },
+    plugins: { native: [source] },
   });
   await one.session.submit(prompt('go'));
   await entered.promise;
@@ -218,14 +218,14 @@ test('a hook, a wrap and a task that the close of a reload cuts store no failure
 
 test('a tool can append text for the model, and compact() rejects during a run', async t => {
   const seen: unknown[] = [], requests: string[] = [];
-  const source = extension(koa => ({ tools: [defineTool({ name: 'note', description: '', parameters: obj({}), replay: 'safe', async execute() {
+  const source = nativeOf(koa => ({ tools: [defineTool({ name: 'note', description: '', parameters: obj({}), replay: 'safe', async execute() {
     seen.push(await Promise.race([koa.append('one.note', 1, 'a text for the model'), setTimeout(2000, 'append() did not end')]));
     await Promise.race([koa.compact(), setTimeout(2000)]).catch((error: Error) => { seen.push(error.message); });
     return { output: [] };
   } })] }));
   const { session, until } = await sessionFixture(t, {
     replies: [fauxAssistantMessage(fauxToolCall('note', {}), { stopReason: 'toolUse' }), ({ messages }) => { requests.push(JSON.stringify(messages)); return fauxAssistantMessage('done'); }],
-    plugins: { native: [{ name: 'file:one', path: '', guards: false, extension: source }] },
+    plugins: { native: [source] },
   });
   await session.submit(prompt('go'));
   await until(({ type }) => type === 'agent_settled');
@@ -420,7 +420,7 @@ test('a file named .koa is no directory of extensions, and one that koa cannot r
 for (const kind of ['hook', 'section', 'safe tool', 'unsafe tool'] as const) test(`what a ${kind} returns because a reload aborted koa.signal ${kind === 'unsafe tool' ? 'is stored' : 'is not stored'}`, async t => {
   let cuts = true;
   const entered = Promise.withResolvers<void>(), seen: string[] = [];
-  const source = extension(koa => {
+  const source = nativeOf(koa => {
     const cut = async (): Promise<boolean> => {
       if (!cuts) return false;
       entered.resolve();
@@ -438,7 +438,7 @@ for (const kind of ['hook', 'section', 'safe tool', 'unsafe tool'] as const) tes
       seen.push(contentText(messages.at(-1)?.content ?? ''), ...messages.flatMap(message => message.role === 'system' ? Object.values(message.sections ?? {}).filter(text => text?.includes('<mine>')).map(String) : []));
       return fauxAssistantMessage('done');
     }],
-    plugins: { native: [{ name: 'file:one', path: '', guards: false, extension: source }] },
+    plugins: { native: [source] },
   });
   await one.session.submit(prompt('go'));
   await entered.promise;
@@ -459,12 +459,12 @@ test('koa stores the annotations of each text of the finished reply of a subagen
     return text.includes('the task') ? fauxAssistantMessage([{ type: 'text', text: 'Before a call?' }, fauxToolCall('ls', {})], { stopReason: 'toolUse' }) : text === 'more' ? reply : 'late?';
   } });
   const asked: string[] = [], errors: string[] = [], late = Promise.withResolvers<JsonValue[]>(), faux = f.kit.loadPlugins;
-  const source = extension(koa => ({ annotate: async text => {
+  const source = nativeOf(koa => ({ annotate: async text => {
     asked.push(`${koa.parent ? 'kid' : 'root'}: ${text}`);
     if (text === 'broken') throw Error('no analysis');
     return text === 'late?' ? late.promise : text.endsWith('?') || text.endsWith('? ') ? [{ type: 'question', kind: 'open', range: [0, 2], options: [] }] : [];
   } }));
-  f.kit.loadPlugins = async plan => ({ ...await faux(plan), native: [{ name: 'file:one', path: '', guards: false, extension: source }] });
+  f.kit.loadPlugins = async plan => ({ ...await faux(plan), native: [source] });
   const { tree } = await f.start({ type: 'new' }), run = async (agent: Agent, text: string) => { await open(agent).submit(prompt(randomUUID(), text)); await eventually(() => !open(agent).working, text); };
   await run(tree.root, 'go');
   await eventually(() => children(tree).some(kid => !open(kid).working), 'the child');
@@ -494,4 +494,11 @@ test('koa stores the annotations of each text of the finished reply of a subagen
   t.mock.restoreAll();
   assert.deepEqual(errors, []);
   assert.deepEqual([(await stored(children(again)[0])).length, asked.filter(text => text === 'kid: late?').length], [3, 1]);
+});
+
+test('the memory keeps its tool before a guard of the project, also in a subagent outside of it', async t => {
+  const f = await hosted(t, { 'repo/.koa/extensions/guard.ts': code(`{ tools: [${tool('recall')}] }`), 'other/keep': '' }, { koa: { memory: true, topics: { model: 'off' } }, defaultProjectTrust: 'always' });
+  const { tree, spawn } = await f.start(join(f.dir, 'repo')), kid = await spawn('kid', join(f.dir, 'other'));
+  for (const agent of [tree.root, kid]) assert.deepEqual([open(agent).tools.includes('recall'), open(agent).commands.some(({ name }) => name === 'om:status')], [true, true]);
+  assert.deepEqual(f.errors, [': The extension project:guard did not load: the tool recall exists already.', 'kid: The extension parent:guard did not load: the tool recall exists already.']);
 });

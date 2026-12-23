@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Dirs, Plugins } from './koa-contract.ts';
 import { fixtureSettings, xdgEnv } from './koa-fake-provider.ts';
@@ -25,19 +25,20 @@ function written(files: Files): string {
 const dirsOf = (dir: string): Dirs => ({ config: dir, state: join(dir, 'state'), cache: join(dir, 'cache') });
 const load = (dir: string) => loadPlugins({ dirs: dirsOf(dir), cwd: dir, trusted: true, projects: [] });
 const messages = (plugins: Plugins) => plugins.problems.map(({ message }) => message);
-const imported = (dir: string, text: string) => readdirSync(join(dir, 'cache/import')).filter(name => readFileSync(join(dir, 'cache/import', name), 'utf8').includes(text));
+const remembers = (plugins: Plugins): boolean => plugins.native.some(({ name }) => name === 'observational-memory');
 const bridge = (directory: string, text: string): Files => ({
   [`${directory}/package.json`]: { name: 'pi-claude-bridge', version: '9.9.9', type: 'module', pi: { extensions: ['./index.ts'] } },
   [`${directory}/index.ts`]: `export default (pi: object): void => { console.log(${JSON.stringify(text)}); };`,
 });
 
-test('the memory of koa loads with no settings, and only the settings of the user turn it off', async () => {
-  const dir = written({}), plugins = await load(dir), own = join(import.meta.dirname, 'node_modules/pi-observational-memory/dist/durable.ts');
-  assert.deepEqual([typeof plugins.memory, plugins.problems, plugins.notices], ['function', [], []]);
-  assert.equal(imported(dir, `from ${JSON.stringify(own)}`).length, 1);
-  assert.equal((await load(written({ 'settings.json': { koa: { memory: false } } }))).memory, undefined);
+test('the memory of koa loads first with no settings, and only the settings of the user turn it off', async () => {
+  const own = "import { extension } from 'koa:extension'; export default extension(() => ({}));", dir = written({ 'extensions/user.ts': own, 'own/.koa/extensions/guard.ts': own }), cwd = join(realpathSync(dir), 'own');
+  const plugins = await loadPlugins({ dirs: dirsOf(dir), cwd, trusted: true, projects: [cwd] });
+  assert.deepEqual([plugins.native.map(({ name }) => name), plugins.problems, plugins.notices], [['observational-memory', 'project:guard', 'file:user'], [], []]);
+  assert.equal(plugins.native[0].path, realpathSync(join(import.meta.dirname, 'node_modules/pi-observational-memory/dist/koa.js')));
+  assert.equal(remembers(await load(written({ 'settings.json': { koa: { memory: false } } }))), false);
   const project = written({ 'own/.pi/settings.json': { koa: { memory: false } } });
-  assert.equal((await loadPlugins({ dirs: dirsOf(project), cwd: join(project, 'own'), trusted: true, projects: [] })).memory, plugins.memory);
+  assert.equal(remembers(await loadPlugins({ dirs: dirsOf(project), cwd: join(project, 'own'), trusted: true, projects: [] })), true);
 });
 
 test('each source that names the memory gives one line, no problem and no code', async () => {
@@ -61,9 +62,9 @@ test('each source that names the memory gives one line, no problem and no code',
       ...['one', 'two'].map(name => `The memory is a part of koa, so koa does not load ${join(dir, 'extensions/om', `${name}.ts`)}.`),
     ].toSorted());
     assert.deepEqual([plugins.problems, Reflect.get(globalThis, 'koaPluginsTest')], [[], undefined]);
-    return typeof plugins.memory;
+    return remembers(plugins);
   };
-  assert.deepEqual([await loaded({}, true), await loaded({}, false), await loaded({ koa: { memory: false } }, true)], ['function', 'function', 'undefined']);
+  assert.deepEqual([await loaded({}, true), await loaded({}, false), await loaded({ koa: { memory: false } }, true)], [true, true, false]);
 });
 
 test('packages: koa skips what is not installed and installs nothing', async () => {

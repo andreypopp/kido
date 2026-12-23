@@ -109,9 +109,8 @@ async function open({ file, id = `check-${++sessions}`, model = HAIKU, memory, r
   const store = await openStore(path, existsSync(path) ? undefined : { id, cwd });
   if ('type' in store) throw new Error(`${path} is in use`);
   const ui: Dialogs = { select: none, input: none, editor: none, confirm: async () => false, setStatus() {}, setEditorText() {}, notify(text) { notices.push(text); } };
-  const { memory: remembers, ...rest } = own;
   const session = await openSession({
-    store, models, plugins: { ...rest, ...(memory && remembers ? { memory: remembers } : {}) }, extensions: [role], installed, root: parent === undefined, ...(parent ? { parent } : {}), dirs, trusted: false, reason, sandbox, model,
+    store, models, plugins: { ...own, native: own.native.filter(({ from }) => memory || from !== 'koa') }, extensions: [role], installed, root: parent === undefined, ...(parent ? { parent } : {}), dirs, trusted: false, reason, sandbox, model,
     env: new NodeExecutionEnv({ cwd }), skillPaths: [], prompt: { guidelines: [] }, ui, rootUi: { ended: false, notify: ui.notify },
   });
   session.resume();
@@ -210,7 +209,7 @@ const checks: Record<string, () => Promise<void>> = {
     const manager = new sdk.pi.DefaultPackageManager({ cwd: work, agentDir: dirs.config, settingsManager: sdk.settings({ dirs, cwd: work, trusted: false }) });
     for (const { path, enabled } of (await manager.resolve(async () => 'skip')).extensions) if (enabled) console.log(`  extension ${path}`);
     for (const { path, message } of plugins.problems) console.log(`  problem ${path}: ${message}`);
-    console.log(`  memory ${plugins.memory ? 'loaded' : 'not loaded'}`);
+    console.log(`  memory ${plugins.native.some(({ from }) => from === 'koa') ? 'loaded' : 'not loaded'}`);
     const agent = await open({ model: FAUX }), { tools } = agent.session;
     console.log(`  tools ${tools.join(', ')}; commands ${agent.session.commands.map(({ name }) => name).join(', ')}`);
     for (const notice of [...plugins.notices.map(({ text }) => text), ...agent.notices]) console.log(`  notice ${notice}`);

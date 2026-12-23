@@ -17,10 +17,11 @@ Start at these owners rather than duplicating their contracts:
   index. `koa/koa-fork.ts` and `koa/koa-import.ts` make new files.
 - `koa/koa-session.ts`, `koa/koa-live.ts`: one agent on durable's
   Harness, its queue and its events.
-- `koa/koa-sdk.ts`, `koa/koa-context.ts`, `koa/koa-plugins.ts`,
-  `koa/koa-bridge.ts`, `koa/koa-mcp.ts`: the pi packages, the prompt's
-  files and trust, what the settings name and what of it loads, the host of
-  pi-claude-bridge, and the MCP servers.
+- `koa/koa-sdk.ts`, `koa/koa-context.ts`, `koa/koa-sources.ts`,
+  `koa/koa-plugins.ts`, `koa/koa-bridge.ts`, `koa/koa-mcp.ts`: the pi
+  packages, the prompt's files and trust, what the settings and the
+  directories name, the load of it, the host of pi-claude-bridge, and the
+  MCP servers.
 - `koa/koa-login.ts`: `/login` and `/logout` on pi's model runtime.
 - `koa/koa-native.ts`, `koa/extension/`: the loader of koa's own
   extensions, and what an extension imports. Node loads the files of
@@ -130,9 +131,7 @@ entry. koa finds it beside pi. `koa/scripts/packages.ts` makes
 program does not load: source maps, types, tests, documents and esbuild.
 It keeps the types that an extension needs in an editor, with
 `@types/node`, and the `README.md` of pi-durable, which the skill names.
-It keeps the licences, pi's `README.md`, `docs/` and `examples/`,
-because the system prompt names them, and the `dist/` of the memory,
-which is TypeScript that pi's loader loads. Then esbuild joins the
+It keeps the licences. Then esbuild joins the
 modules of `@earendil-works` and `typebox` into the chunks of
 `node_modules/.koa/`, because the load of pi's 1580 single files took
 most of the start. Each entry file of a package becomes a re-export of
@@ -198,7 +197,9 @@ and commit it before you move the hash. npm 12 refuses a git dependency
 unless the command has `--allow-git=root`, so each `npm ci` of koa has
 it. To try a local copy, run `npm install --no-save --allow-git=root
 PATH` in `koa/` and start koa from source; `npm ci` brings the pinned
-one back. The shared fixtures of the tests set `koa.memory: false`, so a
+one back. An installed koa gets it only from the lockfile: for a test of
+that, let `koa/package.json` and the lockfile name an `npm pack` of the
+copy. The shared fixtures of the tests set `koa.memory: false`, so a
 scripted model gets no request of the memory; a test of the memory turns
 it on.
 
@@ -310,7 +311,7 @@ cannot show how the bridge's Claude Code child behaves: one child for
 each run, a warm cache, an abort, a reload in an answer or a tool, a
 compaction with the memory. Run it by hand after a change of
 `koa/koa-bridge.ts`, `koa/koa-plugins.ts`, `koa/koa-mcp.ts` or of the
-versions of pi or the bridge. No make target and no CI runs it.
+versions of pi, the bridge or the memory. No make target and no CI runs it.
 
 ```sh
 cd koa

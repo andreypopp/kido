@@ -111,7 +111,7 @@ export type Session = {
   annotate(markdown: string): Promise<unknown[]> | undefined;   // of a post of this agent (docs/reply-annotations.md); undefined: no producer
   drain(): Drain;
   halt(): Promise<void>;                                // before a close that aborts: stores the end of the run at once, and no run for the queue follows
-  close(reason: CloseReason): Promise<void>;            // abort (not for reload, lost), close() of the native extensions, Memory.shutdown(), Harness.close(), BridgeAgent.shutdown()
+  close(reason: CloseReason): Promise<void>;            // abort (not for reload, lost), close() of the native extensions, Harness.close(), BridgeAgent.shutdown()
 };
 // Of the root of a tree. ended: the tree has closed, so nobody sees a notice there.
 export type RootUi = Pick<Dialogs, 'notify'> & { readonly ended: boolean };
@@ -148,28 +148,17 @@ export type Installed = {
   readonly codemode?: boolean;                          // MCP: a server needs code mode and mcp.json does not forbid it; read it again after onExtension
 };
 // koa/koa-native.ts
-export type NativeSource = { readonly name: string; readonly path: string; readonly guards: boolean; readonly extension: KoaExtension; readonly instead?: NativeSource };   // guards: of the project. instead: for an agent that this one refuses
+export type NativeSource = { readonly name: string; readonly path: string; readonly from: 'koa' | 'project' | 'user'; readonly extension: KoaExtension; readonly instead?: NativeSource };   // from: koa is the memory, which "koa": { "memory": false } in the user's settings turns off, and it keeps its names before each other one. One of the project can be a guard. instead: for an agent that this one refuses
 export type Plugins = {
   readonly native: readonly NativeSource[];             // in the order in which they keep a name; the session creates them for each agent
   readonly models: ModelRuntime; readonly problems: readonly Problem[];
   readonly notices: readonly Notice[];                  // for the user of the root, and the warnings also for a subagent in another directory; unlike problems they do not stop a reload
   readonly bridge?: Bridge | undefined;                 // koa/koa-bridge.ts: the one that the host has now, also when another agent loaded it later. Read it at the open of a session
-  readonly memory?: Memory;                             // of koa's own copy of the package, which "koa": { "memory": false } in the user's settings turns off
 };
 export type LoadPlugins = (plan: { dirs: Dirs; cwd: string } & Pick<Trust, 'trusted' | 'projects'>) => Promise<Plugins>;
 
 // MCP: koa/koa-mcp.ts, one for each tree
 export type LoadMcp = (plan: { dirs: Dirs; cwd: string; trusted: boolean; models: ModelRuntime }) => Promise<Installed & { command: Command; problems: readonly Problem[]; close(): Promise<void> }>;
-
-// Memory: src/durable.ts of pi-observational-memory
-export type MemoryHost = {
-  durable: typeof import('@earendil-works/pi-durable'); models: ModelRuntime; sessionId: string; cwd: string;
-  model(): Model<Api> | undefined; notify(message: string, level: 'info' | 'warning' | 'error'): void;
-  working(): boolean;                                   // Session.working: memory never compacts then, because compact() aborts a live run
-  ledger: Store['ledger']; since: Store['since']; entries: Store['entries'];
-  append: Session['append']; compact: Session['compact']; usage(): Promise<Pick<Usage, 'tokens' | 'window'>>;
-};
-export type Memory = (host: MemoryHost) => Promise<{ extensions: Extension[]; commands: Command[]; shutdown(): Promise<void> }>;
 
 // Tree: koa/koa-agents.ts, koa/koa-jobs.ts. Both are documents of the owner's session; a fork starts with empty ones.
 export type AgentsDoc = {

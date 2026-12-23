@@ -7,9 +7,8 @@ import { output } from './koa-complete.ts';
 import { resolveTrust } from './koa-context.ts';
 import type { Dirs, Problem } from './koa-contract.ts';
 import { read } from './koa-file.ts';
-import { nativePlaces } from './koa-native.ts';
-import { sourcesOf } from './koa-plugins.ts';
-import { programName, type Sdk } from './koa-sdk.ts';
+import { programName } from './koa-sdk.ts';
+import { findSources } from './koa-sources.ts';
 
 export const newProblems = (found: readonly Problem[], present: readonly Problem[]): Problem[] => found.filter(({ path, message }) => !present.some(known => known.path === path && known.message === message));
 
@@ -83,18 +82,15 @@ async function stamps(root: string, entries: readonly string[], budget: Budget):
   return found;
 }
 
-export async function reloadId({ library, dirs, cwd, env, current }: { library: Pick<Sdk, 'pi' | 'settings'>; dirs: Dirs; cwd: string; env: NodeJS.ProcessEnv; current: string | undefined }): Promise<string> {
+export async function reloadId({ library, dirs, cwd, env, current }: { library: Parameters<typeof findSources>[0]; dirs: Dirs; cwd: string; env: NodeJS.ProcessEnv; current: string | undefined }): Promise<string> {
   const launcher = which(programName, env.PATH ?? '', cwd);
   const build = launcher && read(join(dirname(realpathSync(launcher)), '..', 'share', programName, 'build.json'));
   if (!build) return randomUUID();
   // Nothing of a project without trust is read: its git configuration can name a program.
   const { trusted, projects } = await resolveTrust({ dirs, cwd }), hash = createHash('sha256').update(build).update(JSON.stringify([trusted, projects]));
   for (const file of ['settings.json', 'mcp.json', 'models.json'].map(name => join(dirs.config, name))) hash.update(`\0${file}\0${read(file) ?? ''}`);
-  const settingsManager = library.settings({ dirs, cwd, trusted });
-  const manager = new library.pi.DefaultPackageManager({ cwd, agentDir: dirs.config, settingsManager }), { extensions } = await manager.resolve(async () => 'skip');
-  // koa runs of these only the bridge, and names those of the project in a warning.
-  const sources = sourcesOf(extensions), entries = Map.groupBy([...sources.filter(({ kind }) => kind === 'bridge'), ...nativePlaces({ manager, dirs, cwd, projects })], ({ root }) => root);
-  hash.update(JSON.stringify(sources.filter(({ kind }) => kind === 'project').map(({ name }) => name).sort()));
+  const { bridges, places, piOnly } = await findSources(library, { dirs, cwd, trusted, projects }), entries = Map.groupBy([...bridges, ...places], ({ root }) => root);
+  hash.update(JSON.stringify(piOnly.sort()));           // a warning names them
   const budget: Budget = { walked: 0, listed: 0, git: which('git', env.PATH ?? '', cwd), env, signal: AbortSignal.timeout(GIT_MS) };
   for (const [root, found] of entries) {
     const files = await stamps(root, found.map(({ path }) => path), budget);

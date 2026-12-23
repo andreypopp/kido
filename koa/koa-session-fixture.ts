@@ -7,7 +7,8 @@ import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { Extension } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import type { Bridge, BridgeAgent } from './koa-bridge.ts';
-import type { CloseReason, Dirs, Input, OpenSession, Plugins, Session, SessionEvent } from './koa-contract.ts';
+import { extension, type KoaExtension } from './extension/index.ts';
+import type { CloseReason, Dirs, Input, NativeSource, OpenSession, Plugins, Session, SessionEvent } from './koa-contract.ts';
 import { attachRun } from './koa-job-run.ts';
 import { openSession, type SessionParts } from './koa-session.ts';
 import { openStore } from './koa-store.ts';
@@ -38,6 +39,9 @@ export function gate(reply: AssistantMessage) {
 
 // A bridge that does only these.
 export const bridgeOf = (parts: Partial<BridgeAgent>): Bridge => ({ bind: () => ({ extension: { name: 'bridge' }, start: async () => {}, shutdown: async () => {}, ...parts }) });
+
+// An extension of koa without a file.
+export const nativeOf = (create: KoaExtension['create']): NativeSource => ({ name: 'file:one', path: '', from: 'user', extension: extension(create) });
 
 export const noPlugins = (models: ModelRuntime): Plugins => ({ models, problems: [], notices: [], native: [] });
 

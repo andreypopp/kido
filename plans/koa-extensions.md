@@ -1,8 +1,9 @@
 # koa: native extensions
 
 Status: approved (2026-12-23). Section 1 and unit A (sections 2 to 4 and 8)
-are built, and so are unit C1 (section 6) and unit B (the
-bridge of section 5, and section 7); `docs/design-koa.md` has them. It
+are built, and so are unit C1 (section 6), unit B (the
+bridge of section 5, and section 7) and unit C2 (the memory of section 5);
+`docs/design-koa.md` has them. It
 builds on `plans/koa-config-dirs.md`, in its approved version (`Dirs`,
 CONFIG, STATE, `koa-durable install`). "(user)" marks the user's own
 decisions. `[V]` marks what a run in `/tmp` showed. All other facts come
@@ -421,10 +422,10 @@ Sizes are estimates of changed lines, without the lockfile.
 | A (built) | Sections 2 to 4 and 8: the form, the loader for CONFIG`/extensions`, packages and `.koa/extensions`, trust, the guard, the skill. The adapter loads only the bridge and a project's `.pi/extensions`. | 700 | the three examples; two agents with one module; a refused name; a failed import; a missing `replay`; `.koa` without trust; state after a restart and a fork; a guard that throws |
 | C1 (built) | Section 6: the two web tools and `pi-infer-questions`, and `annotate` in koa. | 300, and the copied code | each tool on the faux provider; annotations of a post and of a reply |
 | B (built) | Section 5, the bridge host, and section 7, the deletion of the adapter. | −2300 | the bridge's events, session id and run signal; an unknown member and an unknown event give a notice, and the models stay; TypeScript below `node_modules` loads; `koa/scripts/durable-check.ts` with real models |
-| C2 | Section 5: the memory in the new form. | 100 | a compaction with the memory |
+| C2 (built) | Section 5: the memory in the new form, and one module that decides what each source is (`koa/koa-sources.ts`). | 100 | a compaction with the memory |
 
 C1 comes before B, because the user has no web tools between A and C1. The
-memory keeps its present entry until C2. At the merge kow drops its pin of
+memory kept its first entry until C2. At the merge kow drops its pin of
 the memory and keeps that of the bridge (`docs/kow.md`), which is 0.13.0
 today. koa was not tested with it, so it moves to the tested version.
 

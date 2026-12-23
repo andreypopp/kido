@@ -478,8 +478,8 @@ then apply.
 `extension(create, { providers })` of `koa:extension`
 (`koa/extension/index.ts` has the types). `create(koa)` returns parts of
 pi-durable without a name: tools, sections, hooks, wraps and tasks. koa
-adds commands, `annotate` and `close`. `koa/koa-native.ts` finds and loads
-the files, and `koa/extension/host.ts` makes the parts of one agent. The
+adds commands, `annotate` and `close`. `koa/koa-sources.ts` finds the files,
+`koa/koa-native.ts` loads them, and `koa/extension/host.ts` makes the parts of one agent. The
 skill `koa/skills/koa-extension/` is the guide for an author, and its
 examples are the only ones.
 
@@ -561,7 +561,8 @@ start, with a `tsconfig.json` that has the paths of the running build. It
 writes one into the `extensions/` of the configuration directory only when
 that directory has none.
 
-**What koa finds** (`koa/koa-plugins.ts`): the packages of the settings,
+**What koa finds** (`koa/koa-sources.ts`; `koa/koa-plugins.ts` loads it,
+and the reload id stamps it): the packages of the settings,
 the extensions of koa, the memory and pi-claude-bridge. koa runs no other
 extension of pi. The user hears at the start of each package that is only
 for pi, is not installed or has another version than the settings name.
@@ -579,8 +580,8 @@ tested with version 0.13.4 (`koa/scripts/durable-check.ts`) and does not
 warn about another one.
 
 - pi's loader loads it with jiti, because Node refuses TypeScript below
-  `node_modules`, and gives it koa's copies of the pi packages. The memory
-  uses this loader too, until its package has a JavaScript build.
+  `node_modules`, and gives it koa's copies of the pi packages. Nothing
+  else in koa uses this loader.
 - The factory runs once for each host. All state of the bridge is in its
   module, with the id of the provider's session as the key, and koa calls
   its handlers with a `ctx` of the agent that an event is about.
@@ -622,16 +623,21 @@ turn it off.
   the memory; it needs `koa.memory: false`. The line is a notice of
   `Plugins` and not a problem, because a new problem makes a `/reload`
   refuse the new host.
-- It still has a form of its own: koa takes the default export of its
-  `koa` entry as `Memory` (`koa/koa-contract.ts`), loads it with pi's
-  loader and passes durable's API to it as an argument.
+- It is a koa extension as each other one, but koa itself adds it
+  (`memoryPlace` in `koa/koa-sources.ts`). It keeps its names before all
+  other extensions, also those that a subagent gets from its parent, and
+  its hooks install before theirs.
+- When it does not load, that is a problem, as for each other extension.
+  When it fails for one agent, that session opens with a warning, and
+  durable makes its summaries. The records stay in the session file, and
+  the next open tries again.
 
-The memory
-reads its records with `ledger`, writes them with `append`, and gives a
-compaction its summary with no model call. `backgroundTokens` is 0:
-durable's background compaction would start before the memory's own
-trigger. Without a memory, durable makes the summary, and
-`koa/koa-summary.ts` adds the lists of files that pi has at its end.
+The memory reads its records with `koa.entries`, writes them with
+`koa.append`, and gives a compaction its summary from its records, so the
+session's model gets no request for it. `backgroundTokens` is 0: durable's
+background compaction would start before the memory's own trigger. Without
+a memory, durable makes the summary, and `koa/koa-summary.ts` adds the
+lists of files that pi has at its end.
 
 **MCP** (`koa/koa-mcp.ts`). A tree has one connection for each server of
 pi's `mcp.json` and of a trusted project's `.pi/mcp.json`, because a

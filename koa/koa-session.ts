@@ -10,7 +10,7 @@ import type { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-ag
 import { AgentDoc, AssistantEntry, CompactionTask, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryId, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask, type Tx, type PromptSection, type SubmissionId, type ToolRegistration, type Wrap } from '@earendil-works/pi-durable';
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import type { BridgeAgent } from './koa-bridge.ts';
-import type { CloseReason, Dirs, Drain, Input, LoadContext, Memory, OpenSession, PluginMessage, Session, SessionEvent, Usage } from './koa-contract.ts';
+import type { CloseReason, Dirs, Drain, Input, LoadContext, OpenSession, PluginMessage, Session, SessionEvent, Usage } from './koa-contract.ts';
 import { idleCompactionDue, loadContext } from './koa-context.ts';
 import { commandCatalog } from './koa-commands.ts';
 import { liveEvents, lostToCompaction, nothingToCompact, settledEvent } from './koa-live.ts';
@@ -324,7 +324,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
   let session: Session, native: Awaited<ReturnType<typeof createNative>> = [];
   let bridge: BridgeAgent | undefined, warm: ReturnType<typeof cacheWarming> | undefined;
   const detach: (() => void)[] = [];
-  let memory: Awaited<ReturnType<Memory>> | undefined, open: { harness: Harness; root?: Conversation; settle?(): Promise<void> } | undefined, failure: { error: unknown } | undefined;
+  let open: { harness: Harness; root?: Conversation; settle?(): Promise<void> } | undefined, failure: { error: unknown } | undefined;
   let closed: Promise<void> | undefined;
   const closes = () => closed ??= closeNative(native, { ui });
   const shut = async (reason: CloseReason, aborts: boolean) => {
@@ -344,7 +344,6 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         await open.settle?.();
       },
       () => closes(),
-      async () => { await memory?.shutdown(); },
       async () => { await warm?.close(); },
       async () => { await (open ? open.harness : store.storage).close(context); },
       async () => { over = true; for (const failed of waits) failed(Error(CLOSED)); },
@@ -366,12 +365,6 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     bridge = plugins.bridge?.bind({ cwd: facts.cwd, model: () => session.model, tools: () => session.tools, ui: plan.rootUi });
     const files = await parts.loadContext({ dirs, cwd: facts.cwd, trusted, skillPaths: plan.skillPaths });
     for (const { path, message } of files.problems) ui.notify(`${path}: ${message}`, 'warning');
-    memory = await plugins.memory?.({
-      durable: await import('@earendil-works/pi-durable'), models, sessionId: facts.id, cwd: facts.cwd, model: () => session.model, notify: (message, level) => ui.notify(message, level),
-      ledger: () => store.ledger(), since: entry => store.since(entry), entries: ids => store.entries(ids),
-      append: (...args) => session.append(...args), compact: (...args) => session.compact(...args), working: () => session.working,
-      async usage() { return { tokens: (await measure()).tokens, window: session.model?.contextWindow ?? 0 }; },
-    });
     const { install, offer, tools: listTools } = await codemodeInstaller({ registry, settings, sandbox: plan.sandbox });
     const prompt = await promptExtension({ settings, dirs, cwd: facts.cwd, prompt: plan.prompt, context: () => files, models });
     const tools = agentTools({ cwd: facts.cwd, settings, images: await (images ??= createNodePhotonImages()), routed: plan.routed });
@@ -381,7 +374,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await harness.commit(async tx => { holdBehindSteer((await tx.doc(InboxDoc, api.conversationId)).items, pause); }, context);
       return undefined;
     } })] });
-    for (const extension of [cutAnswers(message => ui.notify(message, 'warning')), gates.extension, followUps, prompt, ...tools, ...plan.extensions, ...bridge ? [bridge.extension] : [], ...installed.flatMap(source => source.extensions), ...memory?.extensions ?? []]) install(gates.watch(extension));
+    for (const extension of [cutAnswers(message => ui.notify(message, 'warning')), gates.extension, followUps, prompt, ...tools, ...plan.extensions, ...bridge ? [bridge.extension] : [], ...installed.flatMap(source => source.extensions)]) install(gates.watch(extension));
     let opened: ReturnType<Parameters<typeof createNative>[1]['session']>;
     native = await createNative(plugins.native, {
       id: facts.id, parent: plan.parent, cwd: facts.cwd, ui, models, model: () => opened && session.model, working: () => opened !== undefined && session.working, session: () => opened,
@@ -393,9 +386,9 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
           case 'ids': return store.entries(query.ids);
         }
       },
-    }, { registry: registry.snapshot(), commands: [...commandCatalog(sdk.slashCommands).catalog, ...memory?.commands ?? []].map(({ name }) => name).concat('mcp') });
+    }, { registry: registry.snapshot(), commands: commandCatalog(sdk.slashCommands).catalog.map(({ name }) => name).concat('mcp') });
     // The guards of a project see the arguments that the others changed.
-    for (const guards of [false, true]) for (const { extension } of native.filter(one => one.guards === guards)) install(gates.watch(extension, true));
+    for (const guards of [false, true]) for (const { extension } of native.filter(({ from }) => (from === 'project') === guards)) install(gates.watch(extension, true));
     const offerScripts = () => offer(installed.some(({ codemode }) => codemode));
     offerScripts();
     detach.push(...installed.map(source => source.onExtension(extension => { install(gates.watch(extension)); offerScripts(); })));
@@ -841,7 +834,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const running = () => ending || withheld || goesOn() || doc.live().run !== undefined;
 
     session = {
-      store, harness, models, commands: [...memory?.commands ?? [], ...native.flatMap(({ commands }) => commands)],
+      store, harness, models, commands: native.flatMap(({ commands }) => commands),
       get prompts() { return files.templates; },
       get skills() { return files.skills; },
       get running() { return running(); },
@@ -988,7 +981,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       commit: change => untilClosed(harness.commit(tx => change(tx, root.id), context)),
       append: (type, data) => session.append(type, data),
       queue: (type, data, text) => halted ? Promise.reject(Error(CLOSED)) : untilClosed(textDraft(type, data, text).then(async draft => { await queue(draft); })),
-      compact: instructions => untilClosed(session.compact(instructions)), usage: () => session.usage(),
+      compact: instructions => untilClosed(session.compact(instructions)), async usage() { return { tokens: (await measure()).tokens, window: session.model?.contextWindow ?? 0 }; },
     };
 
     // provider: of a login, after the open.
