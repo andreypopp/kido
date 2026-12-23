@@ -1,4 +1,4 @@
-import type { SessionEntry, AgentSessionEvent, ExtensionUIContext, McpServerConfig, ModelRuntime, PromptTemplate, SessionStartEvent, Skill } from '@earendil-works/pi-coding-agent';
+import type { SessionEntry, AgentSessionEvent, ExtensionUIContext, InputEvent, InputEventResult, McpServerConfig, ModelRuntime, PromptTemplate, SessionStartEvent, Skill, UserBashEvent, UserBashEventResult } from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { ImageContent, Model, Api } from '@earendil-works/pi-ai';
@@ -68,6 +68,7 @@ export type Input = { id: string; mode: 'prompt' | 'steer' | 'followUp'; topic?:
 export type Edit = { type: string; data: JsonValue };
 export type SessionEvent = { type: 'entry'; entry: StoredEntry; live?: AgentMessage }   // live: the object that its message_end had
   | { type: 'queue'; inputs: readonly Input[] } | { type: 'failed'; message: string }
+  | { type: 'model_changed'; model: Model<Api>; previous: Model<Api> | undefined }
   | Extract<AgentSessionEvent, { type: 'message_start' | 'message_update' | 'message_end' | 'tool_execution_start' | 'tool_execution_update' | 'tool_execution_end' | 'agent_start' | 'agent_settled' | 'turn_end' | 'compaction_start' | 'compaction_end' | 'thinking_level_changed' | 'session_info_changed' }>;
 export type Drain = { safe: Promise<void>; holds(): string[]; release(): void };   // stops before the next step; release() goes on
 export type CloseReason = 'stop' | 'switch' | 'quit' | 'reload' | 'lost';   // reload, lost: no abort, the work continues at the next open
@@ -84,7 +85,7 @@ export type Session = {
   submit(input: Input): Promise<'accepted' | 'duplicate'>;   // compacts first when the session was idle for long
   withdraw(ids: readonly string[]): Promise<Input[]>;   // those that were still in the queue
   commit(edits: readonly Edit[]): Promise<number[]>;    // one commit, one IndexChange
-  append(customType: string, data: JsonValue, model?: string): Promise<number>;   // model: also text for the model, starts no run
+  append(customType: string, data: JsonValue, model?: string, display?: boolean): Promise<number>;   // model: also text for the model, starts no run; display false: koa does not show it
   recordCommand(message: BashResultMessage): Promise<number>;   // a ! command
   subscribe(listener: (event: SessionEvent) => void): () => void;
   setModel(model: Model<Api>): Promise<void>; setThinking(level: string): Promise<void>; setName(name: string): Promise<void>;
@@ -125,6 +126,8 @@ export type Bound = Installed & {
   readonly commands: readonly Command[];
   start(reason: SessionStartEvent['reason']): Promise<void>;   // after Harness.open(), before resume()
   shutdown(reason: CloseReason): Promise<void>;         // after Harness.close()
+  input(event: Omit<InputEvent, 'type'>): Promise<InputEventResult>;   // submit() of a user's input, before templates; handled: nothing is sent
+  userBash(event: Omit<UserBashEvent, 'type'>): Promise<UserBashEventResult | undefined>;   // before a "!" command
 };
 export type LoadPlugins = (plan: { agentDir: string; cwd: string; trusted: boolean }) => Promise<Plugins>;
 
