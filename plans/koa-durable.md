@@ -524,8 +524,10 @@ the fourth exit in one answer [V]; the notice then says so.
 **In another place** (decision 46, in work): each session stores its
 runtime and directory. When a session with unfinished work opens in
 another one, no command and no model request starts. The turn ends as
-interrupted with a notice, waiting prompts go back to the field, and the
-session goes on when the user writes.
+interrupted with a notice, and the session goes on when the user writes.
+Waiting prompts stay in the queue, where the user takes them back or
+removes them. A move into the field needs a new field in the page's
+state, and the phone would refuse the feed.
 
 **Commands and jobs.** Each koa host starts one small supervisor process
 for the commands of `bash` and `async_bash`. One for each command would
@@ -734,7 +736,9 @@ it, because nothing is written to `~/.pi` before the user approves.
 - `om-durable` must be built: its `koa.extensions` names a built file.
 - koa installs no package. A missing one gives a notice.
 
-`koa-durable --import FILE` copies one root with a new session id. It
+`koa-durable --import FILE` copies one root with a new session id. A
+second import of the same session opens the first copy and says so
+(decision 49, in work). The importer
 changes the ids in `om.*` and `koa.message` data and leaves the source
 as it is. B takes 5 to 13 s, by the load of the machine, and the import
 of A used at most 481 MB of memory [V, by `durable-store`]. A line that

@@ -7,17 +7,34 @@ is in [design-koa.md](design-koa.md).
 
 Start at these owners rather than duplicating their contracts:
 
+- `koa/koa-contract.ts`: the types between the parts of the harness.
+  It has only types.
 - `koa/koa-main.ts`: program startup, the server functions' program
   and view selection; `koa/koa` is the checkout launcher.
 - `koa/koa-api.ts`, `koa/koa-files.ts`, `koa/koa-events.ts`: the
   server modules, the page's calls, byte calls and feed.
-- `koa/koa-agents.ts`, `koa/koa-view.ts`, `koa/koa-inbox.ts`: agent
-  lifetime, session projection and message delivery.
-- `koa/koa-agent.ts`: tools, registry, routed operations and jobs.
-- `koa/koa-records.ts`, `koa/records.ts`: page records and extension
-  details. 
+- `koa/koa-store.ts`, `koa/koa-index.ts`: the session file and its
+  index. `koa/koa-fork.ts` and `koa/koa-import.ts` make new files.
+- `koa/koa-session.ts`, `koa/koa-live.ts`: one agent on durable's
+  Harness, its queue and its events.
+- `koa/koa-sdk.ts`, `koa/koa-context.ts`, `koa/koa-extensions.ts`,
+  `koa/koa-bridge.ts`, `koa/koa-mcp.ts`: the pi packages, the prompt's
+  files and trust, the user's extensions, the signals of a provider, and
+  the MCP servers.
+- `koa/koa-agents.ts`, `koa/koa-view.ts`, `koa/koa-inbox.ts`: the tree of
+  agents, the view of a session and the pane's messages.
+- `koa/koa-generation.ts`, `koa/koa-reload.ts`: the move to a new host
+  and the id of that host.
+- `koa/koa-agent.ts`: the tools for agents and topics, and the registry.
+- `koa/koa-jobs.ts`, `koa/koa-job-run.ts`, `koa/koa-supervise.ts`: the
+  tools for commands, koa's side of a supervised command, and the
+  supervisor.
+- `koa/koa-env.ts`, `koa/runtime-exec.ts`: the place where an agent's
+  tools work.
+- `koa/koa-records.ts`, `koa/records.ts`: page records and the details
+  of agent messages.
 - `koa/koa-topics.ts`, `koa/runs.ts`, `koa/page/topics.ts`: topics:
-  the entries, the fold, the agent's topic references and the small
+  the topics in memory, the agent's topic references and the small
   model; what a topic
   shows; the page's selection.
 - `koa/row-store.ts`, `koa/rows.ts`, `koa/row-wire.ts`: the host's
@@ -30,7 +47,8 @@ Start at these owners rather than duplicating their contracts:
 - `koa/page/`: page composition, editor, Markdown and pure rendering models.
   `koa/page/page.html` is the real DOM structure used by tests.
 - `koa/scripts/`: the check entry `test.sh`, the Node gate `node.sh`, the
-  lint `lint.py` and the prompt dump `dump-prompts.ts`.
+  lint `lint.py`, the prompt dump `dump-prompts.ts` and the check with
+  real models `durable-check.ts`.
 - `koa/testdata/`: fixtures, replay, scenarios, fake ko, themes and the
   prompt snapshot.
 - `koa/visual/`: the page's visual checks, a TypeScript runner on
@@ -42,7 +60,7 @@ Start at these owners rather than duplicating their contracts:
   which build and serve koa.
 
 `koa/package.json` and its lockfile pin the build and test
-dependencies, including the real pi used by tests. Each target that
+dependencies, including the pi packages that koa ships. Each target that
 needs them runs `npm ci` when the lockfile changed. TypeScript checks
 the Node side with `koa/tsconfig.json`. `koapp check` checks the
 whole server program through the server modules, which reach
@@ -150,9 +168,8 @@ koa/koa --ko-watch
 A page edit swaps the document in every open page of that koa,
 without a process restart. A program edit restarts koa in place at
 once and ends its running work, so watch is for page work. Without
-watch, `/reload` takes a page that another start of the same page
-published, and `/restart` runs `koapp run` again, which builds a
-program change.
+watch, `/reload` runs `koapp run` again, which builds a change of the
+page or of the program, and the work continues in the new process.
 
 For an installed preview, install into a preview prefix and put its
 bin directory before Homebrew in the login shell's PATH. New Agent
@@ -202,7 +219,7 @@ concurrency has a race: fix its wait, do not lower the number.
 
 The check targets keep their tests fast: `make -C koa check` and
 `make -C koa visual` each take under 60 s on a developer Mac. A
-program test starts a real koa and pi, which costs about 0.7 s; put
+program test starts a real koa, which costs about 0.7 s; put
 cases that share a setup into one test, with a count cursor before
 each action, instead of a new start for each case.
 
@@ -214,11 +231,20 @@ Write the narrowest test that observes the rule:
   `koa/koa-*.test.ts` file of its module.
 - DOM presence, order and events: `koa/koa-dom.test.ts`, on the real
   page HTML without CSS layout. Do not assert geometry there.
-- Extension tools and the registry: `koa/koa-agent-fixture.ts`, a fake
-  pi and host with the fake ko.
+- The session file, the index and a fork: `koa/koa-store-fixture.ts`.
+- One session with the user's extensions, the queue, an abort and a
+  reopen: `koa/koa-session-fixture.ts`, durable with a scripted model.
+- The tree, its subagents and a second open of it:
+  `koa/koa-tree-fixture.ts`.
+- Agent tools and the registry: `koa/koa-agent-fixture.ts`, a real tree
+  with a scripted model and the fake ko.
 - Session, startup, reload and feed behaviour:
-  `koa/koa-program-fixture.ts`, the real pinned pi with a scripted
+  `koa/koa-program-fixture.ts`, a real koa process with a scripted
   model.
+- An exit at a bad moment: the tests start a process that ends itself
+  at a named point (`koa/testdata/session-exit.ts`,
+  `koa/testdata/tree-exit.ts`), and `koa/koa-program-kill.test.ts` kills
+  a whole koa. A change of an order of commits needs such a test.
 - Page appearance and browser geometry: a visual case in `koa/visual/`.
 - Native behaviour (focus, menus, floats, the bridge): the app's
   tests, not koa's. Browser mode does not replace them.
@@ -244,10 +270,45 @@ fixtures drive it. `koa/koa-fake-provider.ts` is the scripted model: an
 HTTP provider that refuses a request that its script does not expect.
 No test needs credentials or a model service.
 
+A test that starts a command ends the commands of its directory before
+it removes the directory (`endRuns` in `koa/koa-run-fixture.ts`), because
+a command outlives its koa.
+
+## The check with real models
+
+`koa/scripts/durable-check.ts` runs the user's extensions, an MCP server
+and pi-claude-bridge on durable with short turns of Haiku. The fakes
+cannot show how the bridge's Claude Code child behaves: one child for
+each run, a warm cache, an abort, a reload in an answer or a tool, a
+compaction with the memory. Run it by hand after a change of
+`koa/koa-extensions.ts`, `koa/koa-bridge.ts`, `koa/koa-mcp.ts` or of the
+versions of pi or the bridge. No make target and no CI runs it.
+
+```sh
+cd koa
+node --experimental-import-text scripts/durable-check.ts
+node --experimental-import-text scripts/durable-check.ts tools memory
+```
+
+Without names it runs all checks but `search` and `devtools`, which use
+a web search and a Chrome. It prints a line for each check and the
+tokens and the cost at the end.
+
+- **It uses the user's login and costs tokens,** so an agent runs it
+  only when its brief says so.
+- It works in a directory under `/tmp` with a copy of the settings, the
+  credentials and the packages of `~/.pi/agent`, and removes it at the
+  end. A run that is killed leaves the copy, with the credentials, in
+  `/tmp/koa-durable-check-*`: remove it.
+- The Claude Code child writes the transcript of each conversation to
+  `~/.claude/projects`, and the check does not remove it.
+- It expects the packages `~/Workspace/pi-infer-questions` and
+  `~/Workspace/om-durable`, the latter built.
+
 ## Replay scenarios and snapshots
 
 `koa/testdata/replay.ts` serves the built page from a scenario,
-without pi. A scenario in `koa/testdata/scenarios/` is a typed list of
+without a session. A scenario in `koa/testdata/scenarios/` is a typed list of
 steps (`koa/testdata/scenario.ts`): records to send and page requests
 to expect. An unexpected request or an unused step fails the run.
 
@@ -294,29 +355,28 @@ fault there.
 
 The layers for a topic rule:
 
-- The fold, the parsers and the small model's deadline:
+- The topics in memory, the parsers and the small model's deadline:
   `koa/koa-topics.test.ts`, pure. A deadline is an argument, so no
   test waits for the product's timer.
+- What the index makes of the topic entries: `koa/koa-store.test.ts`. It
+  compares the rows after each commit with a new build.
 - What the extension decides (the topic of a spawn and of a job, the
   topic in each delivery's details): `koa/koa-agent-topics.test.ts`,
   on the agent fixture, whose host delivers at once, as the product
   does.
-- The live fold against a rebuild's (the first topic's claim):
+- The view's part (a post, a move, a merge, the first topic's claim, the
+  small model's answer, a change that comes during a load):
   `koa/koa-view.test.ts`.
-- What pi itself does that the design relies on (a prompt during a
-  compaction or between a send and its run, the timestamps of queued
-  messages, a clear and resend of the queue): `koa/koa-pi-topics.test.ts`,
-  on the real pinned pi.
-- The event orders that need pi (a steer from another topic, the
-  topic line in a request, a compaction inside a turn, the routes,
+- The queue that the topics rely on (a prompt during a compaction, a
+  take-back, an exit between a send and its run):
+  `koa/koa-session.test.ts`.
+- The event orders that need a whole koa (a steer from another topic,
+  the topic line in a request, a compaction inside a turn, the routes,
   the windows): `koa/koa-program-topics.test.ts` and
   `koa/koa-program-agents.test.ts`. An automatic compaction needs
   `compaction.keepRecentTokens` 1, an earlier turn to cut and a
   reply that reports more tokens than the fake model's window less
-  the reserve; pi can ask for two summaries when it cuts inside a
-  turn. A new session's first entries are in memory until its first
-  message, so a test of a preflight reads koa's state and feed, not
-  the file.
+  the reserve.
 - The projection, the selection and the drafts: `koa/koa-page.test.ts`
   and `koa/koa-scroll.test.ts`; the page in the DOM:
   `koa/koa-dom.test.ts`. A page starts on the Inbox; it starts on a
@@ -370,7 +430,7 @@ writes its report to `build/koa-measure/` (design-node-app.md,
 "koa's measured slice"). `KOA_MEASURE_SESSION=FILE` rebuilds one
 session file through the transcript and the stage and prints the
 bytes of the stage's encoded reset; use a copy of a session, never
-a file of `~/.pi/agent/sessions`. The budget: the reset of the
+a file of the user's agent directory. The budget: the reset of the
 largest copied session, 2026-10-05 with 29 topics, is at most
 127,583 bytes, its size when the page moved to the host's rows; a
 larger value needs a reason.

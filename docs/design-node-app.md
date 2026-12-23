@@ -820,7 +820,8 @@ do not meet. A built app refuses `--ko-watch` (124).
 
 The limits: a restart loses the server's state; an app that must
 keep it reads it from its own files, as koa reads its session. In the
-browser target a restart takes a new port, so the old tab is dead. A
+browser target such a restart takes a new port, so the old tab is dead;
+only a move to a new generation keeps it ("Generations"). A
 page swap loses the uploads in flight.
 
 ## koa's measured slice

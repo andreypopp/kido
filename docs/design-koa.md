@@ -1072,8 +1072,9 @@ the page drops the references and keeps the text. In Kido.app the
 origin's store lives as long as the pane on that client
 (design-app.md, "Sandbox"), so drafts survive the view's eviction,
 a reload, `/reload`, `/restart` and a session switch and return.
-In browser mode a new koa process has a new port and so a new
-origin.
+In browser mode `/reload` and `/restart` keep the port, and so the
+origin and its drafts. Each other start of koa has a new port and so a
+new origin.
 
 The page holds the root's stream for the life of the document and,
 while it shows a subagent or a job, one stream of that view (`Stream`
@@ -1275,7 +1276,7 @@ ordinal of the stretch's first source message in the session
 with the session and view as the logical identity of a run; it is
 never a cache key across epochs.
 
-A `digest` replaces a completed compaction or branch summary: its
+A `digest` replaces a completed compaction summary: its
 first line (`lead`) without the body. A digest is a quiet notice,
 so it is a step of a run, and its body comes with the run that holds
 it.
@@ -1337,11 +1338,12 @@ The index changes before a reader can see the change. The flush
 reclassifies each new and dirty seq, and refiles work only when a
 structural fact (role, cut, topic edge or terminal flag) changed: from
 the input before the change to the input after it, never the whole
-session for a suffix of text. The fold reports its accepted changes
-(a message key's topic, a listing, an archive, a merge) through one
+session for a suffix of text. The topics report their accepted changes
+(a listing, an archive, a merge) through one
 synchronous listener; a rename or alias changes no postings. A
-rebuild builds the index in bulk from the active branch, and the old
-fold and index stay paired until the new epoch replaces them. The
+load builds the history index in bulk from the rows of the session.
+The history index is in memory and only for the feed. It is not the
+session's index in the file ("The index"). The
 index also keeps each topic's activity maxima, so a clean flush does
 no scan. The projection (groups, breaks, runs and open work) is not
 indexed: the stage computes it with the batch functions of
@@ -1351,13 +1353,13 @@ fixtures and random edit sequences.
 Image bytes are stored separately. Constants and the item vocabulary
 belong to the source, not a second table here.
 
-Notifications and command outcomes that pi does not store remain
-koa-owned items. Rebuilds of the same session keep them; another
+Notifications and command outcomes have no entry, so they live only in
+memory. A new load of the same session keeps them; another
 session drops them. A completed compaction replaces its running
 outcome at the same position with the saved summary. It does not
-rebuild the earlier transcript, so scroll anchors remain valid.
+load the transcript again, so scroll anchors remain valid.
 
-Each rebuild makes a new epoch. Within an epoch, every published
+Each load makes a new epoch. Within an epoch, every published
 change of an item increments its revision; the stage reads the
 revisions to keep an encoded row while its sources hold.
 
@@ -1516,7 +1518,7 @@ A run is page presentation, not a feed record. It groups consecutive
 thinking, output, tool, agent and job steps between visible prose or
 user messages, or the compact stretches that hold such steps
 ("Compact work and digests"); in a root, a post is the prose ("Topics", "The agent's
-posts"). A quiet notice (a compaction or branch summary or digest,
+posts"). A quiet notice (a compaction summary or digest,
 an info notice or Koa's own note) is a step: it joins a run or opens
 one, so it never splits work, and shows when the run opens (the
 user's rule). A warning, an error and a command's result join only
@@ -1526,7 +1528,7 @@ A run of only quiet notices has the line of a moment-only run.
 Whitespace-only text and hidden metadata do not split a run. An
 output or thinking block with no text (a model that sends only its
 encrypted reasoning, or an empty text after its last post) shows while
-it streams and makes no step once it ends, also in a rebuild;
+it streams and makes no step once it ends, also after a load;
 redacted thinking stays a step. A `!` command row does split a run.
 The walk follows the shown rows, not the seqs: in the root view a run
 joins steps over the hidden rows of another topic, and the root's
@@ -1641,7 +1643,7 @@ A user message is a band with the accent bar; a run's chevron and a
 and diffs have no fill or frame. A notice wraps; over three source
 lines it shows three and a "Show N more lines" row. An ended `!`
 command shows the clock time of its end, which the session keeps
-(pi records no start), so a reload shows the same row; a running one
+(its start is not stored), so a reload shows the same row; a running one
 shows its elapsed time.
 
 `koa/page/markdown.ts` memoizes top-level Markdown blocks. An append
@@ -1736,7 +1738,7 @@ padding, type and gaps, because delivery must move nothing: the
 waiting row and its delivered user row have one key, the send's id,
 so the same row takes the topic's band, the text colour and the time
 in one frame. The delivered row shows the text and the attachments
-of the send, not pi's normalized content, so its height does not
+of the send, not the content for the model, so its height does not
 change. A "×" under the pointer, in the side margin, removes that
 message; only that row's control waits while its request runs.
 
@@ -1765,11 +1767,10 @@ The page makes one id for each send (a UUID, as a messenger's client
 id), also for an idle prompt, a `!` command and a built-in command
 that writes a row, so a waiting row shows before any answer and the
 landing ("The send") finds its row by that id, never by its text; the session side parses it once
-from the prompt request. The id binds the send to pi's message
-object when pi queues it (`koa/koa-queue.ts`), never to its text,
-place or time. The id
-survives a clear and resend. The feed publishes the delivered item
-before the queue without the entry, so no frame shows the message
+from the prompt request. The id is the id of the input in the queue and
+is stored in the entry ("The queue of the session"), so it binds the
+send, never its text, place or time. The view keeps the waiting row
+until the row of the entry is there, so no frame shows the message
 twice or not at all.
 
 No empty room stands in the chat for a waiting message (user
@@ -1793,7 +1794,7 @@ mounts a local row only when a user row is sure to follow: a `/`
 text gets none and waits for the answer, and a `!` command keeps its
 card. A refusal or a failed request removes the row with no fade and
 gives the text and the attachments back to the draft, after any text
-typed since, with the alert of that cause. An input that a pi
+typed since, with the alert of that cause. An input that an
 extension's input hook consumes (`handled` with no row) cannot be
 known before the answer: its row shows for one round trip and goes,
 the draft and its attachments stay empty, the position stays where the landing put it
@@ -2081,10 +2082,9 @@ a child's view has no topics, no line and no list row.
 
 **The read state** is the host's (`koa/koa-seen.ts`): `koa.seen`
 entries in the root's session file (user decision), with one floor
-and one time for each topic. The fold reads every branch, so a tree
-navigation never makes a read post unread again. A post's time is
+and one time for each topic. A post's time is
 the one of its `koa.message` entry, so the state does not depend on
-the feed's epoch: a rebuild, a reload and a restart keep it. The
+the feed's epoch: a new load, a reload and a restart keep it. The
 page reports times through `seen`; the host limits a time to the
 newest post of its topic, keeps only a later time, so between
 clients the newest wins and no report makes a post unread, and
@@ -2106,10 +2106,10 @@ stays read. A topic has one time, so when one of the topics has
 unread posts, a read post later than the resulting time becomes
 unread. An old session starts read (user decision): the first
 post that the host records in a session with no floor writes a floor
-at the newest time of the stored posts on every branch; with no
-floor, nothing is unread. A fork has the entries of its path. A read
-changes the file's modification time, so a chat that was only read
-rises in the resume list.
+at the newest time of the other stored posts; with no
+floor, nothing is unread. A fork keeps the read state of its source. A
+read does not move the session in the resume list, whose order is the
+time of the newest message.
 
 **The "new messages" line** stands above the first unread message
 that a root screen shows when the screen opens, or above the first
@@ -2153,7 +2153,7 @@ following opens at the end with no count.
 **A reset keeps what the page knows of its transcript.** Each view's
 memory keeps the epoch of that view; the reset that comes before the
 page's first state gives the first view its epoch. A reset with
-another epoch is a rebuild, whose sequences can name other
+another epoch is a new load, whose sequences can name other
 messages: it clears the saved positions of the view's session. The
 unread state needs no rule: the host's record comes before the rows
 of each reset, and a pending report is a time, valid in every epoch. The current reader
@@ -2317,7 +2317,7 @@ its focus and its state. The band and the transcript have one text
 edge. The composer uses the opaque page colour so the transcript
 cannot show through it. The draft has no accent bar. Status bars
 remain for the session picker, a waiting question or switch confirm,
-and an error after pi exits. Under a question or the exit the draft
+and an error after koa exits. Under a question or the exit the draft
 is at 45%.
 
 An extension's question and the confirm of a session switch share one
@@ -2326,7 +2326,7 @@ question owns its answer while it is in flight: an extension's
 question is locked until the answer arrives, and the switch confirm
 still cancels, which aborts the held request. Its actions stand at
 the text edge under it (Cancel first); a key's mark is faint
-code-font text (`esc`, `↩`, `⌃↩`). When pi exits, the band shows the
+code-font text (`esc`, `↩`, `⌃↩`). When koa exits, the band shows the
 exit (`koa/page/exit.tsx`) with its main action first.
 
 The composer takes focus only when the document has focus and no
@@ -2344,8 +2344,8 @@ row can scroll above the dock ("The scroll contract"). The foot drops informatio
 field width, not window width. Hidden picker cells remain available
 through commands.
 
-`koa/koa-commands.ts` intercepts pi's built-ins before prompt
-submission. A known but unsupported built-in is refused, never sent
+`koa/koa-commands.ts` intercepts the built-in commands before prompt
+submission; pi's list gives their names. A known but unsupported built-in is refused, never sent
 to the model. Built-ins win over same-named extension commands and
 templates. The catalog is the source of the supported set and its
 completion order. Built-ins do not consume draft attachments.
@@ -2359,64 +2359,56 @@ the newest counted assistant message of the feed that the command's
 topic shows: in a root, the topic's newest post. The result
 is a page-local notice, not a transcript entry.
 
-A prompt sent while working uses pi's prompt method with streaming
-behavior. This still lets extension commands run. The stop takes
-back queued user text before it aborts, so queued work cannot start after
-the abort. The abort request names its target, a command or a turn. pi's
-`clearQueue` discards custom agent messages with the user text, so
-`clearPrompts` (`koa/koa-agents.ts`) reads the entries that were not
-taken, clears the queue and queues them again. It reads pi's private
-queue fields and fails loudly when pi changes them. Replace it only
-when pi supplies that guarantee.
+A prompt goes to `Session.submit` with the mode of its key. A command
+of an extension runs at once, also while the session works. The stop
+first takes back the waiting prompts of the shown topic (`queueClear`)
+and then aborts, because an abort withdraws nothing ("The queue of the
+session"), so a prompt that the user took back cannot start after the
+abort. Reports and messages of agents stay in the queue. The abort
+request names its target, a command or a turn.
 
-A single-entry removal must clear and resend pi's queue because pi
-has no single-entry removal API. koa verifies the entry by its send
-id and topic against pi's live queue before it clears, serializes
-removals, take-backs and sends, keeps the entries that no page send
-bound (an external prompt) and returns unsent entries to the
-composer after a failed resend. The accepted race is that pi
-can consume an entry or end a turn between clear and resend.
-`koa/koa-queue.ts` owns attachment matching, including images-only
-messages and pi's queue-update-before-message ordering.
+`withdraw` answers with the inputs that it took. An input that the
+model took in the meantime is not among them, so the page puts back
+into the draft only what was really withdrawn. koa serializes removals,
+take-backs and sends of a view.
 
 A leading `!` runs a user shell command, not a model prompt or a
 background job. The double form excludes it from model context.
-`runBash` in `koa/koa-agents.ts` emits user_bash first, so routed
-operations can handle it without a host fallback. Only one such
+`chooseUserBash` in `koa/koa-user-bash.ts` first asks the extensions
+(`user_bash`). An extension that gives a result or its own operations
+runs the command; each other command runs in the command supervisor, in
+the agent's place. Only one such
 command runs at a time; it has no product deadline. Control-C
 cancels it before it aborts the agent turn, in the chat that shows
 it.
 Attachments are refused. The command belongs to the topic in which
 it was typed ("Topics", "Rows").
 
+koa stores a supervised command in the document `koa.jobs` before it
+starts, so after a reload or a crash the next koa attaches to it and the
+card continues. A stored command that never started is not started
+later (user decision): the user does not expect `rm -rf build` to run
+days after the Enter. It gets a cancelled row that the model does not
+see. A command that an extension runs lives in the process, so a reload
+waits for it.
+
 A running command is a step of the working chip, with no output
-("The chips line"); the chat shows it only when it ended. The saved
-pi bash message becomes the transcript item. pi emits no event for
-that message: it appends it before `runBash` returns when idle, and
-during a turn it queues it and flushes the queue later, at the
-latest at settlement. The view's cursor finds the saved message
-("Transcript model") and appends it as an item in the order in which
-pi saved it, never from the card, with the
-owner that `pairedBashTopic` gives, as a rebuild does.
-A saved message waits while the oldest card still runs, and later
-entries wait behind it. The host removes the card after it appends
-the item. The stage hides one completed card for each new live bash
-item, until a state no longer lists that card: the card with the
-item's send id, or else the oldest completed card when it has no
-send id either. A reset still hides every completed card while koa
-is not working. A late ownership entry, or a saved message that
-changes the pairing, corrects the bash rows that it pairs in place. So the
-card and its finished row of a matched live handoff never show
-together, and no frame shows neither.
+("The chips line"); the chat shows it only when it ended. `recordCommand`
+then stores it as the entry `koa.bash`, with its topic and its send id.
+Its id makes a second store of the same command do nothing. During a run
+the entry waits for the next step of the model. Until it is there, the
+state keeps the completed card. The view removes the card with the send
+id of the row, and the stage hides such a card until a state no longer
+lists it. So the
+card and its finished row never show together, and no frame shows
+neither.
 
 A completed card and a finished row have one shape: open by default,
 with the output in a box of at most twelve lines that scrolls inside
 and shows the end of the output. A completed card stands among the
 rows at its end: it is a boundary of runs, so the steps that ended
 before it form their run first, in the same frame, and later prose
-goes below it. pi does not keep the execution id in its
-bash message, so a finished row is not joined to its card: the swap
-loses a fold or an inner scroll position of the card, and a
+goes below it. A
 finished command shows its exit status but no duration.
 
 ### Keyboard navigation
@@ -2648,10 +2640,8 @@ start (`phase` in `koa/page/working.ts`); reduced motion makes them
 static. Find, copy and selection do not reach it.
 
 The turn's topics are a fact of the host, because the page's window
-can start in the middle of a long turn and miss its first topics.
-Until the host's field exists (branch `koa-turn-topics`), the page
-gives the chip the one topic of the open work, at one marked place
-in `renderWork` (`koa/page/page.ts`), and derives no set itself.
+can start in the middle of a long turn and miss its first topics. The
+page derives no set itself.
 
 A click on the working chip opens its steps (`View.work`: the open
 segment's ended and live steps in start order, with a running
@@ -2722,8 +2712,8 @@ a tiled pane, inside the pane's window, and when the pane is too
 small, over the whole window; over a floating koa pane, inside that
 float's rectangle, with no window to fit, and when the float is too
 small, at its origin with the minimum size. The new float takes the
-cell size of the koa pane's window or float. Its command follows pi's
-editor setting order. The draft stays visible but locked while the
+cell size of the koa pane's window or float. Its command follows the
+order of pi's editor setting. The draft stays visible but locked while the
 editor opens or runs. A repeated action focuses the same float.
 A successful changed result replaces text only in the session that
 opened it; it never sends. The open names the owner agent and a
@@ -2743,8 +2733,8 @@ result is published or there is none, also before the float has a
 pane and while koa reads the closed file; so a state with neither
 `edit` nor a result of the page's token means the editor ended
 without one, and the page drops the stored target. A result with
-another token is ignored and not acknowledged. A result with no `opener` comes from pi
-(`setEditorText`, a tree navigation) and is for every client: each
+another token is ignored and not acknowledged. A result with no `opener` comes from an
+extension (`setEditorText`) and is for every client: each
 page that shows the agent applies it, and the first acknowledgement
 removes it. A view switch does not cancel the editor (the user's
 decision); a session reset or a stop of its owner does. Failure, removal or loss of the observation
@@ -2802,8 +2792,9 @@ file is an `Upload`: the runtime carries it in bounded chunks
 an arbitrary host path. This works for local,
 remote and browser pages and avoids requiring ko to have the app's
 macOS file-access grant. Folders are refused without discarding files
-from the same drop. Image attachments go to pi as images only; other
-files become path lines. pi, not the page, resizes images for a model.
+from the same drop. Image attachments go to the model as images only;
+other files become path lines. The session, not the page, resizes images
+for a model.
 
 `ATTACHMENT_LIMITS` in `koa/koa-records.ts` is shared by both sides.
 An aborted upload, or one that the runtime ends after its idle time,
@@ -2812,8 +2803,9 @@ the call. The runtime runs one upload at a time, so the page sends
 its uploads one after another, and its deadline is 30 s with no
 progress, not a bound on the whole file. Used files
 cannot be deleted or moved back to queued by a late acknowledgement.
-Take-back restores queued files. Live sends keep typed text and chips
-separate; a rebuild without that send record shows pi's saved path
+Take-back restores queued files. The entry of a prompt keeps the typed
+text and the chips apart from the text for the model; an imported prompt
+has only the latter, with its path
 lines and thumbnails. A thumbnail reserves its box before its image
 loads ("Windowing, scrolling, find and copy").
 
@@ -2876,16 +2868,16 @@ producer. For a post, koa asks: `post_message` emits
 does not wait. The view stores the answer as a `koa.annotations` entry
 with the call id of the post, so a move or a merge of the topic does not
 change it, and a post that a script makes needs no block of its own.
-The view drops an answer that comes after the session changed or after
-the branch lost the post. No producer, a failure or a dropped answer
-means a post with no controls; koa's log has the failure. The
-transcript validates
-them against the active branch and projected reply, and drops invalid
-or stale spans. Annotations are separate final items, so a reply
+The view drops an answer that comes after the session changed. No
+producer, a failure or a dropped answer
+means a post with no controls; koa's log has the failure.
+
+The index files both entries. It accepts an annotation only for a text
+that it knows: a post by its call, and a reply by its time, its block
+and its length. Annotations are separate final items, so a reply
 stays final when an annotation comes; the stage puts the newest on
-its `text` row. The page uses the newest annotation for a reply block.
-The two entries differ only in how they name their text; one path
-validates the spans.
+its `text` row. In a root session a reply of the model is an `output`
+step, so only posts have controls.
 The producer contract remains in
 [reply-annotations.md](reply-annotations.md).
 
@@ -2914,7 +2906,7 @@ it, and a run, a step, a job and a subagent have none. The chat
 shows one topic or the Inbox ("The page"). A subagent's
 view and a job's view have no topics of their own; they show the
 root's widget ("The widget in a child's view"). `koa/koa-topics.ts` owns the
-session side (the entries, the fold, the agent's topic references and
+session side (the topics in memory, the agent's topic references and
 the small model), `koa/runs.ts` the one rule of what a topic shows,
 and `koa/page/topics.ts` the page's selection. The widget is the
 library's `webview/ui/topics-list.tsx`, which `koa/page/topics.tsx`
@@ -2936,27 +2928,19 @@ sends it again. A prompt or `!` command makes the topic when the
 session does not know its id; the edit routes refuse an unknown id.
 No request has a "new" case and no answer returns an id.
 
-Everything that koa knows of topics is in the root's pi session, in
-four entry kinds that `koa/koa-topics.ts` names and parses: a
-message's topic (`MessageTopic`, `koa.message`), a topic's edit
-(`TopicEdit`), the topic of a completed `!` command and a job's
-topic (`JobTopic`, `koa.job`). All are plain
-custom entries, so none is in the model's context and koa appends
-them at any time, also inside a run. What the types do not say:
+Everything that koa knows of topics is in the root's session. A prompt
+and a `!` command have their topic in their own entry, because koa
+stores them with it. The rest are facts, plain entries that the model
+does not see and that koa appends at any time, also inside a run:
+`koa.topic` (an edit of a topic), `koa.message` (the topic of a message,
+or a post), `koa.job` and `koa.agent` (the topic of a job and of a
+subagent), and `koa.seen` ("The read state"). `decodeFact` in
+`koa/koa-index.ts` parses them. What the types do not say:
 
-- A user's message has no entry id that the extension can read when
-  pi delivers it, because pi delivers a queued message later than
-  its send. So its key is its timestamp and its place among the user
-  messages of that timestamp, in the branch's order: pi stamps a
-  queued message with `Date.now()`, and two queued messages can have
-  one timestamp. The view appends the entry at the message's
-  `message_start`; `koa/koa-queue.ts`, which matches a starting user
-  message to its send, gives the topic of the send.
-- A post's key is its tool call's id, and its time is the post's.
-- Another agent's message or steer that carries no topic (a peer's
-  or an unrelated agent's) has the key `delivery`: its timestamp and
-  its place among the agent rows of that timestamp, as a user's
-  message has. A `ko prompt` is a user message and uses the user key.
+- `koa.message` names a message by its entry's number, and a post by
+  the id of its tool call. So a key never depends on a time or a place.
+- A prompt from the page needs no `koa.message`, because its topic comes
+  with it in one commit. Only a move of it writes one.
 - The newest entry of a message wins, so a move is a second entry.
 - A `ko prompt --topic TOPIC` has a chat: it is filed as a prompt of
   that topic's composer, with no small model. The topic resolves
@@ -2968,35 +2952,33 @@ them at any time, also inside a run. What the types do not say:
   model never renames it. koa never refuses a prompt for its topic,
   so `ko prompt` stays a plain send.
 - A message with no chat (`ko prompt` without `--topic`, another
-  agent's message with no topic) gets its entry from the small model or its fallback
-  ("The small model"), after pi has it: delivery does not wait. Until
-  the entry, its row is session-wide and its turn's set is empty. A
+  agent's message with no topic) gets its topic from the small model or its fallback
+  ("The small model"), after it is stored: delivery does not wait. Until
+  then, its row is session-wide and its turn's set is empty. A
   koa that ends between the delivery and the answer leaves that one
   message with no topic. Such a message is never unread, and it does
   not count for the post reminder.
 - A job of the root gets its topic later than its start: at the
   `async_bash` call, when a foreground command moves to the
   background, or from the small model. The view appends `koa.job` at
-  each of these, and it is the only stored copy of a job's topic; the
-  topic that a stream batch or an end notice carries files that
-  notice only. A job without the entry is in no topic.
+  each of these, for the activity of the topic. The job's record in
+  `koa.jobs` has the topic for its notices and output batches.
 
-The fold (`foldTopics`, and `stepTopics` for one entry) derives the
-rest from the branch: each topic's name, archived state, newest
-activity and colour, each message's topic, and the merges. Nothing
-else stores a topic. The rules that a change can break:
+The index derives the rest in the commit of each fact ("The index"): a
+topic's name, archived state and activity, each message's topic, and the
+merges. The view has the same facts in memory (`loadTopics`,
+`applyTopics`), changes them in place with each change of the index, and
+reads them only once, at the load. The rules that a change can break:
 
 - The first topic is the chat of a session that has rows and no
-  chat. The fold claims it at a user's or an assistant's message, or
+  chat. The view claims it at a user's or an assistant's message, or
   another agent's message with no topic, when no topic holds a
-  message or a `!` row yet, and its id is the id of the branch's
-  first entry. The view's placing of a message with no chat reads the
+  message or a `!` row yet: it appends a `made` edit with the time of
+  the claim. The view's placing of a message with no chat reads the
   same condition ("The small model"). So a session whose first input
   is a `ko prompt` or a peer's message has one chat. A session that
-  starts with a composer send has no first topic, because that
-  send's entry stands before its message; nor does a session that
-  starts with a `!` command, because a root's `!` command always has
-  a topic and its message claims nothing. A topic-less
+  starts with a composer send or a `!` command has no first topic,
+  because these have a topic. A topic-less
   message that comes later claims nothing. The first topic's name,
   with no name edit, is the session's name, else the first line of
   its first user message; koa's default session name "koa" is no
@@ -3009,23 +2991,22 @@ else stores a topic. The rules that a change can break:
   colour and name.
 - A topic's colour is its place in the making order, modulo six. The
   place depends only on the order of the entries, so a merge, an
-  archive, a rename, a move and a `!` command's late pair change no
+  archive, a rename and a move change no
   colour.
 - A merge resolves its source to its target, and a chain to its end;
   the target keeps its name, colour and archived state. A merge of a
   source that is already merged is ignored. An archived topic can be
   read and sent to. A new message or new work in it restores it
-  with the `archive` edit and no notice: the user's prompt when pi
-  delivers it (a queued prompt at its delivery, not at its
-  queueing), the agent's post, a `spawn_agent` or `async_bash` that
+  with the `archive` edit and no notice: the user's prompt when it
+  enters the conversation (not when it is queued), the agent's post, a `spawn_agent` or `async_bash` that
   starts, a moved job that takes it, and a classified message whose
   answer names it. A report, a notice and a `!` row do not restore
   it. The user can archive it again while the work runs.
 - A topic is occupied by its messages, its `!` rows and the prompts
-  queued for it (the view gives those, which the fold cannot see),
+  queued for it (the view adds those, which are not rows),
   and its activity is the newest time of its messages and rows. A
   topic that holds a running job or a live subagent is listed, also
-  with no message: the view gives the fold the topics of the tree's
+  with no message: the tree gives the topics of its
   live work whenever the tree changes, as it gives the queued
   prompts, so the page and the host's history index list the same
   topics. The host does not know
@@ -3038,29 +3019,18 @@ else stores a topic. The rules that a change can break:
   Hiding a topic does not free its place in creation order, so a
   message that comes back shows it again with its colour and name.
 
-The view (`koa/koa-view.ts`) owns one fold value and changes it in
-place: a copy for each live entry cost the size of the state each
-time. It steps the fold with each saved entry that its cursor finds
-("Transcript model"), so the live value and a rebuild's are equal
-and the first entry's id is the real one; it folds the whole branch
-only at a rebuild. The fold keeps an index of normalized names to
-topic ids, so a name lookup does not scan the rows; the resolution
-order (id, unique current name, ambiguous, alias) is unchanged.
-
-pi keeps a new session's entries in memory until its first user or
-assistant message, so the fold reads the session manager's branch,
-never the file.
+One index maps normalized names to topic ids, so a name lookup does not
+scan the topics; the resolution order is id, unique current name,
+ambiguous, alias.
 
 ### Rows
 
 The wire carries a row's topic, resolved when the record is written.
-In a subagent's feed the field is absent. `itemTopic` in
-`koa/koa-transcript.ts` gives it, on the live path and in a rebuild
-alike; a rebuild counts the user messages of each timestamp in the
-branch's order, as the live path does. The kinds:
+In a subagent's feed the field is absent. The index gives the topic of
+a stored row, live and after a load alike. The kinds:
 
-- A user's message has the topic of its entry; one with no entry is
-  session-wide.
+- A user's message has the topic of its send or of its newest
+  `koa.message`; one with neither is session-wide.
 - A post has the topic of its entry ("The agent's posts").
 - The model's item (its `output` text, its thinking and its tools)
   and a notice inside the run have no topic of their own: they are the
@@ -3072,33 +3042,19 @@ branch's order, as the live path does. The kinds:
   row never keeps a topic listed. An extension's notice outside a
   run is session-wide.
 - A delivery for a child or a job that starts a turn has `starts` on
-  its item (and the role `start` as compact work). The transcript
-  decides it once, when it records the row, because a page that
+  its item (and the role `start` as compact work). The index
+  decides it once, when it writes the row, because a page that
   holds sparse history does not have the row before it ("Where the
   work shows").
 - A `!` command belongs to the topic in which it was typed: it runs
-  at once, also while the session works. pi records its message
-  later, in the order of completion, with no place for koa's data;
-  so koa appends the command's topic at its completion, before the
-  next command can start. The fold pairs each such entry with the
-  command message that has the latest timestamp (pi's time of
-  completion) that is not after the entry, after the previous entry
-  and not before the command's start that the entry records, in
-  either save order: during a turn the entry comes before the
-  message, and the start keeps an older command with no entry from
-  taking the topic until pi saves the message. An entry from before
-  the start was recorded has only the previous entry as its bound. A count does not pair them, because
-  commands with no entry exist (history from before topics, a
-  session change during the command, a child's command), and one of
-  them would take a later command's topic. A command with no pair
-  is session-wide. From the Inbox's
+  at once, also while the session works, and its entry has the topic. From the Inbox's
   composer a command makes a new topic and names it with its
   first line.
 - A row that a typed built-in command writes (`/model`, `/session`,
   a reload's line) belongs to the topic in which it was typed and
   shows in no other. These rows are koa's own items, so the topic is
-  on the item and lives as it does (over a reload and a rebuild, not
-  over a restart). A typed command never makes a topic; typed in
+  on the item and lives as it does (over a new load of the session, not
+  over a new process). A typed command never makes a topic; typed in
   the Inbox, its row is session-wide.
 - A summary and every other notice are session-wide.
 
@@ -3121,17 +3077,18 @@ projection takes its filing from that index ("Transcript model").
 
 - A turn is the root's work from one starting row to the next. A
   starting row is a user's message (also a steer, and a queued
-  prompt when pi delivers it), an input with no topic, or a delivery
+  prompt when it enters the conversation), an input with no topic, or a
+  delivery
   for a child or a job (a report, a message or steer of a child, the
   notice of its stop, a job's notice or output batch) that stands
   where no turn runs: no row before it, or the model's last step
-  before it is terminal. pi delivers a steer after the tool calls of
+  before it is terminal. A steer enters after the tool calls of
   a step and a follow-up after a terminal step, so the rows give the
-  same answer live and in a rebuild. After an abort inside a tool
-  call, pi stores an aborted assistant message, so the next delivery
-  starts a turn (`koa/koa-pi-topics.test.ts` pins it).
-- A turn has a set of topics, a fold of its rows that koa does not
-  store: the topic of its starting row, the topic of each delivery
+  same answer live and after a load. An abort that leaves no aborted
+  answer, as in a tool call, leaves the entry `koa.aborted`, which is
+  terminal, so the next delivery starts a turn.
+- A turn has a set of topics, which koa derives from its rows and does
+  not store: the topic of its starting row, the topic of each delivery
   that enters it while it runs, and the topic of each post, in the
   order of first touch. A merge resolves the members, so two that
   merge become one. The root's state gives the running turn's set
@@ -3208,41 +3165,27 @@ step only in the chats that show it.
 `fileSegments` gives the topic that the next work joins with the
 segments (`nextWork`): the last post that ends the newest segment,
 else the first of its starting row and joined deliveries that has a
-topic. With no such edge there is no such topic. Until the host gives
-the turn's topics, the working chip names this one topic ("The chips
-line").
+topic. With no such edge there is no such topic.
 
 ### Delivery
 
-The root has no gate. A prompt of the page and every delivery of the
-root's extension go to pi at once, by the path that a subagent's view
+The root has no gate. A prompt of the page and every delivery for the
+root go to the session at once, by the path that a subagent's view
 has: with no run a prompt starts one, and while the session works a
 composer message is a steer for Return and a follow-up for the
 follow-up key, from any topic. The chat's topic does not change the
-mode. pi decides the delivery point: a steer enters after the tool
-calls of the current model step, a follow-up when the agent would
-stop, one queued message at each such point. A prompt that comes
-between a send and its run's start, or during a compaction outside a
-run, is pi's case: pi queues it, or refuses it before it accepts it
-and the page gives the text back to the draft. koa holds nothing of
-its own.
+mode. The session has the rules of the order and of a compaction ("The
+queue of the session"). A prompt that comes during a compaction waits in
+the queue.
 
 What stays in the view is the topic's life: the first send with a
 new id makes the topic, and a take-back or a failed send that
 leaves it with no message drops it. The first user message of a topic
 that the model may name starts the small model's call.
 
-The extension does not call pi's send methods, which catch their own
-errors: the host owns the delivery (`AgentHost.deliver`). While pi
-emits `agent_settled` it defers a custom message and resolves at
-once, which would read as "no run"; the host reads pi's private flag
-for it (`emittingSettled` in `koa/koa-agents.ts`, which fails loudly
-if a pi update renames the field) and sends after the event. A
-caller that needs to know whether pi accepted a delivery passes an
-outcome to `AgentHost.deliver`; only a job's ending notice does.
-An idle send is accepted by the `message_start` of its own message,
-not by any `agent_start`, because a user prompt can start its run
-while the notice's run is still in preparation.
+`submit` resolves when the input is stored. So a caller knows then that
+the message is not lost, and it can send the same id again after a crash
+with no second message.
 
 ### Topics of work
 
@@ -3267,7 +3210,7 @@ the row is a step. The topic only gives the model's context its line.
   name that exactly one topic has (compared without case, among
   every topic that is not dropped or merged, also a hidden one) is
   that topic; a name of two topics is ambiguous. Else a name that a
-  topic had is an alias: the fold records a topic's old name at each
+  topic had is an alias: the index records a topic's old name at each
   rename and a source's name at each merge, the newest wins, and the
   alias resolves to that topic, or to the target of its merges, while
   that is not dropped. A current name always wins over an alias, and
@@ -3291,7 +3234,7 @@ the row is a step. The topic only gives the model's context its line.
   empty set, the session's first topic (user decision). A reload's
   move takes the same path. `Job.topic` stays one topic: a batch or
   a notice carries the topic that the job had at its delivery, which
-  is all that a rebuild reads, so the choice has no record.
+  is all that a load reads, so the choice has no record of its own.
 
 ### The agent's posts
 
@@ -3311,44 +3254,44 @@ the page handles it as it handles prose: rendering, the reveal,
 `text` records with a suffix, unread, the counted message of a history page,
 find, copy and quote. Its call stays a `tool` block with `post` and
 its topic. The call's `koa.message` entry holds its topic, its time
-and its text. A rebuild makes a post item for a `post_message` call
-that has a result with no error and an entry, from the call's
-arguments, because that path also streams the post while the
-arguments arrive. A post that a script makes, such as a codemode
-`tools.post_message`, has no `post_message` block of its own: the
-rebuild makes its item from the entry, where the entry is in the
-session, and only when the call has no tool block and no item yet,
-so a post never gets two items. An entry with no text makes no item.
+and its text, and it is the source of the post after a load. The index
+makes the row of a post at its call when the answer is stored, and shows
+it when the entry is there and the call did not fail. A post that a
+script makes, such as a codemode
+`tools.post_message`, has no `post_message` block of its own: its row
+stands at the entry. The call's id joins the two, so a post never gets
+two items. An entry with no text makes no item.
 A post does not end the turn: the agent can post several messages,
 into different topics, in one turn.
 
 If a root turn contains chat input, including a steer, koa expects a
-`post_message` call after the last user message. Every call that
-starts counts: a direct call, a call from a script (codemode's
-`tools.post_message`, a nested call), and a call that fails. koa sees
-it in pi's `tool_execution_start` event, which pi sends before it
-validates the arguments and also for a nested call. At the end of the
-turn, if there was no such call, koa starts one more turn with a
-hidden reminder. The reminder does not count as user input and
+`post_message` call after the last user message. Every stored call
+counts: a direct call, also one that fails, and a post of a script. At
+the end of a run (`onRunEnd`) koa reads the entries of the run, and with
+no such call it submits a hidden reminder, which starts one more run.
+When the queue continues the work at once, the check waits for the end
+of the last run (the document `koa.unsettled`). The id of the reminder
+has the answer's number, so a crash cannot send it twice. The reminder
+does not count as user input and
 cannot cause another reminder by itself. A turn with only slash or
-`!` commands does not need a post. Peer input and `ko prompt` do
-not count. koa does not send a reminder after an abort, an error,
-or a stop.
+`!` commands does not need a post. Peer input and `ko prompt` with no
+topic do not count. koa does not send a reminder after an abort, an
+error, or a stop.
 
-- **The stream.** pi parses a tool call's partial arguments on each
+- **The stream.** pi-ai parses a tool call's partial arguments on each
   delta, but a partial string does not say whether it is complete: a
   prefix of a name can equal another topic's name or an old alias. So
   while the call streams, the post is only the pending "post to …"
   step, and no post item exists. The transcript resolves the `topic`
   argument only when it is complete: when a later key follows it in
-  the parsed arguments (pi's parser adds a key only when its value
+  the parsed arguments (its parser adds a key only when its value
   starts, after the string before it closed), or when the call's
-  arguments are complete (pi's `toolcall_end`, or the message's end).
+  arguments are complete (`toolcall_end`, or the message's end).
   A known topic then makes the post item, with the text so far, in
   its topic, and its text grows from there; the schema names `topic`
   before `message` for this, and a call that writes `message` first
   shows its post whole at the end. The post item goes out whole, with
-  its topic as a rebuild gives it, when it is placed and whenever its
+  its topic as a load gives it, when it is placed and whenever its
   topic changes; between those, its text grows by suffix patches to an
   item that already carries the topic, so live and a reconnect place
   it the same. A post into
@@ -3357,16 +3300,16 @@ or a stop.
 - **The execution.** The tool calls the view's `post`, which holds
   every rule: it resolves the topic (`resolveTopicRef`, "Topics of
   work"), makes a new name's topic, restores an archived topic with
-  no notice, appends the entry, makes or finishes the item, steps the
-  fold and sets the root's message. The tool holds none. A move of a
+  no notice, and stores the topic, its name and the post in one commit.
+  The item and the root's message follow from that change. The tool holds none. A move of a
   post also changes the topic of its call's block.
 - **A failure** empties the post item: its block becomes the empty
   text block, which every consumer skips. The call shows as a failed
   step. An empty message, an ambiguous name and an unknown id are
   errors that hold the topic list and change no entry.
 - **An abort** during the stream also empties the item and appends no
-  entry: pi stores an aborted tool call with empty arguments, so a
-  rebuild has no text to show (`koa/koa-pi-topics.test.ts` pins it).
+  entry. The stored answer has a part of the arguments of the cut call,
+  and the index does not read them.
 - A post item is final when its call has a result or will not run.
 
 **On the page.** An `output` step has the thinking step's shape,
@@ -3401,47 +3344,41 @@ stores them under the post's call id ("Reply annotations").
 
 ### The agent's view of topics
 
-pi puts no plain custom entry in the context, so the root's `context`
-handler inserts one hidden line `[topic ID: NAME]` (`topicLabel`, with
+The facts of topics are not in the model's context, so a hook of the
+root (`beforeRequest` in `koa/koa-agent.ts`)
+inserts one hidden line `[topic ID: NAME]` (`topicLabel`, with
 " (archived)" where it applies) at each request:
 
 - before each user message that has a topic;
-- before each custom message whose details have a `topic`, or that
-  has a `delivery` entry.
+- before each message of an agent or a job that has a topic.
 
-A message with no topic has no line. pi builds the context from the
-stored session, so a delivery's key is the stored timestamp live and
-after a reopen (`koa/koa-pi-topics.test.ts` pins it). The line is made from the fold
-at each request, so a rename, a merge and a move reach the model, at
-the cost of one prompt-cache break each. A compaction needs no case:
-the handler writes lines for the messages that the context holds.
-Because a compaction keeps the newest messages, when the context
-holds m of the n user messages of one timestamp, they get the last m
-topics of that timestamp. A child's handler does nothing. One guideline tells the root
+A message with no topic has no line. The line comes from the topics at
+each request, so a rename, a merge and a move reach the model, at
+the cost of one prompt-cache break each. The hook finds the entry of
+each message by the order and the time of the context's user messages,
+because other hooks can add and drop messages. A compaction needs no
+case: the hook writes lines for the messages that the context holds. A
+subagent has no lines. One guideline tells the root
 that it works in a chat with topics, what the line means and how to
 post.
 
 ### The small model
 
-`koa.topics.model` in pi's global settings names one small model
+`koa.topics.model` in the global settings names one small model
 (`provider/id`, or `off`); the tree builds one call path for it on
 the shared model runtime. Each tree reads the setting when it
-starts and again after each successful `/reload` and extension
-reload, so a change needs no `/restart`; on a shared host each
-tree reads it at its own start and reload. `/reload` cancels the
-calls in progress; an extension reload lets them end with the old
-model. The setting has three uses,
+starts, so `/reload` takes a change. A move to a new host cancels the
+calls in progress. The setting has three uses,
 each with the naming deadline, one warning for each tree on a
-failure (a reload re-arms it, so a new bad value warns again),
-and no call under `off`; `koa/koa-topics.ts` holds their prompts
-and parsers.
+failure, and no call under `off`; `koa/koa-topics.ts` holds their
+prompts and parsers.
 
 A name. At the first user
 message of a topic that the model may name (no name, or the name of a
 `!` command; never the first topic and never after the user's name),
 koa asks for a name from that message and does not wait. One call for
-each topic at a time; the user's name, a merge, a drop, a reset and a
-tree navigation end it. Until then the topic reads "New topic". A
+each topic at a time; the user's name, a merge, a drop and a change of
+the session end it. Until then the topic reads "New topic". A
 failure, a timeout and an answer that cannot be used give no name.
 
 The topic of a moved job, in a turn whose set has several members.
@@ -3450,9 +3387,8 @@ newest row of that topic, and answers with a number of the list. It
 runs after the move's handoff, so the tool call does not wait; until
 the answer the job has the first member. An answer that differs
 moves the job's row once; it never makes a topic or names one
-outside the set. A job that ended, a session change and a tree
-navigation drop the answer. A replay never asks: only a live move
-starts it.
+outside the set. A job that ended and a session change drop the answer.
+Only the move starts it, never a load.
 
 The topic of a message with no chat (a peer's message, a `ko
 prompt`). A peer's message first takes an exact fact and no call:
@@ -3463,8 +3399,7 @@ the names decide. The message goes to the first topic of the call's
 segment, or, while that segment is open, to the topic of the
 segment's start (its starting row or the post that started it). A
 reply belongs where the root asked (user decision); the user's move
-corrects a wrong guess. Only the saved rows before the message take
-part, so a rebuild gives the same topic. With no such call, the small
+corrects a wrong guess. With no such call, the small
 model reads the sender's name and relation (or "ko prompt"), the
 message, and the live topics, newest activity first, at most 30, each
 with its last three user messages and posts. For a peer, it also
@@ -3479,13 +3414,9 @@ answer, the message goes to the topic "@NAME" of its sender, or
 "from ko prompt" for a `ko prompt` (user decision), made when
 absent; under `off` this happens at once. The answer
 is a `koa.message` entry, as a user's move writes, and the stage gets
-the `retopic` item of a move; a rebuild reads the entry, so a replay
-never asks. The view places the message after the fold has stepped
-its saved entry, so the first topic's claim has fired where it
-fires; when no topic holds a message yet, there is nothing to
-choose: the message goes to the first topic at once, with its entry
-and no call. So the first message of a session never makes a second
-topic, live or in a rebuild. A classifier's answer is dropped when
+the `retopic` item of a move. A load never asks. When no topic holds a message yet, there is nothing to
+choose: the message goes to the first topic at once, with no call. So
+the first message of a session never makes a second topic. A classifier's answer is dropped when
 the message already has an entry, so a late answer never overrides
 the user's move. The user can move the row as a user's message: such
 a row is never compacted, and its item says that it can move
@@ -3511,26 +3442,23 @@ while the session works.
 
 An archive, a restore, a rename and a merge tell the agent: after the
 edit the view sends one hidden custom message (`koa.topic-notice`)
-through pi's `sendCustomMessage` with no `triggerTurn`, which names the
+with `append`, which names the
 topic as the context's line does (a merge names its target) and says
 what the user did: archived it (post into it only when it has new
 input), restored it, renamed it from the old name, or merged the source,
 by name and id, into it. The notice has no `topic` in its details, so
-the context handler adds no line to it: its text keeps the names of the
+the hook adds no line to it: its text keeps the names of the
 moment it was sent, and a later rename or merge sends its own notice
-that links the old name to the new one. It starts no turn: with no
-run, and during a compaction outside a run, pi appends it at once; in
-a run, after the current model step (`koa/koa-pi-topics.test.ts`
-pins both). It shows no row. A request that changes nothing sends
+that links the old name to the new one. It starts no turn, and in a run
+it waits for the next step. It shows no row. A request that changes nothing sends
 nothing. Only the user's requests send one: the agent's own restore by
 a post, and a name from the small model, a command or a post, send
 none. A
 compaction can summarize it away; `list_topics` is the state.
 
-A move names its row by the feed's epoch and seq (a tree navigation
-to another branch rebuilds the feed and uses the seqs again). A user's message and a
-post can move; the view derives the message's key from the item and
-appends a `koa.message` entry with
+A move names its row by the feed's epoch and seq. A user's message, an
+agent's message with no topic of its own and a
+post can move; the view appends a `koa.message` entry for its key with
 the new topic. Each message moves alone: an answer does not follow
 its question, and the steps follow their messages by the filing
 rules ("Where the work shows"). A move puts one
@@ -3819,8 +3747,8 @@ stands in the dock, whatever field took the drop.
 
 The widget gets facts and an order from koa and owns the rest (the
 one mark of a row, the time's form, "New topic", the rename field).
-koa derives the facts and stores none: queued is a prompt in pi's
-queue that has the topic, and the unread count comes from the host's
+koa derives the facts and stores none: queued is a prompt in the
+session's queue that has the topic, and the unread count comes from the host's
 record ("Unread"). A topic works while the turn's open work is filed
 to it, its `!` command runs or one of its children works; it waits
 while a dialog of the agent is open on it or one of its children
@@ -3868,13 +3796,12 @@ activity. A topic's activity is the later of the time of its newest
 message and the newest start of a subagent or job that the root
 agent started in it, which the session side gives as the topic's
 time in the state (`Topic.at`, so the phone and the sidebar's
-topics follow it too). A subagent starts at its `koa.agent` entry, a
-job at its `startedAt`, also when its topic comes later, so the
-time can be a few seconds before the filing. A start is not unread,
+topics follow it too). A subagent starts at its `koa.agent` entry and a
+job at its first `koa.job` entry. A start is not unread,
 and an end, a state change, a step and the work of a nested child
 are not activity (design ruling: a nested child keeps the topic of
 its ancestor that the root started). A message's time: a user's
-message from its send (also while it waits in pi's queue, by the
+message from its send (also while it waits in the queue, by the
 queue record's send time), a post from its start (its stream is not
 new activity, and its entry keeps that start), and a notice that
 belongs to that topic alone. A run's steps, a session-wide row, a
@@ -4056,10 +3983,11 @@ reply that arrives meanwhile is unread, and the counts go on.
 
 ### Extension boundary and identity
 
-`koa/koa-agent.ts` is an inline factory of koa sessions only. It has
-no terminal widgets, renderers, input handlers or autocomplete
-providers. It takes pane identity, ko, browser mode and runtime facts
-from `AgentHost` in `koa/koa-agents.ts`, not from pi's UI mode.
+`koa/koa-agent.ts` is koa's own part of each agent: a durable extension
+with koa's tools and hooks, and the sink that the tree and the jobs call.
+It is not one of the user's extensions and does not go through their
+loader. It takes pane identity, ko, browser mode and runtime facts
+from `AgentHost` in `koa/koa-agents.ts`.
 Shared data and helpers live in the modules that both sides use;
 program modules are reached through the host interface, not imported
 into the extension for side effects.
@@ -4069,9 +3997,9 @@ ko's socket or state directory. It imports shared data modules and
 host types, not koa's program modules. Its settings use the `KO_*`
 prefix; host launch controls are separate.
 
-The host owns everything that must outlive one factory invocation:
-the tree, inbox, status publisher and each agent's jobs. The extension
-owns tools and pi event handlers. Its ko calls are asynchronous,
+The host owns the tree, the inbox, the status publisher and each
+agent's jobs. The extension owns the tools and the hooks of a run. Its
+ko calls are asynchronous,
 except synchronous process-exit cleanup. A blocking call would stop
 all agents and delay inbox acknowledgements.
 
@@ -4091,14 +4019,14 @@ contract is in
 [reply-annotations.md](reply-annotations.md#the-function).
 
 The ko skill is a text import of the bundle; koa writes it to
-`skills/ko/SKILL.md` in its own temporary directory, which goes at
-its teardown, and gives pi that directory. It is discovered only
-where the extension's host tools can use it. A routed session does not advertise the host skill path.
+`koa-durable/skills/ko/SKILL.md` in the agent directory, because the
+prompt names the path and a session can continue in another process. It
+is discovered only where the agent's host tools can use it. A routed session does not advertise the host skill path.
 The skill adds guidance, not a new tool or server route.
 
 ### Addressing and messages
 
-An agent address is a pane plus a pi session identity. The local tree
+An agent address is a pane plus a session identity. The local tree
 supplies in-process relations. ko supplies the sender pane and pane
 relation for a cross-pane message. The harness carries an in-process
 sender or target in message data; the server does not interpret it.
@@ -4112,7 +4040,7 @@ children. `koa/agents.ts` supplies the shared discovery forms used
 by tools and page completion.
 
 `list_agents` lists every agent that has not ended. Of the ended
-agents, it lists only the newest, by the last registry entry of each
+agents, it lists only the newest, by the last registration of each
 child or peer, and gives the number of the others in a second text
 block. A resume registers the agent again, so it counts as new. The registry records
 ended children and peers without limit, so without the cap a long
@@ -4129,9 +4057,8 @@ Registered child names are addresses; changing a session title does
 not rename its registration.
 
 A normal message queues for the next turn; a steer can interleave
-with current work. Interrupt-and-steer holds its text, aborts, then
-delivers at settlement. pi's abort call returns before the run ends,
-so sending the new work immediately could lose it in an aborted queue.
+with current work. Interrupt-and-steer aborts first and then stores its
+text. A repeat of it aborts nothing, because its id is known.
 An idle receiver starts a turn. Notices and job batches steer. In
 the root, a delivery for a child or a job carries the topic of its
 work, which gives the model's context its topic line ("Topics",
@@ -4139,12 +4066,14 @@ work, which gives the model's context its topic line ("Topics",
 user prompts enter as the user's own words; agent messages identify
 their sender and relation.
 
-In-process delivery is a host call with no retry transport. A
-cross-pane send keeps one id for one intent across retries. The inbox
-acknowledges only after handing the message to its target, and retains
-a bounded ring of accepted ids across stream reconnects. A repeated
-id is acknowledged without a second delivery. Invalid or unavailable
-targets are refused. Reload holds messages without closing the stream.
+**A message arrives once.** Its id is the id of its input in the
+receiver's session ("The queue of the session"), so a second delivery
+stores nothing. A tool makes the id from its session and its task
+(`stableId`), so a tool that runs again after a crash sends the same id.
+A cross-pane send keeps one id for one intent across retries. The inbox
+acknowledges a message only when it is stored. Invalid or unavailable
+targets are refused. During a reload ko keeps the messages, and the
+new host reads them.
 The extension never pastes model text into another pane.
 
 The host dispatches user prompts by status-record address. User
@@ -4157,33 +4086,35 @@ clears that record. A stop message for the pane shuts down the root.
 
 ### The registry and reporting
 
-The extension stores durable child, peer, work and report facts as
-custom entries in its own pi session. `koa/koa-agent.ts` defines the
-entry codecs. Reads use the active branch and check the owner session,
-so a fork does not inherit another session's children and reports.
-The registry is an index of the branch, not a second store: each read
-folds only the entries from the current leaf back to the leaf that
-it last folded, and when that leaf is not an ancestor (a tree
-navigation or a new session) it folds the whole branch again. A
-view switch, the status records and a child's topic read this index,
-so none of them scans the branch.
-The child's edge is written before extensions bind. The repository's
-git-write guard reads that owned edge.
+The registry of an agent's subagents and peers is the document
+`koa.agents` in its own session (`AgentsDoc` in `koa/koa-contract.ts`).
+For each subagent it has the name, the file, the directory, the model,
+the runtime, the topic, what it owes and how it ended. A fork starts it
+empty, so a copy does not own the children of its source. A change of the
+document and its entry, such as `koa.agent` for a start and
+the report's text, are one commit. The end of a subagent is stored
+only for a real stop, so each other subagent opens again at the next
+start.
 
-Report state is derived from branch order: a child's last report must
-follow its last work and must not be interim, or it must have no work. The child reads this
+The tree writes the edge `koa.edge` before the extensions bind. The
+repository's git-write guard reads it. A fork has the copied entry of
+its source, so the document of the same name says whether the edge is
+written for this session.
+
+A child owes a report (`owes`) from its task, from each message of its
+parent and from each prompt of the user, until a report that is not
+interim. The child reads this
 fact through its parent; there is no duplicate child-side store.
 Work includes text sent by the user in the child's page view.
 
 A child reports the final text of a turn that ends without a tool
 call, when it has work to report, no non-service job running and no
-live own child that owes a report. It reports when the run settles. A
+live own child that owes a report. It reports at the end of the run. A
 turn's end also reports when external input is queued, whoever sent
 it: a message or steer from the parent, a sibling, a peer or an agent
 with no relation, or a steer or follow-up that the user typed in the
-child's page. pi starts the next turn in the same run and settles
-only after that turn, so the earlier result would be lost. Each
-queued input is consumed only when that input starts. That turn's own
+child's page. The session starts the next turn at once, so the earlier
+result would be lost. That turn's own
 final text is a further report. A report made while work input is
 still queued (the parent's, the user's or an agent's plain text) is
 interim: the parent records and shows it, but it does not cover the
@@ -4193,7 +4124,7 @@ parent would end its own turn and report while the child still works
 on the queued input. A sibling's or peer's message is not work for
 the parent, so a report that only it released is complete. Input that the child queues for itself, such as
 a job's notice or output, a child's report or a system notice,
-continues its own work: its turn's end waits for the settle. Aborted or
+continues its own work, so the child does not report before it. Aborted or
 interrupted turns do not report. Provider errors send an error notice
 instead. Empty or repeated text does not duplicate a result. While
 live work holds the report, a later final text replaces the held
@@ -4201,7 +4132,11 @@ one. A job's end that sends a notice starts the turn that reports. A
 stopped job sends no notice, so only its end checks whether a settled
 child can now report the held text.
 
-The parent records the report before delivering its capped notice.
+The id of a report is the child and the number of its answer. The parent
+stores the capped notice as an input with that id, and then the report's
+text with the state of the child. So a crash between the two sends the
+report again and the parent sees it once. After an open a child whose
+report is missing sends it (`resumed`).
 `read_report` reads the stored text. Reporting does not end a child;
 it stays alive until explicitly stopped or its koa ends. A child that
 waits for a peer or other external event can report that wait, because
@@ -4210,44 +4145,58 @@ the host cannot infer unfinished work outside its own tree and jobs.
 ### Spawn, resume and peers
 
 A fresh child defaults to the caller's model and thinking level.
-An explicit model is resolved against pi's registry. A resumed or
-copied session defaults to the model and thinking level saved on its
-active branch, with the caller as fallback only when none is saved.
-The extension reads this without opening the file for writing.
+An explicit model must be a model of a configured provider. A resumed
+or copied session defaults to its own stored model and thinking level.
 
-The host creates a child runtime and view before binding extensions,
-so startup dialogs can be answered. It then delivers the task without
-putting task text in argv. The tree enforces its depth limit. A child
+The host creates a child's view before it binds the extensions,
+so startup dialogs can be answered. It then stores the task as the
+child's first input, before the parent's document names the child. The
+id of the session and of the task come from the tool's task, so a
+`spawn_agent` that runs again after a crash finds the same child. The tree enforces its depth limit. A child
 in the same trusted git common directory can receive a one-directory
 trust grant from its spawner; other directories use pi's trust rules.
-The grant is not saved and is not a security boundary against the
-agent that chose the directory.
+The grant is stored with the child for its next open. It is not a
+security boundary against the agent that chose the directory.
 
-Child files live outside pi's top-level session search tree, under
-the agent directory's subagent area. `childSessionDir` in
-`koa/koa-agents.ts` defines the path. A copied file goes to the new
-role's directory; a continued file stays where it is. A session that
-has never saved a turn has no file to resume.
+Child files are not in the directory of the roots ("The session file").
+A copied file goes to the new role's directory; a continued file stays
+where it is.
 
 Continue preserves identity, history and recorded directory. Copy
-uses pi's fork operation with a new identity and requires a task.
+makes a fork with a new identity and requires a task.
 Continue refuses a live session or a conflicting relative and keeps
-an own child's registered name. A per-session process lock protects
-check and creation. Two different koa processes can still race to
-resume the same saved file; there is no cross-process file lease.
+an own child's registered name. The lock of the file refuses a second
+koa that resumes the same session. A session of the user's pi has
+another format: `resume_from` and a message to such an agent are refused
+with one sentence, except a recorded peer, which starts again in its
+own program.
 An empty task is allowed only for a continuation and starts no turn.
 A root's spawn names the topic of the child's work, and a continuation
 keeps the recorded topic unless the call names another ("Topics",
 "Topics of work").
 
 A normal message to an ended own child resumes it with that message
-as its next work. This is also how children return after a koa
-process restart. Steer modes cannot resume an ended child. A stopped
-subtree is marked stopping before disposal, so it accepts no new
-message or spawn and sends no report. Disposal runs deepest first.
-Stopping an ancestor is deferred until the caller's tool returns.
+as its next work. Steer modes cannot resume an ended child.
 
-A top-level spawn creates a pane through ko's typed koa command.
+**A subagent that cannot open again** at a start, or that lost its
+storage, stays in the tree as failed, with its row, its queue and what
+it owes, and its parent gets a notice with the reason. A message to it
+opens it again, and Start again in its view does the same. A new
+subagent that cannot start leaves the tree, and its caller gets the
+error.
+
+A stopped
+subtree is marked stopping before its close, so it accepts no new
+message or spawn and sends no report. The close runs deepest first.
+Stopping an ancestor is deferred until the caller's tool returns. A stop
+of a failed subagent ends its commands through their run directories. It
+cannot see the subagents of that agent, so the result says that their
+commands can still run.
+
+A top-level spawn creates a pane with the command
+`ko shell -- koa-durable`, so the login shell finds the program and the
+peer is of the same program as its spawner. ko's typed koa command
+starts only a peer whose session has pi's format.
 It has no parent edge, report obligation or subagent lifecycle. The
 initial task is a pane variable that the new root consumes and removes.
 It takes its spawner's browser mode. It cannot convert an existing
@@ -4255,7 +4204,7 @@ own child into a peer. Server-side launch and placement rules stay in
 [design.md](design.md#starting-a-koa-agent).
 
 A root outside a runtime observes peers with a non-sizing, unfocused
-client stream. Changed peer facts append to its registry without
+client stream. Changed peer facts go into its registry without
 notifying the model. The page's agent rows (the `agents` of its
 state, which make `@name` links) derive from each agent's scope. Each agent keeps its rows for one generation of the scope. The
 generation moves when this stream applies a change of the panes that
@@ -4287,42 +4236,40 @@ is the only ending signal; it generates no child report.
 
 ### Background jobs
 
-`koa/koa-agent.ts` owns the job registry, process handles, logs,
-stream batches and ending notices. `async_bash` starts a background
+`koa/koa-jobs.ts` owns the tools `bash`, `async_bash`,
+`list_async_bash` and `stop_async_bash`, the user's `!` commands, the
+stream batches and the ending notices. Each of these commands runs in the
+command supervisor (the next section). `async_bash` starts a background
 job; in the root it names the topic of the job, which its notices and
-output batches carry ("Topics", "Topics of work"). The replacement for
-pi's built-in bash tool can move a long foreground call into the same
-registry; in the root the moved job takes a topic from the running
-turn ("Topics of work"). Another extension's bash and
-user `!` commands are not wrapped.
+output batches carry ("Topics", "Topics of work"). A `bash` call that
+runs for 60 s becomes a job of the same registry; in the root the moved
+job takes a topic from the running turn ("Topics of work"). An
+extension with its own `bash` replaces koa's.
 
-Local jobs use pi's shell configuration and their own process groups.
-Routed jobs own a `ko api` exec child. The foreground form also has a
-registry record, so stop and abort use the same signal owner. A move
-returns a successful handoff, not a timeout failure. An explicit
-short timeout stays a foreground timeout; a longer timeout follows
-the job as its deadline. A foreground call that crosses extension
-reload is handed off because its old instance cannot finish it.
+**The registry** is the document `koa.jobs` of the session. A job has its
+run directory, how far its output was sent, and its end. A fork starts it
+empty. At an open koa attaches to each job that has no end, and sends
+what is missing. A supervisor that does not answer says nothing about
+its command, so koa tries for some minutes before the job counts as
+lost. A lost job gives a notice that the command can still run.
 
-Both pipes write one private log in arrival order, with no size cap.
-The in-memory tail is bounded. A moved call begins its log with the
-retained tail and marks any missing earlier output. Logs remain after
-the job ends; the temporary host storage policy removes them, not
-registry pruning. Pipe back-pressure follows the log writer.
+- **A tool of koa runs again after an exit** (`replay: "safe"`). Its run
+  directory has the number of its task, so the second run attaches to
+  the command that runs or reads its end, and starts nothing. The time
+  of the move to a job counts from the first start.
+- A move returns a result with the output so far, not a timeout failure.
+  A timeout of the call follows the job as its deadline.
+- An abort stops a `bash` call. A job goes on: only its own stop and the
+  end of its agent end it. The close of a koa with the reasons `reload`
+  and `lost` only detaches ("Reload, restart and failure").
 
-An ordinary end delivers one notice through the current extension,
-with the ending and a bounded cleaned tail. A stop suppresses that
-notice. An end is announced only when pi accepts its notice: while
-the session works, when the steer is queued; while it is idle, when
-the run starts with that message. One notice of an agent is in
-flight at a time, in the order the jobs ended, so a later end never
-passes an earlier one. A refused notice (pi rejects the run's
-preparation, the session stops or is replaced, no extension is
-bound) stays unannounced and is sent again at the next point where
-delivery can succeed: the next bind, the next settle or the
-acceptance of the notice before it. There is no timer, and a refusal
-causes no retry of its own. Every running job and every unannounced end remains listed;
-only announced ends are pruned to the retained history limit. Names
+**The ending notice.** An ordinary end gives one notice, with the ending
+and a bounded cleaned tail. A stop suppresses it. The notice is an
+input with an id from the job, and the job counts as announced only after
+that input is stored, so a crash between the two gives no second
+notice and loses none. The notices of an agent go one after the other, in
+the order in which the jobs ended. Every running job and every unannounced end
+remains listed; of the announced ends the newest 20 stay. Names
 can be reused after a job ends; name lookup prefers a running job,
 then the newest ended one.
 
@@ -4331,18 +4278,19 @@ report and its status is idle, not working. It still has logs, stop
 and ending notices. A moved bash call is
 not a service.
 
-Streaming sends cleaned lines in bounded batches. During work, a due
-batch goes at a tool boundary; while idle, a timer can deliver it.
-A failed delivery keeps the held text for retry. The final partial
-line and held lines go before the ending notice, without the normal
-throttle. Escape stripping is not a terminal emulator; raw bytes
+**Streaming** sends cleaned whole lines in bounded batches. During work,
+a due batch goes at a tool boundary; while idle, a timer delivers it.
+koa stores the end of a batch before it sends it and reads the text from
+the log, so a batch that is sent again has the same text and the same
+id. The final partial line goes before the ending notice, without the
+normal throttle. Escape stripping is not a terminal emulator; raw bytes
 remain in the log.
 
-Jobs survive extension reload because pipe listeners write plain
-registry data and only the current extension calls pi. A new instance
-delivers the output and endings held in the gap. Session replacement
-and shutdown stop jobs instead. Do not keep a stale extension context
-in a child-process callback.
+**The directories.** The directory of a `bash` call goes when its result
+is stored, and that of a `!` command after its entry. The one of a job
+stays, because the agent can read the log. A start removes the
+directories whose command ended more than 7 days ago
+(`removeOldRuns`).
 
 ### The command supervisor
 
@@ -4402,7 +4350,7 @@ sidebar's order (design-program-status.md, "The record set"): the
 topics in the widget's order, newest activity first, without the
 widget's holds, each topic followed by its children in id order, then
 the `z` records. A topic whose id has no key (an id that is neither
-koa's own nor a short imported pi entry id) has no record. A topic
+koa's own nor a short imported entry id) has no record. A topic
 record is selectable, not promptable or closeable. No topic is
 the pane's shown topic, because each client shows its own. A client maps a pick of it to its own topic
 switch; the host does not resolve it to a view. The label is the
@@ -4465,7 +4413,7 @@ of such a message, or a post's execution,
 changes it. The state (working, idle, done, error) changes on its
 own and keeps the message: an error turn sets the state, not the
 message. A session switch, new session, resume or reload takes the
-latest such message of the loaded branch, or the agent's name when
+latest such message of the session, or the agent's name when
 there is none. An open dialog's title replaces the message while the
 dialog is open.
 
@@ -4499,20 +4447,13 @@ record, and the agent still gets the ending notice. A close of a job
 record stops the job. Omitting a row for the budget does not stop the
 job.
 
-`signalJob` accepts only a registry job, never a pid supplied by a
-tool or message. It signals a local group only while its owned child
-has not been reaped. A routed stop signals its own ko child, whose
-connection end cancels the remote exec. The harness does not send a
-remote signal frame or search for escaped descendants.
-
-Stop first requests termination, then escalates at its deadline.
-Readers stay open long enough to drain the child's final output.
-After escalation, pipes held by an escaped process can be closed so
-the job can finish. The result distinguishes a completed stop from a
+A stop goes to the command supervisor ("The command supervisor"), which
+first requests termination and then escalates at its deadline. The
+result distinguishes a completed stop from a
 request that is still pending. A process that leaves its group can
-survive, and an uncatchable kill of koa can orphan a detached local
-job because exit cleanup cannot run. These are accepted limits, not
-reasons to signal unverified pids.
+survive. This is an accepted limit, not a
+reason to signal unverified pids. The harness does not send a
+remote signal frame or search for escaped descendants.
 
 ## Host and runtime execution
 
@@ -4535,7 +4476,7 @@ code in both places. A host command gets the environment of its own
 pane and never that of the process, because one koa process serves
 several panes. durable has no `grep`, `find` and `ls`, so `openEnv()`
 also gives these three as an extension. Its grep is koa's own, because
-pi's starts the host's search program.
+pi's tool starts the host's search program.
 
 **A command has a supervisor.** `bash`, `!` commands and jobs do not
 use the env's `exec`. `shellRun()` gives the start of a command in its
@@ -4596,8 +4537,8 @@ clients do not use that untrusted generic variable for placement.
 Messages can identify a routed sender's runtime. The server does not
 interpret that message data.
 
-An inside koa runs with pi and its files in the runtime. Its image
-needs koa, Node and pi; ko's static layout supplies no harness.
+An inside koa runs with its files in the runtime. Its image
+needs koa and Node; ko's static layout supplies no harness.
 Its children are sessions of that same process. It cannot select
 another runtime for a child. A host koa can make a routed child but
 cannot make an inside child in another process: that would be a pane,
@@ -4612,7 +4553,7 @@ runtime filesystem.
 
 ## Kido.app and browser embedding
 
-Kido.app embeds the page, not the Node program or pi. It does not
+Kido.app embeds the page, not the Node program. It does not
 bundle koa. New Agent asks ko for a typed koa command; the server's
 login shell resolves the installed executable. Native pane layout,
 focus, Command keys, theme injection, navigation policy, Quick Look
@@ -4711,11 +4652,10 @@ users upgrade both before New Agent. The launcher of an installed koa
 runs `ko webview attach`, and koa has no fallback for a ko without
 it, so ko, Kido.app, koa and kow's pins release together with this
 feature. After an install, a new pane gets a new host; an old host
-serves its trees until they end or until `/restart`.
+serves its trees until they end or until their `/reload`.
 
-New panes resolve koa from the login PATH. Existing panes can reload
-extensions and the page in place with `/reload`; a changed koa
-program needs `/restart` ("Reload, restart and failure"). koa ships
+New panes resolve koa from the login PATH. Existing panes take a new
+program with `/reload` ("Reload, restart and failure"). koa ships
 its pi, so an upgrade of the installed pi does not change koa.
 
 Undone work is tracked in `plans/koa.md`. It is not a description of

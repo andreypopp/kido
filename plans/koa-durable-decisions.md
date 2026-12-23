@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 04:22.
+Last change: 2026-12-23, 04:34.
 
 ## Your decisions
 
@@ -199,6 +199,11 @@ Small print, for who writes extensions:
 - A tool that `prepareLoadout` hides keeps its line in the prompt.
 - `session_shutdown` has no `targetSessionFile` for a new session and for
   a fork.
+- `session_start` has no `previousSessionFile` when the session changes.
+  Your Claude bridge reads that file as pi's text format, and koa's file
+  is SQLite, so each fork would give an error. The price: a fork starts
+  a new Claude Code session, so its first request reads the whole talk
+  once.
 - These give one notice each: aliases of a tool namespace,
   `structuredContent` without an `outputSchema`, a partial output that
   replaces earlier text, `ctx.ui.setTitle`, and text in
@@ -312,12 +317,16 @@ with an option that you typed. Then:
 
 - no stored command runs again, and no request goes to the model;
 - the turn ends as interrupted, and a notice names both places;
-- waiting prompts go back to the field;
+- waiting prompts stay as rows in the queue above the field, and the
+  notice says so. There you take them back or remove them;
 - the session goes on in the new place when you write.
 
 - **Why:** a command that was meant for a runtime must never run on your
   Mac by itself.
-- **Else:** go on at once, as after each other start (decision 3).
+- **Else:** go on at once, as after each other start (decision 3). For
+  the prompts: move them into the field by themselves. This needs a new
+  field in the page's data, and the phone would then refuse to show koa
+  until it has an update.
 - **Against today:** today's koa never goes on by itself, so it needs no
   such rule.
 - **To change later:** easy.
@@ -333,6 +342,16 @@ gets one short notice.
 - **Else:** change the old lines, as today.
 - **What it means:** the model sees an old name in old messages and must
   use the notice to connect the two.
+- **To change later:** easy.
+
+### 49. A second import of the same session opens the first copy
+
+`--import` of a session that you imported before makes no second copy.
+It opens the first one and says so. The package `kd-start` builds it.
+
+- **Why:** two copies of one session are easy to confuse, and your new
+  work would be in only one of them.
+- **Else:** make a new copy each time.
 - **To change later:** easy.
 
 ## Decisions of the session package
@@ -376,6 +395,7 @@ used any more.
 | 43. When a subagent's session cannot open and you stop it, the commands of its own subagents can still run. The notice says so | Only the file that cannot open has their names | Keep the names in a second place | Medium |
 | 44. When koa starts again during a command and the small process that watches it (decision 17) does not answer for 10 seconds, the command can still run without a row in the job list. The agent is told to check. You may not be able to stop it from koa | koa cannot know if the command still runs | Wait longer, or start it again, which can run it twice | Medium |
 | 45. `bash` that an extension switched off stays off after a `/reload`. Today a `/reload` switches it on again | A reload continues the work as it was | Switch it on, as today | Easy |
+| 48. Rows that koa shows but does not store go away at a `/reload`: the output of `/session`, `/mcp` and `/om:status`, a model change and a warning. Today they stay until a `/restart` | A `/reload` is a new process that builds the page from the session file | Store them | Easy |
 
 More on 36:
 
