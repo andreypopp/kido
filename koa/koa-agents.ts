@@ -62,9 +62,10 @@ export type Extension = JobSink & {
   receive(message: InProcessMessage): Promise<void>;
   scope(maxAgeMs: number, ended?: boolean): Promise<{ ok: boolean; rows: AgentRow[] }>;
   paneScopeLive(): boolean;
-  chatMessage(text: string): void;
+  chatMessage(text: string, spoken?: true): void;
   markWork(child: string): void;
   childState(child: string): { reported: boolean; text?: string };
+  owedWork(topic: TopicId | undefined): 'subagent' | 'background job' | undefined;
   childTopic(child: string): TopicId | undefined;
   receiveReport(child: { session: string; name: string }, text: string, interim: boolean): void;
   markEnded(child: string, cause: AgentEnd): void;
@@ -108,6 +109,7 @@ export type AgentHost = {
   readonly trusted: string | undefined;
   readonly records: Records;
   readonly jobs: Jobs;
+  readonly delivering: boolean;
   deliver(delivery: Delivery, sent: () => void, outcome?: (result: "accepted" | "refused") => void): void;
   extension: Extension | undefined;
   afterModelSelection?: (start: () => void) => void;
@@ -161,6 +163,7 @@ type TreeOptions = {
   makeView(agent: () => Agent, name: string, cwd: string): AgentView;
   beforeStop(agent: Agent): void;
   changed(): void;
+  delivered(): void;
   shutdown(): void;
   closeRoot(): "ack" | "refuse";
 };
@@ -486,7 +489,9 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   const makeHost = (agent: () => Agent, trusted: string | undefined): AgentHost => {
+    let deliveries = 0;
     const host: AgentHost = {
+      get delivering() { return deliveries > 0; },
       get self() { return agent(); },
       facts, browser: options.browser, pathEditor: options.pathEditor, skillPath: options.skillPath, trusted, get records() { return records; }, jobs: createJobs(pi, { env: facts.env, changed: () => records?.changed(), path: job => jobRecord(agent(), job), sink: () => host.extension, place: facts.place, view: {
         output: job => options.jobOutput(job),
@@ -544,10 +549,11 @@ export function createTree(options: TreeOptions): Tree {
             } catch (error) { failed(error); }
           });
         };
+        deliveries++;
         void send().then(
           result => { outcome?.(result === 'run' ? 'accepted' : 'refused'); },
           error => { notify(error); outcome?.('refused'); },
-        );
+        ).finally(() => { deliveries--; options.delivered(); });
       },
       notify: (message, level = "info") => agent().view.hooks.notify(message, level),
       panesChanged: () => options.changed(),

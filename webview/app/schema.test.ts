@@ -36,7 +36,7 @@ export async function file(): Promise<Blob> { return new Blob(); }
     writeFile(path, source),
     writeFile(join(root, "fault.ts"), 'export type Fault = { kind: "gone"; view: string } | { kind: "stale" };'),
   ]);
-  const generate = () => withProject(root, config, project => schemaDocument(project, root, modules, "fixture"));
+  const generate = () => withProject(root, config, project => schemaDocument(project, root, modules, [], "fixture"));
   const bytes = await generate();
   const schema = JSON.parse(bytes);
   assert.match(schema.info.version, /^[0-9a-f]{64}$/);
@@ -89,4 +89,34 @@ export async function file(): Promise<Blob> { return new Blob(); }
   assert.deepEqual(file.parameters.at(-1), { name: "Range", in: "header", required: false, schema: { type: "string" } });
   const binary = { "*/*": { schema: { type: "string", format: "binary" } } };
   assert.deepEqual(file.responses, { 200: { description: "Bytes", content: binary }, 206: { description: "Byte range", content: binary, headers: { "Content-Range": { schema: { type: "string" } } } } });
+});
+
+test("schema describes the voice paths only for an app that registers", async t => {
+  const root = await mkdtemp(join(tmpdir(), "koapp-schema-voice-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = join(root, "tsconfig.json"), path = join(root, "main.ts");
+  await writeFile(config, JSON.stringify({ compilerOptions: { strict: true, module: "ESNext", moduleResolution: "bundler", allowImportingTsExtensions: true,
+    noEmit: true, paths: { "ko:app": [join(import.meta.dirname, "app.ts")] } }, files: ["main.ts"] }));
+  async function generate(source: string) {
+    await writeFile(path, source);
+    const { paths, components } = JSON.parse(await withProject(root, config, project => schemaDocument(project, root, [], [path], "fixture")));
+    return { paths, schemas: components.schemas };
+  }
+  assert.deepEqual(await generate('import { onVoice as other } from "ko:app"; function onVoice(value: unknown) {} onVoice(other);'), { paths: {}, schemas: {} });
+  const string = { type: "string" };
+  const spoken = (type: string) => ({ type: "object", required: ["type", "text"], properties: { type: { const: type }, text: string, id: string } });
+  assert.deepEqual(await generate('import { onVoice as register, type Voice } from "ko:app"; declare const voice: Voice; register(voice);'), {
+    paths: {
+      "/@rpc/@voice/context": { get: {
+        parameters: [{ name: "location", in: "query", required: true, schema: string }],
+        responses: { 200: { description: "Each data event", content: { "text/event-stream": { schema: string } } } },
+      } },
+      "/@rpc/@voice/request": { post: {
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["location", "text"], properties: { location: string, text: string } } } } },
+        responses: { 200: { description: "Each data event", content: { "text/event-stream": { schema: { $ref: "#/components/schemas/VoiceUpdate" } } } } },
+      } },
+    },
+    schemas: { VoiceUpdate: { oneOf: [spoken("say"), spoken("note"),
+      { type: "object", required: ["type", "location"], properties: { type: { const: "location" }, location: string } }] } },
+  });
 });

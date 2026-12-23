@@ -1,13 +1,19 @@
 import { createWriteStream, mkdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { mintId } from './text.ts';
+import { isMintId, mintId } from './text.ts';
 import { fileBlob, openFile, FileError } from './koa-file.ts';
 import { ATTACHMENT_LIMITS, type Attachment } from './koa-records.ts';
 import type { Upload } from '../webview/app/types.ts';
 import type { PromptOptions } from '@earendil-works/pi-coding-agent';
 
 type Entry = { type: 'uploading'; path: string; size: number } | { type: 'ready' | 'queued' | 'used'; info: Attachment };
+
+export const ATTACHMENTS = 'attachments';
+export const isAttachmentPath = (path: string): boolean => {
+  const entry = dirname(path);
+  return isAbsolute(path) && isMintId(basename(entry)) && basename(dirname(entry)) === ATTACHMENTS;
+};
 
 export function attachments(dir: string) {
   const entries = new Map<string, Entry>(), lifetime = new AbortController();

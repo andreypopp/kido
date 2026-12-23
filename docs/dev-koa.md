@@ -20,6 +20,9 @@ Start at these owners rather than duplicating their contracts:
   the entries, the fold, the agent's topic references and the small
   model; what a topic
   shows; the page's selection.
+- `koa/koa-voice.ts`, `koa/speech.ts`: the context and the requests
+  of the voice chat, and Markdown as speech (design-koa.md,
+  "Voice").
 - `koa/row-store.ts`, `koa/rows.ts`, `koa/row-wire.ts`: the host's
   item store, the projection of rows and their wire form.
   `koa/row-stage.ts` is the host's stage: it takes the transcript's
@@ -333,6 +336,14 @@ The layers for a topic rule:
   screen top). The list's
   hold and its date groups are checked by the catalogue's `topics`
   events and `webview/ui/topics-list.test.tsx`.
+
+## Voice in tests
+
+`koa/koa-program-voice.test.ts` calls the two voice paths over HTTP
+with the fake model; no test calls a voice provider.
+`koa/koa-speech.test.ts` is pure. `KOA_VOICE_NOTE_MS` shortens the
+interval of the progress notes. The mark's look is the visual
+fixture `Spoken`.
 
 ## Measurement
 

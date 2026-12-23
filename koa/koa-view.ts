@@ -1,5 +1,5 @@
 import { SEEN, foldSeen, stepSeen, seenAt, newestPostAt, type SeenEdit } from './koa-seen.ts';
-import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, firstTopic, allTopics, hasTopic, canClaimFirstTopic, messageTopic, userCount, fallbackTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, JOB, type JobTopic, type TopicEdit, type Topics, type Small, type MessageKey, nameTopic, chooseTopic, classifyMessage, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
+import { noTopics, foldTopics, stepTopics, topicSnapshot, topicRow, firstTopic, allTopics, hasTopic, canClaimFirstTopic, messageTopic, storedMessage, userCount, fallbackTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, JOB, type JobTopic, type TopicEdit, type Topics, type Small, type MessageKey, nameTopic, chooseTopic, classifyMessage, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
 import { newTopicId, parseTopicName, normalizeTopicName, relationWords, type AgentRef, type Relation, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -83,6 +83,7 @@ export function createView(options: ViewOptions) {
     for (const [topic, at] of feed.topicActivity()) activity.set(topic, Math.max(activity.get(topic) ?? at, at));
     return topicSnapshot(topics, activity);
   };
+  const recentTopics = (count: number) => listedTopics().topics.filter(row => !row.archived).sort((a, b) => newestActivityFirst(a.at, b.at)).slice(0, count);
   let cursor: Cursor | undefined;
   let delivered = new WeakSet<Message>();
   const deferred: FeedWork[] = [];
@@ -339,9 +340,9 @@ export function createView(options: ViewOptions) {
             const row = lookupTopic(sent.topic);
             if (row?.archived) editTopic({ topic: row.id, change: { type: 'archive', archived: false } });
             const index = feed.userIndex(event.message.timestamp);
-            appendTopic(MESSAGE, { type: 'user', topic: sent.topic, at: event.message.timestamp, index });
+            appendTopic(MESSAGE, { type: 'user', topic: sent.topic, at: event.message.timestamp, index, ...(sent.spoken && { spoken: sent.spoken }) });
             named(sent.topic, sent.text);
-            options.agent().extension?.chatMessage(sent.text);
+            options.agent().extension?.chatMessage(sent.text, sent.spoken);
           }
           attached.consume(sent?.attachments.map(file => file.id) ?? [], "used");
         }
@@ -505,8 +506,8 @@ export function createView(options: ViewOptions) {
     const owner = options.agent().session, epoch = feed.epoch, controller = new AbortController(); choosing.add(controller);
     const current = () => !controller.signal.aborted && !stopping() && feed.epoch === epoch && options.agent().session === owner && !occupied();
     const sender = from ? `${from.name}${from.relation ? ` (${relationWords[from.relation]})` : ''}` : 'ko prompt';
-    const candidates = listedTopics().topics.filter(row => !row.archived).sort((a, b) => newestActivityFirst(a.at, b.at)).slice(0, 30);
-    const rows = candidates.map(row => ({ name: row.name, messages: feed.recentTopicMessages(row.id) }));
+    const candidates = recentTopics(30);
+    const rows = candidates.map(row => ({ name: row.name, messages: feed.recentTopicMessages(row.id, 3) }));
     const context = from && feed.peerContext(from);
     const exchanges = context && from && {
       name: from.name,
@@ -662,8 +663,7 @@ export function createView(options: ViewOptions) {
       const row = lookupTopic(target); if (!row) return { type: 'unknown' };
       const message = feed.messageAt(seq);
       if (!message) return { type: 'refused', reason: 'row' };
-      const stored = message.type === 'post' ? postMessage(topics, message.call) : undefined;
-      const source = message.type === 'post' ? stored?.topic : messageTopic(topics, message);
+      const stored = storedMessage(topics, message), source = stored && resolveTopic(topics, stored.topic);
       if (source === row.id) return { type: 'unchanged' };
       if (message.type === 'post' && source) {
         const from = seenAt(seen, topics, source), into = seenAt(seen, topics, row.id);
@@ -671,11 +671,12 @@ export function createView(options: ViewOptions) {
           appendSeen({ type: 'topics', times: [{ topic: row.id, at: message.at }] });
         }
       }
-      feed.retopic(seq, row.id, () => appendTopic(MESSAGE, { ...message, ...(stored?.message !== undefined && { message: stored.message }), topic: row.id })); publish();
+      feed.retopic(seq, row.id, () => appendTopic(MESSAGE, { ...stored, ...message, topic: row.id })); publish();
       return { type: 'changed' };
     },
     get topics(): Topics { return topics; },
     topicsState: listedTopics,
+    recentTopics,
     get life() { return life; },
     set life(next: Life) { life = next; },
     get root() { return root; },

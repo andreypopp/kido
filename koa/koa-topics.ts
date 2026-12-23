@@ -10,7 +10,7 @@ import { adjustWeight, lowerBound, seek, setKey, weights, type Order } from './s
 export const MESSAGE = 'koa.message', TOPIC = 'koa.topic', BASH = 'koa.bash', AGENT = 'koa.agent', JOB = 'koa.job';
 export type JobTopic = { job: string; topic: TopicId };
 type JobStart = { topic?: TopicId; at?: number; counted?: { topic: TopicId; at: number } };
-type MessageTopic = (Exclude<MessageKey, { type: 'post' }> | { type: 'post'; call: string; message?: string }) & { topic: TopicId; at: number };
+type MessageTopic = (Extract<MessageKey, { type: 'user' }> & { spoken?: true } | Extract<MessageKey, { type: 'delivery' }> | { type: 'post'; call: string; message?: string }) & { topic: TopicId; at: number };
 export type TopicEdit = { topic: TopicId; change: { type: 'made' } | { type: 'dropped' } | { type: 'name'; name: TopicName; by: 'user' | 'model' | 'command' } | { type: 'archive'; archived: boolean } | { type: 'merge'; into: TopicId } };
 export type BashExecution = Extract<Extract<SessionEntry, { type: 'message' }>['message'], { role: 'bashExecution' }>;
 type BashMarker = { at: number; topic: TopicId; sendId?: string; start?: number; execution?: BashExecution };
@@ -51,12 +51,17 @@ export function noTopics(): Topics {
 export type MessageKey = { type: 'user'; at: number; index: number } | { type: 'delivery'; at: number; index: number } | { type: 'post'; call: string };
 export const messageKey = (message: MessageKey) => message.type === 'post' ? `post:${message.call}` : `${message.type}:${message.at}:${message.index}`;
 export function messageTopic(topics: Topics, key: Exclude<MessageKey, { type: 'post' }>): TopicId | undefined {
-  const message = topics[state].messages.get(messageKey(key));
+  const message = storedMessage(topics, key);
   return message && resolveTopic(topics, message.topic);
+}
+export function storedMessage(topics: Topics, key: MessageKey): MessageTopic | undefined { return topics[state].messages.get(messageKey(key)); }
+export function spokenMessage(topics: Topics, key: MessageKey): true | undefined {
+  const message = storedMessage(topics, key);
+  return message?.type === 'user' ? message.spoken : undefined;
 }
 export function deliveryCount(topics: Topics, at: number): number { return topics[state].deliveries.get(at) ?? 0; }
 export function postMessage(topics: Topics, call: string): { topic: TopicId; at: number; message?: string } | undefined {
-  const message = topics[state].messages.get(messageKey({ type: 'post', call }));
+  const message = storedMessage(topics, { type: 'post', call });
   return message?.type === 'post' ? { topic: resolveTopic(topics, message.topic), at: message.at, ...(message.message !== undefined && { message: message.message }) } : undefined;
 }
 export function userCount(topics: Topics, at: number): number { return topics[state].users.get(at) ?? 0; }
@@ -66,7 +71,10 @@ export function messageTopicEntry(entry: SessionEntry): MessageTopic | undefined
   if (!isRecord(value) || typeof value.at !== 'number' || !Number.isFinite(value.at)) return;
   const topic = parseTopicId(value.topic);
   if (!topic) return;
-  if ((value.type === 'user' || value.type === 'delivery') && typeof value.index === 'number' && Number.isSafeInteger(value.index) && value.index >= 0) return { type: value.type, topic, at: value.at, index: value.index };
+  if ((value.type === 'user' || value.type === 'delivery') && typeof value.index === 'number' && Number.isSafeInteger(value.index) && value.index >= 0) {
+    const key = { topic, at: value.at, index: value.index };
+    return value.type === 'delivery' ? { type: value.type, ...key } : { type: value.type, ...key, ...(value.spoken === true && { spoken: true as const }) };
+  }
   if (value.type === 'post' && typeof value.call === 'string' && value.call) return { type: 'post', topic, at: value.at, call: value.call, ...(typeof value.message === 'string' && { message: value.message }) };
 }
 function topicEdit(value: unknown): TopicEdit | undefined {
@@ -87,6 +95,7 @@ function topicEdit(value: unknown): TopicEdit | undefined {
 export function resolveTopic(topics: Topics, topic: TopicId): TopicId {
   return topics[state].merges.get(topic) ?? topic;
 }
+export function namedByCommand(topics: Topics, topic: TopicId): boolean { return topics[state].rows.get(resolveTopic(topics, topic))?.naming?.by === 'command'; }
 export function topicSnapshot(topics: Topics, queued: ReadonlyMap<TopicId, number> = new Map()) {
   const keep = new Set([...queued.keys()].map(id => resolveTopic(topics, id)));
   const rows = allTopics(topics).filter(row => keep.has(row.id) || topicListing(topics, row.id) !== 'unlisted');

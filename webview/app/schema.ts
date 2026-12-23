@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { relative } from "node:path";
-import { isFunctionDeclaration, isParenthesizedTypeNode, isPropertyDeclaration, SyntaxKind,
-  isTypeAliasDeclaration, isTypeReferenceNode, isUnionTypeNode, type TypeNode } from "typescript/unstable/ast";
+import { fileURLToPath } from "node:url";
+import { isCallExpression, isFunctionDeclaration, isIdentifier, isParenthesizedTypeNode, isPropertyAccessExpression, isPropertyDeclaration, SyntaxKind,
+  isTypeAliasDeclaration, isTypeReferenceNode, isUnionTypeNode, type Node, type TypeNode } from "typescript/unstable/ast";
 import { ElementFlags, SignatureKind, SymbolFlags, TypeFlags, type Project, type Symbol, type Type } from "typescript/unstable/sync";
 import type { ServerModule } from "./build.ts";
 import { rpcPath } from "./client.ts";
+import { voicePaths } from "./types.ts";
 
 type Schema = boolean | {
   type?: string;
@@ -26,16 +28,21 @@ type Schema = boolean | {
 
 const missing = (type: Type) => Boolean(type.flags & (TypeFlags.Undefined | TypeFlags.Void));
 const members = (type: Type) => type.isUnionType() ? type.getTypes() : [type];
+const media = (contentType: string, schema: Schema) => ({ [contentType]: { schema } });
+const json = (schema: Schema) => media("application/json", schema);
+const body = (schema: Schema) => ({ required: true, content: json(schema) });
+const events = (schema: Schema) => ({ description: "Each data event", content: media("text/event-stream", schema) });
 const literal = (type: Type) => type.isStringLiteralType() || type.isNumberLiteralType() || type.isBooleanLiteralType() ? type.value : undefined;
 const tuple = (prefixItems: Schema[], minItems: number, items: Schema = false): Schema => ({
   type: "array", ...(prefixItems.length ? { prefixItems } : {}), minItems, items,
 });
 
-export function schemaDocument({ checker, program }: Project, root: string, modules: ServerModule[], name: string) {
+export function schemaDocument({ checker, program }: Project, root: string, modules: ServerModule[], sources: string[], name: string) {
   const components = new Map<string, { symbol: Symbol; schema: Schema }>();
   const paths: Record<string, unknown> = {};
   let location = "";
   const fail = (message: string): never => { throw new Error(`${location}: ${message}`); };
+  const target = (symbol: Symbol) => symbol.flags & SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
   const typeOf = (symbol: Symbol) => checker.getTypeOfSymbol(symbol) ?? fail(`Cannot resolve ${symbol.name}`);
   const source = (symbol: Symbol) => relative(root, symbol.declarations[0]?.resolve()?.getSourceFile().fileName ?? root);
   const propertyLists = new Map<number, readonly Symbol[]>();
@@ -97,7 +104,7 @@ export function schemaDocument({ checker, program }: Project, root: string, modu
     let named: Symbol | undefined;
     if (node && isTypeReferenceNode(node) && !node.typeArguments?.length) {
       named = checker.getSymbolAtLocation(node.typeName);
-      if (named && named.flags & SymbolFlags.Alias) named = checker.getAliasedSymbol(named);
+      if (named) named = target(named);
     }
     const symbol = named ?? type.getAliasSymbol() ?? type.getSymbol();
     if (symbol && symbol.id !== inline?.id && (symbol.flags & (SymbolFlags.TypeAlias | SymbolFlags.Interface)) &&
@@ -164,7 +171,7 @@ export function schemaDocument({ checker, program }: Project, root: string, modu
     const symbol = file && checker.getSymbolAtLocation(file);
     const exported = symbol ? checker.getExportsOfModule(symbol) : [];
     for (const exportedSymbol of exported) {
-      const alias = exportedSymbol.flags & SymbolFlags.Alias ? checker.getAliasedSymbol(exportedSymbol) : exportedSymbol;
+      const alias = target(exportedSymbol);
       if (!alias || !(alias.flags & SymbolFlags.TypeAlias)) continue;
       const decl = alias.declarations[0]?.resolve();
       if (!decl || !isTypeAliasDeclaration(decl) || decl.typeParameters?.length) continue;
@@ -195,9 +202,6 @@ export function schemaDocument({ checker, program }: Project, root: string, modu
       const declaration = fn.declarations[0]?.resolve();
       const resultType = declaration && isFunctionDeclaration(declaration) && declaration.type && isTypeReferenceNode(declaration.type) ? declaration.type.typeArguments?.[0] : undefined;
       const value = result?.isTypeReference() && checker.getTypeArguments(result)[0] || fail("Result type not found");
-      const media = (contentType: string, schema: Schema) => ({ [contentType]: { schema } });
-      const json = (schema: Schema) => media("application/json", schema);
-      const body = (schema: Schema) => ({ required: true, content: json(schema) });
       const undefinedPositions = { name: "u", in: "query", description: "Comma-separated indices of undefined arguments", schema: { type: "string" } };
       const url = rpcPath(module.id, entry.name);
       const optionalParameters = canOmit ? [undefinedPositions] : [];
@@ -221,7 +225,7 @@ export function schemaDocument({ checker, program }: Project, root: string, modu
         const parameters = [{ name: "a", in: "query", required: true, content: json(args) },
           { name: "b", in: "query", required: true, schema: { type: "string" } }, ...optionalParameters];
         if (entry.kind.type === "stream") {
-          responses[200] = { description: "Each data event", content: media("text/event-stream", walk(value, false, resultType)) };
+          responses[200] = events(walk(value, false, resultType));
         } else {
           parameters.push({ name: "Range", in: "header", required: false, schema: { type: "string" } });
           const content = media("*/*", { type: "string", format: "binary" });
@@ -230,6 +234,34 @@ export function schemaDocument({ checker, program }: Project, root: string, modu
         }
         paths[url] = { get: { parameters, responses } };
       }
+    }
+  }
+  const voiceFile = program.getSourceFile(fileURLToPath(new URL("./voice.ts", import.meta.url)));
+  const voiceModule = voiceFile && checker.getSymbolAtLocation(voiceFile);
+  if (voiceModule) {
+    const exported = checker.getExportsOfModule(voiceModule);
+    const onVoice = exported.find(({ name }) => name === "onVoice");
+    const callees: Node[] = [];
+    const visit = (node: Node) => {
+      if (isCallExpression(node)) {
+        const callee = isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression;
+        if (isIdentifier(callee)) callees.push(callee);
+      }
+      node.forEachChild(visit);
+    };
+    for (const path of sources) program.getSourceFile(path)?.forEachChild(visit);
+    const called = new Map(checker.getSymbolAtLocation(callees).flatMap(symbol => symbol ? [[symbol.id, symbol]] : []));
+    if ([...called.values()].some(symbol => target(symbol)?.id === onVoice?.id)) {
+      location = "ko:app: VoiceUpdate";
+      const update = exported.find(({ name }) => name === "VoiceUpdate") ?? fail("Export not found");
+      const text: Schema = { type: "string" };
+      paths[voicePaths.context] = { get: {
+        parameters: [{ name: "location", in: "query", required: true, schema: text }], responses: { 200: events(text) },
+      } };
+      paths[voicePaths.request] = { post: {
+        requestBody: body({ type: "object", properties: { location: text, text }, required: ["location", "text"] }),
+        responses: { 200: events(component(update, checker.getDeclaredTypeOfSymbol(update) ?? fail("Type alias not found"), false)) },
+      } };
     }
   }
   const model = { paths, components: { schemas: Object.fromEntries([...components].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([name, { schema }]) => [name, schema])) } };

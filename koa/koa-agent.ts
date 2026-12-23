@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { type WriteStream, createWriteStream, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import type { CompletionContext } from "./completion-context.ts";
-import { messageTopic, deliveryCount, topicLabel, allTopics, userCount, AGENT } from './koa-topics.ts';
+import { messageTopic, resolveTopic, spokenMessage, deliveryCount, topicLabel, allTopics, userCount, AGENT } from './koa-topics.ts';
 import { agentDetails } from './koa-delivery.ts';
 import type { AgentHost, Agent, Extension, JobsView, SpawnPlan } from "./koa-agents.ts";
 import { runtimeExec, lineReader, openStream, runCommand, apiCall, apiCallSync, KO_TIMEOUT_MS, type Reply, type CommandEnv, type ExecOptions, type ExecResult } from "./runtime-exec.ts";
@@ -1814,10 +1814,25 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
 
   const liveChildren = (): ChildData[] => children().filter((child) => host.find(child.session));
 
+  const workJobs = (): BackgroundJob[] => backgroundJobs().filter(job => !serviceJob(job));
+  const jobOwed = (job: BackgroundJob): boolean => job.state.type !== 'ended';
+
   const ownLiveWork = (): boolean => {
-    if (backgroundJobs().some((job) => !serviceJob(job) && job.state.type !== "ended")) return true;
+    if (workJobs().some(jobOwed)) return true;
     const marks = childMarks();
     return liveChildren().some((child) => !childReported(child, marks));
+  };
+
+  const owedWork = (topic: TopicId | undefined): 'subagent' | 'background job' | undefined => {
+    const { view, parent } = host.self, marks = childMarks();
+    const mine = (work: TopicId | undefined) => !!parent || work !== undefined && resolveTopic(view.topics, work) === topic;
+    const childOwed = (child: ChildData) => {
+      const agent = host.find(child.session);
+      return !!agent && !agent.stopping && (agent.host.delivering || !childReported(child, marks)
+        && agent.view.life.type !== 'failed' && !agent.view.state.aborted && agent.view.root.value !== 'error');
+    };
+    if (liveChildren().some(child => mine(child.topic) && childOwed(child))) return 'subagent';
+    if (workJobs().some(job => mine(job.topic) && (jobOwed(job) || job.state.type === 'ended' && job.state.announced !== 'announced'))) return 'background job';
   };
 
   let completionStop = new AbortController();
@@ -2596,9 +2611,10 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
       return index;
     };
     return { messages: event.messages.flatMap(message => {
-      let topic: TopicId | undefined;
+      let topic: TopicId | undefined, spoken: true | undefined;
       if (message.role === 'user') {
-        topic = messageTopic(topics, { type: 'user', at: message.timestamp, index: nextIndex(users, message.timestamp) });
+        const key = { type: 'user' as const, at: message.timestamp, index: nextIndex(users, message.timestamp) };
+        topic = messageTopic(topics, key); spoken = spokenMessage(topics, key);
       } else if (message.role === 'custom') {
         const details = deliveries.get(message);
         if (details) {
@@ -2606,13 +2622,13 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
           topic = details.topic ?? messageTopic(topics, { type: 'delivery', at: message.timestamp, index });
         } else topic = isRecord(message.details) ? parseTopicId(message.details.topic) : undefined;
       }
-      return topic ? [{ role: 'custom' as const, customType: 'koa.topic-label', content: '[' + topicLabel(topics, topic) + ']', display: false, timestamp: message.timestamp }, message] : [message];
+      return topic ? [{ role: 'custom' as const, customType: 'koa.topic-label', content: '[' + topicLabel(topics, topic) + (spoken ? ' (spoken)' : '') + ']', display: false, timestamp: message.timestamp }, message] : [message];
     }) };
   });
 
   pi.on("before_agent_start", async (event) => {
     event.systemPromptOptions.promptGuidelines.push(NEVER_SLEEP_RULE);
-    if (!host.self.parent) event.systemPromptOptions.promptGuidelines.push('You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A new input can arrive before it gets its topic. If it has no topic line yet, choose the topic of your answer. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. A post or work in an archived topic restores it. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. Put a question for the user at the end of a post, and make that post your last post of the turn. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.');
+    if (!host.self.parent) event.systemPromptOptions.promptGuidelines.push('You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A new input can arrive before it gets its topic. If it has no topic line yet, choose the topic of your answer. A message marked (spoken) is a transcript of the user\'s speech and can have wrong words: when its meaning is not clear, or before an action that cannot be undone, ask first. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. A post or work in an archived topic restores it. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. Put a question for the user at the end of a post, and make that post your last post of the turn. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.');
     if (host.pathEditor) event.systemPromptOptions.promptGuidelines.push(PATH_LINK_RULE);
     if (offersSkill()) event.systemPromptOptions.promptGuidelines.push(KO_SKILL_RULE);
     if (host.self.parent) event.systemPromptOptions.promptGuidelines.push(SUBAGENT_INSTRUCTION);
@@ -2847,9 +2863,9 @@ export const agentExtension = (host: AgentHost, sdk: PiSdk) => (pi: ExtensionAPI
 
   host.extension = {
     jobEnded: () => { if (settled) void reportIfPending().catch((error: unknown) => session?.ui?.notify(errorText(error), "error")); },
-    completionContext, receive, childState, childTopic: (child: string) => childTopic(child), scope: async (maxAgeMs, ended = false) => { const { ok, rows } = await discovery(maxAgeMs, !ended); return { ok, rows }; }, paneScopeLive: () => paneScopeLive, jobNotice: (text, details, outcome) => deliverNotice(text, details, outcome), jobStream,
-    chatMessage: text => {
-      if (userReply !== 'none' || !/^[!/]/.test(text.trimStart())) userReply = 'needed';
+    completionContext, receive, childState, owedWork, childTopic: (child: string) => childTopic(child), scope: async (maxAgeMs, ended = false) => { const { ok, rows } = await discovery(maxAgeMs, !ended); return { ok, rows }; }, paneScopeLive: () => paneScopeLive, jobNotice: (text, details, outcome) => deliverNotice(text, details, outcome), jobStream,
+    chatMessage: (text, spoken) => {
+      if (userReply !== 'none' || spoken || !/^[!/]/.test(text.trimStart())) userReply = 'needed';
     },
     markWork: (child) => { const known = childBySession(child); if (known) markChildWork(known); },
     receiveReport: (child, text, interim) => {

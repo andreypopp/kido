@@ -480,6 +480,7 @@ export function createChannel(active = true) {
   const records = createPublisher({ env: process.env, cwd: process.cwd(), active: active && !!facts.pane && facts.insideKo, pane: facts.pane ?? "", changed: () => setWorkTopics(self.view.topics, workTopics(self)), derive: (budget, bytes) => deriveRecords(self, budget, bytes) });
   const host: AgentHost = {
     self, get facts() { return hostFacts(process.env, process.cwd()); }, browser: false, pathEditor: true, skillPath: join(import.meta.dirname, "skills"), trusted: undefined, records, jobs: createJobs(piSdk, { env: process.env, changed: () => records.changed(), path: job => jobRecord(self, job), sink: () => host.extension, place: { type: "machine" }, view: { output() {}, changed() {} } }), extension: undefined, exit: undefined,
+    delivering: false,
     deliver: unused,
     panesChanged() {}, notify() {}, scope: () => [], find: () => undefined, spawn: unused, stop: unused, stopDescendants: async () => {},
   };

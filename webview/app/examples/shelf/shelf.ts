@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { onInit, restart, type Upload } from "ko:app";
+import { onInit, onVoice, restart, type Upload } from "ko:app";
 
 const shelf = onInit(async (_args, { env, cwd, pid }) => {
   const configured = env.SHELF_DIR;
@@ -20,6 +20,32 @@ const shelf = onInit(async (_args, { env, cwd, pid }) => {
     fault: () => writeFileSync(join(dir, "fault"), "fault"),
   };
 });
+
+onVoice({
+  async *context(_location, signal) {
+    for await (const _change of changes(signal)) {
+      const names = (await list(signal)).map(({ name }) => name);
+      yield `Images on the shelf: ${names.length}. ${names.join(", ")}`.trim();
+    }
+  },
+  async *request(_location, text, signal) {
+    const name = /^remove (.+)$/is.exec(text.trim())?.[1];
+    if (!name) {
+      yield { type: "say", text: "I can remove an image. Say “remove” and the name of the image." };
+      return;
+    }
+    const matches = (await list(signal)).filter(image => image.name.toLowerCase() === name.toLowerCase());
+    if (matches.length !== 1) {
+      yield { type: "say", text: `Images with the name ${name}: ${matches.length}. I removed nothing.` };
+      return;
+    }
+    const [image] = matches;
+    yield { type: "note", text: `The removal of ${image.name} starts.` };
+    await remove(image.id, signal);
+    yield { type: "say", text: `${image.name} is removed.` };
+  },
+});
+
 const validId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const imageType = /^image\/(?:png|jpeg|gif|webp|avif)$/;
 

@@ -47,6 +47,7 @@ The package is `webview/app/`, `ko:app`, beside the webview SDK
   runner.
 - `lifecycle.ts`: `onInit`, `restart`, and the runtime's start and
   stop of the process and of each tree ("The shared host").
+- `voice.ts`: `onVoice` and its types ("Voice").
 - `host.ts`: the host's side of `ko webview attach`: the listener
   and one link for each stub.
 - `args.ts`: the argument spec, its types and the runtime's parser.
@@ -429,8 +430,8 @@ in memory.
 A slot's tree is a source install: `refresh()` reads `current`
 once and takes another tree's page when its server hash equals the
 running one, so `/reload` takes a page that another start of the
-same page published. `onInit` is the one registration: its callback
-returns the app's `stop` and `restart`, and only one `onInit` may
+same page published. `onInit` is the one registration of the
+lifecycle: its callback returns the app's `stop` and `restart`, and only one `onInit` may
 return a `restart`. That `restart` returns the arguments and the
 environment of the new process, and serves both the app's own
 restart and the watcher's, so a restart under watch keeps what the
@@ -727,6 +728,56 @@ identity header, the one RPC path that another origin's element can
 request, so its function must be a read with no effect. The types
 cannot check that. Whether Kido.app's scheme handler gives a
 `<video>` a 206 that it accepts is not checked.
+
+## Voice
+
+`onVoice` (`voice.ts`) lets Kido.app and the phone talk with an app:
+they read a context and send spoken requests. The registration
+belongs to the process and is made while the bundle evaluates, as
+for `onInit`; the call's signal selects the tree.
+
+It is on the server, not in the page. A request outlives its page: a
+hidden page is released, a page reloads, and the phone has no page.
+The one fact that only the client has, the shown view, is the
+location that each call carries. A bridge in the page was rejected
+for this reason. The runtime keeps no voice state between two calls.
+Also rejected: the request as a ko message with its result as a status
+record. A message has no result, and the server never reads its text.
+
+The wire is two paths that the runtime owns, beside `@upload`:
+
+- `GET /@rpc/@voice/context?location=L`: an event stream; each value
+  is a JSON string.
+- `POST /@rpc/@voice/request` with the JSON body `{ location, text }`:
+  an event stream of `VoiceUpdate`.
+
+Both use the stream writer of "The wire", with its `end` and `fail`
+events, and the admission of a call: they wait for the inits and get
+503 during a stop. Their other refusals are plain statuses, because
+the client is no `EventSource`: 404 with no registration, which
+tells a client that the app takes no voice, then 405, 400, 413, 414
+and 415.
+
+They carry no build identity, because Kido.app and an app have
+separate releases; so this wire does not change with an app, and a
+page swap does not end its streams. A stop does: it closes the open
+voice responses first, because the listener's close would wait for
+them. The check of the content type
+replaces the identity header as the guard of the browser target: a
+form of another origin cannot send `application/json`.
+
+The close of the connection is the cancel, and it cancels the
+listening only. What a request started is the app's own matter. An
+abort calls the generator's `return`, which waits behind a pending
+`next`, so an app's wait must watch the signal.
+
+An update's `id` exists because two requests can listen to the same
+event, from one client or from two. The server cannot tell them
+apart without state, so the client drops the repeat.
+
+`koapp schema` describes the two paths when a source of the app's
+server graph calls the runtime's `onVoice`; it finds the call through
+the checker, so an alias counts and an equal name does not.
 
 ## Watch
 

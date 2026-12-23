@@ -118,10 +118,11 @@ function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireRow, { kind: 'us
     attached.append(fragment); text.append(attached);
   }
   if (!first) { first = message; text.append(message); }
+  const spoken = !!item.topic && item.spoken;
   if (preview) message.querySelector('.message-time')?.remove();
-  else messageTime(first, time, ctx.host.today());
+  else messageTime(first, time, ctx.host.today(), false, spoken);
   band.replaceChildren(text);
-  if (preview) messageTime(band, time, ctx.host.today(), true);
+  if (preview) messageTime(band, time, ctx.host.today(), true, spoken);
 }
 
 export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>): RowView {

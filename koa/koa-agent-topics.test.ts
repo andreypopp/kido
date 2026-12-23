@@ -159,7 +159,7 @@ test('delayed parent delivery changes report bookkeeping only when its sent call
     fx.setPanes([selfPane()]);
     const reports: boolean[] = [];
     const channel = createChannel();
-    Object.assign(channel.host.self, { parent: stubAgent({ id: 'parent', children: [], extension: { markWork() {}, childState: () => ({ reported: false }), receiveReport: (_child: unknown, _text: string, interim: boolean) => { reports.push(interim); } } }), name: 'worker' });
+    Object.assign(channel.host.self, { parent: stubAgent({ id: 'parent', children: [], extension: { childTopic: () => undefined, markWork() {}, childState: () => ({ reported: false }), receiveReport: (_child: unknown, _text: string, interim: boolean) => { reports.push(interim); } } }), name: 'worker' });
     const s = await startSession(fx, { channel, name: 'worker' });
     await s.emit('agent_start');
     await s.emit('message_start', { message: { role: 'user', content: 'task' } });

@@ -6,22 +6,22 @@ import { decodePrompt } from './prompt.ts';
 
 type PiMessage = AgentSession['messages'][number];
 type Mode = 'steer' | 'followUp';
-type Sent = { id: string; at: number; text: string; attachments: Attachment[]; warning?: string; topic?: TopicId };
+type Sent = { id: string; at: number; text: string; attachments: Attachment[]; warning?: string; topic?: TopicId; spoken?: true };
 type Queued = { sent: Sent; mode: Mode };
 
 export function prompts(topicOf: (topic: TopicId) => TopicId) {
   const queued = new Map<PiMessage, Queued>(), started: { sent: Sent; resend: boolean }[] = [];
   let published: Queued[] | undefined, delivering: (Sent & { sendId?: string }) | undefined;
   const record = (sent: Sent): QueuedPrompt => ({ id: sent.id, ...decodePrompt(sent.text, sent.attachments), attachments: sent.attachments,
-    ...(sent.topic ? { topic: topicOf(sent.topic) } : {}) });
+    ...(sent.topic ? { topic: topicOf(sent.topic) } : {}), ...(sent.spoken && { spoken: sent.spoken }) });
   const list = (entries: Iterable<Queued>) => {
     const steering: QueuedPrompt[] = [], followUp: QueuedPrompt[] = [];
     for (const { sent, mode } of entries) (mode === 'steer' ? steering : followUp).push(record(sent));
     return { steering, followUp };
   };
   return {
-    add(text: string, attachments: Attachment[], warning?: string, topic?: TopicId, id: string = randomUUID()): Sent {
-      return { id, at: Date.now(), text, attachments, warning, topic };
+    add(text: string, attachments: Attachment[], warning?: string, topic?: TopicId, id: string = randomUUID(), spoken?: true): Sent {
+      return { id, at: Date.now(), text, attachments, warning, topic, ...(spoken && { spoken }) };
     },
     queued(sent: Sent, mode: Mode, message: PiMessage) { queued.set(message, { sent, mode }); },
     started(sent: Sent, resend = false) { started.push({ sent, resend }); },
@@ -33,6 +33,9 @@ export function prompts(topicOf: (topic: TopicId) => TopicId) {
     },
     current() { return delivering; },
     end(message: PiMessage) { queued.delete(message); delivering = undefined; },
+    holds(id: string): boolean {
+      return delivering?.id === id || started.some(({ sent }) => sent.id === id) || [...queued.values(), ...published ?? []].some(({ sent }) => sent.id === id);
+    },
     view(): State['queue'] { return list(published ?? queued.values()); },
     topics() {
       const activity = new Map<TopicId, number>();

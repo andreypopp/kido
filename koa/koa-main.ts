@@ -17,7 +17,7 @@ import { reloadPages, send } from "./koa-feed.ts";
 
 
 import { bind, refuse, type Access, type Api, type PickerRpc, type PickerScope, type Program, type Rpc, type Scope } from "./koa-program.ts";
-import { onInit, refresh, restart, UsageError, type StopReason } from "../webview/app/app.ts";
+import { onInit, onVoice, refresh, restart, UsageError, type StopReason, type Voice } from "../webview/app/app.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./text.ts";
 import type { RootStatus } from "../webview/index.ts";
@@ -32,7 +32,7 @@ import { loadSdk } from "./koa-sdk.ts";
 import { shellComplete } from "./koa-shell.ts";
 import koSkill from "./skills/ko/SKILL.md" with { type: "text" };
 import schema from "./openapi.json" with { type: "json" };
-import { attachments } from "./koa-attach.ts";
+import { ATTACHMENTS, attachments } from "./koa-attach.ts";
 import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts';
 
 import { bashCommand } from "./prompt.ts";
@@ -42,6 +42,7 @@ import { pathPreviews } from './koa-path-preview.ts';
 import { apiCallSync } from "./runtime-exec.ts";
 import { jobView, liveSource } from "./koa-job-view.ts";
 import { watchLoop } from "./koa-loop.ts";
+import { changeSignal, createVoice } from "./koa-voice.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
 import { alive, clearPrompts, commandList, createTree, hostFacts, listSessions, queuedMessages, runBash, submitPrompt, type Agent, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
 import { jobRecord, liveRecords } from "./koa-status.ts";
@@ -81,7 +82,12 @@ export function runPicker<K extends keyof PickerRpc>(name: K, scope: PickerScope
   return program(signalOf(args)).runPicker(name, scope, ...args);
 }
 
-export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD"], options: {
+onVoice({
+  context: (location, signal) => program(signal).voice.context(location, signal),
+  request: (location, text, signal) => program(signal).voice.request(location, text, signal),
+});
+
+export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD"], options: {
   resume: { type: "flag", short: "r", help: "Select a session" },
   continue: { type: "flag", short: "c", help: "Continue the latest session" },
   session: { type: "value", value: "FILE", help: "Open a session file" },
@@ -185,7 +191,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     await Promise.allSettled(teardown.reverse().map(async close => close()));
   };
   const background = (work: Promise<unknown>) => { void work.catch(error => { if (!stopping()) process.stderr.write(`koa: ${errorText(error)}\n`); }); };
-  const attached = attachments(join(dir, "attachments"));
+  const attached = attachments(join(dir, ATTACHMENTS));
   const previews = pathPreviews(facts);
   teardown.push(() => attached.close());
   let metricsWrites: Promise<void> | undefined;
@@ -196,6 +202,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     return write;
   };
   if (metricsFile) teardown.push(watchLoop(sample => background(appendMetric(metricsFile, sample))));
+    const changes = changeSignal();
     let reportedSession: string | undefined;
     let closeDialog: Extract<Dialog, { method: "close" }> | undefined;
     let rootReport: { state: "idle" | "working" | "done" | "error"; message: string; question?: string; title: string } = { state: "idle", message: "", title: "" };
@@ -354,7 +361,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         closed: stopping,
         cancelEditor: () => { if (edit && edit.agent === agentRef()) void edit.editor.cancel(); },
         shutdown: () => { if (first) stop('user'); },
-        changed: () => { loaded?.tree.changed(); publishRoot("unread"); },
+        changed: () => { loaded?.tree.changed(); publishRoot("unread"); changes.fire(); },
       });
     };
     const rootView = makeView({ type: 'root' });
@@ -399,6 +406,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         root().view.publish();
       },
       changed: invalidateRows,
+      delivered: changes.fire,
       shutdown: () => stop('shutdown'),
       closeRoot: () => {
         if (view.surface?.type !== "page") return "refuse";
@@ -523,29 +531,29 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     const ensureAlive = (agent: Agent, owner: AgentSession) => { if (!alive(agent, owner)) throw refuse('pi session changed', { kind: 'stale' }); };
     const owned = ({ agent, valid }: Req, owner: AgentSession) => { ensureAlive(agent, owner); if (!valid()) throw refuse('pi session changed', { kind: 'stale' }); };
     const restoreAttachments = (v: AgentView, prompts: readonly QueuedPrompt[]) => v.attached.restore(prompts.flatMap(prompt => prompt.attachments.map(file => file.id)));
-    const preparePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, validate: () => void, topic?: TopicId, id?: string) => {
-      const v = agent.view;
-      validate();
+    const preparePrompt = async (req: Req, owner: AgentSession, { text, mode, files, topic, id, spoken }: { text: string; mode: PromptMode | "steer"; files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>; topic?: TopicId; id?: string; spoken?: true }) => {
+      const { agent } = req, v = agent.view;
+      owned(req, owner);
       const message = [text, ...files.paths].filter(Boolean).join("\n");
       const typed = unknownMentions(text, agentsFor(agent).map(row => row.name), path => existsSync(resolve(v.state.cwd, path)));
       const discovered = typed.length ? (await agent.extension?.scope(0, true))?.rows.map(row => row.name) ?? [] : [];
       const unknown = typed.filter(name => !discovered.includes(name));
-      validate();
+      owned(req, owner);
       const warning = unknown.length ? `${unknown.map(name => `@${name}`).join(", ")} ${unknown.length === 1 ? "matches" : "match"} no agent` : undefined;
       return async () => {
-        ensureAlive(agent, session);
-        const sending = requested === 'follow_up' ? 'followUp' : 'steer';
-        const entry = v.prompts.add(message, files.files, warning, topic, id);
+        ensureAlive(agent, owner);
+        const sending = mode === 'follow_up' ? 'followUp' : 'steer';
+        const entry = v.prompts.add(message, files.files, warning, topic, id, spoken);
         try {
-          const disposition = await submitPrompt(v.hooks.notify, session, message, {
-            ...(files.images.length ? { images: files.images } : {}), streamingBehavior: sending,
+          const disposition = await submitPrompt(v.hooks.notify, owner, message, {
+            ...(files.images.length ? { images: files.images } : {}), ...(spoken && { expandPromptTemplates: false }), streamingBehavior: sending,
             accepted: result => { if (result === 'started') v.prompts.started(entry, id !== undefined); },
             queued: queued => { v.prompts.queued(entry, sending, queued); v.publish(); },
           });
           if (disposition === 'handled' && topic) v.dropEmptyTopic(topic);
           return disposition;
         } catch (error) {
-          if (agent.runtime?.session === session && !agent.stopping) v.settleBash();
+          if (agent.runtime?.session === owner && !agent.stopping) v.settleBash();
           if (topic) v.dropEmptyTopic(topic);
           throw error;
         }
@@ -574,8 +582,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           for (const [done, { entry, behavior }] of keep.entries()) {
             try {
               owned(req, owner);
-              const send = await preparePrompt(agent, owner, entry.text, behavior, await v.attached.prepare(entry.attachments.map(file => file.id)),
-                () => owned(req, owner), entry.topic, entry.id);
+              const send = await preparePrompt(req, owner, { ...entry, mode: behavior, files: await v.attached.prepare(entry.attachments.map(file => file.id)) });
               const disposition = await send();
               if (disposition !== 'handled') v.attached.consume(entry.attachments.map(file => file.id), disposition === 'queued' ? 'queued' : 'used');
             } catch (error) {
@@ -594,6 +601,17 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       });
     };
     type Req = ResolvedView & { valid(): boolean };
+    const sendPrompt = async (req: Req, { text, mode, attachments, topic, sendId, spoken }: { text: string; mode: PromptMode | 'steer'; attachments: string[]; topic?: TopicId; sendId?: string; spoken?: true }) => {
+      const { agent } = req, v = agent.view, owner = agent.session, files = await v.attached.prepare(attachments);
+      const { accepted } = await v.serial(async () => {
+        if (topic) v.ensureTopic(topic);
+        const submit = await preparePrompt(req, owner, { text, mode, files, topic, id: sendId, spoken });
+        return { accepted: submit() };
+      });
+      const disposition = await accepted;
+      if (disposition !== 'handled') v.attached.consume(attachments, disposition === 'queued' ? 'queued' : 'used');
+      return disposition;
+    };
     type PickerReq = { type: 'picking'; pi: NonNullable<typeof pendingPi> } | { type: 'agent'; agent: Agent };
     const topicRoute = (req: Req, handle: (view: AgentView) => ReturnType<AgentView['nameTopic']>) => {
       const { agent } = req, view = agent.view, owner = agent.session;
@@ -813,20 +831,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           if (action.type === 'restart') return restartKoa(agent, topic, prompt.sendId);
           return { disposition: 'handled', action, row };
         }
-        const owner = agent.session;
-        const files = await v.attached.prepare(prompt.attachments);
-        let accepted: 'started' | 'queued' | 'handled' | undefined;
-        const decision = await v.serial(async () => {
-          if (topic) v.ensureTopic(topic);
-          const submit = await preparePrompt(agent, owner, prompt.text, prompt.mode, files, () => owned(req, owner), topic, prompt.sendId);
-          return { accepted: submit().then(value => { accepted = value; }) };
-        });
-        await decision.accepted;
-        const disposition = accepted;
-        if (!disposition) throw new Error('The prompt was not sent');
-        if (disposition === 'handled') return { disposition: 'handled', action: { type: 'none' }, row: false };
-        v.attached.consume(prompt.attachments, disposition === "queued" ? "queued" : "used");
-        return { disposition };
+        const disposition = await sendPrompt(req, { ...prompt, topic });
+        return disposition === 'handled' ? { disposition, action: { type: 'none' }, row: false } : { disposition };
       },
       async abort(req, value) {
         owned(req, req.agent.session);
@@ -956,6 +962,12 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       access(agent, scope.access, session.sessionId);
       return { ...target, valid };
     }
+    const voice = createVoice({
+      root: rootView, tree: () => active().tree, changes, noteMs: Number(env.KOA_VOICE_NOTE_MS) || 15000, stopping, unavailable: () => ageError(rootView),
+      skill: text => active().sdk.pi.parseSkillBlock(text),
+      send: (agent, text, topic, sendId) => sendPrompt(enter({ sessionId: agent.view.state.sessionId, view: agent.id }, { scope: 'agent', access: 'session' }),
+        { text, mode: 'steer', attachments: [], topic, sendId, spoken: true }),
+    });
     const instance = bind<Req, PickerReq>({
       enter,
       picker: {
@@ -1017,7 +1029,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     teardown.push(() => view.off("supported", show));
     show(view.supported);
     background(startRoot());
-    return { value: instance, stop: shutdown, exit() { loaded?.tree.exit(); removeDir(); }, fault() {
+    return { value: { ...instance, voice }, stop: shutdown, exit() { loaded?.tree.exit(); removeDir(); }, fault() {
       if (tty && facts.pane && facts.ko) { try { apiCallSync(facts, "PATCH", `/panes/${facts.pane}`, { close: "keep" }, 2000, facts.ko); } catch {} }
     }, restart: () => ({
       args: restartArgs(rootView.state.sessionFile),

@@ -3084,7 +3084,8 @@ handler inserts one hidden line `[topic ID: NAME]` (`topicLabel`, with
 - before each custom message whose details have a `topic`, or that
   has a `delivery` entry.
 
-A message with no topic has no line. pi builds the context from the
+A spoken message's line has the suffix " (spoken)" ("The spoken
+request"). A message with no topic has no line. pi builds the context from the
 stored session, so a delivery's key is the stored timestamp live and
 after a reopen (`koa/koa-pi-topics.test.ts` pins it). The line is made from the fold
 at each request, so a rename, a merge and a move reach the model, at
@@ -3726,6 +3727,100 @@ reply that arrives meanwhile is unread, and the counts go on.
   the emptied topic shows the receiving topic with its normal
   landing: that user did not see the move happen.
 - Rename, archive, merge and a message's move have no keys.
+
+## Voice
+
+Kido.app and the phone hold the voice chat; koa gives the context
+and takes the spoken requests (`onVoice`, design-node-app.md,
+"Voice"). `koa/koa-voice.ts` holds both generators and
+`koa/speech.ts` the text that a voice reads. The location of a call
+is the page's own: the session file, the topic or the Inbox, and the
+record of a subagent or a job. A location with another session file
+fails, also when the session changes under an open stream.
+
+**Pull.** A generator holds almost no state. It derives its answer
+from the tree each time that something changed (`changeSignal`), and
+sends what is new. So a rename, a merge, a move, an archive and a
+rebuild need no event of their own, and an abort of the call's
+signal leaves nothing behind. A stopping koa ends no stream itself:
+an `end` or a `fail` would hide that the app went away, and the
+closed connection tells it.
+
+### The spoken request
+
+A request is a send of the shown view's composer: a prompt of the
+topic, a steer while the agent works, in the Inbox a new topic, in a
+subagent's view a message to it. There is no confirmation (user
+decision). A job's view takes none. Its text is always plain: `/`
+and `!` start no command and expand no template, because a
+transcript must not run one.
+
+The message has the mark `spoken` in its `koa.message` entry, on its
+queued prompt and on its row. A move keeps it. The agent's topic
+line shows it, and one guideline tells the agent that the words can
+be wrong and to ask before an action that cannot be undone. The page
+shows the word before the time (the designer's ruling: a word, as
+koa's other small labels). A message to a subagent has no entry, so
+it has no mark (accepted limit).
+
+### What the user hears
+
+- A post into the request's topic is spoken once, when it is
+  complete: its `koa.message` entry makes it complete, for a direct
+  call, a streamed one and a call from a script alike. The request's
+  topic is the present topic of its message, so the listening follows
+  a merge and the user's move. A post into another topic is a note
+  with the topic's name. In a subagent's view, the last prose of a
+  run is spoken.
+- A long post is cut, and the voice says that the rest is in the chat.
+  Rejected: a summary by the small model, which adds a call and a
+  failure to each post.
+- Two requests that listen to one topic both report each post, with
+  the call's id, and the client speaks it once. The note of another
+  topic has an id of its own; else it could silence the request that
+  listens there.
+- The stream does not end with the turn. The agent often posts that
+  it started a subagent, and posts the answer in a later turn. So a
+  stream ends at a settled turn when its topic has no queued prompt,
+  no subagent that owes a report, no job that runs or whose notice
+  is not delivered, and when no delivery to the agent is in flight
+  (`AgentHost.delivering`, which also covers the post reminder). A
+  service job does not hold it. koa has no deadline.
+- A stop of the turn and a failed turn end every stream that has its
+  message delivered, also with live work. A prompt that the user
+  takes back ends its own.
+- A dialog is announced without its title, because an extension
+  writes the title and can put a command into it. The user answers
+  in the page only. A dialog of a subagent is not announced. A dialog
+  that an extension opens before pi accepts the prompt
+  (`before_agent_start`) is announced only after its answer (known
+  limit), because the request listens from the acceptance on.
+
+The close of the connection ends the listening only. It never stops
+the turn and never removes the message.
+
+### What leaves the machine
+
+The client sends koa's texts to the provider of the voice model. So
+they hold the messages of the shown view and the names of topics,
+agents and jobs, and never thinking, a command, a path, tool input
+or output, an attachment or a job's output. A running tool is only
+its name. koa keeps the context under Kido.app's limit itself, in
+bytes because that is what the limit counts, and drops the oldest
+messages, because a cut at the end would take the newest. The newest
+message is always there, cut if it must be. Code is "(code)" and a table is its header, because a voice
+cannot read them.
+
+Three texts need care. A forked subagent starts with a copy of its
+parent's messages, so its view tells only what is newer than its own
+session. A reopened session has a skill's text and the paths of
+attachments inside the user's message, so both are removed. A topic
+that a `!` command named has the command as its name, so it is
+called "New topic".
+
+A failed turn and a refused prompt send the first line of their
+error. koa does not write that text: a provider or an extension
+does, so the rules above cannot cover it.
 
 ## Agent extension, subagents and jobs
 

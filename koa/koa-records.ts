@@ -33,7 +33,7 @@ export type Text = { text: string; cut: number };
 export type NotifyLevel = "info" | "warning" | "error";
 export type Attachment = { id: string; name: string; size: number; path: string } & ({ kind: "image"; mimeType: string; width?: number; height?: number } | { kind: "file" });
 
-export type QueuedPrompt = { id: string; text: string; attachments: Attachment[]; topic?: TopicId };
+export type QueuedPrompt = { id: string; text: string; attachments: Attachment[]; topic?: TopicId; spoken?: true };
 
 export type ImageRef = { id: string; revision: number; mimeType: string; bytes: number; width?: number; height?: number };
 export type AgentCall = { direction: "out"; to: AgentRef; text: Text; call: { tool: "spawn"; model?: string; fork: boolean; runtime?: string } | { tool: "message"; mode: "message" | "steer" | "interrupt-and-steer" }; outcome?: AgentOutcome };
@@ -98,7 +98,7 @@ type WireRunSummary = { time?: RunTime; failed: boolean; aborted: boolean };
 export type RunPart = { type: 'ref'; ref: Ref } | { type: 'step'; step: Step };
 export type WireRun = { key: string; seq: number; summary: WireRunSummary; parts: RunPart[]; sends: string[] };
 export type WireRow = { key: string; seq: number } & (
-  | { kind: 'user'; item: number; at: number; text: string; images: ImageRef[]; attachments: Attachment[]; topic?: TopicId; sendId?: string; counted: boolean }
+  | { kind: 'user'; item: number; at: number; text: string; images: ImageRef[]; attachments: Attachment[]; topic?: TopicId; sendId?: string; spoken?: true; counted: boolean }
   | { kind: 'waiting'; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' }
   | { kind: 'text'; item: number; index: number; at: number; text: string; first: boolean; final: boolean; topic?: TopicId; post?: { at: number }; counted: boolean; annotations: Annotation[] }
   | (WireRun & { kind: 'run'; split?: { at: number; rows: [WireRun, WireRun]; live?: string } })
@@ -140,7 +140,7 @@ export type RunsReply = { epoch: string } & (
 );
 export type WireItem = FullItem | Work | Digest;
 export const through = (item: WireItem) => item.kind === 'work' ? item.through : item.seq;
-export type FullItem = { [K in Item['kind']]: Omit<Extract<Item, { kind: K }>, 'index' | 'lifecycle'> & (K extends 'user' | 'assistant' | 'agent' | 'job' | 'notice' | 'bash' ? { topic?: TopicId } : {}) & (K extends 'agent' ? { movable?: true } : {}) }[Item['kind']];
+export type FullItem = { [K in Item['kind']]: Omit<Extract<Item, { kind: K }>, 'index' | 'lifecycle'> & (K extends 'user' | 'assistant' | 'agent' | 'job' | 'notice' | 'bash' ? { topic?: TopicId } : {}) & (K extends 'agent' ? { movable?: true } : {}) & (K extends 'user' ? { spoken?: true } : {}) }[Item['kind']];
 export type AbortTarget = 'command' | 'turn';
 export type Life = { type: "starting" } | { type: "picking" } | { type: "ready" } | { type: "switching" } | { type: "reloading" } | { type: "failed"; at: number; message: string };
 export type Dialog = { id: string; title: string; expires?: number } & (

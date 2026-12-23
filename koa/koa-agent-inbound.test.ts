@@ -68,7 +68,7 @@ test("a child marks its work in its parent's registry at message_start: a messag
     fx.setPanes([selfPane()]);
     const marked: string[] = [];
     const channel = createChannel();
-    Object.assign(channel.host.self, { parent: stubAgent({ id: "boss-session", children: [], extension: { markWork: (child: string) => { marked.push(child); } } }) });
+    Object.assign(channel.host.self, { parent: stubAgent({ id: "boss-session", children: [], extension: { childTopic: () => undefined, markWork: (child: string) => { marked.push(child); } } }) });
     const s = await startSession(fx, { channel });
     await s.emit("message_start", { message: { role: "custom", customType: "ko-message", details: { work: true } } });
     await s.emit("message_start", { message: { role: "custom", customType: "ko-message", details: { work: false } } });
@@ -109,7 +109,7 @@ test("a child with no work owed reports nothing at an idle turn", async () => {
     fx.setPanes([selfPane()]);
     const reports: string[] = [];
     const channel = createChannel();
-    Object.assign(channel.host.self, { parent: stubAgent({ id: "boss-session", children: [], extension: { childState: () => ({ reported: true }), receiveReport: (_child: unknown, text: string) => { reports.push(text); }, receive: async () => {} } }) });
+    Object.assign(channel.host.self, { parent: stubAgent({ id: "boss-session", children: [], extension: { childTopic: () => undefined, childState: () => ({ reported: true }), receiveReport: (_child: unknown, text: string) => { reports.push(text); }, receive: async () => {} } }) });
     const s = await startSession(fx, { channel });
     await idleTurn(s, "nothing was asked");
     assert.deepEqual(reports, []);

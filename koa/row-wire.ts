@@ -17,8 +17,8 @@ export const decoration = (row: { kind: Row['kind'] | 'warning' }): row is { kin
 export const sourceKey = (source: Source) => source.seq + ':' + (source.kind === 'block' ? source.index : 'item');
 
 export function userRow(item: Extract<WireItem, { kind: 'user' }>, seq = item.seq): Extract<WireRow, { kind: 'user' }> {
-  const { at, text, images, attachments, topic, sendId } = item;
-  return { kind: 'user', key: userKey(item.seq, sendId), seq, item: item.seq, at, text, images, attachments, topic, sendId, counted: countedMessage(item) };
+  const { at, text, images, attachments, topic, sendId, spoken } = item;
+  return { kind: 'user', key: userKey(item.seq, sendId), seq, item: item.seq, at, text, images, attachments, topic, sendId, ...(spoken && { spoken }), counted: countedMessage(item) };
 }
 
 export function textRows(item: WireItem, annotations: Store['annotations'], seq = item.seq, index?: number): Extract<WireRow, { kind: 'text' }>[] {

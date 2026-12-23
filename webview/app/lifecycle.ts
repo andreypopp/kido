@@ -47,10 +47,14 @@ const owners = new WeakMap<AbortSignal, Tree>();
 let stopListening: (() => Promise<void>) | undefined;
 let replacing = false;
 
+export function checkRegistering(name: "onInit" | "onVoice") {
+  if (!registering) throw new Error(`${name} must run while the server bundle evaluates`);
+}
+
 export function onInit<T>(run: (args: Args<{}>, ctx: Init) => Promise<void | Lifecycle<T>>): (signal: AbortSignal) => T;
 export function onInit<const S extends ArgSpec, T>(spec: S, run: (args: Args<S>, ctx: Init) => Promise<void | Lifecycle<T>>): (signal: AbortSignal) => T;
 export function onInit(spec: ArgSpec | Callback, run?: Callback): (signal: AbortSignal) => unknown {
-  if (!registering) throw new Error("onInit must run while the server bundle evaluates");
+  checkRegistering("onInit");
   const index = inits.length;
   inits.push(typeof spec === "function" ? { spec: {}, run: spec } : { spec, run: run! });
   return signal => {
@@ -210,7 +214,7 @@ async function fell(tree: Tree, halt: Halt) {
 
 async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd: string, presentation: "app" | "placeholder" = "app") {
   const tree: Tree = { binding, env, argv: raw, admission: rpcAdmission(), results: [], state: { type: "running" },
-    bindCall(signal) { owners.set(signal, tree); } };
+    bindCall(signal) { owners.set(signal, tree); }, voices: new Set() };
   trees.add(tree);
   const stop = (reason: "user" | "shutdown") => { void fell(tree, { reason }); };
   if (binding.type === "attached") binding.link.onEnd(() => stop("shutdown"));

@@ -149,7 +149,7 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
   await sample(run); await release('run-stale'); await stop(0);
   return;
 }
-if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow', 'NarrowChatWidth', 'InboxArchive', 'InboxMarkRead', 'KoaDateLabels', 'WideHeaderEdge', 'InboxTopicOrder', 'InboxOrderHolds', 'InboxPopupToggle', 'InboxHeaderUnderline', 'InboxHeaderPopup', 'InboxHeaderGlyphs', 'InboxTopicPopupToggle', 'ArchiveTitleBaselines'].includes(context.fixture)) {
+if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuckNames', 'InboxScrollShadow', 'NarrowChatWidth', 'Spoken', 'InboxArchive', 'InboxMarkRead', 'KoaDateLabels', 'WideHeaderEdge', 'InboxTopicOrder', 'InboxOrderHolds', 'InboxPopupToggle', 'InboxHeaderUnderline', 'InboxHeaderPopup', 'InboxHeaderGlyphs', 'InboxTopicPopupToggle', 'ArchiveTitleBaselines'].includes(context.fixture)) {
   const now = context.fixture === 'KoaDateLabels' ? Date.UTC(2026, 11, 18, 22, 32) : 1700000012000;
   const initial = `
     const NativeDate = Date;
@@ -846,6 +846,38 @@ if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuck
     await size(960); const wide = await box();
     require(Math.abs(narrow.text - wide.text) <= 4, 'The text edge moves no more than the difference of the side tokens');
     context.captured.add('width');
+    return;
+  }
+  if (context.fixture === 'Spoken') {
+    const user = (seq: number, topic: string, at: number, text: string, spoken = true) =>
+      ({ kind: 'user', seq, at, topic, revision: 0, final: true, text, images: [], attachments: [], ...(spoken && { spoken }) });
+    const day = 86400000, topics = [['aaaaaaaa', 'Release checks', now], ['bbbbbbbb', 'Installer', now - 60000], ['c1c1c1c1', 'Soak test', now - day]] as const;
+    const items = [
+      user(0, 'aaaaaaaa', now - 5 * day, 'Can you look at the release script again and tell me why it stops before the tag is pushed, because I think that the check for a clean tree is wrong on Linux?'),
+      user(1, 'c1c1c1c1', now - day, 'Start the soak test for the night.'),
+      user(2, 'bbbbbbbb', now - 60000, 'Build the installer.', false),
+      user(3, 'aaaaaaaa', now - 30000, 'Show the release checks.', false),
+      user(4, 'aaaaaaaa', now, 'Run all of them now.'),
+    ];
+    const prompt = (id: string, text: string) => ({ id, text, attachments: [], topic: 'aaaaaaaa', spoken: true });
+    await context.until(web, "!!window.topicsState&&document.querySelector('#dock').dataset.selection==='all'");
+    await push(`push({...topicsState,sessionId:'spoken',children:[],topics:${JSON.stringify(topics.map(([id, name, at], colour) => ({ id, name, at, colour, archived: false })))},
+      turn:{since:${now},from:4,topics:['aaaaaaaa']},queue:${JSON.stringify({ steering: [prompt('steer', 'Skip the slow ones.')], followUp: [prompt('follow', 'Then write the notes.')] })}});
+      push({type:'reset',epoch:'spoken',items:${JSON.stringify(items)},more:false})`);
+    for (const [form, width] of [['', 1080], ['narrow-', 400]] as const) {
+      await web.setViewportSize({ width, height: 700 });
+      await context.until(web, `document.querySelector('#topics').dataset.form==='${width < 960 ? 'narrow' : 'wide'}'`);
+      for (const view of ['inbox', 'topic'] as const) {
+        const name = view === 'inbox' ? 'Inbox' : 'Release checks', selection = view === 'inbox' ? 'all' : 'topic';
+        if (await web.locator('#dock').getAttribute('data-selection') !== selection) {
+          if (width < 960) await web.locator(topicPopupButton).click();
+          await web.locator(width < 960 ? '#topics .ko-popup .ko-topic-name' : '#topics>.ko-topics .ko-topic-name').filter({ hasText: new RegExp('^' + name + '$') }).click();
+        }
+        await context.until(web, `document.querySelector('#dock').dataset.selection==='${selection}'&&!document.querySelector('#presentation')&&document.querySelectorAll('#items .waiting .spoken').length===2`);
+        await web.locator('#items .waiting').first().hover();
+        await captureThemes(context, form + view);
+      }
+    }
     return;
   }
   if (context.fixture === 'WideHeaderEdge') {

@@ -7,8 +7,9 @@ import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bytes, call, onProgress, RpcError as ClientError, TransportError, stream, upload, url } from "./client.ts";
-import { dispatcher, encoded, refresh, register, rpcAdmission, serve, type Module } from "./server.ts";
+import { dispatcher, encoded, refresh, register, rpcAdmission, serve, type Module, type RpcTree } from "./server.ts";
 import { RpcError, type Upload } from "./types.ts";
+import { onVoice, type Voice } from "./voice.ts";
 
 const build = "test";
 const maxBody = 'é'.repeat(((1 << 20) - 4) / 2);
@@ -30,7 +31,7 @@ test("a served build swap aborts an upload before refusing its next chunk", asyn
   } } }, streams: {}, bytes: {} } }, { type: "bundle", name: "fixture", server }, pathToFileURL(path));
   const admission = rpcAdmission();
   admission.ready();
-  const view = await serve({ target: "browser", env: process.env, tree: { admission, bindCall() {} } });
+  const view = await serve({ target: "browser", env: process.env, tree: { admission, bindCall() {}, voices: new Set() } });
   t.after(() => view.close());
   const id = "39d64382-e6e2-44e1-9a4f-377291313b76";
   const send = (target: string, type: string, body: string) => fetch(new URL(target, view.url), {
@@ -263,9 +264,9 @@ test("client call sends the signal outside the JSON arguments and reloads for a 
   }
 });
 
-async function rpcFixture(t: import('node:test').TestContext, modules: Record<string, Module>, dir: string, idleMs?: number) {
+async function rpcFixture(t: import('node:test').TestContext, modules: Record<string, Module>, dir: string, idleMs?: number, tree?: RpcTree) {
   const socketPath = join(dir, 'http');
-  const dispatch = dispatcher(modules, build, idleMs);
+  const dispatch = dispatcher(modules, build, idleMs, tree);
   const server = createServer((req, res) => { if (!dispatch(req, res)) res.writeHead(404).end(); });
   server.listen(socketPath);
   t.after(async () => {
@@ -653,6 +654,89 @@ test('RPC arguments preserve undefined and refuse excess values', { timeout: 500
     await assert.rejects(put('a', 'b', source, 'c', 'extra'), refused);
     assert.equal(runs, before);
   });
+});
+
+test('voice requests stream updates, refuse bad input and abort with their connection', { timeout: 5000 }, async t => {
+  const admission = rpcAdmission();
+  admission.ready();
+  const bound = new Set<AbortSignal>();
+  const { send, socketPath } = await rpcFixture(t, {}, await mkdtemp('/tmp/app-voice-'), undefined, { admission, bindCall: signal => bound.add(signal), voices: new Set() });
+  const context = '/@rpc/@voice/context?location=', ask = '/@rpc/@voice/request';
+  const post = (body: unknown, type = 'application/json') => send(ask, { method: 'POST', headers: { 'Content-Type': type },
+    body: typeof body === 'string' ? body : JSON.stringify(body) });
+  assert.equal((await send(`${context}/`)).status, 404);
+  assert.equal((await post({ location: '/', text: 'hello' })).status, 404);
+  let aborted = Promise.withResolvers<void>();
+  async function hold(signal: AbortSignal) {
+    assert.ok(bound.has(signal));
+    await once(signal, 'abort');
+    aborted.resolve();
+  }
+  const voice: Voice = {
+    context(location, signal) {
+      if (location === '/fail') throw new RpcError('no context', 5);
+      return (async function* () { yield `at ${location}`; await hold(signal); })();
+    },
+    async *request(location, text, signal) {
+      yield { type: 'say', text };
+      if (text === 'wait') await hold(signal);
+      if (text === 'fail') throw new RpcError('no request', 6);
+      yield { type: 'note', text: location, id: 'one' };
+      yield { type: 'location', location: '/next' };
+    },
+  };
+  onVoice(voice);
+  assert.throws(() => onVoice(voice), /onVoice is already registered/);
+  assert.equal(await (await post({ location: '/?a=1', text: 'go' })).text(),
+    'data: {"type":"say","text":"go"}\n\ndata: {"type":"note","text":"/?a=1","id":"one"}\n\ndata: {"type":"location","location":"/next"}\n\nevent: end\ndata:\n\n');
+  assert.equal(await (await post({ location: '/', text: 'fail' })).text(),
+    'data: {"type":"say","text":"fail"}\n\nevent: fail\ndata: {"message":"no request","data":6}\n\n');
+  assert.equal(await (await send(`${context}/fail`)).text(), 'event: fail\ndata: {"message":"no context","data":5}\n\n');
+  const valid = { location: '/', text: 'hello' };
+  for (const [status, reply] of [
+    [404, send('/@rpc/@voice/other')], [405, send(ask)], [405, send(`${context}/`, { method: 'POST' })],
+    [400, send('/@rpc/@voice/context')], [400, send(context)], [400, send(`${context}/&location=/`)],
+    [414, send(context + 'x'.repeat(8192))],
+    [415, post(valid, 'text/plain')], [415, post(valid, 'application/jsonp')],
+    [400, post('{')], [400, post('null')], [400, post({ location: '/' })], [400, post({ ...valid, location: '' })],
+    [400, post({ ...valid, text: ' \n' })], [400, post({ ...valid, text: 1 })], [413, post({ ...valid, text: maxBody })],
+  ] as const) assert.equal((await reply).status, status);
+  for (const [path, method, body, data] of [
+    [`${context}/a%3Fb`, 'GET', undefined, 'data: "at /a?b"\n\n'],
+    [ask, 'POST', JSON.stringify({ location: '/', text: 'wait' }), 'data: {"type":"say","text":"wait"}\n\n'],
+  ] as const) {
+    aborted = Promise.withResolvers<void>();
+    const req = request({ socketPath, path, method, headers: { 'Content-Type': 'application/json' } });
+    const response = once(req, 'response');
+    req.end(body);
+    const [res] = await response;
+    assert.equal(res.headers['content-type'], 'text/event-stream');
+    const [record] = await once(res, 'data');
+    assert.equal(record.toString(), data);
+    req.destroy();
+    await aborted.promise;
+  }
+  admission.stop();
+  assert.equal((await send(`${context}/`)).status, 503);
+  assert.equal((await post(valid)).status, 503);
+
+  const dir = await mkdtemp('/tmp/app-voice-stop-');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'index.html'), '');
+  await writeFile(join(dir, 'build.json'), JSON.stringify({ build, server: build }));
+  register({}, { type: 'bundle', name: 'fixture', server: build }, pathToFileURL(join(dir, 'index.html')));
+  const live = rpcAdmission(); live.ready();
+  const view = await serve({ target: 'browser', env: process.env, tree: { admission: live, bindCall: signal => bound.add(signal), voices: new Set() } });
+  aborted = Promise.withResolvers<void>();
+  t.after(() => view.close());
+  const open = request(new URL(`${context}/`, view.url));
+  open.end();
+  const [res] = await once(open, 'response');
+  assert.equal(String((await once(res, 'data'))[0]), 'data: "at /"\n\n');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const closed = view.close();
+  await assert.rejects(once(res, 'end'), { code: 'ECONNRESET' }, 'the stop closes the stream with no end and no fail, and needs no timer');
+  await Promise.all([aborted.promise, closed]);
 });
 
 test('byte calls serve a file and ranges, and cancel a closed reader', { timeout: 5000 }, async t => {

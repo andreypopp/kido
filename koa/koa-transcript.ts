@@ -1,4 +1,4 @@
-import { messageTopic, messageTopicEntry, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type BashExecution, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
+import { messageTopic, spokenMessage, messageTopicEntry, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type BashExecution, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
 import { refuse } from './koa-program.ts';
 import { createStage } from './row-stage.ts';
 import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
@@ -114,7 +114,7 @@ function sameAgent(a: AgentCall | undefined, b: AgentCall | undefined): boolean 
 
 const samePeer = (a: AgentRef, b: AgentRef) => a.session && b.session ? a.session === b.session : !(a.pane && b.pane && a.pane !== b.pane) && a.name === b.name;
 
-const assistantText = (item: Assistant) => item.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n');
+export const assistantText = (item: Assistant, separator = '\n') => item.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join(separator);
 
 function notRun(item: Assistant): void {
   for (const block of item.blocks) if (block.type === "tool" && block.state.type === "pending") block.state = { type: "not_run" };
@@ -146,7 +146,10 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
         const { topic, ...wire } = item;
         return { ...wire, ...owner };
       }
-      case 'user': { const { index, ...wire } = item; return { ...wire, ...owner }; }
+      case 'user': {
+        const { index, ...wire } = item, spoken = bound && spokenMessage(bound, { type: 'user', at: item.at, index });
+        return { ...wire, ...owner, ...(spoken && { spoken }) };
+      }
       case 'agent': { const { index, topic, ...wire } = item; return { ...wire, ...owner, ...(messageAt(item.seq)?.type === 'delivery' && { movable: true as const }) }; }
       case 'notice': { const { topic, ...wire } = item; return { ...wire, ...owner }; }
       case 'bash': {
@@ -1071,13 +1074,13 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       }
       return { inbound, outbound };
     },
-    recentTopicMessages(topic: TopicId) {
+    recentTopicMessages(topic: TopicId, count: number) {
       const messages: { role: 'user' | 'agent'; text: string }[] = [];
       for (const seq of history?.recentMessages(topic) ?? []) {
         const row = items[seq];
         if (row.kind === 'user') messages.push({ role: 'user', text: row.text });
         if (row.kind === 'assistant') messages.push({ role: 'agent', text: assistantText(row) });
-        if (messages.length === 3) break;
+        if (messages.length === count) break;
       }
       return messages.reverse();
     },

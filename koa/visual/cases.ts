@@ -22,6 +22,7 @@ export const fixtures: { name: string; captures: Record<string, Policy> }[] = [
   { name: 'InboxStuckNames', captures: { names: 'geometry', 'agent-half-light': 'light', 'agent-half-dark': 'dark',
     'thread-half-light': 'light', 'thread-half-dark': 'dark', 'gap-light': 'light', 'gap-dark': 'dark',
     'next-light': 'light', 'next-dark': 'dark', 'landed-light': 'light', 'landed-dark': 'dark' } },
+  { name: 'Spoken', captures: { inbox: 'both', topic: 'both', 'narrow-inbox': 'both', 'narrow-topic': 'both' } },
   { name: 'NarrowChatWidth', captures: { width: 'geometry', 'inbox-700-light': 'light', 'inbox-700-dark': 'dark', 'topic-700-light': 'light',
     'topic-700-dark': 'dark', 'inbox-400-light': 'light', 'inbox-400-dark': 'dark', 'topic-400-light': 'light', 'topic-400-dark': 'dark' } },
   { name: 'WideHeaderEdge', captures: { edge: 'geometry', 'stuck-light': 'light', 'stuck-dark': 'dark', 'topic-light': 'light', 'topic-dark': 'dark' } },

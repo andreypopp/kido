@@ -3598,6 +3598,17 @@ test('message time precedes the first line or stands next to the first scroll bo
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [[1,'P','#text'],[1,'P','#text'],[1,'LI','#text'],[1,'DIV','PRE'],[1,'DIV','TABLE']]);
 });
 
+test('a spoken message has its mark before the time, and copy leaves it out', async () => {
+  const app = await page();
+  const result = app.run(`(()=>{
+    const message=node('div',undefined,'msg ko-prose');message.append(node('p','First line'));
+    messageTime(message,Date.now(),today,false,true);
+    const mark=message.querySelector('.message-time').firstElementChild;
+    return [mark.textContent,mark.title,mark.nextElementSibling.classList.contains('ko-time'),selectionExcluded.includes('.message-time')];
+  })()`);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['spoken', 'Spoken: this text is a transcript and can have wrong words.', true, true]);
+});
+
 test('find and whole-transcript copy follow the projected rows rather than the item map', async () => {
   const app = await page(), evaluate = app.repl();
   evaluate(`put({seq:1,kind:'user',text:'Match first',images:[],attachments:[],at:1,final:true,revision:0});
