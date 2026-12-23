@@ -187,7 +187,7 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
       subscribeJob: (view: string, cursor?: JobCursor | null) => subscribe(view, eventsUrl(base, view, cursor)), until, readRows, untilRows, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), ended: () => stream.ended, base };
   };
   let hosts = 1;
-  // The host after a /reload or /restart, which has another URL in browser mode.
+  // The host after a /reload or /restart, which prints its URL again.
   const next = async (build?: string) => {
     hosts++;
     await pollUntil(() => urls().length >= hosts, 20000, `host ${hosts}`).catch(error => { throw Error(`${error.message}; stderr=${stderr()}`); });

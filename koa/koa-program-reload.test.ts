@@ -171,11 +171,8 @@ test("/restart runs koa on PATH even while a job runs", async t => {
   await pollUntil(() => urls(app) === 2, 10000, "the restart with a running job");
   const restarted = await (await app.next()).until(ofType('state', record => record.life.type === 'ready'));
   assert.deepEqual([restarted.name, restarted.model?.id], ['renamed', 'second']);
-  const addresses = app.urls();
-  await pollUntil(async () => (await opened()).length >= 2, 5000, 'browser after restart').catch(async error => {
-    throw Error(`${error.message}; log=${JSON.stringify(await opened())}; stderr=${app.stderr()}`);
-  });
-  assert.deepEqual(await opened(), addresses);
+  assert.equal(new Set(app.urls()).size, 1);
+  assert.deepEqual(await opened(), app.urls().slice(0, 1));
   const argv = (await readFile(argsFile, 'utf8')).trim().split('\n');
   assert.ok(argv.includes('--ko-browser'));
   assert.equal(argv[argv.indexOf('--name') + 1], 'restart-name');

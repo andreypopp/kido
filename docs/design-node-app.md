@@ -317,7 +317,11 @@ and puts it back into each restart answer.
 The file is written at the move and not at the check, so a reload that
 is cancelled sends no new pane to the new host. An `own` tree writes no
 file: its check is a child process that prints and exits, and its move
-is `execve`. A watched run has no check. An id that the running host
+is `execve`. In a browser it gives its port to the new process in
+`KO_APP_PORT`, and that process opens no new tab. No process listens
+between the two, so a tab must connect again, and a page that the user
+loads in that time fails. If the port is taken, the new process uses
+another one and opens a tab. A watched run has no check. An id that the running host
 has joins that host again, with its loaded modules, so a reload needs
 a new id.
 

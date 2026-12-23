@@ -19,7 +19,7 @@ export type Remote = {
   show(path: string): void;
   hide(): void;
 };
-type Options = { ko?: string; target?: "pane" | "browser" | Remote; timeoutMs?: number; env?: NodeJS.ProcessEnv; cwd?: string };
+type Options = { ko?: string; target?: "pane" | "browser" | Remote; port?: number; timeoutMs?: number; env?: NodeJS.ProcessEnv; cwd?: string };
 
 export type Webview = {
   readonly url?: string;
@@ -224,7 +224,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
   } catch (error) { await closeServer(); cleanup(); throw error; }
   if (transport.kind === "browser") {
     const { listener, sockets } = transport;
-    let port: number;
+    let port: number, wanted = options.port ?? 0;
     const check = (req: IncomingMessage) => {
       const hosts = req.headersDistinct.host ?? [], origins = req.headersDistinct.origin ?? [];
       if (hosts.length !== 1 || ![`127.0.0.1:${port}`, `localhost:${port}`].includes(hosts[0]!)) return 421;
@@ -282,10 +282,14 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     });
     try {
       await new Promise<void>((resolve, reject) => {
-        const fail = (error: Error) => { cancelDeadline(); listener.off("error", fail); reject(error); };
-        const cancelDeadline = deadline(timeoutMs, () => fail(new Error("webview readiness timed out")));
-        listener.once("error", fail);
-        listener.listen(0, "127.0.0.1", () => { cancelDeadline(); listener.off("error", fail); resolve(); });
+        const fail = (error: Error) => {
+          if (wanted) { wanted = 0; listener.listen(0, "127.0.0.1"); return; }
+          cancelDeadline(); listener.off("error", fail); reject(error);
+        };
+        const cancelDeadline = deadline(timeoutMs, () => { wanted = 0; fail(new Error("webview readiness timed out")); });
+        listener.on("error", fail);
+        listener.once("listening", () => { cancelDeadline(); listener.off("error", fail); resolve(); });
+        listener.listen(wanted, "127.0.0.1");
       });
       const address = listener.address();
       if (!address || typeof address === "string") throw new Error("missing browser listener address");

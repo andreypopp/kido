@@ -623,8 +623,8 @@ export async function loadPage() {
   })().finally(() => { loadingPage = undefined; }));
 }
 
-export async function serve({ target, tree, env, cwd }: {
-  target: "pane" | "browser" | Remote; tree: RpcTree; env: NodeJS.ProcessEnv; cwd?: string;
+export async function serve({ target, port, tree, env, cwd }: {
+  target: "pane" | "browser" | Remote; port?: number; tree: RpcTree; env: NodeJS.ProcessEnv; cwd?: string;
 }): Promise<Webview> {
   if (!app) throw new Error("App is not registered");
   const { modules, install, document: path } = app;
@@ -640,7 +640,7 @@ export async function serve({ target, tree, env, cwd }: {
     } else response.writeHead(404).end();
   });
   try {
-    const view = await webview(server, { target, env, cwd });
+    const view = await webview(server, { target, port, env, cwd });
     if (!view) throw new Error("Webview is not available");
     const close = view.close;
     view.close = leave => { retire(); return close(leave); };

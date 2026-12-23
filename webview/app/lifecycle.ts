@@ -110,6 +110,12 @@ function takeGeneration(env: NodeJS.ProcessEnv) {
   return validGeneration(id) ? id : undefined;
 }
 
+function takePort(env: NodeJS.ProcessEnv) {
+  const port = Number(env.KO_APP_PORT);
+  delete env.KO_APP_PORT;
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
+}
+
 function generationAnswer(tree: AppTree, id: string): Answer {
   if (!validGeneration(id)) throw new Error(`Invalid generation: ${id}`);
   if (tree.pending) throw new Error("App has not started");
@@ -288,6 +294,7 @@ async function inspect(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, 
 }
 
 async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd: string, presentation: "app" | "placeholder" = "app") {
+  const port = takePort(env);
   const tree: AppTree = { type: "app", binding, generation: takeGeneration(env), env, argv: raw, admission: rpcAdmission(), results: [], state: { type: "running" },
     bindCall(signal) { owners.set(signal, tree); } };
   trees.add(tree);
@@ -307,14 +314,14 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
     if (presentation === "app") tree.argv = parsed.argv;
     const prepared = inits.map(({ spec, run }) => ({ run, taken: take(spec, env) }));
     tree.view = serve({ target: binding.type === "attached" ? remote(binding.link) : binding.browser || !env.KO_PANE ? "browser" : "pane",
-      tree, env, cwd });
+      port, tree, env, cwd });
     const view = await tree.view;
     if (binding.type === "own") {
       view.on("end", () => stop("shutdown"));
       if (view.ended) stop("shutdown");
       if (stopping()) return;
       if (view.url) {
-        await view.show();
+        if (new URL(view.url).port !== String(port)) await view.show();
         if (stopping()) return;
         process.stdout.write(`${view.url}\n`);
       }
@@ -329,6 +336,7 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
       },
       prepare(id) {
         const answer = generationAnswer(tree, id), command = restartCommand("fresh", answer.env.PATH);
+        if (view.url) answer.env.KO_APP_PORT = new URL(view.url).port;
         return () => {
           if (stopping()) return;
           if (binding.type === "attached") try { saveGeneration(id, answer.env, cwd); } catch (error) { report(error); }

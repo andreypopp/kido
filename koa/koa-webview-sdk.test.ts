@@ -26,6 +26,19 @@ test("bridge readiness expires and removes its directory", { timeout: 5000 }, as
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("browser takes the given port, or another one when it is taken", { timeout: 5000 }, async () => {
+  const open = (port?: number) => webview(createServer((_req, res) => { res.end("ok"); }), { target: "browser", port });
+  const first = await open(), url = urlOf(first), port = Number(new URL(url).port);
+  const second = await open(port);
+  assert.notEqual(urlOf(second), url);
+  assert.equal(await (await fetch(urlOf(second))).text(), "ok");
+  await second.close();
+  await first.close();
+  const third = await open(port);
+  assert.equal(urlOf(third), url);
+  await third.close();
+});
+
 test("browser checks every request origin", { timeout: 5000 }, async () => {
   let calls = 0;
   const app = createServer((_req, res) => { calls++; res.end("ok"); });
