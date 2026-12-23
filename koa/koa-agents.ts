@@ -11,7 +11,7 @@ import { defineTool, hook, section, ToolTask, type Extension } from '@earendil-w
 import type { AttachRun, Bound, CloseReason, Command, Drain, ForkSession, HostActions, ImportSession, Installed, ListSessions, LoadMcp, LoadPlugins, MovableTree, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, Session, SessionFacts, StartRun, Store } from './koa-contract.ts';
 import { programName, type Sdk } from './koa-sdk.ts';
 import { agentExtension, gitCommonDir, writeEdge, type AgentPart } from './koa-agent.ts';
-import { createJobs, endSessionRuns, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
+import { createJobs, endSessionRuns, QUIT_KILL_MS, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
 import { openInbox, type Inbox } from './koa-inbox.ts';
 import { sourceSession } from './koa-import.ts';
 import { conversationOf, sessionFile } from './koa-store.ts';
@@ -207,7 +207,7 @@ export function createTree(options: TreeOptions): Tree {
   };
   const small = smallModel();
   let topicWarned = false;
-  let ended = false, handover = false, leaving = false, closing: Promise<void> | undefined, inbox: Inbox | undefined;
+  let ended = false, handover = false, leaving = false, closing: Promise<void> | undefined, quitting: Promise<void> | undefined, inbox: Inbox | undefined;
   const stopped = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
   const running = () => { if (ended) throw Error('koa is stopping'); };
   const untilStopped = async <T>(work: Promise<T>): Promise<T> => { await Promise.race([work, stopped.promise]); running(); return work; };
@@ -880,7 +880,17 @@ export function createTree(options: TreeOptions): Tree {
     };
   };
 
-  const close = (reason: CloseReason): Promise<void> => closing ??= (async () => {
+  const close = (reason: CloseReason): Promise<void> => {
+    if (!closing) return closing = closeAll(reason);
+    return handover && !goesOn(reason) ? quitting ??= endRuns(closing) : closing;
+  };
+  // The user ends koa while it closes for the next one, which then does not come. The stop must go out before the limit of koa's own end.
+  const endRuns = async (closed: Promise<void>): Promise<void> => {
+    await within(HANDOVER_STEP_MS, closed).catch(() => {});
+    await Promise.all(all().map(({ id }) => endSessionRuns(join(agentDir, programName, 'runs'), id, kit.attachRun, QUIT_KILL_MS)));
+    await closed;
+  };
+  const closeAll = async (reason: CloseReason): Promise<void> => {
     handover = goesOn(reason);
     // Before `ended`: a tool that fails from now on must not settle.
     if (handover) drain();
@@ -904,7 +914,7 @@ export function createTree(options: TreeOptions): Tree {
     await mcp?.value?.close().catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
     await records.drain();
     records.close();
-  })();
+  };
 
   return {
     root, records, all, find, resolveView, problems: () => [...[...loadedPlugins].flatMap(one => one.problems), ...mcp?.value?.problems ?? []], changed: () => records.changed(), retry, stop, dialogs, drain, close,

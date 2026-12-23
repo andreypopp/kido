@@ -745,6 +745,23 @@ for (const [known, search] of [[true, true], [true, false], [false, true]]) test
   assert.ok(result && !result.includes('on the host'), result);
 });
 
+for (const end of ['quit', 'lost'] as const) test(`a ${end} during the close of a reload ${end === 'quit' ? 'ends' : 'leaves'} the jobs of all agents`, async t => {
+  const { start } = await treeFixture(t, { answer: ({ role, text }) => {
+    if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' });
+    if (text.includes('do the work') || text === 'serve') return call('async_bash', { ...(text === 'serve' ? { topic: 'Work' } : {}), name: 'server', command: 'exec /bin/sleep 30', service: true });
+    return role === 'toolResult' ? 'waiting' : 'done';
+  } });
+  let { tree } = await start();
+  const jobs = () => tree.all().flatMap(agent => [...agent.host.jobs.jobs.values()]);
+  await open(tree.root).submit(prompt('go'));
+  await open(tree.root).submit(prompt('serve'));
+  await eventually(() => jobs().length === 2, 'both jobs');
+  await Promise.all([tree.close('reload'), tree.close(end)]);
+  ({ tree } = await start());
+  if (end === 'quit') await eventually(() => jobs().every(job => job.end), 'the end of both jobs');
+  assert.deepEqual(jobs().map(job => job.end), Array(2).fill(end === 'quit' ? { type: 'signal', signal: 'SIGTERM' } : undefined));
+});
+
 test('a long report reaches the parent cut, and read_report gives all of it', async t => {
   const long = `${'é'.repeat(4000)} the last words`;
   let notice = '', read = '';
