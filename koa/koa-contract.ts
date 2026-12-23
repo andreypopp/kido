@@ -160,6 +160,7 @@ export type AgentsDoc = {
     name: string; file: string; cwd: string; model: string; fork: boolean; runtime?: string; trusted?: string; topic?: string;
     owes: boolean;                                      // it has a task and has not reported
     report?: number;                                    // the entry of its last report, in its own file
+    reports?: number[];                                 // the koa.report entries in this file, oldest first; written with the entry in one commit
     ended?: AgentEnd;                                   // none: open it at a start
   }>;
   peers: Record<string, { name: string; cwd: string; runtime?: string }>;
