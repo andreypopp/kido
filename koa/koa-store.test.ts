@@ -102,8 +102,8 @@ test('the rules of the rows', async t => {
     { ...base, entry: ids[11], kind: 'agent', at: 170, role: 'joins', input: true, peer: { name: 'Peer' }, index: 0, topic: B },
     { ...base, entry: ids[12], kind: 'job', at: 180, role: 'joins', failed: true, topic: B },
     { ...base, entry: ids[13], kind: 'notice', at: 190, role: 'inert' },
-    { ...base, entry: ids[14], kind: 'assistant', at: 200, role: 'terminal', shown: false, failed: true, aborted: true, until: ids[14], start: 200, end: 200 },
-    { ...base, entry: ids[14], part: 2, kind: 'post', at: 200, role: 'inert', call: 'c5', shown: false, failed: true },
+    { ...base, entry: ids[14], kind: 'assistant', at: 200, role: 'terminal', shown: false, aborted: true, until: ids[14], start: 200, end: 200 },
+    { ...base, entry: ids[14], part: 2, kind: 'post', at: 200, role: 'inert', call: 'c5', shown: false },
     { ...base, entry: ids[15], kind: 'assistant', at: 210, role: 'terminal', shown: false, failed: true, until: ids[15], error: 'overloaded' },
     { ...base, entry: ids[16], kind: 'annotations', at: 220, role: 'inert', shown: false, reply: { entry: work, part: 3 } },
     { ...base, entry: ids[18], kind: 'post', at: 230, role: 'post', call: 'script', topic: B, text: ids[18] },
@@ -184,6 +184,34 @@ test('a queued input has the time when it was sent, and its place in the order o
   const live = await dump(store);
   await agent.close();
   await sameAsNewBuild(file, live);
+});
+
+test('the annotations of a reply belong to the newest message with its time, block and length', async t => {
+  const file = join(directory(t), 'annotations.sqlite'), store = await open(file, facts), view = followed(store), agent = await harness(store), question = { type: 'question', kind: 'open', range: [0, 3] };
+  const annotated = (at: number, block: number, length: number, annotations: JsonValue[] = [question]) => customDraft('reply-annotations', { reply: { at, block, length }, annotations }, 900);
+  const [first] = await agent.add(assistant([fauxThinking('hm'), { type: 'text', text: 'Go 👍?' }], 100), user('no', 150));
+  const live = await agent.add(annotated(100, 1, 5));
+  const [, second] = await agent.add(assistant('Go on?', 200), assistant('Go up?', 200));
+  const refused = await agent.add(annotated(100, 1, 6), annotated(100, 0, 2), annotated(100, 2, 5), annotated(150, 0, 2), annotated(300, 0, 6), annotated(100, 1, 5, []), customDraft('reply-annotations', { annotations: [question] }, 900));
+  const [newest, early, late] = await agent.add(annotated(200, 0, 6), annotated(400, 0, 4), assistant('Late', 400));
+  const row = (entry: number, reply: { entry: number; part: number }) => ({ entry, part: 0, kind: 'annotations', at: 900, role: 'inert', shown: false, starts: false, movable: false, failed: false, aborted: false, reply });
+  assert.deepEqual((await store.items()).filter(item => item.kind === 'annotations'), [row(live[0], { entry: first, part: 0 }), row(newest, { entry: second, part: 0 })]);
+  assert.deepEqual((await store.custom()).map(entry => Number(entry.id)), [...live, ...refused, newest, early]);
+  assert(late > early);
+  const [kept] = await store.custom();
+  assert.deepEqual(kept.type === 'custom' && [kept.customType, kept.data], ['reply-annotations', { reply: { at: 100, block: 1, length: 5 }, annotations: [question] }]);
+  await view.check();
+  const rows = await dump(store);
+  await agent.close();
+  await sameAsNewBuild(file, rows);
+});
+
+test('a job has a failed row for its end only, not for a part of its output', async t => {
+  const store = await open(join(directory(t), 'jobs.sqlite'), facts), agent = await harness(store), job = { id: 'j', name: 'build', log: '/l', service: false, command: 'make', startedAt: 1, place: { type: 'mac' } };
+  const ended = (end: JsonValue) => ({ kind: 'job', job: { ...job, end }, tail: '' }), batch = { job, batch: 'out', omitted: 0, cut: false };
+  await agent.add(...[ended({ type: 'exit', code: 0 }), ended({ type: 'exit', code: 1 }), ended({ type: 'stopped' }), ended({ type: 'timeout', seconds: 5 }), batch, { ...batch, job: { ...job, end: { type: 'exit', code: 1 } } }, ended({ type: 'unknown' })].map((details, at) => custom(details, at)));
+  assert.deepEqual((await store.items()).map(row => [row.kind, row.failed]), [['job', false], ['job', true], ['job', false], ['job', true], ['job', false], ['job', false], ['notice', false]]);
+  await agent.close();
 });
 
 test('the old name of the first topic is the first line when the session has only the default name', async t => {
@@ -362,6 +390,23 @@ test('an answer that the user aborted keeps its row after a later turn', async t
   assert.deepEqual((await store.items()).filter(row => row.kind === 'assistant').map(({ cut, role, shown, aborted }) => ({ cut, role, shown, aborted })), [
     { cut: undefined, role: 'terminal', shown: true, aborted: true }, { cut: undefined, role: 'terminal', shown: true, aborted: false }]);
   await agent.close();
+});
+
+test('a post that a stop cut in its arguments is no failed post', async t => {
+  const file = join(directory(t), 'half.sqlite'), store = await open(file, facts), agent = await harness(store, [fauxAssistantMessage([post('half', 'delta '.repeat(9000))])], undefined, 2000), partial = Promise.withResolvers<void>();
+  atPartial('delta delta', partial.resolve);
+  const turn = agent.turn('go');
+  await partial.promise;
+  await agent.root.abort(context);
+  assert.equal(await turn, 'unanswered');
+  const [stopped] = (await store.since(0)).flatMap(entry => entry.type === 'message' && entry.message.role === 'assistant' ? [entry.message] : []), call = stopped.content.at(-1);
+  assert(stopped.stopReason === 'aborted' && call?.type === 'toolCall' && typeof call.arguments.topic === 'string');
+  await agent.add(assistant([post('whole', 'hello'), post('last', 'hel')], 10, 'aborted'), assistant([post('error', 'hel')], 20, 'error', 'overloaded'));
+  assert.deepEqual((await store.items()).filter(row => row.kind !== 'user').map(row => [row.call ?? row.kind, row.failed, row.shown]), [
+    ['assistant', false, false], ['half', false, false], ['assistant', true, false], ['whole', true, false], ['last', false, false], ['assistant', true, false], ['error', true, false]]);
+  const live = await dump(store);
+  await agent.close();
+  await sameAsNewBuild(file, live);
 });
 
 test('a link to a session file has the owner of the file', async t => {

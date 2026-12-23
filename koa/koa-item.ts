@@ -174,7 +174,7 @@ export function itemOf(row: ItemRow, { seq, revision, root, entries, reply, cont
       return text === undefined ? lost() : newAssistant({ ...base, post: { call: row.call ?? '' }, blocks: [{ type: 'text', text: row.shown ? text : '' }], stop: '', error: '', lifecycle: 'ended' }, final);
     }
     case 'annotations': {
-      const data = entry?.type === 'custom' && isRecord(entry.data) ? entry.data : {}, block = typeof data.block === 'number' ? data.block : 0;
+      const data = entry?.type === 'custom' && isRecord(entry.data) ? entry.data : {}, block = isRecord(data.reply) && typeof data.reply.block === 'number' ? data.reply.block : 0;
       const said = reply && entries.get(reply.row.entry), content = said?.type === 'message' && said.message.role === 'assistant' ? said.message.content[block] : undefined;
       const text = reply?.row.kind === 'post' ? postText(reply.row, entries) : !root && content?.type === 'text' ? content.text : undefined;
       return { ...base, kind: 'annotations', reply: { seq: reply?.seq ?? seq, block }, annotations: text !== undefined && Array.isArray(data.annotations) ? annotationsIn(data.annotations, Array.from(text).length) : [] };

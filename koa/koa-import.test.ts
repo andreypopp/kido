@@ -93,8 +93,8 @@ test('an import keeps the rows, the topics, the memory and the model context of 
   s.custom('other-plugin', { kept: true }, 43);
   const kept = s.add({ type: 'model_change', provider: 'fake', modelId: 'two' }, 44);
   const asked = s.assistant([{ type: 'text', text: 'Is 😀 fine?' }], 45);
-  s.custom('reply-annotations', { reply: { at: 45, block: 0, length: 10 }, annotations: [{ type: 'question', kind: 'open', range: [0, 10] }] }, 46);
-  s.custom('reply-annotations', { reply: { at: 45, block: 0, length: 11 }, annotations: [{ type: 'question', kind: 'open', range: [0, 10] }] }, 46);
+  const annotated = [10, 11].map(length => ({ reply: { at: 45, block: 0, length }, annotations: [{ type: 'question', kind: 'open', range: [0, 10] }] }));
+  for (const data of annotated) s.custom('reply-annotations', data, 46);
   s.add({ type: 'compaction', summary: 'Short', firstKeptEntryId: kept, tokensBefore: 9, details: { type: 'om.folded', version: 1, fullFold: true, observations: [observation], reflections: [], foldThroughEntryId: work } }, 50);
   const omitted = s.user('Forget this', 51);
   s.add({ type: 'context_edit', targetId: omitted, replacement: null }, 52);
@@ -112,7 +112,7 @@ test('an import keeps the rows, the topics, the memory and the model context of 
   const result = await run();
   assert.deepEqual({ bytes: await readFile(source), modified: (await stat(source, { bigint: true })).mtimeNs }, before);
   assert.deepEqual(await readdir(join(dir, 'old')), ['old.jsonl']);
-  assert.deepEqual(result.left.toSorted(), ['broken line: 1', 'koa.agent: 1', 'koa.message: 1', 'koa.work: 1', 'reply-annotations: 1']);
+  assert.deepEqual(result.left.toSorted(), ['broken line: 1', 'koa.agent: 1', 'koa.message: 1', 'koa.work: 1']);
   assert.deepEqual(await readdir(join(dir, 'new')), ['killed.sqlite.lock', 'new.sqlite', 'new.sqlite.lock']);
 
   await assert.rejects(run(), /new\.sqlite exists/);
@@ -148,7 +148,7 @@ test('an import keeps the rows, the topics, the memory and the model context of 
   const { id, cwd, name, first: line } = store.facts();
   assert.deepEqual({ id, cwd, name, line }, { id: 'new-session', cwd: '/work', name: 'Named', line: 'First line' });
   assert.deepEqual(await store.importedAgents(), [{ name: 'child', session: 'child-session' }]);
-  assert.deepEqual((await store.custom()).map(entry => entry.type === 'custom' && [entry.customType, entry.data]), [['other-plugin', { kept: true }]]);
+  assert.deepEqual((await store.custom()).map(entry => entry.type === 'custom' && [entry.customType, entry.data]), [['other-plugin', { kept: true }], ...annotated.map(data => ['reply-annotations', data])]);
 
   const entries = await store.since(0), found = (type: string) => entries.find(entry => entry.type === 'custom' && entry.customType === type);
   const picturedNow = String(items[2].entry), covered = entries[entries.findIndex(entry => entry.type === 'custom' && entry.customType === 'om.observations.recorded') - 2].id;

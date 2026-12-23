@@ -45,6 +45,7 @@ const posted = (call: string, topic: string, at: number, message?: string) => cu
 const moved = (entry: number, topic: string) => customDraft(MESSAGE, { type: 'entry', entry, topic, at: 1 }, 1);
 const question = (range: number[], kind = 'open') => ({ type: 'question', kind, range });
 const annotated = (call: string, at: number, ...annotations: JsonValue[]) => customDraft('koa.annotations', { call, annotations }, at);
+const noted = (at: number, block: number, text: string, when: number, ...annotations: JsonValue[]) => customDraft('reply-annotations', { reply: { at, block, length: Array.from(text).length }, annotations }, when);
 const custom = (details: JsonValue, at: number, customType = 'koa.notice', content = 'Do not parse me') => messageDraft({ customType, content, display: true, details }, at);
 const report = (at: number, topic?: string, form = 'report') => custom({ agent: { name: 'probe', session: 's1' }, body: 'probe done', inbound: { form, relation: 'child' }, ...(topic && { topic }) }, at);
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==', 'base64');
@@ -1056,8 +1057,8 @@ test('post annotations select one of the posts, and an unknown or failed call ma
 });
 
 test('reply annotations resolve live and loaded, validate code points and keep text order', async t => {
-  const s = await session(t, { root: false }), entry = await s.end(assistant('😀 Pick one or two? 0123456789')), choice = (range: number[], options: number[][] = []) => ({ type: 'question', kind: 'choice', range, options });
-  const annotate = (at: number, block: number, ...annotations: JsonValue[]) => s.add(customDraft('koa.annotations', { entry, block, annotations }, at));
+  const text = '😀 Pick one or two? 0123456789', s = await session(t, { root: false }, piDraft(assistant(text))), choice = (range: number[], options: number[][] = []) => ({ type: 'question', kind: 'choice', range, options });
+  const annotate = (at: number, block: number, ...annotations: JsonValue[]) => s.add(noted(123, block, text, at, ...annotations));
   const read = async () => (await s.snapshot()).lists[0].rows.flatMap(row => row.kind === 'text' ? row.annotations : []), check = async (expected: object[]) => { assert.deepEqual(await read(), expected); };
   await annotate(124, 0, choice([2, 18], [[7, 10], [14, 17], [0, 1], [9, 8], [7, 30]]), { ...choice([2, 18]), type: 'future' }, { ...choice([2, 18]), kind: 'future' }, choice([18, 2]), choice([0, 99]));
   await check([choice([2, 18], [[7, 10], [14, 17]])]);
@@ -1065,6 +1066,37 @@ test('reply annotations resolve live and loaded, validate code points and keep t
   await annotate(126, 0, choice([8, 14]), choice([2, 10], [[7, 9], [3, 6], [5, 8], [6, 7], [3, 4]]), choice([10, 15]), choice([15, 20]), choice([2, 3]));
   const last = [choice([2, 10], [[3, 6], [6, 7], [7, 9]]), choice([10, 15]), choice([15, 20])];
   await check(last); await s.load(); await check(last);
+});
+
+// The body of an annotation comes with a read of the store. A second read ends after it.
+const annotate = async (s: Session, draft: EntryDraft) => { const { ids } = await s.add(draft); await s.store.entries(ids); await new Promise(setImmediate); };
+for (const target of ['post', 'reply'] as const) test(`annotations of a ${target} that are all invalid replace nothing`, async t => {
+  const root = target === 'post', s = await session(t, { root }, ...made(...root ? [A] : []), user(1, A)), mark = (at: number, range: number[]) => root ? annotated('said', at, question(range)) : noted(2, 0, 'Should I go?', at, question(range));
+  if (root) await s.post('said', A, 'Should I go?', 2); else await s.end(assistant('Should I go?', 2));
+  const feed = await followed(s), read = async () => [feed.rows(root ? A : undefined), (await s.reset()).lists[0].rows].map(rows => rows.flatMap(row => row.kind === 'text' ? row.annotations : []));
+  await annotate(s, mark(3, [0, 12])); assert.deepEqual(await read(), [[question([0, 12])], [question([0, 12])]]);
+  await annotate(s, mark(4, [0, 99])); assert.deepEqual(await read(), [[question([0, 12])], [question([0, 12])]]);
+  feed.close(); await s.load(); assert.deepEqual((await read())[1], [question([0, 12])]);
+});
+
+test('annotations of an earlier reply change only its text row, also when a page brings the reply later', async t => {
+  const pages = async (view: View, { model }: Awaited<ReturnType<typeof followed>>) => {
+    for (let list = model.scopes.get('agent')?.list; list?.more; list = model.scopes.get('agent')?.list) applyPage(model, beginPage(model, { type: 'page', scope: list.scope, before: list.from }), await view.rowsPage(list.scope, list.from));
+    return plain(model.scopes.get('agent')?.list.rows ?? []);
+  };
+  for (const after of [3, 1000]) {
+    const s = await session(t, { root: false }, user(1), piDraft(assistant('Should I go?', 2)), ...stored(after, A, 3)), feed = await followed(s), before = feed.rows(), { epoch } = s.view;
+    await annotate(s, noted(2, 0, 'Should I go?', 5000, question([0, 12])));
+    const records = feed.drain(); applyFeed(feed.model, records);
+    assert.deepEqual([records.filter(record => record.type === 'reset').length, s.view.epoch], [0, epoch]);
+    assert.deepEqual(plain(feed.rows()), plain(before.map(row => row.key === 't1.0' && row.kind === 'text' ? { ...row, annotations: [question([0, 12])] } : row)));
+    if (after === 1000) continue;
+    feed.close(); await s.add(...stored(1000, A, 6000));
+    const later = await followed(s); later.rows(); const rows = await pages(s.view, later), row = rows.find(row => row.key === 't1.0');
+    assert.ok(row?.kind === 'text'); assert.deepEqual([row.text, row.annotations], ['Should I go?', [question([0, 12])]]);
+    const fresh = await session(t, { root: false }); await fresh.view.load(s.store, await s.store.items(), 'again');
+    const other = await followed(fresh); other.rows(); assert.deepEqual(rows, await pages(fresh.view, other));
+  }
 });
 
 test('messages keep their stored order when timestamps go backward', async t => {

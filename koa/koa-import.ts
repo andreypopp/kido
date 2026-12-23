@@ -117,7 +117,6 @@ async function survey(source: string, size: number, branch?: ReadonlySet<string>
 }
 
 const userText = (text: string, timestamp: number): Message => ({ role: 'user', content: [{ type: 'text', text }], timestamp });
-const codePoints = (text: string) => text.length - (text.match(/[\u{10000}-\u{10ffff}]/gu)?.length ?? 0);
 function spent(entry: PiEntry): { bucket: 'models' | 'tools'; key?: string; usage?: Usage } | undefined {
   switch (entry.type) {
     case 'usage': return { bucket: 'models', key: `${entry.provider}/${entry.model}`, usage: entry.usage };
@@ -159,7 +158,7 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
       const conversation = await harness.root(context, { agent: plan.agent });
       const places = new Map<string, Place>(), waiting: Place[] = [];
       const counts = new Map<string, number>(), messages = new Map<string, EntryId>(), moves = new Map<string, { topic: TopicId; at: number }[]>();
-      const replies = new Map<number, { entry: EntryId; lengths: (number | undefined)[] }>(), originals = new Map<string, readonly Message[]>();
+      const originals = new Map<string, readonly Message[]>();
       let newest: EntryId | undefined, editing: string | undefined;
       const write = async (tx: Tx, draft: EntryDraft) => {
         const entry = await tx.appendEntry(conversation.id, draft);
@@ -187,7 +186,6 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
               case 'user': return owned('user', message.timestamp, { kind: 'pi.user', model: [{ ...message, content: message.content ?? [] }] });
               case 'assistant': {
                 const content = message.content ?? [], written = await add({ kind: 'pi.assistant', model: [{ ...message, content }] });
-                replies.set(message.timestamp, { entry: written, lengths: content.map(block => block.type === 'text' ? codePoints(block.text) : undefined) });
                 if (message.stopReason !== 'aborted' && message.stopReason !== 'error') for (const block of content) if (block.type === 'toolCall' && plan.unanswered.has(block.id))
                   await add({ kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: block.id, toolName: block.name, content: [{ type: 'text', text: MISSING_RESULT }], isError: true, details: { reason: 'missing_result' }, timestamp: message.timestamp }], data: { diagnostics: [] } });
                 return written;
@@ -244,12 +242,6 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
               const source = (id: JsonValue) => { const place = typeof id === 'string' ? places.get(id) : undefined; return place?.imported ? String(place.before) : id; };
               return fact({ ...value, ...(typeof coversUpToId === 'string' && { coversUpToId: covered(coversUpToId) }),
                 ...(Array.isArray(observations) && { observations: observations.map(row => isRecord(row) && !Array.isArray(row) && Array.isArray(row.sourceEntryIds) ? { ...row, sourceEntryIds: row.sourceEntryIds.map(source) } : row) }) });
-            }
-            if (customType === 'reply-annotations') {
-              const { annotations, reply } = value;
-              if (!Array.isArray(annotations) || !annotations.length || !isRecord(reply) || typeof reply.at !== 'number' || typeof reply.block !== 'number') return;
-              const found = replies.get(reply.at);
-              return found && found.lengths[reply.block] === reply.length ? add(customDraft('koa.annotations', { entry: found.entry, block: reply.block, annotations }, at)) : undefined;
             }
             if (customType === TOPIC ? value.change !== undefined : customType === SEEN || customType === 'koa.annotations' || !/^(koa|ko-pi)\./.test(customType)) return fact(data);
           }

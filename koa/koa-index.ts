@@ -5,11 +5,11 @@ import type { SqliteDatabase, SqliteExecutor } from '@earendil-works/chord/sqlit
 import type { Message } from '@earendil-works/pi-ai';
 import type { EntryId, EntryRecord } from '@earendil-works/pi-durable';
 import type { IndexChange, ItemRow, SessionFacts, SessionRow, TopicRow } from './koa-contract.ts';
-import { agentDetails, agentRef } from './koa-delivery.ts';
+import { agentDetails, agentRef, noticeDetails, streamDetails } from './koa-delivery.ts';
 import { decodeSeenTimes, type SeenEdit } from './koa-seen.ts';
 import type { BashExecution, TopicEdit } from './koa-topics.ts';
 import { normalizeTopicName, parseTopicId, parseTopicName, type AgentRef, type TopicId } from './records.ts';
-import { filingRole, isInputForm, terminalStop } from './runs.ts';
+import { filingRole, isInputForm, jobFailed, terminalStop } from './runs.ts';
 import { contentText, errorText, isRecord, mintId } from './text.ts';
 
 export type Fact =
@@ -19,7 +19,8 @@ export type Fact =
   | { kind: 'koa.seen'; value: SeenEdit }
   | { kind: 'koa.job'; value: { job: string; topic: TopicId } }
   | { kind: 'koa.agent'; value: { session: string; topic: TopicId } }
-  | { kind: 'koa.annotations'; value: ({ call: string } | { entry: number; block: number }) & { annotations: JsonValue[] } }
+  | { kind: 'koa.annotations'; value: { call: string; annotations: JsonValue[] } }
+  | { kind: 'reply-annotations'; value: { at: number; block: number; length: number; annotations: JsonValue[] } }
   | { kind: 'koa.import'; value: { source: string; session: string; agents: { name: string; session: string }[]; left: Record<string, number> } };
 
 export const object = (value: JsonValue | undefined): { [key: string]: JsonValue } | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined;
@@ -69,10 +70,13 @@ export function decodeFact(kind: string, data: JsonValue): Fact | undefined {
     case 'koa.job': return topic && typeof value.job === 'string' ? { kind, value: { job: value.job, topic } } : undefined;
     case 'koa.agent': return topic && typeof value.session === 'string' ? { kind, value: { session: value.session, topic } } : undefined;
     case 'koa.annotations': {
-      const { call, entry, block, annotations } = value;
-      if (!Array.isArray(annotations)) return;
-      if (typeof call === 'string') return { kind, value: { call, annotations } };
-      return isCount(entry) && isCount(block) ? { kind, value: { entry, block, annotations } } : undefined;
+      const { call, annotations } = value;
+      return typeof call === 'string' && Array.isArray(annotations) ? { kind, value: { call, annotations } } : undefined;
+    }
+    case 'reply-annotations': {
+      const reply = object(value.reply), { annotations } = value;
+      return isTime(reply?.at) && isCount(reply.block) && isCount(reply.length) && Array.isArray(annotations)
+        ? { kind, value: { at: reply.at, block: reply.block, length: reply.length, annotations } } : undefined;
     }
     case 'koa.import': {
       const { source, session, agents } = value, left = object(value.left);
@@ -94,37 +98,13 @@ export function decodeBash(data: JsonValue | undefined): BashExecution | undefin
     ...(value.excludeFromContext === true && { excludeFromContext: true }) };
 }
 
-function isJob(value: unknown): value is Record<string, unknown> {
-  if (!isRecord(value) || typeof value.id !== 'string' || !value.id || typeof value.name !== 'string' || typeof value.log !== 'string' || typeof value.service !== 'boolean'
-    || typeof value.command !== 'string' || typeof value.startedAt !== 'number' || !Number.isFinite(value.startedAt) || !isRecord(value.place)) return false;
-  const { type, name, host } = value.place;
-  return type === 'mac' || type === 'machine' || type === 'runtime' && typeof name === 'string' || type === 'remote' && typeof host === 'string';
-}
-function jobFailure(end: unknown): boolean | undefined {
-  if (!isRecord(end)) return;
-  switch (end.type) {
-    case 'exit': return Number.isInteger(end.code) ? end.code !== 0 : undefined;
-    case 'signal': return typeof end.signal === 'string' || undefined;
-    case 'failed': return typeof end.message === 'string' || undefined;
-    case 'stopped': return false;
-    case 'timeout': return typeof end.seconds === 'number' && end.seconds >= 0 || undefined;
-  }
-}
-function decodeJob(details: { [key: string]: JsonValue } | undefined): { failed: boolean } | undefined {
-  if (!details || !isJob(details.job)) return;
-  if (details.kind === 'job' && typeof details.tail === 'string') {
-    const failed = jobFailure(details.job.end);
-    if (failed !== undefined) return { failed };
-  }
-  return typeof details.batch === 'string' && isCount(details.omitted) && typeof details.cut === 'boolean' ? { failed: false } : undefined;
-}
 function peerCall(name: string, args: Record<string, unknown>): { tool: 'spawn' | 'message'; to: AgentRef } | undefined {
   if (name === 'spawn_agent' && typeof args.name === 'string') return { tool: 'spawn', to: { name: args.name } };
   const mode = args.mode ?? 'message';
   if (name === 'message_agent' && typeof args.to === 'string' && typeof args.message === 'string' && (mode === 'message' || mode === 'steer' || mode === 'interrupt-and-steer')) return { tool: 'message', to: { name: args.to.replace(/^@/, '') } };
 }
 
-const VERSION = 7, PAGE = 200;
+const VERSION = 8, PAGE = 200;
 const TABLES = `
 CREATE TABLE koa_index(one INTEGER PRIMARY KEY CHECK(one = 1), version INTEGER NOT NULL, epoch TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('complete', 'building', 'broken')), reason TEXT, through INTEGER NOT NULL) STRICT;
 CREATE TABLE koa_session(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, cwd TEXT NOT NULL, parent TEXT, given TEXT, made REAL NOT NULL, name TEXT, first TEXT, at REAL NOT NULL, messages INTEGER NOT NULL DEFAULT 0, imported INTEGER, hidden TEXT NOT NULL) STRICT;
@@ -233,12 +213,12 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         if (entry.kind === 'koa.custom') {
           if (data?.display !== true) return;
           if (data.customType === 'branch_summary') { await insert(plain({ entry: entry.id, kind: 'summary', at, role: 'inert' })); return; }
-          const details = object(data.details), agent = agentDetails(details), job = agent ? undefined : decodeJob(details);
+          const details = object(data.details), agent = agentDetails(details), ended = agent ? undefined : noticeDetails(details), job = ended ?? (agent ? undefined : streamDetails(details));
           const topic = (agent ? agent.topic : parseTopicId(details?.topic)) ?? parseTopicId(data.topic), delivery = !!agent || !!job || !!topic;
           const movable = !!agent && !topic && isInputForm(agent.inbound.form), starts = movable || delivery && await isIdle();
           const kind = agent ? 'agent' : job ? 'job' : 'notice';
           await insert({ ...plain({ entry: entry.id, kind, at, role: filingRole({ kind, topic, starts, inbound: agent?.inbound }).type }),
-            ...(topic && { topic }), starts, movable, failed: job?.failed ?? false, ...(agent && { peer: agent.agent, index: await counted('agent', at), ...(isInputForm(agent.inbound.form) && { input: true as const }) }), ...(typeof data.sendId === 'string' && { sendId: data.sendId }) });
+            ...(topic && { topic }), starts, movable, failed: !!ended && jobFailed(ended.job.end), ...(agent && { peer: agent.agent, index: await counted('agent', at), ...(isInputForm(agent.inbound.form) && { input: true as const }) }), ...(typeof data.sendId === 'string' && { sendId: data.sendId }) });
           await touchSession(at, 0, movable ? firstLine(agent.body) : null);
           return;
         }
@@ -260,13 +240,15 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
           shown: message.content.some(block => block.type === 'text' && visible(block.text)), aborted, until: entry.id, ...(error && { error }) };
         const draft: AssistantDraft = { ...(entry.byTaskId !== undefined && { task: entry.byTaskId }), ended: skipped, steps: false, end: at, failed: false, peers: [] };
         for (const [index, block] of message.content.entries()) {
+          // A stop in a streamed call leaves a part of its arguments.
+          const args = block.type !== 'toolCall' || aborted && index === message.content.length - 1 ? {} : block.arguments;
           if (block.type === 'toolCall' && block.name === 'post_message') {
             const post: Saved<PostDraft> = { row: { ...plain({ entry: entry.id, kind: 'post', at, role: 'inert' }), part: index + 1, call: block.id, shown: false },
-              draft: { visible: visible(block.arguments.message), named: typeof block.arguments.topic === 'string', state: skipped ? 'skipped' : 'pending' } };
+              draft: { visible: visible(args.message), named: typeof args.topic === 'string', state: skipped ? 'skipped' : 'pending' } };
             settle(post);
             await insert(post.row, post.draft);
           } else if (block.type === 'toolCall') {
-            const peer = peerCall(block.name, block.arguments);
+            const peer = peerCall(block.name, args);
             if (peer) draft.peers.push({ call: block.id, ...peer, sent: false });
             draft.steps = true;
           } else draft.steps ||= block.type === 'text' ? visible(block.text) : !!block.redacted || visible(block.thinking);
@@ -303,6 +285,8 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
     const source = await topic(await resolve(from)), target = await resolve(to);
     if (source && source.id !== target) await putTopic({ ...source, receiver: target });
   };
+  const annotated = (entry: number, at: number, { entry: target, part }: Pick<ItemRow, 'entry' | 'part'>) =>
+    insert({ ...plain({ entry, kind: 'annotations', at, role: 'inert' }), shown: false, reply: { entry: target, part } });
   const fact = async (entry: number, at: number, fact: Fact) => {
     switch (fact.kind) {
       case 'koa.session': await tx.run('UPDATE koa_session SET name = ?', sessionName(fact.value.name)); changes.session = true; return;
@@ -385,8 +369,15 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         return;
       }
       case 'koa.annotations': {
-        const target = 'call' in fact.value ? (await post(fact.value.call))?.row : await item(fact.value.entry);
-        if (target && fact.value.annotations.length && (target.kind === 'assistant' || target.kind === 'post' && target.shown)) await insert({ ...plain({ entry, kind: 'annotations', at, role: 'inert' }), shown: false, reply: { entry: target.entry, part: target.part } });
+        const target = (await post(fact.value.call))?.row;
+        if (target?.shown && fact.value.annotations.length) await annotated(entry, at, target);
+        return;
+      }
+      case 'reply-annotations': {
+        const { value } = fact;
+        const found = await tx.get<Stored>("SELECT id, record FROM entries WHERE id = (SELECT entry FROM koa_item WHERE kind = 'assistant' AND at = ? ORDER BY entry DESC LIMIT 1)", value.at);
+        const target: EntryRecord | undefined = found && JSON.parse(found.record), message = target?.model?.[0], block = message?.role === 'assistant' ? message.content[value.block] : undefined;
+        if (target && block?.type === 'text' && [...block.text].length === value.length && value.annotations.length) await annotated(entry, at, { entry: target.id, part: 0 });
       }
     }
   };

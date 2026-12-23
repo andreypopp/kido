@@ -104,7 +104,7 @@ export function putItem(store: Store, item: WireItem, canonical = false): WireIt
   for (let next = store.items.get(store.after + 1); next && sealed(next); next = store.items.get(store.after + 1)) store.after = through(next);
   store.changed.add(item.seq);
   if (store.shapes.get(item.seq) !== shape) { store.shapes.set(item.seq, shape); store.shape++; }
-  if (item.kind === 'annotations') {
+  if (item.kind === 'annotations' && item.annotations.length) {
     let blocks = store.annotations.get(item.reply.seq);
     if (!blocks) { blocks = new Map(); store.annotations.set(item.reply.seq, blocks); }
     const known = blocks.get(item.reply.block);
