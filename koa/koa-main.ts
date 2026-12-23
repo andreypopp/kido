@@ -27,9 +27,9 @@ import { shownInTopic } from './runs.ts';
 import { stepsForItem } from './steps.ts';
 import type { CommandAction, Step } from './koa-records.ts';
 import { loadSdk, programName } from "./koa-sdk.ts";
-import { checkFile, listSessions, openStore } from "./koa-store.ts";
+import { checkFile, listSessions, openStore, storedPlace, type StoredPlace } from "./koa-store.ts";
 import { forkSession } from "./koa-fork.ts";
-import { importSession } from "./koa-import.ts";
+import { importSession, sourceSession } from "./koa-import.ts";
 import { openSession } from "./koa-session.ts";
 import { createHostEnv, openEnv, runtimePrompt, shellRun } from "./koa-env.ts";
 import { attachRun, runDir, startRun } from "./koa-job-run.ts";
@@ -55,7 +55,7 @@ import { apiCall, apiCallSync } from "./runtime-exec.ts";
 import { jobView } from "./koa-job-view.ts";
 import { watchLoop } from "./koa-loop.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
-import { createTree, hostFacts, sessionRows, type Agent, type Kit, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
+import { createTree, hostFacts, missingDirectory, sessionRows, type Agent, type Kit, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
 import { jobRecord, liveRecords } from "./koa-status.ts";
 import { createView, type AgentView, type Own } from "./koa-view.ts";
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
@@ -111,7 +111,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
   model: { type: "value", value: "MODEL", help: "provider/model-id[:thinking]" },
   runtime: { type: "value", value: "NAME", help: "Route tools to a runtime" },
 } }, async (args, ctx) => {
-  const { view, argv, env, cwd: launch, pid, tty, write, taken, stop } = ctx, cwd = taken.KOA_CWD ?? launch;
+  const { view, argv, env, cwd: launch, pid, tty, write, taken, stop } = ctx;
   const resumeToken = taken.OSC7577_TOKEN;
   enableCompileCache();
   const terminalReporter = view.surface?.type !== 'page';
@@ -121,7 +121,6 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     if (Buffer.byteLength(payload) + 69 > 4096) return;
     write(`\x1b]7577;${payload}:mac=${createHash('sha256').update(payload + ':' + resumeToken).digest('hex')}\x1b\\`);
   };
-  const facts = hostFacts(env, cwd);
   const reloaded = taken.KOA_RELOAD;
   const sources = (['session', 'fork', 'import'] as const).filter(name => args[name] !== undefined);
   if (sources.length > 1) throw new UsageError(`--${sources[0]} and --${sources[1]} conflict`);
@@ -130,6 +129,17 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
   const surfaceSession = surfaceQuery?.get('session');
   const file = (surfaceSession && await stat(surfaceSession).then(value => value.isFile(), () => false) ? surfaceSession : undefined) ?? args.session;
   const id = args['session-id'];
+  let unread: unknown;
+  // The arguments name or made the session of the page's address: it works in the launch directory, else in its own.
+  const byArguments = async (path: string, stored: StoredPlace) => stored.id === id
+    || stored.imported !== undefined && args.import !== undefined && await sourceSession(resolve(launch, args.import)).catch(() => undefined) === stored.imported
+    || args.session !== undefined && (resolve(launch, args.session) === path || stored.id.startsWith(args.session));
+  const placeOf = async (path: string) => {
+    const stored = await storedPlace(path).catch(error => { unread = error; });
+    return stored && !await byArguments(path, stored) ? stored.cwd : launch;
+  };
+  const cwd = taken.KOA_CWD ?? (file !== undefined && file === surfaceSession ? await placeOf(file) : launch);
+  const facts = hostFacts(env, cwd);
   let selection: RootStart | undefined = file !== undefined ? { type: 'session', file }
     : args.fork !== undefined ? { type: 'fork', file: args.fork, id }
     : args.import !== undefined ? { type: 'import', file: args.import }
@@ -201,7 +211,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
   let quitting = false;
   // ko refuses each call that carries the identity of a removed pane.
   const { KO_PANE: _pane, KO_PANE_TOKEN: _token, ...userEnv } = facts.env;
-  const askKo = (path: string) => apiCall({ env: userEnv, cwd }, 'GET', path, undefined, PANE_CHECK_MS);
+  const askKo = (path: string) => apiCall({ env: userEnv, cwd: launch }, 'GET', path, undefined, PANE_CHECK_MS);
   const koInstance = async (): Promise<string | undefined> => {
     const reply = await askKo('/version');
     try {
@@ -510,7 +520,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       }
       const current: Moving = moving = { cut: kind === 'restart', cancel: new AbortController() };
       try {
-        const { tree, kit, agentDir } = active(), signal = AbortSignal.any([lifetime.signal, current.cancel.signal]);
+        const { tree, kit, agentDir } = active(), signal = AbortSignal.any([lifetime.signal, current.cancel.signal]), place = rootView.state;
+        if (!existsSync(place.cwd)) throw Error(missingDirectory(place.cwd, place.sessionFile));
         const id = kind === 'restart' ? randomUUID() : await reloadId({ library: kit.library, agentDir, cwd, env, current: ctx.generation.id });
         const problems = newProblems(await generations.start(id), tree.problems());
         if (stopping()) return;
@@ -538,6 +549,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       }
       try {
         v.detach();
+        if (unread) throw unread;
         if (!loaded) {
           const library = await (pendingLibrary ?? loadLibrary());
           const fd = findFd(env.KOA_FD, library.agentDir, env.PATH ?? "", cwd);

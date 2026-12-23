@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, readdir, writeFile, rm, cp, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, writeFile, rm, cp, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pollUntil, ofType } from "./koa-agent-fixture.ts";
@@ -93,6 +93,19 @@ test("/reload with a plugin that fails to load keeps the running koa", async t =
   await writeFile(join(plugins, 'broken.ts'), "throw new Error('no such luck');\n");
   assert.equal((await reload(app)).status, 200);
   await waitNotice(app, row => row.level === 'error' && row.content.type === 'text' && /^\/reload: the new koa cannot start\n.*broken\.ts: .*no such luck/.test(row.content.text), AbortSignal.timeout(15000));
+  assert.equal((await app.call('prompt', { text: 'go on', mode: 'prompt', attachments: [] })).status, 200);
+  await waitRunStep(app, step => step.body?.text === 'still here');
+  assert.equal(urls(app), 1);
+});
+
+for (const command of ['/reload', '/restart']) test(`${command} in a directory that is gone keeps the running koa`, async t => {
+  const dir = await copiedBuild(t);
+  const app = await realFixture(t, { replies: [{ text: 'still here' }], program: join(dir, 'server.js'), setup: saved, env: onPath(dir) });
+  await rename(app.cwd, `${app.cwd}-away`);
+  try {
+    assert.equal((await app.call('prompt', { text: command, mode: 'prompt', attachments: [] })).status, 200);
+    await waitNotice(app, row => row.level === 'error' && row.content.type === 'text' && row.content.text.startsWith(`${command}: Stored session working directory does not exist: ${app.cwd}`), AbortSignal.timeout(15000));
+  } finally { await rename(`${app.cwd}-away`, app.cwd); }
   assert.equal((await app.call('prompt', { text: 'go on', mode: 'prompt', attachments: [] })).status, 200);
   await waitRunStep(app, step => step.body?.text === 'still here');
   assert.equal(urls(app), 1);

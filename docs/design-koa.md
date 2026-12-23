@@ -146,8 +146,13 @@ before it opens a session. A `session` whose file
 exists wins over the start of the arguments (`--session`, `--fork`,
 `--import`, `--continue`, `--resume` or a new session), so a koa that was
 created with `fork` or that switched its session in the page opens
-the session that it showed, and a fork does not fork again. Without
-such a file the arguments apply. A restart reuses the arguments of
+the session that it showed, and a fork does not fork again. koa then
+works in the directory that this file has stored, not in the directory
+of the pane. The launch directory stays when the arguments name this
+session or made it (`--session`, `--session-id`, `--import`). When the
+stored directory is gone, the start fails and names it; Start again
+works when it is there again. `KOA_CWD` of a reload or a restart comes
+first. Without such a file the arguments apply. A restart reuses the arguments of
 the start, with `--session=FILE` in place of every competing start
 option when the root has a file; the runtime adds its own `--ko-`
 options again. After `/reload` and `/restart` the session keeps its own
@@ -467,8 +472,8 @@ The page's session picker, `/new` and an extension's `ctx.newSession()`,
 1. The extensions of the old session can cancel the change. Nothing has
    closed yet, so a cancelled change keeps the session with its run and
    its queue.
-2. The new file opens and takes its lock. When this fails, the old
-   session stays.
+2. The new file opens and takes its lock. When this fails, or when the
+   directory of that session is gone, the old session stays.
 3. The subagents stop, and the old session aborts its run and closes.
 4. The new session opens with the subagents that have not ended.
 

@@ -166,6 +166,9 @@ type Member = Omit<{ -readonly [Key in keyof Agent]: Agent[Key] }, 'parent' | 'c
 };
 type Opening = { reason: SessionStartEvent['reason']; model: string | undefined; runtime: string | undefined };
 
+// The text of pi's MissingSessionCwdError.
+export const missingDirectory = (cwd: string, file: string | undefined): string => `Stored session working directory does not exist: ${cwd}${file ? `\nSession file: ${file}` : ''}`;
+
 export function createTree(options: TreeOptions): Tree {
   const { kit, facts, agentDir, sessionDirectory } = options, { library } = kit;
   const notices: string[] = [];
@@ -690,6 +693,11 @@ export function createTree(options: TreeOptions): Tree {
         running();
         view.cancelDialogs();
         store = await select();
+        const { cwd, file } = store.facts();
+        if (!existsSync(cwd)) {
+          if (store !== session.store) await store.storage.close(background);
+          throw Error(`${missingDirectory(cwd, file)}\nCurrent working directory: ${root.cwd}`);
+        }
       } catch (error) { if (!ended) show(before); throw error; }
       try {
         leaving = true;
@@ -794,6 +802,8 @@ export function createTree(options: TreeOptions): Tree {
     topicModels: { get small() { return small; }, namingDeadlineMs: options.namingDeadlineMs ?? 15000, warning(error) { if (topicWarned) return; topicWarned = true; root.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } },
     start: selection => exclusive(async () => {
       running();
+      if (!existsSync(facts.cwd)) throw Error(selection.type !== 'session' ? `The working directory of koa does not exist: ${facts.cwd}`
+        : `${missingDirectory(facts.cwd, selection.file)}\nTo open it in another directory, run this there: ${programName} --session '${selection.file.replaceAll("'", "'\\''")}'`);
       if (options.name !== undefined && !options.name.trim()) throw Error('--name requires a non-empty value');
       if (root.session) await closeAgent(root, 'lost');
       void removeOldRuns(join(agentDir, programName, 'runs'), kit.attachRun).catch(() => {});

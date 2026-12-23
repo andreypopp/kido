@@ -229,6 +229,10 @@ decisions. They do not stop the trial.
     second `/reload` gets a new id, and so the new code. koa sees a change of
     an entry file that is itself ignored (a built `dist/`), and of its
     directory.
+29. **Rows that are not stored go away at a `/reload`:** the output of
+    `/session` and `/mcp`, and the row of a model change. Today they stay until
+    `/restart`. Reason: `/reload` starts a new process, and these rows are only
+    in memory.
 
 ## Gone, with the reason
 

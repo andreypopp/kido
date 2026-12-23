@@ -143,6 +143,11 @@ const isMessage = (value: { role: string; content: unknown }): value is Message 
 type Place = { imported: boolean; before?: EntryId; after?: EntryId };
 type MovedKey = Exclude<MessageKey, { type: 'post' }>;
 
+export async function sourceSession(source: string): Promise<string | undefined> {
+  const { size } = await stat(source);
+  for await (const lines of read(source, size)) for (const line of lines) return line.type === 'session' ? line.id : undefined;
+}
+
 export const importSession: ImportSession = async ({ source, target, id }) => {
   // A later start compares this with the time of the source, to find what the old koa wrote after it.
   const at = Date.now(), { size } = await stat(source);

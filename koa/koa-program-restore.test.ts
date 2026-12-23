@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { postTool, realFixture, savedEntries, writeSession } from './koa-program-fixture.ts';
-import { appendFile, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { isRecord } from './text.ts';
@@ -129,6 +129,64 @@ for (const start of ['session', 'fork', 'continue', 'resume', 'new']) test(`surf
   assert.equal(state?.sessionFile, saved);
   assert.equal(state?.sessionId, basename(saved, '.sqlite'));
   assert.equal((await readdir(app.sessions)).filter(path => path.endsWith('.sqlite')).length, 2);
+});
+
+const inOther = (saved: { file: string; other: string }, args: (file: string) => string[] = () => []) => ({
+  page: true, surfacePath: () => '/?' + new URLSearchParams({ session: saved.file }),
+  setup: async ({ dir, sessions }: { dir: string; sessions: string }) => {
+    saved.other = join(await realpath(dir), 'other place');
+    await mkdir(saved.other);
+    saved.file = await writeSession(saved.other, sessions, 1, 'other');
+    return args(saved.file);
+  },
+});
+
+test("a page that ko restores works in the directory of its session", async t => {
+  const saved = { file: '', other: '' }, out = await mkdtemp('/tmp/koa-place-');
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const to = (name: string) => `pwd -P > '${join(out, name)}'`, wrote = (name: string) => readFile(join(out, name), 'utf8').catch(() => '');
+  const app = await realFixture(t, { ...inOther(saved), replies: [{ tools: [{ name: 'bash', args: { command: to('tool') } }, { name: 'async_bash', args: { command: to('job'), name: 'place', topic: A } }] }, { text: 'done' }, { text: 'seen' }] });
+  const now = app.records().findLast(ofType('state'));
+  assert.deepEqual([now?.sessionFile, now?.cwd], [saved.file, saved.other]);
+  assert.equal((await app.call('prompt', { topic: A, text: 'where', mode: 'prompt', attachments: [] })).status, 200);
+  await pollUntil(async () => await wrote('tool') !== '' && await wrote('job') !== '', 10000, 'the tool and the job');
+  assert.equal((await app.call('prompt', { topic: A, text: `!${to('user')}`, mode: 'prompt', attachments: [] })).status, 200);
+  await pollUntil(async () => await wrote('user') !== '', 5000, 'the command of the user');
+  assert.deepEqual(await Promise.all(['tool', 'job', 'user'].map(wrote)), Array(3).fill(`${saved.other}\n`));
+});
+
+test('a page that ko restores refuses a directory that is gone, and Start again works when it is there again', async t => {
+  const saved = { file: '', other: '' }, place = inOther(saved);
+  const app = await realFixture(t, { ...place, replies: [], start: false, setup: async paths => { await place.setup(paths); await rm(saved.other, { recursive: true }); } });
+  const failed = await app.until(ofType('state', record => record.life.type === 'failed'));
+  assert.ok(failed.life.type === 'failed');
+  assert.equal(failed.life.message, `Stored session working directory does not exist: ${saved.other}\nSession file: ${saved.file}\nTo open it in another directory, run this there: ${programName} --session '${saved.file}'`);
+  await mkdir(saved.other);
+  const from = app.count();
+  assert.equal((await app.call('agentStart')).status, 200);
+  const ready = await app.until(ofType('state', record => record.life.type === 'ready'), from);
+  assert.deepEqual([ready.sessionFile, ready.cwd], [saved.file, saved.other]);
+});
+
+for (const [name, args] of [
+  ['--session FILE', file => ['--session', file]], ['--session ID', file => ['--session', basename(file, '.sqlite').slice(0, 12)]],
+  ['--session-id', file => ['--session-id', basename(file, '.sqlite')]],
+] satisfies [string, (file: string) => string[]][]) test(`a page that ko restores stays in the directory where ${name} opened its session`, async t => {
+  const saved = { file: '', other: '' }, app = await realFixture(t, { ...inOther(saved, args), replies: [] });
+  const now = app.records().findLast(ofType('state'));
+  assert.deepEqual([now?.sessionFile, now?.cwd], [saved.file, app.cwd]);
+});
+
+for (const [name, own] of [['the file of its session', true], ['another file', false]] as const) test(`a page that ko restores after --import of ${name} works in the ${own ? 'launch' : 'stored'} directory`, async t => {
+  const saved = { file: '', other: '' }, place = inOther(saved, () => ['--import', 'old.jsonl']);
+  const app = await realFixture(t, { ...place, replies: [], setup: async paths => {
+    const args = await place.setup(paths), imported = (await savedEntries(saved.file)).find(entry => entry.type === 'custom' && entry.customType === 'koa.import');
+    assert.ok(imported?.type === 'custom' && isRecord(imported.data));
+    await writeFile(join(paths.cwd, 'old.jsonl'), `${JSON.stringify({ type: 'session', version: 3, id: own ? imported.data.session : 'another', timestamp: '2026-01-01T00:00:00.000Z', cwd: saved.other })}\n`);
+    return args;
+  } });
+  const now = app.records().findLast(ofType('state'));
+  assert.deepEqual([now?.sessionFile, now?.cwd], [saved.file, own ? app.cwd : saved.other]);
 });
 
 test('--import starts from a copy of a pi session and does not change the source', async t => {

@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, realpath } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStore } from './koa-store.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -129,4 +130,20 @@ test('an open that fails, and then fails to clear its view, lets go of the sessi
   view.detach = detach;
   await tree.start({ type: 'session', file });
   assert.equal(view.life.type, 'ready');
+});
+
+test('a switch to a session whose directory is gone is refused before anything stops, and a start there too', async t => {
+  const f = await treeFixture(t, { answer: spawning(() => new Promise<string>(() => {})) }), gone = join(f.dir, 'gone');
+  await mkdir(gone);
+  const other = (await f.start({ type: 'new' }, {}, gone)).tree, { file = '' } = other.root;
+  await other.close('quit');
+  await rm(gone, { recursive: true });
+  const { tree } = await f.start({ type: 'new' }), { id } = tree.root;
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => children(tree).some(kid => open(kid).working), 'the subagent');
+  await assert.rejects(tree.switchSession(file), { message: `Stored session working directory does not exist: ${gone}\nSession file: ${file}\nCurrent working directory: ${f.dir}` });
+  assert.deepEqual([tree.root.id, tree.root.view.life.type, children(tree).map(({ stopping }) => stopping)], [id, 'ready', [false]]);
+  await assert.rejects(f.start({ type: 'continue' }, {}, gone), { message: `The working directory of koa does not exist: ${gone}` });
+  const here = (await f.start({ type: 'session', file })).tree;
+  assert.equal(here.root.cwd, f.dir);
 });

@@ -165,6 +165,20 @@ export async function checkFile(file: string): Promise<Problem[]> {
   finally { database?.close(); }
 }
 
+export type StoredPlace = { id: string; cwd: string; imported: string | undefined };
+// The koa that closes can still hold the lock and be busy, so this reads without the lock and tries again.
+export async function storedPlace(file: string): Promise<StoredPlace> {
+  for (let left = 5; ; left--) {
+    let database: DatabaseSync | undefined;
+    try {
+      const { id, cwd, imported } = (database = openRead(file)).prepare("SELECT id, cwd, (SELECT record ->> '$.data.value.session' FROM entries WHERE id = imported) AS imported FROM koa_session").get() ?? {};
+      if (typeof id !== 'string' || typeof cwd !== 'string') throw Error(`The file ${file} is not a koa session`);
+      return { id, cwd, imported: typeof imported === 'string' ? imported : undefined };
+    } catch (error) { if (!left) throw error; } finally { database?.close(); }
+    await scheduler.wait(100);
+  }
+}
+
 export const listSessions: ListSessions = async (dir, signal) => {
   const rows: SessionRow[] = [];
   for (const file of await readdir(dir, { recursive: true }).catch((): string[] => [])) {
