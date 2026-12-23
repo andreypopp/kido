@@ -97,11 +97,13 @@ const after = ({ entries }: ConversationView, id: string): readonly EntryRecord[
   return at < 0 ? undefined : entries.slice(at + 1);
 };
 const isAnswer = ({ model }: EntryRecord): boolean => model?.[0]?.role === 'assistant';
+const inboxOf = ({ docs }: ConversationView): InboxItem[] => { const value: { items?: InboxItem[] } = docs[InboxDoc.definition.kind] ?? {}; return value.items ?? []; };
+const order = (view: ConversationView): string => inboxOf(view).map(item => `${item.mode === 'write' ? item.mode : modeOf(item)} ${item.id}`).join();
 function compactsIdle(view: ConversationView, { input, old }: Idle): boolean {
   if (input === undefined) return false;
-  const live = liveOf(view), inbox: { items?: InboxItem[] } = view.docs[InboxDoc.definition.kind] ?? {}, later = after(view, input);
+  const live = liveOf(view), later = after(view, input);
   if (live.compactions?.length || live.compactionFailure?.taskId !== old) return false;
-  return later ? !later.some(entry => entry.head !== undefined || isAnswer(entry)) : !!inbox.items?.some(item => inputOf(item)?.id === input);
+  return later ? !later.some(entry => entry.head !== undefined || isAnswer(entry)) : inboxOf(view).some(item => inputOf(item)?.id === input);
 }
 // The input is answered before the queue, also after its compaction failed.
 function holdsQueue(view: ConversationView, idle: Idle): boolean {
@@ -114,11 +116,29 @@ function lostToCompaction(view: ConversationView, { input, old }: Idle): string 
   return !run && runFailure?.reason === 'model_error' && compactionFailure && compactionFailure.taskId !== old && later && !later.some(isAnswer) ? compactionFailure.error : undefined;
 }
 
+// Durable places the inputs of the modes that it knows, in commits of its own, and a steer and a follow-up at once. pi sends
+// the steer first. An input that must wait keeps its place in the queue under a mode that durable passes over.
+const HELD = 'held';
+const isHeld = ({ mode }: { mode: string }): boolean => mode === HELD;
+const modeOf = (item: Exclude<InboxItem, { mode: 'write' }>): 'steer' | 'followUp' => 'real' in item ? item.real === 'steer' ? 'steer' : 'followUp' : item.mode;
+function hold(items: InboxItem[], waits: (mode: 'steer' | 'followUp', item: InboxItem) => boolean): void {
+  for (const item of items) if (item.mode !== 'write') {
+    const real = modeOf(item), held = waits(real, item);
+    if (held === isHeld(item)) continue;
+    Object.assign(item, held ? { mode: HELD, real } : { mode: real });
+    if (!held) Reflect.deleteProperty(item, 'real');
+  }
+}
+function holdBehindSteer(items: InboxItem[]): void {
+  const steered = items.some(item => item.mode !== 'write' && modeOf(item) === 'steer');
+  hold(items, mode => steered && mode === 'followUp');
+}
+
 export function inputOf(item: InboxItem): Input | undefined {
   if (item.mode === 'write' || !isRecord(item.entry?.data)) return undefined;
   const { id, topic, sendId, text, attachments, customType, display, details } = item.entry.data, content = contentText(item.content, '');
   if (!isString(id)) return undefined;
-  const base = { id, mode: item.mode, ...(isString(topic) ? { topic } : {}), ...(isString(sendId) ? { sendId } : {}) };
+  const base = { id, mode: modeOf(item), ...(isString(topic) ? { topic } : {}), ...(isString(sendId) ? { sendId } : {}) };
   if (isString(customType)) return { ...base, type: 'custom', customType, content: isString(item.content) ? item.content : item.content.map(block => ({ ...block })), display: display === true, ...(details === undefined ? {} : { details: json(details) }) };
   return { ...base, type: 'user', ...(isString(text) ? { text, modelText: content } : { text: content }), images: isString(item.content) ? [] : item.content.flatMap(block => block.type === 'image' ? [{ type: 'image', data: block.data, mimeType: block.mimeType }] : []), ...(attachments === undefined ? {} : { attachments: json(attachments) }) };
 }
@@ -291,7 +311,13 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const { install, offer, ...toolset } = await codemodeInstaller({ registry, settings, sandbox: plan.sandbox, loaded: () => latest ? loadedTools(latest.docs[AgentDoc.definition.kind] ?? {}) : [] });
     const prompt = await promptExtension({ settings, agentDir, cwd: facts.cwd, prompt: plan.prompt, context: () => files, models: view });
     const tools = agentTools({ cwd: facts.cwd, settings, images: await (images ??= createNodePhotonImages()), routed: plan.routed });
-    for (const extension of [cutAnswers(message => ui.notify(message, 'warning')), gates.extension, prompt.extension, ...tools, ...plan.extensions, ...installed.flatMap(source => source.extensions), ...memory?.extensions ?? []]) install(gates.watch(extension));
+    // The last steer is in this request, so the follow-ups come after its answer.
+    const followUps = defineExtension({ name: 'koa.queue', hooks: [hook(GenerationTask, { beforeRequest: async (_request, api, at) => {
+      if (!(await api.snapshot(InboxDoc, api.conversationId, at))?.items.some(isHeld)) return undefined;
+      await harness.commit(async tx => { holdBehindSteer((await tx.doc(InboxDoc, api.conversationId)).items); }, context);
+      return undefined;
+    } })] });
+    for (const extension of [cutAnswers(message => ui.notify(message, 'warning')), gates.extension, followUps, prompt.extension, ...tools, ...plan.extensions, ...installed.flatMap(source => source.extensions), ...memory?.extensions ?? []]) install(gates.watch(extension));
     const offerScripts = () => offer(installed.some(({ codemode }) => codemode));
     offerScripts();
     detach.push(...installed.map(source => source.onExtension(extension => { install(gates.watch(extension)); offerScripts(); })));
@@ -364,7 +390,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         if (begun) deliver(live.advance(current, next.added));
         ending = false;
         if (thinking() !== level) emit([{ type: 'thinking_level_changed', level: thinking() }]);
-        if (before.docs[InboxDoc.definition.kind] !== current.docs[InboxDoc.definition.kind]) emit([{ type: 'queue', inputs: queued() }]);
+        if (before.docs[InboxDoc.definition.kind] !== current.docs[InboxDoc.definition.kind] && order(before) !== order(current)) emit([{ type: 'queue', inputs: queued() }]);
       }
       while (waiting[0] && waiting[0].at <= shown) waiting.shift()?.done();
     };
@@ -416,7 +442,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const doc = {
       live: (): LiveState => liveOf(current),
       agent: () => { const value: { model?: { provider: string; modelId: string }; thinkingLevel?: string } = current.docs[AgentDoc.definition.kind] ?? {}; return value; },
-      inbox: () => { const value: { items?: InboxItem[] } = current.docs[InboxDoc.definition.kind] ?? {}; return value.items ?? []; },
+      inbox: () => inboxOf(current),
     };
     // Only these phases charge the attempt, and a close leaves no restart count.
     const cutRun = (await harness.inspect(context)).tasks.find(({ record }) => record.id === doc.live().run?.taskId)?.record;
@@ -429,7 +455,8 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await settled();
     };
 
-    const goesOn = () => !stopped && !closing && lostToCompaction(current, idle) !== undefined;
+    // Durable ends a failed run past the inputs that are held.
+    const goesOn = () => !stopped && !closing && (lostToCompaction(current, idle) !== undefined || resumed && !doc.live().run && doc.inbox().some(isHeld));
     // The model that the plugins know.
     let told: Model<Api> | undefined;
     const tellModel = (next: Model<Api>) => {
@@ -475,13 +502,12 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await settle();
       await harness.commit(async tx => {
         const { items } = await tx.doc(InboxDoc, root.id), lost = goesOn() ? lostToCompaction(current, idle) : undefined;
-        const first = lost === undefined ? items.find(({ mode }) => mode === 'steer') ?? items.find(({ mode }) => mode === 'followUp') : undefined;
+        const inputs = items.flatMap(item => item.mode === 'write' ? [] : [{ id: item.id, mode: modeOf(item) }]);
+        const first = lost === undefined ? inputs.find(({ mode }) => mode === 'steer') ?? inputs[0] : undefined;
         if (closing || lost === undefined && !first || (await tx.doc(LiveDoc, root.id)).run) return;
-        // Durable places a steer and a follow-up at once, in each mode.
-        const rest = items.flatMap(item => item.mode === 'write' || item.id === first?.id ? [] : [{ ...item }]);
-        for (const { id } of rest) items.splice(items.findIndex(item => item.id === id), 1);
+        hold(items, (_mode, { id }) => id !== first?.id);
         await root.admit(tx, { type: 'continue' });
-        items.push(...rest);
+        stopped = false;
         if (lost === undefined) return;
         delete (await tx.doc(IdleDoc, root.id)).input;
         idle = {};
@@ -614,6 +640,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
           const id = await root.admit(tx, { type: 'input', requestId: input.id, content, entry, whenBusy: input.mode === 'steer' ? 'steer' : 'followUp', onAbort: 'keep' });
           // They belong to a prompt that starts its run.
           if (!run && !(await tx.doc(InboxDoc, root.id)).items.some(item => item.id === id)) for (const message of beside) await tx.appendEntry(root.id, messageDraft(message, at));
+          holdBehindSteer((await tx.doc(InboxDoc, root.id)).items);
           stopped = false;
           return true;
         }, context);
@@ -679,6 +706,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
             tx.settleSubmission(item.id, { status: 'unanswered', reason: 'aborted' });
             doc.items.splice(doc.items.findIndex(({ id }) => id === item.id), 1);
           }
+          holdBehindSteer(doc.items);
           return found;
         }, context);
         await settled();
@@ -719,6 +747,8 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         const { run } = doc.live();
         if (run) { stopped = true; await harness.abortTask(run.taskId, context); await root.waitForIdle(context); await settle(); }
         try {
+          // Durable starts a run with the queue when it stores the summary.
+          await harness.commit(async tx => { if (!(await tx.doc(LiveDoc, root.id)).run) hold((await tx.doc(InboxDoc, root.id)).items, () => true); }, context);
           const { outcome } = (await harness.waitForTask(await root.compact(instructions, context), context)).state;
           if (outcome.status === 'aborted') throw Error('Compaction cancelled');
           if (outcome.status === 'orphaned') throw Error(outcome.reason);

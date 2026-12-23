@@ -67,7 +67,7 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
   const sessions: Session[] = [];
   t.after(async () => {
     try { for (const session of sessions) await session.close('quit'); }
-    finally { await stopRuns(dir); await rm(dir, { recursive: true, force: true }); }
+    finally { await stopRuns(dir); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); }
   });
   await mkdir(agentDir, { recursive: true });
   await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ retry: { baseDelayMs: 1 }, ...options.settings }));

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type AssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai';
-import { AgentDoc, CompactionEntry, defineExtension, defineTool, hook, ToolTask, type Extension } from '@earendil-works/pi-durable';
+import { AgentDoc, CompactionEntry, defineExtension, defineTool, hook, InboxDoc, ToolTask, type Extension } from '@earendil-works/pi-durable';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { createSyntheticSourceInfo, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { obj, str } from '@earendil-works/pi-schema';
@@ -37,6 +37,7 @@ test('a prompt runs a tool and gets its answer', async t => {
   assert.equal(await next.session.submit(prompt('p1', 'say hello')), 'duplicate');
 });
 
+const modes = async ({ harness }: Session) => { const root = await harness.root(BACKGROUND_CONTEXT); return (await harness.snapshot(InboxDoc, root.id, BACKGROUND_CONTEXT))?.items.map(({ mode }): string => mode) ?? []; };
 const ONE = 'one-at-a-time' as const, ALL = 'all' as const, steer = (id: string) => prompt(id, id, { mode: 'steer' }), later = (id: string) => prompt(id, id, { mode: 'followUp' });
 for (const [name, mode, inputs, expected] of [
   ['one user prompt', ONE, [prompt('a')], ['a']],
@@ -48,8 +49,8 @@ for (const [name, mode, inputs, expected] of [
   ['a steer before a follow-up, also with all', ALL, [later('a'), steer('b')], ['b', 'a']],
   ['a report that steers before two prompts', ONE, [later('b'), notice('a', 'a', { mode: 'steer' }), later('c')], ['a', 'b', 'c']],
   ['a report that steers before two prompts, with all', ALL, [notice('a', 'a', { mode: 'steer' }), later('b'), later('c')], ['a', 'b c']],
-  // At the end of an answer durable places a steer and a follow-up together; pi sends the steer first.
-  ['the second steer comes with the follow-up', ONE, [steer('a'), later('b'), steer('c')], ['a', 'b c']],
+  ['each steer before the follow-up', ONE, [steer('a'), later('b'), steer('c')], ['a', 'c', 'b']],
+  ['each steer before the follow-ups, with all', ALL, [steer('a'), later('b'), steer('c'), later('d')], ['a', 'c', 'b d']],
 ] as const) for (const at of ['abort', 'reopen'] as const) test(`after ${at === 'abort' ? 'a Stop' : 'a close by stop'} the first input runs alone, the others follow: ${name}`, async t => {
   const held = gate(fauxAssistantMessage('never')), requests: string[][] = [];
   let run = await sessionFixture(t, { settings: { steeringMode: mode, followUpMode: mode }, replies: [held.reply, ...expected.map(ids => seen(requests, fauxAssistantMessage(`answer ${ids}`)))] }), from = 0;
@@ -62,7 +63,7 @@ for (const [name, mode, inputs, expected] of [
   await until(event => settled(event) && faux.state.callCount > expected.length, from);
   let sent = ['first'];
   assert.deepEqual(requests, expected.map(ids => sent = [...sent, ...ids.split(' ')]));
-  assert.deepEqual([session.queued, session.working], [[], false]);
+  assert.deepEqual([session.queued, session.working, await modes(session)], [[], false, []]);
   assert.deepEqual((await rows(store)).filter(row => row.startsWith('assistant: answer')), expected.map(ids => `assistant: answer ${ids}`));
   for (const input of inputs) assert.equal(await session.submit(input), 'duplicate');
 });
@@ -112,6 +113,103 @@ test('no queued input joins a prompt that goes on without its compaction', async
   await until(event => settled(event) && !session.queued.length, from);
   assert.deepEqual(requests.map(texts => texts.slice(texts.indexOf('p'))), [['p'], ['p', 'a'], ['p', 'a', 'b']]);
   assert.equal(notices.length, 1);
+});
+
+for (const [mode, expected] of [[ONE, [['s1'], ['s2'], ['f1'], ['f2']]], [ALL, [['s1', 's2'], ['f1', 'f2']]]] as const) test(`follow-ups wait for the answers of the steers: ${mode}`, async t => {
+  const held = gate(fauxAssistantMessage('one')), requests: string[][] = [];
+  const { session, until, events } = await sessionFixture(t, { settings: { steeringMode: mode, followUpMode: mode }, replies: [held.reply, ...expected.map(() => seen(requests, fauxAssistantMessage('next')))] });
+  await session.submit(prompt('p'));
+  await held.entered;
+  const queues: string[][] = [], inputs = [later('f1'), steer('s1'), later('f2'), steer('s2')];
+  session.subscribe(event => { if (event.type === 'queue') queues.push(event.inputs.map(({ id, mode }) => `${mode} ${id}`)); });
+  for (const input of inputs) await session.submit(input);
+  assert.deepEqual(await modes(session), ['held', 'steer', 'held', 'steer']);
+  assert.deepEqual(session.queued, inputs);
+  held.open();
+  await until(event => settled(event) && !session.queued.length);
+  let sent = ['p'];
+  assert.deepEqual(requests, expected.map(ids => sent = [...sent, ...ids]));
+  // One event for each change that the page can see.
+  const shown = ['followUp f1', 'steer s1', 'followUp f2', 'steer s2'];
+  let left: string[] = shown;
+  assert.deepEqual(queues, [...shown.map((_, at) => shown.slice(0, at + 1)), ...expected.map(ids => left = left.filter(name => !ids.some(id => name.endsWith(` ${id}`))))]);
+  assert.equal(events.filter(settled).length, 1);
+});
+
+test('durable stores and reads back an input with the mode that holds it', async t => {
+  const held = gate(fauxAssistantMessage('never')), requests: string[][] = [];
+  const { session, reopen } = await sessionFixture(t, { waits: true, replies: [held.reply, ...['b', 'a'].map(text => seen(requests, fauxAssistantMessage(text)))] });
+  session.resume();
+  await session.submit(prompt('p'));
+  await held.entered;
+  for (const input of [later('a'), steer('b')]) await session.submit(input);
+  const next = await reopen('stop');
+  assert.deepEqual(await modes(next.session), ['held', 'steer']);
+  assert.deepEqual(next.session.queued, [later('a'), steer('b')]);
+  assert.deepEqual([next.session.running, next.session.working], [false, true]);
+  next.session.resume();
+  await next.until(event => settled(event) && !next.session.queued.length);
+  assert.deepEqual(requests, [['p', 'b'], ['p', 'b', 'a']]);
+});
+
+test('a steer that is taken back frees the follow-ups, and a held one comes back with its mode', async t => {
+  const held = gate(fauxAssistantMessage('one')), requests: string[][] = [];
+  const { session, until } = await sessionFixture(t, { replies: [held.reply, seen(requests, fauxAssistantMessage('two'))] });
+  await session.submit(prompt('p'));
+  await held.entered;
+  for (const input of [later('a'), later('b'), steer('c')]) await session.submit(input);
+  assert.deepEqual(await session.withdraw(['a']), [later('a')]);
+  assert.deepEqual(await modes(session), ['held', 'steer']);
+  assert.deepEqual(await session.withdraw(['c']), [steer('c')]);
+  assert.deepEqual(await modes(session), ['followUp']);
+  held.open();
+  await until(event => settled(event) && !session.queued.length);
+  assert.deepEqual(requests, [['p', 'b']]);
+});
+
+test('follow-ups go on after a run that fails', async t => {
+  const requests: string[][] = [], failure = () => fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'bad request' });
+  for (const [replies, expected] of [[[failure()], [['p', 'b', 'a']]], [[failure(), failure()], []]] as const) {
+    requests.length = 0;
+    const first = gate(fauxAssistantMessage('one')), { session, until, events } = await sessionFixture(t, { settings: { retry: { enabled: false } }, replies: [first.reply, ...replies, seen(requests, fauxAssistantMessage('done'))] });
+    await session.submit(prompt('p'));
+    await first.entered;
+    for (const input of [later('a'), steer('b')]) await session.submit(input);
+    first.open();
+    await until(event => settled(event) && !session.queued.length);
+    assert.deepEqual([requests, session.working, await modes(session)], [expected, false, []]);
+    assert.equal(events.filter(settled).length, 1);
+  }
+});
+
+for (const stops of [false, true]) test(`follow-ups do not stay behind runs that make no request${stops ? ', also after a Stop' : ''}`, async t => {
+  const held = gate(fauxAssistantMessage('one')), { session, store, until, models, faux } = await sessionFixture(t, { replies: [held.reply] });
+  await session.submit(prompt('p'));
+  await held.entered;
+  for (const input of [later('a'), steer('b')]) await session.submit(input);
+  models.unregisterProvider(faux.provider);
+  if (stops) await session.abort(); else held.open();
+  await until(event => settled(event) && !session.queued.length);
+  assert.deepEqual([faux.state.callCount, session.working, await modes(session)], [1, false, []]);
+  assert.deepEqual((await rows(store)).filter(row => row.startsWith('user')), ['user: p', 'user: b', 'user: a']);
+});
+
+for (const fails of [false, true]) test(`a compaction with a queue starts the first input alone${fails ? ', also when it fails' : ''}`, async t => {
+  const held = gate(fauxAssistantMessage('never')), summary = gate(fails ? fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'no summary' }) : fauxAssistantMessage('the summary')), requests: string[][] = [];
+  const { session, until, events, faux } = await twoAnswers(t);
+  faux.setResponses([held.reply, summary.reply, ...['c', 'a', 'b'].map(text => seen(requests, fauxAssistantMessage(text)))]);
+  await session.submit(prompt('p'));
+  await held.entered;
+  const inputs = [later('a'), later('b'), steer('c')];
+  for (const input of inputs) await session.submit(input);
+  const from = events.length, compacted = fails ? assert.rejects(session.compact(), /no summary/) : session.compact();
+  await summary.entered;
+  assert.deepEqual([session.queued, await modes(session)], [inputs, ['held', 'held', 'held']]);
+  summary.open();
+  await compacted;
+  await until(event => settled(event) && !session.queued.length, from);
+  assert.deepEqual(requests.map(texts => texts.slice(texts.indexOf('p') + 1)), [['c'], ['c', 'a'], ['c', 'a', 'b']]);
+  assert.deepEqual([session.working, await modes(session)], [false, []]);
 });
 
 test('withdraw gives back typed text and the same id stays withdrawn', async t => {
@@ -453,7 +551,7 @@ test('a storage fault rejects each call and is told once', async t => {
   assert.deepEqual(events.filter(event => event.type === 'failed').map(event => event.message), ['disk full']);
 });
 
-const EXITS = { unsent: ['p'], submitted: ['p'], request: ['p'], stream: ['p'], safe: ['p'], unsafe: ['p'], cut: ['p'], compaction: ['old', 'p'], summary: ['old', 'p'], uncompacted: ['old', 'p'], queued: ['p', 'q', 'r'], stopped: ['p', 'q', 'r', 's'] };
+const EXITS = { unsent: ['p'], submitted: ['p'], request: ['p'], stream: ['p'], safe: ['p'], unsafe: ['p'], cut: ['p'], compaction: ['old', 'p'], summary: ['old', 'p'], uncompacted: ['old', 'p'], queued: ['p', 'q', 'r'], stopped: ['p', 'q', 'r', 's'], held: ['p', 'q', 'r'], steered: ['p', 'q', 'r'], compacting: ['old', 'p', 'q', 'r'] };
 for (const [at, ids] of Object.entries(EXITS)) {
   test(`an exit loses and doubles no input: ${at}`, async t => {
     const dir = await mkdtemp('/tmp/koa-session-exit-');
@@ -462,7 +560,7 @@ for (const [at, ids] of Object.entries(EXITS)) {
     const { session, store, until, events, notices } = await sessionFixture(t, {
       dir, waits: true, settings: { compaction: { keepRecentTokens: 1 }, retry: { enabled: false } }, extensions: [tool('safe', () => 'again', 'safe'), tool('unsafe', () => 'again')], replies: [...at === 'summary' ? [fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'no summary' })] : [], ...Array.from({ length: 6 }, () => fauxAssistantMessage('done'))],
     });
-    assert.equal(session.running, at !== 'unsent');
+    assert.equal(session.running, at !== 'unsent' && at !== 'compacting');
     session.resume();
     const answers = await Promise.all(ids.map(id => session.submit(prompt(id))));
     assert.deepEqual(answers, ids.map(() => at === 'unsent' ? 'accepted' : 'duplicate'));
@@ -471,6 +569,7 @@ for (const [at, ids] of Object.entries(EXITS)) {
     for (const id of ids) assert.equal(entries.filter(row => row === `user: ${id}`).length, 1);
     assert.equal(entries.at(-1), 'assistant: done');
     if (at === 'stopped') assert.deepEqual(entries.filter(row => row !== 'assistant: '), ['user: p', 'user: r', 'assistant: done', 'user: q', 'assistant: done', 'user: s', 'assistant: done']);
+    if (['held', 'steered', 'compacting'].includes(at)) assert.deepEqual([entries.filter(row => /user: [qr]/.test(row)), await modes(session)], [['user: r', 'user: q'], []]);
     assert.deepEqual(events.filter(settled), [{ type: 'agent_settled', aborted: false }]);
     assert.deepEqual(events.filter(({ type }) => type === 'failed'), []);
     assert.deepEqual(notices.map(({ message }) => message.replace(/: .*/, '')), at === 'summary' || at === 'uncompacted' ? ['The session was not compacted'] : []);
@@ -1240,7 +1339,8 @@ test('a session finds its conversation among more than a thousand', async t => {
 
 test('the fixture stops a command that a test left, after the session closed', async () => {
   const hooks: (() => unknown)[] = [], { dir, session } = await sessionFixture({ after: hook => hooks.push(hook) });
-  const run = await startRun({ dir: join(dir, 'runs', 'left'), argv: ['/bin/sh', '-c', 'mkfifo gate; cat gate'], cwd: dir, env: { PATH: '/usr/bin:/bin' } });
+  execFileSync('mkfifo', [join(dir, 'gate')]);
+  const run = await startRun({ dir: join(dir, 'runs', 'left'), argv: ['/bin/cat', 'gate'], cwd: dir, env: { PATH: '/usr/bin:/bin' } });
   for (const hook of hooks) await hook();
   assert.equal((await run.ended).type, 'signal');
   await assert.rejects(readFile(join(dir, 'session.sqlite')), { code: 'ENOENT' });
