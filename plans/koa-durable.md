@@ -705,17 +705,9 @@ file) is started again with `koa` [I].
 `~/.pi/agent/koa-durable/settings.json` is optional and lies over the
 user's `settings.json`: a key in it replaces the user's key. So the
 trial has its own versions of two packages, and today's koa and pi keep
-theirs. `durable-ext` builds it. For the trial it holds:
-
-```json
-{
-  "packages": [
-    "npm:pi-claude-bridge",
-    "/Users/andrepopp/Workspace/om-durable",
-    "/Users/andrepopp/Workspace/pi-infer-questions"
-  ]
-}
-```
+theirs. `durable-ext` builds it. The trial's file is
+[koa-durable-settings.json](koa-durable-settings.json). The user copies
+it, because nothing is written to `~/.pi` before the user approves.
 
 - `packages` replaces the user's list as a whole, so the bridge must be
   in it, or the default model is missing.
