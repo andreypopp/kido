@@ -574,6 +574,17 @@ import XCTest
         XCTAssertTrue(pane.visualSurfaceFocused, "returning to the terminal restores its cursor focus")
     }
 
+    func testFindNamesWhatItSearches() throws {
+        let (owner, _) = try shown(twoFloats)
+        let pane = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 2)))
+        for (page, title) in [(false, "Find in Terminal"), (true, "Find in Page"), (false, "Find in Terminal")] {
+            pane.updateSurface(.terminal(.init(webview: page ? .init(page: .init(path: "/"), serving: false) : nil)))
+            pane.showFind()
+            let find = try XCTUnwrap(pane.find)
+            XCTAssertEqual([find.accessibilityLabel(), find.field.placeholderAttributedString?.string, find.field.accessibilityLabel()], [title, title, title])
+        }
+    }
+
     func testALateKeySheetRestoresItsMainWindowsPaperButNotItsCursor() throws {
         class Sheet: NSWindow {
             weak var host: NSWindow?

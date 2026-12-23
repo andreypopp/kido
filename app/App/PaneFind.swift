@@ -27,15 +27,16 @@ final class PaneFind: PaneCapsule, NSTextFieldDelegate {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilitySubrole(.init(rawValue: "AXLandmarkSearch"))
-        setAccessibilityLabel("Find in Terminal")
+        let title = pane.webviewView == nil ? "Find in Terminal" : "Find in Page"
+        setAccessibilityLabel(title)
         magnifier.contentTintColor = Chrome.inkSecondary
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 13)
-        field.placeholderAttributedString = NSAttributedString(string: "Find in Terminal", attributes: [
+        field.placeholderAttributedString = NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: 13), .foregroundColor: Chrome.inkSecondary])
-        field.setAccessibilityLabel("Find in Terminal")
+        field.setAccessibilityLabel(title)
         field.delegate = self
         count.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         previousButton.toolTip = "Previous match (Shift-Return)"
