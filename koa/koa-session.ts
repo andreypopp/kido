@@ -1,16 +1,15 @@
 import { join } from 'node:path';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { clampThinkingLevel, getSupportedThinkingLevels, type Message, type Model, type Api, type ImageContent, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import type { SettingsManager } from '@earendil-works/pi-coding-agent';
-import { AgentDoc, AssistantEntry, ConversationBusy, createRegistry, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryRecord, type InboxItem, type LiveState, type Report, type TaskGraph, ToolResultEntry, ToolTask } from '@earendil-works/pi-durable';
-import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
-import type { ImageProcessor } from '@earendil-works/pi-durable/tools';
+import { AgentDoc, AssistantEntry, ConversationBusy, createRegistry, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask } from '@earendil-works/pi-durable';
+import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import type { CloseReason, Drain, Input, LoadContext, Memory, OpenSession, Session, SessionEvent, Store, Usage } from './koa-contract.ts';
 import { liveEvents } from './koa-live.ts';
 import type { Sdk } from './koa-sdk.ts';
-import { bashDraft, customDraft, inputEntry, sessionEntry } from './koa-store.ts';
+import { bashDraft, customDraft, inputEntry, messageDraft, sessionEntry } from './koa-store.ts';
 import { agentTools, codemodeInstaller, promptExtension } from './koa-tools.ts';
 import { contentText, errorText, isRecord, isString } from './text.ts';
 
@@ -20,7 +19,6 @@ type ImageProcess = typeof import('./node_modules/@earendil-works/pi-coding-agen
 export type SessionParts = {
   sdk: Pick<Sdk, 'pi'> & Pick<ModelResolver, 'findInitialModel'> & Pick<ImageProcess, 'processImage'> & { settings(options: { agentDir: string; cwd: string; trusted: boolean }): SettingsManager };
   loadContext: LoadContext;
-  images: ImageProcessor;
   idleCompactionDue(plan: { now: number; lastAssistant: number | undefined; tokens: number | null; settings: SettingsManager; store: Pick<Store, 'ledger' | 'since'> }): Promise<boolean>;
 };
 export const ownSettingsPath = (agentDir: string): string => join(agentDir, 'koa-durable', 'settings.json');
@@ -28,32 +26,54 @@ export const ownSettingsPath = (agentDir: string): string => join(agentDir, 'koa
 const ABORTS: Record<CloseReason, boolean> = { stop: true, switch: true, quit: true, reload: false, lost: false };
 
 const context = BACKGROUND_CONTEXT;
+let images: ReturnType<typeof createNodePhotonImages> | undefined;
 const THINKING: readonly ModelThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const isThinking = (level: string | undefined): level is ModelThinkingLevel => THINKING.some(known => known === level);
-// Stands in for the one of koa-store.ts.
-const messageDraft = ({ customType, content, display, details }: { customType: string; content: string; display: boolean; details?: JsonValue }, at: number): EntryDraft => ({
-  kind: 'koa.custom', data: { at, customType, display, ...(details === undefined ? {} : { details }) }, model: [{ role: 'user', content, timestamp: at }],
-});
 // An entry of append() has no input id.
 const isInput = ({ kind, data }: Pick<EntryRecord, 'kind' | 'data'>): boolean => (kind === 'koa.user' || kind === 'koa.custom') && isRecord(data) && isString(data.id);
 const isDraft = (entry: object): entry is EntryDraft => 'kind' in entry && isString(entry.kind);
 const json = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value));
+// Durable charges a request that a crash cut to the retry settings. The run goes on with any settings, this many times.
+const RECOVERIES = 5;
 const closed = new WeakSet<AbortSignal>();
 // Durable aborts a tool in the same way for a close and for a Stop.
 export const isClosing = (signal: AbortSignal): boolean => closed.has(signal);
-// Durable ends a run at an answer that the token limit cut in a tool call; pi asks the model again.
-const CUT_LIMIT = 3;
-function cutAnswers(view: ConversationView): number {
-  let count = 0;
-  for (const entry of view.entries.toReversed()) {
-    const message = entry.model?.[0];
-    if (isInput(entry) || entry.kind === 'koa.aborted' || message?.role === 'toolResult' && !count) break;
-    if (message?.role !== 'assistant') continue;
-    if (message.stopReason !== 'length' || !message.content.some(({ type }) => type === 'toolCall')) break;
-    count++;
-  }
-  return count;
+// Durable ends a run at an answer that the token limit cut in a tool call; pi gives the calls an error and asks again.
+// The mark is stored with the answer, so no later process runs a call of it.
+const CUT_LIMIT = 3, CUT = 'koa.cut';
+const isCut = (message: Message): boolean => message.role === 'assistant' && !!message.diagnostics?.some(({ type }) => type === CUT);
+async function* newestFirst(api: HookApi, context: Context): AsyncGenerator<EntryRecord> {
+  let cursor: Cursor | undefined;
+  do {
+    const page = await api.entries({ order: 'descending' }, 50, cursor, context);
+    yield* page.items;
+    cursor = page.next;
+  } while (cursor);
 }
+async function isCutCall({ parent }: ToolHookCall, api: HookApi, context: Context): Promise<boolean> {
+  if (!parent) for await (const { model } of newestFirst(api, context)) if (model?.[0]?.role === 'assistant') return isCut(model[0]);
+  return false;
+}
+const cutAnswers = (notify: (message: string) => void): Extension => defineExtension({ name: 'koa.cut', hooks: [
+  hook(GenerationTask, { afterResponse: async (message, api, context) => {
+    if (message.stopReason !== 'length' || !message.content.some(({ type }) => type === 'toolCall')) return;
+    let count = 1;
+    for await (const entry of newestFirst(api, context)) {
+      const last = entry.model?.[0];
+      if (isInput(entry) || last?.role === 'assistant' && !isCut(last)) break;
+      if (last?.role === 'assistant') count++;
+    }
+    if (count >= CUT_LIMIT) return notify(`The model reached its output limit in a tool call ${count} times in a row, so the agent stopped.`);
+    message.stopReason = 'toolUse';
+    message.diagnostics = [...message.diagnostics ?? [], { type: CUT, timestamp: api.now() }];
+  } }),
+  hook(ToolTask, {
+    beforeTool: async (call, api, context) => await isCutCall(call, api, context) ? { block: CUT } : undefined,
+    // Also for a call that has no valid arguments or no tool.
+    afterTool: async (call, result, api, context) => !result.isError || !await isCutCall(call, api, context) ? undefined
+      : { ...result, output: [], diagnostics: [{ severity: 'error', code: 'blocked', message: `Tool call "${call.name}" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.` }] },
+  }),
+] });
 // An abort in a tool, or before the first stored text, leaves no mark in the entries.
 function unmarkedAbort(view: ConversationView): boolean {
   for (const entry of view.entries.toReversed()) {
@@ -77,12 +97,14 @@ export function inputOf(item: InboxItem): Input | undefined {
 
 // Holds the agent before its next model request or tool while a drain is open.
 function createGates() {
-  const drains = new Set<() => void>(), held = new Map<number, number | undefined>(), names = new Map<number, string>(), signals = new Map<number, AbortSignal>();
+  const drains = new Set<() => void>(), held = new Map<number, number | undefined>(), tools = new Map<number, { name: string; safe: boolean }>(), signals = new Map<number, AbortSignal>();
   let opened = Promise.withResolvers<void>(), graph: TaskGraph = { tasks: {} }, ended = false;
   const holds = () => {
     const safe = new Set(held.keys());
     for (const parent of held.values()) for (let id = parent; id !== undefined; id = graph.tasks[id]?.owner) safe.add(id);
-    return Object.values(graph.tasks).filter(({ id, state }) => state.status === 'running' && !safe.has(id)).map(({ id, kind }) => names.get(id) ?? kind);
+    // The next process runs a safe tool again. One without a call here is such a second run: durable does not ask for it.
+    const replays = ({ id, kind, state }: TaskGraph['tasks'][string]) => tools.get(id)?.safe ?? (kind === ToolTask.definition.name && 'phase' in state && state.phase === 'execute');
+    return Object.values(graph.tasks).filter(node => node.state.status === 'running' && !safe.has(node.id) && !replays(node)).map(({ id, kind }) => tools.get(id)?.name ?? kind);
   };
   const check = () => { if (drains.size && (ended || !holds().length)) for (const safe of drains) safe(); };
   const pass = async (id: number, parent: number | undefined, signal: AbortSignal | undefined) => {
@@ -99,11 +121,26 @@ function createGates() {
   return {
     extension: defineExtension({ name: 'koa.drain', hooks: [
       hook(GenerationTask, { beforeRequest: async (_request, api, { abortSignal }) => { await pass(api.taskId, undefined, abortSignal); return undefined; } }),
-      hook(ToolTask, { beforeTool: async (call, api, { abortSignal }) => { names.set(api.taskId, call.name); if (abortSignal) signals.set(api.taskId, abortSignal); await pass(api.taskId, call.parent?.taskId, abortSignal); return undefined; } }),
+      hook(ToolTask, { beforeTool: async (call, api, context) => {
+        const { abortSignal } = context, { tools: known } = await api.agent(context);
+        tools.set(api.taskId, { name: call.name, safe: known.find(({ name }) => name === call.name)?.replay === 'safe' });
+        if (abortSignal) signals.set(api.taskId, abortSignal);
+        await pass(api.taskId, call.parent?.taskId, abortSignal);
+        return undefined;
+      } }),
     ] }),
+    // A second run of a safe tool passes no hook.
+    watch: (extension: Extension): Extension => !extension.tools ? extension : { ...extension, tools: extension.tools.map(tool => ({
+      ...tool, execute(args, api, context) {
+        tools.set(api.taskId, { name: tool.name, safe: tool.replay === 'safe' });
+        if (context.abortSignal) signals.set(api.taskId, context.abortSignal);
+        return tool.execute(args, api, context);
+      },
+    })) },
     show(next: TaskGraph) {
       graph = next;
-      for (const id of names.keys()) if (!graph.tasks[id]) { names.delete(id); signals.delete(id); }
+      for (const id of tools.keys()) if (!graph.tasks[id]) tools.delete(id);
+      for (const id of signals.keys()) if (!graph.tasks[id]) signals.delete(id);
       check();
     },
     drain(): Drain {
@@ -125,7 +162,8 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
   const settings = sdk.settings({ agentDir, cwd: facts.cwd, trusted }), gates = createGates();
   const listeners = new Set<(event: SessionEvent) => void>();
   const live = liveEvents(sessionEntry);
-  let closing: Promise<void> | undefined, placeAll = false, idle = false, ready = false, stopped = false, withheld = false;
+  let closing: Promise<void> | undefined, placeAll = false, idle = false, ready = false, stopped = false, withheld = false, recovering: TaskId | undefined, resumed = false, ending = false, idleCompaction: TaskId | undefined;
+  const arriving = new Set<{ id: string }>();
 
   let session: Session;
   const bound = plugins.bind({ id: facts.id, cwd: facts.cwd, ...(facts.parent ? { parent: facts.parent } : {}), ui, session: () => session });
@@ -156,15 +194,16 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     memory = await plugins.memory?.({
       durable: await import('@earendil-works/pi-durable'), models, sessionId: facts.id, cwd: facts.cwd, model: () => session.model, notify: (message, level) => ui.notify(message, level),
       ledger: () => store.ledger(), since: entry => store.since(entry), entries: ids => store.entries(ids),
-      append: (...args) => session.append(...args), compact: (...args) => session.compact(...args), usage: () => session.usage(), working: () => session.working,
+      append: (...args) => session.append(...args), compact: (...args) => session.compact(...args), working: () => session.working,
+      async usage() { return { tokens: (await measure()).tokens, window: session.model?.contextWindow ?? 0 }; },
     });
     const { install, offer } = await codemodeInstaller({ registry, settings, sandbox: plan.sandbox });
     const prompt = await promptExtension({ settings, agentDir, cwd: facts.cwd, prompt: plan.prompt, context: files, models });
-    const tools = agentTools({ cwd: facts.cwd, settings, images: parts.images, routed: plan.routed });
-    for (const extension of [gates.extension, prompt, ...tools, ...plan.extensions, ...installed.flatMap(source => source.extensions), ...memory?.extensions ?? []]) install(extension);
+    const tools = agentTools({ cwd: facts.cwd, settings, images: await (images ??= createNodePhotonImages()), routed: plan.routed });
+    for (const extension of [cutAnswers(message => ui.notify(message, 'warning')), gates.extension, prompt, ...tools, ...plan.extensions, ...installed.flatMap(source => source.extensions), ...memory?.extensions ?? []]) install(gates.watch(extension));
     const offerScripts = () => offer(installed.some(({ codemode }) => codemode));
     offerScripts();
-    detach.push(...installed.map(source => source.onExtension(extension => { install(extension); offerScripts(); })));
+    detach.push(...installed.map(source => source.onExtension(extension => { install(gates.watch(extension)); offerScripts(); })));
 
     const emit = (events: readonly SessionEvent[]) => {
       for (const event of events) for (const listener of [...listeners]) {
@@ -172,11 +211,11 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       }
     };
     const harness = await Harness.open(store.storage, {
-      models, registry, env: ({ cwd }) => plan.env ?? new NodeExecutionEnv({ cwd: cwd ?? facts.cwd }),
+      models, registry, env: () => plan.env,
       settings: () => {
-        const { modelOverrides } = settings.getSettings().compaction ?? {}, provider = settings.getProviderRetrySettings(), quiet = settings.getHttpIdleTimeoutMs();
+        const { modelOverrides } = settings.getSettings().compaction ?? {}, provider = settings.getProviderRetrySettings(), quiet = settings.getHttpIdleTimeoutMs(), retry = settings.getRetrySettings();
         return {
-          retry: settings.getRetrySettings(), afterFailedRun: 'continue',
+          retry: recovering === undefined ? retry : { ...retry, enabled: true, maxRetries: Math.max(retry.maxRetries + 1, RECOVERIES), baseDelayMs: 0 }, afterFailedRun: 'continue',
           compaction: idle
             ? { enabled: true, reserveTokens: Number.MAX_SAFE_INTEGER, keepRecentTokens: settings.getCompactionKeepRecentTokens(session.model), backgroundTokens: 0 }
             : { ...settings.getCompactionSettings(), backgroundTokens: 0, ...(modelOverrides ? { modelOverrides } : {}) },
@@ -207,7 +246,10 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const deliver = (events: readonly SessionEvent[]) => {
       for (const event of events) if (event.type === 'agent_start' && withheld) withheld = false;
       else if (event.type === 'agent_settled' && goesOn()) { withheld = true; void pump().catch(error => { if (!closing) ui.notify(errorText(error), 'error'); }); }
-      else emit(event.type === 'entry' && event.entry.type === 'session_info' ? [event, { type: 'session_info_changed', name: event.entry.name }] : [event]);
+      else {
+        if (event.type === 'agent_settled') ending = false;
+        emit(event.type === 'entry' && event.entry.type === 'session_info' ? [event, { type: 'session_info_changed', name: event.entry.name }] : [event]);
+      }
     };
     const waiting: { at: number; done(): void; failed(error: unknown): void }[] = [];
     const begin = () => {
@@ -220,11 +262,16 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       for (let next = held[0]; next && next.newest <= indexed; next = held[0]) {
         held.shift();
         if (listeners.size) begin();
-        const before = current, level = thinking();
+        const before = current, level = thinking(), ran = doc.live().run !== undefined;
         current = next.view;
         shown++;
+        for (const input of arriving) if (doc.inbox().some(item => inputOf(item)?.id === input.id) || current.entries.some(entry => isInput(entry) && isRecord(entry.data) && entry.data.id === input.id)) arriving.delete(input);
+        if (idle) idleCompaction = doc.live().compactions?.[0]?.taskId ?? idleCompaction;
         if (doc.live().compactions?.length || !doc.live().run && before.docs[LiveDoc.definition.kind] !== current.docs[LiveDoc.definition.kind]) idle = false;
+        // The view that ends a run also has its last events.
+        ending = ran && !doc.live().run;
         if (begun) deliver(live.advance(current));
+        ending = false;
         if (thinking() !== level) emit([{ type: 'thinking_level_changed', level: thinking() }]);
         if (before.docs[InboxDoc.definition.kind] !== current.docs[InboxDoc.definition.kind]) emit([{ type: 'queue', inputs: queued() }]);
       }
@@ -250,8 +297,12 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       if (change.type === 'rows') indexed = Math.max(indexed, change.entry); else indexed = Math.max(indexed, held.at(-1)?.newest ?? 0);
       queueMicrotask(flush);
     });
+    const recovered = ({ docs }: ConversationView) => {
+      const state: LiveState = docs[LiveDoc.definition.kind] ?? {};
+      if (state.generation?.retry || state.run?.taskId !== recovering) recovering = undefined;
+    };
     const observation = await harness.observeConversation(root.id, {
-      advance(call) { if (call.kind === 'value') { held.push({ newest: newest(call.value), view: call.value }); received++; queueMicrotask(flush); } },
+      advance(call) { if (call.kind === 'value') { recovered(call.value); held.push({ newest: newest(call.value), view: call.value }); received++; queueMicrotask(flush); } },
       end() { queueMicrotask(release); },
     }, context);
     current = observation.value;
@@ -266,6 +317,9 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       agent: () => { const value: { model?: { provider: string; modelId: string }; thinkingLevel?: string } = current.docs[AgentDoc.definition.kind] ?? {}; return value; },
       inbox: () => { const value: { items?: InboxItem[] } = current.docs[InboxDoc.definition.kind] ?? {}; return value.items ?? []; },
     };
+    // Only these phases charge the attempt, and a close leaves no restart count.
+    const cutRun = (await harness.inspect(context)).tasks.find(({ record }) => record.id === doc.live().run?.taskId)?.record;
+    if (cutRun?.restarts && 'checkpoint' in cutRun.state && isRecord(cutRun.state.checkpoint) && ['request', 'poll'].includes(String(cutRun.state.checkpoint.phase))) recovering = cutRun.id;
     const queued = (): Input[] => doc.inbox().flatMap(item => inputOf(item) ?? []);
     const model = () => { const ref = doc.agent().model; return ref && models.getModel(ref.provider, ref.modelId); };
     const thinking = (): ModelThinkingLevel => { const level = doc.agent().thinkingLevel; return isThinking(level) ? level : 'off'; };
@@ -274,11 +328,11 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await settled();
     };
 
-    const cut = () => !stopped && !closing && !doc.live().run && !doc.live().runFailure ? cutAnswers(current) : 0;
+    // The request fits without the compaction of an idle session.
+    const uncompacted = () => !stopped && !closing && !doc.live().run && !!doc.live().runFailure && idleCompaction !== undefined && doc.live().compactionFailure?.taskId === idleCompaction;
     const goesOn = () => {
-      const count = cut();
-      if (count >= CUT_LIMIT) ui.notify(`The model reached its output limit in a tool call ${count} times in a row, so the agent stopped.`, 'warning');
-      return count > 0 && count < CUT_LIMIT;
+      if (uncompacted()) ui.notify(`The session was not compacted: ${doc.live().compactionFailure?.error}`, 'warning');
+      return uncompacted();
     };
     // Marks an abort and places what append() left in the queue: durable does this only at the next run.
     const settle = async () => {
@@ -289,10 +343,16 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         again = await harness.commit(async tx => {
           if (await tx.latestEntryId(root.id) !== current.entries.at(-1)?.id) return true;
           const { items } = await tx.doc(InboxDoc, root.id);
+          let head = (await tx.latestHeadMarker(root.id))?.head ?? 0;
           if ((await tx.doc(LiveDoc, root.id)).run) return false;
           if (marks) await tx.appendEntry(root.id, { kind: 'koa.aborted', data: { at: Date.now() } });
-          for (const item of doc.inbox()) if (item.mode === 'write' && item.entry.head === undefined && isDraft(item.entry) && items.some(({ id }) => id === item.id)) {
-            tx.placeSubmission(item.id, (await tx.appendEntry(root.id, item.entry)).id);
+          for (const item of doc.inbox()) if (item.mode === 'write' && isDraft(item.entry) && items.some(({ id }) => id === item.id)) {
+            const target = typeof item.entry.head === 'number' ? item.entry.head : undefined;
+            if (target !== undefined && target < head) tx.settleSubmission(item.id, { status: 'unanswered', reason: 'stale' });
+            else {
+              tx.placeSubmission(item.id, (await tx.appendEntry(root.id, item.entry)).id);
+              head = target ?? head;
+            }
             items.splice(items.findIndex(({ id }) => id === item.id), 1);
           }
           return false;
@@ -301,27 +361,35 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await settled();
     };
     open.settle = settle;
-    // An idle agent goes on with its queue, or with an answer that was cut, in one run.
+    // An idle agent goes on with its queue, or without a compaction that failed, in one run.
     const pump = async () => {
       await settle();
       await harness.commit(async tx => {
-        const { items } = await tx.doc(InboxDoc, root.id), count = cut(), goes = count > 0 && count < CUT_LIMIT;
-        if (closing || !goes && !items.some(item => item.mode !== 'write')) return;
+        const { items } = await tx.doc(InboxDoc, root.id);
+        if (closing || !uncompacted() && !items.some(item => item.mode !== 'write')) return;
         placeAll = true;
         try { await root.admit(tx, { type: 'continue' }); }
         catch (error) { if (!(error instanceof ConversationBusy)) throw error; return; }
         finally { placeAll = false; }
-        const answer = goes ? current.entries.findLast(({ model }) => model?.[0]?.role === 'assistant')?.model?.[0] : undefined;
-        if (answer?.role === 'assistant') for (const block of answer.content) if (block.type === 'toolCall') {
-          await tx.appendEntry(ToolResultEntry, root.id, { data: { diagnostics: [] }, model: [{ role: 'toolResult', toolCallId: block.id, toolName: block.name, isError: true, timestamp: Date.now(),
-            content: [{ type: 'text', text: `Tool call "${block.name}" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.` }] }] });
-        }
+        idleCompaction = undefined;
       }, context);
       await settled();
       if (withheld && !doc.live().run) { withheld = false; emit([{ type: 'agent_settled', aborted: stopped }]); }
     };
-    const write = async (draft: EntryDraft) => {
-      const { entry, status } = await (await root.submit({ type: 'write', entry: draft }, context)).wait(context);
+    const add = async (drafts: readonly EntryDraft[]) => {
+      const ids = await harness.commit(async tx => {
+        const ids: number[] = [];
+        for (const draft of drafts) ids.push((await tx.appendEntry(root.id, draft)).id);
+        return ids;
+      }, context);
+      await settled();
+      return ids;
+    };
+    // Only text for the model must wait for the next step of a run; durable's write also starts the scheduler.
+    const write = async (draft: EntryDraft, requestId?: string) => {
+      const [added] = requestId !== undefined || draft.model && (resumed || doc.live().run) ? [] : await add([draft]);
+      if (added !== undefined) return added;
+      const { entry, status } = await (await root.submit({ type: 'write', entry: draft, ...(requestId === undefined ? {} : { requestId }) }, context)).wait(context);
       if (entry === undefined) throw Error(`The entry ${draft.kind} is ${status}`);
       await settled();
       return entry;
@@ -384,27 +452,22 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
 
     session = {
       store, harness, models, commands: [...bound.commands, ...memory?.commands ?? []], prompts: files.templates, skills: files.skills,
-      get working() { return withheld || doc.live().run !== undefined; },
+      // From the call of submit(), over the time that its entry is held for the index, to agent_settled.
+      get working() { return arriving.size > 0 || ending || withheld || doc.live().run !== undefined || doc.inbox().some(item => item.mode !== 'write'); },
       get queued() { return queued(); },
       get model() { return model(); },
       get thinking() { return thinking(); },
       get levels() { const at = model(); return at ? getSupportedThinkingLevels(at) : [...THINKING]; },
       submit(input) {
-        const done = admitting.then(() => admit(input));
+        const arrival = { id: input.id };
+        arriving.add(arrival);
+        const done = admitting.then(() => admit(input)).finally(() => { arriving.delete(arrival); });
         admitting = done.catch(() => {});
         return done;
       },
-      async commit(edits) {
-        const ids = await harness.commit(async tx => {
-          const at = Date.now(), ids: number[] = [];
-          for (const { type, data } of edits) ids.push((await tx.appendEntry(root.id, customDraft(type, data, at))).id);
-          return ids;
-        }, context);
-        await settled();
-        return ids;
-      },
+      commit(edits) { const at = Date.now(); return add(edits.map(({ type, data }) => customDraft(type, data, at))); },
       append: (customType, data, content, display = true) => write(content === undefined ? customDraft(customType, data, Date.now()) : messageDraft({ customType, content, display, ...(data === null ? {} : { details: data }) }, Date.now())),
-      recordCommand: ({ topic, sendId, ...message }) => write(bashDraft(message, { ...(topic === undefined ? {} : { topic }), ...(sendId === undefined ? {} : { sendId }) })),
+      recordCommand: ({ id, topic, sendId, ...message }) => write(bashDraft(message, { ...(topic === undefined ? {} : { topic }), ...(sendId === undefined ? {} : { sendId }) }), `bang:${id}`),
       async withdraw(ids) {
         const found = await harness.commit(async tx => {
           const doc = await tx.doc(InboxDoc, root.id), found: Input[] = [];
@@ -460,7 +523,6 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         } finally { if (!closing) await pump(); }
       },
       async usage(): Promise<Usage> {
-        await (counting = counting.catch(() => {}).then(count));
         const { tokens } = await measure(), { models: byModel, tools } = await harness.usage(context);
         const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
         let cost = 0;
@@ -468,7 +530,17 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
           for (const key of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) { total[key] += usage[key]; total.total += usage[key]; }
           cost += usage.cost.total;
         }
-        return { tokens, window: model()?.contextWindow ?? 0, cost, total, messages: { ...counts } };
+        return { tokens, window: model()?.contextWindow ?? 0, cost, total };
+      },
+      async counts() {
+        await (counting = counting.catch(() => {}).then(count));
+        return { ...counts };
+      },
+      resume() {
+        if (resumed) return;
+        resumed = true;
+        harness.resume();
+        void pump().catch(error => { if (!failure && !closing) ui.notify(errorText(error), 'error'); });
       },
       drain: gates.drain,
       close: reason => closing ??= shut(reason, ABORTS[reason]),
@@ -494,7 +566,6 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       if (ref?.provider !== next.provider || ref.modelId !== next.id || clampThinkingLevel(next, level) !== thinking()) await configure(next, level);
     }
     await bound.start(plan.reason);
-    await pump();
     return session;
   }
 }

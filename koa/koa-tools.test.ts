@@ -197,7 +197,13 @@ test('scripts reach the offered tools, and codemode is offered only for MCP serv
 
 test('a runtime brings its own search tools, offered as on the host', async t => {
   const routed = [defineExtension({ name: 'koa.runtime', tools: ['grep', 'ls'].map(name => ({ name, description: `Remote ${name}`, parameters: { type: 'object' }, execute: async () => ({}) })) })];
-  const [request] = await onDurable(t, await place(t), { defaultTools: ['+ls', '+find'] }, [], { routed });
+  const [request] = await onDurable(t, await place(t), { defaultTools: ['+ls'] }, [], { routed });
   assert.deepEqual(offered(request).flatMap(({ name, description }) => ['grep', 'find', 'ls'].includes(name) ? [description] : []), ['Remote ls']);
   assert.match(sections(request).find(([key]) => key === 'tools')?.[1] ?? '', /- ls: List directory contents/);
+});
+
+for (const [name, routed] of [['no routed extension', []], ['a routed extension with only a hook', [defineExtension({ name: 'koa.refused', hooks: [] })]]] satisfies [string, Extension[]][]) test(`the host keeps its search tools: ${name}`, async t => {
+  const at = await place(t, { 'work/a.txt': 'one' }), requests = await onDurable(t, at, { defaultTools: ['+grep', '+find', '+ls'] }, [{ name: 'ls', arguments: {} }], { routed });
+  assert.deepEqual(offered(requests[0]).flatMap(({ name }) => ['grep', 'find', 'ls'].includes(name) ? [name] : []).toSorted(), ['find', 'grep', 'ls']);
+  assert.equal(contentText(results(requests[1])[0]?.content ?? ''), 'a.txt');
 });

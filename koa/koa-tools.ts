@@ -53,9 +53,9 @@ function withoutImages<M extends Message>(message: M): M {
   return { ...message, content: content.filter((block, at) => !isBlocked(block) || !isBlocked(content[at - 1])) };
 }
 
-export function agentTools({ cwd, settings, images, routed }: {
+export function agentTools({ cwd, settings, images, routed = [] }: {
   cwd: string; settings: SettingsManager; images: ImageProcessor;
-  routed?: readonly Extension[] | undefined;            // of OpenEnv: its grep, find and ls replace the ones of the host
+  routed?: readonly Extension[] | undefined;            // of OpenEnv: a tool of it replaces the host's search tool of that name
 }): Extension[] {
   const active = new Set(activeTools(settings));
   const processor: ImageProcessor = {
@@ -68,10 +68,10 @@ export function agentTools({ cwd, settings, images, routed }: {
   const searching = (tools: readonly ToolRegistration[]) => tools.flatMap(tool => { const definition = search[tool.name]; return !definition ? [tool] : active.has(tool.name) ? [prompted(tool, definition)] : []; });
   return [
     defineExtension({
-      name: 'koa.tools', tools: [...own.filter(({ name }) => active.has(name)), ...routed ? [] : searching(searchTools(cwd))],
+      name: 'koa.tools', tools: [...own.filter(({ name }) => active.has(name)), ...searching(searchTools(cwd).filter(({ name }) => !routed.some(({ tools }) => tools?.some(tool => tool.name === name))))],
       hooks: [hook(GenerationTask, { beforeRequest: ({ messages }) => settings.getBlockImages() ? { messages: messages.map(withoutImages) } : undefined })],
     }),
-    ...(routed ?? []).map(extension => ({ ...extension, tools: searching(extension.tools ?? []) })),
+    ...routed.map(extension => ({ ...extension, tools: searching(extension.tools ?? []) })),
     createFitImagesExtension(processor),
   ];
 }
