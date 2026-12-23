@@ -20,8 +20,8 @@ const DEADLINE_MS = 5000;
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 const AWKWARD = `it's "a" $HOME new\nline`;
 
-async function until(what: string, ready: () => boolean): Promise<void> {
-  const deadline = Date.now() + DEADLINE_MS;
+async function until(what: string, ready: () => boolean, ms = DEADLINE_MS): Promise<void> {
+  const deadline = Date.now() + ms;
   while (!ready()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -164,7 +164,7 @@ function fakeSite(name: string) {
     holdExecs() {
       rmSync(gate);
       rmSync(`${gate}.waiting`, { force: true });
-      return { waiting: () => until('an exec at its gate', () => existsSync(`${gate}.waiting`)), release: () => writeFileSync(gate, '') };
+      return { waiting: (ms?: number) => until('an exec at its gate', () => existsSync(`${gate}.waiting`), ms), release: () => writeFileSync(gate, '') };
     },
   });
 }
@@ -745,7 +745,8 @@ test('an abort between two stages of a write leaves the old file whole and no te
       return { writing: work, gate: site.holdExecs() };
     });
     try {
-      await gate.waiting();
+      // The first stage goes through the debug build of the fake: 3 s to 5 s on a Mac at work.
+      await gate.waiting(30_000);
       stop.abort();
       assert.equal(failure(await within('the write', writing)), 'aborted');
     } finally { gate.release(); }
