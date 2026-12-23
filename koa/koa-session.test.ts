@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type AssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai';
@@ -12,7 +12,8 @@ import { obj, str } from '@earendil-works/pi-schema';
 import type { MemoryHost, Session, SessionEvent, Store } from './koa-contract.ts';
 import { bare, gate, notice, prompt, sessionFixture, viewOf, type FixtureOptions } from './koa-session-fixture.ts';
 import { ownSettingsPath } from './koa-sdk.ts';
-import { startRun } from './koa-job-run.ts';
+import { attachRun, startRun } from './koa-job-run.ts';
+import { endRuns } from './koa-run-fixture.ts';
 import { importSession } from './koa-import.ts';
 import { isClosing } from './koa-session.ts';
 import { copyFile, Self } from './koa-store.ts';
@@ -642,6 +643,30 @@ for (const [at, ids] of Object.entries(EXITS)) {
     if (at === 'unsafe') { assert.equal(results.length, 1); assert.doesNotMatch(results[0] ?? '', /again/); }
   });
 }
+
+// away: the command ends while no process is there. unstored: the exit comes after its end and before its result is stored.
+for (const at of ['away', 'unstored']) test(`a command of bash runs once and gives its output after an exit: ${at}`, async t => {
+  const { entriesOf, eventually, open, treeFixture } = await import('./koa-tree-fixture.ts');
+  const dir = await realpath(await mkdtemp('/tmp/koa-session-exit-')), gate = join(dir, 'gate'), command = `echo run >> '${dir}/ran'; echo before; cat '${gate}'`, asked: string[][] = [];
+  t.after(() => endRuns(dir));
+  const { start, said } = await treeFixture(t, { dir, answer: ({ role, text }) => { asked.push([role, text]); return 'done'; } });
+  execFileSync('mkfifo', [gate]);
+  const code = await new Promise(resolve => { execFile(process.execPath, ['--experimental-import-text', join(import.meta.dirname, 'testdata/bash-exit.ts'), dir, at, command], error => resolve(error?.code ?? 0)); });
+  assert.equal(code, 9);
+  if (at === 'away') {
+    await writeFile(gate, 'after\n');
+    const socket = (await readdir(dir, { recursive: true })).find(file => basename(file) === 'socket');
+    assert.ok(socket);
+    const run = await attachRun(join(dir, dirname(socket)));
+    assert.deepEqual(await run?.ended, { type: 'exit', code: 0 });
+    run?.detach();
+  }
+  const { tree } = await start();
+  await eventually(() => asked.length && !open(tree.root).working, 'the answer');
+  const messages = (await entriesOf(tree.root)).flatMap(entry => entry.type === 'message' && entry.message.role !== 'system' ? [entry.message] : []);
+  assert.deepEqual(messages.map(message => [message.role, 'content' in message && contentText(message.content), message.role === 'toolResult' && message.isError]), [['user', 'go', false], ['assistant', '', false], ['toolResult', 'before\nafter\n', false], ['assistant', 'done', false]]);
+  assert.deepEqual([asked, said, await readFile(join(dir, 'ran'), 'utf8')], [[['toolResult', 'before\nafter\n']], [], 'run\n']);
+});
 
 test('a steer comes after the running tools and a follow-up after the answer', async t => {
   const started = signalled(), finish = signalled(), requests: string[][] = [];
