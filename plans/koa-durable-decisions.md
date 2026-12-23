@@ -317,8 +317,7 @@ must be in its place before the first start:
     cp -n ~/Workspace/kido-durable/plans/koa-durable-settings.json ~/.pi/agent/koa-durable/settings.json
 
 `-n` keeps a file that is already there, because koa also stores your
-changed defaults in it. `/tmp` can be emptied by a restart of the Mac;
-the plan has the same text ("Program, install and import").
+changed defaults in it.
 
 **At the merge,** when the new koa replaces today's, two packages:
 
