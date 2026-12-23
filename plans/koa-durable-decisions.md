@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:14.
+Last change: 2026-12-23, 02:16.
 
 ## Your decisions
 
@@ -225,10 +225,19 @@ Your own waiting prompts go back to the editor, as today.
 
 Nothing waits for your answer today.
 
-**Before a release with Homebrew:** `brew cleanup` can remove an old
-version of koa while a host of that version still runs. The host loads
-some of its files late, so it can then fail. This needs a decision
-before the first release, not for the trial.
+## Before a release
+
+None of this matters for the trial.
+
+- **Decide: the name of the program.** It is `koa-durable` now. To call it
+  `koa` again is one line in `koa/package.json`. But then the old
+  directory `share/koa` of an installed koa must move away once, because
+  the new koa puts a link in its place.
+- **Decide: old versions under Homebrew.** `brew cleanup` can remove an
+  old version of koa while a host of that version still runs. The host
+  loads some of its files late, so it can then fail.
+- **To build: the release script.** `scripts/release.sh` knows only
+  `koa`. It must also ship `share/koa-durable-builds` and the link to it.
 
 ## What you must do
 
