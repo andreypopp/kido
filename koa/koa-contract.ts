@@ -101,7 +101,10 @@ export type OpenSession = (plan: {
   store: Store; models: ModelRuntime; plugins: Plugins; extensions: Extension[]; installed?: Installed[]; model?: string; root: boolean;
   agentDir: string; trusted: boolean; ui: Dialogs; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
   env: ExecutionEnv; routed?: Extension[];             // of OpenEnv
-  prompt: { guidelines: string[]; sections?: Record<string, string>; contextFiles?: { path: string; content: string }[]; cwd?: string };
+  prompt: {
+    guidelines: string[]; sections?: Record<string, string>; contextFiles?: { path: string; content: string }[]; cwd?: string;
+    context?(signal: AbortSignal): Promise<{ contextFiles: { path: string; content: string }[]; cwd: string } | undefined>;   // of a runtime: asked before the first model request, not at the open; a result is kept, undefined or a throw is asked again at the next request
+  };
 }) => Promise<Session>;                                 // then subscribe(), then session.resume(), when all agents of the tree are open; never harness.resume()
 
 // Context files, skills, templates, trust: koa/koa-context.ts
