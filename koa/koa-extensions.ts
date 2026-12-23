@@ -1,5 +1,6 @@
-import { mkdtempSync, readFileSync, existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import timers from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -11,7 +12,7 @@ import { CompactionEntry, CompactionTask, defineExtension, ConversationBusy, Gen
 import { createRuns } from './koa-bridge.ts';
 import type { Bound, CloseReason, Command, Dialogs, HostActions, LoadPlugins, Memory, PluginMessage, Plugins, Problem, Session, SessionEvent } from './koa-contract.ts';
 import { agentRequests, registerRouter, routerKey } from './koa-requests.ts';
-import { loadSdk, type Sdk } from './koa-sdk.ts';
+import { loadSdk, programName, type Sdk } from './koa-sdk.ts';
 import { isKoaType, sessionEntry } from './koa-store.ts';
 import { contentText, errorText, isRecord, mintId } from './text.ts';
 
@@ -120,21 +121,25 @@ function guarded<T extends object>(target: object, missing: (name: string) => vo
 }
 
 // Only pi's loader has the jiti with pi's aliases, and it calls each default export as a factory.
-async function importWithPi(sdk: Sdk, path: string): Promise<unknown> {
-  const directory = mkdtempSync(join(tmpdir(), 'koa-import-'));
-  try {
-    const file = join(directory, 'import.ts'), bus = sdk.pi.createEventBus();
-    writeFileSync(file, `import value from ${JSON.stringify(realpathSync(path))};\nexport default pi => pi.events.emit('value', value);\n`);
-    let value: unknown;
-    bus.on('value', imported => { value = imported; });
-    const { errors: [failed] } = await sdk.loader.loadExtensions([file], directory, bus);
-    if (failed) throw new Error(failed.error);
-    return value;
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+// jiti caches by path and text. A file that stays keeps its cache, and jiti then does not load babel.
+async function importWithPi(sdk: Sdk, path: string, agentDir: string): Promise<unknown> {
+  const text = `import value from ${JSON.stringify(realpathSync(path))};\nexport default pi => pi.events.emit('value', value);\n`;
+  const directory = join(agentDir, programName, 'import'), file = join(directory, `${createHash('sha256').update(text).digest('hex')}.ts`), bus = sdk.pi.createEventBus();
+  if (!existsSync(file)) {
+    mkdirSync(directory, { recursive: true });
+    const partial = `${file}.${mintId()}`;
+    writeFileSync(partial, text);
+    renameSync(partial, file);
+  }
+  let value: unknown;
+  bus.on('value', imported => { value = imported; });
+  const { errors: [failed] } = await sdk.loader.loadExtensions([file], directory, bus);
+  if (failed) throw new Error(failed.error);
+  return value;
 }
 
-function importDefault(sdk: Sdk, path: string): Promise<unknown> {
-  const pending = imports.get(path) ?? importWithPi(sdk, path);
+function importDefault(sdk: Sdk, path: string, agentDir: string): Promise<unknown> {
+  const pending = imports.get(path) ?? importWithPi(sdk, path, agentDir);
   imports.set(path, pending);
   return pending;
 }
@@ -158,7 +163,7 @@ async function providerActions(sdk: Sdk, providers: Set<string>): Promise<Pick<E
   };
 }
 
-async function loadSource(sdk: Sdk, path: string, cwd: string, builtIn?: ExtensionFactory): Promise<Source | Problem> {
+async function loadSource(sdk: Sdk, path: string, { agentDir, cwd }: Pick<Parameters<LoadPlugins>[0], 'agentDir' | 'cwd'>, builtIn?: ExtensionFactory): Promise<Source | Problem> {
   const name = nameOf(path), bus = sdk.pi.createEventBus(), channels = new Set<string>(), providers = new Set<string>(), virtual = new Set<string>();
   const runtime = sdk.loader.createExtensionRuntime(), models = await sdk.modelRuntime();
   try {
@@ -168,7 +173,7 @@ async function loadSource(sdk: Sdk, path: string, cwd: string, builtIn?: Extensi
       registerVirtualModel(definition) { registerRouter(models, definition); virtual.add(routerKey(definition.provider, definition.id)); },
       unregisterVirtualModel(provider, id) { models.unregisterVirtualModel(provider, id); virtual.delete(routerKey(provider, id)); },
     } satisfies Partial<ExtensionRuntime>);
-    const factory = builtIn ?? await importDefault(sdk, path);
+    const factory = builtIn ?? await importDefault(sdk, path, agentDir);
     if (!isFunction<ExtensionFactory>(factory)) throw new Error('The file has no default export that is a function.');
     const template = await sdk.loader.loadExtensionFromFactory(factory, cwd, {
       emit: bus.emit,
@@ -208,7 +213,7 @@ async function loadSources(sdk: Sdk, plan: Parameters<LoadPlugins>[0]): Promise<
   }
   const loaded: Source[] = [];
   for (const path of paths) {
-    const pending = sources.get(path) ?? loadSource(sdk, path, cwd, path === 'builtin:llama.cpp' && isRecord(llama) && isFunction<ExtensionFactory>(llama.factory) ? llama.factory : undefined);
+    const pending = sources.get(path) ?? loadSource(sdk, path, plan, path === 'builtin:llama.cpp' && isRecord(llama) && isFunction<ExtensionFactory>(llama.factory) ? llama.factory : undefined);
     sources.set(path, pending);
     const source = await pending;
     if ('template' in source) { loaded.push(source); problems.push(...source.problems); } else problems.push(source);
@@ -248,7 +253,7 @@ export async function loadPlugins(plan: Parameters<LoadPlugins>[0]): Promise<Plu
   let memory: Memory | undefined;
   for (const path of durable) {
     try {
-      const value = await importDefault(sdk, path);
+      const value = await importDefault(sdk, path, plan.agentDir);
       if (!isFunction<Memory>(value)) throw new Error('The file has no default export that is a function.');
       memory ??= value;
     } catch (error) { problems.push({ path, message: `${nameOf(path)}: ${errorText(error)}` }); }

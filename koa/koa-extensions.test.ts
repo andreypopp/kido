@@ -1,5 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import timers from 'node:timers/promises';
@@ -413,6 +414,29 @@ test('what durable cannot take from a tool gives a notice, and the plugins share
   ]);
   assert.deepEqual(agent.bound.extensions[0]?.namespaces, []);
   await agent.close('quit');
+});
+
+test('a new process loads the plugins from the cache of jiti, and a changed plugin with its new text', () => {
+  const one = (text: string) => `export default pi => { pi.registerCommand(${JSON.stringify(text)}, { handler: async () => {} }); };`;
+  const dir = agentDir({ 'extensions/one.ts': one('first'), 'tmp/keep': '' }), temporary = join(dir, 'tmp');
+  const run = () => {
+    const script = `const { loadPlugins } = await import(${JSON.stringify(new URL('./koa-extensions.ts', import.meta.url).href)});
+      const { problems, bind } = await loadPlugins({ agentDir: ${JSON.stringify(dir)}, cwd: ${JSON.stringify(dir)}, trusted: false });
+      const session = () => { throw Error('no session'); }, ui = new Proxy({}, { get: () => () => {} });
+      console.log(JSON.stringify([problems, bind({ id: 'a', cwd: ${JSON.stringify(dir)}, ui, session }).commands.map(({ name }) => name)]));
+      process.exit(0);`;
+    const answer: unknown = JSON.parse(execFileSync(process.execPath, ['--experimental-import-text', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 20_000, env: { ...process.env, TMPDIR: temporary, PI_CODING_AGENT_DIR: dir } }));
+    return { answer, stubs: readdirSync(join(dir, 'koa-durable/import')), cached: readdirSync(join(temporary, 'jiti')).toSorted() };
+  };
+  const first = run();
+  assert.deepEqual(first.answer, [[], ['first', 'llama']]);
+  assert.equal(first.stubs.length, 1);
+  assert.equal(first.cached.length, 2);
+  assert.deepEqual(run(), first);
+  writeFileSync(join(dir, 'extensions/one.ts'), one('second'));
+  const changed = run();
+  assert.deepEqual(changed.answer, [[], ['second', 'llama']]);
+  assert.deepEqual(changed.stubs, first.stubs);
 });
 
 test('a tool that is off at first says so and is not deferred', async () => {
