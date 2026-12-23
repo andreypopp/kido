@@ -29,14 +29,6 @@ type TopicMark = { type: 'waiting' } | { type: 'queued' } | { type: 'unread'; co
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const dayAndMonth = (date: Date) => date.getDate() + ' ' + months[date.getMonth()];
 export const localDay = (at: number) => { const date = new Date(at); return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime(); };
-export function topicActivityOrder<T>(rows: readonly T[], timestamp: (row: T) => number | undefined, now = new Date()): T[] {
-  const today = localDay(now.getTime());
-  return rows.map(row => ({ row, at: timestamp(row) })).sort((a, b) => {
-    const day = Number(localDay(b.at ?? today) === today) - Number(localDay(a.at ?? today) === today);
-    return day || (a.at === undefined ? Number(b.at !== undefined) : b.at === undefined ? -1 : b.at - a.at);
-  }).map(({ row }) => row);
-}
-const topicDay = (row: TopicRow, now: Date) => row.type === 'listed' && !row.archived ? localDay(row.at ?? now.getTime()) : undefined;
 export function dateLabel(at: number | undefined, now: Date): string | undefined {
   if (at === undefined) return;
   const day = localDay(at);
@@ -55,11 +47,14 @@ export function topicMark(row: TopicRow, now: Date): TopicMark | undefined {
   const today = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
   return { type: 'time', text: today || !row.archived ? String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0') : dayAndMonth(at) };
 }
-export function compareTopicDays(a: number, b: number, today: number): number {
+type OrderTopic = { type: 'provisional'; id: string } | { type?: 'listed'; id: string; archived: boolean; at?: number };
+type TopicSlot = { id: string; kind: 'provisional' | 'live' | 'archived'; day?: number; at?: number };
+const newestFirst = (a: TopicSlot, b: TopicSlot) => a.at === undefined ? Number(b.at !== undefined) : b.at === undefined ? -1 : b.at - a.at;
+function compareTopicDays(a: number, b: number, today: number): number {
   return Number(b === today) - Number(a === today) || b - a;
 }
-export function joinTopicDays<T extends { day?: number; at?: number }>(held: readonly T[], joining: readonly T[], restored: (entry: T) => boolean, now: Date): T[] {
-  const ordered = [...held], today = localDay(now.getTime());
+function joinTopicDays(held: readonly TopicSlot[], joining: readonly TopicSlot[], restored: (slot: TopicSlot) => boolean, today: number): TopicSlot[] {
+  const ordered = [...held];
   for (const entry of [...joining.filter(restored), ...joining.filter(entry => !restored(entry))]) {
     const { day, at } = entry;
     if (day === undefined) continue;
@@ -77,46 +72,54 @@ export function joinTopicDays<T extends { day?: number; at?: number }>(held: rea
   return ordered;
 }
 type OrderedTopic = { row: TopicRow; day?: number; at?: number };
-export function createTopicOrder() {
-  let ordered: readonly OrderedTopic[] = [], shown: readonly OrderedTopic[] = [], previousDay: number | undefined;
-  let folded: ReadonlySet<string> | undefined, open = false;
+export function createTopicOrder(released?: () => void) {
+  let ordered: readonly TopicSlot[] = [], liveIds: readonly string[] = [], shown: readonly OrderedTopic[] = [], previousDay: number | undefined;
+  let folded: ReadonlySet<string> | undefined, open = false, attended = true;
   const holds = new Set<object>(), listeners = new Set<() => void>();
+  const held = () => attended && holds.size > 0;
+  const change = (apply: () => void) => { const before = held(); apply(); if (before && !held()) released?.(); };
+  function take(topics: readonly OrderTopic[], now: Date) {
+    const today = localDay(now.getTime()), rolled = previousDay !== undefined && previousDay !== today;
+    previousDay = today;
+    const prior = new Map(held() ? ordered.map(slot => [slot.id, slot]) : []);
+    const restored = ({ id }: TopicSlot) => prior.get(id)?.kind === 'archived';
+    const remaining = new Map<string, TopicSlot>();
+    for (const topic of topics) {
+      const { id } = topic, old = prior.get(id), at = topic.type === 'provisional' ? undefined : topic.at;
+      const kind = topic.type === 'provisional' ? 'provisional' : topic.archived ? 'archived' : 'live';
+      const day = kind === 'live' ? localDay(at ?? now.getTime()) : undefined, joins = kind === 'live' && old?.kind !== 'live';
+      remaining.set(id, old && !rolled && day !== old.day && !joins ? { ...old, kind } : { id, kind, day, at });
+    }
+    const known = [...prior.values()].flatMap(old => {
+      const slot = remaining.get(old.id);
+      if (!slot || slot.kind === 'live' && restored(slot)) return [];
+      remaining.delete(old.id);
+      return [slot];
+    });
+    if (rolled) known.sort((a, b) => {
+      if (a.kind === 'provisional' || b.kind === 'provisional') return Number(b.kind === 'provisional') - Number(a.kind === 'provisional');
+      if (a.day === undefined || b.day === undefined) return Number(a.day === undefined) - Number(b.day === undefined);
+      return compareTopicDays(a.day, b.day, today);
+    });
+    const added = [...remaining.values()], of = (kind: TopicSlot['kind']) => added.filter(slot => slot.kind === kind);
+    const live = of('live').sort((a, b) => Number(b.day === today) - Number(a.day === today) || newestFirst(a, b));
+    const end = known.findLastIndex(slot => slot.day !== undefined || slot.kind === 'provisional') + 1;
+    ordered = [...of('provisional'), ...(held() ? joinTopicDays(known.slice(0, end), live, restored, today) : live),
+      ...known.slice(end), ...of('archived').sort(newestFirst)];
+    return ordered;
+  }
   return {
-    hold(owner: object, active: boolean) { if (active) holds.add(owner); else holds.delete(owner); },
-    rows(rows: readonly TopicRow[], current?: string, marked?: string, editing?: string, now = new Date(), liveOrder?: readonly string[]) {
-      const held = holds.size > 0 || liveOrder !== undefined;
-      const today = localDay(now.getTime()), rolled = previousDay !== undefined && previousDay !== today;
-      previousDay = today;
-      const prior = held ? new Map(ordered.map(entry => [entry.row.id, entry])) : undefined;
-      const restored = (id: string) => {
-        const old = prior?.get(id)?.row;
-        return old?.type === 'listed' && old.archived;
-      };
-      const entries = new Map<string, OrderedTopic>();
-      for (const row of rows) {
-        const day = topicDay(row, now), old = prior?.get(row.id), at = row.type === 'listed' ? row.at : undefined;
-        const joins = day !== undefined && (old?.row.type === 'provisional' || restored(row.id));
-        entries.set(row.id, old && !rolled && day !== old.day && !joins ? { ...old, row } : { row, day, at });
-      }
-      const remaining = new Map(entries);
-      const known = (liveOrder ?? (held ? ordered.map(entry => entry.row.id) : [])).flatMap(id => {
-        const entry = remaining.get(id);
-        if (!entry || liveOrder === undefined && entry.day !== undefined && entry.row.type === 'listed' && !entry.row.archived && restored(id)) return [];
-        remaining.delete(id);
-        return [entry];
-      });
-      if (rolled) known.sort((a, b) => {
-        if (a.row.type === 'provisional' || b.row.type === 'provisional') return Number(b.row.type === 'provisional') - Number(a.row.type === 'provisional');
-        if (a.day === undefined || b.day === undefined) return Number(a.day === undefined) - Number(b.day === undefined);
-        return compareTopicDays(a.day, b.day, today);
-      });
-      const added = [...remaining.values()];
-      const live = topicActivityOrder(added.filter(({ row }) => row.type === 'listed' && !row.archived), entry => entry.at, now);
-      const end = known.findLastIndex(entry => entry.day !== undefined || entry.row.type === 'provisional') + 1;
-      ordered = [...added.filter(({ row }) => row.type === 'provisional'),
-        ...(held ? joinTopicDays(known.slice(0, end), live, entry => restored(entry.row.id), now) : live),
-        ...known.slice(end), ...added.filter(({ row }) => row.type === 'listed' && row.archived)];
-      const keep = holds.size ? folded : undefined;
+    hold(owner: object, active: boolean) { change(() => { if (active) holds.add(owner); else holds.delete(owner); }); },
+    attend(next: boolean) { change(() => { attended = next; }); },
+    live(topics: readonly OrderTopic[], now: Date): readonly string[] {
+      const next = take(topics, now).filter(slot => slot.kind === 'live').map(slot => slot.id);
+      if (next.length !== liveIds.length || next.some((id, at) => id !== liveIds[at])) liveIds = next;
+      return liveIds;
+    },
+    rows(rows: readonly TopicRow[], current?: string, marked?: string, editing?: string, now = new Date()) {
+      const byId = new Map(rows.map(row => [row.id, row]));
+      const ordered = take(rows, now).flatMap(({ id, day, at }): OrderedTopic[] => { const row = byId.get(id); return row ? [{ row, day, at }] : []; });
+      const keep = held() ? folded : undefined;
       const hidden = ordered.filter(({ row }) => row.type === 'listed' && row.archived).slice(keep ? 0 : 5).filter(({ row }) =>
         row.type === 'listed' && !keep?.has(row.id) && row.id !== current && row.id !== marked && row.id !== editing && row.unread === 0);
       const excluded = new Set(hidden.length >= 2 ? hidden.map(entry => entry.row.id) : []);

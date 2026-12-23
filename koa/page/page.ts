@@ -26,10 +26,10 @@ import { displayPath } from '../path-token.ts';
 import { sourceKey } from '../row-wire.ts';
 import { createJobPage } from './job.ts';
 import { install } from './metrics.ts';
-import { ATTACHMENT_LIMITS, newestActivityFirst } from '../koa-records.ts';
+import { ATTACHMENT_LIMITS } from '../koa-records.ts';
 import type { Attachment, State, RootState, MovedTurn, RowFeedRecord, RowRecord, QueuedPrompt, PageRecord, MetricsMode, MetricsSample, Stages, PromptMode, SessionRow, SessionScope } from '../koa-records.ts';
 import { newTopicId, sameRootSelection, parseTopicId, parseRootSelection, type RootSelection, type TopicId } from '../records.ts';
-import { localDay, topicActivityOrder, type TopicRow } from '../../webview/ui/topic-row.ts';
+import { createTopicOrder, localDay, type TopicRow } from '../../webview/ui/topic-row.ts';
 import { createTopics, resolveSelection, topicKids } from './topics.ts';
 import { createTranscriptHistory } from './transcript-history.ts';
 import { applyPage, applyRows, beginPage, cancelPage, createRowModel, workOf, type RowModel } from '../row-client.ts';
@@ -242,6 +242,7 @@ function topicColour(id: TopicId | undefined) {
 }
 let latestShown: { unread: number } | undefined, locationPending = true, topicLocationPending = false;
 let today = new Date(localDay(new Date().getTime()));
+const attended = () => window.koaFocused ?? (document.hasFocus() && document.visibilityState === 'visible');
 const transcript = createTranscript({
   today: () => today,
   state: () => state, editor(key) {
@@ -288,7 +289,7 @@ const transcript = createTranscript({
   history: { get pending() { return transcriptHistory.pending; }, unloaded: seq => transcriptHistory.unloaded(seq), fill: () => { if (state.sessionId) transcriptHistory.fill(); }, anchor: generation => transcriptHistory.anchor(generation) },
   job: { rows: () => job.rows(), start: () => job.start(), earlier: () => job.earlier() },
   settled: () => !switching && state.life.type !== 'switching' && (state.view.type === 'job' || !!transcript.epoch),
-  focused: () => ({ focused: window.koaFocused ?? document.hasFocus(), visible: window.koaFocused ?? document.visibilityState === 'visible' }),
+  attended,
   dock: () => dockHeight,
   sendEdge: () => (document.querySelector('.koa-chips:has(.koa-chip-work,.koa-chip-latest)') ?? element('dock')).getBoundingClientRect().top,
   heldSend: () => heldSendId(),
@@ -296,6 +297,7 @@ const transcript = createTranscript({
   moved() { element('topics').classList.toggle('ko-topics-scrolled', element('scroll').scrollTop > 0); locationPending = true; },
   unread() { unreadDirty = true; },
   prepare() {
+    holdTopics();
     if (localTopicPaint) {
       localTopicPaint = false;
       element('topics').classList.remove('ko-topics-scrolled');
@@ -312,6 +314,7 @@ const transcript = createTranscript({
 function schedule() { transcript.schedule(); }
 function rendered() { return transcript.rendered(); }
 function afterFrame() {
+  if (state.view.type === 'job') holdTopics();
   updateAnswers();
   const agent = topicsForm === 'narrow' && inboxTitle.querySelector('.ko-agent-title');
   if (agent) agent.classList.toggle('ko-agent-stuck', agent.getBoundingClientRect().bottom > (parseFloat(getComputedStyle(element('gauge')).top) || 0));
@@ -356,7 +359,6 @@ if (window.ko) {
   };
 }
 function rescope() {
-  inboxCache = undefined;
   transcript.scope(currentScope());
   transcriptHistory.update(); transcriptHistory.ensure();
   finder.reset(); selected = undefined;
@@ -681,7 +683,7 @@ function exited() {
   shownExit = life.type === 'failed' ? life.at : undefined;
   renderExit(life.type === 'failed' ? { at: life.at, label: timestamp(life.at, today), message: life.message, fresh: !state.sessionFile } : undefined);
 }
-let pickerModel: Picker | undefined;
+let pickerModel: Picker & { fromReply: boolean } | undefined;
 const renderPicker = mountPicker(element('picker'), choice => { void choosePicker(choice); }, closePicker);
 async function choosePicker(choice: Choice) {
   try {
@@ -690,7 +692,7 @@ async function choosePicker(choice: Choice) {
     closePicker();
   } catch (error) { reportError(error); }
 }
-function closePicker() { const open = pickerModel !== undefined; element('picker').hidden = true; pickerModel = undefined; renderPicker(undefined); if (open) { focusComposer(); requestAnimationFrame(focusComposer); } composerFocus(); }
+function closePicker() { const open = pickerModel !== undefined; element('picker').hidden = true; pickerModel = undefined; renderPicker(undefined); if (open) { schedule(); focusComposer(); requestAnimationFrame(focusComposer); } composerFocus(); }
 function pickerAnchor(word: HTMLElement) {
   const rect = (word.offsetParent === null ? element('field') : word).getBoundingClientRect();
   return { left: rect.left, top: rect.top, bottom: rect.bottom };
@@ -705,7 +707,7 @@ async function picker(kind: 'model' | 'thinking', search = '') {
   if (state.life.type !== 'ready') return;
   if (pickerModel?.kind === kind) { closePicker(); return; }
   closePicker();
-  const choices: Choice[] = [];
+  const choices: Choice[] = [], fromReply = !!focusedReply;
   try {
     if (kind === 'model') {
       const origin = state.view.id, models = (await calls.models(sessionOf(state), callSignal())).models;
@@ -715,7 +717,7 @@ async function picker(kind: 'model' | 'thinking', search = '') {
     } else choices.push(...state.levels.map(id => ({ kind: 'thinking' as const, id })));
   } catch (error) { reportError(error); return; }
   const current = choices.flatMap((choice, index) => (choice.kind === 'model' ? choice.id === state.model?.id && choice.provider === state.model?.provider : choice.id === state.thinking) ? [index] : []);
-  pickerModel = { kind, choices, current, anchor: pickerAnchor(element(kind)), search };
+  pickerModel = { kind, choices, current, anchor: pickerAnchor(element(kind)), search, fromReply };
   element('picker').hidden = false;
   renderPicker(pickerModel);
   composerFocus();
@@ -921,7 +923,7 @@ function applyState(record: State, requestedRoot?: RootSelection) {
   const wasEditing = !!state.edit, viewChanged = state.view.id !== record.view.id;
   const wasFirst = 'topics' in state && state.first === activeTopic();
   const previousKey = draftKey(inputTarget()), scopeChanged = viewChanged || state.sessionId !== record.sessionId;
-  if (scopeChanged) { topics.leaveInbox(); sendMetrics(); localTopicPaint = false; topicLocationPending = false; cancelTopicSend(); leaveView(); }
+  if (scopeChanged) { sendMetrics(); localTopicPaint = false; topicLocationPending = false; cancelTopicSend(); leaveView(); }
   if (scopeChanged) { pathWarnings.clear(); pathWarningEpoch++; }
   const previous = topics.aliases(record.sessionId);
   let restore = false;
@@ -1072,7 +1074,12 @@ function showJobView() {
 }
 const pathRow = mountPath(element('path'));
 const inboxTitle = node('div'); inboxTitle.id = 'inbox-title';
-const topicsView = mountTopics(element('topics'), element('path-topics'), inboxTitle);
+const topicOrder = createTopicOrder(() => { topicsDirty = true; schedule(); }), inboxHold = {};
+function holdTopics() {
+  topicOrder.attend(attended());
+  topicOrder.hold(inboxHold, allTopics() && (transcript.inboxScrolled() || !!focusedReply || !!pickerModel?.fromReply || rowsActive()));
+}
+const topicsView = mountTopics(element('topics'), element('path-topics'), inboxTitle, topicOrder);
 const cancelTopicSwipe = mountTopicSwipe(() => activeTopic() !== undefined, () => showTopic('all'));
 let topicWalking = false;
 let paintedWorkTopic: TopicId | undefined;
@@ -1156,14 +1163,14 @@ function topicUnread(): ReadonlyMap<TopicId, number> {
   unreadMemo = { topics: root.topics, record: ledger.record, pending, threads, counts };
   return counts;
 }
-let inboxCache: { topics: RootState['topics']; unread: ReadonlyMap<TopicId, number>; rows: InboxTopic[] } | undefined;
+let inboxCache: { ids: readonly string[]; unread: ReadonlyMap<TopicId, number>; rows: InboxTopic[] } | undefined;
 function projectionScope() {
   if (!('topics' in state) || state.view.type !== 'root') return { type: 'agent' } as const;
   const selection = topics.shown();
   if (selection.type === 'topic') return selection;
-  const unread = topicUnread();
-  if (inboxCache?.topics !== state.topics || inboxCache.unread !== unread) {
-    inboxCache = { topics: state.topics, unread, rows: topics.inbox(state.topics, today).map(id => ({ id, unread: unread.get(id) ?? 0 })) };
+  const unread = topicUnread(), ids = topicOrder.live(state.topics, today);
+  if (inboxCache?.ids !== ids || inboxCache.unread !== unread) {
+    inboxCache = { ids, unread, rows: ids.flatMap(value => { const id = parseTopicId(value); return id ? [{ id, unread: unread.get(id) ?? 0 }] : []; }) };
   }
   return { type: 'inbox', topics: inboxCache.rows } as const;
 }
@@ -1206,14 +1213,11 @@ function renderTopics() {
     ? workOf(stored.model, { type: 'inbox' })?.topic : undefined;
   const workTopic = child ? hiddenWork : transcript.work?.topic;
   paintedWorkTopic = child ? undefined : workTopic;
-  const active = topicActivityOrder(root.topics.filter(row => !row.archived), row => row.at, today);
-  const archived = root.topics.filter(row => row.archived).sort((a, b) => newestActivityFirst(a.at, b.at));
-  const rows: TopicRow[] = [...active, ...archived].map(topic => ({ ...topic, type: 'listed', name: topic.name,
+  const rows: TopicRow[] = root.topics.map(topic => ({ ...topic, type: 'listed', name: topic.name,
     waiting: !!root.dialogs.length && workTopic === topic.id || kids.get(topic.id)?.some(kid => kid.status === 'waits') === true, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0, kids: kids.get(topic.id) ?? [] }));
   if (!child && selection.type === 'topic' && topics.provisional(selection.topic)) rows.unshift({ type: 'provisional', id: selection.topic });
   const inboxHref = '?' + new URLSearchParams({ ...(root.sessionFile && { session: root.sessionFile }), topic: 'all' });
-  const liveOrder = !child && selection.type === 'all' ? topics.inbox(root.topics, today) : undefined;
-  topicsView.render({ rows, liveOrder, inboxHref, agent: root.name || 'koa', current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, now: today, focus: () => bottomEditor.focus(), onShow: showTopic,
+  topicsView.render({ rows, inboxHref, agent: root.name || 'koa', current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, now: today, focus: () => bottomEditor.focus(), onShow: showTopic,
     onName(id, name) { const topic = parseTopicId(id); if (topic) void calls.topicsName({ ...binding, topic, name }, callSignal()).catch(reportError); },
     onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void calls.topicsArchive({ ...binding, topic, archived }, callSignal()).catch(reportError); },
     onTitleArchive(id, archived, keyboard) { const topic = parseTopicId(id); if (topic) archiveThread(topic, archived, keyboard); },
@@ -2243,7 +2247,6 @@ function checkDay() {
   const day = localDay(new Date().getTime());
   if (today.getTime() === day) return;
   today = new Date(day);
-  inboxCache = undefined;
   topicsDirty = true;
   if (hasFailed()) exited();
   if (sessionPicker === 'list') refreshSessions();

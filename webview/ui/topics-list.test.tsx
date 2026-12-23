@@ -48,6 +48,7 @@ test('day boundaries roll at local midnight without releasing the widget hold', 
   order.hold({}, true);
   const update = [row('new-day', { at: after.getTime() }), { ...rows[1], at: before.getTime() + 1000 }, rows[0], rows[2]];
   for (let render = 0; render < 2; render += 1) {
+    assert.deepEqual(order.live(update, after), ['undated', 'new-day', 'late', 'early']);
     const held = order.rows(update, undefined, undefined, undefined, after);
     assert.deepEqual(held.groups.map(group => [group.title, group.members.map(({ row }) => row.id)]), [
       [undefined, ['undated', 'new-day']], ['Yesterday', ['late', 'early']],
@@ -96,26 +97,60 @@ test('a hold keeps a just-archived row visible until the hold ends', () => {
   assert.match(markup, />show 3 more</);
 });
 
-for (const inbox of [false, true]) {
-  test(`a restored topic joins its day group during an ${inbox ? 'Inbox visit' : 'active pointer hold'}`, () => {
-    const order = createTopicOrder();
-    const today = row('today'), early = row('early', { at: new Date(2026, 11, 10, 8).getTime() });
-    const late = row('late', { at: new Date(2026, 11, 10, 15).getTime() });
-    const archived = row('archived', { archived: true });
-    const restored = row('restored', { archived: true, at: new Date(2026, 11, 10, 12).getTime() });
-    order.rows([today, late, early, archived, restored], undefined, undefined, undefined, now, inbox ? ['today', 'late', 'early'] : undefined);
-    if (!inbox) order.hold({}, true);
-    for (let render = 0; render < 2; render += 1) {
-      const result = order.rows([today, { ...restored, archived: false }, late, early, archived],
-        undefined, undefined, undefined, now, inbox ? ['today', 'late', 'restored', 'early'] : undefined);
-      assert.deepEqual(result.groups.map(group => [group.title, group.members.map(({ row }) => row.id)]), [
-        [undefined, ['today']], ['Yesterday', ['late', 'restored', 'early']],
-      ]);
-      assert.equal(result.archive, 4);
-      assert.deepEqual(result.shown.slice(result.archive).map(({ row }) => row.id), ['archived']);
-    }
-  });
-}
+test('a restored topic joins its day group by its time during a hold', () => {
+  const order = createTopicOrder();
+  const today = row('today'), early = row('early', { at: new Date(2026, 11, 10, 8).getTime() });
+  const late = row('late', { at: new Date(2026, 11, 10, 15).getTime() });
+  const archived = row('archived', { archived: true });
+  const restored = row('restored', { archived: true, at: new Date(2026, 11, 10, 12).getTime() });
+  order.rows([today, late, early, archived, restored], undefined, undefined, undefined, now);
+  order.hold({}, true);
+  const update = [today, { ...restored, archived: false }, late, early, archived];
+  for (let render = 0; render < 2; render += 1) {
+    assert.deepEqual(order.live(update, now), ['today', 'late', 'restored', 'early']);
+    const result = order.rows(update, undefined, undefined, undefined, now);
+    assert.deepEqual(result.groups.map(group => [group.title, group.members.map(({ row }) => row.id)]), [
+      [undefined, ['today']], ['Yesterday', ['late', 'restored', 'early']],
+    ]);
+    assert.equal(result.archive, 4);
+    assert.deepEqual(result.shown.slice(result.archive).map(({ row }) => row.id), ['archived']);
+  }
+});
+
+test('the order follows activity, holds only while attended, and reports the end of a hold once', () => {
+  let released = 0;
+  const order = createTopicOrder(() => { released++; }), first = {}, second = {};
+  const at = (a: number, b: number, c: number) => [row('a', { at: a }), row('b', { at: b }), row('c', { at: c })];
+  const ids = (rows: TopicRow[]) => {
+    const live = order.live(rows, now);
+    assert.deepEqual(order.rows(rows, undefined, undefined, undefined, now).shown.map(({ row }) => row.id), live);
+    assert.equal(order.live(rows, now), live);
+    return live.join('');
+  };
+  assert.equal(ids(at(3, 2, 1)), 'abc');
+  assert.equal(ids(at(3, 2, 4)), 'cab');
+  order.hold(first, true); order.hold(second, true);
+  assert.equal(ids(at(3, 5, 4)), 'cab');
+  order.hold(first, false);
+  assert.equal(released, 0);
+  assert.equal(ids(at(3, 5, 4)), 'cab');
+  order.attend(false);
+  assert.equal(released, 1);
+  assert.equal(ids(at(3, 5, 4)), 'bca');
+  assert.equal(ids(at(6, 5, 4)), 'abc');
+  order.attend(true);
+  assert.equal(ids(at(6, 5, 7)), 'abc');
+  order.hold(second, false); order.hold(second, false);
+  assert.equal(released, 2);
+  assert.equal(ids(at(6, 5, 7)), 'cab');
+});
+
+test('a hold that starts after a live read keeps the archived rows by their time', () => {
+  const order = createTopicOrder(), rows = [row('old', { archived: true, at: 1 }), row('live'), row('new', { archived: true, at: 2 })];
+  order.live(rows, now);
+  order.hold({}, true);
+  assert.deepEqual(order.rows(rows, undefined, undefined, undefined, now).shown.map(({ row }) => row.id), ['live', 'new', 'old']);
+});
 
 test('new topics join the end of their held day group or start a group in day order', () => {
   const order = createTopicOrder(), today = row('today'), older = row('older', { at: new Date(2026, 11, 9, 9).getTime() });

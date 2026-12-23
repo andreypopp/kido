@@ -2225,12 +2225,14 @@ reply options, thumbnails, "show more") stay pointer keys.
 **The hold.** A marked message row is the reader's anchor while it
 is at least partly in view ("The scroll contract"), so a history
 page, a growing row or a fold above it does not move it on the
-screen (user decision). A reply row is never an anchor; a marked
+screen (user decision). A reply row is an anchor only when the
+Inbox takes a new order ("The page"); a marked
 reply row has the hold of a focused reply field. The marked main
 composer needs no hold. With the mark out of view, the anchor is
-the first row in the view, as without a mark. The Inbox keeps its
-held order, so a new thread joins the end and never enters above
-the mark.
+the first row in the view, as without a mark. In the Inbox a mark
+also holds the order of the threads; a new thread joins the end of
+its day group. While the pane has no focus the mark holds nothing:
+the order changes, and the first row in the view is the anchor.
 
 **Lost rows.** A row's key names its source, so a stream, a history
 page, a regroup and the delivery of a waiting prompt (its key
@@ -3288,16 +3290,18 @@ switch.
 
 The threads stand in the widget's order of the live topics, one
 order for both (user rule): the topic's time from the state, newest
-first, with the widget's day groups. It is taken when the Inbox is
-shown and holds until the Inbox is shown again or left, so a thread
-does not move when it gets a reply (design ruling); while the Inbox
-is shown the widget's live order holds with it, and both change
-together. `koa/page/topics.ts` keeps the visit (`inbox`,
-`leaveInbox`): a topic that comes during the visit joins as it joins
-the widget's held list, and a topic that leaves the live list goes
-from it. A selection switch, a session switch and a
-child view end the visit. The Inbox opens at its top as a reader;
-it does not follow its end and keeps no saved position.
+first, with the widget's day groups. So a post in the last thread
+moves that thread to the top at once, also while the Inbox is shown,
+unless one of the holds of the order is active (below, with the
+widget). The Inbox opens at its top as a
+reader; it does not follow its end and keeps no saved position. At
+its top it stays there when the order changes, so the thread that
+comes first is in view. While the composer is at the top edge the
+scroll position stays. Scrolled further down, the row at the top
+edge, also a reply row, keeps its place on the screen and the others
+move around it; near the end of the page this can leave room below
+the last thread. Selected text inside one thread stays selected when
+that thread moves.
 
 The host's threads hold a topic's last user message and posts also
 when the reset's lists start after them, so the Inbox asks for
@@ -3570,12 +3574,30 @@ each topic of its group that the archive control of one row accepts
 names, the date headers and the headings share one left edge (user
 decision).
 
-The order holds, so that a row never moves under the user: while the
-pointer is over the list, during a drag, a rename and while the list
-has the keyboard's mark, while the narrow form's popup is open, while
-the Inbox is shown (its live order, with the Inbox's), and
-during a Control-Tab walk until Control goes up. The list
-(`webview/ui/topics-list.tsx`) owns that hold. A new row that comes
+The order follows koa's order at once, except while the user is in
+the middle of something (user decision). The order holds, so that a
+row never moves under the user:
+
+- while the pointer is over the wide list, during a drag, a rename
+  and while the list has the keyboard's mark;
+- while the narrow form's popup is open;
+- during a Control-Tab walk until Control goes up;
+- while the Inbox is shown and is scrolled down from its top;
+- while the Inbox is shown and a thread's reply field has the focus,
+  or a completion or picker that was opened from it is open. The New
+  topic composer does not hold;
+- while the Inbox is shown and a message or a reply row has the
+  keyboard's mark ("Keyboard navigation").
+
+The Inbox and the widget read one order with one set of holds
+(`createTopicOrder` in `webview/ui/topic-row.ts`), so a hold of one
+holds both. No hold counts while the pane has no focus or the page is
+hidden (user decision): the order is taken when the focus goes and
+then follows each change, because the user works in another place.
+When the focus returns, the holds that are still true count again,
+from the order on the screen; a reply field gave its focus to the New
+topic composer, so it does not. A new order marks nothing read and
+keeps the drafts and the opened messages. A new row that comes
 during a hold joins the end of its group, except for a provisional
 topic, which takes the first live slot. When the hold ends the list
 takes koa's order at once, with no animation. A day change during

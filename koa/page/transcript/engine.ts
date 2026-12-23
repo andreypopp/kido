@@ -36,7 +36,7 @@ type Env = Host & {
   history: { readonly pending: boolean; unloaded(seq: number): boolean; fill(): void; anchor(generation: number): void };
   job: { rows(): ArrayLike<HTMLElement>; start(): number; earlier(): Promise<boolean> };
   settled(): boolean;
-  focused(): { focused: boolean; visible: boolean };
+  attended(): boolean;
   dock(): number;
   sendEdge(): number;
   heldSend(): string | undefined;
@@ -370,6 +370,14 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     }
     const keys = new Set([...wanted].map(at => view.rows[at].key));
     for (const key of [...mounted.keys()]) if (!keys.has(key)) unmount(key);
+    const activeAt = document.activeElement ? rowOf(document.activeElement) : undefined;
+    const focusedRow = mounted.get(activeAt === undefined ? focusedReply ?? '' : view.rows[activeAt].key)?.view.el;
+    const fixed = new Set([focusedRow]);
+    if (selected) {
+      const from = view.index.get(selected[0]), to = view.index.get(selected[1]), thread = from === undefined ? undefined : threadAt(view, from);
+      if (from !== undefined && to !== undefined && thread && thread === threadAt(view, to))
+        for (let at = Math.min(from, to); at <= Math.max(from, to); at++) fixed.add(mounted.get(view.rows[at].key)?.view.el);
+    }
     let previous: HTMLElement | null = null;
     for (const at of [...wanted].sort((a, b) => a - b)) {
       const next = view.rows[at], clear = clears.get(next.key);
@@ -380,13 +388,11 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       entry.row = next;
       const nextNode: ChildNode | null = previous ? previous.nextSibling : list.firstChild;
       if (nextNode !== el) {
-        if (next.key === focusedReply) {
+        const displaced: ChildNode[] = [];
+        if (fixed.has(el)) for (let node: ChildNode | null = nextNode; node && node !== el; node = node.nextSibling) displaced.push(node);
+        if (displaced.length && !displaced.some(node => node === focusedRow)) {
           const after = el.nextSibling;
-          for (let displaced: ChildNode | null = nextNode; displaced && displaced !== el && displaced !== after;) {
-            const following: ChildNode | null = displaced.nextSibling;
-            list.insertBefore(displaced, after);
-            displaced = following;
-          }
+          for (const node of displaced) list.insertBefore(node, after);
         } else list.insertBefore(el, nextNode);
       }
       previous = el;
@@ -402,8 +408,16 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   });
   const activeMark = () => document.activeElement === element('items') ? mark : undefined;
   function capture(top: number, viewport: number, origin: number, lead: number) {
-    const active = activeMark();
+    const active = inInbox() && !env.attended() ? undefined : activeMark();
     return (active && markAnchor(view, layout, markFrame(top, viewport, origin, lead), active)) ?? anchorAt(view, layout, top - origin);
+  }
+  function edgeAnchor(prior: View, before: Layout, y: number, kept: Anchor | undefined): Anchor | undefined {
+    for (let at = Math.max(0, rowAt(before, y)); at < prior.rows.length; at++) {
+      const row = prior.rows[at];
+      if (before.tops[at] + before.heights[at] <= y || !view.index.has(row.key)) continue;
+      const offset = before.tops[at] - y, same = kept?.key === row.key && Math.abs(kept.offset - offset) <= 1;
+      return { key: row.key, seq: sourceSeq(row), offset: same ? kept.offset : offset, holdEnd: true };
+    }
   }
   function clearMark() {
     if (!mark) return;
@@ -461,12 +475,11 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const sent = rows && { ...rows, exact: heights.get(view.rows[rows.at].key)?.exact === true };
     const seq = inInbox() ? undefined : line();
     const unread = seq === undefined ? undefined : { key: 'new', seq, offset: 0 };
-    const { focused, visible: shownPage } = env.focused();
     const exact = (from: number, to: number) => { if (!view.rows.length) return true; const [first, end] = span(layout, from, to - from, 0);
       for (let at = first; at <= end; at++) if (!heights.get(view.rows[at].key)?.exact) return false; return true; };
     return { top, viewport, lead, bottomInset: bottomInset(), origin, end, extent, hold: allowance ? allowance.held - allowance.base : 0,
       view, prior, layout, priorRoom: roomHeight,
-      focused: focused && shownPage, unread, sent, unloaded: env.history.unloaded,
+      focused: env.attended(), unread, sent, unloaded: env.history.unloaded,
       settled: env.settled() && !env.history.pending && exact(top - origin, top - origin + viewport) };
   }
 
@@ -496,7 +509,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       policy: activeMark() ? 'hold-reader' : undefined });
     scroll = reduced.scroll;
     let docked = env.dock();
-    const focusBefore = env.focused(), attentiveBefore = focusBefore.focused && focusBefore.visible;
+    const attentiveBefore = env.attended();
     if (!attentiveBefore || slide && slide.type !== 'pending' && (reduced.moved || last && top !== last.top)) endSlide();
     const active = activeMark(), markedAt = active && view.index.get(active.key);
     const heldKey = markedAt !== undefined && view.rows[markedAt]?.kind === 'reply' ? active?.key
@@ -518,9 +531,13 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       metrics = { width, lh, title, ending, inset }; gaps = spacing();
       relaid();
     } else metrics = { ...metrics, inset };
-    const prior = view;
+    const prior = view, before = layout;
     if (reproject()) {
       if (!!prior.threads !== !!view.threads) gaps = undefined;
+      const from = prior.threads, to = view.threads;
+      if (from && to && scroll.mode.kind === 'reader' && !(attentiveBefore && (active || heldKey))
+        && (from.length !== to.length || from.some(({ topic }, at) => topic !== to[at].topic)))
+        scroll = { ...scroll, mode: { kind: 'reader', anchor: top > origin ? edgeAnchor(prior, before, top - origin, scroll.mode.anchor) : undefined } };
       relaid();
     }
     if (ledger.type === 'child' && (!attentiveBefore || !following(scroll))) {
@@ -623,11 +640,11 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     for (const { row, view: { el } } of mounted.values()) if (row.kind === 'title') el.classList.toggle('ko-topic-stuck', row.key === stuck);
     for (const pre of ctx.tails) if (pre.isConnected) pre.scrollTop = pre.scrollHeight;
     ctx.tails.clear();
-    const g = geometry(stored, viewport, origin, placement.max), focus = env.focused(), dock = viewport - env.dock();
+    const g = geometry(stored, viewport, origin, placement.max), dock = viewport - env.dock();
     const head = inInbox() ? { top: element('transcript').offsetTop + element('dock').offsetTop, height: element('dock').offsetHeight } : undefined;
     last = { top: stored, max: placement.max, end: g.end, origin, viewport, lead: g.lead, head };
     if (currentMark && scroll.mode.kind === 'reader') scroll = { ...scroll, mode: { kind: 'reader', anchor: capture(stored, viewport, origin, g.lead) } };
-    const attentive = !inInbox() && focus.focused && focus.visible && env.presentationReady();
+    const attentive = !inInbox() && env.attended() && env.presentationReady();
     const reading = attentive && (reduced.moved || g.settled) && scroll.mode.kind !== 'landing' && placement.load === undefined;
     if (attentive && scroll.mode.kind === 'following') read();
     else if (reading) {
@@ -702,8 +719,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const jobLayout: Layout = { tops, heights: sizes, total: scroller.scrollHeight }, max = Math.max(0, scroller.scrollHeight - viewport);
     scroll = reduce(scroll, inputs.splice(0), { top, max: Math.max(last?.max ?? 0, max), anchor: anchorAt(jobView, jobLayout, top) }).scroll;
     const placement = place(scroll, { top, viewport, lead: 0, bottomInset: 0, origin: 0, end: max, hold: 0,
-      view: jobView, layout: jobLayout, focused: env.focused().focused
-      && env.focused().visible, unloaded: seq => seq < env.job.start(), settled: env.settled() });
+      view: jobView, layout: jobLayout, focused: env.attended(), unloaded: seq => seq < env.job.start(), settled: env.settled() });
     scroll = placement.scroll;
     if (placement.write) write(scroller, placement.top, placement.max);
     last = { top: scroller.scrollTop, max: placement.max, end: max, origin: 0, viewport, lead: 0 };
@@ -953,6 +969,10 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     clearMark,
     hideMark() { if (mark) mounted.get(mark.key)?.view.el.classList.remove('ko-transcript-marked'); },
     focusMark,
+    inboxScrolled() {
+      const { mode, scope } = scroll;
+      return inbox(scope) && !(mode.kind === 'landing' && mode.target.at === 'top') && element('scroll').scrollTop > 0;
+    },
     inboxComposerWhole() {
       const head = last?.head, top = element('scroll').scrollTop;
       return !!head && !!last && head.top >= top + last.lead - .5 && head.top + head.height <= top + last.viewport + .5;
