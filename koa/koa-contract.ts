@@ -1,4 +1,4 @@
-import type { SessionEntry, AgentSessionEvent, ExtensionUIContext, InputEvent, InputEventResult, McpServerConfig, ModelRuntime, PromptTemplate, SessionStartEvent, Skill, UserBashEvent, UserBashEventResult } from '@earendil-works/pi-coding-agent';
+import type { SessionEntry, AgentSessionEvent, CacheWarmingDecisionEvent, ExtensionUIContext, InputEvent, InputEventResult, McpServerConfig, ModelRuntime, PromptTemplate, SessionStartEvent, Skill, UserBashEvent, UserBashEventResult } from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { ImageContent, Model, Api } from '@earendil-works/pi-ai';
@@ -134,6 +134,7 @@ export type Bound = Installed & {
   shutdown(reason: CloseReason): Promise<void>;         // after Harness.close()
   input(event: Omit<InputEvent, 'type'>): Promise<InputEventResult>;   // submit() of a user's input, before templates; handled: nothing is sent
   userBash(event: Omit<UserBashEvent, 'type'>): Promise<UserBashEventResult | undefined>;   // before a "!" command
+  cacheWarming(event: CacheWarmingDecisionEvent): Promise<'warm' | 'stop'>;   // decide() of pi's CacheWarmer; event.action when no plugin answers
 };
 export type LoadPlugins = (plan: { agentDir: string; cwd: string; trusted: boolean }) => Promise<Plugins>;
 
