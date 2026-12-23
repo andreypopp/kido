@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFileSync } from 'node:fs';
+import promises, { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -42,12 +44,12 @@ function session() {
 }
 const call = (id: string, name: string, args: Record<string, string> = {}) => ({ type: 'toolCall' as const, id, name, arguments: args });
 
-async function imported(t: import('node:test').TestContext, text: string) {
+async function imported(t: import('node:test').TestContext, text: string, mode = 0o444) {
   const dir = await mkdtemp(join(tmpdir(), 'koa-import-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const source = join(dir, 'old', 'old.jsonl'), target = join(dir, 'new', 'new.sqlite');
   await mkdir(join(dir, 'old'));
-  await writeFile(source, text, { mode: 0o444 });
+  await writeFile(source, text, { mode });
   return { dir, source, target, run: () => importSession({ source, target, id: 'new-session' }) };
 }
 
@@ -110,7 +112,7 @@ test('an import keeps the rows, the topics, the memory and the model context of 
   const result = await run();
   assert.deepEqual({ bytes: await readFile(source), modified: (await stat(source, { bigint: true })).mtimeNs }, before);
   assert.deepEqual(await readdir(join(dir, 'old')), ['old.jsonl']);
-  assert.deepEqual(result.left.toSorted(), ['koa.agent: 1', 'koa.message: 1', 'koa.work: 1', 'reply-annotations: 1']);
+  assert.deepEqual(result.left.toSorted(), ['broken line: 1', 'koa.agent: 1', 'koa.message: 1', 'koa.work: 1', 'reply-annotations: 1']);
   assert.deepEqual(await readdir(join(dir, 'new')), ['killed.sqlite.lock', 'new.sqlite', 'new.sqlite.lock']);
 
   await assert.rejects(run(), /new\.sqlite exists/);
@@ -180,7 +182,77 @@ test('the model context of a session with no compaction is the same, and a wrong
   const { conversation } = await openImported(t, good.target);
   assert.deepEqual((await conversation.context(context)).messages, convertToLlm(buildSessionContext(s.branch).messages));
 
-  const bad = await imported(t, [...s.lines.slice(0, 4), '{"type":', ...s.lines.slice(4)].join('\n'));
+  const bad = await imported(t, [...s.lines.slice(0, 4), '{"type":"message"}', ...s.lines.slice(4)].join('\n'));
   await assert.rejects(bad.run(), /old\.jsonl:5: The line is not a session record/);
   assert.deepEqual(await readdir(bad.dir), ['old']);
+});
+
+test('an import goes past a line that a crash cut, and starts after a missing parent', async t => {
+  const s = session();
+  s.user('Before the gap', 10);
+  s.user('In the gap', 11);
+  s.user('One', 12);
+  s.user('Two', 13);
+  const cut = await imported(t, [...s.lines.slice(0, 4), '{"type":"message","id":"cut', ...s.lines.slice(4)].join('\n'));
+  assert.deepEqual((await cut.run()).left, ['broken line: 1']);
+  assert.equal((await (await openImported(t, cut.target)).store.items()).length, 4);
+
+  const gap = await imported(t, s.lines.toSpliced(2, 1).join('\n'));
+  assert.deepEqual((await gap.run()).left, ['missing parent: 1']);
+  assert.deepEqual((await (await openImported(t, gap.target)).conversation.context(context)).messages, convertToLlm(buildSessionContext(s.branch.toSpliced(1, 1)).messages));
+});
+
+test('an import takes the source as it is at the start, also when the source grows', async t => {
+  const s = session();
+  s.user('Question', 10);
+  s.abandon({ type: 'message', message: { role: 'user', content: 'Abandoned', timestamp: 11 } }, 11);
+  s.assistant([{ type: 'text', text: 'Answer' }], 12);
+  const { source, target, run } = await imported(t, s.lines.join('\n') + '\n', 0o644);
+  const messages = convertToLlm(buildSessionContext(s.branch).messages), { open } = promises;
+  let passes = 0;
+  const mock = t.mock.method(promises, 'open', (...args: Parameters<typeof open>) => {
+    if (args[0] === source && ++passes > 1) {
+      s.assistant([{ type: 'text', text: 'Late' }], 20 + passes);
+      appendFileSync(source, s.lines.at(-1) + '\n{"type":"mess');
+    }
+    return open(...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.deepEqual((await run()).left, []); } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(passes, 3);
+  const { harness, conversation } = await openImported(t, target);
+  assert.deepEqual((await conversation.context(context)).messages, messages);
+  assert.equal((await harness.snapshot(UsageDoc, conversation.id, context))?.models['fake/one'].cost.total, 0.5);
+});
+
+test('a post that a crash cut has failed', async t => {
+  const s = session();
+  s.user('Question', 10);
+  const cut = s.assistant([call('p', 'post_message', { topic: 'New', message: 'Lost' })], 11, 'toolUse');
+  s.user('Again', 12);
+  s.add({ type: 'context_edit', targetId: cut, replacement: { content: 'Shorter' } }, 13);
+  const { target, run } = await imported(t, s.lines.join('\n'));
+  await run();
+  const { store, conversation } = await openImported(t, target), items = await store.items();
+  assert.deepEqual((await conversation.context(context)).messages, convertToLlm(buildSessionContext(s.branch).messages));
+  assert.deepEqual(items.map(({ kind, failed, start, end }) => ({ kind, failed, start, end })), [
+    { kind: 'user', failed: false, start: undefined, end: undefined },
+    { kind: 'assistant', failed: true, start: 11, end: 11 },
+    { kind: 'post', failed: true, start: 11, end: 11 },
+    { kind: 'user', failed: false, start: undefined, end: undefined },
+  ]);
+});
+
+test('a drop of a topic with a command, before a merge of it, has no effect', async t => {
+  const s = session();
+  s.user('Question', 10);
+  for (const topic of [A, B]) s.custom('koa.topic', { topic, change: { type: 'made' } }, 11);
+  s.add({ type: 'message', message: { role: 'bashExecution', command: 'true', output: '', exitCode: 0, cancelled: false, truncated: false, timestamp: 12 } }, 12);
+  s.custom('koa.bash', { topic: A }, 13);
+  s.custom('koa.topic', { topic: A, change: { type: 'dropped' } }, 14);
+  s.custom('koa.topic', { topic: A, change: { type: 'merge', into: B } }, 15);
+  const { target, run } = await imported(t, s.lines.join('\n'));
+  await run();
+  const { store } = await openImported(t, target);
+  assert.deepEqual((await store.topics()).rows.slice(1).map(({ id, dropped, into }) => ({ id, dropped, into })), [{ id: A, dropped: false, into: B }, { id: B, dropped: false, into: undefined }]);
 });

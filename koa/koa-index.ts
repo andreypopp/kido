@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { scheduler } from 'node:timers/promises';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { SqliteDatabase, SqliteExecutor } from '@earendil-works/chord/sqlite';
-import type { EntryRecord } from '@earendil-works/pi-durable';
+import type { EntryId, EntryRecord } from '@earendil-works/pi-durable';
 import type { IndexChange, ItemRow, SessionFacts, SessionRow, TopicRow } from './koa-contract.ts';
 import { agentDetails, agentRef } from './koa-delivery.ts';
 import { decodeSeenTimes, type SeenEdit } from './koa-seen.ts';
@@ -118,10 +118,10 @@ function peerCall(name: string, args: Record<string, unknown>): { tool: 'spawn' 
   if (name === 'message_agent' && typeof args.to === 'string' && typeof args.message === 'string' && (mode === 'message' || mode === 'steer' || mode === 'interrupt-and-steer')) return { tool: 'message', to: { name: args.to.replace(/^@/, '') } };
 }
 
-const VERSION = 5, PAGE = 200;
+const VERSION = 6, PAGE = 200;
 const TABLES = `
 CREATE TABLE koa_index(one INTEGER PRIMARY KEY CHECK(one = 1), version INTEGER NOT NULL, epoch TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('complete', 'building', 'broken')), reason TEXT, through INTEGER NOT NULL) STRICT;
-CREATE TABLE koa_session(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, cwd TEXT NOT NULL, parent TEXT, given TEXT, made REAL NOT NULL, name TEXT, first TEXT, at REAL NOT NULL, messages INTEGER NOT NULL DEFAULT 0, imported INTEGER) STRICT;
+CREATE TABLE koa_session(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, cwd TEXT NOT NULL, parent TEXT, given TEXT, made REAL NOT NULL, name TEXT, first TEXT, at REAL NOT NULL, messages INTEGER NOT NULL DEFAULT 0, imported INTEGER, hidden TEXT NOT NULL) STRICT;
 CREATE TABLE koa_item(entry INTEGER NOT NULL, part INTEGER NOT NULL, record TEXT NOT NULL, draft TEXT,
   kind ANY GENERATED ALWAYS AS (record ->> 'kind'), topic ANY GENERATED ALWAYS AS (record ->> 'topic'), at ANY GENERATED ALWAYS AS (record ->> 'at'), call ANY GENERATED ALWAYS AS (record ->> 'call'),
   PRIMARY KEY(entry, part)) STRICT, WITHOUT ROWID;
@@ -136,7 +136,7 @@ CREATE INDEX koa_started_topic ON koa_started(topic);
 CREATE TABLE koa_custom(entry INTEGER PRIMARY KEY, list TEXT NOT NULL CHECK(list IN ('ledger', 'extensions'))) STRICT;`;
 
 type IndexState = { version: number; epoch: string; state: 'complete' | 'building' | 'broken'; reason: string | null; through: number };
-type SessionColumns = { id: string; cwd: string; parent: string | null; given: string | null; made: number; name: string | null; first: string | null; at: number; messages: number; imported: number | null };
+type SessionColumns = { id: string; cwd: string; parent: string | null; given: string | null; made: number; name: string | null; first: string | null; at: number; messages: number; imported: number | null; hidden?: string };
 type Stored = { id: number; record: string };
 type AssistantDraft = { task?: number; steps: boolean; end: number; failed: boolean; peers: { call: string; tool: 'spawn' | 'message'; to: AgentRef; sent: boolean }[] };
 type PostDraft = { visible: boolean; named: boolean; state: 'pending' | 'done' | 'failed' | 'skipped' };
@@ -415,7 +415,9 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
 }
 
 const readState = (tx: SqliteExecutor) => tx.get<IndexState>('SELECT version, epoch, state, reason, through FROM koa_index');
-const entriesAfter = (tx: SqliteExecutor, entry: number, limit: number) => tx.all<Stored>('SELECT id, record FROM entries WHERE id > ? ORDER BY id LIMIT +?', entry, limit);
+// `hidden` lists the ranges [first, last] of the entries that a fork at an earlier entry left out.
+const SHOWN = 'NOT EXISTS (SELECT 1 FROM json_each((SELECT hidden FROM koa_session)) AS range WHERE entries.id BETWEEN range.value ->> 0 AND range.value ->> 1)';
+const entriesAfter = (tx: SqliteExecutor, entry: number, limit: number) => tx.all<Stored>(`SELECT id, record FROM entries WHERE id > ? AND ${SHOWN} ORDER BY id LIMIT +?`, entry, limit);
 
 // SQLite answers a full disk with a rollback of the whole transaction. Then the savepoint is gone and the error is durable's.
 async function undo(tx: SqliteExecutor, error: unknown): Promise<void> {
@@ -438,6 +440,25 @@ export function adoptSession(database: DatabaseSync, { id, cwd, parent }: Sessio
   const made = Date.now();
   database.prepare('UPDATE koa_session SET id = ?, cwd = ?, parent = ?, made = ?, at = max(at, ?)').run(id, cwd, parent ?? null, made, made);
   database.prepare('UPDATE koa_index SET epoch = ?').run(mintId());
+}
+export type ForkPoint = { entry: number; position: 'before' | 'at' };
+const isEntryId = (id: unknown): id is EntryId => typeof id === 'number';
+export function lastKept(database: DatabaseSync, { entry, position }: ForkPoint): EntryId | undefined {
+  const hidden = database.prepare('SELECT * FROM koa_session').get()?.hidden, ranges: [number, number][] = typeof hidden === 'string' ? JSON.parse(hidden) : [];
+  let found = false;
+  for (const { id } of database.prepare('SELECT id FROM entries WHERE id <= ? ORDER BY id DESC').iterate(entry)) {
+    if (!isEntryId(id) || ranges.some(([first, last]) => id >= first && id <= last)) continue;
+    if (found) return id;
+    if (id !== entry) break;
+    if (position === 'at') return id;
+    found = true;
+  }
+  if (!found) throw Error(`The session has no entry ${entry}`);
+}
+// The next open builds the index again without these entries.
+export function hideAfter(database: DatabaseSync, entry: number): void {
+  database.prepare("UPDATE koa_session SET hidden = json_insert(hidden, '$[#]', json_array(?, (SELECT max(id) FROM entries)))").run(entry + 1);
+  database.exec("UPDATE koa_index SET state = 'broken', reason = 'The session starts at an earlier entry of its source'");
 }
 export function indexDatabase(inner: SqliteDatabase, file: string, release: () => Promise<void>) {
   const listeners = new Set<(change: IndexChange) => void>();
@@ -492,11 +513,11 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
   const rebuild = async (reason: string | undefined, create?: SessionFacts): Promise<void> => {
     const next = mintId(), left: number[] = [];
     await transaction(async tx => {
-      const kept = create ? { id: create.id, cwd: create.cwd, parent: create.parent ?? null, given: create.name ?? null, made: Date.now() } : await tx.get<SessionColumns>('SELECT * FROM koa_session');
+      const kept = create ? { id: create.id, cwd: create.cwd, parent: create.parent ?? null, given: create.name ?? null, made: Date.now(), hidden: '[]' } : await tx.get<SessionColumns>('SELECT * FROM koa_session');
       if (!kept) throw Error(`The file ${file} is not a koa session`);
       for (const { name } of await tx.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'koa_*'")) await tx.exec(`DROP TABLE "${name}"`);
       await tx.exec(TABLES);
-      await tx.run('INSERT INTO koa_session(one, id, cwd, parent, given, made, name, at) VALUES(1, ?, ?, ?, ?, ?, ?, ?)', kept.id, kept.cwd, kept.parent, kept.given, kept.made, sessionName(kept.given), kept.made);
+      await tx.run('INSERT INTO koa_session(one, id, cwd, parent, given, made, name, at, hidden) VALUES(1, ?, ?, ?, ?, ?, ?, ?, ?)', kept.id, kept.cwd, kept.parent, kept.given, kept.made, sessionName(kept.given), kept.made, kept.hidden ?? '[]');
       await tx.run("INSERT INTO koa_index VALUES(1, ?, ?, 'building', ?, 0)", VERSION, next, reason ?? null);
     });
     for (let through = 0, more = true; more && !closed;) {
@@ -570,7 +591,7 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
     },
     async entries(ids: readonly number[]): Promise<EntryRecord[]> {
       check();
-      return (await inner.all<Stored>('SELECT id, record FROM entries WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id', JSON.stringify(ids))).map(({ record }) => JSON.parse(record));
+      return (await inner.all<Stored>(`SELECT id, record FROM entries WHERE id IN (SELECT value FROM json_each(?)) AND ${SHOWN} ORDER BY id`, JSON.stringify(ids))).map(({ record }) => JSON.parse(record));
     },
     async since(entry: number): Promise<EntryRecord[]> {
       const found: EntryRecord[] = [];

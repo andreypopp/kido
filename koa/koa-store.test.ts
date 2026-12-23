@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import type { JsonValue } from '@earendil-works/chord/json';
-import { fauxAssistantMessage, fauxThinking, fauxToolCall, type Message } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxThinking, fauxToolCall, type ImageContent, type Message, type TextContent } from '@earendil-works/pi-ai';
 import type { EntryDraft } from '@earendil-works/pi-durable';
 import type { IndexChange, Store } from './koa-contract.ts';
 import { bashDraft, buildSession, checkFile, copyFile, customDraft, inputEntry, listSessions, messageDraft, openStore, sessionEntry, sessionFile } from './koa-store.ts';
@@ -152,6 +152,18 @@ test('a custom message of an extension makes a row only when it is displayed', a
   const live = await dump(store);
   await agent.close();
   await sameAsNewBuild(file, live);
+});
+
+test('the blocks of a custom message come back through a reopen', async t => {
+  const file = join(directory(t), 'blocks.sqlite'), agent = await harness(await open(file, facts), [fauxAssistantMessage('seen')]), message = { customType: 'plugin', display: true };
+  const content: (TextContent | ImageContent)[] = [{ type: 'text', text: 'look' }, { type: 'image', data: 'aGk=', mimeType: 'image/png' }];
+  await agent.add(messageDraft({ ...message, content }, 10));
+  const entry = inputEntry({ ...message, type: 'custom', id: 'i1', mode: 'prompt', content: 'look' }, 'look', 20);
+  assert.equal((await (await agent.root.submit({ type: 'input', content, entry }, context)).wait(context)).status, 'done');
+  await agent.close();
+  const store = await open(file), next = await harness(store);
+  assert.deepEqual((await store.custom()).map(entry => entry.type === 'custom_message' && entry.content), [content, content]);
+  await next.close();
 });
 
 test('the old name of the first topic is the first line when the session has only the default name', async t => {
