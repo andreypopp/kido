@@ -2477,6 +2477,20 @@ for (const [koa, shown] of [['comes back', ''], ['stays away', 'Connection lost.
   fire(3000);
   assert.deepEqual([alert(), evaluate('editor.text()')], [shown, 'typed since']);
 });
+test('a refused /reload stays above the composer until the next send, also when the user scrolled meanwhile', async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl(), delays: number[] = [];
+  app.context.setTimeout = (_callback, delay) => { delays.push(delay); return undefined; };
+  const answer = Promise.withResolvers<object>(), text = '/reload: koa was not found on PATH';
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: () => answer.promise });
+  evaluate(`for(const record of rootRecords)apply(record);editor.setText('/reload')`);
+  const sent = evaluate('send(activeBinding())');
+  evaluate('transcript.scroll.generation++');
+  answer.resolve({ disposition: 'handled', action: { type: 'warning', text }, row: false }); await sent;
+  assert.deepEqual([evaluate('alertText'), delays.includes(4000)], [text, false]);
+  app.context.rpc = async () => ({ disposition: 'started' });
+  evaluate(`editor.setText('go on')`); await evaluate('send(activeBinding())');
+  assert.equal(evaluate('alertText'), '');
+});
 for (const command of ['/reload', '/new']) test(`a draft written after ${command === '/new' ? 'a refused /new' : command} stays with its session when the session changes later`, async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }], ['next-session', { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: async (path: string) => path === '/sessionsNew' ? rpcFailure({ message: 'koa is not ready' }) : { disposition: 'handled', action: command === '/new' ? { type: 'session', kind: 'new' } : { type: 'none' }, row: false } });
@@ -4373,15 +4387,6 @@ test('a dock covers the chat: its growth or shrink moves no row, and the next gr
   const reader = [page.top(), page.offset(10)];
   page.evaluate('dockResized(250)'); page.settle(8);
   assert.deepEqual([page.top(), page.offset(10)], reader, 'a reader keeps its rows');
-});
-
-test('a remove that leaves unsent entries puts them into the draft and reports the error', async () => {
-  const app = await page();
-  app.context.rpc = async () => (rpcFailure({ message: 'refused', data: { kind: 'unsent', steering: [{ topic: fixtureTopic, text: 'first', attachments: [] }], followUp: [{ topic: fixtureTopic, text: 'later', attachments: [] }] } }));
-  app.run("dialogs=()=>{};exited=()=>{};apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{id:'one',text:'x',attachments:[]}],followUp:[]}});editor.setText('draft');unqueue('one')");
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(app.text(), 'draft\n\nfirst\n\nlater');
-  assert.equal(Reflect.get(app.context.window, 'dockShown').alert, 'refused');
 });
 
 test("unchanged state acknowledges an editor once", async () => {
@@ -7891,17 +7896,6 @@ test('stop keeps its original topic through a same-view topic switch', async () 
   assert.equal(evaluate('editor.text()'), '');
   assert.equal(evaluate("draftText(draftKey({type:'topic',topic:'aaaaaaaa'}))"), 'Restored A');
 });
-
-test('failed take-back restores undelivered prompts into their own topic drafts', async () => {
-  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: idleTopicRecords(), rpc: async () => (rpcFailure({ message: 'resend failed', data: { kind: 'unsent', steering: [{ topic: A, text: 'Alpha draft', attachments: [] }, { topic: B, text: 'Beta draft', attachments: [] }], followUp: [] } })) });
-  evaluate('for(const record of records)apply(record)');
-  await Promise.resolve(evaluate('takeBack()')).catch(() => {});
-  assert.equal(evaluate('editor.text()'), 'Alpha draft');
-  assert.equal(evaluate("draftText(draftKey({type:'topic',topic:'bbbbbbbb'}))"), 'Beta draft');
-});
-
-
 
 test('topic drag moves user rows and peer inputs but does not move child reports', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();

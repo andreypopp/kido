@@ -41,7 +41,7 @@ import { newProblems, reloadId, writeSkill } from "./koa-reload.ts";
 import type { CloseReason, Move } from "./koa-contract.ts";
 import type { UserCommand } from "./koa-jobs.ts";
 import { chooseUserBash } from "./koa-user-bash.ts";
-import { submitPrompt } from "./koa-submit.ts";
+import { dropTopics, submitPrompt } from "./koa-submit.ts";
 import { shellComplete } from "./koa-shell.ts";
 import schema from "./openapi.json" with { type: "json" };
 import { attachments } from "./koa-attach.ts";
@@ -653,7 +653,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         const returned = { steering: steering.filter(prompt => taken.has(prompt.id)), followUp: followUp.filter(prompt => taken.has(prompt.id)) };
         const prompts = [...returned.steering, ...returned.followUp];
         v.attached.restore(prompts.flatMap(prompt => prompt.attachments));
-        for (const prompt of prompts) if (prompt.topic) await v.dropEmptyTopic(prompt.topic);
+        await dropTopics(v, prompts);
         v.publish();
         return returned;
       });
@@ -864,11 +864,11 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           if (action.type === 'reload' || action.type === 'restart') {
             const answer = Promise.withResolvers<CommandAction>(), begins = () => { answered = true; answer.resolve({ type: 'none' }); };
             let answered = false;
-            if (topic) begins();
             background(moveTree(action.type, (text, level) => {
               if (answered) v.feed.notify(text, level, topic, prompt.sendId); else { answered = true; answer.resolve({ type: 'warning', text }); }
             }, begins).finally(begins));
-            return { disposition: 'handled', action: await Promise.race([answer.promise, setTimeout(MOVE_ANSWER_MS, { type: 'none' } as const, { ref: false })]), row: false };
+            void setTimeout(MOVE_ANSWER_MS, undefined, { ref: false }).then(begins);
+            return { disposition: 'handled', action: await answer.promise, row: false };
           }
           return { disposition: 'handled', action, row };
         }

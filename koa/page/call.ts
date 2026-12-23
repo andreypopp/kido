@@ -13,5 +13,5 @@ export function refusal(error: unknown): Refusal | undefined {
 }
 
 function isRefusal(data: unknown): data is Refusal {
-  return typeof data === 'object' && data !== null && 'kind' in data && (data.kind === 'view_gone' || data.kind === 'stale' || data.kind === 'topic_required' || data.kind === 'unsent');
+  return typeof data === 'object' && data !== null && 'kind' in data && (data.kind === 'view_gone' || data.kind === 'stale' || data.kind === 'topic_required');
 }

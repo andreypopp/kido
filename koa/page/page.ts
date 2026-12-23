@@ -635,8 +635,7 @@ function unqueue(id: string, topic?: TopicId): Promise<boolean> {
     return true;
   }, error => {
     if (submissions.get(view) !== owner) return false;
-    const unsent = refusal(error), key = restoreKey(view, topic, origin);
-    if (unsent?.kind === 'unsent') restoreUnsent([...unsent.steering, ...unsent.followUp], view, origin);
+    const key = restoreKey(view, topic, origin);
     if (key === draftKey(inputTarget())) reportError(error); else notice(error instanceof Error ? error.message : String(error));
     return false;
   });
@@ -670,7 +669,7 @@ function takeBack(target = inputTarget()): Promise<void> {
   const done = (async () => {
     const result = await calls.queueClear({ ...sessionOf(state), ...(topic ? { topic } : {}) }, callSignal());
     if (submissions.get(view) === owner) restoreUnsent([...result.steering, ...result.followUp], view, session);
-  })().catch(error => { const unsent = refusal(error); if (submissions.get(view) === owner && unsent?.kind === 'unsent') restoreUnsent([...unsent.steering, ...unsent.followUp], view, session); throw error; }).finally(() => { owner.takingBack.delete(key); if (submissions.get(view) === owner && state.view.id === view) refreshComposer(); });
+  })().finally(() => { owner.takingBack.delete(key); if (submissions.get(view) === owner && state.view.id === view) refreshComposer(); });
   owner.takingBack.set(key, done); return done;
 }
 async function stop() {
@@ -1959,6 +1958,8 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     const outcome = result.disposition === 'handled' && result.row ? 'row' : result.disposition;
     if (outcome === 'handled' || room.sendId !== heldSendId()) clearDraft();
     transcript.sendResult(sendScope, outcome, room);
+    const refused = moves && result.disposition === 'handled' && result.action.type === 'warning' ? result.action.text : undefined;
+    if (refused) setAlert(refused);
     if (!currentView()) return;
     if (minted && commandTopicSend?.room.sendId === room.sendId) {
       if (outcome === 'started' || outcome === 'queued' || outcome === 'row') {
@@ -1967,13 +1968,13 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
       } else cancelTopicSend();
     }
     if (transcript.scroll.generation !== generation || sourceEditor !== activeBinding().editor || draftKey(inputTarget()) !== submissionKey) { syncReplies(); return; }
-    refreshComposer(); if (place.type === 'dock') focusComposer(); setAlert('');
+    refreshComposer(); if (place.type === 'dock') focusComposer(); setAlert(refused ?? '');
     if (result.disposition === 'handled') {
       switch (result.action.type) {
         case 'picker': await picker(result.action.kind, result.action.search); break;
         case 'session': await sessionCommand(result.action.kind); break;
         case 'reload': reloading = true; setAlert('Reloading…'); refreshComposer(); break;
-        case 'warning': notice(result.action.text); break;
+        case 'warning': if (!refused) notice(result.action.text); break;
         case 'copy': case 'none': case 'quit': break;
       }
     }

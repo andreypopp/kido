@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { Input, SessionEvent } from './koa-contract.ts';
 import { parseTopicId } from './records.ts';
 import { noTopics } from './koa-topics.ts';
-import { submitPrompt } from './koa-submit.ts';
+import { dropTopics, submitPrompt } from './koa-submit.ts';
 
 const input: Input = { type: 'user', id: 'send', sendId: 'send', mode: 'steer', text: 'hello', images: [] };
 
@@ -48,4 +48,10 @@ test('a refused or handled prompt leaves no listener', async () => {
   const handled = parts('handled'), refused = parts(new Error('closed'));
   await submitPrompt(handled.plan); await submitPrompt(refused.plan).catch(() => {});
   assert.deepEqual([handled.listeners.size, refused.listeners.size], [0, 0]);
+});
+
+test('a topic that cannot be dropped gives a warning, and the other topics go', async () => {
+  const calls: string[] = [], topics = ['aaaaaaaa', 'bbbbbbbb'].map(id => ({ topic: parseTopicId(id) }));
+  await dropTopics({ dropEmptyTopic: async id => { calls.push(id); if (id === 'aaaaaaaa') throw Error('closed'); }, feed: { notify: text => { calls.push(text); } } }, [...topics, {}]);
+  assert.deepEqual(calls, ['aaaaaaaa', 'An empty topic stays in the list: closed', 'bbbbbbbb']);
 });
