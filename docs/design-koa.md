@@ -546,7 +546,7 @@ it. The app layer has the mechanism of the two hosts
 1. **Check.** The new host starts and loads the extensions and the MCP
    configuration and looks at the session file. A problem that the
    running tree does not have ends the reload here, and the tree keeps
-   working. The user reads the reason.
+   working.
 2. **Wait** while a dialog or the external editor is open, with no
    limit: only the user can answer. The agents work in this time. A
    notice names what the reload waits for.
@@ -565,6 +565,13 @@ host until its own reload. A tree moves as a whole, so a parent and its
 subagent are never in two versions, and no message between them crosses
 one. Both are root-view commands, and both need the program on
 `PATH`: koa finds the command before it closes anything.
+
+An error of `/reload` or `/restart` is the answer of the command, and the
+page shows it above the composer: it is about koa and not about the talk,
+so it gets no row, with a topic or without one. For this the call of the
+command waits until the check is good, for at most 25 s. The notice of a
+wait for a dialog is such an answer too. What koa has to say after the
+answer is a notice row, because the call has ended.
 
 The id of the new host is a hash of the installed build, the settings,
 `mcp.json`, `models.json` and the files of the extensions (`reloadId` in
@@ -675,8 +682,19 @@ whose storage failed shows as failed: durable has no way on without its
 file, and Start again opens it.
 
 Shutdown cancels dialogs and closes the agents before
-other teardown, for a stop from the leaves to the root. Each step of a
-close is bounded so a stuck extension
+other teardown. A quit has two parts, because the host has 5 s for its
+end and one subagent that hangs must not keep the others at work:
+
+1. **Stop all work at once.** `halt` in `koa/koa-agents.ts` stores the end
+   of each run and sends the stop to each command and job of the tree,
+   before any close waits. A command has 2 s between `SIGTERM` and
+   `SIGKILL` (else 5 s), and the supervisor kills it also when koa has
+   ended. No next open continues such a run.
+2. **Close from the leaves to the root,** because the end of a subagent is
+   stored in the session of its parent.
+
+`stop_agent` does the same for its subagent and all below it, with the
+5 s. Each step of a close is bounded so a stuck extension
 cannot keep koa alive. Each resource registers cleanup when created.
 A page's quit and confirmed close do not stop koa from
 their reply: the reply carries a token, and koa holds one pending
@@ -709,9 +727,11 @@ its real path, because ko starts a program again in that path.
 
 A crash, `/reload`, `/restart` and a page that ko restores ("Startup and
 the SDK boundary") open the session in the same place. Another place
-comes from another `--runtime`, from a launch directory with `--session`,
-from a switch of session in a koa with another `--runtime`, and from a
-spawn that resumes a subagent in another runtime.
+comes from a start with another `--runtime` or without it, from a koa
+that runs inside a runtime when the one before did not (or the reverse),
+from a launch directory with `--session` or `--session-id`, from a switch
+of session in a koa with another runtime, and from a spawn that resumes a
+subagent in another runtime.
 
 `settle` in `koa/koa-agents.ts` compares the places at each open of an
 agent, before `resume()`, so before anything can start. A session that
@@ -737,23 +757,24 @@ Otherwise `interrupt()` of the session ends the stored work:
   place. A move into the field would need a new field in the page's
   state, and the phone would refuse the feed.
 
-The notice names both places. It comes again at each open while the
-session waits or has old prompts.
+The notice names both places. It comes again at each open until an input
+wakes the session.
 
 An old user input without a send id has no row on the page: the task of a
 subagent, or a `ko prompt` with no topic. koa puts its text into the
 notice and withdraws it, so it cannot get lost unseen. For a subagent the
 parent gets the notice with this text as a system message, and it is not
 among the subagents that "continue". Only the parent can decide if the
-task is still right in the new place. The message is stored before the
-input is withdrawn, so an exit between the two repeats it and loses
-nothing.
+task is still right in the new place. The message to a parent is stored
+before the input is withdrawn and has a stable id, so after an exit
+between the two the parent still has it once. The notice of a root is
+only on the page and is not stored: after a `/reload` its text is gone.
 
 Two limits: when koa ends after the first commit and before it stopped the
 old command, the next koa does not know that command, and it runs to its
 end. A session with no stored place counts as one from an unknown place,
-so its unfinished work stops once. A reload is the exception, because it
-does not change the place.
+so its unfinished work stops once. `/reload` and `/restart` are the
+exception, because they do not change the place.
 
 ## Page and transport
 

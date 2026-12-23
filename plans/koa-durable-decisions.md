@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 05:28.
+Last change: 2026-12-23, 05:33.
 
 ## Your decisions
 
@@ -271,7 +271,9 @@ the directory of such a page.
 - **Limits:** if koa ends directly after it stopped the turn and before
   it stopped the old command, that command runs to its end. A session
   from before this rule has no stored place, so with unfinished work it
-  stops once, also in the same place. A `/reload` does not stop it.
+  stops once, also in the same place. A `/reload` or a `/restart` does
+  not stop it. The notice in the root is not stored: after a `/reload`
+  its text is gone.
 - **To change later:** easy.
 
 ### 52. After a restart of ko, a page works in the directory of its session
