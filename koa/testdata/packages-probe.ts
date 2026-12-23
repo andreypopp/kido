@@ -1,4 +1,4 @@
-import { access, mkdir, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -9,7 +9,8 @@ import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
-import { loadPlugins } from '../koa-extensions.ts';
+import { loadPlugins } from '../koa-plugins.ts';
+import type { Parts } from '../extension/index.ts';
 import { loadSdk } from '../koa-sdk.ts';
 import { writeSkills } from '../koa-skills.ts';
 import { openStore } from '../koa-store.ts';
@@ -18,15 +19,13 @@ const dir = process.argv[2];
 const sdk = await loadSdk();
 await sdk.modelRuntime();
 if (typeof sdk.executeBashWithOperations !== 'function') throw Error('pi has no executeBashWithOperations');
-await Promise.all([sdk.pi.getReadmePath(), sdk.pi.getDocsPath(), sdk.pi.getExamplesPath()].map(path => access(path)));
-if (!(await readdir(sdk.pi.getExamplesPath(), { recursive: true })).some(name => name.endsWith('.ts'))) throw Error('pi has no example in TypeScript');
 const file = join(dir, 'extension.ts');
 await writeFile(file, `import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import '@earendil-works/pi-ai';
 import '@earendil-works/pi-tui';
 export default (pi: any) => { pi.registerTool(defineTool({ name: 'tool', label: 'tool', description: 'x', parameters: Type.Object({}), execute: async () => ({ content: [], details: {} }) })); };`);
-const { extensions, errors } = await sdk.loader.loadExtensions([file], dir, sdk.pi.createEventBus(), sdk.loader.createExtensionRuntime());
+const { extensions, errors } = await sdk.loader.loadExtensions([file], dir, sdk.pi.createEventBus());
 if (errors.length) throw Error(JSON.stringify(errors));
 
 // A package with the shape of pi-claude-bridge.
@@ -86,5 +85,5 @@ process.on('worker', worker => { workers++; worker.on('error', error => { consol
 const limits = { maxWidth: 16, maxHeight: 16, maxBytes: 100_000 };
 const pi = await sdk.processImage(png(64), 'image/png', { resizeOptions: limits });
 const durable = await (await createNodePhotonImages()).prepare(png(64), 'image/png', limits);
-const parts = await Reflect.apply(plugins.native[0].extension.create, undefined, []);
+const parts: Parts = await Reflect.apply(plugins.native[0].extension.create, undefined, []);
 console.log(`native:${parts.sections?.[0].render(JSON.parse('{}'), BACKGROUND_CONTEXT)} extension:${[...extensions[0].tools.keys()]} codemode:${ran ? 42 : 'failed'} mcp:${typeof (await sdk.mcp()).McpServerConnection} images:${pi.ok ? sizeOf(pi) : pi.message},${durable && sizeOf(durable)} workers:${workers} memory:${typeof plugins.memory} bridge:${plugins.models.getModel('bridge', 'one')?.name}`);

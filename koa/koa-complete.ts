@@ -3,7 +3,7 @@ import { statSync } from 'node:fs';
 import { basename, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { agentCompletionItems } from "./agents.ts";
-import type { Command } from "./koa-contract.ts";
+import type { Command } from "./extension/index.ts";
 import type { CompletionCommand, CompletionOption, PromptCompletion } from "./koa-records.ts";
 import { signalChild, which } from "./koa-child.ts";
 import { argumentToken, fileToken, slashToken, pathSeparator } from "./token.ts";

@@ -10,7 +10,7 @@ import { defineTool, extension, hook, obj, section, ToolTask, type JsonValue } f
 import type { Agent } from './koa-agents.ts';
 import { askTrust } from './koa-context.ts';
 import type { Dialogs } from './koa-contract.ts';
-import { loadPlugins } from './koa-extensions.ts';
+import { loadPlugins } from './koa-plugins.ts';
 import { sessionFixture } from './koa-session-fixture.ts';
 import { call, children, eventually, open, prompt, treeFixture } from './koa-tree-fixture.ts';
 import { contentText } from './text.ts';
@@ -26,20 +26,22 @@ const tool = (name: string, more = "replay: 'safe', ") => `defineTool({ name: '$
 
 // The root starts one child on 'go'. A prompt "use NAME" makes an agent call that tool.
 async function hosted(t: TestContext, files: Record<string, string>, settings: object = {}) {
-  const results: string[] = [];
-  const f = await treeFixture(t, { settings: { koa: { memory: false, topics: { model: 'off' } }, ...settings }, answer: ({ text, role }) => {
+  const results: string[] = [], prompts: string[] = [];
+  const f = await treeFixture(t, { settings: { koa: { memory: false, topics: { model: 'off' } }, ...settings }, answer: ({ text, role, context }) => {
+    prompts.push(JSON.stringify(context.messages.filter(({ role }) => role === 'system')));
     if (role === 'toolResult') { results.push(text); return 'done'; }
     const [, source] = /^resume (\S+)/.exec(text) ?? [];
     if (source) return call('spawn_agent', { topic: 'Work', name: 'kid', task: 'wait', resume_from: source });
     const [, kind, child, cwd] = /^(spawn|nest) (\S+) ?(.*)/.exec(text) ?? [];
     if (child) return call('spawn_agent', { ...(kind === 'spawn' ? { topic: 'Work' } : {}), name: child, task: 'wait', ...(cwd ? { cwd } : {}) });
+    if (text.startsWith('script ')) return call('codemode', { code: text.slice(7) });
     const [, name, command] = /^use (\S+) ?(.*)/.exec(text) ?? [];
     return name ? call(name, command ? { command, ...(name === 'async_bash' ? { name: 'job' } : {}) } : {}) : 'done';
   } });
   const faux = f.kit.loadPlugins;
   f.kit.loadPlugins = async plan => {
     const loaded = await loadPlugins(plan), { models } = await faux(plan);
-    return { ...loaded, models, bind: own => Object.assign(loaded.bind(own), { models }) };
+    return { ...loaded, models };
   };
   for (const [name, text] of Object.entries(files)) {
     const file = join(f.dir, name.replace('CONFIG', f.dirs.config.slice(f.dir.length + 1)));
@@ -59,7 +61,7 @@ async function hosted(t: TestContext, files: Record<string, string>, settings: o
     const spawn = async (name = 'kid', cwd = '', by = tree.root) => { await say(by, `${by === tree.root ? 'spawn' : 'nest'} ${name} ${cwd}`); await eventually(() => !open(find(name)).working, 'the child'); return find(name); };
     return { ...started, say, spawn, find };
   };
-  return { ...f, start };
+  return { ...f, prompts, start };
 }
 
 test('a module loads once for a host, and each agent has its own koa', async t => {
@@ -73,7 +75,7 @@ test('a module loads once for a host, and each agent has its own koa', async t =
   assert.equal(await say(tree.root, 'use who'), 'who of root');
   assert.equal(await say(kid, 'use who'), 'who of kid');
   assert.deepEqual(log, ['module', 'hook root', 'hook kid']);
-  for (const agent of [tree.root, kid]) assert.match(JSON.stringify(open(agent).systemPrompt()), /- who: Say who you are[^]*- Call who first\./);
+  for (const prompt of [f.prompts.at(-1), f.prompts.at(-3)]) assert.match(prompt ?? '', /- who: Say who you are[^]*- Call who first\./);
   for (const [index, agent] of [tree.root, kid].entries()) {
     const said: string[] = [];
     await agent.commands.find(({ name }) => name === 'who')?.run('I am ', { ...agent.view.hooks.ui, notify: text => { said.push(text); } });
@@ -101,7 +103,7 @@ test('the first extension of koa, a project, a package and the user keeps a name
     'The extension file:a did not load: the tool shared exists already.', 'The extension file:b did not load: the tool bash exists already.', 'The extension file:c did not load: the command trust exists already.',
     'The extension file:d did not load: the tool mcp__later__tool exists already.', 'The extension file:e did not load: the section codemode exists already.', 'The extension package:pack did not load: the tool all exists already.',
   ]);
-  const names = open(tree.root).tools.map(({ name }) => name);
+  const names = open(tree.root).tools;
   assert.deepEqual(['all', 'packed', 'shared', 'only', 'free'].map(name => names.includes(name)), [true, true, true, false, true]);
 });
 
@@ -131,7 +133,7 @@ test('an extension that fails gives a notice and the others load; one of the pro
 
 test('an extension of a project loads only with trust, and /trust gives and takes it', async t => {
   const f = await hosted(t, { '.koa/extensions/one.ts': code(`{ tools: [${tool('local')}] }`) }), asked: string[] = [], said: string[] = [];
-  const has = async () => { const { tree } = await f.start(), found = open(tree.root).tools.some(({ name }) => name === 'local'); await tree.close('quit'); return found; };
+  const has = async () => { const { tree } = await f.start(), found = open(tree.root).tools.includes('local'); await tree.close('quit'); return found; };
   const answer = (text: string | undefined) => askTrust({ dirs: f.dirs, cwd: f.dir, ui: { select: async (title, options) => { asked.push(title, ...options); return text; }, notify: text => { said.push(text); } } satisfies Pick<Dialogs, 'select' | 'notify'> });
   assert.equal(await has(), false);
   assert.equal(f.said.filter(text => text.includes(f.dir) && text.includes('/trust')).length, 1);
@@ -154,6 +156,15 @@ test('the guard of this repository stops a git write of a subagent and not of th
   const { tree, say, spawn } = await f.start(), kid = await spawn();
   assert.match(String(await say(tree.root, 'use bash git add x')), /not a git repository/);
   assert.match(String(await say(kid, 'use bash git add x')), /No git writes in this repo/);
+});
+
+test('a guard holds for a call in a script of codemode, and one that throws blocks', async t => {
+  const f = await hosted(t, {
+    'CONFIG/extensions/one.ts': code(`{ tools: [${tool('one')}, ${tool('two')}], hooks: [hook(ToolTask, { beforeTool: ({ name }) => { log.push(name); if (name === 'one') return { block: 'not here' }; if (name === 'two') throw Error('guard failed'); } })] }`),
+  }, { defaultTools: ['+codemode'] });
+  const { tree, say } = await f.start();
+  for (const [name, text] of [['one', /refused: .*not here/], ['two', /refused: .*guard failed/]] as const) assert.match(String(await say(tree.root, `script try { text(await tools.${name}({})); } catch (error) { text('refused: ' + error.message); }`)), text);
+  assert.deepEqual(log, ['codemode', 'one', 'codemode', 'two']);
 });
 
 test('a safe tool that the close of a reload cuts runs again, and close() that throws gives a notice', async t => {
@@ -239,7 +250,7 @@ test('each entry of .koa/extensions that is no extension is an error in each age
 });
 
 const notes = (started: { notices: string[]; levels: string[] }, level: string) => started.notices.filter((_, at) => started.levels[at] === level);
-const toolsOf = (agent: Agent) => open(agent).tools.map(({ name }) => name);
+const toolsOf = (agent: Agent) => open(agent).tools;
 
 test('a package of the project keeps its name before one of the user, and one that is missing is an error', async t => {
   const pack = (name: string) => JSON.stringify({ name, version: '1.0.0', type: 'module', koa: { extensions: ['./index.js'] } });
@@ -261,6 +272,35 @@ test('an extension of a second worktree whose provider exists loads without it, 
   const two = await f.start(join(f.dir, 'two'));
   assert.match(notes(two, 'error').join(), /The extension project:p loaded without its provider native-own, because that provider exists already\.$/);
   assert.match(String(await two.say(two.tree.root, 'use bash true')), /not here/);
+});
+
+test('a subagent hears of the extensions for pi of its own project, once, and not of those of its root again', async t => {
+  const f = await hosted(t, { '.pi/extensions/guard.ts': '', 'away/.pi/extensions/guard.ts': '' }, { defaultProjectTrust: 'always' }), { spawn, notices } = await f.start();
+  const told = () => [...notices, ...f.said].filter(text => text.includes('of this project for pi: guard.')).length;
+  assert.equal(told(), 1);
+  await spawn('near');
+  assert.equal(told(), 1);
+  await spawn('far', join(f.dir, 'away'));
+  assert.equal(told(), 2);
+  await spawn('further', join(f.dir, 'away'));
+  assert.equal(told(), 3);
+});
+
+test('a provider of pi without models and one of another extension are taken', async t => {
+  const provider = (id: string) => code('{}', `, { providers: { '${id}': { baseUrl: 'http://127.0.0.1:1', apiKey: 'x', api: 'openai-completions', models: [] } } }`);
+  const f = await hosted(t, { 'CONFIG/extensions/a.ts': provider('typesafe'), 'CONFIG/extensions/b.ts': provider('native-first'), 'CONFIG/extensions/c.ts': provider('native-first') }), { notices } = await f.start();
+  assert.deepEqual(notices.filter(text => text.includes('the provider')).map(text => text.split(': ').slice(1).join(': ')), ['The extension file:a did not load: the provider typesafe exists already.', 'The extension file:c did not load: the provider native-first exists already.']);
+});
+
+test('the guard of a project decides once for a call that waits at a gate of another extension', async t => {
+  const f = await hosted(t, {
+    'CONFIG/extensions/gate.ts': code("(koa => { const seen = new Set(); return { hooks: [hook(ToolTask, { beforeTool({ id }) { if (seen.has(id)) return undefined; seen.add(id); log.push('gate'); return { sleep: { until: Date.now() + 5 } }; } })] }; })()"),
+    '.koa/extensions/guard.ts': code("{ hooks: [hook(ToolTask, { beforeTool({ name }) { log.push(name); return name === 'one' ? { block: 'not here' } : undefined; } })] }"),
+    'CONFIG/extensions/tools.ts': code(`{ tools: [${tool('one')}, ${tool('two')}] }`),
+  }, { defaultProjectTrust: 'always' }), { tree, say } = await f.start();
+  assert.match(String(await say(tree.root, 'use one')), /not here/);
+  assert.equal(await say(tree.root, 'use two'), 'two of root');
+  assert.deepEqual(log, ['gate', 'one', 'gate', 'two']);
 });
 
 test('a quit starts close() of all agents at once', async t => {

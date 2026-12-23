@@ -254,6 +254,9 @@ export async function copiedBuild(t: After, name = programName): Promise<string>
 }
 
 export type Real = { surfacePath?: () => string; page?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string | string[]; ko?: string; setup?: (paths: { dir: string; cwd: string; sessions: string; config: string }) => Promise<string[] | void>; start?: boolean };
+// The text of a native extension with these parts. `before` has its imports and what all agents share.
+export const nativeSource = (parts: string, before = '', options = '{}') => `import { defineTool, extension, hook, obj, GenerationTask } from 'koa:extension';\n${before}\nexport default extension(koa => (${parts}), ${options});\n`;
+
 export async function realFixture(t: After, options: Real) {
   const hooks: (() => unknown)[] = [];
   t.after(async () => {
@@ -275,7 +278,7 @@ export async function realFixture(t: After, options: Real) {
   cwd = realpathSync(cwd);
   await writeAgentDir(dirs.config, provider.baseUrl, { sessionDir: sessions, images: { autoResize: false }, koa: { topics: { model: 'off' } }, ...(options.extensions ? { defaultProjectTrust: 'always' } : {}), ...options.settings }, options.models);
   if (options.extensions) {
-    const extensions = join(cwd, '.pi/extensions');
+    const extensions = join(cwd, '.koa/extensions');
     await mkdir(extensions, { recursive: true });
     await Promise.all(Object.entries(options.extensions).map(([name, source]) => writeFile(join(extensions, name), source)));
   }

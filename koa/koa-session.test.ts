@@ -1,18 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { fauxAssistantMessage, fauxProvider, fauxToolCall, type AssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall, type AssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai';
 import { AgentDoc, CompactionEntry, CompactionTask, defineDoc, defineExtension, defineTool, hook, InboxDoc, ToolTask, type Extension } from '@earendil-works/pi-durable';
-import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
-import { createSyntheticSourceInfo, ModelRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
+import { ModelRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { MemoryHost, Session, SessionEvent, Store } from './koa-contract.ts';
-import { bare, gate, notice, prompt, sessionFixture, viewOf, type Bare, type FixtureOptions } from './koa-session-fixture.ts';
-import { koaDirs } from './koa-sdk.ts';
+import { bridgeOf, gate, notice, prompt, sessionFixture, type FixtureOptions } from './koa-session-fixture.ts';
 import { saveDrafts, sentFiles } from './koa-drafts.ts';
 import { attachRun, startRun } from './koa-job-run.ts';
 import { endRuns } from './koa-run-fixture.ts';
@@ -305,7 +303,7 @@ test('close with reload goes on with the run; stop does not', async t => {
   assert.equal(last.faux.state.callCount, 3);
 });
 
-test('a plugin that ends its stream at the shutdown does not end a reloaded run', async t => {
+test('a bridge that ends its stream at the shutdown does not end a reloaded run', async t => {
   const stream = new AbortController(), entered = signalled(), order: string[] = [];
   const { session, reopen } = await sessionFixture(t, {
     replies: [async (_context, options) => {
@@ -314,7 +312,7 @@ test('a plugin that ends its stream at the shutdown does not end a reloaded run'
       order.push(error);
       return fauxAssistantMessage([], { stopReason: 'error', errorMessage: error });
     }, fauxAssistantMessage('done')],
-    plugins: { bind: () => ({ ...bare(), shutdown: async () => { order.push('shutdown'); stream.abort(); } }) },
+    plugins: { bridge: bridgeOf({ shutdown: async () => { order.push('shutdown'); stream.abort(); } }) },
   });
   await session.submit(prompt('p'));
   await entered.promise;
@@ -328,11 +326,11 @@ test('a plugin that ends its stream at the shutdown does not end a reloaded run'
 test('a failed open leaves the file free and the work stored', async t => {
   const held = gate(fauxAssistantMessage('never')), order: string[] = [];
   let fails = false;
-  const one = await sessionFixture(t, { replies: [held.reply, fauxAssistantMessage('done')], plugins: { bind: () => ({ ...bare(), start: async () => { if (fails) throw Error('bad plugin'); }, shutdown: async reason => { order.push(reason); } }) } });
+  const one = await sessionFixture(t, { replies: [held.reply, fauxAssistantMessage('done')], plugins: { bridge: bridgeOf({ start: async () => { if (fails) throw Error('bad bridge'); }, shutdown: async reason => { order.push(reason); } }) } });
   await one.session.submit(prompt('p'));
   await held.entered;
   fails = true;
-  await assert.rejects(one.reopen('reload'), /bad plugin/);
+  await assert.rejects(one.reopen('reload'), /bad bridge/);
   fails = false;
   assert.deepEqual(order, ['reload', 'stop']);
   const next = await one.reopen('reload');
@@ -423,7 +421,7 @@ test('compact reports nothing to compact, a summary and a stop', async t => {
   assert.ok(events.some(event => event.type === 'entry' && event.entry.type === 'compaction' && event.entry.summary.includes('the summary')));
 });
 
-test('a compaction with nothing to do is an error, and a stop or a plugin cancels one', async t => {
+test('a compaction with nothing to do is an error, and a stop or an extension cancels one', async t => {
   let declines = false;
   const plugin = defineExtension({ name: 'plugin', hooks: [hook(CompactionTask, { beforeCompact: async () => declines ? { kind: 'decline' } : undefined })] });
   const { session, until, events, faux, notices } = await sessionFixture(t, { extensions: [plugin], settings: { compaction: { keepRecentTokens: 5000 } }, replies: [fauxAssistantMessage('one')] });
@@ -525,7 +523,7 @@ test('the model and thinking level are stored in the session only', async t => {
   await session.setModel(two);
   assert.equal(session.thinking, 'medium');
   await session.setThinking('high');
-  assert.deepEqual(events.flatMap(event => event.type === 'model_changed' ? [[event.previous?.id, event.model.id]] : []), [['one', 'two']]);
+  assert.deepEqual(events.flatMap(event => event.type === 'model_changed' ? [event.model.id] : []), ['two']);
   assert.deepEqual([session.model?.id, session.thinking], ['two', 'high']);
   assert.ok(events.some(event => event.type === 'thinking_level_changed' && event.level === 'high'));
   const next = await reopen('stop');
@@ -569,11 +567,11 @@ test('memory gets the session and ends before the harness', async t => {
   const order: string[] = [];
   const { session } = await sessionFixture(t, { plugins: {
     memory: async host => { assert.deepEqual(await host.ledger(), []); return { extensions: [], commands: [{ name: 'om', description: '', run: async () => {} }], shutdown: async () => { await host.append('om.last', 1); order.push('memory'); } }; },
-    bind: () => ({ ...bare(), shutdown: async () => { order.push('plugins'); } }),
+    bridge: bridgeOf({ shutdown: async () => { order.push('bridge'); } }),
   } });
   assert.deepEqual(session.commands.map(({ name }) => name), ['om']);
   await session.close('reload');
-  assert.deepEqual(order, ['memory', 'plugins']);
+  assert.deepEqual(order, ['memory', 'bridge']);
 });
 
 const kinds = async (store: Store) => (await store.since(0)).flatMap(entry => entry.type === 'message' ? entry.message.role === 'system' ? [] : [entry.message.role === 'assistant' && !entry.message.model ? 'mark' : entry.message.role] : entry.type === 'custom_message' ? ['custom'] : entry.type === 'custom' ? [entry.customType] : [entry.type]);
@@ -800,10 +798,9 @@ test('interrupt() with nothing to stop writes only its edit, and an edit that fa
   assert.equal((await rows(next.store)).at(-1), 'assistant: done');
 });
 
-test('interrupt() before the plugins start leaves the prompt that a plugin sends there', async t => {
+test('interrupt() in an open without work leaves the prompt that comes after it', async t => {
   const found: boolean[] = [], { session, store, until, events } = await sessionFixture(t, {
-    waits: true, replies: [fauxAssistantMessage('done')], plan: { opened: async session => { found.push(await session.interrupt(async () => {})); } },
-    plugins: { bind: ({ session }) => ({ ...bare(), start: async () => { await session().submit(prompt('p')); } }) },
+    waits: true, replies: [fauxAssistantMessage('done')], plan: { opened: async session => { found.push(await session.interrupt(async () => {})); await session.submit(prompt('p')); } },
   });
   assert.deepEqual([found, session.waits, session.working], [[false], false, true]);
   session.resume();
@@ -811,7 +808,7 @@ test('interrupt() before the plugins start leaves the prompt that a plugin sends
   assert.deepEqual([await rows(store), events.filter(settled)], [['user: p', 'assistant: done'], [{ type: 'agent_settled', aborted: false }]]);
 });
 
-test('interrupt() before the plugins start ends the stored work, and the prompt of a plugin wakes the session', async t => {
+test('interrupt() in an open ends the stored work, and a prompt after it wakes the session', async t => {
   const entered = signalled(), hangs = tool('safe', async (_text, signal) => { entered.resolve(); await new Promise<void>(done => { signal?.addEventListener('abort', () => done(), { once: true }); }); return 'cut'; }, 'safe');
   const one = await sessionFixture(t, { extensions: [hangs], replies: [call('safe')] });
   await one.session.submit(prompt('p')); await entered.promise;
@@ -824,8 +821,8 @@ test('interrupt() before the plugins start ends the stored work, and the prompt 
       const before = [session.running, queue(session), session.waits];
       const found = await session.interrupt(async (tx, conversation) => { (await tx.doc(PlaceDoc, conversation)).at = 'new'; });
       reached = [...before, found, session.running, session.working, queue(session), session.waits, await session.harness.snapshot(PlaceDoc, root.id, BACKGROUND_CONTEXT), (await session.harness.inspect(BACKGROUND_CONTEXT)).tasks.length];
+      await session.submit(prompt('new'));
     } },
-    plugins: { bind: ({ session }) => ({ ...bare(), start: async () => { await session().submit(prompt('new')); } }) },
   });
   assert.deepEqual(reached, [true, ['q followUp'], false, true, false, false, ['q followUp'], true, { at: 'new' }, 0]);
   session.resume();
@@ -839,13 +836,13 @@ test('an open whose opened() throws lets go of the file and leaves the work stor
   let fails = false;
   const one = await sessionFixture(t, {
     replies: [held.reply, fauxAssistantMessage('done')], plan: { opened: async () => { if (fails) throw Error('no place'); } },
-    plugins: { bind: () => ({ ...bare(), start: async () => { order.push('start'); }, shutdown: async reason => { order.push(reason); } }) },
+    plugins: { bridge: bridgeOf({ start: async () => { order.push('start'); }, shutdown: async reason => { order.push(reason); } }) },
   });
   await one.session.submit(prompt('p')); await held.entered;
   fails = true;
   await assert.rejects(one.reopen(), /no place/);
   fails = false;
-  assert.deepEqual(order, ['start', 'reload', 'stop']);
+  assert.deepEqual(order, ['start', 'reload', 'start', 'stop']);
   // This process can open the file again, which an open session refuses.
   const next = await one.reopen();
   assert.ok('type' in await openStore(one.file));
@@ -1035,24 +1032,6 @@ test('a call that sleeps before it runs does not hold a drain', async t => {
   await session.drain().safe;
 });
 
-test('a plugin changes, takes or never sees an input', async t => {
-  const asked: unknown[] = [], requests: string[][] = [];
-  const { session, store, until, faux } = await sessionFixture(t, { replies: [seen(requests, fauxAssistantMessage('one'))], plugins: { bind: () => ({ ...bare(), input: async event => {
-    asked.push(event);
-    return event.text === 'take' ? { action: 'handled' } : { action: 'transform', text: event.text.toUpperCase() };
-  } }) } });
-  assert.equal(await session.submit(prompt('a', 'take')), 'handled');
-  assert.equal((await store.since(0)).some(entry => entry.input), false);
-  assert.equal(await session.submit(prompt('b', 'typed')), 'accepted');
-  assert.equal(await session.submit(prompt('b', 'typed')), 'duplicate');
-  await until(settled);
-  assert.deepEqual(requests, [['TYPED']]);
-  assert.equal((await store.since(0)).find(entry => entry.input)?.input?.text, 'typed');
-  faux.setResponses([fauxAssistantMessage('two')]);
-  await session.submit(prompt('c', 'take', { literal: true }));
-  assert.deepEqual(asked, ['take', 'typed'].map(text => ({ text, images: [], source: 'interactive' })));
-});
-
 test('an appended message stays out of the marks of an abort', async t => {
   const started = signalled();
   const { session, store } = await sessionFixture(t, { extensions: [tool('wait', (_text, signal) => new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => reject(Error('cut'))); started.resolve(); }))], replies: [call('wait')] });
@@ -1181,12 +1160,11 @@ test('a prompt without a usable model is refused when the session is idle, and a
   assert.deepEqual(await until(settled, from), failure);
 });
 
-test('a prompt without a key for the model is refused after input() of the plugins and before before_agent_start', async t => {
-  const asked: string[] = [], bind = (): Bare => ({ ...bare(), input: async () => { asked.push('input'); return { action: 'continue' }; }, beforePrompt: async () => { asked.push('before'); return []; } });
-  const { session, models, faux, store } = await sessionFixture(t, { plugins: { bind } });
+test('a prompt without a key for the model is refused and stores nothing', async t => {
+  const { session, models, faux, store } = await sessionFixture(t);
   models.hasConfiguredAuth = () => false; models.checkAuth = async () => undefined;
   await assert.rejects(session.submit(prompt('p')), new RegExp(`No API key found for ${faux.getModel().provider}`));
-  assert.deepEqual([asked, await rows(store)], [['input'], []]);
+  assert.deepEqual(await rows(store), []);
 });
 
 for (const maxRetries of [1, 6]) test(`a crash goes on when the attempts are used up: ${maxRetries}`, async t => {
@@ -1283,7 +1261,7 @@ for (const [name, first, close] of [['a queued input', gate(fauxAssistantMessage
     await first.entered;
     if (close === 'stop') await one.session.submit(prompt('q'));
     await one.session.close(close);
-    const next = await sessionFixture(t, { file: one.file, waits: true, replies: [fauxAssistantMessage('done')], plugins: { bind: ({ session }) => ({ ...bare(), start: async () => { await session().append('koa.start', 1); } }) } });
+    const next = await sessionFixture(t, { file: one.file, waits: true, replies: [fauxAssistantMessage('done')], plan: { opened: async session => { await session.append('koa.start', 1); } } });
     assert.deepEqual([next.session.running, next.session.working], [close === 'reload', true]);
     await next.session.append('koa.idle', 1);
     await new Promise(setImmediate);
@@ -1398,21 +1376,6 @@ test('a commit of many entries gives an event for each', async t => {
   assert.deepEqual(events.flatMap(event => event.type === 'entry' && event.entry.type === 'custom' ? [event.entry.id] : []), ids.map(String));
 });
 
-test('a plugin that never answers holds only the prompts of the user', async t => {
-  const asked: string[] = [], first = signalled();
-  const { session, store, until } = await sessionFixture(t, { replies: [fauxAssistantMessage('done')], plugins: { bind: () => ({ ...bare(), input: async ({ text }) => { asked.push(text); first.resolve(); return new Promise(() => {}); } }) } });
-  const waiting = ['p', 'q'].map(id => session.submit(prompt(id)).then(() => 'done', () => 'rejected'));
-  await first.promise;
-  assert.equal(session.working, false);
-  assert.equal(await session.submit(notice('n')), 'accepted');
-  await until(settled);
-  assert.equal(await session.submit(prompt('l', 'l', { literal: true })), 'accepted');
-  assert.deepEqual([asked, (await rows(store)).slice(0, 3)], [['p'], ['custom: n', 'assistant: done', 'user: l']]);
-  await session.close('stop');
-  assert.deepEqual(await Promise.all(waiting), ['rejected', 'rejected']);
-  await assert.rejects(session.submit(prompt('r')));
-});
-
 test('an idle session with nothing to compact does not compact later in the run', async t => {
   const { session, store, until, faux } = await sessionFixture(t, {
     settings: { compaction: { keepRecentTokens: 1 } }, extensions: [tool('large', () => 'word '.repeat(5000))], replies: [call('large'), fauxAssistantMessage('done')], parts: { idleCompactionDue: async () => true },
@@ -1421,14 +1384,6 @@ test('an idle session with nothing to compact does not compact later in the run'
   await until(settled);
   assert.equal(faux.state.callCount, 2);
   assert.ok((await store.since(0)).every(({ type }) => type !== 'compaction'));
-});
-
-test('a failed bind leaves the file free, and a warning about the model is shown', async t => {
-  let fails = true;
-  const dir = await mkdtemp('/tmp/koa-session-bind-'), options: FixtureOptions = { dir, plan: { model: 'faux/faux-1:huge' }, plugins: { bind: () => { if (fails) throw Error('bad bind'); return bare(); } } };
-  await assert.rejects(sessionFixture(t, options), /bad bind/);
-  fails = false;
-  assert.match((await sessionFixture(t, options)).notices.map(({ message }) => message).join(), /huge/);
 });
 
 test('a stop settles a summary that is older than the newest one', async t => {
@@ -1446,41 +1401,17 @@ test('a stop settles a summary that is older than the newest one', async t => {
   assert.deepEqual(session.working, false);
 });
 
-test('a plugin decides to keep the cache of an idle session warm', async t => {
-  const warmed = signalled(), asked = [signalled(), signalled()];
-  let count = 0;
-  const { session, store, until, faux } = await sessionFixture(t, {
-    promptCache: { short: 10.05 }, replies: [fauxAssistantMessage('done'), () => { warmed.resolve(); return fauxAssistantMessage('w'); }],
-    plugins: { bind: () => ({ ...bare(), cacheWarming: async () => { asked[count]?.resolve(); return count++ ? 'stop' : 'warm'; } }) },
-  });
-  await session.submit(prompt('p'));
-  await until(settled);
-  await warmed.promise;
-  await asked[1]?.promise;
-  assert.equal(faux.state.callCount, 2);
-  assert.deepEqual(await rows(store), ['user: p', 'assistant: done']);
-});
-
 const lateModels = (models: ModelRuntime) => {
   models.registerProvider('late', { api: 'late', baseUrl: 'http://127.0.0.1:1', apiKey: 'late', streamSimple: () => { throw Error('No request'); }, models: [3, 4, 5, 6].map(n => ({ id: `agent-${n}`, name: `agent-${n}`, reasoning: true, input: ['text' as const], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000, maxTokens: 100 })) });
 };
-test('a plugin can send a prompt at the start before the open takes the model that it brings', async t => {
-  const { session, store, until } = await sessionFixture(t, { waits: true, plan: { model: 'late/agent-3' }, plugins: { bind: ({ session }) => ({ ...bare(), start: async () => { lateModels(session().models); await session().submit(prompt('p')); } }) } });
-  assert.equal(session.model?.id, 'agent-3');
-  session.resume();
-  await until(settled);
-  assert.deepEqual((await rows(store)).filter(row => row.startsWith('user')), ['user: p']);
-});
-
 for (const [name, stored, model, expected] of [
   ['stored with a level', { modelId: 'agent-4', thinkingLevel: 'high' }, undefined, ['agent-4', 'high']],
   ['stored without a level', { modelId: 'agent-6' }, undefined, ['agent-6', 'medium']],
   ['named, with a stored level', { modelId: 'agent-3', thinkingLevel: 'low' }, 'late/agent-5', ['agent-5', 'low']],
   ['named with a level', undefined, 'late/agent-3:high', ['agent-3', 'high']],
-  ['chosen by the plugin', { modelId: 'gone', thinkingLevel: 'low' }, undefined, ['agent-4', 'low']],
 ] as const) for (const when of ['before', 'in']) test(`a model whose provider comes ${when} session_start: ${name}`, async t => {
-  const events: SessionEvent[] = [], before: (string | undefined)[] = [], usages: unknown[] = [];
-  let host: MemoryHost | undefined, session: Session | undefined;
+  const usages: unknown[] = [];
+  let host: MemoryHost | undefined;
   const plan = model ? { model } : {}, file = join(await mkdtemp('/tmp/koa-session-late-'), 'session.sqlite');
   t.after(() => rm(join(file, '..'), { recursive: true, force: true }));
   if (stored) {
@@ -1496,25 +1427,16 @@ for (const [name, stored, model, expected] of [
   if (when === 'before') lateModels(runtime);
   const next = await sessionFixture(t, { file, plan: { ...plan, models: runtime }, plugins: {
     memory: async given => { host = given; return { extensions: [], commands: [], shutdown: async () => {} }; },
-    bind: ({ session: get }) => ({ ...bare(), start: async () => {
-      session = get();
-      session.subscribe(event => events.push(event));
-      before.push(session.model?.id); usages.push(await host?.usage());
-      lateModels(runtime);
-      const chosen = runtime.getModel('late', 'agent-4');
-      if (name === 'chosen by the plugin' && chosen) await session.setModel(chosen);
-    } }),
+    bridge: bridgeOf({ start: async () => { usages.push(await host?.usage()); if (when === 'in') lateModels(runtime); } }),
   } });
   assert.deepEqual([next.session.model?.id, next.session.thinking, next.notices], [...expected, []]);
-  assert.equal(before[0], when === 'in' || name === 'chosen by the plugin' ? undefined : expected[0]);
   assert.equal(usages.length, 1);
-  if (when === 'in') assert.deepEqual(events.flatMap(event => event.type === 'model_changed' ? [event.model.id] : []), [expected[0]]);
 });
 
-test('a provider that never comes gives one notice after the start, and its model stays the wanted one', async t => {
-  const { session, notices, reopen, models } = await sessionFixture(t, { plan: { model: 'late/agent-3:high' }, plugins: { bind: ({ ui }) => ({ ...bare(), start: async () => { ui.notify('started'); } }) } });
+test('a provider that never comes gives one notice, and its model stays the wanted one', async t => {
+  const { session, notices, reopen, models } = await sessionFixture(t, { plan: { model: 'late/agent-3:high' } });
   assert.equal(session.model?.provider, 'faux');
-  assert.deepEqual(notices.map(({ message }) => message.replace(/ was not available.*/, '')), ['started', 'The model late/agent-3:high']);
+  assert.deepEqual(notices.map(({ message }) => message.replace(/ was not available.*/, '')), ['The model late/agent-3:high']);
   lateModels(models);
   const { session: next } = await reopen();
   assert.deepEqual([next.model?.id, next.thinking], ['agent-3', 'high']);
@@ -1604,101 +1526,7 @@ test('a crash is recovered when a submit before resume() starts the scheduler', 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const image = (data = png) => ({ type: 'image' as const, data, mimeType: 'image/png' });
 
-test('the model and its requests go by the view of the plugins, and Session.models is the plain runtime', async t => {
-  const asked: string[] = [], models = await ModelRuntime.create({ authPath: '/tmp/koa-session-none/auth.json', modelsPath: null, refreshOnCreate: false });
-  lateModels(models);
-  const view = viewOf(models, {
-    getModel(provider, id) { const model = models.getModel(provider, id); return model && { ...model, contextWindow: 77 }; },
-    streamSimple(model) {
-      asked.push(model.id);
-      const out = createAssistantMessageEventStream();
-      out.push({ type: 'done', reason: 'stop', message: { ...fauxAssistantMessage('routed'), stopReason: 'stop' } }); out.end();
-      return out;
-    },
-  });
-  const { session, store, until } = await sessionFixture(t, { plan: { models, model: 'late/agent-3' }, plugins: { bind: () => ({ ...bare(), models: view }) } });
-  assert.equal(session.models, models);
-  assert.deepEqual([session.model?.contextWindow, (await session.usage()).window], [77, 77]);
-  await session.submit(prompt('p'));
-  await until(settled);
-  assert.deepEqual([asked, (await rows(store)).at(-1)], [['agent-3'], 'assistant: routed']);
-});
-
-test('a plugin adds messages to a prompt that starts a run', async t => {
-  const asked: unknown[] = [], held = gate(fauxAssistantMessage('one')), requests: string[][] = [];
-  const { session, store, until, faux, reopen } = await sessionFixture(t, {
-    replies: [held.reply, fauxAssistantMessage('two'), seen(requests, fauxAssistantMessage('three'))], parts: { loadContext: async () => ({ files: [], skills: [], templates: [], problems: [], expand: text => text.replace('/t', 'template') }) },
-    plugins: { bind: () => ({ ...bare(), beforePrompt: async event => { asked.push(event); return [{ customType: 'hint', content: `for ${event.prompt}`, display: false, details: { a: 1 } }]; } }) },
-  });
-  await session.submit(prompt('p', '/t'));
-  await held.entered;
-  await session.submit(prompt('q'));
-  held.open();
-  await until(event => settled(event) && !session.working);
-  assert.equal(await session.submit(prompt('p', '/t')), 'duplicate');
-  await session.submit(prompt('l', 'l', { literal: true }));
-  await until(event => settled(event) && !session.working && faux.state.callCount === 3);
-  await session.submit(prompt('l', 'l', { literal: true }));
-  assert.deepEqual(asked, [{ prompt: 'template', images: [] }, { prompt: 'l', images: [] }]);
-  assert.deepEqual(await rows(store), ['user: template', 'custom: for template', 'assistant: one', 'user: q', 'assistant: two', 'user: l', 'custom: for l', 'assistant: three']);
-  const next = await reopen();
-  assert.equal(await next.session.submit(prompt('p', '/t')), 'duplicate');
-  assert.equal(asked.length, 2);
-});
-
-test('the messages of a plugin are dropped when a run starts first, and only user prompts wait for it', async t => {
-  const asked = signalled(), answer = signalled(), held = gate(fauxAssistantMessage('one'));
-  let hangs = false;
-  const { session, store, until } = await sessionFixture(t, { replies: [held.reply, fauxAssistantMessage('two')], plugins: { bind: () => ({ ...bare(), beforePrompt: async () => {
-    asked.resolve();
-    if (hangs) return new Promise(() => {});
-    await answer.promise;
-    return [{ customType: 'hint', content: 'hint', display: true }];
-  } }) } });
-  const sent = session.submit(prompt('p'));
-  await asked.promise;
-  assert.equal(await session.submit(notice('n')), 'accepted');
-  await held.entered;
-  answer.resolve();
-  assert.equal(await sent, 'accepted');
-  held.open();
-  await until(event => settled(event) && !session.working);
-  assert.deepEqual(await rows(store), ['custom: n', 'assistant: one', 'user: p', 'assistant: two']);
-  hangs = true;
-  const waits = assert.rejects(session.submit(prompt('q')), /closed/);
-  await session.close('stop');
-  await waits;
-});
-
-test('the resources of the plugins come into the context before the open ends', async t => {
-  const loads: unknown[] = [], reasons: string[] = [], requests: string[] = [];
-  const skill = (name: string) => ({ name, description: `About ${name}`, filePath: `/skills/${name}/SKILL.md`, baseDir: `/skills/${name}`, disableModelInvocation: false, sourceInfo: createSyntheticSourceInfo(`/skills/${name}`, { source: 'test' }) });
-  const { session, notices, until, reopen } = await sessionFixture(t, {
-    replies: [context => { requests.push(JSON.stringify(context.messages)); return fauxAssistantMessage('done'); }], plan: { skillPaths: ['/own'] },
-    parts: { loadContext: async ({ skillPaths, promptPaths = [] }) => {
-      loads.push([skillPaths, promptPaths]);
-      return { files: [], skills: skillPaths.map(path => skill(path.slice(1))), templates: promptPaths.map(path => ({ name: path.slice(1), description: '', content: '', filePath: path, sourceInfo: createSyntheticSourceInfo(path, { source: 'test' }) })), problems: skillPaths.map(path => ({ path, message: 'bad' })), expand: text => `${promptPaths.length} ${text}` };
-    } },
-    plugins: { bind: () => ({ ...bare(), start: async () => { reasons.push('start'); }, resources: async reason => { reasons.push(reason); return { skillPaths: ['/more'], promptPaths: ['/t'] }; } }) },
-  });
-  assert.deepEqual([loads, reasons], [[[['/own'], []], [['/own', '/more'], ['/t']]], ['start', 'startup']]);
-  assert.deepEqual([session.skills.map(({ name }) => name), session.prompts.map(({ name }) => name), notices.map(({ message }) => message)], [['own', 'more'], ['t'], ['/own: bad', '/more: bad']]);
-  assert.match(session.systemPrompt().text, /About more/);
-  await session.submit(prompt('p'));
-  await until(settled);
-  assert.match(requests[0] ?? '', /About more.*1 p/);
-  await reopen('reload');
-  assert.deepEqual(reasons.slice(2), ['start', 'reload']);
-});
-
-test('the actions of the host reach the plugins', async t => {
-  const refuse = async () => { throw Error('no'); }, host = { shutdown() {}, newSession: refuse, fork: refuse, switchSession: refuse, reload: refuse };
-  let given: unknown;
-  await sessionFixture(t, { plan: { host }, plugins: { bind: plan => { given = plan.host; return bare(); } } });
-  assert.equal(given, host);
-});
-
-test('images of a plugin reach the model by the rules of a user\'s image, and the queue gives them back', async t => {
+test('images of an extension reach the model by the rules of a user\'s image, and the queue gives them back', async t => {
   const held = gate(fauxAssistantMessage('one')), requests: string[][] = [], blocks = [{ type: 'text' as const, text: 'look' }, image(), image('bm8gaW1hZ2U='), { type: 'text' as const, text: 'end' }];
   const kinds: FauxResponseFactory = context => { requests.push(context.messages.flatMap(({ role, content }) => role === 'user' && typeof content !== 'string' ? content.map(block => block.type === 'text' ? block.text : block.type) : [])); return fauxAssistantMessage('two'); };
   const { session, store, until, faux } = await sessionFixture(t, { replies: [kinds, held.reply, kinds], models: [{ id: 'one', input: ['text', 'image'] }] });
@@ -1721,7 +1549,7 @@ test('images of a plugin reach the model by the rules of a user\'s image, and th
   await until(event => settled(event) && faux.state.callCount === 2);
 });
 
-test('a run that a plugin continues starts and settles', async t => {
+test('a run that an extension continues starts and settles', async t => {
   const { session, store, events, until } = await sessionFixture(t, { replies: [fauxAssistantMessage('one'), fauxAssistantMessage('two')] });
   await session.submit(prompt('p'));
   await until(settled);
@@ -1732,124 +1560,6 @@ test('a run that a plugin continues starts and settles', async t => {
   await until(settled, from);
   assert.deepEqual(events.slice(from).flatMap(({ type }) => type === 'agent_start' || type === 'agent_settled' ? [type] : []), ['agent_start', 'agent_settled']);
   assert.deepEqual([states, (await rows(store)).at(-1)], [[[true, true], [false, false]], 'assistant: two']);
-});
-
-test('the active tools are of this process, and the prompt text is the one of the request', async t => {
-  const requests: { tools: string[]; prompt: string }[] = [];
-  const look: FauxResponseFactory = context => {
-    const tools = new Set<string>(), sections = new Map<string, string>();
-    for (const message of context.messages) if (message.role === 'system') {
-      for (const { name } of message.toolsAdded ?? []) tools.add(name);
-      for (const { name } of message.toolsRemoved ?? []) tools.delete(name);
-      for (const [key, text] of Object.entries(message.sections ?? {})) if (text === null) sections.delete(key); else sections.set(key, text);
-    }
-    requests.push({ tools: [...tools].toSorted(), prompt: [...sections.values()].join('\n\n') });
-    return fauxAssistantMessage('done');
-  };
-  const { session, until, events, reopen } = await sessionFixture(t, { extensions: [echo], replies: [look, look], settings: { defaultTools: ['read'] } });
-  assert.deepEqual(session.tools.map(({ name, active }) => [name, active]), [['read', true], ['echo', true]]);
-  await session.setActiveTools(['read', 'nothing']);
-  assert.deepEqual(session.tools.map(({ name, active }) => [name, active]), [['read', true], ['echo', false]]);
-  const text = session.systemPrompt().text;
-  await session.submit(prompt('p'));
-  await until(settled);
-  assert.deepEqual(requests[0]?.tools, ['read']);
-  assert.ok(text && requests[0]?.prompt.includes(text));
-  assert.equal(events.filter(settled).length, 1);
-  // As in pi, a reload opens the tool of an extension again.
-  const next = await reopen();
-  assert.deepEqual(next.session.tools.map(({ active }) => active), [true, true]);
-  await next.session.submit(prompt('q'));
-  await next.until(settled);
-  assert.deepEqual(requests[1]?.tools, ['echo', 'read']);
-});
-
-test('setActiveTools forgets a loaded tool that it leaves out, and keeps the others', async t => {
-  const waits = (name: string) => defineTool({ name, description: name, parameters: obj({ text: str() }), deferred: true, execute: async () => ({}) });
-  const { session, reopen } = await sessionFixture(t, { extensions: [defineExtension({ name: 'later', tools: [waits('one'), waits('two')] })] }), root = await session.harness.root(BACKGROUND_CONTEXT);
-  await root.commit(async tx => { (await tx.doc(AgentDoc, root.id)).modelTools = { remove: ['x'], add: ['one', 'two'] }; }, BACKGROUND_CONTEXT);
-  await session.setActiveTools(['two']);
-  assert.deepEqual((await session.harness.snapshot(AgentDoc, root.id, BACKGROUND_CONTEXT))?.modelTools, { remove: ['x'], add: ['two'] });
-  assert.deepEqual(session.tools.flatMap(({ name, active, deferred }) => deferred ? [[name, active]] : []), [['one', false], ['two', true]]);
-  assert.deepEqual((await reopen()).session.tools.flatMap(({ name, active, deferred }) => deferred ? [[name, active]] : []), [['one', false], ['two', true]]);
-});
-
-test('a reload keeps a built-in tool off and an opened tool open, also for the request that it cut', async t => {
-  const small = (name: string, more: object = {}) => defineExtension({ name, tools: [{ ...defineTool({ name, description: name, parameters: obj({}), execute: async () => ({}) }), ...more }] });
-  const late = [small('found', { deferred: true }), small('quiet', { defaultActive: false })], extensions = [...late];
-  const held = gate(fauxAssistantMessage('cut')), offered: string[][] = [];
-  const look: FauxResponseFactory = ({ messages }) => { offered.push(messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(({ name }) => name) ?? [] : []).toSorted()); return fauxAssistantMessage('done'); };
-  const { session, faux, reopen } = await sessionFixture(t, { extensions, settings: { defaultTools: ['read', 'write'] } });
-  const active = (at: typeof session) => at.tools.flatMap(({ name, active }) => active ? [name] : []);
-  assert.deepEqual(active(session), ['read', 'write']);
-  await session.setActiveTools(['read', 'found', 'quiet']);
-  const text = session.systemPrompt().text;
-  faux.setResponses([held.reply]);
-  await session.submit(prompt('p'));
-  await held.entered;
-  faux.setResponses([look]);
-  const cut = await reopen();
-  await cut.until(settled);
-  assert.deepEqual([active(cut.session), cut.session.systemPrompt().text, offered], [['read', 'found', 'quiet'], text, [['found', 'quiet', 'read']]]);
-  // A tool that is gone opens when it registers, and a new tool is open.
-  extensions.length = 0;
-  const without = await cut.reopen();
-  await without.session.setActiveTools(['read']);
-  extensions.push(...late, small('fresh'));
-  const back = await without.reopen();
-  assert.deepEqual(active(back.session), ['read', 'found', 'quiet', 'fresh']);
-  // A new start has the default set, and forgets the switch.
-  const started = await back.reopen('lost');
-  assert.deepEqual(active(started.session), ['read', 'write', 'fresh']);
-  assert.deepEqual(active((await started.reopen()).session), ['read', 'write', 'fresh']);
-});
-
-test('a real plugin routes a virtual model, adds a message to a prompt and switches a tool off', async t => {
-  const dir = await mkdtemp('/tmp/koa-session-'), dirs = koaDirs({}, dir);
-  await mkdir(dirs.config, { recursive: true });
-  await mkdir(join(dir, '.pi/extensions'), { recursive: true });
-  await writeFile(join(dirs.config, 'settings.json'), '{"koa":{"memory":false}}');
-  await writeFile(join(dir, '.pi/extensions/plan.ts'), `export default pi => {
-    pi.registerVirtualModel({ provider: 'auto', id: 'pick', name: 'Pick', thinkingLevels: ['off'], route: (_request, ctx) => ({ model: ctx.modelRegistry.find('faux', 'faux-1'), thinkingLevel: 'off' }) });
-    pi.on('before_agent_start', ({ prompt }) => ({ message: { customType: 'fact', content: 'about ' + prompt, display: true } }));
-    pi.registerCommand('plan', { handler: async () => { pi.setActiveTools(pi.getActiveTools().filter(name => name !== 'write')); } });
-  };`);
-  const { loadPlugins } = await import('./koa-extensions.ts'), { loadSdk } = await import('./koa-sdk.ts');
-  const faux = fauxProvider(), offered: string[][] = [];
-  (await (await loadSdk()).modelRuntime()).registerNativeProvider(faux.provider);
-  const plugins = await loadPlugins({ dirs, cwd: dir, trusted: true, projects: [] });
-  assert.deepEqual(plugins.problems, []);
-  const { session, store, until, notices, events } = await sessionFixture(t, { dir, plan: { plugins, models: plugins.models, model: 'auto/pick' } });
-  assert.equal(session.model?.id, 'pick');
-  const look: FauxResponseFactory = context => {
-    const tools = new Set<string>();
-    for (const message of context.messages) if (message.role === 'system') {
-      for (const { name } of message.toolsAdded ?? []) tools.add(name);
-      for (const { name } of message.toolsRemoved ?? []) tools.delete(name);
-    }
-    offered.push([...tools]);
-    return fauxAssistantMessage('done');
-  };
-  faux.setResponses([look, look]);
-  await session.submit(prompt('p'));
-  await until(settled);
-  await session.commands.find(({ name }) => name === 'plan')?.run('', { select: async () => undefined, input: async () => undefined, confirm: async () => false, editor: async () => undefined, notify() {}, setStatus() {}, setEditorText() {} });
-  const from = events.length;
-  await session.submit(prompt('task', 'task', { literal: true }));
-  await until(settled, from);
-  assert.deepEqual(offered.map(tools => tools.includes('write')), [true, false]);
-  assert.deepEqual(await rows(store), ['user: p', 'custom: about p', 'assistant: done', 'user: task', 'custom: about task', 'assistant: done']);
-  assert.deepEqual(notices, []);
-});
-
-test('a child\'s task before resume() asks the plugins and does not wait for resume()', async t => {
-  const asked: string[] = [];
-  const { session, store, until, faux } = await sessionFixture(t, { waits: true, replies: [fauxAssistantMessage('done')], plugins: { bind: () => ({ ...bare(), beforePrompt: async ({ prompt }) => { asked.push(prompt); return [{ customType: 'hint', content: 'hint', display: true }]; } }) } });
-  assert.equal(await session.submit(prompt('t', 'task', { literal: true })), 'accepted');
-  assert.deepEqual([asked, faux.state.callCount], [['task'], 0]);
-  session.resume();
-  await until(settled);
-  assert.deepEqual(await rows(store), ['user: task', 'custom: hint', 'assistant: done']);
 });
 
 test('a session finds its conversation among more than a thousand', async t => {
@@ -1915,7 +1625,7 @@ test('a summary asks for the output limit of pi and ends with the files of the m
   assert.ok(limits.length >= 4 && limits.every(limit => limit === undefined));
 });
 
-test('the files of a script are in the summary, and a summary of a plugin has no list', async t => {
+test('the files of a script are in the summary, and a summary of an extension has no list', async t => {
   const long = `${'./'.repeat(120)}a.txt`;
   let own = false;
   const { session, store, faux, dir } = await sessionFixture(t, {
@@ -2068,11 +1778,12 @@ test('a prompt that is refused does not wake an interrupted session', async t =>
   const held = gate(fauxAssistantMessage('never')), one = await sessionFixture(t, { replies: [held.reply] });
   await one.session.submit(prompt('p'));
   await held.entered;
-  const { session, faux } = await crash(t, one, { waits: true, replies: [fauxAssistantMessage('never')],
-    plugins: { bind: () => ({ ...bare(), beforePrompt: async () => [{ customType: 'hint', content: 'hint', display: true, details: { a: NaN } }] }) } });
+  const { session, faux, models } = await crash(t, one, { waits: true, replies: [fauxAssistantMessage('never')] }), { getModel } = models;
   assert.equal(await session.interrupt(async () => {}), true);
   session.resume();
-  await assert.rejects(session.submit(prompt('w')));
+  models.getModel = () => undefined;
+  await assert.rejects(session.submit(prompt('w')), /is not available/);
+  models.getModel = getModel;
   await session.submit(notice('n'));
   await turns();
   assert.deepEqual([session.waits, session.working, queue(session), faux.state.callCount], [true, false, ['n followUp'], 0]);

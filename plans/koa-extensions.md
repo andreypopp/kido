@@ -1,7 +1,8 @@
 # koa: native extensions
 
 Status: approved (2026-12-23). Section 1 and unit A (sections 2 to 4 and 8)
-are built, and so is unit C1 (section 6); `docs/design-koa.md` has them. It
+are built, and so are unit C1 (section 6) and unit B (the
+bridge of section 5, and section 7); `docs/design-koa.md` has them. It
 builds on `plans/koa-config-dirs.md`, in its approved version (`Dirs`,
 CONFIG, STATE, `koa-durable install`). "(user)" marks the user's own
 decisions. `[V]` marks what a run in `/tmp` showed. All other facts come
@@ -325,7 +326,7 @@ own tests use a small package with the same name and need no bridge.
 
 **Its TypeScript** is below `node_modules`, where Node refuses it. pi's
 loader loads it with jiti, as today (`importWithPi` in
-`koa/koa-extensions.ts`), and gives it koa's copies of the pi packages.
+`koa/koa-bridge.ts`), and gives it koa's copies of the pi packages.
 That function moves to `koa/koa-bridge.ts` and stays only for this
 package. koa's build compiles nothing of the bridge.
 
@@ -419,7 +420,7 @@ Sizes are estimates of changed lines, without the lockfile.
 | 1 (built) | Section 1: the bundled memory. | 100 | a source that names it is skipped with a notice; the switch; `koa/testdata/packages-probe.ts` loads it from an installed tree |
 | A (built) | Sections 2 to 4 and 8: the form, the loader for CONFIG`/extensions`, packages and `.koa/extensions`, trust, the guard, the skill. The adapter loads only the bridge and a project's `.pi/extensions`. | 700 | the three examples; two agents with one module; a refused name; a failed import; a missing `replay`; `.koa` without trust; state after a restart and a fork; a guard that throws |
 | C1 (built) | Section 6: the two web tools and `pi-infer-questions`, and `annotate` in koa. | 300, and the copied code | each tool on the faux provider; annotations of a post and of a reply |
-| B | Section 5, the bridge host, and section 7, the deletion of the adapter. | −2300 | the bridge's events, session id and run signal; an unknown member and an unknown event give a notice, and the models stay; TypeScript below `node_modules` loads; `koa/scripts/durable-check.ts` with real models |
+| B (built) | Section 5, the bridge host, and section 7, the deletion of the adapter. | −2300 | the bridge's events, session id and run signal; an unknown member and an unknown event give a notice, and the models stay; TypeScript below `node_modules` loads; `koa/scripts/durable-check.ts` with real models |
 | C2 | Section 5: the memory in the new form. | 100 | a compaction with the memory |
 
 C1 comes before B, because the user has no web tools between A and C1. The

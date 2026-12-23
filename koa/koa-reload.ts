@@ -8,6 +8,7 @@ import { resolveTrust } from './koa-context.ts';
 import type { Dirs, Problem } from './koa-contract.ts';
 import { read } from './koa-file.ts';
 import { nativePlaces } from './koa-native.ts';
+import { sourcesOf } from './koa-plugins.ts';
 import { programName, type Sdk } from './koa-sdk.ts';
 
 export const newProblems = (found: readonly Problem[], present: readonly Problem[]): Problem[] => found.filter(({ path, message }) => !present.some(known => known.path === path && known.message === message));
@@ -91,12 +92,14 @@ export async function reloadId({ library, dirs, cwd, env, current }: { library: 
   for (const file of ['settings.json', 'mcp.json', 'models.json'].map(name => join(dirs.config, name))) hash.update(`\0${file}\0${read(file) ?? ''}`);
   const settingsManager = library.settings({ dirs, cwd, trusted });
   const manager = new library.pi.DefaultPackageManager({ cwd, agentDir: dirs.config, settingsManager }), { extensions } = await manager.resolve(async () => 'skip');
-  const entries = Map.groupBy([...extensions.map(({ path, metadata }) => ({ path, root: metadata.packageRoot ?? dirname(path) })), ...nativePlaces({ manager, dirs, cwd, projects })], ({ root }) => root);
+  // koa runs of these only the bridge, and names those of the project in a warning.
+  const sources = sourcesOf(extensions), entries = Map.groupBy([...sources.filter(({ kind }) => kind === 'bridge'), ...nativePlaces({ manager, dirs, cwd, projects })], ({ root }) => root);
+  hash.update(JSON.stringify(sources.filter(({ kind }) => kind === 'project').map(({ name }) => name).sort()));
   const budget: Budget = { walked: 0, listed: 0, git: which('git', env.PATH ?? '', cwd), env, signal: AbortSignal.timeout(GIT_MS) };
   for (const [root, found] of entries) {
-    const plugin = await stamps(root, found.map(({ path }) => path), budget);
-    if (!plugin) return randomUUID();
-    for (const line of plugin) hash.update(`\0${line}`);
+    const files = await stamps(root, found.map(({ path }) => path), budget);
+    if (!files) return randomUUID();
+    for (const line of files) hash.update(`\0${line}`);
   }
   const id = hash.digest('hex').slice(0, 40);
   return id === current ? `${id}-${randomUUID().slice(0, 8)}` : id;

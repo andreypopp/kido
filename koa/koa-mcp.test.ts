@@ -8,11 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
-import { createRegistry, defineExtension, defineTool, Harness, hook, ToolTask, type Extension, type JsonObject } from '@earendil-works/pi-durable';
+import { createRegistry, defineExtension, Harness, hook, ToolTask, type Extension, type JsonObject } from '@earendil-works/pi-durable';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory';
-import { Type } from 'typebox';
-import type { Dialogs, Plugins } from './koa-contract.ts';
+import type { Dialogs } from './koa-contract.ts';
 import { loadMcp } from './koa-mcp.ts';
 import { koaDirs, loadSdk } from './koa-sdk.ts';
 
@@ -33,10 +32,9 @@ async function fixture(t: TestContext) {
   await mkdir(join(cwd, '.pi'), { recursive: true });
   const demo = (env: Record<string, string> = {}) => ({ command: process.execPath, args: [program], env: { STARTS: starts, ...env } });
   const configure = (servers: object, options: object = {}) => writeFile(join(dirs.config, 'mcp.json'), JSON.stringify({ ...options, mcpServers: servers }));
-  async function tree(options: Parameters<typeof loadMcp>[1] = {}, mcpServers: Plugins['mcpServers'] = { list: () => [], onChange: () => () => {}, onCall: () => () => {} }, trusted = true) {
+  async function tree(options: Parameters<typeof loadMcp>[1] = {}, trusted = true) {
     const models = await pi.ModelRuntime.create({ authPath: join(dirs.config, 'auth.json'), modelsPath: join(dirs.config, 'models.json') });
-    const plugins: Plugins = { models, mcpServers, problems: [], notices: [], memory: undefined, native: [], bind() { throw Error('unused'); } };
-    const mcp = await loadMcp({ dirs, cwd, trusted, plugins }, options);
+    const mcp = await loadMcp({ dirs, cwd, trusted, models }, options);
     closers.push(() => mcp.close());
     return mcp;
   }
@@ -176,59 +174,11 @@ test('a changed tool list replaces the tools of each agent and the stored list',
   assert.equal((await pids()).length, 2);
 });
 
-test('a tool that calls a tool of an unlisted server starts it, waits for it and gets its error', async t => {
-  const { configure, demo, tree, agent, dir, pids, lines } = await fixture(t);
-  const command = join(dir, 'server');
-  await configure({ demo: demo({ FIRST: '1' }), demo__two: demo({ SECOND: '1' }), broken: { ...demo(), command, args: [] }, slow: demo({ HANG: '1' }) });
-  let start = async (_tool: string, _signal?: AbortSignal) => {}, removed = false;
-  const mcpServers = { list: () => [], onChange: () => () => {}, onCall(listener: typeof start) { start = listener; return () => { removed = true; }; } };
-  const mcp = await tree({}, mcpServers);
-  const { call } = await agent(mcp, defineExtension({ name: 'plugin', tools: [defineTool({
-    name: 'plugin', description: 'Calls tools.', parameters: Type.Object({ tools: Type.Array(Type.String()) }),
-    async execute({ tools }, api, context) {
-      const results = await Promise.all(tools.map(async tool => {
-        await start(tool, context.abortSignal);
-        return api.executeTool(tool, { id: 1 }, context);
-      }));
-      return { output: [{ type: 'text', text: results.map(({ structuredOutput, diagnostics }) => JSON.stringify({ structuredOutput, diagnostics })).join('\n') }] };
-    },
-  })] }));
-  await start('bash');
-  assert.deepEqual(await lines(), []);
-  assert.match(await call('plugin', { tools: ['mcp__demo__title', 'mcp__demo__pid'] }), /title-11/);
-  assert.equal((await pids()).length, 1);
-  assert.match(await call('plugin', { tools: ['mcp__demo__two__title'] }), /title-11/);
-  assert.equal((await pids()).length, 2);
-  assert.match(await call('plugin', { tools: ['mcp__broken__title'] }), /tool_unavailable.*MCP server \\"broken\\" failed to connect: .*ENOENT/);
-  await writeFile(command, `#!/bin/sh\nexec '${process.execPath}' '${program}'\n`, { mode: 0o755 });
-  assert.match(await call('plugin', { tools: ['mcp__broken__title'] }), /title-11/);
-  const abort = new AbortController(), waiting = start('mcp__slow__title', abort.signal);
-  abort.abort(Error('cut'));
-  await assert.rejects(waiting, /cut/);
-  await mcp.close();
-  assert.equal(removed, true);
-
-  const hurried = await tree({ connectMs: 50 }, mcpServers);
-  await start('mcp__slow__title');
-  await hurried.close();
-});
-
-test('two servers whose names start the name of a tool both start', async t => {
-  const { configure, demo, tree, pids } = await fixture(t);
-  await configure({ a: demo({ FIRST: '1' }), a__b: demo({ SECOND: '1' }) });
-  let start = async (_tool: string) => {};
-  await tree({}, { list: () => [], onChange: () => () => {}, onCall(listener: typeof start) { start = listener; return () => {}; } });
-  await start('mcp__a__b__title');
-  assert.equal((await pids()).length, 2);
-});
-
-test('a close waits for the process of a server that an extension removed', async t => {
-  const { demo, tree, agent, lines, pids } = await fixture(t);
-  let registered = [{ name: 'extra', config: demo({ LINGER: '300' }), extensionPath: '/ext.ts' }], changed = () => {};
-  const mcp = await tree({}, { list: () => registered, onChange(listener) { changed = listener; return () => {}; }, onCall: () => () => {} });
+test('a close waits for the process of a server', async t => {
+  const { configure, demo, tree, agent, lines, pids } = await fixture(t);
+  await configure({ extra: demo({ LINGER: '300' }) });
+  const mcp = await tree();
   await (await agent(mcp)).script('await tools.mcp__extra__pid({})');
-  registered = [];
-  changed();
   await mcp.close();
   assert.deepEqual(await lines(), [...await pids(), `end ${(await pids())[0]}`]);
 });
@@ -238,7 +188,7 @@ test('a project without trust adds no server and changes none', async t => {
   await configure({ demo: demo() });
   await writeFile(join(cwd, '.pi/mcp.json'), JSON.stringify({ mcpServers: { demo: { enabled: false }, project: demo({ PROJECT: '1' }) } }));
   const status = async (trusted: boolean) => {
-    const { notes, ui } = dialogs(), mcp = await tree({}, undefined, trusted);
+    const { notes, ui } = dialogs(), mcp = await tree({}, trusted);
     await mcp.command.run('', ui);
     assert.deepEqual(mcp.problems, []);
     return { status: notes[0], extensions: mcp.extensions.map(({ name }) => name) };
@@ -247,16 +197,15 @@ test('a project without trust adds no server and changes none', async t => {
   assert.deepEqual(await status(true), { status: 'demo: disabled (codemode)\nproject: starts at the first use (codemode)', extensions: ['mcp', 'mcp__project'] });
 });
 
-test('exposures, project overrides, resources and registered servers', async t => {
+test('exposures, project overrides and resources', async t => {
   const { configure, demo, tree, agent, cwd, dir } = await fixture(t);
   await configure({
-    direct: { ...demo(), exposure: 'direct' }, later: { ...demo({ LATER: '1' }), exposure: 'deferred' }, off: demo({ OFF: '1' }), bad: {},
+    direct: { ...demo(), exposure: 'direct' }, later: { ...demo({ LATER: '1' }), exposure: 'deferred' }, off: demo({ OFF: '1' }), extra: demo({ EXTRA: '1' }), bad: {},
   });
   await writeFile(join(cwd, '.pi/mcp.json'), JSON.stringify({ mcpServers: { off: { enabled: false } } }));
-  let registered = [{ name: 'extra', config: demo({ EXTRA: '1' }), extensionPath: '/ext.ts' }, { name: 'direct', config: demo(), extensionPath: '/ext.ts' }], changed = () => {};
-  const mcp = await tree({}, { list: () => registered, onChange(listener) { changed = listener; return () => {}; }, onCall: () => () => {} });
+  const mcp = await tree();
   assert.deepEqual(mcp.problems.map(({ message }) => message), ['server "bad" needs either "command" (stdio) or "url" (streamable HTTP)']);
-  const { call, script, registry } = await agent(mcp);
+  const { call, script } = await agent(mcp);
   assert.match(await call('mcp__direct__title', { id: 2 }), /title-22/);
   assert.match(await call('tool_search', { query: 'title', limit: 1 }), /mcp__later__title/);
   assert.match(await call('mcp__later__title', { id: 5 }), /title-55/);
@@ -267,21 +216,10 @@ test('exposures, project overrides, resources and registered servers', async t =
   const { notes, ui } = dialogs();
   await mcp.command.run('', ui);
   assert.match(notes[0], /direct: connected, 6 tools \(direct\)\nlater: connected, 6 tools \(deferred\)\noff: disabled/);
-  assert.match(notes[0], /overridden: "direct" registered by \/ext\.ts/);
   assert.deepEqual((await mcp.command.complete?.('reconnect d'))?.map(item => item.value), ['reconnect direct']);
   await mcp.command.run('reconnect direct', ui);
   assert.equal(notes[1], 'Reconnected to MCP server "direct" (connected, 6 tools).');
   assert.equal(mcp.codemode, true);
-  registered = [];
-  changed();
-  assert.equal(registry.snapshot().extension('mcp__extra')?.namespace, undefined);
-  assert.equal(mcp.codemode, false);
-
-  const seen: (boolean | undefined)[] = [];
-  mcp.onExtension(() => { seen.push(mcp.codemode); });
-  registered = [{ name: 'extra', config: demo({ EXTRA: '1' }), extensionPath: '/ext.ts' }];
-  changed();
-  assert.equal(seen.at(-1), true);
 
   const codemode = async (server: object, options?: object) => {
     await configure({ demo: server }, options);

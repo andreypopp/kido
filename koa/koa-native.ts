@@ -102,8 +102,10 @@ async function importExtension(sdk: Pick<Sdk, 'pi'>, path: string): Promise<KoaE
 
 export async function loadNative(sdk: Pick<Sdk, 'pi'>, models: ModelRuntime, places: readonly Place[]): Promise<{ sources: NativeSource[]; problems: Problem[]; notices: string[] }> {
   const sources: NativeSource[] = [], problems: Problem[] = [], notices: string[] = [];
+  // An id that only models.json names is free: the user can change the models of an extension there.
+  const { getBuiltinProviders } = await import('@earendil-works/pi-ai/providers/all'), present = new Set<string>([...getBuiltinProviders(), ...models.getRegisteredProviderIds()]);
   for (const { name, path: given, guards, refused } of places) {
-    const fail = (message: string): void => { problems.push({ path: given, message, ...(guards ? { guards } : {}) }); };
+    const fail = (message: string): void => { problems.push({ path: given, message, ...(guards ? { guards, level: 'error' as const } : {}) }); };
     try {
       if (refused !== undefined) throw refused;
       const path = realpathSync(given);
@@ -111,7 +113,7 @@ export async function loadNative(sdk: Pick<Sdk, 'pi'>, models: ModelRuntime, pla
       if (sources.some(source => source.name === name)) throw Error('another extension has its name.');
       const pending = modules.get(path) ?? importExtension(sdk, path);
       modules.set(path, pending);
-      const extension = await pending, providers = Object.entries(extension.providers), taken = providers.filter(([id]) => models.getProvider(id) && owners.get(id) !== path).map(([id]) => id);
+      const extension = await pending, providers = Object.entries(extension.providers), taken = providers.map(([id]) => id).filter(id => owners.has(id) ? owners.get(id) !== path : present.has(id));
       if (taken.length && !guards) throw Error(`the provider ${taken[0]} exists already.`);
       // The hooks of a project must hold.
       for (const id of taken) fail(`The extension ${name} loaded without its provider ${id}, because that provider exists already.`);

@@ -593,13 +593,30 @@ test('the session list tells which sessions nobody used', async t => {
   assert.deepEqual(Object.fromEntries((await listSessions(dir, new AbortController().signal)).map(row => [row.id, row.empty])), Object.fromEntries(Object.entries(cases).map(([id, [empty]]) => [id, empty])));
 });
 
+// An earlier koa could fork at an entry. Its file has all entries of the source and the ranges that the fork left out.
+test('a session with a hidden range shows nothing of it, also after a new build of the index', async t => {
+  const file = join(directory(t), 'cut.sqlite'), agent = await harness(await open(file, { id: 'cut', cwd: '/work' }));
+  const ids = await agent.add(user('kept', 1), user('left out', 2), customDraft('om.note', {}, 3), user('after', 4));
+  await agent.close();
+  // As that koa wrote it: the next open builds the index again.
+  const database = new DatabaseSync(file);
+  database.prepare('UPDATE koa_session SET hidden = ?').run(JSON.stringify([[ids[1], ids[2]]]));
+  database.exec("UPDATE koa_index SET state = 'broken', reason = 'The session starts at an earlier entry of its source'");
+  database.close();
+  for (const at of ['the first open', 'the next open']) {
+    const store = await open(file), shown = [ids[0], ids[3]];
+    assert.deepEqual([(await store.since(0)).map(({ id }) => id), (await store.entries(ids)).map(({ id }) => id), (await store.items()).map(({ entry }) => entry)], [shown.map(String), shown.map(String), shown], at);
+    assert.deepEqual([await store.ledger(), store.facts().messages], [[], 2], at);
+    await store.storage.close(context);
+  }
+});
+
 test('an import is in the list with its source, and a newer fork of it is not', async t => {
   const dir = directory(t), source = join(dir, 'copy.sqlite'), agent = await harness(await open(source, { id: 'copy', cwd: '/work' }));
-  const [entry] = await agent.add(user('hello', 1), customDraft('koa.import', { source: '/old.jsonl', session: 'old', agents: [], left: {} }, 7));
+  await agent.add(user('hello', 1), customDraft('koa.import', { source: '/old.jsonl', session: 'old', agents: [], left: {} }, 7));
   await agent.close();
   await forkSession({ source, target: join(dir, 'whole.sqlite'), facts: { id: 'whole', cwd: '/work' } });
-  await forkSession({ source, target: join(dir, 'cut.sqlite'), facts: { id: 'cut', cwd: '/work' }, at: { entry, position: 'at' } });
-  assert.deepEqual(Object.fromEntries((await listSessions(dir, new AbortController().signal)).map(({ id, imported }) => [id, imported])), { copy: { session: 'old', at: 7 }, whole: undefined, cut: undefined });
+  assert.deepEqual(Object.fromEntries((await listSessions(dir, new AbortController().signal)).map(({ id, imported }) => [id, imported])), { copy: { session: 'old', at: 7 }, whole: undefined });
 });
 
 test('the session list reads the row of each file and leaves nothing beside it', async t => {

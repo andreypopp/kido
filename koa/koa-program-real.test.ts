@@ -7,7 +7,7 @@ import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
 import { pollUntil, ofType } from "./koa-agent-fixture.ts";
 import { userParts } from "./koa-fake-provider.ts";
-import { fresh, posted, realFixture, savedEntries, savedSession } from "./koa-program-fixture.ts";
+import { fresh, posted, realFixture, savedEntries, savedSession, nativeSource } from "./koa-program-fixture.ts";
 import type { RunsReply } from './koa-records.ts';
 
 import type { NoticeData } from './koa-records.ts';
@@ -38,7 +38,7 @@ const seeded = (turns: number, extra?: (manager: SessionManager) => void, pad = 
 test("root slash commands need no topic but prompts and bash do", async t => {
   const app = await realFixture(t, {
     replies: [],
-    extensions: { 'probe.ts': `import { writeFile } from 'node:fs/promises'; export default function(pi) { pi.registerCommand('probe', { handler: async (args, ctx) => writeFile(ctx.cwd + '/probe', args) }); }` },
+    extensions: { 'probe.ts': nativeSource("{ commands: [{ name: 'probe', description: '', run: args => writeFile(koa.cwd + '/probe', args) }] }", "import { writeFile } from 'node:fs/promises';") },
   });
   const post = (text: string) => app.call('prompt', { text, mode: 'prompt', attachments: [], topic: undefined });
   const response = await post('/resume');
@@ -182,11 +182,11 @@ test("a bang command streams once, is replayed once and stays out of the provide
 });
 
 test("/reload reloads the extensions of the running agent", async t => {
-  const source = (description: string) => `export default function (pi) { pi.registerCommand('probe', { description: '${description}', handler: async () => {} }); }\n`;
+  const source = (description: string) => nativeSource(`{ commands: [{ name: 'probe', description: '${description}', run: async () => {} }] }`);
   const app = await realFixture(t, { replies: [], extensions: { "probe.ts": source("first") }, setup: sessionWithTopic });
   const detail = async (at: Pick<typeof app, 'call'>) => (await (await at.call("complete", { text: "/pro", pos: 4 })).json()).options.find((option: { label: string }) => option.label === "/probe")?.detail;
   assert.equal(await detail(app), "first");
-  await writeFile(join(app.cwd, ".pi/extensions", "probe.ts"), source("second"));
+  await writeFile(join(app.cwd, ".koa/extensions", "probe.ts"), source("second"));
   await send(app, "/reload");
   const next = await app.next();
   await waitNotice(next, note("reloaded"));

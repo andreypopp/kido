@@ -8,7 +8,6 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Agent, TreeOptions } from './koa-agents.ts';
 import { Agents } from './koa-agent.ts';
 import { conversationOf } from './koa-store.ts';
-import { loadPlugins } from './koa-extensions.ts';
 import { PlaceDoc } from './koa-place.ts';
 import { call, children, entriesOf, eventually, open, prompt, settled, treeFixture, type Answer } from './koa-tree-fixture.ts';
 
@@ -147,8 +146,7 @@ for (const how of ['open', 'resumed'] as const) test(`a subagent loses the trust
     settings: { defaultProjectTrust: 'always' },
     answer: ({ text, role }) => role !== 'user' ? 'done' : text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' }) : text === 'again' ? call('spawn_agent', { name: 'kid', task: 'more work', resume_from: kid }) : 'done',
   });
-  await mkdir(join(dir, '.pi/extensions'), { recursive: true });
-  await writeFile(join(dir, '.pi/extensions/x.ts'), 'export default () => {};\n');
+  await mkdir(join(dir, '.koa/extensions'), { recursive: true });
   execFileSync('git', ['init', '-q', dir]);
   const { tree: first } = await start();
   await open(first.root).submit(prompt('go'));
@@ -297,7 +295,7 @@ test('a command that runs over a reload gives its result when its runtime is gon
   assert.equal(await readFile(runs, 'utf8'), 'run\n');
 });
 
-for (const kind of ['a new session', 'a fork into another place', 'an idle session in another place', 'a cut session in another place', 'a reload'] as const) test(`a turn that a plugin starts at session_start goes on in ${kind}`, async t => {
+for (const kind of ['a new session', 'a fork into another place', 'an idle session in another place', 'a cut session in another place', 'a reload'] as const) test(`a turn that starts before the session is open goes on in ${kind}`, async t => {
   const options: Partial<TreeOptions> = {}, asked: string[] = [], cut = kind === 'a cut session in another place';
   let command = '';
   const { dir, said, kit, start } = await treeFixture(t, { options, answer: ({ text, role }) => { asked.push(text); return cut && text === 'hello' && role === 'user' ? call('bash', { command }) : 'done'; } });
@@ -312,17 +310,12 @@ for (const kind of ['a new session', 'a fork into another place', 'an idle sessi
   if (cut) await open(first.root).submit({ type: 'user', id: 'old', sendId: 'old', mode: 'followUp', text: 'old', images: [] });
   await first.close('lost');
   asked.length = 0;
-  await mkdir(join(dir, '.pi/extensions'), { recursive: true });
-  await writeFile(join(dir, '.pi/extensions/start.ts'), "export default pi => { pi.on('session_start', () => { pi.sendUserMessage('from the plugin'); }); };\n");
-  const faux = kit.loadPlugins;
-  kit.loadPlugins = async plan => {
-    const { models } = await faux(plan), loaded = await loadPlugins({ ...plan, cwd: dir, trusted: true });
-    return { ...loaded, models, bind: own => Object.assign(loaded.bind(own), { models }) };
-  };
+  const { openSession } = kit;
+  kit.openSession = plan => openSession({ ...plan, async opened(session) { await plan.opened?.(session); await session.submit(prompt('early')); } });
   if (kind.endsWith('another place')) options.runtime = 'box';
   const { tree } = await start(kind === 'a new session' ? { type: 'new' } : kind === 'a fork into another place' ? { type: 'fork', file } : { type: 'session', file }, { ...env, ...(kind === 'a reload' ? { KOA_RELOAD: '1' } : {}) });
-  await eventually(() => asked.length > 0 && !open(tree.root).working, 'the turn of the plugin');
-  assert.deepEqual([asked, said.filter(line => line.startsWith('This session was in ')).length, open(tree.root).queued.map(({ id }) => id)], [['from the plugin'], cut ? 1 : 0, cut ? ['old'] : []]);
+  await eventually(() => asked.length > 0 && !open(tree.root).working, 'the early turn');
+  assert.deepEqual([asked, said.filter(line => line.startsWith('This session was in ')).length, open(tree.root).queued.map(({ id }) => id)], [['early'], cut ? 1 : 0, cut ? ['old'] : []]);
 });
 
 // A subagent whose turn in the host was cut, with an old prompt that has a row, then opened inside a runtime. Its new prompts are commands that wait at a gate.

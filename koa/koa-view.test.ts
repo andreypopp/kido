@@ -14,7 +14,7 @@ import type { BashResultMessage, Input, Session, SessionEvent, Store, StoredEntr
 import { captureFeed } from './koa-feed-fixture.ts';
 import type { RowFeedRecord } from './koa-records.ts';
 import { resolveSelection } from './page/topics.ts';
-import { bare, gate, prompt, sessionFixture, type FixtureReply } from './koa-session-fixture.ts';
+import { gate, prompt, sessionFixture, type FixtureReply } from './koa-session-fixture.ts';
 import { bashDraft, openStore } from './koa-store.ts';
 import { allTopics, loadTopics, messageTopic, seenAt, topicSnapshot, MESSAGE, TOPIC, type Small } from './koa-topics.ts';
 import { compactionDraft, piDraft, storeFixture } from './koa-transcript-fixture.ts';
@@ -510,7 +510,7 @@ async function problems(view: View) {
 test('a run that loses its model shows its error in the topic of its newest input', async t => {
   let gone = false;
   // A prompt without a model is refused, so the model goes after that check.
-  const fake = await sessionFixture(t, { plugins: { bind: () => ({ ...bare(), beforePrompt: async () => { gone = true; return []; } }) } }), { view, statuses } = await attached(t, fake), run = async (text: string, topic: string) => { gone = false; const from = fake.events.length; await fake.session.submit(prompt(text, text, { topic })); await fake.until(event => event.type === 'agent_settled', from); };
+  const fake = await sessionFixture(t, { parts: { idleCompactionDue: async () => { gone = true; return false; } } }), { view, statuses } = await attached(t, fake), run = async (text: string, topic: string) => { gone = false; const from = fake.events.length; await fake.session.submit(prompt(text, text, { topic })); await fake.until(event => event.type === 'agent_settled', from); };
   await fake.session.commit([A, B].map(topic => ({ type: TOPIC, data: { topic, change: { type: 'made' } } })));
   const { provider, id } = fake.faux.getModel(), line = `Model ${provider}/${id} is not available`, getModel = fake.models.getModel.bind(fake.models);
   fake.models.getModel = (...args) => gone ? undefined : getModel(...args);

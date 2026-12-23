@@ -28,7 +28,7 @@ export type BackgroundJob = JobRecord & Log & { readonly id: string };
 export type UserCommand = { id: string; command: string; data: JsonValue };
 type State = { jobs: Record<string, JobRecord>; commands: Record<string, Omit<UserCommand, 'id'> & { startedAt: number; stop?: true }> };
 
-export type BashOutcome = Awaited<ReturnType<Sdk['executeBashWithOperations']>>;
+type BashOutcome = Awaited<ReturnType<Sdk['executeBashWithOperations']>>;
 
 export type JobSink = {
   submit(input: Input): ReturnType<Session['submit']>;

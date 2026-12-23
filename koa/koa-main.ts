@@ -34,7 +34,7 @@ import { importSession, sourceSession } from "./koa-import.ts";
 import { loggedIn, openSession } from "./koa-session.ts";
 import { createHostEnv, openEnv, runtimePrompt, shellRun } from "./koa-env.ts";
 import { attachRun, runDir, startRun } from "./koa-job-run.ts";
-import { loadPlugins } from "./koa-extensions.ts";
+import { loadPlugins } from "./koa-plugins.ts";
 import { loadMcp } from "./koa-mcp.ts";
 import { createLogins } from "./koa-login.ts";
 import { askTrust, resolveTrust } from "./koa-context.ts";
@@ -43,7 +43,6 @@ import { newProblems, reloadId } from "./koa-reload.ts";
 import { writeSkills } from "./koa-skills.ts";
 import type { CloseReason, Move } from "./koa-contract.ts";
 import type { UserCommand } from "./koa-jobs.ts";
-import { chooseUserBash } from "./koa-user-bash.ts";
 import { dropTopics, submitPrompt, takenBack } from "./koa-submit.ts";
 import { shellComplete } from "./koa-shell.ts";
 import schema from "./openapi.json" with { type: "json" };
@@ -483,21 +482,10 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         for (const [id, open] of [...feeds]) if (inside(open.view.agent)) retire(id);
         root().view.publish();
       },
-      commands: {
-        holds: () => [...new Set(attachedOf().map(([, { agent }]) => nameOf(agent)))],
-        settled: () => settledCommands(),
-        async cancel(agent) {
-          for (const [id] of attachedOf(agent)) commands.get(id)?.abort();
-          await settledCommands(agent);
-        },
-      },
       pageAsked() { mark('rows'); return view.supported ? asked : undefined; },
       editors: () => edit?.editor.busy() ? [nameOf(edit.agent)] : [],
       changed: invalidateRows,
       shutdown: () => { quitting = true; stop('shutdown'); },
-      reload: () => moving ? Promise.resolve() : new Promise<void>((resolve, reject) => {
-        background(moveTree('reload', (text, level) => { if (level === 'error') reject(new Error(text)); else rootView.feed.notify(text, level); }, resolve).finally(resolve));
-      }),
       resumed: agent => continueWork(agent),
       closeRoot: () => {
         if (view.surface?.type !== "page") return "refuse";
@@ -606,49 +594,37 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       return unknown.length ? `${unknown.map(name => `@${name}`).join(', ')} ${unknown.length === 1 ? 'matches' : 'match'} no agent` : undefined;
     };
     const commands = new Map<string, AbortController>();
-    const attachedCommands = new Map<string, { agent: Agent; done: Promise<void> }>();
-    const attachedOf = (agent?: Agent) => [...attachedCommands].filter(([, command]) => !agent || command.agent === agent);
-    const settledCommands = async (agent?: Agent) => { await Promise.all(attachedOf(agent).map(([, command]) => command.done)); };
     const commandOrigin = (data: unknown): { topic?: TopicId; sendId?: string } => {
       const saved = isRecord(data) ? data : {}, topic = typeof saved.topic === 'string' ? parseTopicId(saved.topic) : undefined;
       return { ...(typeof saved.sendId === 'string' ? { sendId: saved.sendId } : {}), ...(topic ? { topic } : {}) };
     };
-    const runUserCommand = async (agent: Agent, { id, command, data }: UserCommand, continued: boolean) => {
+    const runUserCommand = async (agent: Agent, { id, command, data }: UserCommand) => {
       const v = agent.view, session = live(agent), controller = new AbortController();
       const saved = isRecord(data) ? data : {}, owner = commandOrigin(data), { topic } = owner;
       const excludeFromContext = saved.excludeFromContext === true, started = typeof saved.startedAt === 'number' ? saved.startedAt : Date.now();
       const running: Bash & { phase: 'running' | 'cancelling' } = { id, ...owner, command, excludeFromContext, phase: 'running', started, output: { text: '', cut: 0 } };
       const shown = () => agent.session === session && v.state.bash.includes(running);
-      const finished = Promise.withResolvers<void>();
       commands.set(id, controller);
       v.state.bash.push(running); v.publish();
       try {
-        const onData = (text: string) => v.bashOutput(id, text);
-        const job = () => agent.host.jobs.command({ id, command, data, signal: controller.signal, onData });
-        if (!continued) attachedCommands.set(id, { agent, done: finished.promise });
-        const chosen = continued ? { type: 'job' as const, run: job } : await chooseUserBash({
-          userBash: agent.userBash, execute: active().kit.library.executeBashWithOperations, job, command, excludeFromContext, cwd: agent.cwd, signal: controller.signal, onData,
-        });
-        if (!shown()) return;
-        if (chosen.type === 'job') { attachedCommands.delete(id); finished.resolve(); }
-        const result = await chosen.run();
+        const result = await agent.host.jobs.command({ id, command, data, signal: controller.signal, onData: text => v.bashOutput(id, text) });
         if (!result || !shown()) return;
         const ended = Date.now(), completed: Bash = { id, ...owner, command, excludeFromContext, phase: 'completed', started, ended, result: bashResult(result) };
         v.state.bash = v.state.bash.map(item => item === running ? completed : item);
         v.publish();
         await session.recordCommand({ id, role: 'bashExecution', command, ...result, excludeFromContext, timestamp: ended, ...owner });
-        if (chosen.type === 'job') await agent.host.jobs.commandDone(id);
+        await agent.host.jobs.commandDone(id);
       } catch (error) {
         if (agent.session !== session || stopping()) return;
         v.state.bash = v.state.bash.filter(item => item.id !== id);
         v.publish();
         v.feed.notify(errorText(error), 'error', topic, owner.sendId);
-      } finally { commands.delete(id); attachedCommands.delete(id); finished.resolve(); }
+      } finally { commands.delete(id); }
     };
     const continueWork = (agent: Agent) => {
       if (agent.session) for (const command of agent.host.jobs.commands()) {
         if (commands.has(command.id)) continue;
-        if (command.started) { background(runUserCommand(agent, command, true)); continue; }
+        if (command.started) { background(runUserCommand(agent, command)); continue; }
         const { session, host: { jobs } } = agent;
         background((async () => {
           await session.recordCommand({
@@ -881,7 +857,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           const { command: shellCommand, excludeFromContext } = bash;
           if (topic) await v.prepareCommand(topic, shellCommand);
           owned(req, owner);
-          background(runUserCommand(agent, { id: randomUUID(), command: shellCommand, data: { excludeFromContext, startedAt: Date.now(), ...(topic ? { topic } : {}), ...(sendId ? { sendId } : {}) } }, false));
+          background(runUserCommand(agent, { id: randomUUID(), command: shellCommand, data: { excludeFromContext, startedAt: Date.now(), ...(topic ? { topic } : {}), ...(sendId ? { sendId } : {}) } }));
           return { disposition: 'handled', action: { type: 'none' }, row: true };
         }
         if (builtin) {
@@ -934,7 +910,6 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
             type: 'user', id, sendId: id, mode: prompt.mode === 'follow_up' ? 'followUp' : 'steer', text, images: files.images, ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
             ...(files.files.length ? { attachments: JSON.parse(JSON.stringify(files.files)) } : {}),
           } });
-          if (disposition === 'handled') return { disposition, action: { type: 'none' }, row: false };
           v.attached.consume(prompt.attachments, disposition === 'queued' ? 'queued' : 'used');
           return { disposition };
         });
@@ -1146,7 +1121,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
   const cwd = taken.KOA_CWD ?? launch;
   const { dirs } = await loadSdk();
   const { trusted, projects } = await resolveTrust({ dirs, cwd });
-  const plugins = await loadPlugins({ dirs, cwd, trusted, projects }), mcp = await loadMcp({ dirs, cwd, trusted, plugins });
+  const plugins = await loadPlugins({ dirs, cwd, trusted, projects }), mcp = await loadMcp({ dirs, cwd, trusted, models: plugins.models });
   const problems = [...plugins.problems, ...mcp.problems];
   await mcp.close();
   return args.session === undefined ? problems : [...problems, ...await checkFile(args.session)];

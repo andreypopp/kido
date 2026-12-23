@@ -1,11 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
-import { AgentDoc, createRegistry, Harness, type Conversation, type ConversationRecord, type EntryId, type SubmissionRecord } from '@earendil-works/pi-durable';
+import { createRegistry, Harness, type Conversation, type ConversationRecord, type EntryId, type SubmissionRecord } from '@earendil-works/pi-durable';
 import { customDraft, ABORTED, SESSION } from './extension/entries.ts';
 import type { ForkSession, SessionFacts, Store } from './koa-contract.ts';
-import { adoptSession, hideAfter, lastKept, type ForkPoint } from './koa-index.ts';
-import { buildSession, checkFile, copyFile, openRead, openStore, Self } from './koa-store.ts';
+import { adoptSession } from './koa-index.ts';
+import { buildSession, checkFile, copyFile, openStore, Self } from './koa-store.ts';
 
 const context = BACKGROUND_CONTEXT, PAGE = 100;
 
@@ -44,32 +44,20 @@ async function begin(store: Store, current: Conversation, facts: SessionFacts): 
   }, context)).id;
 }
 const becomes = (fork: Conversation) => fork.commit(async tx => { (await tx.doc(Self)).conversation = fork.id; }, context);
-const ownership = { kind: 'ownerless' } as const;
 function edit<T>(file: string, run: (database: DatabaseSync) => T): T {
   const database = new DatabaseSync(file);
   try { return run(database); } finally { database.close(); }
 }
 
-export const forkSession = (async ({ source, target, facts, at }: Parameters<ForkSession>[0] & { at?: ForkPoint }): Promise<void> => {
+export const forkSession: ForkSession = async ({ source, target, facts }) => {
   const [problem] = await checkFile(source);
   if (problem) throw Error(problem.message);
-  let last: EntryId | undefined;
-  if (at) {
-    const database = openRead(source);
-    try { last = lastKept(database, at); } finally { database.close(); }
-  }
   await buildSession(target, async part => {
     await copyFile(source, part);
     edit(part, database => adoptSession(database, facts));
     await change(part, async (store, host, current) => {
       await stop(store, host, await conversations(store));
-      if (!at) return becomes(await current.fork(await begin(store, current, facts), { ownership }, context));
-      if (last !== undefined) return becomes(await current.fork(last, { ownership }, context));
-      const agent = await host.snapshot(AgentDoc, current.id, context);
-      await becomes(await host.createConversation({ ownership, init: async (tx, id) => { Object.assign(await tx.doc(AgentDoc, id), agent); } }, context));
+      await becomes(await current.fork(await begin(store, current, facts), { ownership: { kind: 'ownerless' } }, context));
     });
-    if (!at) return;
-    edit(part, database => hideAfter(database, last ?? 0));
-    await change(part, async (store, _host, current) => { await begin(store, current, facts); });
   });
-}) satisfies ForkSession;
+};

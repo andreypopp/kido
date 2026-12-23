@@ -7,11 +7,12 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { defineDoc, ROOT_CONVERSATION_ID, type JsonObject } from '@earendil-works/pi-durable';
 import { fileGate, pollUntil } from './koa-agent-fixture.ts';
-import type { AttachRun, CloseReason, Input, Run, RunEnd, StartRun, StoredEntry } from './koa-contract.ts';
+import type { AttachRun, CloseReason, Input, Run, RunEnd, Session, StartRun, StoredEntry } from './koa-contract.ts';
 import { endRuns } from './koa-run-fixture.ts';
 import { createJobs, endSessionRuns, newSplit, removeOldRuns, splitLines, streamBatch, type JobSink, type Jobs } from './koa-jobs.ts';
 import { loadSdk } from './koa-sdk.ts';
-import { bare, sessionFixture, type FixtureReply } from './koa-session-fixture.ts';
+import { openSession } from './koa-session.ts';
+import { sessionFixture, type FixtureReply } from './koa-session-fixture.ts';
 import { parseTopicId } from './records.ts';
 import { contentText, isRecord } from './text.ts';
 
@@ -48,12 +49,15 @@ async function fixture(t: TestContext, options: Options = {}) {
   t.after(async () => { clearInterval(alive); await jobs.close('quit'); runs.end(); await endRuns(base); });
   let base = '';
   const env: NodeJS.ProcessEnv = { KO_STREAM_INTERVAL_MS: '1', KO_JOB_KILL_MS: '500', ...options.env };
+  let session: Session;
   let now = await sessionFixture(t, {
     root: options.root ?? true,
-    plugins: { bind({ cwd, session }) {
+    plan: { opened: async opened => { session = opened; await jobs.attach(session); } },
+    openSession: async (plan, parts) => {
+      const { cwd } = plan.store.facts();
       base = cwd;
       const sink: JobSink = {
-        submit: input => submit(input, next => session().submit(next)), workTopic: async () => TOPIC, workStarted: async () => {}, movedTopic: () => moved(),
+        submit: input => submit(input, next => session.submit(next)), workTopic: async () => TOPIC, workStarted: async () => {}, movedTopic: () => moved(),
         fileJob: async (job, topic) => { filed.push(`${job} ${topic}`); }, nameTaken: name => name.toLowerCase() === 'kid', jobEnded: () => { ends++; }, ...options.sink,
       };
       jobs = createJobs({
@@ -62,8 +66,8 @@ async function fixture(t: TestContext, options: Options = {}) {
         shellRun: async command => { await options.held?.(); if (options.refuse) throw new Error(options.refuse); return { argv: ['/bin/bash', '-c', command], cwd, env: { PATH: '/usr/bin:/bin' }, ...(options.ko ? { runtime: { ko: options.ko, name: 'box' } } : {}) }; },
         commandPrefix: () => options.prefix, sink: () => sink, path: job => `record/${job.id}`, view: { output: beat, changed: beat }, changed: beat, warning: error => { warnings.push(error); beat(); },
       });
-      return { ...bare(), extensions: [jobs.extension], start: () => jobs.attach(session()) };
-    } },
+      return openSession({ ...plan, extensions: [...plan.extensions, jobs.extension] }, parts);
+    },
   });
   const follow = () => { now.store.follow(beat); };
   follow();

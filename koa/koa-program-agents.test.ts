@@ -11,9 +11,8 @@ import { ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./
 import type { RowFeedRecord, RowsPage, RunsReply, Step, WireRow } from "./koa-records.ts";
 import type { RowModel } from "./row-client.ts";
 import { buildId } from './koa-build-fixture.ts';
-import { feedUrl, rowFeed, rpc, fresh, postTool, realFixture, savedEntries, writeSession } from "./koa-program-fixture.ts";
+import { feedUrl, rowFeed, rpc, fresh, postTool, realFixture, savedEntries } from "./koa-program-fixture.ts";
 import { parseTopicId } from './records.ts';
-import { forkSession } from './koa-fork.ts';
 import { sessionFile } from './koa-store.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
@@ -63,44 +62,6 @@ const spawn = (name: string, task: string) => ({ tools: [postTool("Work", "Start
 const kidScript = [spawn("kid", "work"), { when: "spawn", text: "spawned" }, { when: "work", text: "kid done" }, { when: "notice from kid", text: "noted" }];
 const posted = async (app: App) => (await app.apiCalls()).filter(call => call.method === "POST" && call.path === "/panes");
 
-const inheritedChild = `export default function(pi) { pi.on('session_start', (_event, ctx) => { pi.appendEntry('koa.agent', {owner:ctx.sessionManager.getSessionId(),role:'subagent',name:'kid',session:'child-session',model:'fake/fake-model',cwd:ctx.cwd,fork:false}); }); }`;
-
-test('two custom deliveries waiting for one settled event both send exactly once', async t => {
-  const app = await realFixture(t, { panes: [selfPane()], extensions: { 'child.ts': inheritedChild, 'settled-gate.ts': `import { watch, existsSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; export default function(pi) { let held=false; pi.on('agent_settled', async (_event, ctx) => { if(held)return; held=true; await new Promise((resolve,reject) => { const path=join(ctx.cwd,'release-settled'); const finish=error=>{clearTimeout(timer);watcher.close();error?reject(error):resolve()}; const check=()=>{if(existsSync(path))finish()}; const watcher=watch(ctx.cwd,check); const timer=setTimeout(()=>finish(new Error('settled gate timed out')),5000); writeFileSync(join(ctx.cwd,'entered-settled'),'entered'); check(); }); }); }` }, replies: [
-    { when: 'initial A', gate: 'initial', text: 'aborted' }, { when: 'first waiter', gate: 'first', text: 'one' }, { when: 'second waiter', gate: 'second', text: 'two' }, { when: 'held B', text: 'B done' },
-  ] });
-  await app.call('prompt', { topic: 'aaaaaaaa', text: 'initial A', mode: 'prompt', attachments: [] });
-  await pollUntil(() => app.provider.requests.length === 1, 5000, 'initial run');
-  await app.call('prompt', { topic: 'bbbbbbbb', text: 'held B', mode: 'prompt', attachments: [] });
-  const cursor = app.count(), from = { type: 'pane', pane: 'pane_2', session: 'child-session', name: 'kid' };
-  try {
-    await app.feed({ id: 'first-waiter', kind: 'interrupt', text: 'first waiter', from });
-    await pollUntil(() => existsSync(join(app.cwd, 'entered-settled')), 5000, 'paused settled emission');
-    await app.feed({ id: 'second-waiter', kind: 'steer', text: 'second waiter', from });
-    await pollUntil(async () => (await app.acks()).some(row => row.id === 'second-waiter' && row.type === 'ack'), 5000, 'second delivery accepted');
-    await app.call('complete', { text: '', pos: 0 });
-    await writeFile(join(app.cwd, 'release-settled'), 'release');
-    app.provider.release('first'); app.provider.release('second');
-    const deliveries = (steps: Step[], text: string) => steps.filter(step => step.agent?.direction === 'in' && step.parts.some(part => part.kind === 'agent' && part.text === text));
-    const texts = ['first waiter', 'second waiter'];
-    let steps: Step[] = [];
-    await pollUntil(async () => {
-      steps = await stepsIn(app, undefined, true);
-      return texts.every(text => deliveries(steps, text).length);
-    }, 5000, 'both delivery rows');
-    const records = app.records().slice(cursor);
-    const indices = texts.map(text => {
-      const matching = deliveries(steps, text);
-      assert.equal(matching.length, 1);
-      const seq = matching[0].source.seq;
-      const index = records.findIndex(record => record.type === 'rows' && record.through >= seq);
-      assert.ok(index >= 0);
-      return index;
-    }).sort((a,b) => a-b);
-    assert.ok(records.slice(0, indices[0]).some(ofType('state', record => !record.turn)));
-    assert.deepEqual(records.slice(indices[0] + 1, indices[1]).filter(ofType('state', record => !record.turn)), []);
-  } finally { app.provider.release('initial'); app.provider.release('first'); app.provider.release('second'); await writeFile(join(app.cwd, 'release-settled'), 'release').catch(() => undefined); }
-});
 test('a settled parent and its working child keep their topic rows until the parent stops', async t => {
   const app = await realFixture(t, { panes: [selfPane()], replies: [
     { when: 'spawn parent', tools: [{ name: 'spawn_agent', args: { topic: 'aaaaaaaa', name: 'parent', task: 'spawn kid', model: 'fake/fake-model' } }] },
@@ -469,33 +430,6 @@ test('a child whose start fails after a restart keeps its view as failed, and St
   assert.equal(started.status, 200, await started.text());
   const ready = await child.until(ofType('state', record => record.life.type === 'ready'), cursor);
   assert.deepEqual([ready.view.id, ready.sessionId], [kid, sessionId]);
-});
-
-test('a child can answer a startup dialog before it selects a deferred model', async t => {
-  const id = 'c93aef54-114c-4b1f-bcc9-5beec36b2c21';
-  const app = await realFixture(t, {
-    setup: async ({ cwd, sessions }) => {
-      const source = await writeSession(cwd, sessions, 1, 'source', manager => { manager.appendModelChange('deferred', 'late-model'); manager.appendThinkingLevelChange('high'); });
-      await forkSession({ source, target: join(sessions, `${id}.sqlite`), facts: { id, cwd } });
-    },
-    extensions: { 'deferred.ts': `export default pi => pi.on('session_start', async (_event, ctx) => {
-      if (ctx.sessionManager.getSessionId() !== ${JSON.stringify(id)} || !await ctx.ui.confirm('Model', 'Register the child model?')) return;
-      pi.registerProvider('deferred', { baseUrl: 'http://127.0.0.1', apiKey: 'test-key', api: 'openai-completions',
-        models: [{ id: 'late-model', name: 'Late model', reasoning: true, input: ['text'],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 }] });
-    });` },
-    replies: [
-      { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: 'Work', name: 'kid', task: '', resume_from: id } }] },
-      { when: 'spawn', text: 'spawned' },
-    ],
-  });
-  assert.equal((await send(app, 'spawn')).status, 200);
-  const child = await app.subscribe(viewOf(await app.until(listed('kid')), 'kid'));
-  const dialog = (await child.until(ofType('state', record => record.dialogs.some(dialog => dialog.method === 'confirm')))).dialogs[0];
-  assert.ok(dialog);
-  assert.equal((await child.call('dialog', { id: dialog.id, type: 'confirmed', confirmed: true })).status, 200);
-  const ready = await child.until(ofType('state', record => record.life.type === 'ready'));
-  assert.deepEqual([ready.model?.provider, ready.model?.id, ready.thinking], ['deferred', 'late-model', 'high']);
 });
 
 const pingScript = [...kidScript, { when: 'ping kid', text: 'pong' }, { when: 'root barrier', text: 'root reply' }];

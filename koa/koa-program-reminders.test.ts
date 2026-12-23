@@ -1,14 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { visibleRows } from './testdata/row-assertions.ts';
-import { postTool, realFixture } from './koa-program-fixture.ts';
+import { postTool, realFixture, nativeSource } from './koa-program-fixture.ts';
 import { pollUntil } from './koa-agent-fixture.ts';
 import { contentText } from './text.ts';
 import { A, branch, send, waitForTurns } from './testdata/topic-program.ts';
 
 const reminder = 'You ended your turn without post_message';
 
-const script = `export default function(pi) { pi.registerTool({ name: 'script', label: 'Script', description: 'Run a script.', parameters: { type: 'object', properties: {} }, execute: async (id, params, signal, onUpdate, ctx) => (await ctx.executeTool('post_message', { topic: '${A}', message: 'Visible answer' })).result }); }`;
+const script = nativeSource(`{ tools: [defineTool({ name: 'script', description: 'Run a script.', parameters: obj({}), replay: 'unsafe', execute: async (_args, api, context) => {
+  const { output } = await api.executeTool('post_message', { topic: '${A}', message: 'Visible answer' }, context);
+  return { output };
+} })] }`);
 
 for (const outcome of ['recovers', 'still silent', 'posts', 'script posts', 'invalid post', 'aborts'] as const) test(`root post reminder: ${outcome}`, async t => {
   const post = postTool(A, 'Visible answer');

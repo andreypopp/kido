@@ -17,21 +17,17 @@ Start at these owners rather than duplicating their contracts:
   index. `koa/koa-fork.ts` and `koa/koa-import.ts` make new files.
 - `koa/koa-session.ts`, `koa/koa-live.ts`: one agent on durable's
   Harness, its queue and its events.
-- `koa/koa-sdk.ts`, `koa/koa-context.ts`, `koa/koa-extensions.ts`,
+- `koa/koa-sdk.ts`, `koa/koa-context.ts`, `koa/koa-plugins.ts`,
   `koa/koa-bridge.ts`, `koa/koa-mcp.ts`: the pi packages, the prompt's
-  files and trust, the user's extensions, the signals of a provider, and
-  the MCP servers.
+  files and trust, what the settings name and what of it loads, the host of
+  pi-claude-bridge, and the MCP servers.
 - `koa/koa-login.ts`: `/login` and `/logout` on pi's model runtime.
 - `koa/koa-native.ts`, `koa/extension/`: the loader of koa's own
   extensions, and what an extension imports. Node loads the files of
   `koa/extension/` as they are, outside the bundle, and the bundle has its
   own copy of `host.ts`, so no module there may hold state.
 - `koa/koa-skills.ts`, `koa/skills/`: the skills that koa gives its agents.
-- `koa/koa-extensions-*.ts`: the parts of the user's extensions for one
-  agent. `context` has the session, the entries and the `ctx` of a
-  plugin; `events`, `tools`, `commands`, `compaction` and `requests`
-  have what their names say. `bind()` in `koa/koa-extensions.ts` joins
-  them.
+
 - `koa/koa-agents.ts`, `koa/koa-view.ts`, `koa/koa-inbox.ts`: the tree of
   agents, the view of a session and the pane's messages.
 - `koa/koa-generation.ts`, `koa/koa-reload.ts`: the move to a new host
@@ -313,7 +309,7 @@ and pi-claude-bridge on durable with short turns of Haiku. The fakes
 cannot show how the bridge's Claude Code child behaves: one child for
 each run, a warm cache, an abort, a reload in an answer or a tool, a
 compaction with the memory. Run it by hand after a change of
-`koa/koa-extensions*.ts`, `koa/koa-bridge.ts`, `koa/koa-mcp.ts` or of the
+`koa/koa-bridge.ts`, `koa/koa-plugins.ts`, `koa/koa-mcp.ts` or of the
 versions of pi or the bridge. No make target and no CI runs it.
 
 ```sh
@@ -334,8 +330,11 @@ tokens and the cost at the end.
   copy would end the login of the user.
 - The Claude Code child writes the transcript of each conversation to
   `~/.claude/projects`, and the check does not remove it.
-- It expects the package `~/Workspace/pi-infer-questions`. The memory is
-  koa's own.
+- It uses the web tools and pi-infer-questions of the user when they are
+  there, and prints SKIP for the others. The memory is koa's own.
+- `--install` gets the tested pi-claude-bridge from npm into the private
+  directory. Without it, the check needs the one of the user. `--files DIR`
+  names a directory with extensions that the user has not installed yet.
 
 ## Replay scenarios and snapshots
 

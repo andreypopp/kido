@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pollUntil, ofType } from "./koa-agent-fixture.ts";
 import { manifest, share } from './koa-build-fixture.ts';
-import { copiedBuild, feedUrl, postTool, realFixture, rowFeed, upload, uploadOpen, writeSession } from "./koa-program-fixture.ts";
+import { copiedBuild, feedUrl, postTool, realFixture, rowFeed, upload, uploadOpen, writeSession, nativeSource } from "./koa-program-fixture.ts";
 import { programName } from './koa-sdk.ts';
 import type { NoticeData } from './koa-records.ts';
 import { allNotices, sessionWithTopic, visibleRows, waitNotice, waitRunStep } from './testdata/row-assertions.ts';
@@ -145,10 +145,12 @@ test('a prompt that is sent again with its id runs once, also in the next koa', 
   assert.equal(app.provider.requests[2].body.messages.filter(({ role, content }) => role === 'user' && JSON.stringify(content) === JSON.stringify([{ type: 'text', text: 'mulberry' }])).length, 2);
 });
 
+// It asks while the agent starts.
+const PICKS = "import { extension } from 'koa:extension';\nexport default extension(koa => { void koa.ui.select('Pick', ['a', 'b']); return {}; });\n";
 const WAITS = /^the reload waits for a dialog or an editor of /;
 test('a /reload in an empty session says that it waits for a dialog, and goes on after the answer', async t => {
   const dir = await copiedBuild(t);
-  const app = await realFixture(t, { replies: [], program: join(dir, 'server.js'), env: onPath(dir), extensions: { 'ask.ts': `export default pi => { pi.on('session_start', (_event, ctx) => { void ctx.ui.select('Pick', ['a', 'b']); }); };` } });
+  const app = await realFixture(t, { replies: [], program: join(dir, 'server.js'), env: onPath(dir), extensions: { 'ask.ts': PICKS } });
   const { dialogs: [dialog] } = await app.until(ofType('state', record => record.life.type === 'ready' && record.dialogs.length === 1));
   const response = await app.call('prompt', { topic: undefined, text: '/reload', mode: 'prompt', attachments: [] });
   assert.match((await response.json()).action.text, WAITS);
@@ -157,7 +159,7 @@ test('a /reload in an empty session says that it waits for a dialog, and goes on
 });
 for (const end of ['the answer', '/restart']) test(`a /reload that waits for a dialog and fails after ${end} says it in a line with its id`, async t => {
   const dir = await copiedBuild(t), sendId = randomUUID();
-  const app = await realFixture(t, { replies: [], program: join(dir, 'server.js'), setup: saved, env: onPath(dir), extensions: { 'ask.ts': `export default pi => { pi.on('session_start', (_event, ctx) => { void ctx.ui.select('Pick', ['a', 'b']); }); };` } });
+  const app = await realFixture(t, { replies: [], program: join(dir, 'server.js'), setup: saved, env: onPath(dir), extensions: { 'ask.ts': PICKS } });
   const { dialogs: [dialog] } = await app.until(ofType('state', record => record.life.type === 'ready' && record.dialogs.length === 1));
   assert.match((await (await app.call('prompt', { text: '/reload', mode: 'prompt', attachments: [], sendId })).json()).action.text, WAITS);
   await rm(join(dir, '../../bin'), { recursive: true });
@@ -171,7 +173,7 @@ for (const [second, effect] of [['/reload', 'cancels'], ['/restart', 'cuts'], ['
   const dir = await copiedBuild(t);
   const app = await realFixture(t, {
     replies: [{ text: 'still here' }], program: join(dir, 'server.js'), setup: saved, env: onPath(dir),
-    extensions: { 'ask.ts': `export default pi => { pi.registerCommand('ask', { description: 'ask', handler: async (_args, ctx) => { ctx.ui.notify('picked ' + await ctx.ui.select('Pick', ['a', 'b']), 'info'); } }); };` },
+    extensions: { 'ask.ts': nativeSource("{ commands: [{ name: 'ask', description: 'ask', run: async (_args, ui) => { ui.notify('picked ' + await ui.select('Pick', ['a', 'b']), 'info'); } }] }") },
   });
   const send = async (text: string) => { assert.equal((await app.call('prompt', { text, mode: 'prompt', attachments: [] })).status, 200); };
   const text = (start: string) => waitNotice(app, row => row.content.type === 'text' && row.content.text.startsWith(start), AbortSignal.timeout(15000));
@@ -376,7 +378,7 @@ for (const command of ['/reload', '/restart']) test(`${command} works after the 
   assert.deepEqual([now(elsewhere)?.sessionFile, now(elsewhere)?.cwd], [path, other]);
 });
 
-test('/reload checks the plugins of the directory of the session that the user resumed', async t => {
+test('/reload checks the extensions of the directory of the session that the user resumed', async t => {
   const dir = await copiedBuild(t);
   let plugins = '';
   const app = await realFixture(t, {
@@ -384,7 +386,7 @@ test('/reload checks the plugins of the directory of the session that the user r
     settings: { defaultProjectTrust: 'always' },
     setup: async ({ dir, sessions }) => {
       const other = join(dir, 'other');
-      plugins = join(other, '.pi/extensions');
+      plugins = join(other, '.koa/extensions');
       await mkdir(plugins, { recursive: true });
       await writeSession(other, sessions, 1, 'other');
     },

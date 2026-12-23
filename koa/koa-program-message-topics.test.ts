@@ -320,23 +320,21 @@ for (const taken of [true, false]) test(`a stop loses no prompt when a queued fi
   assert.equal(sent('selected'), !taken);
 });
 
-test('removing a page prompt preserves a queued extension prompt', async t => {
+test('removing a page prompt preserves a queued prompt of ko', async t => {
   const app = await realFixture(t, {
     replies: [{ gate: 'hold', text: 'first' }, { text: 'second' }, { when: 'without post_message', text: 'reminded' }],
-    extensions: { 'external.ts': `export default function(pi) { pi.registerCommand('external', { description: 'fixture', handler: async () => {
-      pi.sendUserMessage('External prompt kept', { deliverAs: 'steer' });
-    } }); }` },
+    panes: [selfPane()],
   });
   await app.call('prompt', { topic: A, text: 'working', mode: 'prompt', attachments: [] });
   await pollUntil(() => app.provider.requests.length === 1);
-  await app.call('prompt', { topic: A, text: '/external', mode: 'prompt', attachments: [] });
+  await app.feed({ id: 'external-1', kind: 'user', record: '', text: 'External prompt kept', topic: A });
   await app.call('prompt', { topic: A, text: 'Page prompt removed', mode: 'prompt', attachments: [] });
   const queued = await app.until(ofType('state', record => record.queue.steering.some(row => row.text === 'Page prompt removed')));
   const removed = queued.queue.steering.find(row => row.text === 'Page prompt removed');
   assert.equal((await app.call('queueRemove', { topic: A, id: removed?.id })).status, 200);
   app.provider.release('hold');
   await app.untilRows(model => [...model.scopes.values()].flatMap(({ list }) => users(list.rows)).find(row => row.text === 'External prompt kept'));
-  await settled(app, app.records().indexOf(queued), () => app.provider.requests.length === 3);
+  await settled(app, app.records().indexOf(queued), () => app.provider.requests.length >= 2);
   assert.doesNotMatch(JSON.stringify(app.provider.requests[1].body.messages), /Page prompt removed/);
 });
 
@@ -344,7 +342,6 @@ test('removing a page prompt preserves a queued extension prompt', async t => {
 test('a ko prompt with a topic files its message in that topic like the composer', async t => {
   const T1 = 'eeeeeeee', T2 = 'ffffffff';
   const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } },
-    extensions: { 'swallow.ts': `export default function(pi) { pi.on('input', event => { if (event.text !== 'swallowed') return; pi.appendEntry('fixture.swallowed', {}); return { action: 'handled' }; }); }` },
     replies: [{ when: 'busy turn', gate: 'busy', text: 'Busy done' },
       ...Array.from({ length: 16 }, () => ({ text: 'Done' }))],
     setup: async ({ cwd, sessions }) => {
@@ -368,10 +365,6 @@ test('a ko prompt with a topic files its message in that topic like the composer
     await pollUntil(async () => (await filed(text)).length > 0, 5000, `${text} filed`);
     return filed(text);
   };
-  for (const topic of ['cccccccc', 'dddddddd']) assert.deepEqual(await (await app.call('prompt', { topic, text: 'swallowed', mode: 'prompt', attachments: [] })).json(), { disposition: 'handled', action: { type: 'none' }, row: false });
-  await pollUntil(async () => (await edits('dddddddd')).at(-1)?.type === 'dropped', 5000, 'the unused topic dropped');
-  assert.equal((await branch(app)).filter(entry => entry.type === 'custom' && entry.customType === 'fixture.swallowed').length, 2);
-  assert.deepEqual((await edits('cccccccc')).at(-1), { type: 'archive', archived: true });
   assert.deepEqual(await prompt('topic-name', 'by name', 'alpha'), [A]);
   assert.deepEqual(await prompt('topic-id', 'by id', B), [B]);
   assert.deepEqual(await prompt('topic-archived', 'restore me', 'Secret archived'), ['cccccccc']);

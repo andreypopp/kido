@@ -4,7 +4,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
-import { copiedBuild, postTool, realFixture } from './koa-program-fixture.ts';
+import { copiedBuild, postTool, realFixture, nativeSource } from './koa-program-fixture.ts';
 import type { Dialog, NoticeData } from './koa-records.ts';
 import { newTopicId } from './records.ts';
 import { allNotices, sessionWithTopic, waitNotice } from './testdata/row-assertions.ts';
@@ -143,15 +143,14 @@ test('a login in a first start gives the session a model, and a prompt gets its 
   assert.match(await (await work()).text(), /No API key found for fake/);
 });
 
-const ACME = `import { createServer } from 'node:http'; import { once } from 'node:events';
-export default pi => { pi.registerProvider('acme', { name: 'Acme', baseUrl: 'http://127.0.0.1:9', api: 'openai-completions',
+const ACME = nativeSource('{}', "import { createServer } from 'node:http'; import { once } from 'node:events';", `{ providers: { acme: { name: 'Acme', baseUrl: 'http://127.0.0.1:9', api: 'openai-completions',
   models: [{ id: 'one', name: 'one', reasoning: false, input: ['text'], contextWindow: 1000, maxTokens: 100, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
   oauth: { name: 'Acme', refreshToken: async credentials => credentials, getApiKey: ({ access }) => access,
     async login({ onAuth, onManualCodeInput }) {
       const server = createServer((_request, response) => response.end()); server.listen(0, '127.0.0.1'); await once(server, 'listening');
       try { onAuth({ url: 'http://127.0.0.1:' + server.address().port + '/' }); return { access: await onManualCodeInput(), refresh: 'r', expires: Date.now() + 3600000 }; }
       finally { server.closeAllConnections(); server.close(); }
-    } } }); };`;
+    } } } } }`);
 
 test('/new, /reload, /restart and Control-D end an open login with its callback server and without a notice', async t => {
   const dir = await copiedBuild(t);
@@ -189,18 +188,12 @@ test('/new, /reload, /restart and Control-D end an open login with its callback 
   assert.equal(existsSync(join(app.dirs.config, 'auth.json')) && (await readFile(join(app.dirs.config, 'auth.json'), 'utf8')).includes('acme'), false);
 });
 
-// The shape of a search extension of the user: a provider with no models, whose token the tool reads from the file.
-const SEARCH = `import { homedir } from 'node:os'; import { join } from 'node:path'; import { readFileSync } from 'node:fs';
-export default pi => {
-  pi.registerProvider('search', { oauth: { name: 'Search', usesCallbackServer: true, refreshToken: async credentials => credentials, getApiKey: ({ access }) => access,
-    async login({ onAuth, onManualCodeInput }) { onAuth({ url: 'http://127.0.0.1:9/' }); return { access: await onManualCodeInput(), refresh: 'r', expires: Date.now() + 3600000 }; } } });
-  pi.registerCommand('token', { description: 'Shows the token', handler: async (_args, ctx) => {
-    const { search } = JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), 'auth.json'), 'utf8'));
-    ctx.ui.notify('token ' + search.access, 'info');
-  } });
-};`;
+// The shape of a search extension of the user: a provider with no models, whose token the tool asks for.
+const SEARCH = nativeSource("{ commands: [{ name: 'token', description: 'Shows the token', run: async (_args, ui) => { ui.notify('token ' + await koa.secret('search'), 'info'); } }] }", '', `{ providers: { search: {
+  oauth: { name: 'Search', usesCallbackServer: true, refreshToken: async credentials => credentials, getApiKey: ({ access }) => access,
+    async login({ onAuth, onManualCodeInput }) { onAuth({ url: 'http://127.0.0.1:9/' }); return { access: await onManualCodeInput(), refresh: 'r', expires: Date.now() + 3600000 }; } } } } }`);
 
-test('a plugin finds its login by PI_CODING_AGENT_DIR, and a command has the value of the user, also after /reload', async t => {
+test('an extension finds its login, and a command has the PI_CODING_AGENT_DIR of the user, also after /reload', async t => {
   const app = await realFixture(t, { replies: [], setup: sessionWithTopic, extensions: { 'search.ts': SEARCH }, env: { PI_CODING_AGENT_DIR: '/tmp/not-the-directory-of-koa' } });
   const commandHas = async (at: App, name: string) => {
     await send(at, `!printf %s. "$PI_CODING_AGENT_DIR" > ${name}`);

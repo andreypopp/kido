@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostFacts } from './koa-agents.ts';
-import { loadPlugins } from './koa-extensions.ts';
+import { loadPlugins } from './koa-plugins.ts';
 import { koaDirs, loadSdk, piCommand } from './koa-sdk.ts';
 import { fixtureSettings, xdgEnv } from './koa-fake-provider.ts';
 
@@ -26,7 +26,7 @@ test('the sdk is the pi of koa\'s node_modules and its loader loads an extension
   const extension = join(dir, 'extension.ts');
   await writeFile(extension, `import { getPackageDir } from '@earendil-works/pi-coding-agent';
 export default (pi: any) => { pi.registerCommand(getPackageDir(), { handler: async () => {} }); };`);
-  const { extensions, errors } = await sdk.loader.loadExtensions([extension], dir, sdk.pi.createEventBus(), sdk.loader.createExtensionRuntime());
+  const { extensions, errors } = await sdk.loader.loadExtensions([extension], dir, sdk.pi.createEventBus());
   assert.deepEqual(errors, []);
   assert.deepEqual([...extensions[0].commands.keys()], [sdk.pi.getPackageDir()]);
 });

@@ -1,32 +1,34 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { visibleRows, waitNotice } from './testdata/row-assertions.ts';
-import { fresh, postTool, realFixture } from './koa-program-fixture.ts';
+import { fresh, postTool, realFixture, nativeSource } from './koa-program-fixture.ts';
 import { ofType, pollUntil } from './koa-agent-fixture.ts';
 import { A, branch, finished, reopen, send, state } from './testdata/topic-program.ts';
 import type { RowModel } from './row-client.ts';
 
-const extension = `export default function(pi) {
-  pi.registerTool({ name: 'script', label: 'Script', description: 'Run a script.', parameters: { type: 'object', properties: {} }, execute: async (id, params, signal, onUpdate, ctx) => {
-    for (const message of ['😀 A or B?', ' ', 'Should I proceed?']) await ctx.executeTool('post_message', { topic: '${A}', message });
-    return { content: [{ type: 'text', text: 'Done' }] };
-  } });
-  pi.events.on('annotate-markdown', ({ markdown, answer }) => {
-    pi.appendEntry('test-request', { markdown });
+const extension = nativeSource(`{
+  tools: [defineTool({ name: 'script', description: 'Run a script.', parameters: obj({}), replay: 'unsafe', execute: async (_args, api, context) => {
+    for (const message of ['😀 A or B?', ' ', 'Should I proceed?']) await api.executeTool('post_message', { topic: '${A}', message }, context);
+    return { output: [{ type: 'text', text: 'Done' }] };
+  } })],
+  async annotate(markdown) {
+    await koa.append('test-request', { markdown });
     switch (markdown) {
-      case '😀 A or B?': answer(Promise.resolve([{ type: 'question', kind: 'choice', range: [2, 9], options: [[2, 3], [7, 8]] }])); break;
-      case 'Should I proceed?': answer(Promise.resolve([{ type: 'question', kind: 'yes_no', range: [0, 17], options: [] }])); break;
-      case 'Should I stop?': answer(Promise.resolve([{ type: 'question', kind: 'yes_no', range: [0, 14], options: [] }])); break;
-      case 'Rejected?': answer(Promise.reject(Error('No model'))); break;
-      case 'Late?': globalThis.late = Promise.withResolvers(); answer(globalThis.late.promise); break;
+      case '😀 A or B?': return [{ type: 'question', kind: 'choice', range: [2, 9], options: [[2, 3], [7, 8]] }];
+      case 'Should I proceed?': return [{ type: 'question', kind: 'yes_no', range: [0, 17], options: [] }];
+      case 'Should I stop?': return [{ type: 'question', kind: 'yes_no', range: [0, 14], options: [] }];
+      case 'Rejected?': throw Error('No model');
+      case 'Late?': return late.promise;
     }
-  });
-  pi.registerCommand('late', { description: 'Answer late', handler: async (name, ctx) => {
-    globalThis.late.resolve([{ type: 'question', kind: 'open', range: [0, 5], options: [] }]);
-    await globalThis.late.promise;
-    ctx.ui.notify(name + ' late annotations: ' + ctx.sessionManager.getEntries().filter(entry => entry.customType === 'koa.annotations' && entry.data.annotations[0].kind === 'open').length);
-  } });
-}`;
+    return [];
+  },
+  commands: [{ name: 'late', description: 'Answer late', run: async (name, ui) => {
+    late.resolve([{ type: 'question', kind: 'open', range: [0, 5], options: [] }]);
+    await late.promise;
+    const entries: any[] = await koa.entries({ type: 'stored' });
+    ui.notify(name + ' late annotations: ' + entries.filter(entry => entry.customType === 'koa.annotations' && entry.data.annotations[0].kind === 'open').length);
+  } }],
+}`, 'const late = Promise.withResolvers<any>();');
 
 test('post annotations reach the rows of a script, and a failed post, a rejection or a late answer stores none', async t => {
   const app = await realFixture(t, { extensions: { 'annotations.ts': extension }, replies: [

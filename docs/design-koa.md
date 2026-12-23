@@ -89,8 +89,8 @@ koa uses two packages of pi for two different things:
   the tools, the queue, compaction and storage.
 - `@earendil-works/pi-coding-agent` is a library for the user's files:
   models and credentials, settings, skills, prompt templates, context
-  files, project trust, packages and the loader of pi extensions. koa makes
-  no `AgentSession` of it.
+  files, project trust, packages, and the loader that pi-claude-bridge
+  needs. koa makes no `AgentSession` of it.
 
 The launcher that `koapp build` writes checks Node before it starts
 the bundle. The init makes the root's view before pi loads, so the
@@ -192,27 +192,29 @@ XDG variable, else the default in the home directory.
 - `~/.config/koa`: `settings.json`, `auth.json`, `models.json`,
   `mcp.json`, `mcp-auth.json`, `trust.json`, `AGENTS.md`, `SYSTEM.md`,
   `skills/`, `prompts/`, `extensions/` and the packages in `npm/` and
-  `git/`. pi's library and the plugins take all of these from one
+  `git/`. pi's library and pi-claude-bridge take all of these from one
   directory, so secrets and packages are beside the user's files. A
   repository of dotfiles must leave out `auth.json` and `mcp-auth.json`.
 - `~/.local/state/koa`: the sessions, the subagents, the commands and
   their logs, `mcp.log` and koa's skills.
 - `~/.cache/koa`: the model catalog, the tool lists of the MCP servers
-  and the stubs that load pi extensions. All of it can be deleted.
+  and the stubs that load pi-claude-bridge and the memory. All of it can
+  be deleted.
 
 `~/.agents/skills` and the `.pi/` directory of a project stay the places
 that koa and pi share. A project's extensions for koa are in
-`.koa/extensions`, because pi would load each file of `.pi/extensions`. The
+`.koa/extensions`, because pi would load each file of `.pi/extensions`, and
+koa runs no extension of pi. The
 launcher's generation file (design-node-app.md, "Generations") is in the
 directory of the program's name.
 
-**`PI_CODING_AGENT_DIR`.** The plugins, and pi's own code in them, find
-the directory through this variable, so `loadSdk` sets it to
+**`PI_CODING_AGENT_DIR`.** pi-claude-bridge, and pi's own code, find the
+directory through this variable, so `loadSdk` sets it to
 `~/.config/koa` in the process of koa. A value from outside does not move
 koa. A command that koa starts for the user or the agent does not get
 koa's value, because a `pi` or an older koa in that command must use its
 own directory; a value of the user's own stays. A process that pi's
-library or a plugin starts by itself, such as a local MCP server,
+library or an extension starts by itself, such as a local MCP server,
 inherits koa's value.
 
 **The packages** (`koa/koa-packages.ts`). `koa install SOURCE`, `remove
@@ -236,7 +238,7 @@ package, with the command that installs it.
 interface. So each start of a root asks for a refresh in the background,
 for at most 15 s, and none with `PI_OFFLINE`. pi reads a list again only
 after 4 hours. Any other refresh in the host, such as one of a second
-pane that loads its plugins, ends a running one, so one refresh for each
+pane that loads its extensions, ends a running one, so one refresh for each
 host would not be enough.
 
 ### The session file
@@ -313,8 +315,8 @@ durable can remove a trigger with no error and fails on a view.
 
 #### Forks and imports
 
-`forkSession` (`koa/koa-fork.ts`) serves `--fork`, an extension's
-`ctx.fork()`, and `spawn_agent` with a copy. It works on a copy under a
+`forkSession` (`koa/koa-fork.ts`) serves `--fork` and `spawn_agent` with a
+copy. It works on a copy under a
 temporary name and renames it at the end:
 
 1. A worker thread copies the source with `VACUUM INTO`, so the source
@@ -328,8 +330,7 @@ temporary name and renames it at the end:
    new one. It has a new provider session. A plain copy would continue
    the source's turn in the source's provider session.
 
-A fork at an earlier entry hides the later entries. The file still has
-them and is as large as the source. `forkSession` does not write
+`forkSession` does not write
 `koa.edge`: the tree writes it when it opens a subagent, because an
 extension such as `no-git-writes` finds a subagent by it.
 
@@ -370,28 +371,28 @@ that a listener can rely on:
 - `append` with text for the model starts no run. In a run the text waits
   for the next step, so a tool never waits for it.
 
-**The order of an open.** After the plugins are loaded ("Binding and
-readiness"), the extensions bind, the Harness opens, the
-tree decides about work from another place (`opened`, "A session in
-another place"), the extensions start (`session_start`), and then the
-tree connects the view, the agent part and the jobs. No model request and no tool starts before
-`resume()`, and the tree calls it when all its agents are open. Without
-this gate a subagent could report to a parent that does not exist yet.
-The prompt and the tools are complete at `resume()`, so the first
-request has the prompt that later ones have.
+**The order of an open.** After the extensions are loaded ("Binding and
+readiness"), koa makes those of the agent (`create`), the Harness opens,
+pi-claude-bridge hears `session_start`, the session chooses its model, the
+tree decides about work from another place (`opened`, "A session in another
+place"), and then the tree connects the view, the agent part and the jobs.
+No model request and no tool starts before `resume()`, and the tree calls it
+when all its agents are open. Without this gate a subagent could report to a
+parent that does not exist yet. The prompt and the tools are complete at
+`resume()`, so the first request has the prompt that later ones have.
 
 **The order of a close**, for each reason (`CloseReason`):
 
 1. the abort, but not for `reload` and `lost`: with these two the work
    continues at the next open;
-2. the memory, which ends its model calls;
-3. the Harness;
-4. the extensions (`session_shutdown`).
+2. `close` of the extensions, in which they can still store data;
+3. the memory, which ends its model calls;
+4. the Harness;
+5. pi-claude-bridge (`session_shutdown`).
 
-The extensions are after the Harness because a provider that ends its
-stream at the shutdown would end a live answer with an error, and the
-next process would not continue the run. So an extension cannot store an
-entry in `session_shutdown`. A close of the Harness alone is not a stop:
+The bridge is after the Harness because it ends its stream at the
+shutdown. That would end a live answer with an error, and the next process
+would not continue the run. A close of the Harness alone is not a stop:
 the next open finishes the old turn.
 
 **After an exit in a turn** the next open continues it (user decision),
@@ -560,40 +561,53 @@ start, with a `tsconfig.json` that has the paths of the running build. It
 writes one into the `extensions/` of the configuration directory only when
 that directory has none.
 
-**Pi extensions.** `koa/koa-extensions.ts` is the adapter that runs a pi
-extension without an `AgentSession`. koa loads only pi-claude-bridge and
-the `.pi/extensions` of a trusted project with it, and shows one line for
-each other one. The adapter goes away (`plans/koa-extensions.md`).
-pi's loader gives the tools, handlers, commands and providers of an
-extension. koa makes durable tools and hooks of them and sends pi's
-events. An extension that asks for something that koa does not have gets
-`undefined` or a refusal, and the user gets one notice with the names
-(`guarded`). Terminal-only methods do nothing.
+**What koa finds** (`koa/koa-plugins.ts`): the packages of the settings,
+the extensions of koa, the memory and pi-claude-bridge. koa runs no other
+extension of pi. The user hears at the start of each package that is only
+for pi, is not installed or has another version than the settings name.
 
-- **One load, many instances.** The host loads the code of an extension
-  once. Each agent calls its factory again and has its own instance, its
-  handlers and its state. New code therefore needs a new process
-  ("Reload, restart and failure"). A tree reads the list of extensions
-  once for each pair of directory and trust.
-- **Two session ids.** An extension that registers a streaming provider
-  gets the provider's session id from its `ctx`, and each other one
-  gets koa's. With koa's id pi-claude-bridge would not end its child,
-  and with the provider's id a guard would not find its agent.
-- **A session has no branches,** so `ctx.navigateTree()` is refused and
-  the events of a tree never come. Durable stores a message before an
-  extension hears of it and chooses the cut of a compaction, so an
-  extension can change neither. It can give the summary.
-- `getBranch()` gives a list and not the whole session: `koa.edge` for a
-  subagent, all entries of extensions, and the newest messages.
-- koa installs no package at a start. A package that the settings name
-  and that is not there gives a notice.
+**`.pi/extensions` of a trusted project** does not load. The root shows one
+warning, and so does a subagent in another such project, with the names of
+those that have no extension of the same name in `.koa/extensions`, because
+one of them can be a guard, and a guard must not be lost without a word. It
+is a notice and not a problem of the load, because a new problem makes
+`/reload` and `/restart` refuse the new host.
 
-**Provider signals** (`koa/koa-bridge.ts`). Durable aborts the signal of
-a request when the phase of the request ends. pi-claude-bridge reads an
-abort as a user's Stop and ends its Claude Code child, so each round
-would start a new child and lose the cache. koa gives a provider one
-signal for each run: an abort passes through only while a request
-streams, and the end of the run ends the signal.
+**pi-claude-bridge** (`koa/koa-bridge.ts`) is the one pi extension that koa
+runs, because its author is another one and it has no form for koa. koa was
+tested with version 0.13.4 (`koa/scripts/durable-check.ts`) and does not
+warn about another one.
+
+- pi's loader loads it with jiti, because Node refuses TypeScript below
+  `node_modules`, and gives it koa's copies of the pi packages. The memory
+  uses this loader too, until its package has a JavaScript build.
+- The factory runs once for each host. All state of the bridge is in its
+  module, with the id of the provider's session as the key, and koa calls
+  its handlers with a `ctx` of the agent that an event is about.
+- koa has only what the bridge uses: eight events, `registerProvider`,
+  `getAllTools`, and a few members of `ctx`. Another member does nothing or
+  is `undefined`, and the handler of another event never runs. The user gets
+  one notice for each name, and the models stay.
+- **One signal for each run.** The bridge ends its Claude Code child when the
+  signal of a request aborts, and durable aborts that signal at the end of
+  each phase. So koa gives it a signal that ends with the run or at the
+  close (`createRuns`).
+- The bridge hears of a compaction before the next request, not after the
+  event, because it must not continue its old conversation.
+- `tool_call` changes the arguments of the call that runs, for example the
+  timeout of `bash`. The stored call keeps those of the model.
+- **Each agent has the bridge of its host,** also when only the settings of
+  another project name it, because its models are in the model runtime that
+  all agents share.
+- The bridge keeps the `ui` of the agent that started last. So a subagent
+  gives it the one of its root, and when that root has closed, a notice goes
+  to another root that is open.
+- When Claude Code is not logged in, koa names `claude auth login`, because
+  its own `/login` does not do that.
+
+koa installs no package at a start. A package that the settings name and
+that is not there gives a notice. A tree reads the list of extensions once
+for each directory with its trust.
 
 **The memory** (pi-observational-memory) is a part of koa: an exact
 commit in `koa/package.json`, loaded from koa's own `node_modules`. Its
@@ -639,20 +653,20 @@ then opens in this order (`openRoot` and `openAgent` in
 1. The view shows the rows of the session file (`view.show(store)`), and
    koa waits a short time for the page. The user can read the chat while
    the slow part runs.
-2. The trust of the directory, and then the load of the plugins.
+2. The trust of the directory, and then the load of the extensions.
 3. "The order of an open". The tree connects the view (`view.attach`)
-   after the extensions started, and the life is then `ready`. The view
+   after the session is open, and the life is then `ready`. The view
    takes the dialogs and notices of the extensions before that, so a
-   `session_start` handler can ask a dialog.
+   `create` can ask a dialog.
 4. The subagents that have not ended, and then `resume()` ("Reload,
    restart and failure").
 
-No request and no tool runs before the plugins are bound, because a
-plugin can be a guard. A switch of session has the same steps, without
+No request and no tool runs before the extensions are made, because one
+can be a guard. A switch of session has the same steps, without
 the wait for the page. A subagent has no first step: its rows come with
 `attach`.
 
-The load of the plugins blocks the event
+The load of the extensions blocks the event
 loop, so at a start or a reload of the program koa waits before it: at
 most 250 ms for the first request of the page, and, when that came, at
 most 1 s until the page's first rows are written. A hidden pane sends no
@@ -665,34 +679,19 @@ ready, and the page sends it again at `ready`.
 A host has one pi model runtime (`koa/koa-sdk.ts`), and every tree,
 root and subagent uses it, as all sessions of one pi process do. Auth and
 the providers that extensions register are therefore shared by these
-trees: a registration merges its defined fields over the earlier
-one, and an extension that unregisters a provider removes it for
-every session of that runtime. The selected model, the
-thinking level and the scoped models stay with each session. An
-extension can register its provider once for each process:
-pi-claude-bridge registers in its first instance only, and a later
-instance registers at `session_start` only when the session's
-registry does not have the provider. pi reports a provider that
+trees. The selected model and the thinking level stay with each session. An
+extension gives its providers beside `create`, and koa registers them once
+for each host, before any agent opens. pi reports a provider that
 `models.json` names only for its overrides as present, with no
 models, so a model runtime for each tree would not get the bridge's
 models. Each open reads `models.json` again. The warning about a broken
-file shows for the root only.
+file shows for the root only. An explicit model that does not resolve fails
+the agent with pi's error.
 
-An extension can also register its provider only in
-`session_start`. A model that does not resolve before
-the session starts is
-resolved again after it, with pi's thinking-level precedence.
-The startup task waits for this selection. An explicit model that
-still does not resolve fails the agent with pi's error.
-
-The dialogs, notices, statuses
-and editor text of an extension go to the page
+The dialogs, notices and editor text of an extension go to the page
 (`dialogApi` in `koa/koa-view.ts`). After a change of the session, the
-old extension context can open no dialog and set no status or editor
-text. Its notices still show, because they can tell what went wrong.
-Custom components reject, and theme
-switching reports that it is unsupported. The mode of the context is
-`rpc`. Loader and extension-handler errors become notices.
+extensions of the old one can open no dialog and set no editor text. Their
+notices still show, because they can tell what went wrong.
 
 Each server function declares its access and scope in
 `koa/koa-api.ts`.
@@ -703,19 +702,15 @@ a startup handler can wait for a page answer.
 
 ### Session changes
 
-The page's session picker, `/new` and an extension's `ctx.newSession()`,
-`ctx.switchSession()` and `ctx.fork()` replace the root's session
+The page's session picker and `/new` replace the root's session
 (`replace` in `koa/koa-agents.ts`). The steps:
 
-1. The extensions of the old session can cancel the change. Nothing has
-   closed yet, so a cancelled change keeps the session with its run and
-   its queue.
-2. The new file opens and takes its lock. When this fails, or when the
+1. The new file opens and takes its lock. When this fails, or when the
    directory of that session is gone, the old session stays.
-3. The subagents stop, and the old session aborts its run and closes.
-4. The new session opens with the subagents that have not ended.
+2. The subagents stop, and the old session aborts its run and closes.
+3. The new session opens with the subagents that have not ended.
 
-From step 3 on, a failure leaves a failed view. The page keeps the rows
+From step 2 on, a failure leaves a failed view. The page keeps the rows
 of the old session until the rows of the new one are there (`kept` in
 `koa/koa-view.ts`), so it never shows an empty session. Notices of that
 time come after the new rows. What the user types in that time goes to
@@ -991,9 +986,7 @@ of session in a koa with another runtime, and from a spawn that resumes a
 subagent in another runtime.
 
 `settle` in `koa/koa-agents.ts` compares the places at each open of an
-agent, before `resume()`, so before anything can start. It is also before
-the extensions start: a turn that an extension starts at `session_start`
-is new work of this place, so it runs and is not taken for old work. A
+agent, before `resume()`, so before anything can start. A
 session with no unfinished work stores the new place, with no notice.
 Otherwise `interrupt()` of the session ends the stored work:
 
@@ -2210,27 +2203,21 @@ user's own act. A successful removal with “×” discards the local
 row even if the queue state has not reached that view. It does not
 return the prompt to the draft.
 
-**The local row.** A send is a row of the chat in the frame after
-the Enter, with no wait for the server (user decision, after a report
-of a delay). The page mounts it from its own text and attachments
-(`present` in `koa/page/transcript/view.ts`). It has no feed sequence. While the session
+**The local row.** A send is a row of the chat in the frame after the Enter,
+with no wait for the server (user decision, after a report of a delay). The
+page mounts it from its own text and attachments (`present` in
+`koa/page/transcript/view.ts`). It has no feed sequence. While the session
 works it is the waiting row above, and in an idle session it is the
-delivered user row at once, in the topic's band and ink with the
-local clock as its time, because the agent takes it at once (design
-ruling). The local row has the final row's geometry, so the server's
-row, with the same key, takes its place and moves nothing; only the
-time's text and, for a new topic, the colour can change. The page
-mounts a local row only when a user row is sure to follow: a `/`
-text gets none and waits for the answer, and a `!` command keeps its
-card. A refusal or a failed request removes the row with no fade and
-gives the text and the attachments back to the draft, after any text
-typed since, with the alert of that cause. An input that an
-extension's input hook consumes (`handled` with no row) cannot be
-known before the answer: its row shows for one round trip and goes,
-the draft and its attachments stay empty, the position stays where the landing put it
-as far as the content allows, and no unread line and no Latest
-change come from it (design ruling). The local row is never unread,
-is the landing's row, and find and copy read it as the final row.
+delivered user row at once, in the topic's band and ink with the local clock
+as its time, because the agent takes it at once (design ruling). The local
+row has the final row's geometry, so the server's row, with the same key,
+takes its place and moves nothing; only the time's text and, for a new
+topic, the colour can change. The page mounts a local row only when a user
+row is sure to follow: a `/` text gets none and waits for the answer, and a
+`!` command keeps its card. A refusal or a failed request removes the row
+with no fade and gives the text and the attachments back to the draft, after
+any text typed since, with the alert of that cause. The local row is never
+unread, is the landing's row, and find and copy read it as the final row.
 
 ### Windowing, scrolling, find and copy
 
@@ -2861,10 +2848,7 @@ take-backs and sends of a view.
 
 A leading `!` runs a user shell command, not a model prompt or a
 background job. The double form excludes it from model context.
-`chooseUserBash` in `koa/koa-user-bash.ts` first asks the extensions
-(`user_bash`). An extension that gives a result or its own operations
-runs the command; each other command runs in the command supervisor, in
-the agent's place. Only one such
+It runs in the command supervisor, in the agent's place. Only one such
 command runs at a time; it has no product deadline. Control-C
 cancels it before it aborts the agent turn, in the chat that shows
 it.
@@ -2876,10 +2860,7 @@ starts, so after a reload or a crash the next koa attaches to it and the
 card continues. A stored command that never started is not started
 later (user decision): the user does not expect `rm -rf build` to run
 days after the Enter. It gets a cancelled row that the model does not
-see. A command that an extension runs lives in the process, so a reload
-waits for it.
-
-A running command is a step of the working chip, with no output
+see. A running command is a step of the working chip, with no output
 ("The chips line"); the chat shows it only when it ended. `recordCommand`
 then stores it as the entry `koa.bash`, with its topic and its send id.
 Its id makes a second store of the same command do nothing. During a run
@@ -3353,15 +3334,14 @@ transcript.
 
 ### Reply annotations
 
-A producer is an extension of koa with `annotate`, or, until the adapter is
-gone, a pi extension. koa asks it in two places and never waits for it.
+A producer is an extension with `annotate`. koa asks it in two places and
+never waits for it.
 
 For a finished text reply (`stopReason` `stop`) of a subagent, the session
 asks for each text block after the reply is stored, and stores a non-empty
-answer as a `reply-annotations` entry. It asks only extensions of koa,
-because a pi producer writes these entries itself. It does not ask in a
-root, because a reply of a root's model shows no controls. A reload while a
-producer works loses that answer.
+answer as a `reply-annotations` entry. It does not ask in a root, because a
+reply of a root's model shows no controls. A reload while a producer works
+loses that answer.
 
 For a post of a root, `post_message` asks after the post is made. The view
 stores the answer as a `koa.annotations` entry with the call id of the post,
@@ -4523,10 +4503,7 @@ Discovery trusts ko's classified koa-agent status, not a stale variable
 on a shell. Resume liveness also checks a live pane's held session id,
 since a starting root can be absent from status.
 
-The `annotate-markdown` event of a root is the one request that koa makes of
-other pi extensions: a post is a tool call, so an extension that reads the
-model's text, such as `pi-infer-questions`, does not see it. The contract is
-in [reply-annotations.md](reply-annotations.md#the-function).
+
 
 koa's skills are files beside the bundle; koa writes them to `skills/` in
 its state directory, because the prompt names the path and a session can
@@ -4607,7 +4584,7 @@ the report's text, are one commit. The end of a subagent is stored
 only for a real stop, so each other subagent opens again at the next
 start.
 
-The tree writes the edge `koa.edge` before the extensions bind. The
+The tree writes the edge `koa.edge` before the extensions are made. The
 repository's git-write guard reads it. A fork has the copied entry of
 its source, so the document of the same name says whether the edge is
 written for this session.
@@ -4659,7 +4636,7 @@ A fresh child defaults to the caller's model and thinking level.
 An explicit model must be a model of a configured provider. A resumed
 or copied session defaults to its own stored model and thinking level.
 
-The host creates a child's view before it binds the extensions, so startup
+The host creates a child's view before it makes the extensions, so startup
 dialogs can be answered. It then stores the task as the child's first input,
 before the parent's document names the child. The id of the session and of
 the task come from the tool's task, so a `spawn_agent` that runs again after
@@ -4773,8 +4750,7 @@ command supervisor (the next section). `async_bash` starts a background
 job; in the root it names the topic of the job, which its notices and
 output batches carry ("Topics", "Topics of work"). A `bash` call that
 runs for 60 s becomes a job of the same registry; in the root the moved
-job takes a topic from the running turn ("Topics of work"). An
-extension with its own `bash` replaces koa's.
+job takes a topic from the running turn ("Topics of work").
 
 **The registry** is the document `koa.jobs` of the session. A job has its
 run directory, how far its output was sent, and its end. A fork starts it

@@ -7,8 +7,9 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { clampThinkingLevel, getSupportedThinkingLevels, type Message, type Model, type Api, type ImageContent } from '@earendil-works/pi-ai';
 import type { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { AgentDoc, type AgentState, AssistantEntry, CompactionTask, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryId, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask, type Tx, type PromptSection, type SubmissionId, type ToolRegistration, type Wrap } from '@earendil-works/pi-durable';
+import { AgentDoc, AssistantEntry, CompactionTask, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryId, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask, type Tx, type PromptSection, type SubmissionId, type ToolRegistration, type Wrap } from '@earendil-works/pi-durable';
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
+import type { BridgeAgent } from './koa-bridge.ts';
 import type { CloseReason, Dirs, Drain, Input, LoadContext, Memory, OpenSession, PluginMessage, Session, SessionEvent, Usage } from './koa-contract.ts';
 import { idleCompactionDue, loadContext } from './koa-context.ts';
 import { commandCatalog } from './koa-commands.ts';
@@ -18,7 +19,7 @@ import { loadSdk, type Sdk } from './koa-sdk.ts';
 import { isThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from './koa-records.ts';
 import { bashDraft, conversationOf, inputEntry } from './koa-store.ts';
 import { summaryModels } from './koa-summary.ts';
-import { agentTools, codemodeInstaller, fromPi, promptExtension, type Switched } from './koa-tools.ts';
+import { agentTools, codemodeInstaller, fromPi, promptExtension } from './koa-tools.ts';
 import { cacheWarming, type CacheWarmerClass } from './koa-warm.ts';
 import { contentText, errorText, isRecord, isString } from './text.ts';
 
@@ -91,7 +92,6 @@ const newest = (view: ConversationView): number => view.entries.at(-1)?.id ?? 0;
 const liveOf = ({ docs }: ConversationView): LiveState => docs[LiveDoc.definition.kind] ?? {};
 const isEntry = (value: unknown): value is EntryRecord => isRecord(value) && typeof value.id === 'number' && isString(value.kind);
 const entriesOf = (values: readonly unknown[]): EntryRecord[] => values.filter(isEntry);
-const SwitchedDoc = defineDoc<Switched>({ kind: 'koa.switched-tools', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
 // input: it found the session idle for long, so a compaction comes before its answer; `old` is a failure from before. without: the task that goes on without the compaction that failed.
 type Submit = NonNullable<Parameters<Session['submit']>[1]>;
 const IdleDoc = defineDoc<Idle>({ kind: 'koa.idle', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
@@ -101,9 +101,7 @@ const WaitingDoc = defineDoc<Waiting>({ kind: 'koa.waiting', version: 1, scope: 
 // The model that the user chose, while the session uses another one because it is missing.
 const WantedDoc = defineDoc<{ model?: ModelRef; thinkingLevel?: string }>({ kind: 'koa.wanted-model', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({}), checkpointWhen: () => true });
 type Idle = { input?: string; old?: TaskId; without?: TaskId };
-// The deferred tools that tool_search loaded.
 const isEntryId = (id: unknown): id is EntryId => typeof id === 'number';
-const loadedTools = ({ modelTools }: AgentState): string[] => Array.isArray(modelTools) ? [] : [...modelTools?.add ?? []];
 // The entries after an input, or none for one that is not in the view.
 const after = ({ entries }: ConversationView, id: string): readonly EntryRecord[] | undefined => {
   const at = entries.findLastIndex(entry => isInput(entry) && isRecord(entry.data) && entry.data.id === id);
@@ -300,7 +298,6 @@ async function chooseModel({ sdk, models, settings, dirs, cliModel, stored, logi
   } else if (!model) notices.push(`No model was available when this session opened. Use /login. koa reads its settings from ${dirs.config}.`);
   return {
     model, notices, defaultLevel: found.thinkingLevel, thinkingLevel: chosen?.thinkingLevel ?? (unnamed && isThinkingLevel(suffix) ? suffix : undefined), wanted: missing ? wanted : undefined,
-    // An extension can still register the provider.
     settled: !missing,
   };
 }
@@ -317,7 +314,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
   const live = liveEvents(sessionEntry, task => compacting.has(task), wasAborted);
   let closing: Promise<void> | undefined, pause: Waiting = {}, shownPause: Waiting = {}, idle: Idle = {}, latest: ConversationView | undefined, over = false, ready = false, stopped = false, withheld = false, recovering: TaskId | undefined, resumed = false, ending = false, halted: Promise<void> | undefined;
   const arriving = new Set<{ id: string }>(), waits = new Set<(error: unknown) => void>();
-  // A plugin or a write can wait for ever; the close ends the call.
+  // A write can wait for ever; the close ends the call.
   const untilClosed = <T>(work: Promise<T>) => new Promise<T>((done, failed) => {
     if (over) failed(Error(CLOSED));
     waits.add(failed);
@@ -325,7 +322,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
   });
 
   let session: Session, native: Awaited<ReturnType<typeof createNative>> = [];
-  let bound: ReturnType<typeof plugins.bind> | undefined, warm: ReturnType<typeof cacheWarming> | undefined;
+  let bridge: BridgeAgent | undefined, warm: ReturnType<typeof cacheWarming> | undefined;
   const detach: (() => void)[] = [];
   let memory: Awaited<ReturnType<Memory>> | undefined, open: { harness: Harness; root?: Conversation; settle?(): Promise<void> } | undefined, failure: { error: unknown } | undefined;
   let closed: Promise<void> | undefined;
@@ -351,7 +348,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       async () => { await warm?.close(); },
       async () => { await (open ? open.harness : store.storage).close(context); },
       async () => { over = true; for (const failed of waits) failed(Error(CLOSED)); },
-      async () => { await bound?.shutdown(reason); },
+      async () => { await bridge?.shutdown(reason); },
       ...detach,
     ]) try { await step(); } catch (error) { failures.push(error); }
     if (failures.length) throw new AggregateError(failures, failures.map(errorText).join('\n'));
@@ -364,22 +361,19 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
   }
 
   async function start(): Promise<Session> {
-    const sdk = await loadSdk(), settings = sdk.settings({ dirs, cwd: facts.cwd, trusted }), plugin = plugins.bind({ id: facts.id, cwd: facts.cwd, ...(plan.parent ? { parent: plan.parent } : {}), ui, session: () => session, ...(plan.host ? { host: plan.host } : {}) });
-    bound = plugin;
-    // The model of the session and the Harness go by this view; the user's lists and the cache go by the plain runtime.
-    const view = plugin.models;
-    const registry = createRegistry(), installed = [plugin, ...plan.installed ?? []];
-    let files = await parts.loadContext({ dirs, cwd: facts.cwd, trusted, skillPaths: plan.skillPaths });
-    const showProblems = (problems: typeof files.problems) => { for (const { path, message } of problems) ui.notify(`${path}: ${message}`, 'warning'); };
-    showProblems(files.problems);
+    const sdk = await loadSdk(), settings = sdk.settings({ dirs, cwd: facts.cwd, trusted });
+    const registry = createRegistry(), installed = plan.installed ?? [];
+    bridge = plugins.bridge?.bind({ cwd: facts.cwd, model: () => session.model, tools: () => session.tools, ui: plan.rootUi });
+    const files = await parts.loadContext({ dirs, cwd: facts.cwd, trusted, skillPaths: plan.skillPaths });
+    for (const { path, message } of files.problems) ui.notify(`${path}: ${message}`, 'warning');
     memory = await plugins.memory?.({
       durable: await import('@earendil-works/pi-durable'), models, sessionId: facts.id, cwd: facts.cwd, model: () => session.model, notify: (message, level) => ui.notify(message, level),
       ledger: () => store.ledger(), since: entry => store.since(entry), entries: ids => store.entries(ids),
       append: (...args) => session.append(...args), compact: (...args) => session.compact(...args), working: () => session.working,
       async usage() { return { tokens: (await measure()).tokens, window: session.model?.contextWindow ?? 0 }; },
     });
-    const { install, offer, ...toolset } = await codemodeInstaller({ registry, settings, sandbox: plan.sandbox, loaded: () => latest ? loadedTools(latest.docs[AgentDoc.definition.kind] ?? {}) : [] });
-    const prompt = await promptExtension({ settings, dirs, cwd: facts.cwd, prompt: plan.prompt, context: () => files, models: view });
+    const { install, offer, tools: listTools } = await codemodeInstaller({ registry, settings, sandbox: plan.sandbox });
+    const prompt = await promptExtension({ settings, dirs, cwd: facts.cwd, prompt: plan.prompt, context: () => files, models });
     const tools = agentTools({ cwd: facts.cwd, settings, images: await (images ??= createNodePhotonImages()), routed: plan.routed });
     // The last steer is in this request, so the follow-ups come after its answer.
     const followUps = defineExtension({ name: 'koa.queue', hooks: [hook(GenerationTask, { beforeRequest: async (_request, api, at) => {
@@ -387,10 +381,10 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await harness.commit(async tx => { holdBehindSteer((await tx.doc(InboxDoc, api.conversationId)).items, pause); }, context);
       return undefined;
     } })] });
-    for (const extension of [cutAnswers(message => ui.notify(message, 'warning')), gates.extension, followUps, prompt.extension, ...tools, ...plan.extensions, ...installed.flatMap(source => source.extensions), ...memory?.extensions ?? []]) install(gates.watch(extension));
+    for (const extension of [cutAnswers(message => ui.notify(message, 'warning')), gates.extension, followUps, prompt, ...tools, ...plan.extensions, ...bridge ? [bridge.extension] : [], ...installed.flatMap(source => source.extensions), ...memory?.extensions ?? []]) install(gates.watch(extension));
     let opened: ReturnType<Parameters<typeof createNative>[1]['session']>;
     native = await createNative(plugins.native, {
-      id: facts.id, parent: plan.parent, cwd: facts.cwd, ui, models: view, model: () => opened && session.model, working: () => opened !== undefined && session.working, session: () => opened,
+      id: facts.id, parent: plan.parent, cwd: facts.cwd, ui, models, model: () => opened && session.model, working: () => opened !== undefined && session.working, session: () => opened,
       settings: key => { const all: unknown = settings.getGlobalSettings(), block = isRecord(all) ? all[key] : undefined; return block === undefined ? undefined : json(block); },
       async entries(query) {
         switch (query.type) {
@@ -399,7 +393,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
           case 'ids': return store.entries(query.ids);
         }
       },
-    }, { registry: registry.snapshot(), commands: [...commandCatalog(sdk.slashCommands).catalog, ...plugin.commands, ...memory?.commands ?? []].map(({ name }) => name).concat('mcp') });
+    }, { registry: registry.snapshot(), commands: [...commandCatalog(sdk.slashCommands).catalog, ...memory?.commands ?? []].map(({ name }) => name).concat('mcp') });
     // The guards of a project see the arguments that the others changed.
     for (const guards of [false, true]) for (const { extension } of native.filter(one => one.guards === guards)) install(gates.watch(extension, true));
     const offerScripts = () => offer(installed.some(({ codemode }) => codemode));
@@ -420,7 +414,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       const { entries, contributions } = await root.context(context, { at: tail });
       return contributions.slice(0, Math.max(0, entries.findIndex(({ id }) => id === firstKept))).flat();
     };
-    warm = cacheWarming({ CacheWarmer, models: gates.models(summaryModels(view, covered)), plain: models, settings, decide: event => plugin.cacheWarming(event) });
+    warm = cacheWarming({ CacheWarmer, models: gates.models(summaryModels(models, covered)), plain: models, settings });
     const harness = await Harness.open(store.storage, {
       models: warm.models, registry, env: () => plan.env,
       settings: () => {
@@ -543,11 +537,6 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     current = observation.value;
     latest ??= current;
     idle = { ...await harness.snapshot(IdleDoc, root.id, context) };
-    const switched = await harness.snapshot(SwitchedDoc, root.id, context);
-    if (switched?.off || switched?.on) {
-      if (plan.reason === 'reload') toolset.restore({ ...switched });
-      else await harness.commit(async tx => { const kept = await tx.doc(SwitchedDoc, root.id); delete kept.off; delete kept.on; }, context);
-    }
     detach.push(await warm.follow(harness, root.id));
     pause = shownPause = { ...await harness.snapshot(WaitingDoc, root.id, context) };
     ready = true;
@@ -565,7 +554,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const cutRun = (await harness.inspect(context)).tasks.find(({ record }) => record.id === doc.live().run?.taskId)?.record;
     if (cutRun?.restarts && 'checkpoint' in cutRun.state && isRecord(cutRun.state.checkpoint) && ['request', 'poll'].includes(String(cutRun.state.checkpoint.phase))) recovering = cutRun.id;
     const queued = (): Input[] => doc.inbox().flatMap(item => inputOf(item) ?? []);
-    const model = () => { const ref = doc.agent().model; return ref && view.getModel(ref.provider, ref.modelId); };
+    const model = () => { const ref = doc.agent().model; return ref && models.getModel(ref.provider, ref.modelId); };
     const thinking = (): ThinkingLevel => { const level = doc.agent().thinkingLevel; return isThinkingLevel(level) ? level : 'off'; };
     const configure = async (next: Model<Api>, level: ThinkingLevel) => {
       await root.configure({ model: { provider: next.provider, modelId: next.id }, thinkingLevel: clampThinkingLevel(next, level) }, context);
@@ -576,12 +565,12 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const goesOn = () => !pause.quiet && !stopped && !halted && (continues(current) !== undefined || !closing && resumed && !doc.live().run && canStart(doc.inbox(), pause).length > 0);
     // picks: the calls of setModel(). It waits for a choice that koa stores, so the user's comes last.
     let picks = 0, giving = Promise.resolve();
-    // The model that the plugins know.
+    // The model that model_changed gave last.
     let told: Model<Api> | undefined;
     const tellModel = (next: Model<Api>) => {
       const previous = told;
       told = next;
-      if (previous?.provider !== next.provider || previous.id !== next.id) emit([{ type: 'model_changed', model: next, previous }]);
+      if (previous?.provider !== next.provider || previous.id !== next.id) emit([{ type: 'model_changed', model: next }]);
     };
     const want = (model: ModelRef | undefined, thinkingLevel?: string) => harness.commit(async tx => {
       const stored = await tx.doc(WantedDoc, root.id);
@@ -765,25 +754,20 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       return blocks;
     };
     const modelContent = async (input: Extract<Input, { type: 'user' }>) => {
-      const sent = { text: input.modelText ?? input.text, images: input.images };
-      const result = input.literal ? undefined : await plugin.input({ ...sent, source: 'interactive', ...(doc.live().run ? { streamingBehavior: input.mode === 'steer' ? 'steer' as const : 'followUp' as const } : {}) });
-      if (result?.action === 'handled') return undefined;
-      const typed = result?.action === 'transform' ? result.text : sent.text, given = result?.action === 'transform' ? result.images ?? sent.images : sent.images, hints: string[] = [], images: ImageContent[] = [];
-      for (const image of given) {
+      const typed = input.modelText ?? input.text, hints: string[] = [], images: ImageContent[] = [];
+      for (const image of input.images) {
         const done = await fitImage(image);
         if (done.image) images.push(done.image);
         hints.push(...done.hints);
       }
       return { text: [input.literal ? typed : expanded(typed), ...(hints.length ? [hints.join('\n')] : [])].join('\n\n'), images };
     };
-    // Until the plugins have started, the provider of the model can still come.
-    let chosen = false;
     const checkModel = async () => {
       const ref = doc.agent().model, { formatNoModelSelectedMessage, formatNoApiKeyFoundMessage } = await fromPi<Guidance>('core/auth-guidance.js');
       if (!ref) throw Error(formatNoModelSelectedMessage());
       if (!model()) throw Error(`Model ${ref.provider}/${ref.modelId} is not available`);
-      if (view.hasConfiguredAuth(ref.provider) || await view.checkAuth(ref.provider)) return;
-      throw Error(view.isUsingOAuth(ref.provider) ? `Authentication failed for "${ref.provider}". Credentials may have expired or network is unavailable. Run '/login ${ref.provider}' to re-authenticate.` : formatNoApiKeyFoundMessage(ref.provider));
+      if (models.hasConfiguredAuth(ref.provider) || await models.checkAuth(ref.provider)) return;
+      throw Error(models.isUsingOAuth(ref.provider) ? `Authentication failed for "${ref.provider}". Credentials may have expired or network is unavailable. Run '/login ${ref.provider}' to re-authenticate.` : formatNoApiKeyFoundMessage(ref.provider));
     };
     const endTasks = async (tasks: readonly TaskId[]) => {
       await Promise.all(tasks.map(task => harness.abortTask(task, context)));
@@ -791,13 +775,11 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await pump();
     };
     const known = (id: string) => harness.commit(async tx => await tx.submissionByRequest(root.id, id) !== undefined, context);
-    const admit = async (input: Input, { aborts, draft }: Submit, sent?: { text: string; images: ImageContent[] }, messages: readonly PluginMessage[] = []) => {
+    const admit = async (input: Input, { aborts, draft }: Submit, sent?: { text: string; images: ImageContent[] }) => {
       const arrival = { id: input.id }, at = Date.now();
       arriving.add(arrival);
       try {
         const entry = inputEntry(input, sent?.text ?? '', at), content = input.type === 'custom' ? await fitContent(input.content) : [{ type: 'text' as const, text: sent?.text ?? input.text }, ...sent?.images ?? []];
-        const beside: EntryDraft[] = [];
-        for (const message of messages) beside.push(messageDraft({ ...message, content: await fitContent(message.content) }, at));
         const due = !doc.live().run && await parts.idleCompactionDue({ now: at, ...await measure(), settings, store });
         const add = () => harness.commit(async tx => {
           if (await tx.submissionByRequest(root.id, input.id)) return false;
@@ -817,9 +799,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
             Object.assign(stored, next);
             idle = next;
           }
-          const id = await root.admit(tx, { type: 'input', requestId: input.id, content, entry, whenBusy: mode, onAbort: 'keep' });
-          // They belong to a prompt that starts its run.
-          if (!run && !(await tx.doc(InboxDoc, root.id)).items.some(item => item.id === id)) for (const draft of beside) await tx.appendEntry(root.id, draft);
+          await root.admit(tx, { type: 'input', requestId: input.id, content, entry, whenBusy: mode, onAbort: 'keep' });
           holdBehindSteer((await tx.doc(InboxDoc, root.id)).items, pause);
           await wake(tx);
           if (draft) await clearIn(tx, root.id, draft);
@@ -836,7 +816,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         return 'accepted' as const;
       } finally { arriving.delete(arrival); }
     };
-    // Each keeps its order; only a user's prompt waits for a plugin.
+    // Each keeps its order; only a user's prompt waits for its images.
     let typing: Promise<unknown> = Promise.resolve(), admitting: Promise<unknown> = Promise.resolve();
     const admitNext = (...args: Parameters<typeof admit>) => {
       const done = admitting.then(() => admit(...args));
@@ -846,9 +826,8 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const typed = async (input: Extract<Input, { type: 'user' }>, options: Submit) => {
       if (await known(input.id)) return 'duplicate' as const;
       const sent = await modelContent(input);
-      if (!sent) return 'handled' as const;
-      if (chosen && !running()) await checkModel();
-      return admitNext(input, options, sent, running() ? [] : await plugin.beforePrompt({ prompt: sent.text, images: sent.images }));
+      if (!running()) await checkModel();
+      return admitNext(input, options, sent);
     };
 
     // Messages with images keep their order.
@@ -862,11 +841,11 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const running = () => ending || withheld || goesOn() || doc.live().run !== undefined;
 
     session = {
-      store, harness, models, commands: [...plugin.commands, ...memory?.commands ?? [], ...native.flatMap(({ commands }) => commands)],
+      store, harness, models, commands: [...memory?.commands ?? [], ...native.flatMap(({ commands }) => commands)],
       get prompts() { return files.templates; },
       get skills() { return files.skills; },
       get running() { return running(); },
-      // From the answer of the plugins to a prompt, over the time that its entry is held for the index, to agent_settled.
+      // From the arrival of a prompt, over the time that its entry is held for the index, to agent_settled.
       get working() { return running() || arriving.size > 0 || !shownPause.quiet && canStart(doc.inbox(), shownPause).length > 0; },
       get queued() { return queued(); },
       get waits() { return waits(); },
@@ -929,7 +908,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         return () => { listeners.delete(listener); };
       },
       setModel: next => untilClosed((async () => {
-        if (!await view.checkAuth(next.provider)) throw Error(`No API key for ${next.provider}/${next.id}`);
+        if (!await models.checkAuth(next.provider)) throw Error(`No API key for ${next.provider}/${next.id}`);
         picks++;
         await giving.catch(() => {});
         await configure(next, settings.getModelThinkingLevel(next.provider, next.id) ?? settings.getDefaultThinkingLevel() ?? thinking());
@@ -941,16 +920,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         if (!at || !isThinkingLevel(level)) return;
         await configure(at, level);
       })()),
-      get tools() { return toolset.tools(); },
-      setActiveTools: names => untilClosed((async () => {
-        await harness.commit(async tx => {
-          const agent = await tx.doc(AgentDoc, root.id), added = loadedTools(agent), add = toolset.setActive(names, added);
-          Object.assign(await tx.doc(SwitchedDoc, root.id), toolset.switched());
-          if (add.length < added.length) agent.modelTools = { ...Array.isArray(agent.modelTools) ? {} : agent.modelTools, add };
-        }, context);
-        await settled();
-      })()),
-      systemPrompt() { const { model } = doc.agent(); return prompt.systemPrompt({ ...toolset.offered(), ...(model ? { model } : {}) }); },
+      get tools() { return listTools(); },
       async setName(name) { await write(customDraft(SESSION, { name }, Date.now())); },
       async abort() {
         stopped = true;
@@ -995,7 +965,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         void pump().catch(error => { if (!failure && !closing) ui.notify(errorText(error), 'error'); });
       },
       annotate(markdown) {
-        const answers = [plugin.annotate(markdown) ?? [], annotated(markdown)].flat();
+        const answers = annotated(markdown);
         return answers.length ? answersOf(answers) : undefined;
       },
       drain: gates.drain,
@@ -1022,40 +992,30 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     };
 
     // provider: of a login, after the open.
-    const choose = async (last: boolean, provider?: string): Promise<boolean> => {
-      const before = picks, at = model(), works = provider !== undefined && at !== undefined && view.hasConfiguredAuth(at.provider);
+    const choose = async (provider?: string): Promise<void> => {
+      const before = picks, at = model(), works = provider !== undefined && at !== undefined && models.hasConfiguredAuth(at.provider);
       const wanted = await harness.snapshot(WantedDoc, root.id, context), { model: ref, thinkingLevel } = doc.agent();
-      if (works && !wanted?.model) return true;
-      const choice = await chooseModel({ sdk, models: view, settings, dirs, cliModel: provider !== undefined && picks ? undefined : plan.model, stored: wanted?.model ?? ref, login: provider }), next = choice.model;
-      if (!last && !choice.settled) return false;
+      if (works && !wanted?.model) return;
+      const choice = await chooseModel({ sdk, models, settings, dirs, cliModel: provider !== undefined && picks ? undefined : plan.model, stored: wanted?.model ?? ref, login: provider }), next = choice.model;
       if (provider === undefined) for (const notice of choice.notices) ui.notify(notice, 'warning');
-      else if (picks !== before || works && !choice.settled) return true;
-      if (!next) return true;
+      else if (picks !== before || works && !choice.settled) return;
+      if (!next) return;
       const kept = wanted?.model ? wanted.thinkingLevel : thinkingLevel, asked = choice.thinkingLevel ?? (isThinkingLevel(kept) ? kept : undefined), level = asked ?? choice.defaultLevel;
       giving = (async () => {
         if (choice.wanted) await want(choice.wanted, asked);
         if (ref?.provider !== next.provider || ref.modelId !== next.id || clampThinkingLevel(next, level) !== thinkingLevel) await configure(next, level);
         if (!choice.wanted && wanted?.model) await want(undefined);
-        if (last) tellModel(next);
+        tellModel(next);
       })();
       await giving;
-      return true;
     };
-    chosen = await choose(false);
-    told = model();
+    await bridge?.start(plan.reason, harness, root.id);
+    await choose();
     if (pause.quiet) await endStored();
     await plan.opened?.(session);
-    await plugin.start(plan.reason);
-    const give = (provider: string) => untilClosed(choose(true, provider)).then(() => {}, error => { if (!closing) ui.notify(errorText(error), 'error'); });
+    const give = (provider: string) => untilClosed(choose(provider)).then(() => {}, error => { if (!closing) ui.notify(errorText(error), 'error'); });
     sessions.add(give);
     detach.push(() => { sessions.delete(give); });
-    if (!chosen) chosen = await choose(true);
-    const added = await plugin.resources(plan.reason === 'reload' ? 'reload' : 'startup');
-    if (added.skillPaths.length || added.promptPaths.length) {
-      const shown = files.problems;
-      files = await parts.loadContext({ dirs, cwd: facts.cwd, trusted, skillPaths: [...plan.skillPaths, ...added.skillPaths], promptPaths: added.promptPaths });
-      showProblems(files.problems.filter(({ path, message }) => !shown.some(old => old.path === path && old.message === message)));
-    }
     return session;
   }
 }

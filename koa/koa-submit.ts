@@ -20,7 +20,7 @@ export async function submitPrompt({ session, view, input, topic, draft, sent, t
   session: Pick<Session, 'submit' | 'queued' | 'subscribe'>;
   view: { readonly topics: Topics; ensureTopic(topic: TopicId): Promise<void>; dropEmptyTopic(topic: TopicId): Promise<void> };
   input: Input; topic: TopicId | undefined; draft?: DraftSave & { key: string }; sent(): void; taken(id: string): Promise<boolean>; clear(draft: DraftSave & { key: string }): Promise<void>;
-}): Promise<'started' | 'queued' | 'handled'> {
+}): Promise<'started' | 'queued'> {
   if (topic) await view.ensureTopic(topic);
   let waited = false;
   const stop = session.subscribe(event => {
@@ -38,11 +38,8 @@ export async function submitPrompt({ session, view, input, topic, draft, sent, t
       if (await taken(input.id)) throw refuse('This prompt was taken out of the queue. Send it again.', { kind: 'stale' });
       if (draft) await clear(draft);
     }
-    if (result !== 'handled') return session.queued.some(({ id }) => id === input.id) ? 'queued' : 'started';
+    return session.queued.some(({ id }) => id === input.id) ? 'queued' : 'started';
   } catch (error) { stop(); if (topic) await view.dropEmptyTopic(topic); throw error; }
-  stop();
-  if (topic) await view.dropEmptyTopic(topic);
-  return 'handled';
 }
 
 // The prompts are out of the queue here, so a topic that stays must not keep them from the user.

@@ -36,16 +36,17 @@ test('a usage error exits 124 without opening a page', { timeout: 5000 }, async 
   assert.equal(stdout, '');
 });
 
-test('the page feed answers while the plugins load', { timeout: 6000 }, async t => {
+test('the page feed answers while the extensions load', { timeout: 6000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'koa-start-gate-')), gate = join(dir, 'open');
   t.after(() => rm(dir, { recursive: true, force: true }));
   const app = await realFixture(t, { replies: [], start: false, extensions: { 'gate.ts': `import { existsSync, watch } from 'node:fs';
+import { extension } from 'koa:extension';
 await new Promise(resolve => {
   const watcher = watch(${JSON.stringify(dir)}, done);
   function done() { if (existsSync(${JSON.stringify(gate)})) { watcher.close(); resolve(); } }
   done();
 });
-export default () => {};` } });
+export default extension(() => ({}));` } });
   assert.equal((await fetch(app.base)).status, 200);
   await app.until(ofType('state', record => record.life.type === 'starting'));
   assert.equal(app.records().some(ofType('state', record => record.life.type === 'ready')), false);
@@ -57,12 +58,13 @@ test('before koa is ready a read mark is refused as not ready, one of another se
   const dir = await mkdtemp(join(tmpdir(), 'koa-seen-gate-')), gate = join(dir, 'open');
   t.after(() => rm(dir, { recursive: true, force: true }));
   const app = await realFixture(t, { replies: [{ text: 'the answer' }, { text: 'silent' }], start: false, setup: async ({ cwd, sessions }) => ['--session', await writeSession(cwd, sessions, 1, 'seen')], extensions: { 'gate.ts': `import { existsSync, watch } from 'node:fs';
+import { extension } from 'koa:extension';
 await new Promise(resolve => {
   const watcher = watch(${JSON.stringify(dir)}, done);
   function done() { if (existsSync(${JSON.stringify(gate)})) { watcher.close(); resolve(); } }
   done();
 });
-export default () => {};` } });
+export default extension(() => ({}));` } });
   const starting = await app.until(ofType('state', record => record.life.type === 'starting' && record.sessionId !== undefined));
   const seen = async (sessionId: string | undefined) => { const reply = await app.call('seen', { sessionId, topics: [{ topic: 'aaaaaaaa', at: 1 }] }); return { status: reply.status, body: await reply.json() }; };
   const early = await seen(starting.sessionId);
@@ -82,7 +84,7 @@ export default () => {};` } });
   assert.equal(app.provider.requests.length, 2);
 });
 
-test('resume publishes the picker before it loads a plugin and starts only the chosen file', { timeout: 10000 }, async t => {
+test('resume publishes the picker before it loads an extension and starts only the chosen file', { timeout: 10000 }, async t => {
   const dir = await mkdtemp('/tmp/koa-resume-');
   t.after(() => rm(dir, { recursive: true, force: true }));
   const log = join(dir, 'session');
@@ -93,7 +95,7 @@ test('resume publishes the picker before it loads a plugin and starts only the c
       saved = await writeSession(cwd, sessions, 1, 'saved');
       vanished = await writeSession(cwd, sessions, 1, 'vanished');
     },
-    extensions: { 'probe.ts': `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(log)}, 'loaded\\n'); export default () => {};` },
+    extensions: { 'probe.ts': `import { appendFileSync } from 'node:fs'; import { extension } from 'koa:extension'; appendFileSync(${JSON.stringify(log)}, 'loaded\\n'); export default extension(() => ({}));` },
   });
   assert.equal((await app.until(ofType('state'))).life.type, 'picking');
   const list = await app.call('sessionsList', { scope: 'current' });
@@ -177,11 +179,11 @@ for (const life of ['picking', 'starting', 'failed'] as const) test(`Control-D e
   assert.match(app.stdout(), /:clear=1:mac=/);
 });
 
-test("quit emits the session shutdown once and exits 0", async t => {
+test("quit closes an extension once and exits 0", async t => {
   const dir = await mkdtemp(join(tmpdir(), "koa-quit-log-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const log = join(dir, "log");
-  const app = await realFixture(t, { replies: [], extensions: { "shutdown.ts": `import { appendFileSync } from "node:fs"; export default function (pi) { pi.on("session_shutdown", (event) => { appendFileSync(${JSON.stringify(log)}, event.reason + "\\n"); }); }\n` } });
+  const app = await realFixture(t, { replies: [], extensions: { "shutdown.ts": `import { appendFileSync } from "node:fs"; import { extension } from 'koa:extension'; export default extension(() => ({ close: async () => { appendFileSync(${JSON.stringify(log)}, "closed\\n"); } }));\n` } });
   const quit = async () => {
     const response = await app.callUnacknowledged('quit');
     assert.equal(response.status, 200);
@@ -198,6 +200,6 @@ test("quit emits the session shutdown once and exits 0", async t => {
   }
   assert.equal((await app.call('leave', { token })).status, 200);
   assert.equal((await app.close)[0], 0);
-  assert.equal(await readFile(log, 'utf8'), 'quit\n');
+  assert.equal(await readFile(log, 'utf8'), 'closed\n');
 });
 

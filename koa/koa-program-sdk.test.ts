@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ofType, pollUntil } from "./koa-agent-fixture.ts";
 import { waitNotice } from './testdata/row-assertions.ts';
-import { realFixture } from "./koa-program-fixture.ts";
+import { realFixture, nativeSource } from "./koa-program-fixture.ts";
 
 const prompt = (app: { call(name: string, body?: object): Promise<Response> }, text: string) => app.call("prompt", { text, mode: "prompt", attachments: [] });
 
@@ -19,10 +19,10 @@ test("/restart replaces koa by execve during a turn, on the same session", async
   app.provider.release("hold");
 });
 
-test("an extension hook error becomes a page notice", async t => {
+test("the error of a hook of an extension becomes a page notice", async t => {
   const app = await realFixture(t, {
     replies: [{ text: "fine" }],
-    extensions: { "bad.ts": "export default function (pi) { pi.on('agent_start', () => { throw new Error('hook-failed'); }); }\n" },
+    extensions: { "bad.ts": nativeSource("{ hooks: [hook(GenerationTask, { afterResponse: () => { throw new Error('hook-failed'); } })] }") },
   });
   await prompt(app, "go");
   await waitNotice(app, row => row.content.type === 'text' && row.content.text.includes('hook-failed'));

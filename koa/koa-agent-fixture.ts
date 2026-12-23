@@ -14,7 +14,7 @@ import { Agents } from "./koa-agent.ts";
 import { endRuns } from "./koa-run-fixture.ts";
 import { attachments } from "./koa-attach.ts";
 import type { Agent, RootStart, Tree } from "./koa-agents.ts";
-import type { Input, Plugins, StoredEntry } from "./koa-contract.ts";
+import type { Input, Session, StoredEntry } from "./koa-contract.ts";
 import { createView, type AgentView, type TopicModels } from "./koa-view.ts";
 import type { RowFeedRecord } from "./koa-records.ts";
 import { conversationOf, openStore, sessionFile } from "./koa-store.ts";
@@ -523,8 +523,8 @@ export const failing = (errorMessage: string): AssistantMessage => fauxAssistant
 
 export type AgentFixture = Awaited<ReturnType<typeof agentFixture>>;
 
-// The extensions that a user's plugins give to an agent.
-export type Bind = (plan: Parameters<Plugins["bind"]>[0]) => Extension[];
+// Extensions of durable for an agent.
+export type Bind = (agent: { id: string; session(): Session }) => Extension[];
 
 // A real tree in a fake ko. Each script gives the replies that follow the newest user text that contains its `on`; every other reply is "ok".
 export async function agentFixture(t: TestContext, { panes = [selfPane()], runtimes, selection = { type: "new", id: "self-session" }, env, plugins, ...plan }: Omit<TreeFixture, "answer" | "dir"> & { panes?: PaneRow[]; runtimes?: Parameters<Fixture["setRuntimes"]>[0]; selection?: RootStart; plugins?: Bind } = {}) {
@@ -556,10 +556,10 @@ export async function agentFixture(t: TestContext, { panes = [selfPane()], runti
     makeView: (own, name, cwd) => realView(own, false, name, cwd), ...plan.options,
   } }), { start, ...rest } = base;
   if (plugins) {
-    const { loadPlugins } = base.kit;
-    base.kit.loadPlugins = async from => {
-      const loaded = await loadPlugins(from);
-      return { ...loaded, bind: own => { const bound = loaded.bind(own); return { ...bound, extensions: [...bound.extensions, ...plugins(own)] }; } };
+    const { openSession } = base.kit;
+    base.kit.openSession = async plan => {
+      const session: Session = await openSession({ ...plan, extensions: [...plan.extensions, ...plugins({ id: plan.store.facts().id, session: () => session })] });
+      return session;
     };
   }
   const begin = async (from: RootStart, more?: NodeJS.ProcessEnv) => {

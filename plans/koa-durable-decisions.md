@@ -169,6 +169,10 @@ nothing of pi and shares no login with it. The plan is
 
 ### 22. What pi extensions cannot do in `koa-durable`
 
+**Replaced (2026-12-23, user):** koa runs no extension of pi but
+pi-claude-bridge. New extensions have koa's own form
+(`plans/koa-extensions.md`). What follows is the older decision.
+
 All that works for an extension in today's koa is built, because of
 decision 10. These are the exceptions. None of your plugins needs one of
 them.

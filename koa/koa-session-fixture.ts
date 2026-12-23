@@ -6,7 +6,8 @@ import { ModelRuntime, type SessionStartEvent } from '@earendil-works/pi-coding-
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { Extension } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
-import type { Bound, CloseReason, Dirs, Input, OpenSession, Plugins, Session, SessionEvent } from './koa-contract.ts';
+import type { Bridge, BridgeAgent } from './koa-bridge.ts';
+import type { CloseReason, Dirs, Input, OpenSession, Plugins, Session, SessionEvent } from './koa-contract.ts';
 import { attachRun } from './koa-job-run.ts';
 import { openSession, type SessionParts } from './koa-session.ts';
 import { openStore } from './koa-store.ts';
@@ -20,7 +21,7 @@ Object.assign(process.env, xdgEnv(home));
 
 export type FixtureReply = AssistantMessage | FauxResponseFactory;
 export type FixtureOptions = {
-  replies?: FixtureReply[]; dir?: string; file?: string; extensions?: Extension[]; plugins?: Partial<Omit<Plugins, 'bind'>> & { bind?(plan: Parameters<Plugins['bind']>[0]): Bare }; root?: boolean; settings?: object; models?: FauxModelDefinition[]; tokensPerSecond?: number; promptCache?: { short: number }; waits?: boolean; plan?: Partial<Parameters<OpenSession>[0]>; parts?: Partial<SessionParts>;
+  replies?: FixtureReply[]; dir?: string; file?: string; extensions?: Extension[]; plugins?: Partial<Plugins>; root?: boolean; settings?: object; models?: FauxModelDefinition[]; tokensPerSecond?: number; promptCache?: { short: number }; waits?: boolean; openSession?: typeof openSession; plan?: Partial<Parameters<OpenSession>[0]>; parts?: Partial<SessionParts>;
 };
 
 // A reply that waits until the test opens it. An abort ends the wait.
@@ -35,25 +36,10 @@ export function gate(reply: AssistantMessage) {
   return { reply: step, entered: entered.promise, open: () => opened.resolve() };
 }
 
-// A runtime with some members replaced, as Bound.models.
-export const viewOf = (models: ModelRuntime, over: Partial<ModelRuntime>): ModelRuntime => new Proxy(models, {
-  get(target, key) {
-    const value: unknown = Reflect.get(key in over ? over : target, key, target);
-    return typeof value === 'function' ? value.bind(target) : value;
-  },
-});
+// A bridge that does only these.
+export const bridgeOf = (parts: Partial<BridgeAgent>): Bridge => ({ bind: () => ({ extension: { name: 'bridge' }, start: async () => {}, shutdown: async () => {}, ...parts }) });
 
-// The fixture adds `models`.
-export type Bare = Omit<Bound, 'models'> & Partial<Pick<Bound, 'models'>>;
-export const bare = (): Bare => ({
-  extensions: [], commands: [], onExtension: () => () => {}, start: async () => {}, shutdown: async () => {}, input: async () => ({ action: 'continue' }), userBash: async () => undefined, cacheWarming: async ({ action }) => action, annotate: () => undefined,
-  resources: async () => ({ skillPaths: [], promptPaths: [] }), beforePrompt: async () => [], beforeSwitch: async () => true, beforeFork: async () => true,
-});
-
-export const noPlugins = (models: ModelRuntime): Plugins => ({
-  models, problems: [], notices: [], memory: undefined, native: [], mcpServers: { list: () => [], onChange: () => () => {}, onCall: () => () => {} },
-  bind: () => ({ models, ...bare() }),
-});
+export const noPlugins = (models: ModelRuntime): Plugins => ({ models, problems: [], notices: [], native: [] });
 
 // The commands that a failed test left. A run does not keep the process alive.
 async function stopRuns(root: string) {
@@ -90,8 +76,8 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
     const events: SessionEvent[] = [], watchers = new Set<(event: SessionEvent) => void>();
     const store = await openStore(file, existsSync(file) ? undefined : { id: 'session-1', cwd: dir });
     if ('type' in store) throw Error(`The file ${file} is in use`);
-    const session = await openSession({
-      store, models, plugins: { ...noPlugins(models), ...options.plugins, bind: plan => ({ models: options.plan?.models ?? models, ...(options.plugins?.bind ?? bare)(plan) }) }, extensions: options.extensions ?? [], root: options.root ?? true, dirs, trusted: false, reason, sandbox, env: new NodeExecutionEnv({ cwd: dir }), skillPaths: [], prompt: { guidelines: [] },
+    const session = await (options.openSession ?? openSession)({
+      store, models, plugins: { ...noPlugins(models), ...options.plugins }, extensions: options.extensions ?? [], root: options.root ?? true, dirs, trusted: false, reason, sandbox, env: new NodeExecutionEnv({ cwd: dir }), skillPaths: [], prompt: { guidelines: [] }, rootUi: { ended: false, notify() {} },
       ui: { select: async () => undefined, input: async () => undefined, confirm: async () => false, editor: async () => undefined, notify: (message, level = 'info') => { notices.push({ message, level }); }, setStatus() {}, setEditorText() {} },
       ...options.plan,
     }, {

@@ -6,14 +6,11 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ofType, pollUntil } from './koa-agent-fixture.ts';
 import { manifest } from './koa-build-fixture.ts';
-import { copiedBuild, postTool, realFixture } from './koa-program-fixture.ts';
+import { copiedBuild, postTool, realFixture, nativeSource } from './koa-program-fixture.ts';
 import { sessionWithTopic } from './testdata/row-assertions.ts';
 import type { App } from './testdata/topic-program.ts';
 
-const plugin = (version: string) => `export default pi => {
-  pi.registerTool({ name: 'version', label: 'Version', description: 'Gives the version.', parameters: { type: 'object', properties: {} },
-    async execute() { return { content: [{ type: 'text', text: 'plugin ${version}' }], details: {} }; } });
-};`;
+const plugin = (version: string) => nativeSource(`{ tools: [defineTool({ name: 'version', description: 'Gives the version.', parameters: obj({}), replay: 'safe', execute: async () => ({ output: [{ type: 'text', text: 'plugin ${version}' }] }) })] }`);
 const versionTool = { name: 'version', args: {} };
 const asks = (when: string) => [{ when, tools: [versionTool, postTool('Work', when)] }, { when, text: '' }];
 const onPath = (dir: string) => ({ PATH: `${join(dir, '../../bin')}:${process.env.PATH}` });
@@ -29,7 +26,7 @@ async function version(app: App, reader: Pick<App, 'call'>, text: string): Promi
   return /plugin \w+/.exec(toolResults(app, text))?.[0];
 }
 
-for (const changed of ['a plugin', 'koa'] as const) test(`/reload runs the new code of ${changed} while a subagent's command and a job go on`, async t => {
+for (const changed of ['an extension', 'koa'] as const) test(`/reload runs the new code of ${changed} while a subagent's command and a job go on`, async t => {
   const dir = await copiedBuild(t), work = await mkdtemp('/tmp/koa-hot-');
   const file = (name: string) => join(work, name), lines = async (name: string) => (await readFile(file(name), 'utf8').catch(() => '')).split('\n').filter(Boolean);
   const held = (name: string) => {
@@ -60,7 +57,7 @@ for (const changed of ['a plugin', 'koa'] as const) test(`/reload runs the new c
     await writeFile(server, `${await readFile(server, 'utf8')}\nprocess.stderr.write('new server code\\n');\n`);
     await writeFile(page, (await readFile(page, 'utf8')).replace(prior.build, build).replace('<title>koa</title>', '<title>NEW-PAGE</title>'));
     await writeFile(join(dir, 'build.json'), JSON.stringify({ ...prior, build }));
-  } else await writeFile(join(app.cwd, '.pi/extensions', 'version.ts'), plugin('two'));
+  } else await writeFile(join(app.cwd, '.koa/extensions', 'version.ts'), plugin('two'));
 
   await prompt(app, '/reload');
   const next = await app.next(manifest(dir).build), state = await next.until(ofType('state', record => record.life.type === 'ready'));
@@ -84,14 +81,14 @@ for (const changed of ['a plugin', 'koa'] as const) test(`/reload runs the new c
   assert.deepEqual(app.provider.violations, []);
 });
 
-test('the new code of a plugin waits for /reload, also at /new', async t => {
+test('the new code of an extension waits for /reload, also at /new', async t => {
   const dir = await copiedBuild(t);
   const app = await realFixture(t, {
     replies: [...asks('version at new'), ...asks('version after')],
     program: join(dir, 'server.js'), setup: sessionWithTopic, env: onPath(dir), extensions: { 'version.ts': plugin('one') },
   });
   const { sessionId } = await app.until(ofType('state', record => record.life.type === 'ready'));
-  await writeFile(join(app.cwd, '.pi/extensions', 'version.ts'), plugin('two'));
+  await writeFile(join(app.cwd, '.koa/extensions', 'version.ts'), plugin('two'));
   assert.equal((await app.call('sessionsNew')).status, 200);
   await app.until(ofType('state', record => record.sessionId !== sessionId && record.life.type === 'ready'));
   assert.equal(await version(app, app, 'version at new'), 'plugin one');

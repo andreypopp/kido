@@ -10,7 +10,7 @@ import { ofType } from "./koa-agent-fixture.ts";
 import { share } from "./koa-build-fixture.ts";
 import { follow, queueFeed, send, type Subscriber } from "./koa-feed.ts";
 import { allNotices, sessionWithTopic, waitNotice } from './testdata/row-assertions.ts';
-import { realFixture, rpcUrl, stopChild } from "./koa-program-fixture.ts";
+import { realFixture, rpcUrl, stopChild, nativeSource } from "./koa-program-fixture.ts";
 test('run reads bind to the named view, session, epoch and revision', async t => {
   const app = await realFixture(t, { replies: [{ reasoning: 'private thought', text: 'Read **the words**.' }] });
   const state = await app.until(ofType('state', record => record.life.type === 'ready'));
@@ -143,11 +143,7 @@ test('the program feed sends a burst of notices in order', async t => {
   const messages = Array.from({ length: 32 }, (_, i) => `burst ${i}: ${'é'.repeat(300)}`);
   const app = await realFixture(t, {
     replies: [], setup: sessionWithTopic,
-    extensions: { 'burst.ts': `export default function(pi) {
-      pi.registerCommand('burst', { handler: async (_args, ctx) => {
-        for (const text of ${JSON.stringify(messages)}) ctx.ui.notify(text, 'info');
-      } });
-    }` },
+    extensions: { 'burst.ts': nativeSource(`{ commands: [{ name: 'burst', description: '', run: async (_args, ui) => { for (const text of ${JSON.stringify(messages)}) ui.notify(text, 'info'); } }] }`) },
   });
   await app.until(ofType('state', record => record.life.type === 'ready'));
   assert.equal((await app.call('prompt', { text: '/burst', mode: 'prompt', attachments: [] })).status, 200);

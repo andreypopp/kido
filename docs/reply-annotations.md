@@ -3,22 +3,24 @@
 An extension can annotate a Markdown text of the agent: it marks spans of
 the text with a type and that type's data, for example a question with its
 options. koa's page renders the annotation types it knows and ignores the
-rest. This document is the contract between a producer and the consumer
-(koa). A producer is one of two:
+rest. This document is the contract between a producer, which is an
+extension of koa, and the consumer, which is koa. The first producer is
+`pi-infer-questions`.
 
-- **An extension of koa** has the part `annotate(markdown)`, which gives a
-  promise of the annotations of a text. koa asks for each text, makes the
-  entry and stores it. So this producer needs only "Ranges" and
-  "Annotation types".
-- **A pi extension** writes the entry for each text reply itself, and
-  answers the function for any other text.
+## The producer
 
-The first producer is `pi-infer-questions`, which has both.
+The extension has the part `annotate(markdown)`, which gives a promise of
+the annotations of a text. koa asks for each text, makes the entry and
+stores it, so a producer needs only "Ranges" and "Annotation types". The
+promise rejects when the analysis fails; koa writes that to its log. The
+producer does not know what the text is. koa asks for a finished reply of a
+subagent and for each post of a root (`post_message`), and stores the
+annotations of a post itself
+([design-koa.md](design-koa.md#reply-annotations)).
 
 ## The entry
 
-The entry is one custom session entry. koa stores it for its own extension,
-and a pi producer appends it with `pi.appendEntry`:
+For a reply, koa stores one custom session entry:
 
     customType: "reply-annotations"
     data: {
@@ -26,11 +28,9 @@ and a pi producer appends it with `pi.appendEntry`:
       annotations: Annotation[];
     }
 
-A custom entry never enters the model's context, and pi's TUI renders
-it only when an extension registers a renderer for it, so an
-annotation costs the model nothing. pi's session emits the entry as
-an `entry_appended` event, and its session manager's entries return
-it on a replay.
+A custom entry never enters the model's context, so an annotation costs the
+model nothing. A session of pi that koa imports can have such entries of a
+pi extension, and koa reads them too.
 
 The contract has no version field. A consumer ignores a field that it
 does not know, and drops an annotation that lacks a field that it
@@ -42,14 +42,12 @@ changes, the producer and the consumer change together.
 `reply` names the text block that the annotations describe:
 
 - `at` is the assistant message's `timestamp` in milliseconds, the
-  field that pi persists in the message and returns from
-  `get_messages`. The producer has it in its `message_end` event. pi
-  gives an extension no entry id at `message_end`, and `get_messages`
-  carries no entry ids, so the message's own field is the key.
+  field that the stored message has. It is the key and not the id of the
+  entry, because the entries of an imported pi session get new ids.
 - `block` is the index of the text block in the message's `content`,
   among all content blocks (text, thinking and tool calls).
 - `length` is the length of the text block in Unicode code points, as
-  pi stores it, untrimmed. A consumer whose block has another length
+  it is stored, untrimmed. A consumer whose block has another length
   drops the whole entry: the annotation is stale or belongs to another
   text.
 
@@ -59,29 +57,10 @@ whose annotations are all dropped is not accepted and replaces
 nothing. A reply with several text
 blocks gets one entry for each block that has annotations.
 
-## The function
-
-A program can also ask for the annotations of a text that is not a
-reply. It emits one event on `pi.events`:
-
-    channel: "annotate-markdown"
-    data: { markdown: string;
-            answer(annotations: Promise<Annotation[]>): void }
-
-A producer calls `answer` at once, in its handler, with a promise of
-the annotations of `markdown`. The promise rejects when the analysis
-fails; the caller handles that. The producer appends no entry and does
-not know what the text is. Without a producer, nothing calls `answer`,
-so the caller never waits for it.
-
-koa asks for each post of a root agent (`post_message`) and stores the
-answer itself ([design-koa.md](design-koa.md#reply-annotations)).
-
 ## Ranges
 
 A range is `[start, end)` in Unicode code-point offsets into the
-Markdown source: the text block as pi stores it, or the function's
-`markdown`, untrimmed. Code points, not
+Markdown source: the text that `annotate` got, untrimmed. Code points, not
 UTF-16 units, because the producer is not necessarily JavaScript. A
 consumer converts once at its edge.
 

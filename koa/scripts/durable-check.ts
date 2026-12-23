@@ -1,23 +1,27 @@
 // The extensions, the MCP servers and pi-claude-bridge on pi-durable, with real Haiku turns and a copy of the user's directories of koa.
-// Run it from koa/: node --experimental-import-text scripts/durable-check.ts [name of a check]
+// Run it from koa/: node --experimental-import-text scripts/durable-check.ts [--install] [--files DIR] [name of a check]...
+// --install gets the bridge from npm into the directory of this run. Without it, the run copies the one that koa has.
+// --files: DIR/extensions has the web tools and DIR/pi-infer-questions/koa.patch the change for koa, for a user who does not have them yet.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type AssistantMessage, type FauxContentBlock } from '@earendil-works/pi-ai';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
-import { AssistantEntry, defineExtension, LiveDoc, section } from '@earendil-works/pi-durable';
-import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
-import type { ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
+import { AssistantEntry, defineExtension, LiveDoc, section, type Conversation, type EntryRecord } from '@earendil-works/pi-durable';
+import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
+import { createBashTool } from '@earendil-works/pi-durable/tools';
 import { contentText, isRecord } from '../text.ts';
-import type { CloseReason, Plugins } from '../koa-contract.ts';
+import type { CloseReason, Dialogs, OpenSession, Session } from '../koa-contract.ts';
 import { koaDirs, loadSdk } from '../koa-sdk.ts';
 import { xdgEnv } from '../koa-fake-provider.ts';
-import type { TestSession } from '../testdata/plugin-session.ts';
+import type { Agent } from '../koa-agents.ts';
 
+const BRIDGE = 'npm:pi-claude-bridge@0.13.4', { values: { install, files = '' }, positionals: only } = parseArgs({ allowPositionals: true, options: { install: { type: 'boolean', default: false }, files: { type: 'string' } } });
 const root = realpathSync(mkdtempSync('/tmp/koa-durable-check-')), user = koaDirs(process.env, homedir()), dirs = koaDirs({}, root);
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => process.exit(1));
@@ -32,42 +36,100 @@ for (const [from, to, names] of [[user.config, dirs.config, ['settings.json', 'm
 }
 // The memory works with the smallest model and after a short conversation.
 const small = { provider: 'claude-bridge', id: 'claude-haiku-5-5', thinking: 'low' }, settingsFile = join(dirs.config, 'settings.json');
-writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(readFileSync(settingsFile, 'utf8')), packages: ['npm:pi-claude-bridge', join(homedir(), 'Workspace/pi-infer-questions')], 'observational-memory': { model: small, reflectorModel: small, fallbackModel: small, observeAfterTokens: 200, reflectAfterTokens: 100_000, showWorkerNotifications: true } }));
 // A clone, because the packages have 470 MB.
-execFileSync('cp', ['-cR', join(user.config, 'npm'), join(user.config, 'extensions'), dirs.config]);
-writeFileSync(join(dirs.config, 'extensions/check-router.ts'), `export default pi => pi.registerVirtualModel({ provider: 'check', id: 'router', name: 'Router', thinkingLevels: ['off'],
-  route: ({ reason, state }, ctx) => ({ model: ctx.modelRegistry.find('claude-bridge', 'claude-haiku-5-5'), thinkingLevel: 'off', state: { reasons: [...(state?.reasons ?? []), reason] } }) });`);
-writeFileSync(join(dirs.config, 'extensions/check-host.ts'), `export default pi => pi.registerCommand('check-host', { description: '', handler: (args, ctx) => globalThis.koaCheckHost(ctx) });`);
+const clone = (from: string, to: string) => { if (existsSync(from)) execFileSync('cp', ['-cR', realpathSync(from), to]); };
+const forKoa = (directory: string) => existsSync(join(directory, 'package.json')) && 'koa' in JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
+const patch = join(files, 'pi-infer-questions/koa.patch');
+let questions = join(homedir(), 'Workspace/pi-infer-questions');
+if (files && existsSync(questions) && !forKoa(questions) && existsSync(patch)) {
+  // The checkout has 17 GB of data that git ignores. Its node_modules has the native part.
+  const checkout = realpathSync(questions);
+  questions = join(root, 'pi-infer-questions');
+  mkdirSync(questions);
+  execFileSync('tar', ['-x', '-C', questions], { input: execFileSync('git', ['-C', checkout, 'archive', 'HEAD'], { maxBuffer: 1 << 28 }) });
+  symlinkSync(join(checkout, 'node_modules'), join(questions, 'node_modules'));
+  execFileSync('patch', ['-s', '-p1', '-d', questions, '-i', realpathSync(patch)]);
+}
+const hasQuestions = forKoa(questions);
+const userSettings: object = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : {};
+writeFileSync(settingsFile, JSON.stringify({ ...userSettings, packages: [install ? BRIDGE : 'npm:pi-claude-bridge', ...hasQuestions ? [questions] : []], compaction: { keepRecentTokens: 50 }, 'observational-memory': { model: small, reflectorModel: small, fallbackModel: small, observeAfterTokens: 200, reflectAfterTokens: 100_000, showWorkerNotifications: true } }));
+if (!install) clone(join(user.config, 'npm'), dirs.config);
+mkdirSync(join(dirs.config, 'extensions'));
+// The web tools of the user, when they are extensions of koa.
+const WEB = ['web-fetch.ts', 'web-search.ts'], web = [join(user.config, 'extensions'), ...files ? [join(files, 'extensions')] : []].find(directory => WEB.every(name => existsSync(join(directory, name)))), hasWeb = web !== undefined;
+if (web) {
+  for (const name of [...WEB, 'package.json', 'package-lock.json', 'node_modules']) clone(join(web, name), join(dirs.config, 'extensions'));
+  if (!existsSync(join(web, 'node_modules'))) execFileSync('npm', ['ci', '--omit=dev', '--silent', '--prefix', join(dirs.config, 'extensions')], { stdio: 'inherit' });
+}
 writeFileSync(join(dirs.config, 'mcp.json'), JSON.stringify({ mcpServers: { demo: { command: process.execPath, args: [fileURLToPath(new URL('../testdata/mcp-server.mjs', import.meta.url))] } } }));
 Object.assign(process.env, xdgEnv(root));
 const sdk = await loadSdk();
 
+if (install) await new sdk.pi.DefaultPackageManager({ cwd: root, agentDir: dirs.config, settingsManager: sdk.settings({ dirs, cwd: root, trusted: false }) }).install(BRIDGE);
+const bridgeFile = join(dirs.config, 'npm/node_modules/pi-claude-bridge/package.json');
+if (!existsSync(bridgeFile)) { console.log(`FAIL: koa has no pi-claude-bridge. Install it (koa-durable install ${BRIDGE}), or run this with --install.`); process.exit(1); }
+console.log(`pi-claude-bridge ${JSON.parse(readFileSync(bridgeFile, 'utf8')).version}`);
+
 const { resolveTrust } = await import('../koa-context.ts');
-const { loadPlugins } = await import('../koa-extensions.ts');
+const { loadPlugins } = await import('../koa-plugins.ts');
 const { loadMcp } = await import('../koa-mcp.ts');
-const { sessionEntry } = await import('../koa-store.ts');
+const { openSession } = await import('../koa-session.ts');
+const { openStore } = await import('../koa-store.ts');
+const { sessionEntry } = await import('../extension/entries.ts');
 const { settled, treeFixture } = await import('../koa-tree-fixture.ts');
-const { openTestSession, openTestStore } = await import('../testdata/plugin-session.ts');
 
 const models = await sdk.modelRuntime(), faux = fauxProvider();
 models.registerNativeProvider(faux.provider);
-const HAIKU = { provider: 'claude-bridge', modelId: 'claude-haiku-5-5' }, FAUX = { provider: 'faux', modelId: 'faux-1' };
+const HAIKU = 'claude-bridge/claude-haiku-5-5', FAUX = 'faux/faux-1';
 const work = join(root, 'work');
 mkdirSync(work);
 const plugins = await loadPlugins({ dirs, cwd: work, trusted: false, projects: [] });
-const mcp = await loadMcp({ dirs, cwd: work, trusted: false, plugins });
+if (!models.getModel('claude-bridge', 'claude-haiku-5-5')) { console.log(`FAIL: the bridge gives no Haiku. ${plugins.problems.map(({ path, message }) => `${path}: ${message}`).join('\n')}`); process.exit(1); }
+const mcp = await loadMcp({ dirs, cwd: work, trusted: false, models });
 const sandbox = new CodemodeSandbox({ memoryLimitBytes: 256 * 1024 * 1024 });
-const extensions = [
-  createCodemodeExtension({ sandbox }),
-  defineExtension({ name: 'check', sections: [section('check', () => 'You are a test agent. Do exactly what the user asks, with the named tools, and answer in few words.')] }),
-];
+// The bash of koa comes with the jobs of an agent of a tree.
+const role = defineExtension({ name: 'check', tools: [createBashTool()], sections: [section('check', () => 'You are a test agent. Do exactly what the user asks, with the named tools, and answer in few words.')] });
 
+type TestSession = { session: Session; conversation: Conversation; notices: string[]; prompt(text: string): Promise<string>; entries(): Promise<EntryRecord[]>; close(reason: CloseReason): Promise<void> };
 const total = { cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 let sessions = 0;
 const opened: TestSession[] = [];
-async function open(plan: Partial<Parameters<typeof openTestSession>[0]> & { file?: string } = {}): Promise<TestSession> {
-  const { file, ...rest } = plan, id = plan.id ?? `check-${++sessions}`;
-  const agent = await openTestSession({ id, cwd: work, ...(file ? { store: await openTestStore(file, { id, cwd: work }) } : {}), plugins, model: HAIKU, extensions, installed: [mcp], ...rest });
+let turns = 0;
+// The answers of the model to this input, and none of an earlier turn.
+async function turn(session: Session, text: string): Promise<AssistantMessage[]> {
+  const done = settled(session);
+  await session.submit({ type: 'user', id: `turn-${++turns}`, mode: 'prompt', text, images: [] });
+  await done;
+  const messages = (await session.store.since(0)).flatMap(entry => entry.type === 'message' ? [entry.message] : []), from = messages.findLastIndex(message => message.role === 'user' && contentText(message.content).includes(text));
+  check(from >= 0, 'the input of the turn is not stored');
+  return messages.slice(from).filter(message => message.role === 'assistant');
+}
+async function open({ file, id = `check-${++sessions}`, model = HAIKU, memory, reason = 'startup', cwd = work, plugins: own = plugins, installed = [mcp], parent }: { file?: string; id?: string; memory?: true } & Partial<Pick<Parameters<OpenSession>[0], 'model' | 'reason' | 'plugins' | 'installed' | 'parent'>> & { cwd?: string } = {}): Promise<TestSession> {
+  const path = file ?? join(root, `${id}.sqlite`), notices: string[] = [], none = async () => undefined;
+  const store = await openStore(path, existsSync(path) ? undefined : { id, cwd });
+  if ('type' in store) throw new Error(`${path} is in use`);
+  const ui: Dialogs = { select: none, input: none, editor: none, confirm: async () => false, setStatus() {}, setEditorText() {}, notify(text) { notices.push(text); } };
+  const { memory: remembers, ...rest } = own;
+  const session = await openSession({
+    store, models, plugins: { ...rest, ...(memory && remembers ? { memory: remembers } : {}) }, extensions: [role], installed, root: parent === undefined, ...(parent ? { parent } : {}), dirs, trusted: false, reason, sandbox, model,
+    env: new NodeExecutionEnv({ cwd }), skillPaths: [], prompt: { guidelines: [] }, ui, rootUi: { ended: false, notify: ui.notify },
+  });
+  session.resume();
+  const conversation = await session.harness.root(context);
+  const entries = async () => {
+    const items: EntryRecord[] = [];
+    let cursor: Awaited<ReturnType<Conversation['entries']>>['next'];
+    do {
+      const page: Awaited<ReturnType<Conversation['entries']>> = await conversation.entries({ order: 'ascending' }, 500, cursor, context);
+      items.push(...page.items);
+      cursor = page.next;
+    } while (cursor);
+    return items;
+  };
+  const agent: TestSession = { session, conversation, notices, entries, close: reason => session.close(reason), async prompt(text) {
+    const last = (await turn(session, text)).at(-1);
+    return last ? contentText(last.content) : '';
+  } };
   opened.push(agent);
   return agent;
 }
@@ -121,18 +183,40 @@ async function scripted(agent: TestSession, calls: FauxContentBlock[], text: Fau
   await agent.prompt('go');
 }
 
+// The posts of the turn of a root, which are its answer to the user, and its last text.
+async function answer({ session }: Agent, text: string) {
+  check(session, 'the agent has no session');
+  const answers = await turn(session, text), last = answers.at(-1);
+  check(last?.stopReason === 'stop', `the turn ended with ${last?.stopReason}: ${last?.errorMessage}`);
+  const posts = answers.flatMap(({ content }) => content.flatMap(block => block.type === 'toolCall' && block.name === 'post_message' ? [String(block.arguments.message)] : []));
+  return [...posts, contentText(last.content)].join('\n').toLowerCase();
+}
+async function inTree(name: string, run: (f: Awaited<ReturnType<typeof treeFixture>>) => Promise<void>) {
+  const dir = join(root, name), settings = readFileSync(settingsFile, 'utf8'), after: (() => unknown)[] = [];
+  mkdirSync(join(dir, '.config'), { recursive: true });
+  symlinkSync(dirs.config, koaDirs({}, dir).config);
+  try {
+    await run(await treeFixture({ after: hook => { after.push(hook); } }, { dir, answer: () => 'not used', kit: { loadPlugins }, options: { model: HAIKU }, settings: { ...JSON.parse(settings), koa: { memory: false, topics: { model: 'off' } } } }));
+  } finally {
+    for (const hook of after) await hook();
+    writeFileSync(settingsFile, settings);
+  }
+  await noChild('the end');
+}
+class Skip extends Error {}
+
 const checks: Record<string, () => Promise<void>> = {
   async plugins() {
     const manager = new sdk.pi.DefaultPackageManager({ cwd: work, agentDir: dirs.config, settingsManager: sdk.settings({ dirs, cwd: work, trusted: false }) });
     for (const { path, enabled } of (await manager.resolve(async () => 'skip')).extensions) if (enabled) console.log(`  extension ${path}`);
     for (const { path, message } of plugins.problems) console.log(`  problem ${path}: ${message}`);
     console.log(`  memory ${plugins.memory ? 'loaded' : 'not loaded'}`);
-    const agent = await open({ model: FAUX }), tools = agent.bound.extensions.flatMap(({ tools }) => tools ?? []).map(({ name }) => name);
-    console.log(`  tools ${tools.join(', ')}; commands ${agent.bound.commands.map(({ name }) => name).join(', ')}`);
-    for (const notice of agent.notices) console.log(`  notice ${notice}`);
+    const agent = await open({ model: FAUX }), { tools } = agent.session;
+    console.log(`  tools ${tools.join(', ')}; commands ${agent.session.commands.map(({ name }) => name).join(', ')}`);
+    for (const notice of [...plugins.notices.map(({ text }) => text), ...agent.notices]) console.log(`  notice ${notice}`);
     await finish(agent);
-    check(models.getModel(HAIKU.provider, HAIKU.modelId), 'the bridge has no Haiku');
-    check(tools.some(name => /fetch/.test(name)) && tools.some(name => /search/.test(name)), 'a tool of pi-fetch or pi-web-search is missing');
+    check(!agent.notices.some(text => text.includes('does not support')), 'the bridge uses what koa does not have');
+    if (hasWeb) check(['web_fetch', 'web_search'].every(name => tools.includes(name)), 'a web tool of the user is missing');
   },
   async tools() {
     const agent = await open();
@@ -145,20 +229,10 @@ const checks: Record<string, () => Promise<void>> = {
     await noChild('the run');
     await finish(agent);
   },
-  async virtual() {
-    const agent = await open({ model: { provider: 'check', modelId: 'router' } });
-    const { value, pids } = await watchChildren(agent.prompt('Call the bash tool with: echo pine-$((40 + 2)). Then answer with its output.'));
-    has(value, 'pine-42');
-    check(pids.size === 1, `the run had ${pids.size} Claude Code children`);
-    check((await assistants(agent)).every(({ provider, model }) => provider === HAIKU.provider && model === HAIKU.modelId), 'an answer does not name the routed model');
-    const state = (await agent.entries()).map(sessionEntry).findLast(entry => entry.type === 'custom' && entry.customType === 'virtual-model-state');
-    has(JSON.stringify(state ?? {}), '["user","continuation"]');
-    await noChild('the run');
-    await finish(agent);
-  },
   async web() {
-    const agent = await open(), fetch = agent.bound.extensions.flatMap(({ tools }) => tools ?? []).find(({ name }) => /fetch/.test(name))?.name;
-    await agent.prompt(`Run one codemode script that calls tools.${fetch} for the url https://example.com and prints the JSON of the result with text(). Then answer with the heading of the page.`);
+    if (!hasWeb) throw new Skip(`${join(user.config, 'extensions')} has no ${WEB.join(' and ')}`);
+    const agent = await open();
+    await agent.prompt('Run one codemode script that calls tools.web_fetch for the url https://example.com and prints the JSON of the result with text(). Then answer with the heading of the page.');
     has(await results(agent), 'Example Domain');
     await finish(agent);
   },
@@ -211,13 +285,13 @@ const checks: Record<string, () => Promise<void>> = {
   },
   async guard() {
     const repo = join(root, 'repo');
-    mkdirSync(join(repo, '.pi/extensions'), { recursive: true });
+    mkdirSync(join(repo, '.koa/extensions'), { recursive: true });
     execFileSync('git', ['-C', repo, 'init', '-q']);
-    cpSync(fileURLToPath(new URL('../../.pi/extensions/no-git-writes', import.meta.url)), join(repo, '.pi/extensions/no-git-writes'), { recursive: true });
-    const ui = { select: async () => undefined };
+    for (const file of ['.koa/extensions/no-git-writes.ts', '.pi/extensions/no-git-writes/policy.ts']) cpSync(fileURLToPath(new URL(`../../${file}`, import.meta.url)), join(repo, file));
+    const ui = { select: async () => undefined, notify() {} };
     check(!(await resolveTrust({ dirs, cwd: repo, ui })).trusted, 'the directory is trusted without a grant');
     check((await resolveTrust({ dirs, cwd: repo, granted: repo, ui })).trusted, 'the grant does not count');
-    const guarded: Plugins = await loadPlugins({ dirs, cwd: repo, trusted: true, projects: [] });
+    const guarded = await loadPlugins({ dirs, cwd: repo, trusted: true, projects: [repo] });
     const child = await open({ plugins: guarded, cwd: repo, parent: 'mother', model: FAUX });
     const commit = 'git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x';
     await scripted(child, [fauxToolCall('bash', { command: commit })]);
@@ -234,30 +308,32 @@ const checks: Record<string, () => Promise<void>> = {
     await finish(top);
   },
   async questions() {
+    if (!hasQuestions) throw new Skip(`${questions} is no package for koa`);
     const annotations = async (agent: TestSession) => (await agent.entries()).map(sessionEntry).flatMap(entry => entry.type === 'custom' && entry.customType === 'reply-annotations' && isRecord(entry.data) && isRecord(entry.data.reply) ? [entry.data.reply] : []);
     const rows = async (agent: TestSession, blocks: number[]) => {
       const reply = (await agent.session.store.items()).filter(item => item.kind === 'assistant').at(-1), found = (await agent.session.store.items()).filter(item => item.kind === 'annotations');
       console.log('  rows', JSON.stringify(found), 'reply', reply?.entry);
       check(found.length === blocks.length && found.every(row => row.reply?.entry === reply?.entry), 'the index has other rows');
       const kept = (await agent.session.store.custom()).filter(entry => entry.type === 'custom' && entry.customType === 'reply-annotations');
-      check(kept.length === blocks.length && kept.every(entry => entry.type === 'custom' && isRecord(entry.data) && isRecord(entry.data.reply)), 'the own entries of the plugin changed');
+      check(kept.length === blocks.length && kept.every(entry => entry.type === 'custom' && isRecord(entry.data) && isRecord(entry.data.reply)), 'the own entries of the extension changed');
     };
-    const agent = await open({ file: join(root, 'q1.sqlite'), id: 'q1' });
+    // Only the replies of a subagent get annotations.
+    const agent = await open({ id: 'q1', parent: 'mother' });
     await agent.prompt('Ask me one question: should the lamp be red or blue? Reply only with that question.');
     await until('the annotation of the reply', async () => (await annotations(agent)).length === 1, 15_000);
     check((await annotations(agent))[0]?.at === (await assistants(agent)).at(-1)?.timestamp, 'the annotation has another time than the reply');
     await rows(agent, [0]);
     await finish(agent);
-    const two = await open({ model: FAUX, file: join(root, 'q2.sqlite'), id: 'q2' });
+    const two = await open({ model: FAUX, id: 'q2', parent: 'mother' });
     await scripted(two, [], [fauxText('Should I use the red lamp or the blue lamp?'), fauxText('Do you want me to start now?')]);
     await until('two annotations', async () => (await annotations(two)).length === 2, 15_000);
     check((await annotations(two)).map(({ block }) => block).sort().join() === '0,1', 'the blocks are wrong');
-    check((await two.bound.annotate('Should I start now?'))?.length === 1, 'a post gets no annotation');
+    check((await two.session.annotate('Should I start now?'))?.length === 1, 'a post gets no annotation');
     await rows(two, [0, 1]);
     await finish(two);
   },
   async compaction() {
-    const agent = await open({ settings: { compaction: { keepRecentTokens: 50 } } });
+    const agent = await open();
     await agent.prompt('Remember the code word tangerine. Answer with ok.');
     await agent.prompt('Name three rivers.');
     await agent.session.compact();
@@ -267,8 +343,8 @@ const checks: Record<string, () => Promise<void>> = {
     await finish(agent);
   },
   async memory() {
-    const file = join(root, 'memory.sqlite'), id = 'memory', settings = { compaction: { keepRecentTokens: 50, backgroundTokens: 0 } };
-    const agent = await open({ file, id, memory: true, settings });
+    const file = join(root, 'memory.sqlite'), id = 'memory';
+    const agent = await open({ file, id, memory: true });
     console.log(`  commands ${agent.session.commands.map(({ name }) => name).join(', ')}`);
     const kinds = async ({ session }: TestSession) => (await session.store.ledger()).map(entry => entry.type === 'custom' ? entry.customType : entry.type);
     await agent.prompt('These are the facts of our lighthouse project. The code word of the project is tangerine. The lamp is a Fresnel lens of the second order from 1874. The keeper is called Odalys, and she wants each report in Danish. We decided to paint the tower white with two red bands, because sailors confuse it with the church. The budget is 41000 crowns, and the work must end before the first of May. Repeat the facts in a list, one line for each.');
@@ -281,65 +357,57 @@ const checks: Record<string, () => Promise<void>> = {
     check(summary?.type === 'compaction' && /tangerine/i.test(summary.summary), 'the summary does not have the code word');
     await finish(agent);
     await noChild('the close');
-    const again = await open({ file, id, memory: true, settings, reason: 'resume' });
+    const again = await open({ file, id, memory: true, reason: 'resume' });
     check((await kinds(again)).join().startsWith(ledger.join()), 'the ledger changed in the new open');
     has((await again.prompt('What is the code word of the project?')).toLowerCase(), 'tangerine');
     await finish(again);
     await noChild('the second close');
   },
-  // The real tree, with a plugin that forks, switches and reloads.
   async host() {
-    const dir = join(root, 'host'), settings = readFileSync(settingsFile, 'utf8'), after: (() => unknown)[] = [], turns: string[] = [];
-    mkdirSync(join(dir, '.config'), { recursive: true });
-    symlinkSync(dirs.config, koaDirs({}, dir).config);
-    try {
-      const f = await treeFixture({ after: hook => { after.push(hook); } }, {
-        dir, answer: () => 'not used', kit: { loadPlugins }, options: { model: 'claude-bridge/claude-haiku-5-5' },
-        settings: { ...JSON.parse(settings), koa: { memory: true, topics: { model: 'off' } }, 'observational-memory': { model: small, reflectorModel: small, fallbackModel: small, observeAfterTokens: 100_000, reflectAfterTokens: 100_000 } },
-      });
+    await inTree('host', async f => {
       let { tree } = await f.start({ type: 'new' });
-      const live = () => { const { session } = tree.root; check(session, 'the root has no session'); return session; };
-      const turn = async (text: string) => {
-        const session = live(), done = settled(session);
-        await session.submit({ type: 'user', id: `turn-${turns.length}`, mode: 'prompt', text, images: [] });
-        await done;
-        const last = (await session.store.since(0)).findLast(entry => entry.type === 'message' && entry.message.role === 'assistant');
-        check(last?.type === 'message' && last.message.role === 'assistant', 'the turn has no answer');
-        check(last.message.stopReason === 'stop', `the turn ended with ${last.message.stopReason}: ${last.message.errorMessage}`);
-        turns.push(contentText(last.message.content).toLowerCase());
-        return last.id;
-      };
-      const act = async (use: (ctx: ExtensionCommandContext) => Promise<unknown>) => {
-        let result: unknown;
-        Reflect.set(globalThis, 'koaCheckHost', async (ctx: ExtensionCommandContext) => { result = await use(ctx); });
-        await tree.root.commands.find(({ name }) => name === 'check-host')?.run('', tree.root.view.hooks.ui);
-        check(isRecord(result) && result.cancelled === false, `the plugin could not do it: ${f.said.join(' | ')}`);
-      };
-      const ask = 'Which code words did this conversation give? Answer with the words only.', { id } = tree.root, file = String(tree.root.file);
-      const cut = await turn('This is a memory game. The first code word is pelican. Answer with OK only.');
-      await live().append('check.word', null, 'The second code word is walnut.');
-      await act(ctx => ctx.fork(cut, { position: 'at' }));
-      await noChild('the fork');
-      check(tree.root.id !== id, 'the fork has the id of its source');
-      await turn(ask);
-      await act(ctx => ctx.switchSession(file));
+      const ask = 'Which code words did this conversation give? Answer with the words only.', { id } = tree.root, file = String(tree.root.file), known: string[] = [];
+      const asks = async () => { const text = await answer(tree.root, ask); known.push(['pelican', 'walnut'].filter(word => text.includes(word)).join('+')); };
+      await answer(tree.root, 'This is a memory game. The first code word is pelican. Answer with OK only.');
+      await tree.newSession();
+      await noChild('the new session');
+      await asks();
+      await tree.switchSession(file);
       await noChild('the switch');
       check(tree.root.id === id, 'the switch opened another session');
-      await turn(ask);
+      await asks();
+      await answer(tree.root, 'The second code word is walnut. Answer with OK only.');
       await tree.close('reload');
       await noChild('the reload');
       ({ tree } = await f.start({ type: 'session', file }, { KOA_RELOAD: '1' }));
-      await turn(ask);
-      const known = turns.slice(1).map(text => ['pelican', 'walnut'].filter(word => text.includes(word)).join('+'));
-      console.log(`  known in the fork, after the switch and after the reload: ${known.join(', ')}; notices ${f.said.join(' | ')}`);
-      check(known.join() === 'pelican,pelican+walnut,pelican+walnut', 'a session does not know what it must know');
-    } finally {
-      for (const hook of after) await hook();
-      writeFileSync(settingsFile, settings);
-    }
-    await noChild('the end');
+      await asks();
+      await tree.close('quit');
+      ({ tree } = await f.start({ type: 'fork', file }));
+      check(tree.root.id !== id, 'the fork has the id of its source');
+      await asks();
+      console.log(`  known in the new session, after the switch, after the reload and in the fork: ${known.join(', ')}; notices ${f.said.join(' | ')}`);
+      check(known.join() === ',pelican,pelican+walnut,pelican+walnut', 'a session does not know what it must know');
+    });
+  },
+  // Claude Code said once that it had no tools after a reload in a tool call.
+  async 'reload-tools'() {
+    await inTree('reload-tools', async f => {
+      let { tree } = await f.start({ type: 'new' });
+      const file = String(tree.root.file), mark = join(root, 'parked-reload-tools'), { session } = tree.root;
+      check(session, 'the root has no session');
+      await session.submit({ type: 'user', id: 'parked', mode: 'prompt', text: `Call the bash tool once with this command: touch ${mark}; sleep 5; echo ready. Then answer with the word finished.`, images: [] });
+      await until('the tool call', () => existsSync(mark));
+      await tree.close('reload');
+      await noChild('the reload');
+      ({ tree } = await f.start({ type: 'session', file }, { KOA_RELOAD: '1' }));
+      const next = tree.root.session;
+      check(next, 'the root has no session after the reload');
+      await until('the end of the turn', () => !next.working);
+      has(await answer(tree.root, 'Call the bash tool with: echo pine-$((40 + 2)). Then answer with its output.'), 'pine-42');
+    });
   },
   async search() {
+    if (!hasWeb) throw new Skip(`${join(user.config, 'extensions')} has no ${WEB.join(' and ')}`);
     const agent = await open();
     await agent.prompt('Call the tool web_search exactly once with query "What is the latest LTS release line of Node.js?" and max_searches 1. Then answer with the version number.');
     const found = (await agent.entries()).filter(({ kind }) => kind === 'pi.tool-result').flatMap(({ model }) => model?.[0]?.role === 'toolResult' ? [model[0]] : []);
@@ -355,7 +423,7 @@ const checks: Record<string, () => Promise<void>> = {
     writeFileSync(join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { 'chrome-devtools': {
       command: 'npx', args: ['-y', 'chrome-devtools-mcp@latest', '--headless', '--isolated', '--no-usage-statistics', '--no-performance-crux'], env: { npm_config_cache: join(dir, 'npm'), TMPDIR: dir },
     } } }));
-    const chrome = await loadMcp({ dirs: { ...dirs, config: dir }, cwd: dir, trusted: false, plugins });
+    const chrome = await loadMcp({ dirs: { ...dirs, config: dir }, cwd: dir, trusted: false, models });
     try {
       const agent = await open({ model: FAUX, installed: [chrome] }), started = Date.now();
       await scripted(agent, [fauxToolCall('codemode', { code: `const opened = JSON.stringify(await tools.mcp__chrome_devtools__new_page({ url: ${JSON.stringify(`file://${page}`)} })); const id = /(\\d+): [^\\\\]*page\\.html/.exec(opened); text(opened); text(JSON.stringify(await tools.mcp__chrome_devtools__evaluate_script({ ...(id ? { pageId: Number(id[1]) } : {}), function: '() => document.title' })));` })]);
@@ -371,7 +439,6 @@ const checks: Record<string, () => Promise<void>> = {
 const NAMED = new Set(['search', 'devtools']);
 
 let failures = 0;
-const only = process.argv.slice(2);
 for (const [name, run] of Object.entries(checks)) {
   if (only.length ? !only.includes(name) : NAMED.has(name)) continue;
   const started = Date.now(), before = opened.length;
@@ -379,6 +446,7 @@ for (const [name, run] of Object.entries(checks)) {
     await Promise.race([run(), delay(55_000, undefined, { ref: false }).then(() => { throw new Error('no end in 55 s'); })]);
     console.log(`PASS ${name} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
   } catch (error) {
+    if (error instanceof Skip) { console.log(`SKIP ${name}: ${error.message}`); continue; }
     failures++;
     console.log(`FAIL ${name}: ${error instanceof Error ? error.message : error}`);
     for (const agent of opened.slice(before)) {
@@ -390,6 +458,9 @@ for (const [name, run] of Object.entries(checks)) {
 await mcp.close();
 await sandbox.close();
 console.log(`tokens: input ${total.input}, output ${total.output}, cache read ${total.cacheRead}, cache write ${total.cacheWrite}; $${total.cost.toFixed(4)}`);
+// Claude Code keeps them, and they are not in the directory of this run.
+const projects = join(homedir(), '.claude/projects'), transcripts = existsSync(projects) ? readdirSync(projects).filter(name => name.includes(basename(root))) : [];
+for (const name of transcripts) console.log(`transcripts of Claude Code: ${join(projects, name)}`);
 if (failures) process.exitCode = 1;
 const stuck = setTimeout(() => {
   console.log(`FAIL end: the process does not end: ${process.getActiveResourcesInfo().join(', ')}`);

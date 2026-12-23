@@ -69,46 +69,23 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
   assert.deepEqual(await fx.closed, [0, null], fx.stderr());
 });
 
-test('each root can select a model from an extension that registers once per process', { timeout: 15000 }, async t => {
+test('each root can select a model of an extension that registers once for the host', { timeout: 15000 }, async t => {
   const model = { provider: 'deferred', id: 'late-model' };
-  const fx = await sharedFixture(t, [], 6, async (dir, config) => {
+  const fx = await sharedFixture(t, [], 6, async (_dir, config) => {
     const modelsPath = join(config, 'models.json');
     const models = JSON.parse(await readFile(modelsPath, 'utf8'));
     models.providers.fake.models[0].reasoning = false;
     models.providers.deferred = { modelOverrides: { 'late-model': { name: 'Overridden name' } } };
+    models.providers.late = { baseUrl: 'http://127.0.0.1', apiKey: 'test-key', api: 'openai-completions', models: [{ id: 'of-the-user' }] };
     await writeFile(modelsPath, JSON.stringify(models));
-    await writeFile(join(config, 'settings.json'), JSON.stringify({ defaultProjectTrust: 'always', koa: { topics: { model: 'off' } } }));
-    const source = `
-      const active = Symbol.for('koa-test:deferred-provider');
-      const config = (id) => ({
+    await writeFile(join(config, 'settings.json'), JSON.stringify({ koa: { topics: { model: 'off' } } }));
+    await mkdir(join(config, 'extensions'));
+    await writeFile(join(config, 'extensions/deferred.ts'), `import { extension, type ProviderConfig } from 'koa:extension';
+      const config = (...ids: string[]): ProviderConfig => ({
         baseUrl: 'http://127.0.0.1', apiKey: 'test-key', api: 'openai-completions',
-        models: [{ id, name: id, reasoning: true, input: ['text'],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 }],
+        models: ids.map(id => ({ id, name: id, reasoning: true, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192, maxTokens: 1024 })),
       });
-      export default pi => {
-        const register = () => pi.registerProvider('deferred', config('late-model'));
-        if (!globalThis[active]) {
-          globalThis[active] = register;
-          register();
-        } else {
-          pi.on('session_start', (_event, ctx) => {
-            if (!ctx.modelRegistry.getProvider('deferred')) register();
-          });
-        }
-        pi.on('session_start', (_event, ctx) => {
-          const name = ctx.sessionManager.getSessionName();
-          if (/^agent-[3-6]$/.test(name)) pi.registerProvider('late', config(name));
-        });
-        pi.on('session_shutdown', () => {
-          if (globalThis[active] === register) delete globalThis[active];
-        });
-      };
-    `;
-    for (let tree = 1; tree <= 6; tree++) {
-      const extensions = join(dir, `tree-${tree}/cwd/.pi/extensions`);
-      await mkdir(extensions, { recursive: true });
-      await writeFile(join(extensions, 'deferred.ts'), source);
-    }
+      export default extension(() => ({}), { providers: { deferred: config('late-model'), late: config('agent-3', 'agent-4', 'agent-5', 'agent-6') } });\n`);
     return {};
   });
   const listModels = async (tree: Awaited<ReturnType<typeof fx.attach>>) => {

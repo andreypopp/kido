@@ -16,8 +16,8 @@ const unused: { reason: string; file?: RegExp; directory?: RegExp }[] = [
   { reason: 'the plugin builder of chord', directory: /^(@esbuild|esbuild)$/ },
 ];
 
-// The system prompt names the paths of pi, and the agent reads them to write an extension. pi's jiti loads the memory from its TypeScript.
-const kept = /^(@earendil-works\/pi-(coding-agent\/(README\.md|docs|examples)|durable\/README\.md)|pi-observational-memory\/dist)$/;
+// An agent that writes an extension reads the document of durable. pi's jiti loads the memory from its TypeScript.
+const kept = /^(@earendil-works\/pi-durable\/README\.md|pi-observational-memory\/dist)$/;
 // For the type check of an extension of koa.
 const types = /^@earendil-works\/.*\.d\.ts$/;
 
@@ -37,14 +37,14 @@ const loaded = [
   `pi-coding-agent/dist/{${[
     'core/auth-guidance', 'core/auth-storage', 'core/bash-executor', 'core/cache-warmer', 'core/compaction/utils', 'core/extensions/loader', 'core/extensions/pi-ai-extension-view', 'core/model-resolver', 
     'core/prompt-templates', 'core/settings-manager', 'core/slash-commands', 'core/system-prompt', 'extensions/codemode/tool', 'extensions/mcp/config', 'extensions/mcp/resources',
-    'extensions/mcp/runtime', 'extensions/mcp/tools', 'modes/interactive/theme/theme', 'utils/image-process', 'utils/open-browser',
+    'extensions/mcp/runtime', 'extensions/mcp/tools', 'utils/image-process', 'utils/open-browser',
   ].join()}}.js`,
 ];
 const elsewhere = /cloudflare|worker|testing|\/(bundle|react)\/|dist\/node\//;
 
 type Target = string | { import?: string; default?: string };
 
-// Node needs most of the start to open each file of pi. This puts the files in few chunks; each entry file then exports from its chunk, so a module has one copy for koa, for pi and for a plugin.
+// Node needs most of the start to open each file of pi. This puts the files in few chunks; each entry file then exports from its chunk, so a module has one copy for koa, for pi and for an extension.
 async function joinModules(modules: string): Promise<void> {
   const scope = join(modules, '@earendil-works'), out = join(modules, '.koa');
   const exported = globSync(['*/package.json', '../typebox/package.json'], { cwd: scope }).flatMap(file => {

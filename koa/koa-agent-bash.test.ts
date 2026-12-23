@@ -53,7 +53,7 @@ for (const mode of ['one', 'empty', 'choose', 'off', 'timeout', 'failure', 'inva
   assert.equal(get((await s.custom(s.root, 'ko-notice')).at(-1)?.details, 'topic'), mode === 'choose' ? B : A);
 });
 
-test("the bash of a user's plugin is not replaced, and the tools for jobs stay", async t => {
+test("the bash of a user's extension is not replaced, and the tools for jobs stay", async t => {
   const s = await agentFixture(t, { env: { KO_JOB_MOVE_MS: '50' }, plugins: () => [{ name: 'their-bash', tools: [{
     name: 'bash', description: 'Their bash.', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] }, replay: 'safe',
     async execute() { return { output: [{ type: 'text', text: 'from the plugin' }] }; },

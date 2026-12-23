@@ -324,9 +324,8 @@ for (const start of ['the address of the page', '--session FILE'] as const) test
   assert.equal(await readFile(runs, 'utf8'), 'run\n');
 });
 
-for (const move of ['reload', 'restart']) test(`a start by /${move} is not a crash: plugins get the reason reload and the model gets no text about a stop`, async t => {
+for (const move of ['reload', 'restart']) test(`a start by /${move} is not a crash: the model gets no text about a stop`, async t => {
   const app = await realFixture(t, {
-    extensions: { 'reason.ts': `import { appendFileSync } from 'node:fs'; export default pi => pi.on('session_start', (event, ctx) => { if (ctx.sessionManager.getSessionFile()?.includes('/sessions/')) appendFileSync(ctx.cwd + '/reasons', event.reason + '\\n'); });` },
     replies: [
       { when: 'set up', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'kid work' } }, postTool(A, 'Started')] }, { when: 'set up', text: '' },
       { when: 'kid work', gate: 'never', text: 'cut' }, { when: 'kid work', text: 'kid result' },
@@ -341,7 +340,6 @@ for (const move of ['reload', 'restart']) test(`a start by /${move} is not a cra
   await app.again(['--session', sessionFile], { KOA_RELOAD: move });
   await pollUntil(async () => JSON.stringify(await savedEntries(sessionFile)).includes('kid result'), 15000, 'the report');
   assert.ok(!JSON.stringify(await savedEntries(sessionFile)).includes('koa stopped and started again'));
-  assert.deepEqual((await readFile(join(app.cwd, 'reasons'), 'utf8')).trim().split('\n'), ['startup', 'reload']);
 });
 
 for (const end of ['quit', 'crash', 'reload'] as const) test(`a user command that waits for its runtime at a ${end} never runs, and its row says so`, async t => {

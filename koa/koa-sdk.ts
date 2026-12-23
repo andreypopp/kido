@@ -33,7 +33,7 @@ export type Sdk = {
   dirs: Dirs;
   modelRuntime(): Promise<ModelRuntime>;
   refreshModels(): void;   // reads the lists of the providers in the background and silently, for each start: another refresh in the host cuts this one, and pi asks for no list that is younger than 4 hours
-  loader: Pick<typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js'), 'loadExtensions' | 'loadExtensionFromFactory' | 'createExtensionRuntime'>;
+  loader: Pick<typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js'), 'loadExtensions'>;
   settings(options: { dirs: Dirs; cwd: string; trusted: boolean }): SettingsManager;
   mcp(): Promise<McpLibrary>;
   offline(): boolean;   // PI_OFFLINE, as pi reads it
@@ -44,7 +44,6 @@ export type Sdk = {
   findInitialModel: typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/model-resolver.js').findInitialModel;
   processImage: typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/utils/image-process.js').processImage;
   CacheWarmer: typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.js').CacheWarmer;
-  theme: import('@earendil-works/pi-coding-agent').ExtensionUIContext['theme'];
 };
 
 const REFRESH_MS = 15_000;
@@ -78,11 +77,11 @@ export async function loadSdk(): Promise<Sdk> {
   // pi reads its own files from this directory; koa uses only the pi of its node_modules.
   delete process.env.PI_PACKAGE_DIR;
   const own = dirs ??= koaDirs(process.env, homedir());
-  // For the plugins and getAgentDir() of pi.
+  // For the bridge and getAgentDir() of pi.
   process.env.PI_CODING_AGENT_DIR = own.config;
   const pi = await import('@earendil-works/pi-coding-agent');
   const dist = (file: string) => pathToFileURL(join(pi.getPackageDir(), 'dist', file)).href;
-  const [loader, bash, prompts, slash, resolver, image, warmer, theme] = await Promise.all(['core/extensions/loader.js', 'core/bash-executor.js', 'core/prompt-templates.js', 'core/slash-commands.js', 'core/model-resolver.js', 'utils/image-process.js', 'core/cache-warmer.js', 'modes/interactive/theme/theme.js'].map(file => import(dist(file))));
+  const [loader, bash, prompts, slash, resolver, image, warmer] = await Promise.all(['core/extensions/loader.js', 'core/bash-executor.js', 'core/prompt-templates.js', 'core/slash-commands.js', 'core/model-resolver.js', 'utils/image-process.js', 'core/cache-warmer.js'].map(file => import(dist(file))));
   const runtime = () => modelRuntime ??= pi.ModelRuntime.create({
     authPath: join(own.config, 'auth.json'), modelsPath: join(own.config, 'models.json'), modelsStorePath: join(own.cache, 'models-store.json'), signal: AbortSignal.timeout(15_000),
   }).catch(error => {
@@ -98,7 +97,6 @@ export async function loadSdk(): Promise<Sdk> {
       const [config, runtime, resources, tools, auth, browser] = await Promise.all(['extensions/mcp/config.js', 'extensions/mcp/runtime.js', 'extensions/mcp/resources.js', 'extensions/mcp/tools.js', 'core/auth-storage.js', 'utils/open-browser.js'].map(file => import(dist(file))));
       return { ...config, ...runtime, ...resources, ...tools, ...auth, ...browser };
     },
-    theme: theme.theme,
     modelRuntime: runtime,
     refreshModels() {
       if (offline()) return;

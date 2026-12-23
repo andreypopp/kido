@@ -5,16 +5,18 @@ import { once } from 'node:events';
 import { chmod, cp, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { scheduler, setImmediate } from 'node:timers/promises';
-import type { Agent, Tree } from './koa-agents.ts';
+import type { Agent, Kit, Tree } from './koa-agents.ts';
+import type { CloseReason } from './koa-contract.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { LiveDoc } from '@earendil-works/pi-durable';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
-import { loadPlugins } from './koa-extensions.ts';
+import { loadPlugins } from './koa-plugins.ts';
 import { forkSession } from './koa-fork.ts';
 import { conversationOf, openStore } from './koa-store.ts';
 import { queueFeed } from './koa-feed.ts';
 import { Agents } from './koa-agent.ts';
 import { agentFixture, text } from './koa-agent-fixture.ts';
+import { bridgeOf } from './koa-session-fixture.ts';
 import { call, children, entriesOf, eventually, open, prompt, settled, treeFixture, type Answer } from './koa-tree-fixture.ts';
 import { contentText, isRecord } from './text.ts';
 
@@ -144,17 +146,28 @@ test('an agent answers after each way to open it', async t => {
   await answers('a second start');
 });
 
-test('a root session that resumes as a subagent is refused a git write by the real plugin, also after a reload', async t => {
+async function guardIn(dir: string) {
+  for (const file of ['.koa/extensions/no-git-writes.ts', '.pi/extensions/no-git-writes/policy.ts']) await cp(new URL(`../${file}`, import.meta.url), join(dir, file));
+}
+// The last step of the close of each session.
+function closing(kit: Kit, shutdown: (plan: Parameters<Kit['openSession']>[0], reason: CloseReason) => Promise<void>) {
+  const { openSession } = kit;
+  kit.openSession = plan => openSession({ ...plan, plugins: { ...plan.plugins, bridge: bridgeOf({ shutdown: reason => shutdown(plan, reason) }) } });
+}
+// Jobs that are slow to end keep the session open after the tool has failed.
+const slowJobs = (agent: Agent) => Object.assign(agent.host.jobs, { close: () => new Promise(() => {}) });
+
+test('a root session that resumes as a subagent is refused a git write by the real extension, also after a reload', async t => {
   let id = '';
   const { dir, start, kit } = await treeFixture(t, { settings: { defaultProjectTrust: 'always' }, answer: ({ text }) => {
     if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', resume_from: id, task: 'commit it' });
     return text.includes('commit it') ? call('bash', { command: 'git commit --dry-run -m x' }) : 'done';
   } });
-  await cp(new URL('../.pi/extensions/no-git-writes', import.meta.url), join(dir, '.pi/extensions/no-git-writes'), { recursive: true });
+  await guardIn(dir);
   const faux = kit.loadPlugins;
   kit.loadPlugins = async plan => {
     const loaded = await loadPlugins(plan), { models } = await faux(plan);
-    return { ...loaded, models, bind: agent => Object.assign(loaded.bind(agent), { models }) };
+    return { ...loaded, models };
   };
   const first = (await start({ type: 'new' })).tree;
   ({ id } = first.root);
@@ -172,13 +185,13 @@ test('a root session that resumes as a subagent is refused a git write by the re
   assert.match((await results())[1] ?? '', /No git writes in this repo/);
 });
 
-test('a start shows the rows before the plugins load, runs nothing until they are bound, and the git guard refuses the first tool', async t => {
+test('a start shows the rows before the extensions load, runs nothing until they are bound, and the git guard refuses the first tool', async t => {
   let requests = 0;
   const f = await treeFixture(t, { settings: { defaultProjectTrust: 'always' }, answer: ({ text }) => {
     requests++;
     return text === 'commit it' ? call('bash', { command: 'git commit --dry-run -m x' }) : 'done';
   } }), { kit, dir } = f, faux = kit.loadPlugins;
-  await cp(new URL('../.pi/extensions/no-git-writes', import.meta.url), join(dir, '.pi/extensions/no-git-writes'), { recursive: true });
+  await guardIn(dir);
   const first = (await f.start({ type: 'new' })).tree;
   await open(first.root).submit(prompt('hello'));
   await eventually(() => requests > 0 && !open(first.root).working, 'the first answer');
@@ -189,14 +202,16 @@ test('a start shows the rows before the plugins load, runs nothing until they ar
     loading.resolve();
     await gate.promise;
     const loaded = await loadPlugins(plan), { models } = await faux(plan);
-    return { ...loaded, models, bind: agent => Object.assign(loaded.bind({ ...agent, parent: 'an-agent' }), { models }) };
+    return { ...loaded, models };
   };
+  const { openSession } = kit;
+  kit.openSession = plan => openSession({ ...plan, parent: 'an-agent' });
   requests = 0;
   const started = f.start({ type: 'session', file });
   await loading.promise;
   const { root } = f.trees[1];
   await eventually(() => root.view.feed.items().some(({ kind }) => kind === 'user'), 'the rows');
-  assert.deepEqual([root.id, root.session, root.userBash, root.commands, root.view.state.sessionId, requests], [id, undefined, undefined, [], id, 0]);
+  assert.deepEqual([root.id, root.session, root.commands, root.view.state.sessionId, requests], [id, undefined, [], id, 0]);
   gate.resolve();
   const { tree } = await started;
   await open(tree.root).submit(prompt('commit it'));
@@ -214,11 +229,7 @@ for (const how of ['a quit', 'stop_agent'] as const) test(`${how} stops the runs
     if (text === 'serve') return call('async_bash', { ...(how === 'a quit' ? { topic: 'Work' } : {}), name: 'server', command: loop, service: true });
     return role === 'toolResult' && text.includes('started job') ? call('bash', { command: loop }) : 'waiting';
   } });
-  const { loadPlugins } = kit;
-  kit.loadPlugins = async plan => {
-    const loaded = await loadPlugins(plan);
-    return { ...loaded, bind: agent => ({ ...loaded.bind(agent), shutdown: () => agent.parent && agent.parent !== tree.root.id ? hang.promise : Promise.resolve() }) };
-  };
+  closing(kit, ({ parent }) => parent && parent !== tree.root.id ? hang.promise : Promise.resolve());
   const { tree } = await start();
   await open(tree.root).submit(prompt('go'));
   await eventually(() => children(tree).length === 2 && !open(kidOf(tree)).working, 'both subagents');
@@ -280,10 +291,8 @@ for (const page of ['is there before the rows', 'comes during the wait', 'never 
 
 for (const reason of ['reload', 'lost'] as const) for (const name of ['spawn_agent', 'message_agent'] as const) test(`a ${name} that a close by ${reason} cuts runs once after the next start and has its result`, async t => {
   const entered = Promise.withResolvers<void>(), opened = Promise.withResolvers<void>();
-  let holds = name === 'spawn_agent', slow = true;
-  // A user command that is slow to let go keeps the root's session open after the tool has failed.
-  const commands = { holds: () => [], settled: async () => {}, cancel: async (agent?: Agent) => { if (agent && slow) await new Promise<void>(() => {}); } };
-  const { start, kit } = await treeFixture(t, { options: { commands }, answer: ({ text }) => {
+  let holds = name === 'spawn_agent';
+  const { start, kit } = await treeFixture(t, { answer: ({ text }) => {
     if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' });
     if (text === 'tell') return call('message_agent', { to: 'kid', message: 'the second task' });
     return text.includes('do the work') || text.includes('the second task') ? 'the result' : 'waiting';
@@ -305,10 +314,10 @@ for (const reason of ['reload', 'lost'] as const) for (const name of ['spawn_age
     await open(tree.root).submit(prompt('tell'));
   }
   await entered.promise;
+  slowJobs(tree.root);
   const closed = tree.close(reason);
   opened.resolve();
   await closed;
-  slow = false;
   ({ tree } = await start(undefined, reason === 'reload' ? reload : {}));
   const count = name === 'spawn_agent' ? 1 : 2, results = async () => (await entriesOf(tree.root)).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolName === name ? [contentText(entry.message.content)] : []);
   await eventually(async () => (await reports(tree.root)).length === count, 'the report');
@@ -321,9 +330,8 @@ for (const reason of ['reload', 'lost'] as const) for (const name of ['spawn_age
 
 for (const reason of ['reload', 'lost'] as const) test(`a post_message that a close by ${reason} cuts posts once after the next start`, async t => {
   const entered = Promise.withResolvers<void>(), opened = Promise.withResolvers<void>();
-  let holds = true, slow = true;
-  const commands = { holds: () => [], settled: async () => {}, cancel: async (agent?: Agent) => { if (agent && slow) await new Promise<void>(() => {}); } };
-  const { start, kit } = await treeFixture(t, { options: { commands }, answer: ({ text }) => text === 'go' ? call('post_message', { topic: 'Work', message: 'the answer' }) : 'waiting' });
+  let holds = true;
+  const { start, kit } = await treeFixture(t, { answer: ({ text }) => text === 'go' ? call('post_message', { topic: 'Work', message: 'the answer' }) : 'waiting' });
   const { openSession } = kit, isPost = ({ type, data }: { type: string; data: unknown }) => type === 'koa.message' && isRecord(data) && data.type === 'post';
   kit.openSession = async plan => {
     const session = await openSession(plan), { commit } = session;
@@ -336,10 +344,10 @@ for (const reason of ['reload', 'lost'] as const) test(`a post_message that a cl
   let { tree } = await start();
   await open(tree.root).submit(prompt('go'));
   await entered.promise;
+  slowJobs(tree.root);
   const closed = tree.close(reason);
   opened.resolve();
   await closed;
-  slow = false;
   ({ tree } = await start(undefined, reason === 'reload' ? reload : {}));
   const entries = () => entriesOf(tree.root), results = async () => (await entries()).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' ? [contentText(entry.message.content)] : []);
   await eventually(async () => (await entries()).some(entry => entry.type === 'message' && entry.message.role === 'assistant' && contentText(entry.message.content) === 'waiting'), 'the end of the run');
@@ -424,7 +432,7 @@ test('a reload keeps the name and the model of the session, and --model applies 
   assert.deepEqual(now(), [undefined, one.id]);
 });
 
-test('/new keeps the plugins that the pane loaded', async t => {
+test('/new keeps the extensions that the pane loaded', async t => {
   const { dirs, start, kit } = await treeFixture(t, { answer: () => 'x' }), faux = kit.loadPlugins, file = join(dirs.config, 'extensions/probe.ts');
   kit.loadPlugins = async plan => ({ ...await loadPlugins(plan), models: (await faux(plan)).models });
   const plugin = (name: string) => writeFile(file, `import { extension } from 'koa:extension';\nexport default extension(() => ({ commands: [{ name: '${name}', description: '', run: async () => {} }] }));\n`);
@@ -464,9 +472,9 @@ test('a problem that a new session finds shows below its line, and a problem of 
   assert.deepEqual([said[0], said[1]?.startsWith('models.json error: '), said.slice(2)], ['new session', true, ['odd.ts: no such luck']]);
 });
 
-test('a notice of the plugins is information in the root, once for each session, and not in a subagent', async t => {
+test('a notice of the extensions is information in the root, once for each session, and not in a subagent', async t => {
   const { said, start, kit } = await treeFixture(t, { answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'the task' }) : 'x' }), faux = kit.loadPlugins;
-  kit.loadPlugins = async plan => ({ ...await faux(plan), notices: ['a line'] });
+  kit.loadPlugins = async plan => ({ ...await faux(plan), notices: [{ text: 'a line', level: 'info' }] });
   const { tree, notices, levels } = await start({ type: 'new' });
   assert.deepEqual([notices, levels], [['a line'], ['info']]);
   await open(tree.root).submit(prompt('go'));
@@ -478,7 +486,7 @@ test('a notice of the plugins is information in the root, once for each session,
   assert.deepEqual(shown, [['new session', 'info'], ['a line', 'info']]);
 });
 
-test('each session reads models.json again and keeps the providers of the plugins', async t => {
+test('each session reads models.json again and keeps the providers of the extensions', async t => {
   const { dirs, said, start } = await treeFixture(t, { answer: () => 'x' }), { tree } = await start({ type: 'new' }), first = open(tree.root).model;
   const file = join(dirs.config, 'models.json'), late = () => open(tree.root).models.getModel('late', 'm')?.name;
   assert.ok(first);
@@ -982,11 +990,7 @@ test('a subagent that the user stopped does not come back when koa ends before i
   t.after(() => hang.resolve());
   const { start, kit } = await treeFixture(t, { answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' })
     : text.includes('do the work') ? call('spawn_agent', { name: 'below', task: 'wait' }) : 'waiting' });
-  const { loadPlugins } = kit;
-  kit.loadPlugins = async plan => {
-    const loaded = await loadPlugins(plan);
-    return { ...loaded, bind: agent => ({ ...loaded.bind(agent), shutdown: reason => agent.parent && reason === 'stop' ? hang.promise : Promise.resolve() }) };
-  };
+  closing(kit, ({ parent }, reason) => parent && reason === 'stop' ? hang.promise : Promise.resolve());
   const { tree } = await start(), { root } = tree, { file = '' } = root;
   await open(root).submit(prompt('go'));
   await eventually(() => children(tree).length === 2 && !children(tree).some(agent => open(agent).working) && !open(root).working, 'both subagents');

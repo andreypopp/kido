@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createFauxCore, fauxAssistantMessage, type AssistantMessage, type Context } from '@earendil-works/pi-ai';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { agentFixture, failing, hold, pollUntil, text, type AgentFixture } from './koa-agent-fixture.ts';
+import { bridgeOf } from './koa-session-fixture.ts';
 import { Agents } from './koa-agent.ts';
 import { conversationOf } from './koa-store.ts';
 import type { Agent } from './koa-agents.ts';
@@ -173,26 +174,25 @@ test('a failed subagent that still owes its report owes it when a new task is re
   assert.deepEqual([await reports(s), await row(kid.id)], [['the first result'], { owes: false, ended: undefined }]);
 });
 
-// Another directory with its own models. Its plugin adds the provider `late` when a session starts, and can send a prompt then.
+// Another directory with its own models. Its bridge adds the provider `late` when a session starts.
 async function lateFixture(t: TestContext) {
   const { s, key, row } = await keyed(t), late = createFauxCore({}), { loadPlugins } = s.kit, cwd = join(s.dir, 'other'), asked: string[] = [];
-  const own = await ModelRuntime.create({ authPath: join(s.dir, 'late-auth.json'), modelsPath: null, refreshOnCreate: false }), plugin = { registers: true, prompts: false, shared: false, answer: async (_context: Context): Promise<AssistantMessage> => fauxAssistantMessage('done by late') };
+  const own = await ModelRuntime.create({ authPath: join(s.dir, 'late-auth.json'), modelsPath: null, refreshOnCreate: false }), plugin = { registers: true, answer: async (_context: Context): Promise<AssistantMessage> => fauxAssistantMessage('done by late') };
   await mkdir(cwd);
   late.setResponses(Array.from({ length: 8 }, () => (context: Context) => { asked.push('late'); return plugin.answer(context); }));
   const register = (models: ModelRuntime) => { models.registerProvider('late', { api: late.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'late', streamSimple: late.streamSimple, models: late.models.map(({ id, name, reasoning, input, cost, contextWindow, maxTokens }) => ({ id, name, reasoning, input, cost, contextWindow, maxTokens })) }); };
   s.kit.loadPlugins = async plan => {
-    const loaded = await loadPlugins(plan), models = plugin.shared ? loaded.models : own;
-    return plan.cwd !== cwd ? loaded : { ...loaded, models, bind: given => ({ ...loaded.bind(given), models, start: async () => {
+    const loaded = await loadPlugins(plan);
+    return plan.cwd !== cwd ? loaded : { ...loaded, models: own, bridge: bridgeOf({ start: async () => {
       await scheduler.wait(50);
       if (plugin.registers) register(own);
-      if (plugin.prompts) await given.session().submit({ type: 'user', id: 'from-plugin', mode: 'prompt', text: 'from the plugin', images: [] });
     } }) };
   };
   register(open(s.root).models);
   return { s, key, row, cwd, own, plugin, asked, model: `late/${late.models[0].id}` };
 }
 
-test('a fresh and a resumed spawn take a model that a plugin registers at session_start', async t => {
+test('a fresh and a resumed spawn take a model that the bridge registers at session_start', async t => {
   const { s, cwd, own, asked, model } = await lateFixture(t);
   assert.match(text(await s.run(s.root, 'spawn_agent', { topic: 'work', name: 'kid', task: 'the task', cwd, model })), /^spawned kid/);
   await pollUntil(async () => (await reports(s)).length === 1, 5000, 'the report');
@@ -204,7 +204,7 @@ test('a fresh and a resumed spawn take a model that a plugin registers at sessio
   assert.deepEqual([asked.length, open(s.agent('kid')).model?.provider, await reports(s)], [2, 'late', ['done by late', 'done by late']]);
 });
 
-test('a task that comes behind a prompt of a starting plugin, without a model, is refused with the reason, and the ended subagent stays as it was', async t => {
+test('a task for an ended subagent whose model does not come is refused with the reason, and the subagent stays as it was', async t => {
   const { s, row, cwd, own, plugin, model } = await lateFixture(t);
   assert.match(text(await s.run(s.root, 'spawn_agent', { topic: 'work', name: 'kid', task: 'the task', cwd, model })), /^spawned kid/);
   await pollUntil(async () => (await reports(s)).length === 1, 5000, 'the report');
@@ -212,7 +212,7 @@ test('a task that comes behind a prompt of a starting plugin, without a model, i
   await s.run(s.root, 'stop_agent', { agent: 'kid' });
   const before = await row(id);
   own.unregisterProvider('late');
-  Object.assign(plugin, { registers: false, prompts: true });
+  plugin.registers = false;
   assert.match(text(await s.run(s.root, 'message_agent', { to: id, message: 'one more' })), new RegExp(`^could not message .*: Model ${model} is not available`));
   assert.deepEqual([before, await row(id), s.root.children], [{ owes: false, ended: 'stopped' }, before, []]);
 });
@@ -240,16 +240,6 @@ test('a spawn that runs again keeps the file and the work of its child while its
   await pollUntil(async () => (await reports(s)).length === 1, 8000, 'the report');
   await s.idle(s.root);
   assert.deepEqual([await readFile(ran, 'utf8'), await users(s, s.agent('kid'), 'the task'), await reports(s), s.root.children.length], ['ran\n', 1, ['done by late'], 1]);
-});
-
-test('a fresh spawn whose starting plugin sends a prompt without a key is refused, with no child and no file', async t => {
-  const { s, key, cwd, plugin } = await lateFixture(t);
-  Object.assign(plugin, { shared: true, prompts: true });
-  s.on('go', () => { key.gone = true; return call('spawn_agent', { topic: 'work', name: 'kid', task: 'the task', cwd }); });
-  await s.say(s.root, 'go');
-  await pollUntil(async () => (await results(s)).length === 1, 8000, 'the result');
-  assert.match((await results(s))[0] ?? '', new RegExp(`^could not spawn agent: ${NO_KEY.source}`));
-  assert.deepEqual([s.root.children, (await readdir(join(s.dirs.state, 'agents'), { recursive: true })).filter(name => name.includes('.sqlite'))], [[], []]);
 });
 
 test('a parent reads the same reason of a failed run as the user', async t => {

@@ -475,7 +475,9 @@ setup or a cold build.
     .pi/prompts/        gh-watch.md, /gh-watch: starts scripts/main-watch.sh streamed;
                         release.md, /release: Kido.app first, then ko, koa,
                         kodiff and kow
-    .pi/extensions/     no-git-writes, the spawned agent's bash-tool guard
+    .koa/extensions/    no-git-writes.ts, the spawned agent's guard in koa
+    .pi/extensions/     no-git-writes, the same guard for pi; its policy.ts
+                        serves both
     .pi/tests/          no-git-writes.test.ts, the guard's suite, which
                         scripts/test-pi.sh runs in the ts stage
     scripts/openapi/    package.json and its lockfile: openapi-typescript and

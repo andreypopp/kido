@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { scheduler } from 'node:timers/promises';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { SqliteDatabase, SqliteExecutor } from '@earendil-works/chord/sqlite';
-import type { EntryId, EntryRecord } from '@earendil-works/pi-durable';
+import type { EntryRecord } from '@earendil-works/pi-durable';
 import { ABORTED, BASH, CUSTOM, decodeBash, envelope, isKoaType, isTime, messageTime, object, SESSION, USER } from './extension/entries.ts';
 import type { IndexChange, ItemRow, SessionFacts, SessionRow, TopicRow } from './koa-contract.ts';
 import { agentDetails, agentRef, noticeDetails, streamDetails } from './koa-delivery.ts';
@@ -394,7 +394,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
 }
 
 const readState = (tx: SqliteExecutor) => tx.get<IndexState>('SELECT version, state, reason, through FROM koa_index');
-// `hidden` lists the ranges [first, last] of the entries that a fork at an earlier entry left out.
+// `hidden` lists the ranges [first, last] of the entries that a fork at an earlier entry left out. koa makes no such fork now, but a session that an earlier koa forked has one.
 const SHOWN = 'NOT EXISTS (SELECT 1 FROM json_each((SELECT hidden FROM koa_session)) AS range WHERE entries.id BETWEEN range.value ->> 0 AND range.value ->> 1)';
 const entriesAfter = (tx: SqliteExecutor, entry: number, limit: number) => tx.all<Stored>(`SELECT id, record FROM entries WHERE id > ? AND ${SHOWN} ORDER BY id LIMIT +?`, entry, limit);
 
@@ -425,25 +425,6 @@ export function readSession(database: DatabaseSync, file: string): SessionRow | 
 export function adoptSession(database: DatabaseSync, { id, cwd, parent }: SessionFacts): void {
   const made = Date.now();
   database.prepare('UPDATE koa_session SET id = ?, cwd = ?, parent = ?, made = ?, at = max(at, ?)').run(id, cwd, parent ?? null, made, made);
-}
-export type ForkPoint = { entry: number; position: 'before' | 'at' };
-const isEntryId = (id: unknown): id is EntryId => typeof id === 'number';
-export function lastKept(database: DatabaseSync, { entry, position }: ForkPoint): EntryId | undefined {
-  const hidden = database.prepare('SELECT * FROM koa_session').get()?.hidden, ranges: [number, number][] = typeof hidden === 'string' ? JSON.parse(hidden) : [];
-  let found = false;
-  for (const { id } of database.prepare('SELECT id FROM entries WHERE id <= ? ORDER BY id DESC').iterate(entry)) {
-    if (!isEntryId(id) || ranges.some(([first, last]) => id >= first && id <= last)) continue;
-    if (found) return id;
-    if (id !== entry) break;
-    if (position === 'at') return id;
-    found = true;
-  }
-  if (!found) throw Error(`The session has no entry ${entry}`);
-}
-// The next open builds the index again without these entries.
-export function hideAfter(database: DatabaseSync, entry: number): void {
-  database.prepare("UPDATE koa_session SET hidden = json_insert(hidden, '$[#]', json_array(?, (SELECT max(id) FROM entries)))").run(entry + 1);
-  database.exec("UPDATE koa_index SET state = 'broken', reason = 'The session starts at an earlier entry of its source'");
 }
 const SQLITE_IOERR = 10, SQLITE_FULL = 13, SQLITE_CANTOPEN = 14;
 // APFS refuses each write while it still reports more than 1 MB as free, and the undo of a failed write frees some space again.

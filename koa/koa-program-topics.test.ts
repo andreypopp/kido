@@ -374,7 +374,7 @@ test('topic routes name, archive, move and merge record changes and publish stat
 });
 
 test('topic route edges reject invalid, unknown and dropped ids and preserve no-ops', async t => {
-  const app = await realFixture(t, { extensions: { 'startup.ts':`export default function(pi){pi.on('session_start',(_event,ctx)=>{ctx.ui.notify('Startup wide notice','info')})}`}, replies: [...posted(A, 'A done'), ...posted(B, 'B done'), ...posted(A, 'running done', 'run')] });
+  const app = await realFixture(t, { extensions: { 'startup.ts': "import { extension } from 'koa:extension';\nexport default extension(koa => { koa.ui.notify('Startup wide notice', 'info'); return {}; });\n" }, replies: [...posted(A, 'A done'), ...posted(B, 'B done'), ...posted(A, 'running done', 'run')] });
   await finished(app, 'A'); await finished(app, 'B', B);
   for (const topic of [A, B]) {
     const page = await fetchRows(app, topic);

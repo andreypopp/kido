@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { access } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { once } from "node:events";
-import { realFixture } from "./koa-program-fixture.ts";
+import { realFixture, nativeSource } from "./koa-program-fixture.ts";
 import { pollUntil } from "./koa-agent-fixture.ts";
 
 test("fixture cleanup stays complete when a status helper logs after koa closes", async t => {
@@ -20,7 +20,7 @@ test("fixture cleanup stays complete when a status helper logs after koa closes"
   assert.ok(address && typeof address !== "string");
   const app = await realFixture(scope, {
     page: true, replies: [], env: { KO_FAKE_STATUS_GATE: `127.0.0.1:${address.port}` },
-    extensions: { "boom.ts": "export default function (pi) { pi.registerCommand('boom', { description: 'boom', handler: async () => { setTimeout(() => { throw new Error('boom-uncaught'); }, 0); } }); }\n" },
+    extensions: { "boom.ts": nativeSource("{ commands: [{ name: 'boom', description: 'boom', run: async () => { setTimeout(() => { throw new Error('boom-uncaught'); }, 0); } }] }") },
   });
   await pollUntil(() => sockets.length > 0, 8000, "status helper gate");
   await app.call("prompt", { text: "/boom", mode: "prompt", attachments: [] }).catch(() => {});

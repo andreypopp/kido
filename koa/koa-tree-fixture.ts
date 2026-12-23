@@ -75,20 +75,19 @@ export async function treeFixture(t: { after(hook: () => unknown): void }, { ans
   const models = await ModelRuntime.create({ authPath: join(dirs.config, 'auth.json'), modelsPath: join(dirs.config, 'models.json'), refreshOnCreate: false });
   models.registerProvider(faux.provider, { api: faux.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'faux', streamSimple: faux.streamSimple, models: faux.models.map(({ id, name, reasoning, input, cost, contextWindow, maxTokens }) => ({ id, name, reasoning, input, cost, contextWindow, maxTokens })) });
   await models.getAvailable();
-  const plugins = noPlugins(models);
   const kit: Kit = {
     library, sandbox: new CodemodeSandbox(), openStore, listSessions, forkSession, importSession, resolveTrust, openEnv, createHostEnv, shellRun, runtimePrompt, startRun, attachRun, runDir,
     openSession,
-    loadPlugins: async () => ({ ...plugins, bind: plan => ({ ...plugins.bind(plan), input: async () => ({ action: 'continue' }), userBash: async () => undefined }) }),
+    loadPlugins: async () => noPlugins(models),
     loadMcp: async () => ({ extensions: [], onExtension: () => () => {}, command: { name: 'mcp', description: '', run: async () => {} }, problems: [], close: async () => {} }),
     ...parts,
   };
-  const start = async (selection: RootStart = { type: 'continue' }, { KOA_RELOAD: reload, ...more }: NodeJS.ProcessEnv = {}, cwd = dir) => {
+  const start = async (selection: RootStart = { type: 'continue' }, { KOA_RELOAD: reload, ...more }: NodeJS.ProcessEnv = {}, cwd = dir, model = `${faux.models[0].provider}/${faux.models[0].id}`) => {
     let built: Tree | undefined;
     const tree: Tree = built = createTree({
-      kit, dirs, sessionDirectory: undefined, name: undefined, model: `${faux.models[0].provider}/${faux.models[0].id}`, runtime: undefined, browser: false, pathEditor: false, skills: { ko: join(import.meta.dirname, 'skills/ko'), extension: join(import.meta.dirname, 'skills/koa-extension') }, reloaded: reload !== undefined,
+      kit, dirs, sessionDirectory: undefined, name: undefined, model, runtime: undefined, browser: false, pathEditor: false, skills: { ko: join(import.meta.dirname, 'skills/ko'), extension: join(import.meta.dirname, 'skills/koa-extension') }, reloaded: reload !== undefined,
       facts: hostFacts({ PATH: process.env.PATH, HOME: dir, ...env, ...more }, cwd), rootView: treeView('', dir, dir, said, errors, () => built?.topicModels), makeView: (_agent, name, cwd) => treeView(name, cwd, dir, said, errors),
-      jobOutput() {}, jobChanged() {}, editors: () => [], pageAsked: () => undefined, commands: { holds: () => [], settled: async () => {}, cancel: async () => {} }, beforeStop() {}, changed() {}, shutdown() {}, reload: async () => {}, resumed() {}, closeRoot: () => 'ack', ...options,
+      jobOutput() {}, jobChanged() {}, editors: () => [], pageAsked: () => undefined, beforeStop() {}, changed() {}, shutdown() {}, resumed() {}, closeRoot: () => 'ack', ...options,
     });
     trees.push(tree);
     const { continued, notices } = await tree.start(selection, cwd);

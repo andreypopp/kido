@@ -19,7 +19,7 @@ async function installed(t: { after(hook: () => unknown): void }) {
   await writeFile(launcher, '#!/bin/sh\n'); await chmod(launcher, 0o755);
   await symlink(launcher, join(bin, programName));
   await writeFile(join(build, 'build.json'), '{"build":1}');
-  await writeFile(join(plugin, 'package.json'), JSON.stringify({ name: 'plugin', pi: { extensions: ['./index.ts'] } }));
+  await writeFile(join(plugin, 'package.json'), JSON.stringify({ name: 'plugin', koa: { extensions: ['./index.ts'] } }));
   await writeFile(join(plugin, 'index.ts'), 'export default () => {};\n');
   await writeFile(join(plugin, 'lib', 'inner.ts'), '1');
   await writeFile(join(dirs.config, 'settings.json'), JSON.stringify({ packages: [plugin] }));
@@ -79,7 +79,7 @@ test('packages with too many files get a random id, and the walk stops at the li
 async function checkout(t: Parameters<typeof installed>[0], entry = './index.ts') {
   const at = await installed(t), { dir, plugin, bin } = at;
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: plugin, env: { PATH: process.env.PATH, HOME: dir }, stdio: 'ignore' });
-  await writeFile(join(plugin, 'package.json'), JSON.stringify({ name: 'plugin', pi: { extensions: [entry] } }));
+  await writeFile(join(plugin, 'package.json'), JSON.stringify({ name: 'plugin', koa: { extensions: [entry] } }));
   await writeFile(join(plugin, '.gitignore'), 'data/\ndist/\nnode_modules/\n');
   await mkdir(join(plugin, 'data'));
   await Promise.all(Array.from({ length: 2500 }, (_, file) => writeFile(join(plugin, 'data', String(file)), '')));
@@ -198,7 +198,7 @@ test('nothing runs in or reads a project that the user does not trust', async t 
   await writeFile(join(dir, '.pi/extensions/guard/index.ts'), '');
   const guarded = await id();
   await writeFile(join(dir, '.pi/extensions/guard/policy.ts'), '');
-  assert.equal(new Set([trusted, guarded, await id()]).size, 3);
+  assert.deepEqual([trusted === guarded, await id() === guarded], [false, true], 'the warning has only the names');
 });
 
 test('a broken package.json does not stop the check', async t => {
@@ -213,12 +213,27 @@ test('a changed extension of koa gives another id', async t => {
   const seen = new Set([await id()]);
   await writeFile(join(plugin, 'package.json'), JSON.stringify({ name: 'plugin', koa: { extensions: ['./lib/inner.ts'] } }));
   seen.add(await id());
-  for (const file of [join(dirs.config, 'extensions/a.ts'), join(dirs.config, 'extensions/b/index.ts'), join(dirs.config, 'extensions/b/part.ts'), join(dir, '.koa/extensions/c.ts'), join(dir, '.pi/extensions/guard/index.ts'), join(dir, '.pi/extensions/guard/policy.ts'), join(plugin, 'lib/inner.ts')]) {
+  for (const file of [join(dirs.config, 'extensions/a.ts'), join(dirs.config, 'extensions/b/index.ts'), join(dirs.config, 'extensions/b/part.ts'), join(dir, '.koa/extensions/c.ts'), join(dir, '.pi/extensions/guard/index.ts'), join(plugin, 'lib/inner.ts')]) {
     await mkdir(join(file, '..'), { recursive: true });
     await writeFile(file, 'changed');
     seen.add(await id());
   }
-  assert.equal(seen.size, 9);
+  assert.equal(seen.size, 8);
+});
+
+test('a changed bridge gives another id, and a changed package for pi does not', async t => {
+  const { dir, dirs, id } = await installed(t), bridge = join(dir, 'bridge'), other = join(dir, 'other');
+  for (const [path, name] of [[bridge, 'pi-claude-bridge'], [other, 'other']]) {
+    await mkdir(join(path, 'src'), { recursive: true });
+    await writeFile(join(path, 'package.json'), JSON.stringify({ name, pi: { extensions: ['./src/index.ts'] } }));
+    await writeFile(join(path, 'src/index.ts'), '');
+  }
+  await writeFile(join(dirs.config, 'settings.json'), JSON.stringify({ packages: [bridge, other] }));
+  const first = await id();
+  await writeFile(join(other, 'src/index.ts'), 'changed');
+  assert.equal(await id(), first);
+  await writeFile(join(bridge, 'src/index.ts'), 'changed');
+  assert.notEqual(await id(), first);
 });
 
 test('a problem that the running host has does not stop a reload, and a new one does', () => {

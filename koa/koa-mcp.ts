@@ -5,7 +5,8 @@ import { defineExtension, defineTool, hook, ToolTask, type Extension, type ToolH
 import { CODEMODE_TOOL_NAME } from '@earendil-works/pi-durable/codemode';
 import { createToolSearchTool, TOOL_SEARCH_TOOL_NAME } from '@earendil-works/pi-durable/tool-search';
 import { createMcpToolName, isMcpInputSchemaDeclarable, mcpNamespace, mcpServerSummary, type Tool } from '@earendil-works/pi-mcp';
-import type { Command, Dialogs, LoadMcp, Problem } from './koa-contract.ts';
+import type { Command, Ui } from './extension/index.ts';
+import type { LoadMcp, Problem } from './koa-contract.ts';
 import { loadSdk, type McpLibrary, type McpToolDefinition } from './koa-sdk.ts';
 import { errorText } from './text.ts';
 
@@ -13,7 +14,6 @@ type Connection = InstanceType<McpLibrary['McpServerConnection']>;
 type Entry = Connection['entry'];
 type Exposure = ReturnType<McpLibrary['getMcpToolExposure']>;
 type Listing = { tools: Tool[]; hasResources: boolean; instructions?: string };
-type StartServers = (tool: string, signal?: AbortSignal) => Promise<void>;
 type Server = {
   entry: Entry; namespace: string; file: string; connection: Connection; uses: number;
   listing?: Listing; attempt?: Promise<void>; failure?: { at: number; message: string }; idle?: NodeJS.Timeout; closing?: Promise<void>;
@@ -56,7 +56,7 @@ function readListing(file: string): Listing | undefined {
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; }
 }
 
-export async function loadMcp({ dirs, cwd, trusted, plugins }: Parameters<LoadMcp>[0],
+export async function loadMcp({ dirs, cwd, trusted, models }: Parameters<LoadMcp>[0],
   { openUrl, idleMs = 600_000, connectMs = 60_000, startMs = 10_000 }: { openUrl?(url: string): void; idleMs?: number; connectMs?: number; startMs?: number } = {}): ReturnType<LoadMcp> {
   const library = await (await loadSdk()).mcp();
   const config = library.loadMcpConfig({ agentDir: dirs.config, cwd, projectTrusted: trusted });
@@ -70,12 +70,11 @@ export async function loadMcp({ dirs, cwd, trusted, plugins }: Parameters<LoadMc
   const listeners = new Set<(extension: Extension) => void>();
   const lifetime = new AbortController();
   const closes: Promise<unknown>[] = [];
-  let overridden: string[] = [];
 
   function connectionOf(entry: Entry): Connection {
     return new library.McpServerConnection({
       entry, cwd, credentials, log, createTransport: library.createDefaultTransport,
-      providerToken: async provider => (await plugins.models.getAuth(provider).catch(() => undefined))?.auth.apiKey,
+      providerToken: async provider => (await models.getAuth(provider).catch(() => undefined))?.auth.apiKey,
       onTools: connection => {
         const server = servers.find(server => server.connection === connection);
         if (!server) return;
@@ -171,13 +170,6 @@ export async function loadMcp({ dirs, cwd, trusted, plugins }: Parameters<LoadMc
 
   const unlistedOf = (tool: string) => servers.filter(server => enabled(server) && !server.listing && tool.startsWith(`${server.namespace}__`));
 
-  const startServers: StartServers = async (tool, signal) => {
-    const waiting = unlistedOf(tool);
-    if (!waiting.length) return;
-    const late = AbortSignal.timeout(connectMs);
-    await abortable(Promise.all(waiting.map(list)), signal ? AbortSignal.any([signal, late]) : late).catch(error => { if (!late.aborted || signal?.aborted) throw error; });
-  };
-
   function resourceTools(): ToolRegistration[] {
     const reached = new Set(withResources().map(exposureOf));
     const exposure = (['direct', 'codemode', 'deferred'] as const).find(exposure => reached.has(exposure));
@@ -227,8 +219,8 @@ export async function loadMcp({ dirs, cwd, trusted, plugins }: Parameters<LoadMc
 
   const publish = (server: Server) => emit(serverExtension(server), sharedExtension());
 
-  async function start(started: readonly Server[]): Promise<void> {
-    const direct = started.filter(server => enabled(server) && !server.listing && exposures(server).has('direct'));
+  async function start(): Promise<void> {
+    const direct = servers.filter(server => enabled(server) && !server.listing && exposures(server).has('direct'));
     if (!direct.length) return;
     const listed = Promise.all(direct.map(async server => {
       await list(server);
@@ -243,30 +235,7 @@ export async function loadMcp({ dirs, cwd, trusted, plugins }: Parameters<LoadMc
     closes.push(Promise.all([server.closing, server.connection.close()]));
   }
 
-  function register(): Server[] {
-    const registered = plugins.mcpServers.list();
-    const configured = (name: string) => config.servers.find(entry => mcpNamespace(entry.name) === mcpNamespace(name));
-    overridden = registered.flatMap(({ name, extensionPath }) => {
-      const entry = configured(name);
-      return entry ? [`"${name}" registered by ${extensionPath} is overridden by "${entry.name}" in ${entry.source}`] : [];
-    });
-    const entries = registered.filter(({ name }) => !configured(name)).map(({ name, config, extensionPath }): Entry => ({ name, config, source: extensionPath, scope: 'extension' }));
-    const same = (a: Entry, b: Entry) => a.name === b.name && JSON.stringify(a.config) === JSON.stringify(b.config);
-    const removed = servers.filter(server => server.entry.scope === 'extension' && !entries.some(entry => same(entry, server.entry)));
-    const added = entries.filter(entry => !servers.some(server => same(entry, server.entry))).map(serverOf);
-    servers = [...servers.filter(server => !removed.includes(server)), ...added];
-    for (const server of removed) {
-      end(server);
-      emit(defineExtension({ name: server.namespace }));
-    }
-    emit(...added.filter(enabled).map(serverExtension), sharedExtension());
-    return added;
-  }
-
-  register();
-  const unsubscribe = plugins.mcpServers.onChange(() => { void start(register()); });
-  const offCall = plugins.mcpServers.onCall(startServers);
-  await start(servers);
+  await start();
 
   function stateOf(server: Server): string {
     const { state, tools } = server.connection;
@@ -282,13 +251,13 @@ export async function loadMcp({ dirs, cwd, trusted, plugins }: Parameters<LoadMc
       const { error, state } = server.connection;
       return `${server.entry.name}: ${stateOf(server)} (${exposureOf(server)})${error && state !== 'connected' ? `\n    ${error.replaceAll('\n', '\n    ')}` : ''}`;
     });
-    lines.push(...config.errors.map(error => `config error: ${error}`), ...overridden.map(line => `overridden: ${line}`));
+    lines.push(...config.errors.map(error => `config error: ${error}`));
     return lines.join('\n') || `No MCP servers configured. Add them to ${join(dirs.config, 'mcp.json')} or .pi/mcp.json.`;
   }
 
   const oauth = (server: Server) => enabled(server) && server.connection.oauthUrl !== undefined;
 
-  async function pick(name: string | undefined, ui: Dialogs, eligible: (server: Server) => boolean, preferred: (server: Server) => boolean, none: string): Promise<Server | undefined> {
+  async function pick(name: string | undefined, ui: Ui, eligible: (server: Server) => boolean, preferred: (server: Server) => boolean, none: string): Promise<Server | undefined> {
     if (name) {
       const server = servers.find(server => server.entry.name === name);
       if (server && eligible(server)) return server;
@@ -303,7 +272,7 @@ export async function loadMcp({ dirs, cwd, trusted, plugins }: Parameters<LoadMc
     return candidates.find(server => server.entry.name === choice);
   }
 
-  const login = (server: Server, ui: Dialogs) => hold(server, lifetime.signal, async connection => {
+  const login = (server: Server, ui: Ui) => hold(server, lifetime.signal, async connection => {
     const { name } = server.entry, serverUrl = connection.oauthUrl;
     if (!serverUrl) return;
     // The refused connection gives the challenge, which names the scope and the authorization server.
@@ -388,8 +357,6 @@ export async function loadMcp({ dirs, cwd, trusted, plugins }: Parameters<LoadMc
     async close() {
       const open = servers;
       servers = [];
-      unsubscribe();
-      offCall();
       lifetime.abort();
       open.forEach(end);
       await Promise.all(closes);

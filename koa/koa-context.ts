@@ -24,21 +24,21 @@ export async function askTrust({ dirs, cwd, ui }: { dirs: Dirs; cwd: string; ui:
   const store = new (await loadSdk()).pi.ProjectTrustStore(dirs.config);
   // The outermost one that waits for a decision, which then counts for the ones below it.
   const directory = projectExtensions(cwd).find(({ directory }) => store.get(directory) === null)?.directory ?? cwd;
-  const answer = await ui.select(`Trust this project?\n${directory}\n\nWith your trust, koa runs the code in .koa/extensions and .pi/extensions, and loads the settings, MCP servers, skills and prompts of .pi and .agents/skills.`, [TRUST, NO_TRUST]);
+  const answer = await ui.select(`Trust this project?\n${directory}\n\nWith your trust, koa runs the code in .koa/extensions and loads the settings, packages, MCP servers, skills and prompts of .pi and .agents/skills.`, [TRUST, NO_TRUST]);
   if (answer === undefined) return;
   const trusted = answer === TRUST;
   store.set(directory, trusted);
   ui.notify(`koa ${trusted ? 'trusts' : 'does not trust'} ${directory}. Run /reload to use this decision.`, 'info');
 }
 
-export async function loadContext({ dirs, cwd, trusted, skillPaths, promptPaths = [] }: Parameters<LoadContext>[0]): ReturnType<LoadContext> {
+export async function loadContext({ dirs, cwd, trusted, skillPaths }: Parameters<LoadContext>[0]): ReturnType<LoadContext> {
   const sdk = await loadSdk(), { pi } = sdk, settings = sdk.settings({ dirs, cwd, trusted }), problems: Problem[] = [];
   // DefaultResourceLoader installs missing packages. It gets settings without packages, and the paths of the installed ones.
   const found = await new pi.DefaultPackageManager({ cwd, agentDir: dirs.config, settingsManager: settings }).resolve(async () => 'skip');
   const paths = (resources: { path: string; enabled: boolean }[]) => resources.flatMap(({ path, enabled }) => enabled ? [path] : []);
   const loader = new pi.DefaultResourceLoader({
     cwd, agentDir: dirs.config, settingsManager: pi.SettingsManager.inMemory({}, { projectTrusted: trusted }), noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
-    additionalSkillPaths: [...paths(found.skills), ...skillPaths], additionalPromptTemplatePaths: [...paths(found.prompts), ...promptPaths],
+    additionalSkillPaths: [...paths(found.skills), ...skillPaths], additionalPromptTemplatePaths: paths(found.prompts),
   });
   await loader.reload();
   const { skills, diagnostics } = loader.getSkills(), { prompts: templates, diagnostics: promptDiagnostics } = loader.getPrompts();

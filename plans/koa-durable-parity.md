@@ -36,7 +36,7 @@ tests are in `koa/`; `.test.ts` is left out.
 | --- | --- | --- | --- | --- |
 | Ownership, 29 | `koa-main.ts` (kd-program), `koa-agents.ts` (kd-tree), `koa-session.ts` (durable-session), `koa-supervise.ts` (durable-core) | `koa-shared`, `koa-tree` | changed | run |
 | Startup and the SDK boundary, 78 | `koa-main.ts`, `koa-sdk.ts` (durable-ext) | `koa-program-lifecycle`, `koa-program-restore`; `koa-sdk` | changed | restore, sdk: owner; lifecycle: name |
-| Binding and readiness, 139 | `koa-agents.ts` `openAgent()`, `koa-extensions.ts`, `koa-context.ts` (durable-ext) | `koa-program-session`, `koa-program-agents`; `koa-extensions`, `koa-context` | changed | name; ext: owner |
+| Binding and readiness, 139 | `koa-agents.ts` `openAgent()`, `koa-plugins.ts`, `koa-context.ts` (durable-ext) | `koa-program-session`, `koa-program-agents`; `koa-plugins`, `koa-bridge`, `koa-context` | changed | name; ext: owner |
 | Session changes, 190 | `koa-agents.ts` `replace()`, `page/sessions.tsx` | `koa-tree-host`, `koa-program-host`, `koa-program-session`, `koa-tree-wait`, `koa-tree-failed`, `koa-dom`, `koa-sessions` | same | tree, program: run; dom: name |
 | Reload, restart and failure, 237 | `koa-generation.ts` (durable-core), `koa-reload.ts`, `koa-main.ts` `moveTree()`, `koa-agents.ts` `drain()`, `close()` | `koa-generation`, `koa-reload`, `koa-tree`, `koa-tree-wait`, `koa-program-reload` | changed | run, scene; program: name |
 
@@ -63,7 +63,7 @@ tests are in `koa/`; `.test.ts` is left out.
 | Completion and editors, 2356 | `koa-complete.ts`, `koa-shell.ts`, `koa-editor.ts`, `koa-float.ts` | `koa-complete`, `koa-shell`, `koa-editor`, `koa-program-editor` | same, and new: the arguments of a command complete | run |
 | Images, attachments and previews, 2462 | `koa-image.ts`, `koa-attach.ts`, `koa-file.ts`, `koa-path-preview.ts` | `koa-image`, `koa-attach`, `koa-path-preview` | changed: the place of the uploads | run |
 | Job views, 2519 | `koa-job-view.ts`, `koa-job-log.ts`, `page/job-output.ts` | `koa-job-log`, `koa-job-output`; `koa-job-view`, `koa-program-job-view` | same | log, output: run; view: owner |
-| Reply annotations, 2544 | `koa-extensions.ts` `annotate()`, `koa-view.ts`, `page/annotations.ts` | `koa-program-annotations`, `koa-transcript` | same | owner |
+| Reply annotations, 2544 | `koa-session.ts` `annotate()`, `koa-view.ts`, `page/annotations.ts` | `koa-program-annotations`, `koa-transcript` | same | owner |
 
 ### Topics
 
@@ -155,9 +155,10 @@ decisions. They do not stop the trial.
     tool call that runs again sends the same message, not a second one. A
     peer with a new session file starts again with
     `--session FILE`; one with an old pi file uses `koa`.
-16. **An extension** cannot change a finished message (`message_end`) or the
-    cut of a compaction. Reason: decision 22. These parts are not in the
-    decisions yet and belong there:
+16. **An extension of pi does not run any more,** except
+    pi-claude-bridge (`plans/koa-extensions.md`). Before that decision, an
+    extension could not change a finished message or the cut of a
+    compaction, and these parts had limits:
     - `agent_before_settle` gives no `context_edit` and no compaction draft;
     - `newSession({ setup })` gets no `SessionManager` of pi;
     - `ctx.reload()` moves the whole pane, so code after the call may not run;
@@ -201,9 +202,8 @@ decisions. They do not stop the trial.
     spawned or resumed the subagent gets the reason. A new or forked subagent
     leaves no row and no file, and a resumed one stays as it was.
     Tests: `koa-tree-failed`, `koa-agent-refused`.
-22. **A prompt that a plugin queues with `pi.sendUserMessage()` is a row in the
-    queue of the page,** and the user can remove it. Today the queue has only
-    the prompts of the page.
+22. No longer true: it was about the prompts that an extension of pi
+    queued.
 23. **The time of a chat that has only a job is the time of the `koa.job`
     entry,** not the start of the command. For a command that moved to a job
     this is up to about a minute later.
@@ -264,6 +264,8 @@ decisions. They do not stop the trial.
 ## Gone, with the reason
 
 - **`/export`.** User decision 11.
+- **Extensions of pi,** with `/llama`, virtual models and MCP servers that an
+  extension registers. User decision (`plans/koa-extensions.md`, section 7).
 - **Navigation in the session tree by an extension**, `navigateTree`. A
   session has no branches (decision 22). koa never sends the events
   `session_before_tree` and `session_tree`, and gives no notice about them.
