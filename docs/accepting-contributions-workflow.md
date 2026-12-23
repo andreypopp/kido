@@ -29,7 +29,7 @@ They can run in parallel.
    Require a severity (`P1`, `P2` or `nit`) and `file:line` for each finding.
 
 3. Run `make checks` (`scripts/checks.sh`) in the PR's worktree. It
-   selects checks for the changed paths (`AGENTS.md`, "Which verification").
+   selects checks for the changed paths (test-rules.md, "Which verification").
    CI still runs full `make verify` on the PR.
    Rerun each failing test on main.
    Separate failures that the PR causes from pre-existing failures.

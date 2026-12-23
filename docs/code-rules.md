@@ -1,9 +1,8 @@
 # Code rules
 
 The rules that a change can break, even if the change looks correct.
-Read this file before you design, write or review code. AGENTS.md
-holds the rules of the areas ("The server", "Proved modules"), of the
-tests and of the work of the agents.
+Read this file before you design, write or review code.
+[test-rules.md](test-rules.md) holds the rules of the tests.
 
 ## All languages
 
@@ -262,3 +261,83 @@ Conventions:
 
 **koa.** Follow [design-koa.md](design-koa.md) for the
 harness boundary, page, extension, subagents and jobs.
+
+## The server
+
+A server is its state directory, and `--server DIR` is one option of
+the whole command line (docs/design-ko.md, "Lifecycle and the command
+line"). Inside a pane, every `ko` command but the terminal client
+sends `$KO_PANE` and `$KO_PANE_TOKEN` as the `Ko-Pane` and
+`Ko-Pane-Token` headers to the pane's own server only, and a request
+without them is the user (docs/protocol.md, section 1). ko has no
+caller otherwise: `POST /panes` takes its parent in the body.
+
+Read the doc of an area before you change it. The rules that a change
+breaks most easily:
+
+- **Runtimes** (docs/design-runtimes.md). A connection's `Origin`
+  comes from the listener that accepted it. On a runtime connection
+  the user does not exist: every request acts as a live pane of that
+  runtime, with its token, and a route that the runtime gate does not
+  name is refused. A visit (`ko run`) is a connection; its end is the
+  end of that connection, never a message or a process name. The
+  visit's token dies with the visit; the pane's own token acts only
+  on the host socket. A pane token never appears in an argv. An exec
+  session's command gets no caller or server environment. The server
+  signals only a child that it spawned. In a runtime, `ko enter
+  --page` does not `exec`. The `command` kind is test-only. The
+  container and podman kinds stop and delete only the container
+  `ko-<tag>` that they created, never a `from.container`; their
+  cleanup children never get `SIGTERM`; ko never removes a runtime's
+  `io/`. The podman kind runs only on Linux.
+- **Native agent status** (docs/design-program-status.md, "Sources"
+  and "The record set"). Only OSC 7501 root apps `koa`, `pi` and
+  `claude-code` identify agent panes, and only while the foreground
+  that reported the root is still the foreground. `Kind::is_agent` is
+  the one test of an agent pane; `ko prompt` and its routes use it
+  with the pane's death, and never fall back to the caller or the
+  focused pane. Pane variables supply identity, never detection:
+  `koa.session`, `koa.name` and `koa.activity` are trusted only while
+  the pane has a root with `app=koa`, `ssh.dest` and `ssh.args` only
+  while the foreground is `ssh`. Only `ko_client`'s `Model::place`
+  reads `koa.runtime`, under the same rule; nothing reads the generic
+  `ko.runtime` (docs/design-runtimes.md, "Clients").
+- **Panes and the sweep** (docs/design.md, "Who is authoritative for
+  what" and "Window lifecycle"). The row is the whole record: ko
+  keeps nothing after a pane goes, and ko has no runs. The sweep
+  reads the pane rows, never a process or pi evidence. Every removal
+  takes the pane's descendants in the same change; the server owns
+  that cascade. A helper pane that a program creates over itself gets
+  the program's pane as its immutable `parent`, and `close: on_exit`
+  only when the program reads its dead screen, such as koa's
+  Control-G editor float. The parent edge decides only a child's
+  lifetime, not its place.
+- **Messages** (docs/protocol.md, section 7, "Messages"). A message
+  is enqueued once for each `(pane, id)`; a repeat answers from the
+  original. The queue drops with its pane, and nothing tells its
+  senders. The server never reads a message's kind or text.
+- **Shell integrations** (docs/design.md, "Priming a local shell").
+  Keep the two encodings, of the command line and of the OSC 7
+  report, as that section gives them. `share/ko/zsh/integration.zsh`
+  must not name a local `status`; the local is called `ret`.
+
+## Proved modules
+
+Verus is ko's one specification ("Verus" under "Rust").
+
+**The ring indices are sequentially consistent.** The ring header's
+loads and stores are `SeqCst`: under acquire/release a wakeup is
+lost, and the proof assumes the one interleaving that only `seq_cst`
+gives. Lint refuses any other `Ordering` in `ko_pane`, `ko_pane_wire`
+and `ko_server`, except in the loom model (docs/verification.md,
+"loom").
+
+## Approval
+
+- **Approval for new unsafe code and new routes.** Before an
+  implementer writes a new `unsafe` block, `unsafe fn`, `unsafe impl`
+  or `unsafe extern`, or adds a route to the `routes!` block, the
+  manager sends its shape and its reason to the top-level session and
+  waits for approval. The top-level session reviews it and asks the
+  user when it is not sure. Moving or narrowing existing unsafe code
+  needs no approval.

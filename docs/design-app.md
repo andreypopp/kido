@@ -5101,7 +5101,7 @@ race on `Packages/KoClientKit/build/ko_client.xcframework`.
 Test steps print one line per test case. Every build or test run that can
 take more than 10 s runs under `quiet-limit 60`, which stops it after 60 s
 without output. The cold GhosttyKit build uses `quiet-limit 600`; build it
-and ko first, as AGENTS.md requires.
+and ko first, as agent-workflow.md requires.
 
 `make tsan` and `make asan` build Debug with ReleaseSafe GhosttyKit into
 `build/xcode.noindex/derived-{tsan,asan}`. ASan defaults to `use_sigaltstack=0` because Zig
@@ -5127,7 +5127,7 @@ and free to stderr with its timing.
 
 ### Test speed
 
-The test-speed rules in AGENTS.md ("Tests") apply to the app's tests.
+The test-speed rules in test-rules.md apply to the app's tests.
 Each visual target runs one `xcodebuild test`, which builds the app, and then
 `app/scripts/quit-check.py`:
 
@@ -5144,7 +5144,7 @@ window that is the check. A `fix` test is known debt: a test change can make it
 fast. A name whose class or test does not exist in `app/VisualTests/*.swift`
 stops the target before `xcodebuild` runs.
 
-AGENTS.md ("Verify what you touched; CI runs the whole" and "Which
+test-rules.md ("Verify what you touched; CI runs the whole" and "Which
 verification") gives which tests an implementer and a manager run, and
 when. An implementer works on a slow test only when the manager reports
 that it fails.

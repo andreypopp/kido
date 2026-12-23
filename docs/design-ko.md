@@ -564,7 +564,7 @@ The ring is one anonymous shared mapping for each pane (1 MiB;
 `ko_sys/src/mapping.rs`: `memfd_create` with seals on Linux,
 `shm_open` with an immediate unlink on macOS), created by the
 coordinator before the spawn. Its indices are sequentially consistent
-atomics (AGENTS.md, "Proved modules"). The coordinator moves the
+atomics (code-rules.md, "Proved modules"). The coordinator moves the
 tail past data that no view can still resume from; a view whose
 unsent bytes passed the threshold gets a snapshot anyway, so it never
 holds the writer. No pending write ever references the ring: a partial

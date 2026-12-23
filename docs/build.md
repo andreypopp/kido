@@ -438,7 +438,7 @@ fork pin bumps carry risk", gives the risk.
 ## Worktrees
 
 Each unit of work has its own worktree `~/Workspace/kido-<unit>`
-(AGENTS.md, "Worktrees"), which the top-level session creates with
+(agent-workflow.md, "Worktrees"), which the top-level session creates with
 `git worktree add --detach ~/Workspace/kido-<unit> <base>`.
 `.pi/extensions/no-git-writes/policy.ts` permits `git worktree add
 --detach` only to an absolute path there or under `/tmp`. For a unit
