@@ -114,7 +114,11 @@ export type ResolveTrust = (plan: { agentDir: string; cwd: string; granted?: str
 export type Problem = { path: string; message: string };
 export type Dialogs = Pick<ExtensionUIContext, 'select' | 'input' | 'confirm' | 'editor' | 'notify' | 'setStatus' | 'setEditorText'>;
 export type Command = { name: string; description: string; complete?(prefix: string): Promise<{ value: string; label: string; description?: string }[]>; run(args: string, ui: Dialogs): Promise<void> };
-export type Installed = { readonly extensions: readonly Extension[]; onExtension(listener: (extension: Extension) => void): () => void };   // a changed extension: install it again, by its name
+export type Installed = {
+  readonly extensions: readonly Extension[];
+  onExtension(listener: (extension: Extension) => void): () => void;   // a changed extension: install it again, by its name
+  readonly codemode?: boolean;                          // MCP: a server needs code mode and mcp.json does not forbid it; read it again after onExtension
+};
 export type Plugins = {
   readonly models: ModelRuntime; readonly problems: readonly Problem[];
   readonly memory: Memory | undefined;                  // the default export that a package names in "koa": { "extensions": [...] }
