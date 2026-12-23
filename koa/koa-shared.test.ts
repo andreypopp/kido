@@ -148,6 +148,47 @@ test('each root can select a model from an extension that registers once per pro
   }
 });
 
+test('two panes of one host share the module of a native extension, and each has its own koa', { timeout: 15000 }, async t => {
+  const topic = newTopicId();
+  const use = (when: string) => [{ when, tools: [{ name: 'who', args: {} }] }, { when, tools: [postTool(topic, 'done')] }, { when, text: '' }];
+  const fx = await sharedFixture(t, [...use('ask one'), ...use('ask two'), ...use('again two')], 2, async (dir, config) => {
+    await mkdir(join(config, 'extensions'), { recursive: true });
+    await writeFile(join(config, 'extensions/who.ts'), `import { appendFileSync } from 'node:fs';
+      import { basename, dirname } from 'node:path';
+      import { defineTool, extension, hook, obj, ToolTask } from 'koa:extension';
+      const log = (text: string) => appendFileSync(${JSON.stringify(join(dir, 'who.log'))}, text + '\\n');
+      let calls = 0;
+      log('module');
+      export default extension(koa => {
+        const name = basename(dirname(koa.cwd));
+        log('create ' + name);
+        return {
+          tools: [defineTool({ name: 'who', description: '', parameters: obj({}), replay: 'safe', execute: async () => ({ output: [{ type: 'text', text: 'I am ' + name + ', call ' + ++calls }] }) })],
+          hooks: [hook(ToolTask, { beforeTool: () => { log('hook ' + name); } })],
+          close: async () => { log('close ' + name); },
+        };
+      });`);
+    return {};
+  });
+  const log = async () => (await readFile(join(fx.dir, 'who.log'), 'utf8')).trim().split('\n');
+  const one = await fx.attach(1, { topic }), two = await fx.attach(2, { topic });
+  assert.deepEqual(await log(), ['module', 'create tree-1', 'create tree-2']);
+  const ask = async (tree: typeof one, text: string) => {
+    const before = fx.provider.requests.length;
+    assert.equal((await tree.call('prompt', prompt(text))).status, 200);
+    await pollUntil(() => fx.provider.requests.length === before + 3 && !tree.state.records.findLast(ofType('state', () => true))?.turn, 5000, text);
+    return fx.provider.requests[before + 1]?.body.messages.at(-1)?.content;
+  };
+  assert.equal(await ask(one, 'ask one'), 'I am tree-1, call 1');
+  assert.equal(await ask(two, 'ask two'), 'I am tree-2, call 2');
+  one.close();
+  await one.closed;
+  await pollUntil(async () => (await log()).includes('close tree-1'), 5000, 'the close of the first pane');
+  assert.equal(await ask(two, 'again two'), 'I am tree-2, call 3');
+  assert.deepEqual((await log()).slice(3), ['hook tree-1', 'hook tree-1', 'hook tree-2', 'hook tree-2', 'close tree-1', 'hook tree-2', 'hook tree-2']);
+  assert.deepEqual(fx.provider.violations, []);
+});
+
 test('a login in one pane gives a model to each session of the host that has none', { timeout: 15000 }, async t => {
   const topics = [newTopicId(), newTopicId()];
   const fx = await sharedFixture(t, ['first', 'second'].flatMap((when, i) => [{ when, tools: [postTool(topics[i], `answer to ${when}`)] }, { when, text: '' }]), 2, async (_dir, config) => {

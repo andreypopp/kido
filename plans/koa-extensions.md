@@ -1,11 +1,11 @@
 # koa: native extensions
 
-Status: approved (2026-12-23). Section 1 and unit A
-(sections 2 to 4 and 8) are built; `docs/design-koa.md` has them. It builds on
-`plans/koa-config-dirs.md`, in its approved version (`Dirs`, CONFIG,
-STATE, `koa-durable install`). "(user)" marks the user's own decisions.
-`[V]` marks what a run in `/tmp` showed. All other facts come from the
-code.
+Status: approved (2026-12-23). Section 1 and unit A (sections 2 to 4 and 8)
+are built, and so is unit C1 (section 6); `docs/design-koa.md` has them. It
+builds on `plans/koa-config-dirs.md`, in its approved version (`Dirs`,
+CONFIG, STATE, `koa-durable install`). "(user)" marks the user's own
+decisions. `[V]` marks what a run in `/tmp` showed. All other facts come
+from the code.
 
 - New extensions are native extensions of pi-durable (user).
 - The memory (pi-observational-memory) is part of koa's build. Nobody
@@ -351,7 +351,7 @@ approves, and a new pin.
 | --- | --- |
 | `pi-fetch.ts` (470 lines, one tool) | Port to CONFIG`/extensions/web-fetch.ts`: `defineTool`, `koa.models`, `koa.settings('fetch')`. `replay: 'safe'`. |
 | `pi-web-search.ts` (1183 lines, a tool and a login) | Port to CONFIG`/extensions/web-search.ts`. The login of Yep goes into `providers`, its key comes from `koa.secret`. `replay: 'safe'`. |
-| `pi-infer-questions` (the user's package) | A second entry, `"koa"`, with only `annotate`. The native addon and the pi entry stay. New: koa calls `annotate` for each text of a finished reply and stores the result, so the entry needs no events. |
+| `pi-infer-questions` (the user's package) | A second entry, `"koa"`, with `annotate` and the guidelines for questions. The native addon and the pi entry stay. New: koa calls `annotate` for each text of a finished reply of a subagent and stores the result, so the entry needs no events. |
 | `pi-idle-compact.ts`, `pi-minimalist.ts` | Nothing. koa skips them today; the skip list goes away with the adapter. |
 | `.pi/extensions/no-git-writes` | See section 4. |
 
@@ -418,7 +418,7 @@ Sizes are estimates of changed lines, without the lockfile.
 | --- | --- | --- | --- |
 | 1 (built) | Section 1: the bundled memory. | 100 | a source that names it is skipped with a notice; the switch; `koa/testdata/packages-probe.ts` loads it from an installed tree |
 | A (built) | Sections 2 to 4 and 8: the form, the loader for CONFIG`/extensions`, packages and `.koa/extensions`, trust, the guard, the skill. The adapter loads only the bridge and a project's `.pi/extensions`. | 700 | the three examples; two agents with one module; a refused name; a failed import; a missing `replay`; `.koa` without trust; state after a restart and a fork; a guard that throws |
-| C1 | Section 6: the two web tools and `pi-infer-questions`, and `annotate` in koa. | 300, and the copied code | each tool on the faux provider; annotations of a post and of a reply |
+| C1 (built) | Section 6: the two web tools and `pi-infer-questions`, and `annotate` in koa. | 300, and the copied code | each tool on the faux provider; annotations of a post and of a reply |
 | B | Section 5, the bridge host, and section 7, the deletion of the adapter. | −2300 | the bridge's events, session id and run signal; an unknown member and an unknown event give a notice, and the models stay; TypeScript below `node_modules` loads; `koa/scripts/durable-check.ts` with real models |
 | C2 | Section 5: the memory in the new form. | 100 | a compaction with the memory |
 

@@ -6,7 +6,7 @@ import { chmod, cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises
 import { setTimeout } from 'node:timers/promises';
 import { dirname, join } from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
-import { defineTool, extension, hook, obj, section, ToolTask } from './extension/index.ts';
+import { defineTool, extension, hook, obj, section, ToolTask, type JsonValue } from './extension/index.ts';
 import type { Agent } from './koa-agents.ts';
 import { askTrust } from './koa-context.ts';
 import type { Dialogs } from './koa-contract.ts';
@@ -64,7 +64,7 @@ async function hosted(t: TestContext, files: Record<string, string>, settings: o
 
 test('a module loads once for a host, and each agent has its own koa', async t => {
   const f = await hosted(t, { 'CONFIG/extensions/one.ts': `${code(`{
-    tools: [${tool('who')}],
+    tools: [${tool('who', "replay: 'safe', promptSnippet: 'Say who you are', promptGuidelines: ['Call who first.'], ")}],
     commands: [{ name: 'who', description: 'Who', run: async (args, ui) => { calls++; ui.notify(args + koa.id + calls); } }],
     hooks: [hook(ToolTask, { beforeTool({ name }) { if (name === 'who') log.push('hook ' + (koa.parent ? 'kid' : 'root')); } })],
     close: async () => { log.push('close ' + koa.id); await koa.append('one.end', 1); },
@@ -73,6 +73,7 @@ test('a module loads once for a host, and each agent has its own koa', async t =
   assert.equal(await say(tree.root, 'use who'), 'who of root');
   assert.equal(await say(kid, 'use who'), 'who of kid');
   assert.deepEqual(log, ['module', 'hook root', 'hook kid']);
+  for (const agent of [tree.root, kid]) assert.match(JSON.stringify(open(agent).systemPrompt()), /- who: Say who you are[^]*- Call who first\./);
   for (const [index, agent] of [tree.root, kid].entries()) {
     const said: string[] = [];
     await agent.commands.find(({ name }) => name === 'who')?.run('I am ', { ...agent.view.hooks.ui, notify: text => { said.push(text); } });
@@ -407,4 +408,50 @@ for (const kind of ['hook', 'section', 'safe tool', 'unsafe tool'] as const) tes
   await closed;
   await eventually(() => seen.length >= 2, 'the second request');
   assert.deepEqual(seen.map(text => text.replace(/<\/?mine>|\s*\n\s*/g, '')), [kind === 'unsafe tool' ? 'a part' : 'all', 'all']);
+});
+
+test('koa stores the annotations of each text of the finished reply of a subagent, and asks for no text of a root but its posts', async t => {
+  const reply = fauxAssistantMessage([{ type: 'thinking', thinking: 'Hm.' }, { type: 'text', text: '\u{1F9ED} First? ' }, { type: 'text', text: 'No question.' }, { type: 'text', text: 'broken' }, { type: 'text', text: 'Last?' }]);
+  const f = await treeFixture(t, { answer: ({ text, role }) => {
+    if (role === 'toolResult') return text.startsWith('Posted') ? 'the root ends?' : 'done?';
+    if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', task: 'the task' });
+    if (text === 'post') return call('post_message', { topic: 'Work', message: 'A post?' });
+    return text.includes('the task') ? fauxAssistantMessage([{ type: 'text', text: 'Before a call?' }, fauxToolCall('ls', {})], { stopReason: 'toolUse' }) : text === 'more' ? reply : 'late?';
+  } });
+  const asked: string[] = [], errors: string[] = [], late = Promise.withResolvers<JsonValue[]>(), faux = f.kit.loadPlugins;
+  const source = extension(koa => ({ annotate: async text => {
+    asked.push(`${koa.parent ? 'kid' : 'root'}: ${text}`);
+    if (text === 'broken') throw Error('no analysis');
+    return text === 'late?' ? late.promise : text.endsWith('?') || text.endsWith('? ') ? [{ type: 'question', kind: 'open', range: [0, 2], options: [] }] : [];
+  } }));
+  f.kit.loadPlugins = async plan => ({ ...await faux(plan), native: [{ name: 'file:one', path: '', guards: false, extension: source }] });
+  const { tree } = await f.start({ type: 'new' }), run = async (agent: Agent, text: string) => { await open(agent).submit(prompt(randomUUID(), text)); await eventually(() => !open(agent).working, text); };
+  await run(tree.root, 'go');
+  await eventually(() => children(tree).some(kid => !open(kid).working), 'the child');
+  const [kid] = children(tree), stored = async (agent: Agent, type = 'reply-annotations') => (await open(agent).store.since(0)).flatMap(entry => entry.type === 'custom' && entry.customType === type ? [entry.data] : []);
+  await eventually(async () => (await stored(kid)).length === 1, 'the first reply');
+  t.mock.method(process.stderr, 'write', (text: string) => { errors.push(text); return true; });
+  await run(kid, 'more');
+  await eventually(async () => (await stored(kid)).length === 3, 'the annotations');
+  t.mock.restoreAll();
+  const at = (await open(kid).store.since(0)).findLast(entry => entry.type === 'message' && entry.message.role === 'assistant'), time = at?.type === 'message' ? at.message.timestamp : 0;
+  const annotations = [{ type: 'question', kind: 'open', range: [0, 2], options: [] }];
+  assert.deepEqual((await stored(kid)).slice(1), [{ reply: { at: time, block: 1, length: 9 }, annotations }, { reply: { at: time, block: 4, length: 5 }, annotations }]);
+  assert.deepEqual(errors.filter(text => text.includes('no analysis')), ['koa: no analysis\n']);
+  await run(tree.root, 'post');
+  await eventually(async () => (await stored(tree.root, 'koa.annotations')).length === 1, 'the annotations of the post');
+  assert.deepEqual([asked.filter(text => text.startsWith('root')), await stored(tree.root)], [['root: A post?'], []]);
+  assert.equal(asked.some(text => text.includes('Before a call')), false);
+  // An answer after the end of the session is dropped, and the next host does not ask again.
+  await run(kid, 'other');
+  await eventually(() => asked.includes('kid: late?'), 'the late question');
+  await tree.close('reload');
+  errors.length = 0;
+  t.mock.method(process.stderr, 'write', (text: string) => { errors.push(text); return true; });
+  late.resolve(annotations);
+  const { tree: again } = await f.start({ type: 'continue' }, { KOA_RELOAD: '1' });
+  await eventually(() => children(again).length === 1, 'the child after the reload');
+  t.mock.restoreAll();
+  assert.deepEqual(errors, []);
+  assert.deepEqual([(await stored(children(again)[0])).length, asked.filter(text => text === 'kid: late?').length], [3, 1]);
 });

@@ -28,6 +28,23 @@ test('the example of a tool gives its result to the model', async t => {
   assert.deepEqual(notices, []);
 });
 
+test('run gives what one tool gives, without the model', async () => {
+  const end = new AbortController(), tool = defineTool({ name: 'act', description: '', parameters: obj({ how: str() }), replay: 'safe', async execute({ how }, api, { abortSignal }) {
+    api.output('a part\n');
+    if (how === 'throw') throw Error('no luck');
+    if (how === 'wait') { end.abort(); await new Promise((_, failed) => { abortSignal?.throwIfAborted(); abortSignal?.addEventListener('abort', () => failed(abortSignal.reason)); }); }
+    return { output: [{ type: 'text', text: how }], details: { how } };
+  } });
+  const { run, requests, close, notices } = await openTest(extension(() => ({ tools: [tool], hooks: [hook(ToolTask, { beforeTool: ({ arguments: { how } }) => how === 'block' ? { block: 'not now' } : undefined })] })));
+  assert.deepEqual(await run('act', { how: 'well' }), { text: 'well', isError: false, details: { how: 'well' }, shown: ['a part\n'] });
+  const failures: unknown[] = [];
+  for (const how of ['throw', 'block', 'wait']) { const { text, isError, shown } = await run('act', { how }, { signal: end.signal }); failures.push([isError, /no luck|not now|was aborted/.exec(text)?.[0], text.includes('a part'), shown.length]); }
+  assert.deepEqual(failures, [[true, 'no luck', true, 1], [true, 'not now', false, 0], [true, 'was aborted', false, 1]]);
+  await assert.rejects(run('bash', {}), /The extension has no tool bash/);
+  await close();
+  assert.deepEqual([requests, notices], [[], []]);
+});
+
 test('the example of a command keeps its document after a restart, and a fork starts with the initial one', async () => {
   const first = await openTest(todo, { dialogs: ['milk', undefined] });
   await first.command('todo', 'milk');

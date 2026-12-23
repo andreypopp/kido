@@ -4,7 +4,8 @@ import type { ExtensionUIContext, ProviderConfig, SessionEntry } from '@earendil
 import type { ConversationId, Extension, ToolRegistration, Tx } from '@earendil-works/pi-durable';
 
 export * from '@earendil-works/pi-durable';
-export { arr, bool, num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+export { StringEnum } from '@earendil-works/pi-ai';
+export { arr, bool, int, num, obj, oneOf, opt, str, type Static } from '@earendil-works/pi-schema';
 export type { Api, ImageContent, JsonValue, Model, Models, ProviderConfig, SessionEntry, TextContent };
 
 export type Ui = Pick<ExtensionUIContext, 'notify' | 'select' | 'confirm' | 'input' | 'editor' | 'setEditorText'>;
@@ -36,8 +37,9 @@ export type Koa = {
   usage(): Promise<{ tokens: number | null; window: number }>;
 };
 
-type Decided = { readonly replay: 'safe' | 'unsafe' };
-export const defineTool = <P extends object, D extends JsonValue = JsonValue, C extends JsonValue = JsonValue>(tool: ToolRegistration<P, D, C> & Decided): ToolRegistration<P, D, C> & Decided => tool;
+// promptSnippet: the line of the tool in the list of the system prompt. promptGuidelines: rules in the prompt while the model has the tool.
+export type ToolFields = { readonly replay: 'safe' | 'unsafe'; readonly promptSnippet?: string; readonly promptGuidelines?: readonly string[] };
+export const defineTool = <P extends object, D extends JsonValue = JsonValue, C extends JsonValue = JsonValue>(tool: ToolRegistration<P, D, C> & ToolFields): ToolRegistration<P, D, C> & ToolFields => tool;
 
 export type Command = {
   readonly name: string;
@@ -47,7 +49,7 @@ export type Command = {
 };
 
 export type Parts = Omit<Extension, 'name' | 'tools'> & {
-  readonly tools?: readonly (ToolRegistration & Decided)[];
+  readonly tools?: readonly (ToolRegistration & ToolFields)[];
   readonly commands?: readonly Command[];
   annotate?(markdown: string): Promise<JsonValue[]>;
   close?(): Promise<void>;

@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { fauxAssistantMessage, fauxProvider, fauxToolCall, InMemoryCredentialStore, InMemoryModelsStore, type AssistantMessage, type FauxResponseFactory, type FauxResponseStep, type TranscriptContext } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, InMemoryCredentialStore, InMemoryModelsStore, type AssistantMessage, type FauxResponseFactory, type FauxResponseStep, type ToolResultMessage, type TranscriptContext } from '@earendil-works/pi-ai';
 import { ModelRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
-import { AssistantEntry, createRegistry, Harness, LiveDoc, MemoryStorage, ROOT_CONVERSATION_ID, type ConversationId, type EntryRecord, type JsonObject } from '@earendil-works/pi-durable';
+import { AssistantEntry, createRegistry, Harness, LiveDoc, MemoryStorage, ROOT_CONVERSATION_ID, ToolTask, wrapTool, type ConversationId, type EntryRecord, type JsonObject } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { CUSTOM, customDraft, isKoaType, messageDraft, object, SESSION, sessionEntry, textOf } from './entries.ts';
@@ -25,6 +25,8 @@ export type Test = {
   section(name: string): string | undefined;            // of the system prompt in the last request
   prompt(text: string): Promise<string>;                // gives the last answer
   command(name: string, args?: string): Promise<void>;
+  // Runs one tool of the extension without the model, with the hooks and limits of a call of the model. shown: the texts of api.output, which the text of an aborted call does not repeat here.
+  run(tool: string, args: JsonObject, options?: { signal?: AbortSignal }): Promise<{ text: string; isError: boolean; details: ToolResultMessage['details']; shown: string[] }>;
   entries(): Promise<SessionEntry[]>;
   reopen(): Promise<Test>;                              // as after a restart; this one is closed
   fork(): Promise<Test>;                                // the same for a fork of the session
@@ -90,6 +92,10 @@ export async function openTest(source: KoaExtension, { replies = [], parent, set
     registry.install(CodingTools);
     try { createNames(registry.snapshot(), [])(loaded); } catch (error) { await loaded.close(); throw error; }
     registry.install(loaded.extension);
+    const outputs: string[] = [];
+    registry.install({ name: 'test.run', wraps: (loaded.extension.tools ?? []).map(tool => wrapTool(tool, base => ({ ...base, execute: (args, api, context) => base.execute(args, {
+      ...api, output(chunk, skipped) { outputs.push(typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk)); api.output(chunk, skipped); },
+    }, context) }))) });
     const harness = await Harness.open(storage, {
       models, registry, env: () => new NodeExecutionEnv({ cwd }), settings: { retry: { enabled: false } }, onReport({ error }) { notices.push({ text: error instanceof Error ? error.message : String(error), level: 'error' }); },
     }, context);
@@ -133,6 +139,18 @@ export async function openTest(source: KoaExtension, { replies = [], parent, set
         const command = loaded.commands.find(command => command.name === name);
         if (!command) throw Error(`The extension has no command ${name}.`);
         await command.run(args, ui);
+      },
+      async run(name, args, { signal } = {}) {
+        if (!loaded.extension.tools?.some(tool => tool.name === name)) throw Error(`The extension has no tool ${name}.`);
+        const message = call(name, args), [made] = message.content, from = outputs.length;
+        if (made?.type !== 'toolCall') throw Error('A call has no tool.');
+        const task = await harness.commit(async tx => tx.createTask(ToolTask, { kind: 'model', assistant: (await tx.appendEntry(AssistantEntry, id, { model: [message] })).id, callId: made.id }, { ownership: { kind: 'conversation' }, conversationId: id }), context);
+        const stop = () => { void harness.abortTask(task, context); };
+        if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
+        await harness.waitForTask(task, context).finally(() => signal?.removeEventListener('abort', stop));
+        const result = (await all()).flatMap(({ model = [] }) => model).find(message => message.role === 'toolResult' && message.toolCallId === made.id);
+        if (result?.role !== 'toolResult') throw Error(`The tool ${name} gave no result.`);
+        return { text: textOf(result.content), isError: result.isError, details: result.details, shown: outputs.slice(from) };
       },
       entries: async () => (await all()).map(sessionEntry),
       async reopen() { await close(); return open(self); },

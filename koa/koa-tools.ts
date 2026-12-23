@@ -8,9 +8,10 @@ import { defineExtension, defineTool, GenerationTask, hook, section, type Agent,
 import { CODEMODE_TOOL_NAME, createCodemodeExtension, discoveryCatalog } from '@earendil-works/pi-durable/codemode';
 import { createFitImagesExtension } from '@earendil-works/pi-durable/images/fit';
 import { createEditTool, createReadTool, createWriteTool, type ImageProcessor } from '@earendil-works/pi-durable/tools';
+import type { ToolFields } from './extension/index.ts';
 import type { Dirs, LoadContext, OpenSession, Session, SessionTool } from './koa-contract.ts';
 
-export type PromptedTool = ToolRegistration & { promptSnippet?: string; promptGuidelines?: string[]; scriptsOnly?: true; defaultActive?: false };   // defaultActive false: closed until setActive() names it
+export type PromptedTool = ToolRegistration & Partial<ToolFields> & { scriptsOnly?: true; defaultActive?: false };   // defaultActive false: closed until setActive() names it
 type Definition = Pick<ToolDefinition, 'name' | 'promptSnippet' | 'promptGuidelines' | 'constrainedSampling'>;
 
 export const fromPi = <T>(file: string): Promise<T> => import(pathToFileURL(join(getPackageDir(), 'dist', file)).href);
@@ -215,7 +216,7 @@ export async function promptExtension({ settings, dirs, cwd, prompt, context, mo
       skills, promptGuidelines: prompt.guidelines, selectedTools: [...tools.map(({ name }) => name), ...hidden], hiddenTools: hidden,
       ...(prompt.sections ? { sections: prompt.sections } : {}), ...(system === undefined ? {} : { customPrompt: system }), ...(append === undefined ? {} : { appendSystemPrompt: append }),
       toolSnippets: Object.fromEntries(tools.flatMap(({ name, promptSnippet }) => promptSnippet ? [[name, promptSnippet.replace(/\s+/g, ' ').trim()]] : [])),
-      toolGuidelines: Object.fromEntries(tools.map(({ name, promptGuidelines = [] }) => [name, promptGuidelines])),
+      toolGuidelines: Object.fromEntries(tools.map(({ name, promptGuidelines = [] }) => [name, [...promptGuidelines]])),
       ...(model ? { model: { id: model.id, name: model.name, provider: model.provider } } : {}),
     };
     const { cwd: place, ...others } = buildSystemPromptSections(options);

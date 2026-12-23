@@ -1,17 +1,24 @@
 # Reply annotations
 
-A pi extension can annotate a Markdown text of the agent: it marks spans of
-the text with a type and that type's data, for example a
-question with its options. koa's page renders the annotation types it
-knows and ignores the rest. This document is the contract between a
-producer (any pi extension) and the consumer (koa). A producer reads
-this document; it imports nothing from Kido. It writes an entry for
-each text reply, and it answers the function for any other text.
-The first producer is `pi-infer-questions`.
+An extension can annotate a Markdown text of the agent: it marks spans of
+the text with a type and that type's data, for example a question with its
+options. koa's page renders the annotation types it knows and ignores the
+rest. This document is the contract between a producer and the consumer
+(koa). A producer is one of two:
+
+- **An extension of koa** has the part `annotate(markdown)`, which gives a
+  promise of the annotations of a text. koa asks for each text, makes the
+  entry and stores it. So this producer needs only "Ranges" and
+  "Annotation types".
+- **A pi extension** writes the entry for each text reply itself, and
+  answers the function for any other text.
+
+The first producer is `pi-infer-questions`, which has both.
 
 ## The entry
 
-A producer appends one custom session entry with `pi.appendEntry`:
+The entry is one custom session entry. koa stores it for its own extension,
+and a pi producer appends it with `pi.appendEntry`:
 
     customType: "reply-annotations"
     data: {

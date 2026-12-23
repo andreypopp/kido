@@ -3,6 +3,7 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import { customDraft, messageDraft, sessionEntry, ABORTED, CUSTOM, SESSION, USER } from './extension/entries.ts';
 import { clearIn } from './koa-drafts.ts';
 import type { JsonValue } from '@earendil-works/chord/json';
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { clampThinkingLevel, getSupportedThinkingLevels, type Message, type Model, type Api, type ImageContent } from '@earendil-works/pi-ai';
 import type { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
@@ -457,7 +458,21 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       else if (event.type === 'agent_settled' && goesOn()) { withheld = true; void pump().catch(error => { if (!closing) ui.notify(errorText(error), 'error'); }); }
       else {
         if (event.type === 'agent_settled') ending = false;
+        if (event.type === 'entry' && event.entry.type === 'message' && plan.parent !== undefined) annotateReply(event.entry.message);
         emit(event.type === 'entry' && event.entry.type === 'session_info' ? [event, { type: 'session_info_changed', name: event.entry.name }] : [event]);
+      }
+    };
+    const answersOf = (answers: readonly Promise<unknown[]>[]): Promise<unknown[]> => Promise.all(answers.map(answer => answer.catch((error): unknown[] => { if (!closing) process.stderr.write(`koa: ${errorText(error)}\n`); return []; }))).then(found => found.flat());
+    const annotated = (markdown: string) => native.flatMap(({ annotate }) => annotate?.(markdown) ?? []);
+    // As docs/reply-annotations.md says. The page of a root shows no controls on the text of the model, only on posts.
+    const annotateReply = (message: AgentMessage): void => {
+      if (message.role !== 'assistant' || message.stopReason !== 'stop') return;
+      for (const [block, part] of message.content.entries()) {
+        if (part.type !== 'text' || !part.text) continue;
+        const answers = annotated(part.text);
+        if (answers.length) void answersOf(answers).then(async annotations => {
+          if (annotations.length && !closing) await session.append('reply-annotations', json({ reply: { at: message.timestamp, block, length: [...part.text].length }, annotations }));
+        }).catch(error => { if (!closing) process.stderr.write(`koa: ${errorText(error)}\n`); });
       }
     };
     const waits = () => shownPause.quiet === true;
@@ -980,8 +995,8 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         void pump().catch(error => { if (!failure && !closing) ui.notify(errorText(error), 'error'); });
       },
       annotate(markdown) {
-        const answers = [plugin.annotate(markdown), ...native.map(({ annotate }) => annotate?.(markdown))].flatMap(answer => answer ?? []);
-        return answers.length ? Promise.all(answers.map(answer => answer.catch((error): unknown[] => { process.stderr.write(`koa: ${errorText(error)}\n`); return []; }))).then(found => found.flat()) : undefined;
+        const answers = [plugin.annotate(markdown) ?? [], annotated(markdown)].flat();
+        return answers.length ? answersOf(answers) : undefined;
       },
       drain: gates.drain,
       async halt() {

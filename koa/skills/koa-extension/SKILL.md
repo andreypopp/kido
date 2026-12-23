@@ -36,12 +36,11 @@ example that is nearest to the task:
   that stays in the session.
 - [examples/guard.ts](examples/guard.ts): a hook that blocks a tool call.
 
-Import from `koa:extension` only: it has `defineTool`, `defineDoc`,
-`hook`, `section`, `wrapTool`, `ToolTask`, `GenerationTask`, the schema
-functions `obj`, `str`, `num`, `bool`, `arr`, `oneOf` and `opt`, and all
-types. The types are the reference: `tsconfig.json` beside this file has
-the path of `koa:extension` in `paths`. Read that file, and do not guess a
-field.
+Import from `koa:extension` only: it has `defineTool`, `defineDoc`, `hook`,
+`section`, `wrapTool`, `ToolTask`, `GenerationTask`, the schema functions
+`obj`, `str`, `num`, `int`, `bool`, `arr`, `oneOf` and `opt`, and all types.
+The types are the reference: `tsconfig.json` beside this file has the path
+of `koa:extension` in `paths`. Read that file, and do not guess a field.
 
 ## Rules
 
@@ -90,22 +89,30 @@ field.
 - A tool gets `koa.cwd` as the working directory of the agent. The working
   directory of the process is another one.
 - Never write a key into the file. `koa.secret('NAME')` gives the key of a
-  provider that the user signed in to with `/login`, and
+  provider that the user signed in to with `/login`. It gives `undefined`
+  without a login and rejects when the login has expired.
   `koa.settings('NAME')` gives the block `NAME` of
-  `~/.config/koa/settings.json`.
+  `~/.config/koa/settings.json`, as it was when the session opened.
 
 ## A tool
 
-`execute(args, api, context)` gets checked arguments and returns
-`{ output: [{ type: 'text', text }] }`. A throw gives the model an error
-with the message. Give `context.abortSignal` to a `fetch` or a child
-process, so that Stop works. `api.output(text)` shows output while the tool
-runs. `api.executeTool(name, args, context)` calls another tool.
-The description is all that the model knows: say when to use the tool and
-what it returns, and give each parameter a `description`.
+`execute(args, api, context)` gets checked arguments and returns `{ output:
+[{ type: 'text', text }] }`. A throw gives the model an error with the
+message, after the text that `api.output` showed; for the message alone,
+return it with `isError: true`. Give `context.abortSignal` to a `fetch` or a
+child process, so that Stop works. `api.output(text)` shows output while the
+tool runs. `api.executeTool(name, args, context)` calls another tool. The
+description is all that the model knows: say when to use the tool and what
+it returns, and give each parameter a `description`. When the model needs
+more to choose it, `promptSnippet` is one line about the tool in the system
+prompt, and `promptGuidelines` are rules there, both only while the model
+has the tool. koa cuts a long result; `outputLimits` changes the limit.
 
 A schema can limit a value: `str({ minLength, maxLength, pattern })`,
-`num({ minimum, maximum })`. koa checks the arguments before `execute`.
+`num({ minimum, maximum })`. koa checks the arguments before `execute`. For
+a choice of texts use `StringEnum(['a', 'b'])`: `oneOf` writes no `type`,
+and Google's models need one. `Static<typeof schema>` is the type of the
+arguments.
 
 ## State
 
@@ -157,6 +164,11 @@ in the page of a subagent, and then `koa` is that of the subagent.
   `snapshot` gives `undefined` before the first change. Each change of the
   text goes to the model again, so put no time in it.
 - `hook(GenerationTask, { ... })` sees requests and answers of the model.
+- `annotate(markdown)` marks questions in a text of the agent, so that the
+  page shows controls to answer them.
+- **A package from npm** goes into a `package.json` beside the extension,
+  with `"type": "module"`. Run `npm install` in that directory. koa and
+  Node find it in `node_modules` there.
 - For tools that wait for days, child tasks, signals and the other hooks,
   read `README.md` of `@earendil-works/pi-durable`. `tsconfig.json` has the
   path of that package. Its links to `test/examples` lead nowhere here.
@@ -175,9 +187,10 @@ import source from './count-lines.ts';
 
 test('it counts the lines of a file', async () => {
   const one = await openTest(source, { replies: [call('count_lines', { path: import.meta.filename }), 'done'] });
+  const { text, isError } = await one.run('count_lines', { path: import.meta.filename });
+  assert.equal(isError, false);
+  assert.match(text, /^\d+ lines$/);
   assert.equal(await one.prompt('count'), 'done');
-  const result = (await one.entries()).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' ? [entry.message] : [])[0];
-  assert.equal(result?.isError, false);
   assert.deepEqual(one.notices, []);
   await one.close();
 });
@@ -190,6 +203,9 @@ test('it counts the lines of a file', async () => {
 - `parent: 'ID'` makes the agent a subagent. `settings` is the content of
   the user's `settings.json`. `dialogs` are the answers to the dialogs, in
   order; `undefined` closes one.
+- `run(tool, args, { signal })` runs one tool without the model and gives
+  `{ text, isError, details, shown }`; `shown` has the texts of
+  `api.output`.
 - `command(name, args)` runs a command. `reopen()` is a restart and
   `fork()` a fork; both close this session and give the next one. The
   replies and dialogs that are left, `requests` and `notices` go on there.
