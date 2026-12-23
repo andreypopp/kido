@@ -174,6 +174,7 @@ export function koaEditor(options: { facts: Pick<HostFacts, "env" | "pane" | "ru
       options.changed();
       return opening;
     },
+    closing: float.closing,
     busy: () => float.busy() || current !== undefined || preparing !== undefined,
     async cancel(): Promise<void> { if (preparing) preparing.cancelled = true; await float.cancel(); await opening; },
   };

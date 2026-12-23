@@ -34,14 +34,13 @@ async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string
     assert.ok(row?.command);
     return { ...row, command: row.command, file: row.command.at(-1) ?? "" };
   };
-  const open = async (text: string) => { const response = await app.call("editorOpen", { text, opener: 'test-opener' }); return { status: response.status, body: await response.json() }; };
+  const open = async (text: string, opener = 'test-opener') => { const response = await app.call("editorOpen", { text, opener }); return { status: response.status, body: await response.json() }; };
   const dead = (pane: string, cause: object) => appendFile(feed, JSON.stringify({ type: "dead", pane, dead: { at: 1, cause } }) + "\n");
   const closed = (pane: string) => pollUntil(async () => (await api()).some(call => call.method === "DELETE" && call.path === `/panes/${pane}`) && !(await rows()).some(row => row.id === pane), 5000, "the float is deleted");
   const layout = () => pollUntil(async () => (await api()).some(call => call.method === "PUT" && call.path === "/layout"), 5000, "a PUT /layout reaches ko");
-  const reopen = async (text: string) => { let last = await open(text); await pollUntil(async () => { if (last.body.message === "The editor is busy") last = await open(text); return last.body.message !== "The editor is busy"; }, 5000, "the editor is idle"); return last; };
   const notified = (text: string) => f_notified(app, text);
   const gone = (path: string) => pollUntil(() => stat(path).then(() => false, () => true), 5000, `${path} is removed`);
-  return { dir, app, api, rows, float, open, dead, closed, gone, layout, reopen, notified, panes, gate: join(dir, "put-gate") };
+  return { dir, app, api, rows, float, open, dead, closed, gone, layout, notified, panes, gate: join(dir, "put-gate") };
 }
 
 test('an editor from a session float writes session floats and inherits cell pixels', async t => {
@@ -199,7 +198,7 @@ test("a failed or unchanged edit keeps the draft", async t => {
   assert.deepEqual(notices, [["info", "editor closed · the draft is as before"]]);
   assert.equal(f.app.records().slice(cursor).some(record => record.type === "state" && record.editor), false);
   const removed = pane.id;
-  assert.equal((await f.reopen("keep me")).status, 200);
+  assert.equal((await f.open("keep me")).status, 200);
   pane = await f.float(); file = pane.file;
   assert.notEqual(pane.id, removed);
   cursor = f.app.count();
@@ -209,7 +208,7 @@ test("a failed or unchanged edit keeps the draft", async t => {
   assert.equal(f.app.records().slice(cursor).some(record => record.type === "state" && record.editor), false);
   const first = pane.id;
   cursor = f.app.count();
-  assert.equal((await f.reopen("same")).status, 200);
+  assert.equal((await f.open("same")).status, 200);
   pane = await f.float(); file = pane.file;
   assert.notEqual(pane.id, first);
   await writeFile(file, "same\n");
@@ -217,7 +216,7 @@ test("a failed or unchanged edit keeps the draft", async t => {
   await f.closed(pane.id); await f.gone(dirname(file));
   assert.equal((await allNotices(f.app)).filter(row => row.content.type === 'text' && row.content.text.startsWith('Editor exited')).length, 0);
   assert.equal(f.app.records().slice(cursor).some(record => record.type === "state" && record.editor), false);
-  assert.equal((await f.reopen("lost")).status, 200);
+  assert.equal((await f.open("lost")).status, 200);
   pane = await f.float(); file = pane.file;
   cursor = f.app.count();
   await writeFile(join(f.dir, "client-drop"), "");
@@ -226,18 +225,44 @@ test("a failed or unchanged edit keeps the draft", async t => {
   assert.equal(f.app.records().slice(cursor).some(record => record.type === "state" && record.editor), false);
 });
 
-test("an open while the float's delete is still in flight is busy, and works once it is done", async t => {
-  const gate = join(await mkdtemp(join(tmpdir(), "koa-delete-gate-")), "gate");
+for (const answers of [true, false]) test(`an open while the float of the last editor closes waits and then opens${answers ? '' : ', also when ko does not answer the delete'}`, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "koa-editor-gate-")), gate = join(dir, "delete");
+  const f = await editing(t, { KO_FAKE_DELETE_GATE: gate });
+  t.after(async () => { await writeFile(gate, ""); await rm(dir, { recursive: true, force: true }); });
+  assert.equal((await f.open("first")).status, 200);
+  const first = await f.float();
+  await writeFile(first.file, "written");
+  await f.dead(first.id, { type: "exited", code: 0 });
+  await f.app.until(ofType("state", record => record.editor?.text === "written" && !record.edit));
+  await pollUntil(() => stat(`${gate}.waiting`).then(() => true, () => false), 5000, "the delete");
+  let done = false;
+  const second = f.open("second").finally(() => { done = true; });
+  assert.equal((await f.app.call("editorAck", { id: "" })).status, 200);
+  assert.equal(done, false);
+  if (answers) await writeFile(gate, "");
+  const { status, body } = await second;
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.notEqual(body.pane, first.id);
+});
 
-  const f = await editing(t, { KO_FAKE_DELETE_DONE_GATE: gate })
-    .finally(() => t.after(() => rm(dirname(gate), { recursive: true, force: true })));
-  await f.open("held");
-  const pane = await f.float();
-  await f.dead(pane.id, { type: "exited", code: 3 });
-  await f.closed(pane.id); await f.gone(dirname(pane.file));
-  assert.deepEqual(await f.open("early"), { status: 500, body: { message: "The editor is busy" } });
+for (const opener of ['test-opener', 'other-page']) test(`two opens while the float of the last editor closes give one editor, the second from ${opener}`, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "koa-editor-gate-")), gate = join(dir, "delete");
+  const f = await editing(t, { KO_FAKE_DELETE_GATE: gate });
+  t.after(async () => { await writeFile(gate, ""); await rm(dir, { recursive: true, force: true }); });
+  assert.equal((await f.open("first")).status, 200);
+  const first = await f.float();
+  await f.dead(first.id, { type: "exited", code: 0 });
+  await pollUntil(() => stat(`${gate}.waiting`).then(() => true, () => false), 5000, "the delete");
+  const opens = [f.open("second"), f.open("third", opener)];
+  await f.app.call("editorAck", { id: "" });
   await writeFile(gate, "");
-  assert.equal((await f.reopen("late")).status, 200);
+  const answers = await Promise.all(opens), float = await f.float();
+  assert.equal((await f.rows()).filter(row => row.float).length, 1);
+  assert.notEqual(float.id, first.id);
+  const opened = answers.filter(answer => answer.status === 200);
+  assert.deepEqual(new Set(opened.map(answer => answer.body.pane)), new Set([float.id]));
+  if (opener === 'test-opener') assert.equal(opened.length, 2);
+  else assert.deepEqual(answers.filter(answer => answer.status !== 200), [{ status: 500, body: { message: "The editor is busy" } }]);
 });
 
 test("koa shutdown during an edit deletes the float and the draft", async t => {

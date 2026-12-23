@@ -81,6 +81,7 @@ const DRAIN_MS = 60_000;
 // The page ends a call after 30 s.
 const MOVE_ANSWER_MS = 25_000;
 const PANE_CHECK_MS = 1500;
+const EDITOR_CLOSE_MS = 10_000;
 const uploadsOf = (sessionFile: string) => `${sessionFile}.files`;
 const unsentPath = (sessionFile: string) => join(uploadsOf(sessionFile), 'unsent.json');
 
@@ -930,8 +931,13 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         if (signal.aborted || !valid()) throw refuse("the session changed", { kind: 'stale' });
         return openPathEditor(input, context, active().agentDir, self, facts, valid, (path, place, name) => previews.add(path, place, agent.view.state.sessionId, name, agent));
       },
-      async editorOpen({ agent }, { opener, text }) {
+      async editorOpen({ agent, valid }, { opener, text }) {
         if (!opener) throw new Error('An opener is required');
+        const closing = edit?.editor.closing();
+        if (closing) {
+          await Promise.race([closing, setTimeout(EDITOR_CLOSE_MS, undefined, { ref: false })]);
+          if (stopping() || agent.stopping || !valid()) throw refuse('the session changed', { kind: 'stale' });
+        }
         if (edit?.editor.busy() && (edit.agent !== agent || edit.opener !== opener)) throw new Error('The editor is busy');
         if (!edit?.editor.busy()) {
           const editor = koaEditor({

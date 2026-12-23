@@ -184,6 +184,7 @@ export function createFloat(options: { host: CommandEnv; label: string; changed(
   return {
     view: () => (stage.type === "open" || stage.type === "closing") && stage.pane ? { type: stage.type, pane: stage.pane } : undefined,
     busy: (): boolean => stage.type !== "idle",
+    closing: (): Promise<void> | undefined => stage.type === "closing" ? stage.done : undefined,
     open(self: string, create: Api["CreatePane"], ended: Ended): Promise<{ pane: string } | { error: string }> {
       if (stage.type === "open") return Promise.resolve({ pane: stage.pane });
       if (stage.type === "opening") return stage.done;
