@@ -7,7 +7,7 @@ import timers, { scheduler } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { Message } from '@earendil-works/pi-ai';
-import { AssistantEntry, defineDoc, defineTool, GenerationTask, hook, InboxDoc, LiveDoc, type Conversation, type ConversationId, type EntryRecord, type Extension, type RunEnd, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
+import { AssistantEntry, defineDoc, defineTool, GenerationTask, hook, InboxDoc, LiveDoc, type Conversation, type ConversationId, type EntryRecord, type Extension, type LiveState, type RunEnd, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { Type, type Static, type TSchema } from 'typebox';
 import type { components } from '../webview/ko-api.d.ts';
 import { koaAgent, MIN_ID_PREFIX, parsePanes, peerPanes, placesOf, reconnectBackoff, runningRows, VAR_ACTIVITY, VAR_NAME, VAR_RUNTIME, VAR_SESSION, VAR_TASK, type AgentRow, type PaneInfo, type Where } from './agents.ts';
@@ -15,6 +15,7 @@ import type { Agent, AgentExtension, AgentHost, SpawnPlan } from './koa-agents.t
 import type { AgentsDoc, CloseReason, Input, Session, StoredEntry } from './koa-contract.ts';
 import { agentDetails } from './koa-delivery.ts';
 import { envelope } from './koa-index.ts';
+import { failureText, settledEvent } from './koa-live.ts';
 import { programName } from './koa-sdk.ts';
 import { customDraft } from './koa-store.ts';
 import { AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, topicLabel, storedLine } from './koa-topics.ts';
@@ -243,9 +244,15 @@ type Result = ToolExecutionResult<JsonValue>;
 const reply = (text: string, details: JsonValue = {}): Result => ({ output: [{ type: 'text', text }], details });
 const failure = (text: string): Result => ({ ...reply(text), isError: true });
 
-function tool<P extends TSchema>(plan: { name: string; description: string; parameters: P; promptSnippet?: string; promptGuidelines?: string[]; execute(params: Static<P>, api: ToolExecutionApi): Promise<Result> }) {
+// The next host runs a safe tool again only when the call did not settle.
+const isFailed = ({ isError, details }: Result): boolean => !!isError || isRecord(details) && isRecord(details.outcome) && details.outcome.ok === false;
+function tool<P extends TSchema>(moves: () => boolean, plan: { name: string; description: string; parameters: P; promptSnippet?: string; promptGuidelines?: string[]; execute(params: Static<P>, api: ToolExecutionApi): Promise<Result> }) {
   const { promptSnippet, promptGuidelines, execute, ...rest } = plan;
-  return { ...defineTool<P>({ ...rest, replay: 'safe', execute: (params, api) => Reflect.apply(execute, undefined, [params, api]) }), ...(promptSnippet ? { promptSnippet } : {}), ...(promptGuidelines ? { promptGuidelines } : {}) };
+  return { ...defineTool<P>({ ...rest, replay: 'safe', async execute(params, api) {
+    const result = await Reflect.apply(execute, undefined, [params, api]);
+    if (moves() && isFailed(result)) throw Error('koa moves to a new host');
+    return result;
+  } }), ...(promptSnippet ? { promptSnippet } : {}), ...(promptGuidelines ? { promptGuidelines } : {}) };
 }
 
 const modelRef = (session: Session): string | undefined => session.model && `${session.model.provider}/${session.model.id}:${session.thinking}`;
@@ -277,6 +284,7 @@ export function agentExtension(host: AgentHost): AgentPart {
   let doc: AgentsDoc = { children: {}, peers: {} };
   let ko: string | null = null, pane: string | null = null;
   let active = false, closed = false;
+  const moves = (): boolean => host.moves;
   const lifetime = new AbortController();
   const written = new Map<string, string>();
   const failed = (error: unknown): void => { if (!closed) host.notify(errorText(error), 'error'); };
@@ -375,6 +383,17 @@ export function agentExtension(host: AgentHost): AgentPart {
     if (!doc.children[child]) return;
     works.set(child, (works.get(child) ?? 0) + 1);
     if (!doc.children[child].owes) await change(editChild(child, row => { row.owes = true; }));
+  };
+  // The mark comes first, because the child can end the work before send() returns.
+  const giveWork = async (child: string, send: () => Promise<void>): Promise<void> => {
+    const owed = doc.children[child]?.owes;
+    await markWork(child);
+    try { await send(); }
+    catch (error) {
+      works.set(child, (works.get(child) ?? 1) - 1);
+      if (owed === false) await change(editChild(child, row => { row.owes = false; }));
+      throw error;
+    }
   };
   const reportsIn = (entries: readonly StoredEntry[]) => entries.flatMap(entry => entry.type === 'custom' && entry.customType === REPORT && isRecord(entry.data) && isString(entry.data.child)
     ? [{ entry: Number(entry.id), child: entry.data.child, text: str(entry.data.text), at: Date.parse(entry.timestamp) }] : []);
@@ -792,8 +811,9 @@ export function agentExtension(host: AgentHost): AgentPart {
     return message?.role === 'assistant' ? contentText(message.content, '') : '';
   };
   const setEnding = (value: Ending): void => { ending = { value, work: host.self.parent?.extension?.childState(ownSessionId)?.work ?? 0 }; };
-  const failureEnding = ({ reason, detail, taskId }: Pick<Extract<RunEnd, { kind: 'unanswered' }>, 'reason' | 'detail' | 'taskId'>): Ending =>
-    reason === 'aborted' || reason === 'reset' || reason === 'nothing_to_answer' ? { type: 'aborted' } : { type: 'error', id: taskId, text: detail ? reason === 'model_error' ? detail : `${reason}: ${detail}` : reason };
+  const failureEnding = ({ reason, detail, taskId }: Pick<Extract<RunEnd, { kind: 'unanswered' }>, 'reason' | 'detail' | 'taskId'>, live: LiveState | undefined): Ending =>
+    reason === 'aborted' || reason === 'reset' || reason === 'nothing_to_answer' ? { type: 'aborted' }
+      : { type: 'error', id: taskId, text: live?.runFailure?.taskId === taskId && settledEvent(live, false).failure?.text || failureText({ reason, detail }) };
 
   const remind = async (end: RunEnd): Promise<void> => {
     if (!session || !conversation) return;
@@ -821,7 +841,7 @@ export function agentExtension(host: AgentHost): AgentPart {
     const { running, queued } = await progress();
     if (running || queued.length) return;
     const live = await session.harness.snapshot(LiveDoc, conversation.id, background);
-    if (live?.runFailure) setEnding(failureEnding(live.runFailure));
+    if (live?.runFailure) setEnding(failureEnding(live.runFailure, live));
     else {
       let cursor;
       do {
@@ -954,12 +974,25 @@ export function agentExtension(host: AgentHost): AgentPart {
   };
 
   const failedChild = (id: string): boolean => host.scope().some(({ agent, relationship }) => relationship === 'own' && agent.id === id && agent.view.life.type === 'failed');
-  const startChild = async (plan: SpawnPlan, task: string, taskId: string): Promise<Agent | { error: string }> => {
+  // A call that durable runs again after a start can come before the provider of its model, and its caller cannot know that: it tries for 5 s.
+  const startChild = async (plan: SpawnPlan, task: string, taskId: string, { api, replayed }: { api: ToolExecutionApi; replayed: boolean }): Promise<Agent | { error: string }> => {
+    const over = async () => closed || host.self.stopping || host.self.view.life.type === 'reloading' || (await api.getTask(api.taskId, background))?.abortRequested === true;
+    let made = await tryChild(plan, task, taskId);
+    for (let left = replayed ? 50 : 0; 'error' in made && left > 0 && !await over(); left--) {
+      await scheduler.wait(100);
+      if (await over()) break;
+      made = await tryChild(plan, task, taskId);
+    }
+    // The next koa runs the call again.
+    if ('error' in made && host.self.view.life.type === 'reloading') throw Error(made.error);
+    return made;
+  };
+  const tryChild = async (plan: SpawnPlan, task: string, taskId: string): Promise<Agent | { error: string }> => {
     const { topic } = plan, revives = failedChild(plan.id);
     if (topic) launching.set(plan.id, topic);
     const made = await host.spawn(plan, async child => {
-      if (task && revives) await markWork(plan.id);
-      if (task) await child.extension?.receive({ kind: 'user', text: task }, taskId);
+      const send = async () => { await child.extension?.receive({ kind: 'user', text: task }, taskId); };
+      if (task) await (revives ? giveWork(plan.id, send) : send());
       const row = doc.children[plan.id];
       if (row && !row.ended) return;
       const model = (child.session && modelRef(child.session)) ?? plan.model ?? '', file = child.file;
@@ -991,10 +1024,10 @@ export function agentExtension(host: AgentHost): AgentPart {
     return made;
   });
 
-  const resumeChild = (child: ChildInfo, task: string, taskId: string): Promise<Agent | { running: Agent } | { error: string }> => locked(child.session, async () => {
+  const resumeChild = (child: ChildInfo, task: string, taskId: string, call: { api: ToolExecutionApi; replayed: boolean }): Promise<Agent | { running: Agent } | { error: string }> => locked(child.session, async () => {
     const live = host.find(child.session);
     if (live) return { running: live };
-    return startChild({ id: child.session, name: child.name, cwd: child.cwd, model: child.model, override: false, runtime: child.runtime, topic: parseTopicId(child.topic), mode: { kind: 'continue', file: child.file } }, task, taskId);
+    return startChild({ id: child.session, name: child.name, cwd: child.cwd, model: child.model, override: false, runtime: child.runtime, topic: parseTopicId(child.topic), mode: { kind: 'continue', file: child.file } }, task, taskId, call);
   });
 
   const deliverTask = async (): Promise<void> => {
@@ -1015,7 +1048,7 @@ export function agentExtension(host: AgentHost): AgentPart {
   const address = { description: `A subagent of yours: its exact name, session id, a unique id prefix of at least eight characters, or an @-mention.` };
 
   const tools = [
-    ...(isRoot() ? [tool({
+    ...(isRoot() ? [tool(moves, {
       name: 'post_message',
       description: 'Post a message to the user in a topic. Give its ID or name; a new name makes a topic. A post into an archived topic restores it. A post does not end the turn.',
       parameters: Type.Object({ topic: Type.String({ description: 'The topic ID or name. A new name makes a topic.' }), message: Type.String({ description: 'The message to the user. Must not be empty.' }) }, { additionalProperties: false }),
@@ -1028,12 +1061,12 @@ export function agentExtension(host: AgentHost): AgentPart {
         if (annotations) view.background(view.annotatePost(api.callId, annotations));
         return reply(posted);
       },
-    }), tool({
+    }), tool(moves, {
       name: 'list_topics', description: 'List the topics, including archived topics, with their IDs and names.',
       parameters: Type.Object({}, { additionalProperties: false }),
       async execute() { return reply(host.self.view.topicsState().topics.map(row => topicLabel(host.self.view.topics, row.id)).join('\n')); },
     })] : []),
-    tool({
+    tool(moves, {
       name: 'list_agents',
       description: `List the agents you can message: your subagents, your peers, each ancestor and its peers in your own tree, and the root agents of the other agent panes of this session. Recorded peers with a session file also list after they end. which selects all (default), peers or subagents. Only the newest ${MAX_ENDED_AGENTS} ended agents in that selection are listed. The result gives the number of older ended agents not listed. An own subagent's row says whether it has reported on its last work and starts its last report; read_report gives the whole text. Bash jobs are in list_async_bash.`,
       promptSnippet: 'list_agents(which?) - discover the agents you can message, and your own subagents to stop with stop_agent',
@@ -1046,7 +1079,7 @@ export function agentExtension(host: AgentHost): AgentPart {
         return { output: [{ type: 'text', text }, ...(omitted.size ? [{ type: 'text' as const, text: `Older ended agents not listed: ${omitted.size}. They still resolve by name or ID.` }] : [])], details: JSON.parse(text) };
       },
     }),
-    tool({
+    tool(moves, {
       name: 'read_report',
       description: 'The whole last report of one of your subagents, or all of its reports in order, as they reached you.',
       promptSnippet: 'read_report(agent, which?) - the whole report of one of your subagents',
@@ -1063,7 +1096,7 @@ export function agentExtension(host: AgentHost): AgentPart {
         return reply(told.map((r, i) => `--- report ${i + 1} of ${told.length}, ${new Date(r.at).toISOString()} ---\n${r.text}`).join('\n\n'));
       },
     }),
-    tool({
+    tool(moves, {
       name: 'message_agent',
       description: 'Send text to an agent by name, session id, or unique id prefix. message (default) queues for any agent until its current turn ends; to an ended subagent of yours or a recorded peer it resumes that agent in its own session, with its history and its last model and thinking level, and the message is its next turn. A peer stays independent. steer joins the current turn of any agent in your scope. interrupt-and-steer aborts the current turn of any agent in your scope, then starts a new turn with the text.',
       promptSnippet: 'message_agent(to, message, mode?) - send a message to another agent in this session',
@@ -1101,7 +1134,7 @@ export function agentExtension(host: AgentHost): AgentPart {
         if (target.state === 'ended') {
           if (!child && !peer || mode !== 'message') return refuse(`${name} is no longer running`, 'not_running', name);
           if (child) {
-            const resumed = await resumeChild(child, params.message, id);
+            const resumed = await resumeChild(child, params.message, id, { api, replayed: chosen !== undefined });
             if ('error' in resumed) return refuse(resumed.error, 'error', name);
             if (!('running' in resumed)) return reply(`restarted ${name} (session ${child.session}); ${liveRunRule(SPAWN_RESULT_RULE)}`, { to: name, agent: { name, session: child.session } satisfies AgentRef, outcome: { ok: true } satisfies AgentOutcome });
             const live = (await discovery()).all.find(row => row.id === child.session);
@@ -1125,7 +1158,7 @@ export function agentExtension(host: AgentHost): AgentPart {
         return reply(sent.ok ? sent.text : `could not message ${params.to}: ${sent.text}`, { to: name, agent: { name, session: target.id, pane: paneOf(target) } satisfies AgentRef, outcome: outcomeOf(sent, result) });
       },
     }),
-    tool({
+    tool(moves, {
       name: 'spawn_agent',
       description: 'Start a subagent of this agent, in this process. Resume a saved session or fork a copy of it; fork alone copies this session. Returns the pi session id for later resume_from. Children report by notice and stay alive. A toplevel agent is a pane of its own: an independent peer with no report, notice, depth limit or descendant controls; fork is allowed, but an existing child cannot become a peer.',
       promptSnippet: 'spawn_agent(task, name, model?, cwd?, resume_from?, fork?, toplevel?, runtime?) - start, resume or copy a subagent; returns its pi session id; toplevel starts an independent peer in a pane of its own, not a child; runtime works in a configured runtime or an ad-hoc runtime of this session',
@@ -1147,7 +1180,7 @@ export function agentExtension(host: AgentHost): AgentPart {
       }, { additionalProperties: false }),
       execute: ({ topic, ...params }, api) => spawnAgent({ ...params, ...(isString(topic) ? { topic } : {}) }, api),
     }),
-    tool({
+    tool(moves, {
       name: 'stop_agent',
       description: "Stop one agent in your scope: a subagent (with its own subagents), a peer, an ancestor or a pi the user started. A subagent of your process ends at once; another pane's agent is asked to shut down and then its pane is killed. force kills the pane of an agent that is not receiving messages and does not apply to a subagent. The result is the only signal: a subagent you stop sends no ending notice. Stopping an ancestor ends you with it.",
       promptSnippet: 'stop_agent(agent, force?) - end one agent in your scope',
@@ -1242,7 +1275,7 @@ export function agentExtension(host: AgentHost): AgentPart {
             { ...common, agent: { name, session: plan.session, pane: childPane } satisfies AgentRef, window, pane: childPane });
         }
         await api.memo('plan', plan, background);
-        const made = await startChild({ id: plan.session, name, cwd: plan.cwd, model: plan.model, override: plan.override, runtime: plan.runtime?.name, topic, mode: plan.mode }, task, taskId);
+        const made = await startChild({ id: plan.session, name, cwd: plan.cwd, model: plan.model, override: plan.override, runtime: plan.runtime?.name, topic, mode: plan.mode }, task, taskId, { api, replayed: begun !== undefined });
         if ('error' in made) return refuse(made.error);
         return reply(`spawned ${name} (session ${plan.session}${inRuntime ? `, in runtime ${inRuntime}` : ''})${forked}; session id is what resume_from takes later; ${task ? liveRunRule(SPAWN_RESULT_RULE) : SPAWN_RESULT_RULE}`, { ...common, agent: { name, session: plan.session } satisfies AgentRef });
       } finally { nameClaims.delete(key); }
@@ -1320,7 +1353,7 @@ export function agentExtension(host: AgentHost): AgentPart {
         try {
           if (isRoot()) { await remind(end); return; }
           const work = host.self.parent?.extension?.childState(ownSessionId)?.work ?? 0;
-          const value: Ending = end.kind === 'answered' ? { type: 'answer', entry: end.answer, text: answerText(await api.entry(end.answer, context)) } : failureEnding(end);
+          const value: Ending = end.kind === 'answered' ? { type: 'answer', entry: end.answer, text: answerText(await api.entry(end.answer, context)) } : failureEnding(end, session && conversation && await session.harness.snapshot(LiveDoc, conversation.id, background));
           ending = { value, work };
           await reportIfPending();
         } catch (error) { failed(error); }

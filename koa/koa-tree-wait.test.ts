@@ -13,7 +13,7 @@ import { openStore } from './koa-store.ts';
 import { Agents, conversationOf } from './koa-agent.ts';
 import { agentFixture, text } from './koa-agent-fixture.ts';
 import { call, children, entriesOf, eventually, open, prompt, settled, treeFixture, type Answer } from './koa-tree-fixture.ts';
-import { isRecord } from './text.ts';
+import { contentText, isRecord } from './text.ts';
 
 const kidOf = (tree: Tree, name = 'kid'): Agent => { const found = children(tree).find(agent => agent.name === name); assert.ok(found, `no ${name}`); return found; };
 const owes = (parent: Agent, child: Agent): boolean | undefined => parent.extension?.childState(child.id)?.owes;
@@ -199,6 +199,75 @@ for (const how of ['a quit', 'stop_agent'] as const) test(`${how} stops the runs
   await end;
 });
 
+for (const reason of ['reload', 'lost'] as const) for (const name of ['spawn_agent', 'message_agent'] as const) test(`a ${name} that a close by ${reason} cuts runs once after the next start and has its result`, async t => {
+  const entered = Promise.withResolvers<void>(), opened = Promise.withResolvers<void>();
+  let holds = name === 'spawn_agent', slow = true;
+  // A user command that is slow to let go keeps the root's session open after the tool has failed.
+  const commands = { holds: () => [], settled: async () => {}, cancel: async (agent?: Agent) => { if (agent && slow) await new Promise<void>(() => {}); } };
+  const { start, kit } = await treeFixture(t, { options: { commands }, answer: ({ text }) => {
+    if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' });
+    if (text === 'tell') return call('message_agent', { to: 'kid', message: 'the second task' });
+    return text.includes('do the work') || text.includes('the second task') ? 'the result' : 'waiting';
+  } });
+  const { openSession } = kit;
+  kit.openSession = async plan => {
+    const session = await openSession(plan);
+    if (plan.root) return session;
+    if (name === 'spawn_agent' && holds) { holds = false; entered.resolve(); await opened.promise; }
+    const { submit } = session;
+    session.submit = async input => { if (holds) { holds = false; entered.resolve(); await opened.promise; } return submit(input); };
+    return session;
+  };
+  let { tree } = await start();
+  await open(tree.root).submit(prompt('go'));
+  if (name === 'message_agent') {
+    await eventually(() => children(tree).length && owes(tree.root, kidOf(tree)) === false, 'the first report');
+    holds = true;
+    await open(tree.root).submit(prompt('tell'));
+  }
+  await entered.promise;
+  const closed = tree.close(reason);
+  opened.resolve();
+  await closed;
+  slow = false;
+  ({ tree } = await start(undefined, reason === 'reload' ? reload : {}));
+  const count = name === 'spawn_agent' ? 1 : 2, results = async () => (await entriesOf(tree.root)).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolName === name ? [contentText(entry.message.content)] : []);
+  await eventually(async () => (await reports(tree.root)).length === count, 'the report');
+  assert.equal((await results()).length, 1);
+  assert.match((await results())[0] ?? '', name === 'spawn_agent' ? /^spawned kid/ : /kid/);
+  assert.doesNotMatch((await results())[0] ?? '', /could not|stopping/);
+  assert.equal(children(tree).length, 1);
+  assert.deepEqual([await tasks(kidOf(tree)), await texts(kidOf(tree), 'the second task')], [1, count - 1]);
+});
+
+for (const reason of ['reload', 'lost'] as const) test(`a post_message that a close by ${reason} cuts posts once after the next start`, async t => {
+  const entered = Promise.withResolvers<void>(), opened = Promise.withResolvers<void>();
+  let holds = true, slow = true;
+  const commands = { holds: () => [], settled: async () => {}, cancel: async (agent?: Agent) => { if (agent && slow) await new Promise<void>(() => {}); } };
+  const { start, kit } = await treeFixture(t, { options: { commands }, answer: ({ text }) => text === 'go' ? call('post_message', { topic: 'Work', message: 'the answer' }) : 'waiting' });
+  const { openSession } = kit, isPost = ({ type, data }: { type: string; data: unknown }) => type === 'koa.message' && isRecord(data) && data.type === 'post';
+  kit.openSession = async plan => {
+    const session = await openSession(plan), { commit } = session;
+    session.commit = async edits => {
+      if (holds && edits.some(isPost)) { holds = false; entered.resolve(); await opened.promise; throw Error('The session is closed'); }
+      return commit(edits);
+    };
+    return session;
+  };
+  let { tree } = await start();
+  await open(tree.root).submit(prompt('go'));
+  await entered.promise;
+  const closed = tree.close(reason);
+  opened.resolve();
+  await closed;
+  slow = false;
+  ({ tree } = await start(undefined, reason === 'reload' ? reload : {}));
+  const entries = () => entriesOf(tree.root), results = async () => (await entries()).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' ? [contentText(entry.message.content)] : []);
+  await eventually(async () => (await entries()).some(entry => entry.type === 'message' && entry.message.role === 'assistant' && contentText(entry.message.content) === 'waiting'), 'the end of the run');
+  assert.deepEqual((await results()).map(text => /^Posted to new topic \w+: Work\.$/.test(text) || text), [true]);
+  assert.equal((await entries()).filter(entry => entry.type === 'custom' && isPost({ type: entry.customType, data: entry.data })).length, 1);
+});
+
 test('a stop of a subagent that starts its own subagent leaves neither of them open', async t => {
   const { start, kit } = await treeFixture(t, { answer: ({ text }) => {
     if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' });
@@ -288,6 +357,19 @@ test('/new keeps the plugins that the pane loaded', async t => {
   await plugin('after');
   await tree.newSession();
   assert.deepEqual(names(), ['before']);
+});
+
+test('a problem that a new session finds shows below its line, and a problem of a subagent in its own view', async t => {
+  const { agentDir, said, start, kit } = await treeFixture(t, { answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'the task' }) : 'x' }), faux = kit.loadPlugins;
+  kit.loadPlugins = async plan => ({ ...await faux(plan), problems: [{ path: 'odd.ts', message: 'no such luck' }] });
+  const { tree, notices } = await start({ type: 'new' });
+  assert.deepEqual([notices, said], [['odd.ts: no such luck'], []]);
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => said.length > 0, 'the notice of the subagent');
+  assert.deepEqual(said.splice(0), ['odd.ts: no such luck']);
+  await writeFile(join(agentDir, 'models.json'), '{');
+  await tree.newSession();
+  assert.deepEqual([said[0], said[1]?.startsWith('models.json error: '), said.slice(2)], ['new session', true, ['odd.ts: no such luck']]);
 });
 
 test('a problem that a new session finds shows below its line, and a problem of a subagent in its own view', async t => {

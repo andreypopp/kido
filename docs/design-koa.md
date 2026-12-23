@@ -4277,6 +4277,15 @@ withdrawn trust ends at the next start of the tree, for the subagents
 too. The grant is not a
 security boundary against the agent that chose the directory.
 
+An idle session refuses a user input when no model can answer it. A
+spawn then gives the reason to its caller, and a fresh or forked child
+leaves no row and no file that this call made. A resumed child stays as it was; it owes no
+report for the refused task. A call that durable runs again after a
+start tries for 5 s, because the provider can come later. A prompt from
+`ko` is refused too; its text and the reason are a notice in the view,
+because the stream to ko has no text for a refusal. A message or a
+report between agents is stored, and its run ends with the error.
+
 Child files are not in the directory of the roots ("The session file").
 A copied file goes to the new role's directory; a continued file stays
 where it is.

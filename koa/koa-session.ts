@@ -7,7 +7,7 @@ import { AgentDoc, type AgentState, type ConversationId, AssistantEntry, Compact
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import type { CloseReason, Drain, Input, LoadContext, Memory, OpenSession, PluginMessage, Session, SessionEvent, Usage } from './koa-contract.ts';
 import { idleCompactionDue, loadContext } from './koa-context.ts';
-import { liveEvents, nothingToCompact } from './koa-live.ts';
+import { compactionOf, liveEvents, nothingToCompact, settledEvent } from './koa-live.ts';
 import { loadSdk, ownSettingsPath, type Sdk } from './koa-sdk.ts';
 import { bashDraft, customDraft, inputEntry, messageDraft, sessionEntry } from './koa-store.ts';
 import { summaryModels } from './koa-summary.ts';
@@ -15,6 +15,7 @@ import { agentTools, codemodeInstaller, fromPi, promptExtension, type Switched }
 import { cacheWarming, type CacheWarmerClass } from './koa-warm.ts';
 import { contentText, errorText, isRecord, isString } from './text.ts';
 
+type Guidance = typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/auth-guidance.js');
 type ModelRef = { provider: string; modelId: string };
 // Tests replace them.
 export type SessionParts = { loadContext: LoadContext; idleCompactionDue: typeof idleCompactionDue };
@@ -70,8 +71,8 @@ const cutAnswers = (notify: (message: string) => void): Extension => defineExten
       : { ...result, output: [], diagnostics: [{ severity: 'error', code: 'blocked', message: `Tool call "${call.name}" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.` }] },
   }),
 ] });
-// An abort in a tool, or before the first stored text, leaves no mark in the entries.
-function unmarkedAbort(view: ConversationView): boolean {
+// An abort in a tool, before the first stored text or after a failed compaction leaves no mark in the entries.
+function unmarked(view: ConversationView): boolean {
   for (const entry of view.entries.toReversed()) {
     if (entry.kind === 'koa.aborted') return false;
     const message = entry.model?.[0];
@@ -85,14 +86,14 @@ const liveOf = ({ docs }: ConversationView): LiveState => docs[LiveDoc.definitio
 const isEntry = (value: unknown): value is EntryRecord => isRecord(value) && typeof value.id === 'number' && isString(value.kind);
 const entriesOf = (values: readonly unknown[]): EntryRecord[] => values.filter(isEntry);
 const SwitchedDoc = defineDoc<Switched>({ kind: 'koa.switched-tools', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
-// The input that found the session idle for long: a compaction comes before its answer. `old` is a failure from before.
-const IdleDoc = defineDoc<{ input?: string; old?: TaskId }>({ kind: 'koa.idle', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
+// input: it found the session idle for long, so a compaction comes before its answer; `old` is a failure from before. without: the task that goes on without the compaction that failed.
+const IdleDoc = defineDoc<Idle>({ kind: 'koa.idle', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
 // After interrupt(). quiet: nothing starts until an input wakes the session, and an open ends the stored work first. kept: the old prompts of the user, which only withdraw() takes from the queue.
 type Waiting = { quiet?: true; kept?: number[] };
 const WaitingDoc = defineDoc<Waiting>({ kind: 'koa.waiting', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
 // The model that the user chose, while the session uses another one because it is missing.
 const WantedDoc = defineDoc<{ model?: ModelRef; thinkingLevel?: string }>({ kind: 'koa.wanted-model', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({}), checkpointWhen: () => true });
-type Idle = { input?: string; old?: TaskId };
+type Idle = { input?: string; old?: TaskId; without?: TaskId };
 // The deferred tools that tool_search loaded.
 const isEntryId = (id: unknown): id is EntryId => typeof id === 'number';
 const isConversation = (id: number): id is ConversationId => Number.isSafeInteger(id);
@@ -111,15 +112,10 @@ function compactsIdle(view: ConversationView, { input, old }: Idle): boolean {
   if (live.compactions?.length || live.compactionFailure?.taskId !== old) return false;
   return later ? !later.some(entry => entry.head !== undefined || isAnswer(entry)) : inboxOf(view).some(item => inputOf(item)?.id === input);
 }
-// The input is answered before the queue, also after its compaction failed.
-function holdsQueue(view: ConversationView, idle: Idle): boolean {
-  const { compactionFailure } = liveOf(view), later = idle.input === undefined ? undefined : after(view, idle.input);
-  return compactsIdle(view, idle) || later !== undefined && compactionFailure !== undefined && compactionFailure.taskId !== idle.old && !later.some(isAnswer);
-}
-// Durable ends the run at a failed compaction, but the request of the input fits without it.
-function lostToCompaction(view: ConversationView, { input, old }: Idle): string | undefined {
-  const { run, runFailure, compactionFailure } = liveOf(view), later = input === undefined ? undefined : after(view, input);
-  return !run && runFailure?.reason === 'model_error' && compactionFailure && compactionFailure.taskId !== old && later && !later.some(isAnswer) ? compactionFailure.error : undefined;
+// Durable ends the run at a failed compaction. pi sends the request without it.
+function lostToCompaction(view: ConversationView): string | undefined {
+  const live = liveOf(view), failed = compactionOf(live);
+  return !live.run && failed?.trigger === 'threshold' && unmarked(view) ? failed.error : undefined;
 }
 
 // Durable places the inputs of the modes that it knows, in commits of its own, and a steer and a follow-up at once. pi sends
@@ -152,7 +148,7 @@ export function inputOf(item: InboxItem): Input | undefined {
 }
 
 // Holds the agent before its next model request or tool while a drain is open, and all work until start().
-function createGates(compacts: (task: number) => void) {
+function createGates(compacts: (task: number, cancelled?: number) => void) {
   const drains = new Set<() => void>(), held = new Map<number, number | undefined>(), tools = new Map<number, { name: string; safe: boolean }>(), signals = new Map<number, AbortSignal>();
   const starting = Promise.withResolvers<void>();
   let opened = Promise.withResolvers<void>(), graph: TaskGraph = { tasks: {} }, ended = false, started = false, moved = false;
@@ -223,7 +219,7 @@ function createGates(compacts: (task: number) => void) {
     })) },
     show(next: TaskGraph) {
       graph = next;
-      for (const { id, kind, abortRequested } of Object.values(graph.tasks)) if (kind === CompactionTask.definition.name && abortRequested) compacts(id);
+      for (const { id, kind, owner, abortRequested } of Object.values(graph.tasks)) if (kind === CompactionTask.definition.name && abortRequested) compacts(id, owner);
       for (const id of tools.keys()) if (!graph.tasks[id]) tools.delete(id);
       for (const id of signals.keys()) if (!graph.tasks[id]) signals.delete(id);
       check();
@@ -272,10 +268,13 @@ async function chooseModel({ sdk, models, settings, agentDir, cliModel, stored }
 export async function openSession(plan: Parameters<OpenSession>[0], parts: SessionParts = { loadContext, idleCompactionDue }): Promise<Session> {
   const { store, models, plugins, ui, agentDir, trusted } = plan, facts = store.facts();
   // The compactions that have messages to summarize, or that were aborted.
-  const compacting = new Set<number>();
-  const gates = createGates(task => { compacting.add(task); });
+  // cancelled: the tasks whose own compaction was aborted.
+  const compacting = new Set<number>(), cancelled = new Set<number>();
+  const gates = createGates((task, owner) => { compacting.add(task); if (owner !== undefined) cancelled.add(owner); });
   const listeners = new Set<(event: SessionEvent) => void>();
-  const live = liveEvents(sessionEntry, task => compacting.has(task));
+  // Durable gives a run the reason model_error when only its compaction was aborted.
+  const wasAborted = ({ runFailure }: LiveState) => runFailure?.reason === 'aborted' || runFailure?.reason === 'model_error' && cancelled.has(runFailure.taskId);
+  const live = liveEvents(sessionEntry, task => compacting.has(task), wasAborted);
   let closing: Promise<void> | undefined, pause: Waiting = {}, shownPause: Waiting = {}, idle: Idle = {}, latest: ConversationView | undefined, over = false, ready = false, stopped = false, withheld = false, recovering: TaskId | undefined, resumed = false, ending = false, halted: Promise<void> | undefined;
   const arriving = new Set<{ id: string }>(), waits = new Set<(error: unknown) => void>();
   // A plugin or a write can wait for ever; the close ends the call.
@@ -292,6 +291,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
   const shut = async (reason: CloseReason, aborts: boolean) => {
     const failures: unknown[] = [];
     gates.close(aborts);
+    if (aborts) stopped = true;
     for (const step of [
       async () => { if (aborts && !failure && open?.root) { await open.root.abort(context, { background: true }); await open.settle?.(); } },
       async () => { await memory?.shutdown(); },
@@ -359,8 +359,9 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       settings: () => {
         const { modelOverrides } = settings.getSettings().compaction ?? {}, provider = settings.getProviderRetrySettings(), quiet = settings.getHttpIdleTimeoutMs(), retry = settings.getRetrySettings();
         return {
-          retry: recovering === undefined ? retry : { ...retry, enabled: true, maxRetries: Math.max(retry.maxRetries + 1, RECOVERIES), baseDelayMs: 0 }, afterFailedRun: latest && holdsQueue(latest, idle) ? 'keep' : 'continue',
-          compaction: latest && compactsIdle(latest, idle)
+          retry: recovering === undefined ? retry : { ...retry, enabled: true, maxRetries: Math.max(retry.maxRetries + 1, RECOVERIES), baseDelayMs: 0 }, afterFailedRun: 'keep',
+          compaction: latest && idle.without !== undefined && liveOf(latest).run?.taskId === idle.without ? { ...settings.getCompactionSettings(), enabled: false }
+            : latest && compactsIdle(latest, idle)
             ? { enabled: true, reserveTokens: Number.MAX_SAFE_INTEGER, keepRecentTokens: settings.getCompactionKeepRecentTokens(session.model), backgroundTokens: 0 }
             : { ...settings.getCompactionSettings(), backgroundTokens: 0, ...(modelOverrides ? { modelOverrides } : {}) },
           steeringMode: settings.getSteeringMode(), followUpMode: settings.getFollowUpMode(),
@@ -371,9 +372,10 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         };
       },
       onReport(report: Report) {
-        const message = errorText(report.error);
+        const message = errorText(report.error), task = 'task' in report ? report.task?.id : undefined, { run, runFailure, compactionFailure } = latest ? liveOf(latest) : {};
         if (report.kind === 'storage_failed') fail(report.error);
-        else ui.notify('extension' in report && report.extension ? `${report.extension}: ${message}` : message, 'error');
+        // The end of the run or of the compaction says it.
+        else if (task === undefined || task !== compactionFailure?.taskId && (run || task !== runFailure?.taskId)) ui.notify('extension' in report && report.extension ? `${report.extension}: ${message}` : message, 'error');
       },
     }, context);
 
@@ -395,7 +397,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         emit(event.type === 'entry' && event.entry.type === 'session_info' ? [event, { type: 'session_info_changed', name: event.entry.name }] : [event]);
       }
     };
-    const waits = () => shownPause.quiet === true || !!shownPause.kept?.length;
+    const waits = () => shownPause.quiet === true;
     const waiting: { at: number; done(): void; failed(error: unknown): void }[] = [];
     const begin = () => {
       if (begun) return;
@@ -492,8 +494,8 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await settled();
     };
 
-    // Durable ends a failed run past the inputs that are held.
-    const goesOn = () => !pause.quiet && !stopped && !halted && !closing && (lostToCompaction(current, idle) !== undefined || resumed && !doc.live().run && canStart(doc.inbox(), pause).some(isHeld));
+    // Durable ends a run past the inputs that are held, and a failed one past all: a run that it starts in the same commit would keep the failure.
+    const goesOn = () => !pause.quiet && !stopped && !halted && (lostToCompaction(current) !== undefined || !closing && resumed && !doc.live().run && canStart(doc.inbox(), pause).length > 0);
     // The model that the plugins know.
     let told: Model<Api> | undefined;
     const tellModel = (next: Model<Api>) => {
@@ -510,7 +512,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const settle = async () => {
       for (let again = true; again;) {
         await settled();
-        const marks = doc.live().runFailure?.reason === 'aborted' && unmarkedAbort(current);
+        const marks = (wasAborted(doc.live()) || stopped && lostToCompaction(current) !== undefined) && unmarked(current);
         if (doc.live().run || !marks && !doc.inbox().some(item => item.mode === 'write')) return;
         again = await harness.commit(async tx => {
           if (await tx.latestEntryId(root.id) !== current.entries.at(-1)?.id) return true;
@@ -544,7 +546,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     // The scheduler is paused at an open, so no task starts before all have the mark of the abort.
     const endStored = async () => {
       const { tasks } = await harness.inspect(context);
-      if (!tasks.length) return;
+      if (!tasks.length && lostToCompaction(current) === undefined) return;
       stopped = true;
       for (const { record } of tasks) await harness.abortTask(record.id, context);
       await root.abort(context, { background: true });
@@ -556,7 +558,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await settle();
       await harness.commit(async tx => {
         if (pause.quiet && !wakes) return;
-        const { items } = await tx.doc(InboxDoc, root.id), lost = goesOn() ? lostToCompaction(current, idle) : undefined;
+        const { items } = await tx.doc(InboxDoc, root.id), lost = goesOn() ? lostToCompaction(current) : undefined;
         const inputs = canStart(items, pause).map(item => ({ id: item.id, mode: modeOf(item) }));
         const first = lost === undefined ? inputs.find(({ mode }) => mode === 'steer') ?? inputs[0] : undefined;
         if (halted || closing || lost === undefined && !first || (await tx.doc(LiveDoc, root.id)).run) return;
@@ -565,12 +567,14 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         await wake(tx);
         stopped = false;
         if (lost === undefined) return;
-        delete (await tx.doc(IdleDoc, root.id)).input;
-        idle = {};
+        const stored = await tx.doc(IdleDoc, root.id), { run } = await tx.doc(LiveDoc, root.id);
+        delete stored.input; delete stored.old;
+        if (run) stored.without = run.taskId;
+        idle = { ...stored };
         ui.notify(`The session was not compacted: ${lost}`, 'warning');
       }, context);
       await settled();
-      if (withheld && !doc.live().run) { withheld = false; emit([{ type: 'agent_settled', aborted: stopped }]); }
+      if (withheld && !closing && !doc.live().run) { withheld = false; emit([settledEvent(doc.live(), stopped || wasAborted(doc.live()))]); }
     };
     const add = async (drafts: readonly EntryDraft[]) => {
       const ids = await harness.commit(async tx => {
@@ -687,6 +691,15 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       }
       return { text: [input.literal ? typed : expanded(typed), ...(hints.length ? [hints.join('\n')] : [])].join('\n\n'), images };
     };
+    // Until the plugins have started, the provider of the model can still come.
+    let chosen = false;
+    const checkModel = async () => {
+      const ref = doc.agent().model, { formatNoModelSelectedMessage, formatNoApiKeyFoundMessage } = await fromPi<Guidance>('core/auth-guidance.js');
+      if (!ref) throw Error(formatNoModelSelectedMessage());
+      if (!model()) throw Error(`Model ${ref.provider}/${ref.modelId} is not available`);
+      if (view.hasConfiguredAuth(ref.provider) || await view.checkAuth(ref.provider)) return;
+      throw Error(view.isUsingOAuth(ref.provider) ? `Authentication failed for "${ref.provider}". Credentials may have expired or network is unavailable. Run '/login ${ref.provider}' to re-authenticate.` : formatNoApiKeyFoundMessage(ref.provider));
+    };
     const known = (id: string) => harness.commit(async tx => await tx.submissionByRequest(root.id, id) !== undefined, context);
     const admit = async (input: Input, sent?: { text: string; images: ImageContent[] }, messages: readonly PluginMessage[] = []) => {
       const arrival = { id: input.id }, at = Date.now();
@@ -740,6 +753,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       if (await known(input.id)) return 'duplicate' as const;
       const sent = await modelContent(input);
       if (!sent) return 'handled' as const;
+      if (chosen && !running()) await checkModel();
       return admitNext(input, sent, running() ? [] : await plugin.beforePrompt({ prompt: sent.text, images: sent.images }));
     };
 
@@ -800,7 +814,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         const found = await harness.commit(async tx => {
           await edit(tx, root.id);
           const { items } = await tx.doc(InboxDoc, root.id);
-          if (!tasks.length && !items.some(item => item.mode !== 'write')) return false;
+          if (!tasks.length && lostToCompaction(current) === undefined && !items.some(item => item.mode !== 'write')) return false;
           await setPause(tx, { quiet: true, kept: items.flatMap(item => inputOf(item)?.type === 'user' ? [item.id] : []) });
           holdBehindSteer(items, pause);
           const stored = await tx.doc(IdleDoc, root.id);
@@ -908,11 +922,12 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       if (last) tellModel(next);
       return true;
     };
-    const chosen = await choose(false);
+    chosen = await choose(false);
     told = model();
     if (pause.quiet) await endStored();
+    await plan.opened?.(session);
     await plugin.start(plan.reason);
-    if (!chosen) await choose(true);
+    if (!chosen) chosen = await choose(true);
     const added = await plugin.resources(plan.reason === 'reload' ? 'reload' : 'startup');
     if (added.skillPaths.length || added.promptPaths.length) {
       const shown = files.problems;

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -96,6 +96,7 @@ export type JobsView = { output(job: BackgroundJob): void; changed(job: Backgrou
 export type Records = Pick<ReturnType<typeof createPublisher>, 'active' | 'changed' | 'drain'>;
 
 export type AgentHost = {
+  readonly moves: boolean;   // koa closes and the next one goes on with the work
   readonly self: Agent; readonly facts: HostFacts; readonly browser: boolean; readonly pathEditor: boolean;
   readonly kit: Kit; readonly agentDir: string; readonly sessionDirectory: string | undefined;
   readonly trusted: boolean;
@@ -200,7 +201,7 @@ export function createTree(options: TreeOptions): Tree {
   };
   const small = smallModel();
   let topicWarned = false;
-  let ended = false, leaving = false, closing: Promise<void> | undefined, inbox: Inbox | undefined;
+  let ended = false, handover = false, leaving = false, closing: Promise<void> | undefined, inbox: Inbox | undefined;
   const stopped = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
   const running = () => { if (ended) throw Error('koa is stopping'); };
   const untilStopped = async <T>(work: Promise<T>): Promise<T> => { await Promise.race([work, stopped.promise]); running(); return work; };
@@ -258,6 +259,7 @@ export function createTree(options: TreeOptions): Tree {
       get self() { return agent; }, facts, browser: options.browser, pathEditor: options.pathEditor, kit, agentDir, sessionDirectory,
       get trusted() { return agent.trusted; }, get routed() { return agent.routing.type !== 'host'; },
       get runtime() { return agent.routing.type === 'runtime' ? { name: agent.routing.env.name, cwd: agent.routing.env.cwd } : undefined; },
+      get moves() { return handover; },
       get refusal() { return agent.routing.type === 'refused' ? agent.routing.message : undefined; },
       get records() { return records; }, get jobs() { return agent.jobs; }, exit: undefined,
       annotate: markdown => agent.bound?.annotate(markdown),
@@ -510,8 +512,12 @@ export function createTree(options: TreeOptions): Tree {
     parent.children.push(agent);
     records.changed();
     options.changed();
+    let store: Store | undefined;
+    // A spawn that runs again after a crash can find the file with the work of its child.
+    const found = plan.mode.kind === 'continue' || existsSync(sessionFile(agentDir, 'subagent', plan.cwd, plan.id));
     try {
-      await openAgent(agent, await childStore(plan, parent), { reason: opened || !options.reloaded ? 'startup' : 'reload', model: plan.override || plan.mode.kind !== 'continue' ? plan.model : undefined, runtime: plan.runtime });
+      store = await childStore(plan, parent);
+      await openAgent(agent, store, { reason: opened || !options.reloaded ? 'startup' : 'reload', model: plan.override || plan.mode.kind !== 'continue' ? plan.model : undefined, runtime: plan.runtime });
       if (agent.stopping) throw Error(STOPPING);
       await opened?.(agent);
     } catch (error) {
@@ -523,6 +529,11 @@ export function createTree(options: TreeOptions): Tree {
       }
       agent.stopping = true;
       if (agent.session) await closeAgent(agent, ended ? 'lost' : 'stop');
+      // A child that never started leaves no file. After a close, the next koa opens it again.
+      if (store && !found && !ended && !parent.part.doc().children[plan.id]) {
+        const { file } = store.facts();
+        await Promise.allSettled(['', '-wal', '-shm', '.lock'].map(suffix => rm(file + suffix, { force: true })));
+      }
       parent.children = parent.children.filter(child => child !== agent);
       agent.view.close();
       records.changed();
@@ -838,11 +849,13 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   const close = (reason: CloseReason): Promise<void> => closing ??= (async () => {
+    handover = goesOn(reason);
+    // Before `ended`: a tool that fails from now on must not settle.
+    if (handover) drain();
     ended = true;
     stopped.resolve();
     started.resolve();
     inbox?.close();
-    const handover = goesOn(reason);
     for (const agent of all()) {
       agent.view.cancelDialogs();
       if (handover) { agent.view.life = { type: 'reloading' }; agent.view.publish(); } else agent.stopping = true;
@@ -883,7 +896,12 @@ export function createTree(options: TreeOptions): Tree {
       const deliver = async (agent: Member | undefined, message: InProcessMessage, id: string): Promise<'ack' | 'refuse'> => {
         if (agent) await reach(agent.id);
         if (!agent || agent.stopping || !agent.extension) return 'refuse';
-        await agent.extension.receive(message, id);
+        try { await agent.extension.receive(message, id); }
+        catch (error) {
+          // ko tells the sender only that koa refused it, or nothing when the text waited for koa.
+          if (!ended && (message.kind === 'user' || (message.kind === 'message' || message.kind === 'interrupt') && !message.relation)) agent.view.hooks.notify(`koa did not take this prompt: ${errorText(error)}\n${message.text}`, 'error');
+          return 'refuse';
+        }
         return 'ack';
       };
       inbox = openInbox(facts.ko, facts.pane, facts.env, {

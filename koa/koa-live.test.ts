@@ -6,9 +6,9 @@ import { fauxAssistantMessage, type AssistantMessage, type AssistantMessageEvent
 import { createProvider } from '@earendil-works/pi-ai/models';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type AgentSessionEvent } from '@earendil-works/pi-coding-agent';
-import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage, type ConversationView, type EntryDraft, type InputEntry } from '@earendil-works/pi-durable';
+import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage, type ConversationView, type EntryDraft, type InputEntry, type RunFailureReason, type TaskId } from '@earendil-works/pi-durable';
 import type { SessionEvent, StoredEntry } from './koa-contract.ts';
-import { liveEvents } from './koa-live.ts';
+import { liveEvents, settledEvent } from './koa-live.ts';
 import { gate, noPlugins, prompt, sessionFixture } from './koa-session-fixture.ts';
 import { sessionEntry } from './koa-store.ts';
 import { contentText } from './text.ts';
@@ -41,7 +41,7 @@ function script(steps: Step[], wait: (gate: string) => Promise<void>) {
   let next = 0;
   const stream = (model: Model<string>, _context: unknown, options?: SimpleStreamOptions): AssistantMessageEventStream => {
     const out = createAssistantMessageEventStream(), step = steps[next++], signal = options?.signal;
-    const usage: Usage = { input: next * 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: next * 10 + 5, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: next } };
+    const usage: Usage = { input: next * 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: next * 10 + 5, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: next }, ...step?.usage };
     const base: AssistantMessage = { role: 'assistant', content: [], api: model.api, provider: model.provider, model: model.id, usage, stopReason: 'pending', timestamp: Date.now() };
     const partial = (content: Content): AssistantMessage => structuredClone({ ...base, content });
     const fail = (content: Content, stopReason: 'error' | 'aborted', errorMessage: string) => { out.push({ type: 'error', reason: stopReason, error: { ...partial(content), stopReason, errorMessage } }); out.end(); };
@@ -106,12 +106,12 @@ function recorder<E extends AgentSessionEvent | SessionEvent>() {
 
 const shows = (value: string) => (event: AgentSessionEvent | SessionEvent) => event.type === 'tool_execution_update' && JSON.stringify(event.partialResult.content).includes(value);
 
-async function onPi(t: TestContext, item: Case): Promise<Side> {
+async function onPi(t: TestContext, item: Case, compacts = false): Promise<Side> {
   const dir = await mkdtemp('/tmp/koa-live-');
   t.after(() => rm(dir, { recursive: true, force: true }));
   const { events, push, until } = recorder<AgentSessionEvent>(), { open, wait } = gates();
   const modelRuntime = await models(dir, item, wait), model = modelRuntime.getModel('script', 'one');
-  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false, keepRecentTokens: 1 }, retry: { enabled: true, maxRetries: item.retries ?? 0, baseDelayMs: 1 } });
+  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: compacts, keepRecentTokens: 1 }, retry: { enabled: true, maxRetries: item.retries ?? 0, baseDelayMs: 1 } });
   const resourceLoader = new DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, extensionFactories: [pi => {
     for (const { name, run } of item.tools ?? []) pi.registerTool({ name, label: name, description: name, parameters: { type: 'object', properties: {} }, execute: async (_id, _args, signal, onUpdate) => ({
       content: [{ type: 'text', text: await run({ update: async (value, details) => { onUpdate?.({ content: [{ type: 'text', text: value }], details }); await until(shows(value)); }, until: gate => Promise.race([wait(gate), aborted(signal)]) }) }], details: { name },
@@ -201,6 +201,7 @@ function lines({ events, dropped }: Pick<Side, 'events' | 'dropped'>): string[] 
     // Output and details are two channels in durable, so adjacent updates of one call are one.
     if (event.type === 'tool_execution_update' && out.at(-1)?.startsWith(`tool_execution_update {"args"`) && out.at(-1)?.includes(`"toolCallId":"${event.toolCallId}"`)) out.pop();
     const { type, ...rest } = event;
+    if ('failure' in rest) delete rest.failure;
     out.push(`${type} ${JSON.stringify(rest, (key, value) => key === 'timestamp' || key === 'durationMs' || key === 'details' && !Object.keys(value ?? {}).length ? undefined
       : key === 'result' && type === 'compaction_end' ? !!value
       : key === 'message' && type === 'message_start' && value.role === 'assistant' ? { role: value.role, model: value.model } : value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1)) : value)}`);
@@ -285,6 +286,30 @@ test('pi and koa\'s session give the same events: a manual compaction with nothi
   assert.equal(errors[1], errors[0]);
   assert.match(errors[0], /^Nothing to compact/);
   assert.deepEqual(lines({ events, dropped: new Set() }), lines(pi));
+});
+
+test('pi and koa\'s session give the same events: an automatic compaction that fails between tool rounds', { timeout: 10_000 }, async t => {
+  const steps: Step[] = [{ content: [call('a', 'work')], usage: { totalTokens: 190_000 } }, { content: [], error: 'bad request' }, { content: [text('It ran')] }], item: Case = { steps, tools: [{ name: 'work', run: async () => 'done' }], play: async side => { await side.submit('Go'); await side.until(settled); } };
+  const pi = await onPi(t, item, true), dir = await mkdtemp('/tmp/koa-live-');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await item.play(pi);
+  const runtime = await models(dir, item, async () => {}), work = defineTool({ name: 'work', description: 'work', parameters: { type: 'object', properties: {} }, execute: async () => ({ details: { name: 'work' }, output: [{ type: 'text', text: 'done' }] }) });
+  const { session, events, until } = await sessionFixture(t, { settings: { compaction: { keepRecentTokens: 1 }, retry: { enabled: false } }, extensions: [defineExtension({ name: 'work', tools: [work] })], plan: { models: runtime, plugins: noPlugins(runtime), model: 'script/one' } });
+  await session.submit(prompt('p', 'Go'));
+  await until(settled);
+  // pi has a summary of its own for a turn that it splits.
+  assert.deepEqual(lines({ events, dropped: new Set() }), lines(pi).map(line => line.replace('Turn prefix summarization', 'Summarization')));
+});
+
+test('a run that ends without an answer says why, except an abort or a reset', () => {
+  const isTask = (id: number): id is TaskId => id > 0, task = 1;
+  assert.ok(isTask(task));
+  const end = (reason: RunFailureReason, detail?: string) => settledEvent({ runFailure: { taskId: task, inputs: [], reason, ...(detail === undefined ? {} : { detail }) } }, false);
+  for (const reason of ['aborted', 'reset', 'nothing_to_answer'] as const) assert.deepEqual(end(reason, 'x'), { type: 'agent_settled', aborted: reason === 'aborted' });
+  const text = (reason: RunFailureReason, detail?: string) => end(reason, detail).failure?.text;
+  assert.deepEqual([text('model_error', 'overloaded'), text('no_model'), text('faulted', 'broken'), text('orphaned', 'missing_task'), text('restart_limit', 'x'), text('turn_limit', '3 turns'), text('turn_limit')], [
+    'overloaded', 'No model is available', 'The run stopped at an internal error: broken', 'This version of koa cannot continue the run (missing_task)', 'koa stopped too often in this step of the run', 'The run reached its limit of 3 turns', 'The run reached its limit',
+  ]);
 });
 
 test('the entry of an abort without an answer gives only its entry', { timeout: 10_000 }, async t => {

@@ -1,5 +1,5 @@
 import type { AssistantMessage, AssistantMessageEvent, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
-import type { CompactionStatus, ConversationView, EntryRecord, InboxState, LiveState, ToolSlot } from '@earendil-works/pi-durable';
+import type { CompactionStatus, ConversationView, EntryRecord, InboxState, LiveState, RunFailure, RunFailureReason, ToolSlot } from '@earendil-works/pi-durable';
 import type { SessionEvent, StoredEntry, ToSessionEntry } from './koa-contract.ts';
 
 type Shown = Pick<ToolSlot, 'output' | 'details'>;
@@ -12,6 +12,24 @@ const FAILED = { manual: 'Compaction failed', threshold: 'Auto-compaction failed
 const liveOf = (view: ConversationView): LiveState | undefined => view.docs['pi.live'];
 const inboxOf = (view: ConversationView): Partial<InboxState> => view.docs['pi.inbox'] ?? {};
 export const nothingToCompact = (view: ConversationView): string => view.entries.at(-1)?.kind === 'pi.compaction' ? 'Already compacted' : 'Nothing to compact (session too small)';
+const FAILURES: Record<RunFailureReason, (detail: string) => string> = {
+  model_error: detail => detail || 'The model gave no answer',
+  no_model: detail => detail || 'No model is available',
+  faulted: detail => `The run stopped at an internal error${detail && `: ${detail}`}`,
+  orphaned: detail => `This version of koa cannot continue the run${detail && ` (${detail})`}`,
+  interrupted: () => 'koa stopped while the model answered, and no attempt is left',
+  restart_limit: () => 'koa stopped too often in this step of the run',
+  turn_limit: detail => `The run reached its limit${detail && ` of ${detail}`}`,
+  aborted: () => 'The run was aborted', reset: () => 'The context was reset', nothing_to_answer: () => 'There is nothing to answer',
+};
+export const failureText = ({ reason, detail = '' }: Pick<RunFailure, 'reason' | 'detail'>): string => FAILURES[reason](detail);
+// A task that the run started has a higher id.
+export const compactionOf = ({ runFailure, compactionFailure }: LiveState) => runFailure?.reason === 'model_error' && compactionFailure && compactionFailure.taskId > runFailure.taskId ? compactionFailure : undefined;
+export function settledEvent(live: LiveState, aborted: boolean): Extract<SessionEvent, { type: 'agent_settled' }> {
+  const { runFailure } = live, reason = runFailure?.reason;
+  if (aborted || !runFailure || !reason || reason === 'aborted' || reason === 'reset' || reason === 'nothing_to_answer') return { type: 'agent_settled', aborted: aborted || reason === 'aborted' };
+  return { type: 'agent_settled', aborted: false, failure: { reason, text: compactionOf(live)?.trigger === 'overflow' ? `Context overflow recovery failed: ${compactionOf(live)?.error}` : failureText(runFailure), ...(compactionOf(live) ? { compaction: true } : {}) } };
+}
 const json = (value: unknown): string => JSON.stringify(value) ?? '';
 
 function growth(before: AssistantMessage, after: AssistantMessage, ended: boolean): AssistantMessageEvent[] {
@@ -38,7 +56,7 @@ function growth(before: AssistantMessage, after: AssistantMessage, ended: boolea
 }
 
 // The views do not tell a manual compaction with nothing to do from a cancelled one: `cancelled` does. Durable starts no automatic one with nothing to do.
-export function liveEvents(sessionEntry: ToSessionEntry, cancelled: (compaction: number) => boolean = () => true): { start(view: ConversationView): SessionEvent[]; advance(view: ConversationView, added?: readonly EntryRecord[]): SessionEvent[] } {
+export function liveEvents(sessionEntry: ToSessionEntry, cancelled: (compaction: number) => boolean = () => true, aborted: (live: LiveState) => boolean = () => false): { start(view: ConversationView): SessionEvent[]; advance(view: ConversationView, added?: readonly EntryRecord[]): SessionEvent[] } {
   let last = 0, running = false, failed = false;
   let partial: AssistantMessage | undefined, round: Round | undefined, compactions: Compaction[] = [];
   let events: SessionEvent[] = [];
@@ -139,7 +157,7 @@ export function liveEvents(sessionEntry: ToSessionEntry, cancelled: (compaction:
     if (running && !live?.run) {
       endRound();
       running = failed = false;
-      emit({ type: 'agent_settled', aborted: live?.runFailure?.reason === 'aborted' });
+      emit(settledEvent(live ?? {}, !!live && aborted(live)));
     }
     for (const { taskId, trigger } of live?.compactions ?? []) if (!compactions.some(held => held.taskId === taskId)) {
       compactions.push({ taskId, trigger });

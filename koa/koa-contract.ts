@@ -2,7 +2,7 @@ import type { SessionEntry, BuildSystemPromptOptions, SessionBeforeForkEvent, Se
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { ImageContent, TextContent, Model, Api } from '@earendil-works/pi-ai';
-import type { ConversationId, EntryRecord, Extension, Harness, JsonObject, Storage, Tx } from '@earendil-works/pi-durable';
+import type { ConversationId, EntryRecord, Extension, Harness, JsonObject, RunFailureReason, Storage, Tx } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { AgentEnd, AgentRef, JobEnd } from './records.ts';
@@ -72,8 +72,9 @@ export type Input = { id: string; mode: 'prompt' | 'steer' | 'followUp'; topic?:
 export type Edit = { type: string; data: JsonValue };
 export type SessionEvent = { type: 'entry'; entry: StoredEntry; live?: AgentMessage }   // live: the object that its message_end had
   | { type: 'queue'; inputs: readonly Input[] } | { type: 'failed'; message: string }
+  | { type: 'agent_settled'; aborted: boolean; failure?: { reason: RunFailureReason; text: string; compaction?: true } }   // failure: the run ended with an error; text is for the user. compaction: compaction_end has shown it
   | { type: 'model_changed'; model: Model<Api>; previous: Model<Api> | undefined }
-  | Extract<AgentSessionEvent, { type: 'message_start' | 'message_update' | 'message_end' | 'tool_execution_start' | 'tool_execution_update' | 'tool_execution_end' | 'agent_start' | 'agent_settled' | 'turn_end' | 'compaction_start' | 'compaction_end' | 'thinking_level_changed' | 'session_info_changed' }>;
+  | Extract<AgentSessionEvent, { type: 'message_start' | 'message_update' | 'message_end' | 'tool_execution_start' | 'tool_execution_update' | 'tool_execution_end' | 'agent_start' | 'turn_end' | 'compaction_start' | 'compaction_end' | 'thinking_level_changed' | 'session_info_changed' }>;
 export type Drain = { safe: Promise<void>; holds(): string[]; release(): void };   // stops before the next step; release() goes on
 export type CloseReason = 'stop' | 'switch' | 'quit' | 'reload' | 'lost';   // reload, lost: no abort, the work continues at the next open
 export type Usage = {
@@ -103,7 +104,7 @@ export type Session = {
   usage(): Promise<Usage>;
   counts(): Promise<{ user: number; assistant: number; toolCalls: number; toolResults: number; total: number }>;   // of the messages, for /session; the first call reads the whole session
   interrupt(edit: (tx: Tx, conversation: ConversationId) => Promise<void>): Promise<boolean>;   // before resume(): the stored work ends as interrupted, and nothing starts until a new input of the user or one with `wakes`, also in the next process. The user's inputs in the queue wait for withdraw(). edit is in the first commit. false: there was nothing to stop
-  readonly waits: boolean;                              // interrupt() still holds the session or old inputs; changes with a 'queue' event
+  readonly waits: boolean;                              // interrupt() still holds the session: nothing starts until an input wakes it; changes with a 'queue' event
   resume(): void;                                       // starts the work that the open found: call it when all agents of the tree are open
   drain(): Drain;
   halt(): Promise<void>;                                // before a close that aborts: stores the end of the run at once, and no run for the queue follows
@@ -114,6 +115,7 @@ export type OpenSession = (plan: {
   agentDir: string; trusted: boolean; ui: Dialogs; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
   env: ExecutionEnv; routed?: Extension[];             // of OpenEnv
   host?: HostActions;                                   // for bind()
+  opened?(session: Session): Promise<void>;             // before the plugins start: the caller decides about the stored work. It may call interrupt() and read; not resume(), submit() or append(). A throw fails the open
   prompt: {
     guidelines: string[]; sections?: Record<string, string>;
     context?(signal: AbortSignal): Promise<{ contextFiles: { path: string; content: string }[]; cwd: string } | undefined>;   // of a runtime: asked before the first model request, not at the open; a result is kept, undefined or a throw is asked again at the next request

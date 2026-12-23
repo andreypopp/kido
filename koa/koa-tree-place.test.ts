@@ -320,3 +320,33 @@ for (const kind of ['a new session', 'a fork into another place', 'a reload'] as
   await eventually(() => asked.includes('from the plugin'), 'the turn of the plugin');
   assert.deepEqual(said.filter(line => line.startsWith('This session was in ')), []);
 });
+
+test('after a new prompt in the new place, only the old prompts wait: a crash there loses no new one', async t => {
+  const options: Partial<TreeOptions> = { runtime: 'box' };
+  let gate = '';
+  const { dir, said, start } = await treeFixture(t, { options, answer: ({ text, role }) => role === 'user' && (text === 'go' || text === 'next') ? call('bash', { command: `cat '${gate}'` }) : 'done' });
+  gate = join(dir, 'gate');
+  execFileSync('mkfifo', [gate]);
+  const env = await box(dir), { tree: first } = await start(undefined, env), { file } = first.root;
+  assert.ok(file);
+  await open(first.root).submit(prompt('go'));
+  await eventually(() => cuts(first.root), 'the command');
+  await open(first.root).submit({ type: 'user', id: 'old', sendId: 'old', mode: 'followUp', text: 'old', images: [] });
+  await first.close('lost');
+  delete options.runtime;
+  const { tree: moved } = await start({ type: 'session', file }, env);
+  await open(moved.root).submit(prompt('next'));
+  await eventually(() => cuts(moved.root), 'the command of the new prompt');
+  await moved.root.extension?.receive({ kind: 'user', text: 'new from the shell' }, 'shell');
+  const queued = (agent: Agent) => open(agent).queued.map(({ id }) => id);
+  assert.equal(queued(moved.root).length, 2);
+  await moved.close('lost');
+  said.length = 0;
+  const { tree } = await start({ type: 'session', file }, env), left = queued(tree.root);
+  assert.deepEqual([open(tree.root).running, left.length], [true, 2]);
+  const done = settled(open(tree.root));
+  await writeFile(gate, 'go');
+  await done;
+  assert.deepEqual([queued(tree.root), said.filter(line => line.includes('does not go on') || line.includes('did not start'))], [['old'], []]);
+  assert.ok((await entriesOf(tree.root)).some(entry => entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message.content).includes('new from the shell')));
+});

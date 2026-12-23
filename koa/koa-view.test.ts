@@ -6,14 +6,14 @@ import { test, type Mock, type TestContext } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { fauxAssistantMessage, fauxToolCall, type AssistantMessage } from '@earendil-works/pi-ai';
-import { defineExtension, defineTool, type EntryDraft } from '@earendil-works/pi-durable';
+import { defineExtension, defineTool, type EntryDraft, type RunFailureReason } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { attachments } from './koa-attach.ts';
 import type { BashResultMessage, Input, Session, SessionEvent, Store, StoredEntry, Usage } from './koa-contract.ts';
 import { captureFeed } from './koa-feed-fixture.ts';
 import type { RowFeedRecord } from './koa-records.ts';
 import { resolveSelection } from './page/topics.ts';
-import { gate, prompt, sessionFixture, type FixtureReply } from './koa-session-fixture.ts';
+import { bare, gate, prompt, sessionFixture, type FixtureReply } from './koa-session-fixture.ts';
 import { bashDraft, customDraft, messageDraft, openStore } from './koa-store.ts';
 import { allTopics, loadTopics, messageTopic, seenAt, topicSnapshot, MESSAGE, TOPIC, type Small } from './koa-topics.ts';
 import { compactionDraft, piDraft, storeFixture } from './koa-transcript-fixture.ts';
@@ -499,6 +499,88 @@ test('a prompt that still runs when the compaction ends keeps its turn', async t
   reply.open(); await end();
   assert.deepEqual([view.state.turn, statuses.at(-1)?.[0]], [undefined, 'done']);
 });
+const failure = (reason: RunFailureReason, text: string, compaction?: true): SessionEvent => ({ type: 'agent_settled', aborted: false, failure: { reason, text, ...(compaction && { compaction }) } });
+async function problems(view: View) {
+  const records = await captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse), reset = records().find(record => record.type === 'reset');
+  records.close();
+  assert.ok(reset);
+  return reset.lists.flatMap(({ scope, rows }) => rows.flatMap(row => row.kind === 'notice' && row.notice.name === 'notify' && 'text' in row.notice.content ? [[scope.type === 'topic' ? scope.topic : scope.type, row.notice.level, row.notice.content.text]] : []));
+}
+test('a run that loses its model shows its error in the topic of its newest input', async t => {
+  let gone = false;
+  // A prompt without a model is refused, so the model goes after that check.
+  const fake = await sessionFixture(t, { plugins: { bind: () => ({ ...bare(), beforePrompt: async () => { gone = true; return []; } }) } }), { view, statuses } = await attached(t, fake), run = async (text: string, topic: string) => { gone = false; const from = fake.events.length; await fake.session.submit(prompt(text, text, { topic })); await fake.until(event => event.type === 'agent_settled', from); };
+  await fake.session.commit([A, B].map(topic => ({ type: TOPIC, data: { topic, change: { type: 'made' } } })));
+  const { provider, id } = fake.faux.getModel(), line = `Model ${provider}/${id} is not available`, getModel = fake.models.getModel.bind(fake.models);
+  fake.models.getModel = (...args) => gone ? undefined : getModel(...args);
+  await run('First', A); await run('Second', B);
+  assert.deepEqual([view.state.turn, statuses.at(-1)], [undefined, ['error', 'Second']]);
+  assert.deepEqual(await problems(view), [[A, 'error', line], [B, 'error', line]]);
+});
+test('a run that ends with its failed compaction has the status error, and only the card of the compaction shows why', async t => {
+  const fake = await sessionFixture(t, { settings: { compaction: { keepRecentTokens: 1 }, retry: { enabled: false } }, replies: [fauxAssistantMessage('One'), fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'prompt is too long' }), fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'bad request' })] });
+  const { view, statuses } = await attached(t, fake), run = async (id: string) => { const from = fake.events.length; await fake.session.submit(prompt(id)); return fake.until(event => event.type === 'agent_settled', from); };
+  await run('First');
+  const end = await run('Second');
+  assert.deepEqual(end, failure('model_error', 'Context overflow recovery failed: Summarization failed: bad request', true));
+  assert.deepEqual([view.state.turn, statuses.at(-1)], [undefined, ['error', 'Second']]);
+  const shown = (kind: string) => kinds(view).filter(one => one === kind).length;
+  assert.deepEqual([shown('command'), shown('notify')], [1, 0]);
+});
+test('a run that fails in a manual compaction gives its status after the compaction', async t => {
+  const fake = await fakeSession(t, made(A)), { view, statuses } = await attached(t, fake);
+  fake.emit({ type: 'compaction_start', reason: 'manual' }, { type: 'agent_start' });
+  await fake.deliver(user('Work', 10, { topic: A }));
+  fake.emit(failure('turn_limit', '3 turns'));
+  assert.equal(statuses.at(-1)?.[0], 'working');
+  fake.emit(cancelled);
+  assert.deepEqual([statuses.at(-1), await problems(view)], [['error', 'Work'], [[A, 'error', '3 turns']]]);
+});
+test('the line of a failed run comes only when no answer or card of the run shows the reason', async t => {
+  const fake = await fakeSession(t, made(A)), { view, statuses } = await attached(t, fake), start: SessionEvent = { type: 'agent_start' };
+  const errored = async (at: number) => { await fake.end({ ...answer('', at, 'error'), errorMessage: 'overloaded' }); };
+  const lines = async (run: () => Promise<void> | void) => {
+    const before = (await problems(view)).length;
+    fake.emit(start); await run();
+    assert.equal(statuses.at(-1)?.[0], 'error');
+    return (await problems(view)).slice(before).map(([, , text]) => text);
+  };
+  await fake.deliver(user('Work', 10, { topic: A }));
+  assert.deepEqual(await lines(async () => { await errored(20); fake.emit(failure('model_error', 'overloaded')); }), []);
+  assert.deepEqual(await lines(async () => { await errored(30); fake.emit(failure('faulted', 'storage')); }), ['storage']);
+  await fake.deliver(user('More', 40, { topic: A }));
+  assert.deepEqual(await lines(() => { fake.emit(failure('model_error', 'Compaction failed: bad request', true)); }), []);
+  assert.deepEqual(await lines(() => { fake.emit(failure('model_error', 'no answer')); }), ['no answer'], 'the errored answer is of an earlier input');
+  fake.emit(start); await fake.end(answer('Good', 50)); fake.emit(settled);
+  assert.equal(statuses.at(-1)?.[0], 'done');
+});
+test('a run that failed while its session opened gives its status and its line without a start', async t => {
+  const input = user('Work', 10, { topic: A }), errored = piDraft({ ...answer('', 20, 'error'), errorMessage: 'overloaded' }), merged = edit(A, { type: 'merge', into: B });
+  for (const [drafts, reason, lines] of [
+    [[errored], 'model_error', []], [[errored], 'restart_limit', [[A, 'error', 'Why']]], [[], 'model_error', [[A, 'error', 'Why']]], [[merged], 'restart_limit', [[B, 'error', 'Why']]],
+  ] as const) {
+    const fake = await fakeSession(t, made(A), made(B), input, ...drafts), { view, statuses } = await attached(t, fake);
+    view.feed.notify('reloaded', 'info');
+    fake.emit(failure(reason, 'Why'));
+    assert.deepEqual([view.state.turn, statuses.at(-1), (await problems(view)).filter(([, level]) => level === 'error')], [undefined, ['error', 'Work'], lines]);
+  }
+});
+test('a run that goes on after a reload without its model fails in the topic of its input', async t => {
+  const held = gate(fauxAssistantMessage('One')), first = await sessionFixture(t, { waits: true, replies: [held.reply] }), { provider, id } = first.faux.getModel();
+  first.session.resume();
+  await first.session.commit([{ type: TOPIC, data: { topic: A, change: { type: 'made' } } }]);
+  await first.session.submit(prompt('Work', 'Work', { topic: A })); await held.entered;
+  first.models.unregisterProvider(provider);
+  const next = await first.reopen(), { view, statuses } = await attached(t, next);
+  next.session.resume(); await next.until(event => event.type === 'agent_settled');
+  assert.deepEqual([view.state.turn, statuses.at(-1), await problems(view)], [undefined, ['error', 'Work'], [[A, 'error', `Model ${provider}/${id} is not available`]]]);
+});
+test('a failed run of a subagent keeps its last message and gets the line without a topic', async t => {
+  const fake = await fakeSession(t, user('Work', 10)), { view, statuses } = await attached(t, fake, { root: undefined });
+  fake.emit({ type: 'agent_start' }); await fake.end(answer('Partly', 20)); fake.emit(failure('orphaned', 'missing_task'));
+  const last = view.feed.items().at(-1);
+  assert.deepEqual([statuses.at(-1), last?.kind, last?.topic], [['error', 'Partly'], 'notify', undefined]);
+});
 test('a command that completes in a turn lists its new topic before and after its row comes', async t => {
   const { view, session, faux, run, equal, entered } = await realSession(t), ended = Date.now() + 1000;
   const records = await captureFeed<RowFeedRecord>({ open: view.feed.openEvents }, JSON.parse); t.after(records.close);
@@ -981,7 +1063,7 @@ test('root status keeps the latest visible message through work, errors and a ne
     [answer('\n \n## **Ready** with `code`\nMore', 3), ['done', 'Ready with code']],
     [{ ...answer([], 4, 'error'), errorMessage: '**Provider** failed' }, ['error', 'Ready with code']],
   ] as const) {
-    fake.emit({ type: 'agent_start' }); await fake.end(message); fake.emit(settled);
+    fake.emit({ type: 'agent_start' }); await fake.end(message); fake.emit(expected[0] === 'error' ? failure('model_error', '**Provider** failed') : settled);
     assert.deepEqual(statuses.at(-1), expected);
   }
   fake.emit({ type: 'agent_start' }, settled, { type: 'compaction_start', reason: 'manual' }, { type: 'compaction_end', reason: 'manual', result: undefined, aborted: false, willRetry: false, errorMessage: '**Compaction** failed' });

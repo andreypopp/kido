@@ -160,14 +160,14 @@ export function createView(options: ViewOptions) {
   const follow = (owner: Bound, work: Promise<unknown>) => background(work.catch(error => { if (current(owner)) throw error; }));
   const inTurn = <O extends Shown, T>(owner: O, run: (owner: O) => Promise<T>): Promise<T> => {
     const next = owner.edits.then(() => {
-      if (!current(owner)) throw refuse('pi session changed', { kind: 'stale' });
+      if (!current(owner)) throw refuse('the session changed', { kind: 'stale' });
       return run(owner);
     });
     owner.edits = next.catch(() => undefined);
     return next;
   };
   const locked = async <T>(run: (owner: Bound) => Promise<T>, owner = bound): Promise<T> => {
-    if (!isBound(owner)) throw refuse('pi session changed', { kind: 'stale' });
+    if (!isBound(owner)) throw refuse('the session changed', { kind: 'stale' });
     return inTurn(owner, run);
   };
   const commit = async (owner: Bound, edits: readonly TopicEdit[], others: readonly Edit[] = []) => {
@@ -370,7 +370,6 @@ export function createView(options: ViewOptions) {
     }
   };
   let bashSerial = 0;
-  let outcome: "done" | "error" = "done";
   const startTurn = (owner: Bound) => {
     agentTurn ??= owner.continues && feed.openTurn() || { since: Date.now(), from: feed.items().length };
     owner.continues = false;
@@ -393,7 +392,6 @@ export function createView(options: ViewOptions) {
       case "message_end": {
         if (event.message.role !== 'assistant') break;
         const item = feed.message(event.message, "end", Date.now());
-        outcome = event.message.stopReason === "error" ? "error" : "done";
         if (item) say(itemLine(item));
         if (options.root) publish();
         break;
@@ -401,16 +399,22 @@ export function createView(options: ViewOptions) {
       case "tool_execution_start": feed.toolRunning(event.toolCallId, Date.now()); break;
       case "tool_execution_update": feed.toolPartial(event.toolCallId, event.partialResult.content); break;
       case "tool_execution_end": feed.toolDone(event.toolCallId, event.result.content, event.isError, Date.now(), event.durationMs, event.result.structuredContent, event.result.details); break;
-      case "agent_start": state.aborted = false; outcome = "done"; startTurn(owner); publish(); break;
+      case "agent_start": state.aborted = false; startTurn(owner); publish(); break;
       case "compaction_start":
         compaction ??= { value: root.value, turn: { since: Date.now(), from: feed.items().length } };
         feed.command({ type: "compaction", state: { type: "running" } }, compactRequest?.topic, compactRequest?.sendId); status("working", lastText); publish();
         break;
       case "agent_settled": {
-        const value = event.aborted ? "idle" : outcome;
+        const { failure } = event, value = event.aborted ? "idle" : failure ? "error" : "done";
         agentTurn = undefined; owner.continues = false; state.aborted = event.aborted;
         if (compaction) compaction.value = value; else status(value, lastText);
         sampleContext(owner); publish();
+        if (failure) {
+          const items = feed.items(), input = items.findLastIndex(({ role }) => role.type === 'input');
+          const answer = items.findLast(({ kind, call }, seq) => seq > input && kind === 'assistant' && call === undefined);
+          // The errored answer or the card of the compaction can show the reason already.
+          if (!failure.compaction && (failure.reason !== 'model_error' || !answer?.error)) feed.notify(failure.text, 'error', options.root && items[input]?.topic);
+        }
         break;
       }
       case "model_changed":
@@ -503,7 +507,7 @@ export function createView(options: ViewOptions) {
     topics = noTopics(); queue = [];
     state.aborted = false; delete state.editor; delete state.context; delete state.model; delete state.thinking; state.levels = [];
     dropBash();
-    agentTurn = compaction = undefined; outcome = "done"; lastText = ""; state.statuses = {};
+    agentTurn = compaction = undefined; lastText = ""; state.statuses = {};
     status("idle", ""); publish(true);
   };
   const open = (store: Store): Shown => {
