@@ -33,8 +33,8 @@ async function hosted(t: TestContext, plugins: Record<string, string> = {}) {
     const loaded = await loadPlugins(plan), { models } = await faux(plan);
     return { ...loaded, models, bind: own => Object.assign(loaded.bind(own), { models }) };
   };
-  await mkdir(join(f.agentDir, 'extensions'));
-  for (const [name, text] of Object.entries({ ...plugins, 'host.ts': plugin })) await writeFile(join(f.agentDir, 'extensions', name), text);
+  await mkdir(join(f.dirs.config, 'extensions'));
+  for (const [name, text] of Object.entries({ ...plugins, 'host.ts': plugin })) await writeFile(join(f.dirs.config, 'extensions', name), text);
   const { tree } = await f.start({ type: 'new' });
   const run = async (agent: Agent, act: Host['act']): Promise<void> => {
     host.act = act;

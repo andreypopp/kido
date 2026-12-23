@@ -26,11 +26,11 @@ import { createServer, request } from "node:http";
 import { Readable } from "node:stream";
 import { pollUntil, sse, ofType, selfPane } from "./koa-agent-fixture.ts";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { programName } from "./koa-sdk.ts";
+import { koaDirs, programName } from "./koa-sdk.ts";
 import { importSession } from "./koa-import.ts";
 import { copyFile, openStore } from "./koa-store.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { startProvider, writeAgentDir, type Model, type Reply } from "./koa-fake-provider.ts";
+import { startProvider, writeAgentDir, xdgEnv, type Model, type Reply } from "./koa-fake-provider.ts";
 
 function newestTopic(topics: readonly Topic[]): TopicId | undefined {
   let newest: Topic | undefined;
@@ -253,7 +253,7 @@ export async function copiedBuild(t: After, name = programName): Promise<string>
   return copy;
 }
 
-export type Real = { surfacePath?: () => string; page?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string | string[]; ko?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
+export type Real = { surfacePath?: () => string; page?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string | string[]; ko?: string; setup?: (paths: { dir: string; cwd: string; sessions: string; config: string }) => Promise<string[] | void>; start?: boolean };
 export async function realFixture(t: After, options: Real) {
   const hooks: (() => unknown)[] = [];
   t.after(async () => {
@@ -269,17 +269,17 @@ export async function realFixture(t: After, options: Real) {
   });
   const provider = await startProvider(options.replies, 10000, options.models?.map(model => model.id));
   scope.after(() => provider.close());
-  const agentDir = join(dir, "agent"), sessions = join(dir, "sessions");
+  const dirs = koaDirs({}, dir), sessions = join(dir, "sessions");
   let cwd = join(dir, "project");
   await Promise.all([mkdir(join(dir, "home")), mkdir(cwd), mkdir(sessions)]);
   cwd = realpathSync(cwd);
-  await writeAgentDir(agentDir, provider.baseUrl, { images: { autoResize: false }, koa: { topics: { model: 'off' } }, ...options.settings }, options.models);
+  await writeAgentDir(dirs.config, provider.baseUrl, { sessionDir: sessions, images: { autoResize: false }, koa: { topics: { model: 'off' } }, ...options.settings }, options.models);
   if (options.extensions) {
-    const extensions = join(agentDir, 'extensions');
+    const extensions = join(dirs.config, 'extensions');
     await mkdir(extensions, { recursive: true });
     await Promise.all(Object.entries(options.extensions).map(([name, source]) => writeFile(join(extensions, name), source)));
   }
-  const extra = (await options.setup?.({ dir, cwd, sessions })) ?? [];
+  const extra = (await options.setup?.({ dir, cwd, sessions, config: dirs.config })) ?? [];
   if (options.panes || options.page) {
     await linkFakeKo(dir, options.ko);
     await writeFile(join(dir, "panes.json"), JSON.stringify(options.panes ?? [{ ...selfPane(), surface: { type: "page", serving: true, page: { path: "/" } } }]));
@@ -289,7 +289,7 @@ export async function realFixture(t: After, options: Real) {
   }
   if (options.page) await writeFile(join(dir, "serve.jsonl"), JSON.stringify({ type: "surface", surface: { type: "page", serving: true, page: { path: options.surfacePath?.() ?? "/" } } }) + "\n" + JSON.stringify({ type: "supported", supported: true }) + "\n");
   const ko = options.panes || options.page ? { KO_FAKE_LOG: join(dir, "ko-log"), KO_FAKE_SERVE: join(dir, "serve.jsonl"), KO_PANE: "pane_1", KO_SOCKET: "/tmp/koa-agent-test/socket", KO_PANE_TOKEN: "", KO_FAKE_PANES: join(dir, "panes.json"), KO_FAKE_API_LOG: join(dir, "api-log"), KO_FAKE_FEED: join(dir, "feed.jsonl"), KO_FAKE_ACKS: join(dir, "acks.jsonl"), KO_FAKE_STATUS_REVISIONS: join(dir, "status-revisions.jsonl") } : {};
-  const again = (args: string[], env: NodeJS.ProcessEnv = {}) => launch(scope, dir, cwd, { PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: sessions, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...ko, ...options.env, ...env }, args, options.program ?? join(share, "server.js"), options.page);
+  const again = (args: string[], env: NodeJS.ProcessEnv = {}) => launch(scope, dir, cwd, { ...xdgEnv(dir), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...ko, ...options.env, ...env }, args, options.program ?? join(share, "server.js"), options.page);
   const app = await again([...extra, ...options.args ?? []]);
   if (options.start !== false) await app.until(ofType("state", record => record.life?.type === "ready"));
   let seq = 0;
@@ -299,7 +299,7 @@ export async function realFixture(t: After, options: Real) {
   };
   const acks = async () => (await readFile(join(dir, "acks.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line): { type: string; id: string } => JSON.parse(line));
   const statusRevisions = async () => (await readFile(join(dir, "status-revisions.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line): { pane: string; status: components["schemas"]["ProgramStatus"] } => JSON.parse(line));
-  return { ...app, again, provider, dir, cwd, sessions, agentDir, feed, acks, statusRevisions, apiCalls: () => apiCalls(join(dir, "api-log")) };
+  return { ...app, again, provider, dir, cwd, sessions, dirs, feed, acks, statusRevisions, apiCalls: () => apiCalls(join(dir, "api-log")) };
 }
 
 // koa has the lock of the file, so this reads a copy.

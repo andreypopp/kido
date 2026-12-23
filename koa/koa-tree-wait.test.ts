@@ -403,8 +403,8 @@ test('/new while the session starts a subagent takes none into the new session',
 });
 
 test('a reload keeps the name and the model of the session, and --model applies to the next new one', async t => {
-  const { dir, agentDir, start, kit } = await treeFixture(t, { answer: () => 'x', options: { name: 'first' } });
-  const { models } = await kit.loadPlugins({ agentDir, cwd: dir, trusted: true }), [one] = await models.getAvailable();
+  const { dir, dirs, start, kit } = await treeFixture(t, { answer: () => 'x', options: { name: 'first' } });
+  const { models } = await kit.loadPlugins({ dirs, cwd: dir, trusted: true }), [one] = await models.getAvailable();
   assert.ok(one);
   const { reasoning, input, cost, contextWindow, maxTokens } = one;
   models.registerProvider('second', { api: one.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'x', streamSimple: () => { throw Error('no request is expected'); }, models: [{ id: 'chosen', name: 'chosen', reasoning, input, cost, contextWindow, maxTokens }] });
@@ -425,10 +425,10 @@ test('a reload keeps the name and the model of the session, and --model applies 
 });
 
 test('/new keeps the plugins that the pane loaded', async t => {
-  const { agentDir, start, kit } = await treeFixture(t, { answer: () => 'x' }), faux = kit.loadPlugins, file = join(agentDir, 'extensions/probe.ts');
+  const { dirs, start, kit } = await treeFixture(t, { answer: () => 'x' }), faux = kit.loadPlugins, file = join(dirs.config, 'extensions/probe.ts');
   kit.loadPlugins = async plan => ({ ...await loadPlugins(plan), models: (await faux(plan)).models });
   const plugin = (name: string) => writeFile(file, `export default pi => { pi.registerCommand('${name}', { description: '', handler: async () => {} }); };\n`);
-  await mkdir(join(agentDir, 'extensions'));
+  await mkdir(join(dirs.config, 'extensions'));
   await plugin('before');
   const { tree } = await start({ type: 'new' });
   const names = () => tree.root.commands.flatMap(({ name }) => name === 'before' || name === 'after' ? [name] : []);
@@ -439,34 +439,34 @@ test('/new keeps the plugins that the pane loaded', async t => {
 });
 
 test('a problem that a new session finds shows below its line, and a problem of a subagent in its own view', async t => {
-  const { agentDir, said, start, kit } = await treeFixture(t, { answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'the task' }) : 'x' }), faux = kit.loadPlugins;
+  const { dirs, said, start, kit } = await treeFixture(t, { answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'the task' }) : 'x' }), faux = kit.loadPlugins;
   kit.loadPlugins = async plan => ({ ...await faux(plan), problems: [{ path: 'odd.ts', message: 'no such luck' }] });
   const { tree, notices } = await start({ type: 'new' });
   assert.deepEqual([notices, said], [['odd.ts: no such luck'], []]);
   await open(tree.root).submit(prompt('go'));
   await eventually(() => said.length > 0, 'the notice of the subagent');
   assert.deepEqual(said.splice(0), ['odd.ts: no such luck']);
-  await writeFile(join(agentDir, 'models.json'), '{');
+  await writeFile(join(dirs.config, 'models.json'), '{');
   await tree.newSession();
   assert.deepEqual([said[0], said[1]?.startsWith('models.json error: '), said.slice(2)], ['new session', true, ['odd.ts: no such luck']]);
 });
 
 test('a problem that a new session finds shows below its line, and a problem of a subagent in its own view', async t => {
-  const { agentDir, said, start, kit } = await treeFixture(t, { answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'the task' }) : 'x' }), faux = kit.loadPlugins;
+  const { dirs, said, start, kit } = await treeFixture(t, { answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'the task' }) : 'x' }), faux = kit.loadPlugins;
   kit.loadPlugins = async plan => ({ ...await faux(plan), problems: [{ path: 'odd.ts', message: 'no such luck' }] });
   const { tree, notices } = await start({ type: 'new' });
   assert.deepEqual([notices, said], [['odd.ts: no such luck'], []]);
   await open(tree.root).submit(prompt('go'));
   await eventually(() => said.length > 0, 'the notice of the subagent');
   assert.deepEqual(said.splice(0), ['odd.ts: no such luck']);
-  await writeFile(join(agentDir, 'models.json'), '{');
+  await writeFile(join(dirs.config, 'models.json'), '{');
   await tree.newSession();
   assert.deepEqual([said[0], said[1]?.startsWith('models.json error: '), said.slice(2)], ['new session', true, ['odd.ts: no such luck']]);
 });
 
 test('each session reads models.json again and keeps the providers of the plugins', async t => {
-  const { agentDir, said, start } = await treeFixture(t, { answer: () => 'x' }), { tree } = await start({ type: 'new' }), first = open(tree.root).model;
-  const file = join(agentDir, 'models.json'), late = () => open(tree.root).models.getModel('late', 'm')?.name;
+  const { dirs, said, start } = await treeFixture(t, { answer: () => 'x' }), { tree } = await start({ type: 'new' }), first = open(tree.root).model;
+  const file = join(dirs.config, 'models.json'), late = () => open(tree.root).models.getModel('late', 'm')?.name;
   assert.ok(first);
   assert.equal(late(), undefined);
   await writeFile(file, JSON.stringify({ providers: { late: { baseUrl: 'http://127.0.0.1:1', apiKey: 'x', api: 'openai-completions', models: [{ id: 'm', name: 'Late' }] } } }));
@@ -641,7 +641,7 @@ test('an agent message sent again with its id arrives once, also after a reload'
 
 test('a reload while a fork is made waits for it and leaves one subagent with one task', async t => {
   const entered = Promise.withResolvers<void>(), opened = Promise.withResolvers<void>();
-  const { agentDir, start } = await treeFixture(t, {
+  const { dirs, start } = await treeFixture(t, {
     answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', fork: true, task: 'do the work' }) : text.includes('do the work') ? 'the result' : 'waiting',
     kit: { forkSession: async plan => { entered.resolve(); await opened.promise; await forkSession(plan); } },
   });
@@ -659,7 +659,7 @@ test('a reload while a fork is made waits for it and leaves one subagent with on
   ({ tree } = await start(undefined, reload));
   await eventually(() => children(tree).length === 1 && owes(tree.root, kidOf(tree)) === false, 'the report');
   assert.deepEqual([await reports(tree.root), await tasks(kidOf(tree))], [['the result'], 1]);
-  assert.deepEqual((await readdir(agentDir, { recursive: true })).filter(file => file.includes('.sqlite.new')), []);
+  assert.deepEqual((await readdir(dirs.state, { recursive: true })).filter(file => file.includes('.sqlite.new')), []);
 });
 
 test('a fork that outlasts the close of a reload leaves one subagent with one task', async t => {

@@ -1,4 +1,4 @@
-// The extensions, the MCP servers and pi-claude-bridge on pi-durable, with real Haiku turns and a copy of the user's agent directory.
+// The extensions, the MCP servers and pi-claude-bridge on pi-durable, with real Haiku turns and a copy of the user's directories of koa.
 // Run it from koa/: node --experimental-import-text scripts/durable-check.ts [name of a check]
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -14,47 +14,48 @@ import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import type { ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
 import { contentText, isRecord } from '../text.ts';
 import type { CloseReason, Plugins } from '../koa-contract.ts';
+import { koaDirs, loadSdk } from '../koa-sdk.ts';
+import { xdgEnv } from '../koa-fake-provider.ts';
 import type { TestSession } from '../testdata/plugin-session.ts';
 
-const root = realpathSync(mkdtempSync('/tmp/koa-durable-check-')), agentDir = join(root, 'agent'), userDir = join(homedir(), '.pi/agent');
+const root = realpathSync(mkdtempSync('/tmp/koa-durable-check-')), user = koaDirs(process.env, homedir()), dirs = koaDirs({}, root);
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => process.exit(1));
 
-mkdirSync(join(agentDir, 'koa-durable'), { recursive: true });
+for (const dir of [dirs.config, dirs.cache]) mkdirSync(dir, { recursive: true });
 // A link, because a token refresh in a copy can log the user out.
-if (existsSync(join(userDir, 'auth.json'))) symlinkSync(join(userDir, 'auth.json'), join(agentDir, 'auth.json'));
-for (const name of ['settings.json', 'models.json', 'models-store.json', 'claude-bridge.json']) {
-  if (!existsSync(join(userDir, name))) continue;
-  copyFileSync(join(userDir, name), join(agentDir, name));
-  chmodSync(join(agentDir, name), 0o600);
+if (existsSync(join(user.config, 'auth.json'))) symlinkSync(join(user.config, 'auth.json'), join(dirs.config, 'auth.json'));
+for (const [from, to, names] of [[user.config, dirs.config, ['settings.json', 'models.json', 'claude-bridge.json']], [user.cache, dirs.cache, ['models-store.json']]] as const) for (const name of names) {
+  if (!existsSync(join(from, name))) continue;
+  copyFileSync(join(from, name), join(to, name));
+  chmodSync(join(to, name), 0o600);
 }
 // The memory works with the smallest model and after a short conversation.
-const small = { provider: 'claude-bridge', id: 'claude-haiku-5-5', thinking: 'low' }, settingsFile = join(agentDir, 'settings.json');
-writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(readFileSync(settingsFile, 'utf8')), 'observational-memory': { model: small, reflectorModel: small, fallbackModel: small, observeAfterTokens: 200, reflectAfterTokens: 100_000, showWorkerNotifications: true } }));
+const small = { provider: 'claude-bridge', id: 'claude-haiku-5-5', thinking: 'low' }, settingsFile = join(dirs.config, 'settings.json');
+writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(readFileSync(settingsFile, 'utf8')), packages: ['npm:pi-claude-bridge', join(homedir(), 'Workspace/pi-infer-questions'), join(homedir(), 'Workspace/om-durable')], 'observational-memory': { model: small, reflectorModel: small, fallbackModel: small, observeAfterTokens: 200, reflectAfterTokens: 100_000, showWorkerNotifications: true } }));
 // A clone, because the packages have 470 MB.
-execFileSync('cp', ['-cR', join(userDir, 'npm'), join(userDir, 'extensions'), agentDir]);
-writeFileSync(join(agentDir, 'extensions/check-router.ts'), `export default pi => pi.registerVirtualModel({ provider: 'check', id: 'router', name: 'Router', thinkingLevels: ['off'],
+execFileSync('cp', ['-cR', join(user.config, 'npm'), join(user.config, 'extensions'), dirs.config]);
+writeFileSync(join(dirs.config, 'extensions/check-router.ts'), `export default pi => pi.registerVirtualModel({ provider: 'check', id: 'router', name: 'Router', thinkingLevels: ['off'],
   route: ({ reason, state }, ctx) => ({ model: ctx.modelRegistry.find('claude-bridge', 'claude-haiku-5-5'), thinkingLevel: 'off', state: { reasons: [...(state?.reasons ?? []), reason] } }) });`);
-writeFileSync(join(agentDir, 'extensions/check-host.ts'), `export default pi => pi.registerCommand('check-host', { description: '', handler: (args, ctx) => globalThis.koaCheckHost(ctx) });`);
-writeFileSync(join(agentDir, 'koa-durable/settings.json'), JSON.stringify({ packages: ['npm:pi-claude-bridge', join(homedir(), 'Workspace/pi-infer-questions'), join(homedir(), 'Workspace/om-durable')] }));
-writeFileSync(join(agentDir, 'mcp.json'), JSON.stringify({ mcpServers: { demo: { command: process.execPath, args: [fileURLToPath(new URL('../testdata/mcp-server.mjs', import.meta.url))] } } }));
-process.env.PI_CODING_AGENT_DIR = agentDir;
+writeFileSync(join(dirs.config, 'extensions/check-host.ts'), `export default pi => pi.registerCommand('check-host', { description: '', handler: (args, ctx) => globalThis.koaCheckHost(ctx) });`);
+writeFileSync(join(dirs.config, 'mcp.json'), JSON.stringify({ mcpServers: { demo: { command: process.execPath, args: [fileURLToPath(new URL('../testdata/mcp-server.mjs', import.meta.url))] } } }));
+Object.assign(process.env, xdgEnv(root));
+const sdk = await loadSdk();
 
 const { resolveTrust } = await import('../koa-context.ts');
 const { loadPlugins } = await import('../koa-extensions.ts');
 const { loadMcp } = await import('../koa-mcp.ts');
-const { loadSdk } = await import('../koa-sdk.ts');
 const { sessionEntry } = await import('../koa-store.ts');
 const { settled, treeFixture } = await import('../koa-tree-fixture.ts');
 const { openTestSession, openTestStore } = await import('../testdata/plugin-session.ts');
 
-const sdk = await loadSdk(), models = await sdk.modelRuntime(), faux = fauxProvider();
+const models = await sdk.modelRuntime(), faux = fauxProvider();
 models.registerNativeProvider(faux.provider);
 const HAIKU = { provider: 'claude-bridge', modelId: 'claude-haiku-5-5' }, FAUX = { provider: 'faux', modelId: 'faux-1' };
 const work = join(root, 'work');
 mkdirSync(work);
-const plugins = await loadPlugins({ agentDir, cwd: work, trusted: false });
-const mcp = await loadMcp({ agentDir, cwd: work, trusted: false, plugins });
+const plugins = await loadPlugins({ dirs, cwd: work, trusted: false });
+const mcp = await loadMcp({ dirs, cwd: work, trusted: false, plugins });
 const sandbox = new CodemodeSandbox({ memoryLimitBytes: 256 * 1024 * 1024 });
 const extensions = [
   createCodemodeExtension({ sandbox }),
@@ -122,7 +123,7 @@ async function scripted(agent: TestSession, calls: FauxContentBlock[], text: Fau
 
 const checks: Record<string, () => Promise<void>> = {
   async plugins() {
-    const manager = new sdk.pi.DefaultPackageManager({ cwd: work, agentDir, settingsManager: sdk.settings({ agentDir, cwd: work, trusted: false }) });
+    const manager = new sdk.pi.DefaultPackageManager({ cwd: work, agentDir: dirs.config, settingsManager: sdk.settings({ dirs, cwd: work, trusted: false }) });
     for (const { path, enabled } of (await manager.resolve(async () => 'skip')).extensions) if (enabled) console.log(`  extension ${path}`);
     for (const { path, message } of plugins.problems) console.log(`  problem ${path}: ${message}`);
     console.log(`  memory ${plugins.memory ? 'loaded' : 'not loaded'}`);
@@ -214,9 +215,9 @@ const checks: Record<string, () => Promise<void>> = {
     execFileSync('git', ['-C', repo, 'init', '-q']);
     cpSync(fileURLToPath(new URL('../../.pi/extensions/no-git-writes', import.meta.url)), join(repo, '.pi/extensions/no-git-writes'), { recursive: true });
     const ui = { select: async () => undefined };
-    check(!await resolveTrust({ agentDir, cwd: repo, ui }), 'the directory is trusted without a grant');
-    check(await resolveTrust({ agentDir, cwd: repo, granted: repo, ui }), 'the grant does not count');
-    const guarded: Plugins = await loadPlugins({ agentDir, cwd: repo, trusted: true });
+    check(!await resolveTrust({ dirs, cwd: repo, ui }), 'the directory is trusted without a grant');
+    check(await resolveTrust({ dirs, cwd: repo, granted: repo, ui }), 'the grant does not count');
+    const guarded: Plugins = await loadPlugins({ dirs, cwd: repo, trusted: true });
     const child = await open({ plugins: guarded, cwd: repo, parent: 'mother', model: FAUX });
     const commit = 'git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x';
     await scripted(child, [fauxToolCall('bash', { command: commit })]);
@@ -289,8 +290,8 @@ const checks: Record<string, () => Promise<void>> = {
   // The real tree, with a plugin that forks, switches and reloads.
   async host() {
     const dir = join(root, 'host'), settings = readFileSync(settingsFile, 'utf8'), after: (() => unknown)[] = [], turns: string[] = [];
-    mkdirSync(dir);
-    symlinkSync(agentDir, join(dir, 'agent'));
+    mkdirSync(join(dir, '.config'), { recursive: true });
+    symlinkSync(dirs.config, koaDirs({}, dir).config);
     try {
       const f = await treeFixture({ after: hook => { after.push(hook); } }, {
         dir, answer: () => 'not used', kit: { loadPlugins }, options: { model: 'claude-bridge/claude-haiku-5-5' },
@@ -354,7 +355,7 @@ const checks: Record<string, () => Promise<void>> = {
     writeFileSync(join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { 'chrome-devtools': {
       command: 'npx', args: ['-y', 'chrome-devtools-mcp@latest', '--headless', '--isolated', '--no-usage-statistics', '--no-performance-crux'], env: { npm_config_cache: join(dir, 'npm'), TMPDIR: dir },
     } } }));
-    const chrome = await loadMcp({ agentDir: dir, cwd: dir, trusted: false, plugins });
+    const chrome = await loadMcp({ dirs: { ...dirs, config: dir }, cwd: dir, trusted: false, plugins });
     try {
       const agent = await open({ model: FAUX, installed: [chrome] }), started = Date.now();
       await scripted(agent, [fauxToolCall('codemode', { code: `const opened = JSON.stringify(await tools.mcp__chrome_devtools__new_page({ url: ${JSON.stringify(`file://${page}`)} })); const id = /(\\d+): [^\\\\]*page\\.html/.exec(opened); text(opened); text(JSON.stringify(await tools.mcp__chrome_devtools__evaluate_script({ ...(id ? { pageId: Number(id[1]) } : {}), function: '() => document.title' })));` })]);

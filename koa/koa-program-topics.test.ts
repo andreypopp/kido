@@ -685,7 +685,7 @@ test('a replacement failure clears old queued prompts and topics, and shows thos
   const held = await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === B)));
   assert.ok('topics' in held);
   const old = held.topics.map(({ id }) => id);
-  const models = join(app.agentDir, 'models.json'), good = await readFile(models, 'utf8');
+  const models = join(app.dirs.config, 'models.json'), good = await readFile(models, 'utf8');
   await writeFile(models, JSON.stringify({ providers: {} }));
   const cursor = app.count();
   assert.deepEqual((await app.call('sessionsSwitch', { path: other })).status, 500);

@@ -232,7 +232,7 @@ days [V].
 | `/export` | Not seen | Drop (user decision) |
 | Images | 7,878 | Keep. They stay as base64 in the entries, as in pi |
 | Project trust | `defaultProjectTrust: ask` | Keep, with pi's `ProjectTrustStore` and the same `trust.json`. As today, koa does not ask: an undecided project is not trusted |
-| Login | Several providers | Keep, the same `auth.json`. No new login |
+| Login | Several providers | Keep the kinds of login, in koa's own `auth.json` |
 | Tree navigation (branches) | 2 of 2,110 sessions | koa has none today. The importer takes the active branch |
 | `context_edit` | 181 entries | koa has no code for it. The importer puts the replacement in the model's text [I] |
 
@@ -321,7 +321,7 @@ get. Two things work with a limit:
 
 ### Storage: one SQLite file for each agent
 
-`~/.pi/agent/koa-durable/sessions/<cwd>/<session id>.sqlite` for a
+`~/.local/state/koa/sessions/<cwd>/<session id>.sqlite` for a
 root, `.../agents/<cwd>/` for a subagent. pi's own sessions are not
 touched. A file for each agent keeps `resume_from`, a message to an
 ended agent and a deletion simple, and a damaged file costs one agent.
@@ -692,7 +692,7 @@ id. Without this the memory is empty after an import [V].
 
 ### MCP
 
-`LoadMcp` reads `~/.pi/agent/mcp.json` and a trusted project's
+`LoadMcp` reads `~/.config/koa/mcp.json` and a trusted project's
 `.pi/mcp.json`. Each server is a code-mode namespace,
 `mcp__chrome_devtools`, as today.
 
@@ -723,23 +723,11 @@ by name beside the normal `koa`, and it must be on the PATH, because
 Agent starts `koa`, on pi. A top-level spawn starts
 `ko shell -- koa-durable ...`, because only ko's own `koa` command gets
 the login shell (`ko_server/src/panes.rs:228`); for a runtime koa adds
-`--runtime NAME` itself [I]. An ended agent of pi's koa (a `.jsonl`
-file) is started again with `koa` [I].
+`--runtime NAME` itself [I].
 
-**koa's own settings** (decision of the top-level session).
-`~/.pi/agent/koa-durable/settings.json` is optional and lies over the
-user's `settings.json`: a key in it replaces the user's key. So the
-trial has its own versions of two packages, and today's koa and pi keep
-theirs. `durable-ext` builds it. The trial's file is
-[koa-durable-settings.json](koa-durable-settings.json). The user copies
-it, because nothing is written to `~/.pi` before the user approves.
+**koa's own settings.** koa has its own directories and reads nothing of
+pi ([koa-config-dirs.md](koa-config-dirs.md)).
 
-- `packages` replaces the user's list as a whole, so the bridge must be
-  in it, or the default model is missing.
-- A different version of an npm package must be a local path. pi keeps
-  one version of each npm package, in `~/.pi/agent/npm`. With
-  `npm:@andreypopp/pi-infer-questions@0.1.8` here, pi's loader would
-  replace the 0.1.7 that today's koa uses [V, from the code].
 - `om-durable` must be built: its `koa.extensions` names a built file.
 - koa installs no package. A missing one gives a notice.
 

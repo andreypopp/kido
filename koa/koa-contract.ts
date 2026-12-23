@@ -7,6 +7,9 @@ import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { AgentEnd, AgentRef, JobEnd } from './records.ts';
 
+// koa's own directories: koaDirs() in koa/koa-sdk.ts. config is also the agent directory of pi's library and of the plugins.
+export type Dirs = { config: string; state: string; cache: string };
+
 // Store: koa/koa-store.ts
 export type SessionFacts = { id: string; cwd: string; name?: string; parent?: string };
 export type SessionRow = SessionFacts & { file: string; first: string; at: number; messages: number;
@@ -112,7 +115,7 @@ export type Session = {
 };
 export type OpenSession = (plan: {
   store: Store; models: ModelRuntime; plugins: Plugins; extensions: Extension[]; installed?: Installed[]; model?: string; root: boolean;
-  agentDir: string; trusted: boolean; ui: Dialogs; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
+  dirs: Dirs; trusted: boolean; ui: Dialogs; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
   env: ExecutionEnv; routed?: Extension[];             // of OpenEnv
   host?: HostActions;                                   // for bind()
   opened?(session: Session): Promise<void>;             // before the plugins start: the caller decides about the stored work. It may call interrupt() and read; not resume(), submit() or append(). A throw fails the open
@@ -123,12 +126,12 @@ export type OpenSession = (plan: {
 }) => Promise<Session>;                                 // then subscribe(), then session.resume(), when all agents of the tree are open; never harness.resume()
 
 // Context files, skills, templates, trust: koa/koa-context.ts
-export type LoadContext = (plan: { agentDir: string; cwd: string; trusted: boolean; skillPaths: string[]; promptPaths?: string[] }) => Promise<{
+export type LoadContext = (plan: { dirs: Dirs; cwd: string; trusted: boolean; skillPaths: string[]; promptPaths?: string[] }) => Promise<{
   files: { path: string; content: string }[]; skills: Skill[]; templates: PromptTemplate[]; problems: Problem[];
   system?: string; append?: string;                     // the texts of SYSTEM.md and APPEND_SYSTEM.md
   expand(text: string): string;                         // a /template or /skill:name at the start
 }>;
-export type ResolveTrust = (plan: { agentDir: string; cwd: string; granted?: string; ui: Pick<Dialogs, 'select'> }) => Promise<boolean>;   // granted: the directory that the parent trusts
+export type ResolveTrust = (plan: { dirs: Dirs; cwd: string; granted?: string; ui: Pick<Dialogs, 'select'> }) => Promise<boolean>;   // granted: the directory that the parent trusts
 
 // Plugins and models: koa/koa-extensions.ts
 export type Problem = { path: string; message: string };
@@ -169,10 +172,10 @@ export type Bound = Installed & {
   cacheWarming(event: CacheWarmingDecisionEvent): Promise<'warm' | 'stop'>;   // decide() of pi's CacheWarmer; event.action when no plugin answers
   annotate(markdown: string): Promise<unknown[]> | undefined;   // of a post of this agent (docs/reply-annotations.md); undefined: no producer
 };
-export type LoadPlugins = (plan: { agentDir: string; cwd: string; trusted: boolean }) => Promise<Plugins>;
+export type LoadPlugins = (plan: { dirs: Dirs; cwd: string; trusted: boolean }) => Promise<Plugins>;
 
 // MCP: koa/koa-mcp.ts, one for each tree
-export type LoadMcp = (plan: { agentDir: string; cwd: string; trusted: boolean; plugins: Plugins }) => Promise<Installed & { command: Command; problems: readonly Problem[]; close(): Promise<void> }>;
+export type LoadMcp = (plan: { dirs: Dirs; cwd: string; trusted: boolean; plugins: Plugins }) => Promise<Installed & { command: Command; problems: readonly Problem[]; close(): Promise<void> }>;
 
 // Memory: src/durable.ts of pi-observational-memory
 export type MemoryHost = {

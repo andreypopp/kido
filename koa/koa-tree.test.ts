@@ -134,7 +134,7 @@ test('an open that fails, and then fails to clear its view, lets go of the sessi
 });
 
 test('a session that nobody used is not continued and not in the list, but its id and its file open it', async t => {
-  const f = await treeFixture(t, { answer: () => 'done' }), listed = async () => (await sessionRows(f.kit, { agentDir: f.agentDir, cwd: f.dir, sessionDirectory: undefined }, 'all', AbortSignal.timeout(5000))).map(({ id }) => id);
+  const f = await treeFixture(t, { answer: () => 'done' }), listed = async () => (await sessionRows(f.kit, { dirs: f.dirs, cwd: f.dir, sessionDirectory: undefined }, 'all', AbortSignal.timeout(5000))).map(({ id }) => id);
   const used = (await f.start({ type: 'new' })).tree, idle = settled(open(used.root)), { id } = used.root;
   await open(used.root).submit(prompt('hello'));
   await idle;

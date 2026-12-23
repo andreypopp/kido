@@ -25,10 +25,10 @@ test('the bundle has no copy of a package that pi loads too', async () => {
   assert.ok(sources.length > 50);
   assert.deepEqual(sources.filter(path => /node_modules\/(@earendil-works|typebox)\//.test(path)), []);
 });
-test('the installed launcher attaches with both host variables', async () => {
+test('the installed launcher attaches with the host variables', async () => {
   const { server } = JSON.parse(await readFile(join(share, 'build.json'), 'utf8'));
   const launcher = await readFile(join(out, 'bin', programName), 'utf8');
-  assert.ok(launcher.includes(`exec ko webview attach --key "${server}:PI_CODING_AGENT_DIR=\${PI_CODING_AGENT_DIR-}:PI_OFFLINE=\${PI_OFFLINE-}\${ko_generation:+:generation=$ko_generation}" --host-env PI_CODING_AGENT_DIR --host-env PI_OFFLINE --program ${programName} -- "$@"`));
+  assert.ok(launcher.includes(`exec ko webview attach --key "${server}:XDG_CONFIG_HOME=\${XDG_CONFIG_HOME-}:XDG_STATE_HOME=\${XDG_STATE_HOME-}:XDG_CACHE_HOME=\${XDG_CACHE_HOME-}:HOME=\${HOME-}:PI_OFFLINE=\${PI_OFFLINE-}\${ko_generation:+:generation=$ko_generation}" --host-env XDG_CONFIG_HOME --host-env XDG_STATE_HOME --host-env XDG_CACHE_HOME --host-env HOME --host-env PI_OFFLINE --program ${programName} -- "$@"`));
 });
 test('an install keeps the files of a running host and removes unused builds later', async t => {
   const dir = await realpath(await mkdtemp('/tmp/koa-install-'));
@@ -91,7 +91,7 @@ test('an installed tree has all packages that koa loads', async t => {
   const dir = await realpath(await mkdtemp('/tmp/koa-installed-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   install(out, dir, () => '');
-  const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: join(dir, 'agent'), PI_OFFLINE: '1' };
+  const env = { PATH: process.env.PATH, HOME: dir, PI_OFFLINE: '1' };
   const run = promisify(execFile);
   assert.match((await run(join(dir, 'bin', programName), ['--help'], { env, cwd: dir })).stdout, /Usage/);
   const probe = join(await realpath(join(dir, 'share', programName)), '../probe.mjs');

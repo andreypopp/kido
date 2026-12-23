@@ -5,7 +5,7 @@ import { type BinaryReader, type DirReader, err, type ExecutionEnv, ExecutionErr
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { delimiter, join, posix } from 'node:path';
+import { posix } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { components } from '../webview/ko-api.d.ts';
@@ -19,14 +19,7 @@ type PathMap = Api['PathMap'];
 
 // ---- the host ----
 
-type HostPlan = { cwd: string; agentDir: string; env: NodeJS.ProcessEnv; shell: { shell: string; args: string[] }; session?: () => Record<string, string | undefined> };
-
-function getShellEnv(agentDir: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const bin = join(agentDir, 'bin');
-  const key = Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'PATH';
-  const path = env[key] ?? '';
-  return { ...env, [key]: path.split(delimiter).filter(Boolean).includes(bin) ? path : [bin, path].filter(Boolean).join(delimiter) };
-}
+type HostPlan = { cwd: string; env: NodeJS.ProcessEnv; shell: { shell: string; args: string[] }; session?: () => Record<string, string | undefined> };
 
 class HostEnv extends NodeExecutionEnv {
   readonly kind = 'host';
@@ -43,7 +36,7 @@ class HostEnv extends NodeExecutionEnv {
 
   commandEnv(): Record<string, string> {
     const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries({ ...getShellEnv(this.#plan.agentDir, this.#plan.env), ...this.#plan.session?.() })) if (value !== undefined) env[key] = value;
+    for (const [key, value] of Object.entries({ ...this.#plan.env, ...this.#plan.session?.() })) if (value !== undefined) env[key] = value;
     return env;
   }
 

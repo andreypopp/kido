@@ -4,14 +4,14 @@ import { lstat, opendir, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { which } from './koa-child.ts';
 import { output } from './koa-complete.ts';
-import type { Problem } from './koa-contract.ts';
-import { ownSettingsPath, programName, type Sdk } from './koa-sdk.ts';
+import type { Dirs, Problem } from './koa-contract.ts';
+import { programName, type Sdk } from './koa-sdk.ts';
 import koSkill from './skills/ko/SKILL.md' with { type: 'text' };
 
 const read = (file: string): string | undefined => { try { return readFileSync(file, 'utf8'); } catch { return undefined; } };
 
-export function writeSkill(agentDir: string): string {
-  const skills = join(agentDir, programName, 'skills'), file = join(skills, 'ko', 'SKILL.md');
+export function writeSkill(state: string): string {
+  const skills = join(state, 'skills'), file = join(skills, 'ko', 'SKILL.md');
   if (read(file) !== koSkill) {
     mkdirSync(dirname(file), { recursive: true });
     const temporary = `${file}.${randomUUID()}`;
@@ -93,14 +93,14 @@ async function stamps(root: string, entries: readonly string[], budget: Budget):
   return found;
 }
 
-export async function reloadId({ library, agentDir, cwd, env, current }: { library: Pick<Sdk, 'pi' | 'settings'>; agentDir: string; cwd: string; env: NodeJS.ProcessEnv; current: string | undefined }): Promise<string> {
+export async function reloadId({ library, dirs, cwd, env, current }: { library: Pick<Sdk, 'pi' | 'settings'>; dirs: Dirs; cwd: string; env: NodeJS.ProcessEnv; current: string | undefined }): Promise<string> {
   const launcher = which(programName, env.PATH ?? '', cwd);
   const build = launcher && read(join(dirname(realpathSync(launcher)), '..', 'share', programName, 'build.json'));
   if (!build) return randomUUID();
   const hash = createHash('sha256').update(build);
-  for (const file of [join(agentDir, 'settings.json'), ownSettingsPath(agentDir), join(agentDir, 'mcp.json'), join(agentDir, 'models.json')]) hash.update(`\0${file}\0${read(file) ?? ''}`);
-  const settingsManager = library.settings({ agentDir, cwd, trusted: false });
-  const { extensions } = await new library.pi.DefaultPackageManager({ cwd, agentDir, settingsManager }).resolve(async () => 'skip');
+  for (const file of ['settings.json', 'mcp.json', 'models.json'].map(name => join(dirs.config, name))) hash.update(`\0${file}\0${read(file) ?? ''}`);
+  const settingsManager = library.settings({ dirs, cwd, trusted: false });
+  const { extensions } = await new library.pi.DefaultPackageManager({ cwd, agentDir: dirs.config, settingsManager }).resolve(async () => 'skip');
   const entries = Map.groupBy(extensions, ({ path, metadata }) => metadata.packageRoot ?? dirname(path));
   const budget: Budget = { walked: 0, listed: 0, git: which('git', env.PATH ?? '', cwd), env, signal: AbortSignal.timeout(GIT_MS) };
   for (const [root, found] of entries) {

@@ -17,6 +17,7 @@ import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-searc
 import { imageInfo } from './koa-image.ts';
 import { agentTools, codemodeInstaller, promptExtension, type PromptedTool } from './koa-tools.ts';
 import { contentText } from './text.ts';
+import { koaDirs } from './koa-sdk.ts';
 
 type Settings = Parameters<typeof SettingsManager.inMemory>[0];
 type Remote = NonNullable<Parameters<typeof promptExtension>[0]['prompt']['context']>;
@@ -48,19 +49,19 @@ function scripted(calls: Call[]) {
 }
 
 async function place(t: TestContext, files: Record<string, string | Buffer> = {}) {
-  const dir = await realpath(await mkdtemp('/tmp/koa-tools-')), agentDir = join(dir, 'agent'), cwd = join(dir, 'work');
+  const dir = await realpath(await mkdtemp('/tmp/koa-tools-')), dirs = koaDirs({}, dir), cwd = join(dir, 'work');
   t.after(() => rm(dir, { recursive: true, force: true }));
-  await Promise.all([mkdir(agentDir), mkdir(cwd)]);
+  await Promise.all([mkdir(dirs.config, { recursive: true }), mkdir(cwd)]);
   for (const [path, content] of Object.entries(files)) { await mkdir(dirname(join(dir, path)), { recursive: true }); await writeFile(join(dir, path), content); }
-  return { agentDir, cwd };
+  return { dirs, cwd };
 }
 type Place = Awaited<ReturnType<typeof place>>;
 
-async function start({ agentDir, cwd }: Place, settings: Settings, calls: Call[]) {
-  const { requests, provider } = scripted(calls), models = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: join(agentDir, 'models.json') });
+async function start({ dirs, cwd }: Place, settings: Settings, calls: Call[]) {
+  const { requests, provider } = scripted(calls), models = await ModelRuntime.create({ authPath: join(dirs.config, 'auth.json'), modelsPath: join(dirs.config, 'models.json') });
   models.registerNativeProvider(provider);
   const settingsManager = SettingsManager.inMemory(settings);
-  const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, extensionFactories: [createCodemodeExtension(), pi => {
+  const loader = new DefaultResourceLoader({ cwd, agentDir: dirs.config, settingsManager, noExtensions: true, extensionFactories: [createCodemodeExtension(), pi => {
     for (const tool of [bash, extra]) pi.registerTool({ ...tool, label: tool.name, execute: async () => ({ content: [], details: undefined }) });
     pi.on('before_agent_start', ({ systemPromptOptions }) => { systemPromptOptions.promptGuidelines.push(...prompt.guidelines); Object.assign(systemPromptOptions.sections, prompt.sections); });
   }] });
@@ -70,7 +71,7 @@ async function start({ agentDir, cwd }: Place, settings: Settings, calls: Call[]
 
 async function onPi(t: TestContext, at: Place, settings: Settings, calls: Call[] = []) {
   const { requests, models, settingsManager, loader } = await start(at, settings, calls);
-  const { session } = await createAgentSession({ ...at, model: models.getModel('script', 'one'), modelRuntime: models, sessionManager: SessionManager.inMemory(at.cwd), settingsManager, resourceLoader: loader });
+  const { session } = await createAgentSession({ cwd: at.cwd, agentDir: at.dirs.config, model: models.getModel('script', 'one'), modelRuntime: models, sessionManager: SessionManager.inMemory(at.cwd), settingsManager, resourceLoader: loader });
   t.after(() => session.dispose());
   await session.bindExtensions({ mode: 'rpc' });
   await session.prompt('Go');
@@ -106,13 +107,13 @@ const offered = (messages: Message[] | undefined) => systems(messages).flatMap(m
 const results = (messages: Message[] | undefined) => (messages ?? []).filter(message => message.role === 'toolResult');
 
 const FILES = {
-  'agent/AGENTS.md': 'Global rules', 'work/AGENTS.md': 'Rules of the project',
-  'agent/skills/dive/SKILL.md': '---\nname: dive\ndescription: Dive deep\n---\nHold your breath.',
+  '.config/koa/AGENTS.md': 'Global rules', 'work/AGENTS.md': 'Rules of the project',
+  '.config/koa/skills/dive/SKILL.md': '---\nname: dive\ndescription: Dive deep\n---\nHold your breath.',
 };
 
 for (const [name, files, settings] of [
   ['the default tools', FILES, {}],
-  ['SYSTEM.md and APPEND_SYSTEM.md', { ...FILES, 'agent/SYSTEM.md': 'You are a fish.', 'agent/APPEND_SYSTEM.md': 'Swim.' }, {}],
+  ['SYSTEM.md and APPEND_SYSTEM.md', { ...FILES, '.config/koa/SYSTEM.md': 'You are a fish.', '.config/koa/APPEND_SYSTEM.md': 'Swim.' }, {}],
   ['other default tools', FILES, { defaultTools: ['+ls', '+grep', '+find', '-write', '-read'] }],
 ] satisfies [string, Record<string, string>, Settings][]) test(`the prompt and the tools are those of pi: ${name}`, async t => {
   const at = await place(t, files), [pi] = await onPi(t, at, settings), [durable] = await onDurable(t, at, settings);
@@ -391,7 +392,7 @@ test('systemPrompt gives the text of the own sections of the next request', asyn
       assert.equal(text(), sent());
       assert.equal(texts[0] === text(), !context);
       own.setActive(['extra', 'codemode']);
-      own.files.files = [...own.files.files, { path: join(at.agentDir, 'MORE.md'), content: 'More rules' }];
+      own.files.files = [...own.files.files, { path: join(at.dirs.config, 'MORE.md'), content: 'More rules' }];
       texts.push(text());
       await ask(root);
       assert.equal(text(), sent());

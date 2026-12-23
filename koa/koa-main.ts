@@ -117,7 +117,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
   model: { type: "value", value: "MODEL", help: "provider/model-id[:thinking]" },
   runtime: { type: "value", value: "NAME", help: "Route tools to a runtime" },
 } }, async (args, ctx) => {
-  const { view, argv, env, cwd: launch, pid, tty, write, taken, stop } = ctx;
+  const { view, argv, cwd: launch, pid, tty, write, taken, stop } = ctx;
   const resumeToken = taken.OSC7577_TOKEN;
   enableCompileCache();
   const terminalReporter = view.surface?.type !== 'page';
@@ -145,7 +145,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     return stored && !await byArguments(path, stored) ? stored.cwd : launch;
   };
   const firstPlace = async () => { unread = undefined; return taken.KOA_CWD ?? (file !== undefined && file === surfaceSession ? await placeOf(file) : launch); };
-  let cwd = await firstPlace(), facts = hostFacts(env, cwd);
+  let cwd = await firstPlace(), facts = hostFacts(ctx.env, cwd);
+  const { env } = facts;
   // The directory of the selection. A session that the picker chose has its own.
   let selected: string | undefined = cwd;
   let selection: RootStart | undefined = file !== undefined ? { type: 'session', file }
@@ -194,8 +195,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     lifetime.signal.throwIfAborted();
     const library = await loadSdk();
     lifetime.signal.throwIfAborted();
-    const agentDir = library.pi.getAgentDir(), configured = env.PI_CODING_AGENT_SESSION_DIR;
-    const sessionDirectory = configured ? resolve(launch, configured.replace(/^~(?=\/|$)/, homedir())) : library.settings({ agentDir, cwd, trusted: false }).getSessionDir();
+    const { dirs } = library, sessionDirectory = library.settings({ dirs, cwd, trusted: false }).getSessionDir();
     const kit: Kit = {
       library, sandbox, openStore, listSessions, forkSession, importSession, resolveTrust, loadPlugins, loadMcp,
       openSession,
@@ -203,9 +203,9 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     };
     const logins = createLogins({
       runtime: () => library.modelRuntime(), openUrl: async url => (await library.mcp()).openBrowser(url), offline: () => library.offline(),
-      deviceId: () => library.settings({ agentDir, cwd, trusted: false }).getOrCreateDeviceId(),
+      deviceId: () => library.settings({ dirs, cwd, trusted: false }).getOrCreateDeviceId(),
     });
-    return { kit, agentDir, sessionDirectory, logins, ...commandCatalog(library.slashCommands) };
+    return { kit, dirs, sessionDirectory, logins, ...commandCatalog(library.slashCommands) };
   };
   let pendingLibrary: ReturnType<typeof loadLibrary> | undefined;
   let loaded: Awaited<ReturnType<typeof loadLibrary>> & { tree: Tree; fd: string | undefined } | undefined;
@@ -460,8 +460,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       return open.feed;
     };
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
-    const buildTree = ({ kit, agentDir, sessionDirectory }: Awaited<ReturnType<typeof loadLibrary>>) => createTree({
-      kit, agentDir, sessionDirectory, name: args.name, model: args.model, runtime: args.runtime, reloaded: reloaded !== undefined, facts, browser, pathEditor, skillPath: writeSkill(agentDir), rootView,
+    const buildTree = ({ kit, dirs, sessionDirectory }: Awaited<ReturnType<typeof loadLibrary>>) => createTree({
+      kit, dirs, sessionDirectory, name: args.name, model: args.model, runtime: args.runtime, reloaded: reloaded !== undefined, facts, browser, pathEditor, skillPath: writeSkill(dirs.state), rootView,
       makeView: (agent, name, cwd) => makeView({ type: 'child', agent, name, cwd }),
       jobOutput: job => feeds.get(job.id)?.feed.output(),
       jobChanged: (agent, job) => {
@@ -540,9 +540,9 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       }
       const current: Moving = moving = { cut: kind === 'restart', cancel: new AbortController() };
       try {
-        const { tree, kit, agentDir, logins } = active(), signal = AbortSignal.any([lifetime.signal, current.cancel.signal]), place = rootView.state;
+        const { tree, kit, dirs, logins } = active(), signal = AbortSignal.any([lifetime.signal, current.cancel.signal]), place = rootView.state;
         if (!existsSync(place.cwd)) throw Error(missingDirectory(place.cwd, place.sessionFile));
-        const id = kind === 'restart' ? randomUUID() : await reloadId({ library: kit.library, agentDir, cwd, env, current: ctx.generation.id });
+        const id = kind === 'restart' ? randomUUID() : await reloadId({ library: kit.library, dirs, cwd, env, current: ctx.generation.id });
         const problems = newProblems(await generations.start(id), tree.problems());
         if (stopping()) return;
         if (problems.length) { tell([`/${kind}: the new koa cannot start`, ...problems.map(({ path, message }) => `${path}: ${message}`)].join('\n'), 'error'); return; }
@@ -575,7 +575,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         if (unread) throw unread;
         if (!loaded) {
           const library = await (pendingLibrary ?? loadLibrary());
-          const fd = findFd(env.KOA_FD, library.agentDir, env.PATH ?? "", cwd);
+          const fd = findFd(env.KOA_FD, env.PATH ?? "", cwd);
           if (!fd) process.stderr.write("koa: fd not found; file completion is unavailable\n");
           lifetime.signal.throwIfAborted();
           loaded = { ...library, tree: buildTree(library), fd };
@@ -585,7 +585,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         if (stopping()) return;
         refreshRows(root());
         if (!started) {
-          started = true; tree.openInbox(); publishRoot();
+          started = true; tree.openInbox(); publishRoot(); loaded.kit.library.refreshModels();
           if (reloaded !== undefined) v.feed.notify((reloaded === 'restart' ? 'restarted' : 'reloaded') + (continued.length ? ` · ${continued.length} ${continued.length === 1 ? 'agent continues' : 'agents continue'}` : ''), 'info', parseTopicId(surfaceQuery?.get('topic')));
         }
         for (const text of notices) v.feed.notify(text, 'warning');
@@ -988,7 +988,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         if (!pathEditor || !self) return { type: "warning", text: `${text}: cannot open an editor here` };
         const context = await agent.extension?.completionContext(AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(5000)])) ?? { type: 'unavailable' as const };
         if (signal.aborted || !valid()) throw refuse("the session changed", { kind: 'stale' });
-        return openPathEditor(input, context, active().agentDir, self, facts, valid, (path, place, name) => previews.add(path, place, agent.view.state.sessionId, name, agent));
+        return openPathEditor(input, context, active().dirs, self, facts, valid, (path, place, name) => previews.add(path, place, agent.view.state.sessionId, name, agent));
       },
       async editorOpen({ agent, valid }, { opener, text }) {
         if (!opener) throw new Error('An opener is required');
@@ -1001,7 +1001,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         if (!edit?.editor.busy()) {
           const editor = koaEditor({
             facts,
-            agentDir: active().agentDir, cwd: () => agent.view.state.cwd, session: () => agent.view.state.sessionId, name: () => agent.view.state.name,
+            dirs: active().dirs, cwd: () => agent.view.state.cwd, session: () => agent.view.state.sessionId, name: () => agent.view.state.name,
             replace: text => { agent.view.state.editor = { id: randomUUID(), text: storedText(text), opener }; agent.view.publish(); },
             notify: (text, level) => agent.view.feed.notify(text, level),
             changed: () => { if (edit?.editor === editor && !editor.busy()) edit = undefined; agent.view.publish(); },
@@ -1076,9 +1076,9 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       picker: {
         async sessionsList(target, request, signal) {
           const scan = AbortSignal.any([signal, lifetime.signal]);
-          const { kit, agentDir, sessionDirectory } = target.type === 'picking' ? await target.library : active();
+          const { kit, dirs, sessionDirectory } = target.type === 'picking' ? await target.library : active();
           scan.throwIfAborted();
-          return { rows: await sessionRows(kit, { agentDir, cwd: target.type === 'picking' ? cwd : target.agent.cwd, sessionDirectory }, request.scope, scan) };
+          return { rows: await sessionRows(kit, { dirs, cwd: target.type === 'picking' ? cwd : target.agent.cwd, sessionDirectory }, request.scope, scan) };
         },
         sessionsSwitch(target, { path }, signal) {
           if (typeof path !== 'string' || !path) throw new Error('A session path is required');
@@ -1137,13 +1137,13 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       cwd: rootView.state.cwd,
       args: restartArgs(rootView.state.sessionFile),
       env: { KOA_RELOAD: moving && !moving.cut ? 'reload' : 'restart', KOA_UPLOADS: uploadLifetime, KOA_CWD: rootView.state.cwd,
-        ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) },
+        ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}), ...(env.PI_CODING_AGENT_DIR === undefined ? {} : { PI_CODING_AGENT_DIR: env.PI_CODING_AGENT_DIR }) },
     }) };
 }, async (args, { taken, cwd: launch }) => {
   const cwd = taken.KOA_CWD ?? launch;
-  const { pi } = await loadSdk(), agentDir = pi.getAgentDir();
-  const trusted = await resolveTrust({ agentDir, cwd, ui: { select: async () => undefined } });
-  const plugins = await loadPlugins({ agentDir, cwd, trusted }), mcp = await loadMcp({ agentDir, cwd, trusted, plugins });
+  const { dirs } = await loadSdk();
+  const trusted = await resolveTrust({ dirs, cwd, ui: { select: async () => undefined } });
+  const plugins = await loadPlugins({ dirs, cwd, trusted }), mcp = await loadMcp({ dirs, cwd, trusted, plugins });
   const problems = [...plugins.problems, ...mcp.problems];
   await mcp.close();
   return args.session === undefined ? problems : [...problems, ...await checkFile(args.session)];

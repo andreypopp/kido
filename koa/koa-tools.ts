@@ -8,7 +8,7 @@ import { defineExtension, defineTool, GenerationTask, hook, section, type Agent,
 import { CODEMODE_TOOL_NAME, createCodemodeExtension, discoveryCatalog } from '@earendil-works/pi-durable/codemode';
 import { createFitImagesExtension } from '@earendil-works/pi-durable/images/fit';
 import { createEditTool, createReadTool, createWriteTool, type ImageProcessor } from '@earendil-works/pi-durable/tools';
-import type { LoadContext, OpenSession, Session, SessionTool } from './koa-contract.ts';
+import type { Dirs, LoadContext, OpenSession, Session, SessionTool } from './koa-contract.ts';
 
 export type PromptedTool = ToolRegistration & { promptSnippet?: string; promptGuidelines?: string[]; scriptsOnly?: true; defaultActive?: false };   // defaultActive false: closed until setActive() names it
 type Definition = Pick<ToolDefinition, 'name' | 'promptSnippet' | 'promptGuidelines' | 'constrainedSampling'>;
@@ -195,8 +195,8 @@ function remoteContext(load: NonNullable<Prompt['context']>): { ask(signal: Abor
 
 // pi's sections. Install it before the extensions with other sections, which pi puts after these.
 // systemPrompt() gives their text for the present agent, with what is known of a runtime now.
-export async function promptExtension({ settings, agentDir, cwd, prompt, context, models }: {
-  settings: SettingsManager; agentDir: string; cwd: string; prompt: Prompt;
+export async function promptExtension({ settings, dirs, cwd, prompt, context, models }: {
+  settings: SettingsManager; dirs: Dirs; cwd: string; prompt: Prompt;
   context(): Pick<Awaited<ReturnType<LoadContext>>, 'files' | 'skills' | 'system' | 'append'>; models: Pick<ModelRuntime, 'getModel'>;
 }): Promise<{ extension: Extension; systemPrompt(agent: PromptAgent): ReturnType<Session['systemPrompt']> }> {
   const { buildSystemPromptSections } = await fromPi<PromptModule>('core/system-prompt.js');
@@ -211,7 +211,7 @@ export async function promptExtension({ settings, agentDir, cwd, prompt, context
     const hidden = offered.some(({ name }) => name === CODEMODE_TOOL_NAME) ? agent.callable.flatMap(({ name }) => offered.some(tool => tool.name === name) ? [] : [name]) : [];
     const model = ref && models.getModel(ref.provider, ref.modelId);
     const options: BuildSystemPromptOptions = {
-      cwd: found?.cwd ?? cwd, contextFiles: remote ? [...files.filter(({ path }) => resolve(dirname(path)) === resolve(agentDir)), ...found?.contextFiles ?? []] : files,
+      cwd: found?.cwd ?? cwd, contextFiles: remote ? [...files.filter(({ path }) => resolve(dirname(path)) === resolve(dirs.config)), ...found?.contextFiles ?? []] : files,
       skills, promptGuidelines: prompt.guidelines, selectedTools: [...tools.map(({ name }) => name), ...hidden], hiddenTools: hidden,
       ...(prompt.sections ? { sections: prompt.sections } : {}), ...(system === undefined ? {} : { customPrompt: system }), ...(append === undefined ? {} : { appendSystemPrompt: append }),
       toolSnippets: Object.fromEntries(tools.flatMap(({ name, promptSnippet }) => promptSnippet ? [[name, promptSnippet.replace(/\s+/g, ' ').trim()]] : [])),

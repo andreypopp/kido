@@ -8,6 +8,7 @@ import { postTool, realFixture } from './koa-program-fixture.ts';
 import { sessionWithTopic } from './testdata/row-assertions.ts';
 import { koApi, options, startKo, startPane, userEnv } from './testdata/private-ko.ts';
 import { finished, A } from './testdata/topic-program.ts';
+import { xdgEnv } from './koa-fake-provider.ts';
 
 test('a top-level agent opens in a pane, answers a message, and answers again after it ended', options, async t => {
   const cleanup: (() => unknown)[] = [];
@@ -17,11 +18,11 @@ test('a top-level agent opens in a pane, answers a message, and answers again af
   const env = userEnv(dir), call = (name: string, args: object) => ({ name, args });
   const turn = (when: string, name: string, args: object) => [{ when, tools: [call(name, args), postTool(A, 'Done')] }, { when, text: '' }];
   const app = await realFixture({ after: step => { cleanup.push(step); } }, { env, async setup(paths) {
-    const { dir: root, sessions } = paths;
-    // The login files of the user of the private server: the peer finds koa, the fake `open` and the test's agent directory.
+    const { dir: root } = paths;
+    // The login files of the user of the private server: the peer finds koa, the fake `open` and the test's directories.
     await writeFile(join(dir, '.profile'), Object.entries({
       PATH: `${root}:${env.PATH?.split(':')[1]}:${dirname(process.execPath)}:/usr/bin:/bin`, OPEN_LOG: join(root, 'peer-urls'),
-      PI_CODING_AGENT_DIR: join(root, 'agent'), PI_CODING_AGENT_SESSION_DIR: sessions, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
+      ...xdgEnv(root), PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1',
     }).map(([name, value]) => `export ${name}='${value}'\n`).join(''));
     const stop = await startKo(dir);
     // Before the cleanup of koa, so it runs after it.

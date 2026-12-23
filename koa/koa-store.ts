@@ -122,9 +122,9 @@ function lockFile(file: string): DatabaseSync | undefined {
 }
 
 const SESSION_ID = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
-export function sessionFile(agentDir: string, role: 'root' | 'subagent', cwd: string, id: string): string {
+export function sessionFile(state: string, role: 'root' | 'subagent', cwd: string, id: string): string {
   if (!SESSION_ID.test(id)) throw Error(`The session id ${JSON.stringify(id)} is not a file name`);
-  return join(resolve(agentDir), 'koa-durable', role === 'root' ? 'sessions' : 'agents', `--${resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`, `${id}.sqlite`);
+  return join(resolve(state), role === 'root' ? 'sessions' : 'agents', `--${resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`, `${id}.sqlite`);
 }
 
 // Durable's own read-only mode can migrate a file below another host.

@@ -14,7 +14,7 @@ import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory';
 import { Type } from 'typebox';
 import type { Dialogs, Plugins } from './koa-contract.ts';
 import { loadMcp } from './koa-mcp.ts';
-import { loadSdk } from './koa-sdk.ts';
+import { koaDirs, loadSdk } from './koa-sdk.ts';
 
 const program = fileURLToPath(new URL('./testdata/mcp-server.mjs', import.meta.url));
 type Tree = Awaited<ReturnType<typeof loadMcp>>;
@@ -26,17 +26,17 @@ async function fixture(t: TestContext) {
     for (const close of closers.reverse()) await close();
     await rm(dir, { recursive: true, force: true });
   });
-  const agentDir = join(dir, 'agent'), cwd = join(dir, 'project'), starts = join(dir, 'starts');
-  await mkdir(agentDir);
-  await writeFile(join(agentDir, 'auth.json'), JSON.stringify({ openai: { type: 'api_key', key: 'key-of-openai' } }));
+  const dirs = koaDirs({}, dir), cwd = join(dir, 'project'), starts = join(dir, 'starts');
+  await mkdir(dirs.config, { recursive: true });
+  await writeFile(join(dirs.config, 'auth.json'), JSON.stringify({ openai: { type: 'api_key', key: 'key-of-openai' } }));
   const { pi } = await loadSdk();
   await mkdir(join(cwd, '.pi'), { recursive: true });
   const demo = (env: Record<string, string> = {}) => ({ command: process.execPath, args: [program], env: { STARTS: starts, ...env } });
-  const configure = (servers: object, options: object = {}) => writeFile(join(agentDir, 'mcp.json'), JSON.stringify({ ...options, mcpServers: servers }));
+  const configure = (servers: object, options: object = {}) => writeFile(join(dirs.config, 'mcp.json'), JSON.stringify({ ...options, mcpServers: servers }));
   async function tree(options: Parameters<typeof loadMcp>[1] = {}, mcpServers: Plugins['mcpServers'] = { list: () => [], onChange: () => () => {}, onCall: () => () => {} }, trusted = true) {
-    const models = await pi.ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: join(agentDir, 'models.json') });
+    const models = await pi.ModelRuntime.create({ authPath: join(dirs.config, 'auth.json'), modelsPath: join(dirs.config, 'models.json') });
     const plugins: Plugins = { models, mcpServers, problems: [], memory: undefined, bind() { throw Error('unused'); } };
-    const mcp = await loadMcp({ agentDir, cwd, trusted, plugins }, options);
+    const mcp = await loadMcp({ dirs, cwd, trusted, plugins }, options);
     closers.push(() => mcp.close());
     return mcp;
   }
@@ -63,7 +63,7 @@ async function fixture(t: TestContext) {
   }
   const lines = async () => (await readFile(starts, 'utf8').catch(() => '')).split('\n').filter(Boolean);
   const pids = async () => (await lines()).filter(line => !line.startsWith('end'));
-  return { dir, agentDir, cwd, demo, configure, tree, agent, lines, pids };
+  return { dir, dirs, cwd, demo, configure, tree, agent, lines, pids };
 }
 
 function dialogs(input: Dialogs['input'] = async () => undefined) {
@@ -76,7 +76,7 @@ function dialogs(input: Dialogs['input'] = async () => undefined) {
 }
 
 test('a script starts an unknown server and a later tree knows its tools without a process', async t => {
-  const { configure, demo, tree, agent, pids, agentDir } = await fixture(t);
+  const { configure, demo, tree, agent, pids, dirs } = await fixture(t);
   await configure({ 'demo-pages': { ...demo({ SECRET: 'hunter2' }), toolExposure: { die: 'hidden' } } });
   const first = await tree(), one = await agent(first);
   assert.deepEqual(await pids(), []);
@@ -85,7 +85,7 @@ test('a script starts an unknown server and a later tree knows its tools without
   assert.match(result, /mcp__demo_pages__pid/);
   assert.doesNotMatch(result, /mcp__demo_pages__die/);
   assert.equal((await pids()).length, 1);
-  const stored = join(agentDir, 'koa-durable/mcp'), files = await readdir(stored);
+  const stored = join(dirs.cache, 'mcp'), files = await readdir(stored);
   assert.equal(files.length, 1);
   assert.doesNotMatch(await readFile(join(stored, files[0]), 'utf8'), /hunter2/);
 

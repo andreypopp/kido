@@ -105,6 +105,9 @@ export async function startProvider(script: Reply[], deadlineMs = 10000, accepte
   };
 }
 
+// The directories of koaDirs() below dir.
+export const xdgEnv = (dir: string): Record<'XDG_CONFIG_HOME' | 'XDG_STATE_HOME' | 'XDG_CACHE_HOME', string> => ({ XDG_CONFIG_HOME: join(dir, '.config'), XDG_STATE_HOME: join(dir, '.local/state'), XDG_CACHE_HOME: join(dir, '.cache') });
+
 export async function writeAgentDir(dir: string, baseUrl: string, settings: object = {}, models: Model[] = [{ provider: providerName, id: modelId, name: "Fake model" }]) {
   await mkdir(dir, { recursive: true });
   const grouped = new Map<string, object[]>();

@@ -9,7 +9,6 @@ import type { NoticeData } from './koa-records.ts';
 import type { RowModel } from './row-client.ts';
 import { allNotices, sessionWithTopic, visibleRows, waitNotice } from './testdata/row-assertions.ts';
 import { fresh, posted, realFixture, savedEntries, writeSession } from "./koa-program-fixture.ts";
-import { programName } from './koa-sdk.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 const send = (app: App, text: string, mode = "prompt") => app.call("prompt", { text, mode, attachments: [] });
@@ -33,7 +32,7 @@ export default function(pi) {
   });
   assert.equal((await send(app, '/skill-path')).status, 200);
   const path = await readFile(join(app.cwd, 'skill-path'), 'utf8');
-  assert.equal(path, join(app.agentDir, programName, 'skills/ko/SKILL.md'));
+  assert.equal(path, join(app.dirs.state, 'skills/ko/SKILL.md'));
   assert.equal(await readFile(path, 'utf8'), await readFile(new URL('./skills/ko/SKILL.md', import.meta.url), 'utf8'));
   assert.equal((await app.call('quit')).status, 200);
   assert.deepEqual(await app.close, [0, null]);
@@ -164,8 +163,8 @@ test("reply annotations reach rows live and in a new page", async t => {
       { when: 'ask a question', gate: 'question', text: 'Should I proceed?' },
       { when: 'notice from kid', text: 'Report received' },
     ],
-    setup: async ({ dir }) => {
-      const extensions = join(dir, 'agent', 'extensions'); await mkdir(extensions, { recursive: true });
+    setup: async ({ config }) => {
+      const extensions = join(config, 'extensions'); await mkdir(extensions, { recursive: true });
       await writeFile(join(extensions, 'annotations.ts'), `export default function(pi) {
       pi.on('turn_end', event => { if(event.message.content.some(block => block.type === 'text' && block.text === 'Should I proceed?')) pi.appendEntry('reply-annotations', { reply: { at: event.message.timestamp, block: 0, length: 17 }, annotations: [{ type: 'question', kind: 'yes_no', range: [0, 17], options: [] }] }); });
     }`);
@@ -189,8 +188,7 @@ test("an extension command runs while a turn is busy and a template expands befo
   const app = await realFixture(t, {
     replies: [...posted("aaaaaaaa", "slow", "turn"), { text: "templated" }],
     extensions: { "cmd.ts": `export default function (pi) { pi.registerCommand("zzcmd", { description: "extension command", handler: async (_a, ctx) => { ctx.ui.notify("pong", "info"); } }); }\n` },
-    setup: async ({ dir }) => {
-      const agent = join(dir, "agent");
+    setup: async ({ config: agent }) => {
       await mkdir(join(agent, "prompts"), { recursive: true }); await mkdir(join(agent, "skills", "zzskill"), { recursive: true });
       await writeFile(join(agent, "prompts", "zztemplate.md"), "---\ndescription: a template\n---\nGreet $1 warmly\n");
       await writeFile(join(agent, "skills", "zzskill", "SKILL.md"), "---\nname: zzskill\ndescription: a skill\n---\nSkill body\n");

@@ -70,18 +70,6 @@ test("a message to an ended peer opens only the file of its session", async t =>
   assert.deepEqual([ID, other].map(id => read.has(`${id}.sqlite`)), [true, false]);
 });
 
-test("a recorded peer whose saved session is an old pi file restarts with a resume command", async t => {
-  const s = await agentFixture(t), directory = join(s.agentDir, "sessions", "old"), file = join(directory, `2026-01-01T00-00-00_${ID}.jsonl`);
-  mkdirSync(directory, { recursive: true });
-  writeFileSync(file, `${JSON.stringify({ type: "session", version: 3, id: ID, timestamp: new Date(0).toISOString(), cwd: s.dir })}\n`);
-  s.fx.setClientPanes([selfPane(), peerPane()]);
-  await recorded(s, ID);
-  assert.match(await message(s, ID), /restarted Peer/);
-  const body = at(s.fx.posts("/panes"), 0);
-  assert.equal(body.cwd, s.dir);
-  assert.deepEqual(body.command, { type: "koa", start: { type: "resume", session: file }, browser: false });
-});
-
 test("peer discovery ignores a cwd change but refreshes a renamed link", async t => {
   const table = (name: string) => [selfPane(), peerPane({ name })];
   let changes = 0;

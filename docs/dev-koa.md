@@ -214,7 +214,7 @@ make -C koa test FILE="koa-program-session.test.ts koa-webview-sdk.test.ts"
 `koa/scripts/node.sh`, which every target sources, skips without
 Node 24 or newer and scrubs pane identity from the test environment.
 Under `KO_TS_TEST_REQUIRED=1`, which CI sets, a missing Node is a
-failure. Fixture children get private home and agent directories. A
+failure. Fixture children get a private home and private `XDG_*` directories. A
 gate waits for a test action, not elapsed time.
 
 The typecheck is the typecheck of `webview/app/`, `koapp check` of
@@ -305,10 +305,10 @@ tokens and the cost at the end.
 
 - **It uses the user's login and costs tokens,** so an agent runs it
   only when its brief says so.
-- It works in a directory under `/tmp` with a copy of the settings, the
-  credentials and the packages of `~/.pi/agent`, and removes it at the
-  end. A run that is killed leaves the copy, with the credentials, in
-  `/tmp/koa-durable-check-*`: remove it.
+- It works in directories under `/tmp` with a copy of the settings and
+  the packages of `~/.config/koa`, and removes them at the end. The
+  login is a link to koa's file and never a copy, because a refresh in a
+  copy would end the login of the user.
 - The Claude Code child writes the transcript of each conversation to
   `~/.claude/projects`, and the check does not remove it.
 - It expects the packages `~/Workspace/pi-infer-questions` and
@@ -439,7 +439,7 @@ writes its report to `build/koa-measure/` (design-node-app.md,
 "koa's measured slice"). `KOA_MEASURE_SESSION=FILE` rebuilds one
 session file through the transcript and the stage and prints the
 bytes of the stage's encoded reset; use a copy of a session, never
-a file of the user's agent directory. The budget: the reset of the
+a file of the user's own directories. The budget: the reset of the
 largest copied session, 2026-10-05 with 29 topics, is at most
 127,583 bytes, its size when the page moved to the host's rows; a
 larger value needs a reason.

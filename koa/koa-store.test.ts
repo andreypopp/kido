@@ -605,7 +605,7 @@ test('the session list reads the row of each file and leaves nothing beside it',
   const dir = directory(t), signal = new AbortController().signal;
   assert.throws(() => sessionFile(dir, 'root', '/work', '../x'), /not a file name/);
   assert.deepEqual(await listSessions(join(dir, 'none'), signal), []);
-  const older = sessionFile(dir, 'root', '/work/a', 'one'), newer = sessionFile(dir, 'root', '/work/b', 'two'), sessions = join(dir, 'koa-durable', 'sessions');
+  const older = sessionFile(dir, 'root', '/work/a', 'one'), newer = sessionFile(dir, 'root', '/work/b', 'two'), sessions = join(dir, 'sessions');
   assert.equal(older, join(sessions, '--work-a--', 'one.sqlite'));
   for (const [file, id, at] of [[older, 'one', 5e12], [newer, 'two', 6e12]] as const) {
     const agent = await harness(await open(file, { id, cwd: '/work' }));

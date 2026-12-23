@@ -9,12 +9,13 @@ import { stub } from '../webview/app/app-fixture.ts';
 import type { Surface } from '../webview/index.ts';
 import { ofType, pollUntil, selfPane, sse } from './koa-agent-fixture.ts';
 import { buildId, share } from './koa-build-fixture.ts';
-import { startProvider, writeAgentDir, type Reply } from './koa-fake-provider.ts';
+import { startProvider, writeAgentDir, xdgEnv, type Reply } from './koa-fake-provider.ts';
 import { apiCalls, feedUrl, stopChild, writeSession, type After } from './koa-program-fixture.ts';
 import { endRuns } from './koa-run-fixture.ts';
 import { newTopicId, type TopicId } from './records.ts';
+import { koaDirs } from './koa-sdk.ts';
 
-export async function sharedFixture(t: After, replies: Reply[], count: number, setup?: (dir: string) => Promise<Record<string, string>>) {
+export async function sharedFixture(t: After, replies: Reply[], count: number, setup?: (dir: string, config: string) => Promise<Record<string, string>>) {
   const hooks: (() => unknown)[] = [];
   t.after(async () => { for (const close of hooks.reverse()) await close(); });
   const scope: After = { after: hook => { hooks.push(hook); } };
@@ -22,18 +23,18 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
   scope.after(async () => { try { await endRuns(dir); } finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); } });
   const provider = await startProvider(replies);
   scope.after(() => provider.close());
-  const agentDir = join(dir, 'agent'), home = join(dir, 'home'), socket = join(dir, 'host.sock');
+  const dirs = koaDirs({}, dir), home = join(dir, 'home'), socket = join(dir, 'host.sock');
   await mkdir(home);
   // The fake ko has no `webview attach`, which a move uses to check the new host.
   const { KO_FAKE_KO: fake } = process.env;
   if (!fake) throw Error('KO_FAKE_KO is not set; run make -C koa test');
   await writeFile(join(dir, 'ko'), `#!/bin/sh\ncase " $* " in *' --ko-check '*) echo '[]'; exit 0 ;; esac\nexec '${fake}' "$@"\n`, { mode: 0o755 });
-  await writeAgentDir(agentDir, provider.baseUrl, { koa: { topics: { model: 'off' } } });
+  await writeAgentDir(dirs.config, provider.baseUrl, { koa: { topics: { model: 'off' } } });
   const panes = join(dir, 'panes.json');
   await writeFile(panes, JSON.stringify(Array.from({ length: count }, (_, i) => selfPane({ id: `pane_${i + 1}` }))));
   const tools = `${resolve(share, '../../bin')}:${process.env.PATH ?? ''}`;
   let next = 0;
-  const env = { HOME: home, TMPDIR: dir, PATH: `${dir}:${tools}`, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', ...await setup?.(dir) };
+  const env = { HOME: home, TMPDIR: dir, PATH: `${dir}:${tools}`, ...xdgEnv(dir), PI_OFFLINE: '1', ...await setup?.(dir, dirs.config) };
   const child = spawn(process.execPath, ['--enable-source-maps', join(share, 'server.js'), `--ko-host=${socket}`], { env, cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] });
   const closed = once(child, 'close');
   scope.after(() => stopChild(child, closed));
@@ -66,7 +67,7 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
     const resumeToken = options.terminal ? 'shared-test-resume-token' : '';
     const link = stub(scope, socket, { args: [`--session=${sessionFile}`, ...(options.model ? [`--model=${options.model}`] : []), ...(options.metrics ? ['--metrics', options.metrics] : [])], cwd, pid,
       env: { ...env, PATH: `../..:${tools}`, KO_PANE: pane, KO_PANE_TOKEN: token, KO_SOCKET: join(dir, 'ko.sock'), KO_FAKE_PANES: panes, KO_FAKE_API_LOG: api,
-        PI_CODING_AGENT_SESSION_DIR: sessions, ...options.env, ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) } });
+        ...options.env, ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) } });
     const record = await link.read();
     if (record?.type !== 'socket') throw Error(`Shared host did not send a socket: ${JSON.stringify(record)}\n${stderr}`);
     const socketPath = record.path;

@@ -226,7 +226,7 @@ test("an ordinary spawn is an agent of koa's own process: no pane, a view of its
   const rootId = state(app).view.id;
   assert.deepEqual(state(app).view.path.map(node => node.id), [rootId]);
   await waitForReport(app);
-  const edges = (await savedEntries(sessionFile(app.agentDir, 'subagent', app.cwd, kid))).flatMap(entry => entry.type === 'custom' && entry.customType === 'koa.edge' && isRecord(entry.data) ? [entry.data] : []);
+  const edges = (await savedEntries(sessionFile(app.dirs.state, 'subagent', app.cwd, kid))).flatMap(entry => entry.type === 'custom' && entry.customType === 'koa.edge' && isRecord(entry.data) ? [entry.data] : []);
   assert.deepEqual(edges.map(edge => [edge.owner, edge.parent]), [[kid, rootId]]);
   assert.match(JSON.stringify(app.provider.requests.find(request => request.body.messages.at(-1)?.role === "tool")?.body.messages.at(-1)), /spawned kid \(session [0-9a-f]{32}\)/);
   const child = await app.subscribe(kid);

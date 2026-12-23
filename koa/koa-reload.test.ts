@@ -6,13 +6,13 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newProblems, reloadId, writeSkill } from './koa-reload.ts';
-import { loadSdk, programName } from './koa-sdk.ts';
+import { koaDirs, loadSdk, programName } from './koa-sdk.ts';
 
 async function installed(t: { after(hook: () => unknown): void }) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'koa-reload-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const agentDir = join(dir, 'agent'), plugin = join(dir, 'plugin'), bin = join(dir, 'bin'), build = join(dir, 'first', 'share', programName);
-  for (const path of [agentDir, bin, build, join(dir, 'first', 'bin'), join(plugin, 'lib'), join(plugin, 'node_modules')]) await mkdir(path, { recursive: true });
+  const dirs = koaDirs({}, dir), plugin = join(dir, 'plugin'), bin = join(dir, 'bin'), build = join(dir, 'first', 'share', programName);
+  for (const path of [dirs.config, bin, build, join(dir, 'first', 'bin'), join(plugin, 'lib'), join(plugin, 'node_modules')]) await mkdir(path, { recursive: true });
   const launcher = join(dir, 'first', 'bin', programName);
   await writeFile(launcher, '#!/bin/sh\n'); await chmod(launcher, 0o755);
   await symlink(launcher, join(bin, programName));
@@ -20,20 +20,20 @@ async function installed(t: { after(hook: () => unknown): void }) {
   await writeFile(join(plugin, 'package.json'), JSON.stringify({ name: 'plugin', pi: { extensions: ['./index.ts'] } }));
   await writeFile(join(plugin, 'index.ts'), 'export default () => {};\n');
   await writeFile(join(plugin, 'lib', 'inner.ts'), '1');
-  await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ packages: [plugin] }));
+  await writeFile(join(dirs.config, 'settings.json'), JSON.stringify({ packages: [plugin] }));
   const library = await loadSdk();
-  const id = (current?: string, path = bin, env: NodeJS.ProcessEnv = {}) => reloadId({ library, agentDir, cwd: dir, env: { PATH: path, ...env }, current });
-  return { dir, agentDir, plugin, bin, build, id };
+  const id = (current?: string, path = bin, env: NodeJS.ProcessEnv = {}) => reloadId({ library, dirs, cwd: dir, env: { PATH: path, ...env }, current });
+  return { dir, dirs, plugin, bin, build, id };
 }
 
 test('two panes that reload one change get one id, and each kind of change gets another', async t => {
-  const { agentDir, plugin, build, id } = await installed(t), first = await id();
+  const { dirs, plugin, build, id } = await installed(t), first = await id();
   assert.match(first, /^[0-9a-f]{40}$/);
   assert.equal(await id(), first);
   await writeFile(join(plugin, 'node_modules', 'ignored'), 'x');
   assert.equal(await id(), first);
   const seen = new Set([first]);
-  for (const file of [join(plugin, 'lib', 'inner.ts'), join(build, 'build.json'), join(agentDir, 'mcp.json'), join(agentDir, 'models.json'), join(agentDir, programName, 'settings.json')]) {
+  for (const file of [join(plugin, 'lib', 'inner.ts'), join(build, 'build.json'), join(dirs.config, 'mcp.json'), join(dirs.config, 'models.json'), join(dirs.config, 'settings.json')]) {
     await mkdir(join(file, '..'), { recursive: true });
     await writeFile(file, '{"changed":true}');
     seen.add(await id());
@@ -162,13 +162,13 @@ test('a reload with no change still gets a new id, and a checkout gets a random 
 });
 
 test('the ko skill has one path and is written only when it changed', async t => {
-  const { agentDir } = await installed(t), skills = writeSkill(agentDir), file = join(skills, 'ko', 'SKILL.md');
+  const { dirs } = await installed(t), skills = writeSkill(dirs.state), file = join(skills, 'ko', 'SKILL.md');
   assert.match(await readFile(file, 'utf8'), /^---\nname: ko\n/);
   const { ino } = await stat(file);
-  assert.equal(writeSkill(agentDir), skills);
+  assert.equal(writeSkill(dirs.state), skills);
   assert.equal((await stat(file)).ino, ino);
   await writeFile(file, 'old');
-  writeSkill(agentDir);
+  writeSkill(dirs.state);
   assert.match(await readFile(file, 'utf8'), /^---\nname: ko\n/);
 });
 

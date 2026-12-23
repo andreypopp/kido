@@ -71,13 +71,13 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
 
 test('each root can select a model from an extension that registers once per process', { timeout: 15000 }, async t => {
   const model = { provider: 'deferred', id: 'late-model' };
-  const fx = await sharedFixture(t, [], 6, async dir => {
-    const modelsPath = join(dir, 'agent', 'models.json');
+  const fx = await sharedFixture(t, [], 6, async (_dir, config) => {
+    const modelsPath = join(config, 'models.json');
     const models = JSON.parse(await readFile(modelsPath, 'utf8'));
     models.providers.fake.models[0].reasoning = false;
     models.providers.deferred = { modelOverrides: { 'late-model': { name: 'Overridden name' } } };
     await writeFile(modelsPath, JSON.stringify(models));
-    const extensions = join(dir, 'agent', 'extensions');
+    const extensions = join(config, 'extensions');
     await mkdir(extensions);
     await writeFile(join(extensions, 'deferred.ts'), `
       const active = Symbol.for('koa-test:deferred-provider');

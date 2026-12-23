@@ -6,6 +6,8 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall, type AssistantMessage
 import type { Dialogs, SessionEvent } from './koa-contract.ts';
 import { prompt, sessionFixture } from './koa-session-fixture.ts';
 import { contentText } from './text.ts';
+import { xdgEnv } from './koa-fake-provider.ts';
+import { koaDirs } from './koa-sdk.ts';
 
 process.env.PI_OFFLINE = '1';
 const seen: unknown[] = [];
@@ -16,15 +18,15 @@ const settled = (event: SessionEvent) => event.type === 'agent_settled';
 
 // The real loadPlugins(), loadContext() and openSession(), with one extension. `code` writes to `seen`.
 async function open(t: TestContext, code: string, plan: { model?: string; files?: Record<string, string> } = {}) {
-  const dir = await mkdtemp('/tmp/koa-plugins-'), agentDir = join(dir, 'agent');
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  await mkdir(join(agentDir, 'extensions'), { recursive: true });
-  await writeFile(join(agentDir, 'extensions/one.ts'), `const seen = globalThis.koaPluginsTest;\nexport default pi => {${code}};`);
+  const dir = await mkdtemp('/tmp/koa-plugins-'), dirs = koaDirs({}, dir);
+  Object.assign(process.env, xdgEnv(dir));
+  await mkdir(join(dirs.config, 'extensions'), { recursive: true });
+  await writeFile(join(dirs.config, 'extensions/one.ts'), `const seen = globalThis.koaPluginsTest;\nexport default pi => {${code}};`);
   for (const [name, text] of Object.entries(plan.files ?? {})) { await mkdir(join(dir, name, '..'), { recursive: true }); await writeFile(join(dir, name), text); }
   const { loadPlugins } = await import('./koa-extensions.ts'), { loadContext } = await import('./koa-context.ts'), { loadSdk } = await import('./koa-sdk.ts');
   const faux = fauxProvider({ models: [{ id: 'faux-1', input: ['text', 'image'] }] });
   (await (await loadSdk()).modelRuntime()).registerNativeProvider(faux.provider);
-  const plugins = await loadPlugins({ agentDir, cwd: dir, trusted: false });
+  const plugins = await loadPlugins({ dirs, cwd: dir, trusted: false });
   assert.deepEqual(plugins.problems, []);
   seen.length = 0;
   const running = await sessionFixture(t, { dir, plan: { plugins, models: plugins.models, model: plan.model ?? 'faux/faux-1' }, parts: { loadContext } });

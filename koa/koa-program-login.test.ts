@@ -79,10 +79,10 @@ test('/login with a key offers the models at once, /logout takes them away, and 
     return found.flat();
   };
   assert.ok((await holders(control)).some(file => file.startsWith(sessionFile)), 'the search finds a text in the store of the session');
-  assert.deepEqual(await holders(key, typed), [join(app.agentDir, 'auth.json')]);
+  assert.deepEqual(await holders(key, typed), [join(app.dirs.config, 'auth.json')]);
   await send(app, '/quit');
   await app.close;
-  assert.deepEqual(await holders(key, typed), [join(app.agentDir, 'auth.json')]);
+  assert.deepEqual(await holders(key, typed), [join(app.dirs.config, 'auth.json')]);
   for (const output of [...bodies, app.stdout(), app.stderr()]) for (const secret of [key, typed]) assert.ok(!output.includes(secret));
 });
 
@@ -129,5 +129,38 @@ test('/new, /reload, /restart and Control-D end an open login with its callback 
   await app.close;
   await gone(fourth);
   for (const at of [app, next, last]) assert.ok(!JSON.stringify(at.records()).includes('Login'));
-  assert.equal(existsSync(join(app.agentDir, 'auth.json')) && (await readFile(join(app.agentDir, 'auth.json'), 'utf8')).includes('acme'), false);
+  assert.equal(existsSync(join(app.dirs.config, 'auth.json')) && (await readFile(join(app.dirs.config, 'auth.json'), 'utf8')).includes('acme'), false);
+});
+
+// The shape of a search extension of the user: a provider with no models, whose token the tool reads from the file.
+const SEARCH = `import { homedir } from 'node:os'; import { join } from 'node:path'; import { readFileSync } from 'node:fs';
+export default pi => {
+  pi.registerProvider('search', { oauth: { name: 'Search', usesCallbackServer: true, refreshToken: async credentials => credentials, getApiKey: ({ access }) => access,
+    async login({ onAuth, onManualCodeInput }) { onAuth({ url: 'http://127.0.0.1:9/' }); return { access: await onManualCodeInput(), refresh: 'r', expires: Date.now() + 3600000 }; } } });
+  pi.registerCommand('token', { description: 'Shows the token', handler: async (_args, ctx) => {
+    const { search } = JSON.parse(readFileSync(join(process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), 'auth.json'), 'utf8'));
+    ctx.ui.notify('token ' + search.access, 'info');
+  } });
+};`;
+
+test('a plugin finds its login by PI_CODING_AGENT_DIR, and a command has the value of the user, also after /reload', async t => {
+  const app = await realFixture(t, { replies: [], setup: sessionWithTopic, extensions: { 'search.ts': SEARCH }, env: { PI_CODING_AGENT_DIR: '/tmp/not-the-directory-of-koa' } });
+  const commandHas = async (at: App, name: string) => {
+    await send(at, `!printf %s. "$PI_CODING_AGENT_DIR" > ${name}`);
+    await pollUntil(async () => (await readFile(join(app.cwd, name), 'utf8').catch(() => '')).endsWith('.'), 5000, 'the command');
+    assert.equal(await readFile(join(app.cwd, name), 'utf8'), '/tmp/not-the-directory-of-koa.');
+  };
+  await send(app, '/login search');
+  const { id } = await asked(app, 'paste');
+  assert.equal((await app.call('dialog', { id, type: 'value', value: 'the-token' })).status, 200);
+  await pollUntil(async () => (await readFile(join(app.dirs.config, 'auth.json'), 'utf8').catch(() => '')).includes('the-token'), 5000, 'the login');
+  await send(app, '/token');
+  await waitNotice(app, row => text(row) === 'token the-token');
+  await commandHas(app, 'before');
+  await send(app, '/reload');
+  const next = await app.next();
+  await next.until(ofType('state', record => record.life.type === 'ready'));
+  await send(next, '/token');
+  await waitNotice(next, row => text(row) === 'token the-token');
+  await commandHas(next, 'after');
 });

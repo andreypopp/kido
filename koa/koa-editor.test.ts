@@ -8,6 +8,7 @@ import { makeFixture, withEnv } from './koa-agent-fixture.ts';
 import { floatRect } from "./koa-float.ts";
 import { parsePanes, placesOf, runningRows } from './agents.ts';
 import type { components } from "../webview/ko-api.d.ts";
+import { koaDirs } from './koa-sdk.ts';
 
 const keepFailedPath = 's=$?; if [ "$s" -ne 0 ] && [ "$s" -le 128 ]; then printf \'{"close":"keep"}\' | "$k" api -X PATCH --input - "/panes/$KO_PANE" >/dev/null; fi; exit "$s"';
 
@@ -16,7 +17,7 @@ test('a routed path uses the runtime editor, home and cwd and opens a runtime pa
   t.after(() => f.restore());
   await writeFile(join(dir, 'review.ts'), 'runtime');
   const context = { type: 'runtime', name: 'dev', cwd: dir } as const;
-  const open = (text: string) => withEnv({ KO_RUNTIME: '', VISUAL: '', EDITOR: 'myeditor --flag' }, () => openPathEditor(text, context, dir, 'pane_1', hostFacts(process.env, process.cwd()), () => true, () => 'preview-token'));
+  const open = (text: string) => withEnv({ KO_RUNTIME: '', VISUAL: '', EDITOR: 'myeditor --flag' }, () => openPathEditor(text, context, koaDirs({}, dir), 'pane_1', hostFacts(process.env, process.cwd()), () => true, () => 'preview-token'));
   f.setRuntimes({ dev: { cwd: dir, env: { HOME: dir, EDITOR: '/bin/nvim -u NONE' } } });
   const result = await open('~/review.ts:12:3');
   const execs = f.execLog();

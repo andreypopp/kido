@@ -60,7 +60,7 @@ test("a subagent writes no pane variable and unsets none: only the pane's root n
 test("a grant of trust holds only for the real path of its directory", async t => {
   const s = await agentFixture(t), trusted = join(s.dir, "trusted"), other = join(s.dir, "other");
   for (const dir of [trusted, other]) mkdirSync(join(dir, ".pi", "extensions"), { recursive: true });
-  const ask = (cwd: string, granted?: string) => resolveTrust({ agentDir: s.agentDir, cwd, ui: { select: async () => undefined }, ...(granted ? { granted } : {}) });
+  const ask = (cwd: string, granted?: string) => resolveTrust({ dirs: s.dirs, cwd, ui: { select: async () => undefined }, ...(granted ? { granted } : {}) });
   assert.deepEqual([await ask(trusted, trusted), await ask(join(trusted, "..", "trusted"), trusted), await ask(other, trusted), await ask(trusted)], [true, true, false, false]);
 });
 

@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { readdirSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import { join, resolve } from 'node:path';
 import timers, { scheduler } from 'node:timers/promises';
@@ -907,31 +907,23 @@ export function agentExtension(host: AgentHost): AgentPart {
   };
 
   const sessionFiles = (): { id: string; path: string }[] => {
-    const { agentDir, sessionDirectory } = host, directories = new Set(sessionDirectory ? [sessionDirectory] : []);
-    for (const root of [join(agentDir, programName, 'sessions'), join(agentDir, programName, 'agents'), join(agentDir, 'sessions'), join(agentDir, 'ko-subagents')]) {
+    const { dirs, sessionDirectory } = host, directories = new Set(sessionDirectory ? [sessionDirectory] : []);
+    for (const root of [join(dirs.state, 'sessions'), join(dirs.state, 'agents')]) {
       try { for (const entry of readdirSync(root, { withFileTypes: true })) if (entry.isDirectory() || entry.isSymbolicLink()) directories.add(join(root, entry.name)); } catch {}
     }
     return [...directories].flatMap(directory => {
       try {
         return readdirSync(directory).flatMap(file => {
-          const id = /^(.+)\.sqlite$/.exec(file)?.[1] ?? /_([^_]+)\.jsonl$/.exec(file)?.[1];
+          const id = /^(.+)\.sqlite$/.exec(file)?.[1];
           return id ? [{ id, path: join(directory, file) }] : [];
         });
       } catch { return []; }
     });
   };
-  const isOld = (path: string): boolean => path.endsWith('.jsonl');
-  const readSaved = ({ id, path }: { id: string; path: string }): SavedSession | { error: string } => {
-    if (!isOld(path)) {
-      if (closed) throw Error('this agent is stopping');
-      const row = listedSession(path);
-      return row ? { id: row.id, path, cwd: row.cwd, ...(row.name ? { name: row.name } : {}) } : { error: `invalid session file: ${path}` };
-    }
-    try {
-      const header: unknown = JSON.parse(readFileSync(path, 'utf8').split('\n', 1)[0] ?? '');
-      if (isRecord(header) && header.type === 'session' && header.id === id && isString(header.cwd)) return { id, path, cwd: header.cwd };
-    } catch {}
-    return { error: `invalid session header: ${path}` };
+  const readSaved = (path: string): SavedSession | { error: string } => {
+    if (closed) throw Error('this agent is stopping');
+    const row = listedSession(path);
+    return row ? { id: row.id, path, cwd: row.cwd, ...(row.name ? { name: row.name } : {}) } : { error: `invalid session file: ${path}` };
   };
 
   type PanePlan = { name?: string; session: string; model?: string; cwd: string; runtime?: { name: string; mode: 'routed' | 'inside' }; task: string; taskId: string; mode: SpawnPlan['mode']; koSession: string };
@@ -939,16 +931,14 @@ export function agentExtension(host: AgentHost): AgentPart {
   const createPane = async (plan: PanePlan): Promise<{ placement: Api['Placement'] } | { error: string }> => {
     if (!ko) return { error: 'ko is not on PATH' };
     const named = plan.name && plan.mode.kind !== 'continue' ? plan.name : undefined;
-    const command: Api['Command'] = plan.mode.kind === 'continue' && isOld(plan.mode.file)
-      ? { type: 'koa', start: { type: 'resume', session: plan.mode.file }, ...(plan.model ? { model: plan.model } : {}), browser: host.browser }
-      : { type: 'argv', argv: [
-        // ko refuses a relative program. In a runtime it starts the login shell itself.
-        ...(plan.runtime?.mode === 'inside' ? ['/usr/bin/env'] : [ko, 'shell', '--']), programName,
-        ...(plan.mode.kind === 'fresh' ? [`--session-id=${plan.session}`] : plan.mode.kind === 'copy' ? [`--fork=${plan.mode.file}`, `--session-id=${plan.session}`] : [`--session=${plan.mode.file}`]),
-        ...(named ? [`--name=${named}`] : []), ...(plan.model ? [`--model=${plan.model}`] : []), ...(plan.runtime?.mode === 'routed' ? [`--runtime=${plan.runtime.name}`] : []), ...(host.browser ? ['--ko-browser'] : [])] };
+    const command: Api['Command'] = { type: 'argv', argv: [
+      // ko refuses a relative program. In a runtime it starts the login shell itself.
+      ...(plan.runtime?.mode === 'inside' ? ['/usr/bin/env'] : [ko, 'shell', '--']), programName,
+      ...(plan.mode.kind === 'fresh' ? [`--session-id=${plan.session}`] : plan.mode.kind === 'copy' ? [`--fork=${plan.mode.file}`, `--session-id=${plan.session}`] : [`--session=${plan.mode.file}`]),
+      ...(named ? [`--name=${named}`] : []), ...(plan.model ? [`--model=${plan.model}`] : []), ...(plan.runtime?.mode === 'routed' ? [`--runtime=${plan.runtime.name}`] : []), ...(host.browser ? ['--ko-browser'] : [])] };
     const body: Api['NewWindow'] = {
       ...(plan.name ? { name: plan.name } : {}), cwd: plan.cwd, command, session: plan.koSession,
-      ...(plan.runtime && (plan.runtime.mode === 'inside' || command.type === 'koa') ? { runtime: plan.runtime.name } : {}),
+      ...(plan.runtime?.mode === 'inside' ? { runtime: plan.runtime.name } : {}),
       vars: { [VAR_SESSION]: plan.session, ...(plan.task ? { [VAR_TASK]: taskVar(plan.task, plan.taskId) } : {}) },
     };
     const answer = await apiCall(host.facts, 'POST', '/panes', body, envMs(env, 'KO_SPAWN_TIMEOUT_MS', 5000));
@@ -1005,7 +995,7 @@ export function agentExtension(host: AgentHost): AgentPart {
     const files = sessionFiles().filter(file => file.id === peer.session), [file] = files;
     if (files.length > 1) return { error: `several session files have id ${peer.session}` };
     if (!file) return { error: `session file is missing for ${peer.session}` };
-    const saved = readSaved(file);
+    const saved = readSaved(file.path);
     if ('error' in saved) return saved;
     const plan: PanePlan = { name: saved.name ?? peer.name, session: peer.session, cwd: saved.cwd, ...(peer.runtime ? { runtime: { name: peer.runtime, mode: 'routed' } } : {}), task, taskId, mode: { kind: 'continue', file: file.path }, koSession: snapshot.me?.session ?? '' };
     const made = await createPane(plan);
@@ -1282,12 +1272,11 @@ export function agentExtension(host: AgentHost): AgentPart {
       if (await imported(wanted)) return OLD_AGENT;
       if (!file) return `unknown session ${quote(wanted)}`;
       if (matches.length > 1) return `${quote(wanted)} matches several sessions by id: ${matches.slice(0, 5).map(row => row.id).sort().join(', ')}`;
-      const saved = readSaved(file);
+      const saved = readSaved(file.path);
       if ('error' in saved) return saved.error;
       source = saved;
     }
     const recorded = source && !params.fork ? peers().find(peer => peer.session === source.id) : undefined, toplevel = !!params.toplevel || !!recorded;
-    if (source && isOld(source.path) && (params.fork || !toplevel)) return OLD_AGENT;
     const model = params.model ?? (source ? undefined : modelRef(current()));
     if (!model && !source) return 'caller has no model; specify model';
     const own = current().store.facts().file;

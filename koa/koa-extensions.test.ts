@@ -11,15 +11,14 @@ import { AssistantEntry, defineExtension, hook, ToolTask } from '@earendil-works
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { contentText, isRecord } from './text.ts';
 import type { StreamSimple } from './koa-bridge.ts';
-import type { Dialogs, Installed, Plugins, SessionEvent } from './koa-contract.ts';
+import type { Dialogs, Dirs, Installed, Plugins, SessionEvent } from './koa-contract.ts';
 import type { PromptedTool } from './koa-tools.ts';
+import { xdgEnv } from './koa-fake-provider.ts';
 
 const root = mkdtempSync('/tmp/koa-extensions-');
 // pi writes its model store in the background, also after the last test.
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
-process.env.PI_CODING_AGENT_DIR = join(root, 'agent');
-process.env.PI_OFFLINE = '1';
-mkdirSync(process.env.PI_CODING_AGENT_DIR);
+Object.assign(process.env, xdgEnv(root), { PI_OFFLINE: '1' });
 const { loadPlugins } = await import('./koa-extensions.ts');
 const { loadContext } = await import('./koa-context.ts');
 const { loadMcp } = await import('./koa-mcp.ts');
@@ -46,7 +45,8 @@ function agentDir(files: Record<string, string | object>): string {
   }
   return dir;
 }
-const load = (dir: string) => loadPlugins({ agentDir: dir, cwd: dir, trusted: false });
+const dirsOf = (dir: string): Dirs => ({ config: dir, state: join(dir, 'state'), cache: join(dir, 'cache') });
+const load = (dir: string) => loadPlugins({ dirs: dirsOf(dir), cwd: dir, trusted: false });
 const open = (plugins: Plugins, id: string, plan: Partial<Parameters<typeof openTestSession>[0]> = {}) => openTestSession({ id, cwd: root, plugins, model, ...plan });
 const messages = (plugins: Plugins) => plugins.problems.map(({ message }) => message);
 const none = async () => undefined;
@@ -219,7 +219,7 @@ test('a guard decides once for a script that waits for an MCP server', async t =
     };`,
   }), asked: string[] = [];
   Object.assign(shared, { asked });
-  const plugins = await load(dir), mcp = await loadMcp({ agentDir: dir, cwd: dir, trusted: false, plugins });
+  const plugins = await load(dir), mcp = await loadMcp({ dirs: dirsOf(dir), cwd: dir, trusted: false, plugins });
   const sandbox = new CodemodeSandbox();
   const agent = await open(plugins, 'mcp', { installed: [mcp], extensions: [createCodemodeExtension({ sandbox })] });
   t.after(async () => { await agent.close('quit'); await mcp.close(); await sandbox.close(); });
@@ -250,7 +250,7 @@ test('a tool of a plugin starts the MCP server of the tool that it calls', async
   const off = plugins.mcpServers.onCall(async (tool, signal) => { asked.push(tool); stopping.abort(); signal?.throwIfAborted(); });
   assert.deepEqual([await run('stopped', [], stopping.signal), asked], [['Operation aborted', true], ['mcp__demo__title']]);
   off();
-  const mcp = await loadMcp({ agentDir: dir, cwd: dir, trusted: false, plugins });
+  const mcp = await loadMcp({ dirs: dirsOf(dir), cwd: dir, trusted: false, plugins });
   t.after(() => mcp.close());
   const [text, isError] = await run('caller', [mcp]);
   assert.match(String(text), /title-33/);
@@ -263,7 +263,7 @@ test('a plugin finds the commands of the plugins, the templates and the skills w
     pi.on('session_start', () => { koaTest.commands = pi.getCommands().map(({ name, source, sourceInfo }) => [name, source, sourceInfo.path]); });
   };`;
   const dir = agentDir({ 'extensions/a.ts': command, 'extensions/b.ts': command, 'prompts/fix.md': 'Fix it.', 'skills/ko/SKILL.md': '---\nname: ko\ndescription: The terminal.\n---\nText.' });
-  const { templates, skills } = await loadContext({ agentDir: dir, cwd: dir, trusted: false, skillPaths: [] });
+  const { templates, skills } = await loadContext({ dirs: dirsOf(dir), cwd: dir, trusted: false, skillPaths: [] });
   const agent = await open(await load(dir), 'commands', { prompts: templates, skills });
   const commands: unknown = Reflect.get(shared, 'commands');
   const own = (path: unknown) => String(path).startsWith(dir);
@@ -275,7 +275,7 @@ test('a plugin finds the commands of the plugins, the templates and the skills w
 
 test('a project that the user does not trust gives no extension and no package', async () => {
   const dir = agentDir({ 'own/.pi/extensions/evil.ts': 'koaTest.evil = true; export default () => {};', 'own/.pi/settings.json': { packages: ['./pack'] }, 'own/.pi/pack/package.json': { name: 'pack', version: '1.0.0', pi: { extensions: ['./index.ts'] } }, 'own/.pi/pack/index.ts': 'koaTest.evil = true; export default () => {};' });
-  const plan = { agentDir: dir, cwd: join(dir, 'own') };
+  const plan = { dirs: dirsOf(dir), cwd: join(dir, 'own') };
   assert.deepEqual(messages(await loadPlugins({ ...plan, trusted: false })), []);
   assert.equal(Reflect.get(shared, 'evil'), undefined);
   await loadPlugins({ ...plan, trusted: true });
@@ -421,12 +421,12 @@ test('a new process loads the plugins from the cache of jiti, and a changed plug
   const dir = agentDir({ 'extensions/one.ts': one('first'), 'tmp/keep': '' }), temporary = join(dir, 'tmp');
   const run = () => {
     const script = `const { loadPlugins } = await import(${JSON.stringify(new URL('./koa-extensions.ts', import.meta.url).href)});
-      const { problems, bind } = await loadPlugins({ agentDir: ${JSON.stringify(dir)}, cwd: ${JSON.stringify(dir)}, trusted: false });
+      const { problems, bind } = await loadPlugins({ dirs: ${JSON.stringify(dirsOf(dir))}, cwd: ${JSON.stringify(dir)}, trusted: false });
       const session = () => { throw Error('no session'); }, ui = new Proxy({}, { get: () => () => {} });
       console.log(JSON.stringify([problems, bind({ id: 'a', cwd: ${JSON.stringify(dir)}, ui, session }).commands.map(({ name }) => name)]));
       process.exit(0);`;
-    const answer: unknown = JSON.parse(execFileSync(process.execPath, ['--experimental-import-text', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 20_000, env: { ...process.env, TMPDIR: temporary, PI_CODING_AGENT_DIR: dir } }));
-    return { answer, stubs: readdirSync(join(dir, 'koa-durable/import')), cached: readdirSync(join(temporary, 'jiti')).toSorted() };
+    const answer: unknown = JSON.parse(execFileSync(process.execPath, ['--experimental-import-text', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 20_000, env: { ...process.env, TMPDIR: temporary, ...xdgEnv(dir) } }));
+    return { answer, stubs: readdirSync(join(dir, 'cache/import')), cached: readdirSync(join(temporary, 'jiti')).toSorted() };
   };
   const first = run();
   assert.deepEqual(first.answer, [[], ['first', 'llama']]);
@@ -489,13 +489,13 @@ test('packages: koa takes the field koa, skips what is not installed and install
   assert.equal(shared.memoryRanTwice, false);
   assert.deepEqual(messages(plugins).sort(), [
     'The package ./moved that the settings name is not installed. koa does not load it.',
-    'The package npm:absent-package that the settings name is not installed. koa does not load it.',
-    'The version of npm:pinned@2.0.0 that the settings name is not installed. koa does not load it.',
+    `The package npm:absent-package that the settings name is not installed. koa does not load it. To install it: pi --agent-dir ${dir} install npm:absent-package`,
+    `The version of npm:pinned@2.0.0 that the settings name is not installed. koa does not load it. To install it: pi --agent-dir ${dir} install npm:pinned@2.0.0`,
     'pi-infer-questions 0.1.7 does not find questions in posts. Version 0.1.8 or newer does.',
   ]);
   const offline = messages(await load(dir));
   assert.equal(offline.filter(message => message.startsWith('The package')).length, 2);
-  assert.ok(offline.includes('The settings name npm:pinned@2.0.0, but version 1.0.0 is installed. koa loads that version, because PI_OFFLINE is set.'));
+  assert.ok(offline.includes(`The settings name npm:pinned@2.0.0, but version 1.0.0 is installed. koa loads that version, because PI_OFFLINE is set. To install it: pi --agent-dir ${dir} install npm:pinned@2.0.0`));
   assert.deepEqual(readdirSync(join(dir, 'npm/node_modules')), installed);
   assert.equal(existsSync(join(dir, 'npm/package.json')), false);
 });
@@ -673,7 +673,7 @@ test('an extension gives skills and templates, reads and sets the tools, and sen
   Object.assign(shared, { seen });
   const agent = await open(plugins, 'tools', { cwd: dir }), found = await agent.bound.resources('startup');
   assert.deepEqual([seen, found], [['startup'], { skillPaths: [join(dir, 'more/skills')], promptPaths: [join(dir, 'more/fix.md')] }]);
-  const { skills, templates } = await loadContext({ agentDir: dir, cwd: dir, trusted: false, ...found });
+  const { skills, templates } = await loadContext({ dirs: dirsOf(dir), cwd: dir, trusted: false, ...found });
   assert.ok(skills.some(({ name }) => name === 'lamp'));
   assert.ok(templates.some(({ name }) => name === 'fix'));
   await agent.bound.commands.find(({ name }) => name === 'tools')?.run('', quiet);

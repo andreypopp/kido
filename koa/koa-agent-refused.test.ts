@@ -47,7 +47,7 @@ for (const fork of [false, true]) test(`a ${fork ? 'forked' : 'fresh'} spawn wit
   const { s, runWithout } = await keyed(t), params = { topic: 'work', name: 'kid', task: 'the task', fork };
   assert.match(await runWithout('spawn_agent', params), new RegExp(`^could not spawn agent: ${NO_KEY.source}`));
   assert.deepEqual([s.root.children, s.root.host.jobs.liveWork(), (await s.root.extension?.scope(0, true))?.rows.filter(row => row.relationship === 'own')], [[], false, []]);
-  assert.deepEqual((await readdir(join(s.agentDir, 'koa-durable', 'agents'), { recursive: true })).filter(name => name.includes('.sqlite')), []);
+  assert.deepEqual((await readdir(join(s.dirs.state, 'agents'), { recursive: true })).filter(name => name.includes('.sqlite')), []);
   s.on('the task', 'done');
   assert.match(text(await s.run(s.root, 'spawn_agent', params)), /^spawned kid/);
   await pollUntil(async () => (await reports(s)).length === 1, 5000, 'the report');
@@ -249,7 +249,7 @@ test('a fresh spawn whose starting plugin sends a prompt without a key is refuse
   await s.say(s.root, 'go');
   await pollUntil(async () => (await results(s)).length === 1, 8000, 'the result');
   assert.match((await results(s))[0] ?? '', new RegExp(`^could not spawn agent: ${NO_KEY.source}`));
-  assert.deepEqual([s.root.children, (await readdir(join(s.agentDir, 'koa-durable', 'agents'), { recursive: true })).filter(name => name.includes('.sqlite'))], [[], []]);
+  assert.deepEqual([s.root.children, (await readdir(join(s.dirs.state, 'agents'), { recursive: true })).filter(name => name.includes('.sqlite'))], [[], []]);
 });
 
 test('a parent reads the same reason of a failed run as the user', async t => {

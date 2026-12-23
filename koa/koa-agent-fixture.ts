@@ -606,7 +606,7 @@ export async function agentFixture(t: TestContext, { panes = [selfPane()], runti
     async data(agent: Agent, customType: string) { return (await entries(agent)).flatMap(entry => entry.type === "custom" && entry.customType === customType && isRecord(entry.data) ? [entry.data] : []); },
     // A session of another koa that ended.
     async saved(id: string, name?: string): Promise<string> {
-      const file = sessionFile(base.agentDir, "root", dir, id), store = await openStore(file, { id, cwd: dir, ...(name ? { name } : {}) });
+      const file = sessionFile(base.dirs.state, "root", dir, id), store = await openStore(file, { id, cwd: dir, ...(name ? { name } : {}) });
       assert.ok(!("type" in store));
       await store.storage.close(BACKGROUND_CONTEXT);
       return file;

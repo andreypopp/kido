@@ -185,7 +185,7 @@ for (const fails of [false, true]) test(`a session of the picker works in its ow
   t.after(() => rm(out, { recursive: true, force: true }));
   const app = await realFixture(t, { setup, args: ['--resume', '--model=fake/fake-model'], replies: [{ tools: [{ name: 'bash', args: { command: `pwd -P > '${join(out, 'tool')}'` } }] }, { text: 'done' }], start: false });
   assert.equal((await app.until(ofType('state'))).life.type, 'picking');
-  const from = app.count(), models = join(app.agentDir, 'models.json'), pick = () => app.call('sessionsSwitch', { path: saved.file });
+  const from = app.count(), models = join(app.dirs.config, 'models.json'), pick = () => app.call('sessionsSwitch', { path: saved.file });
   if (fails) {
     await rename(models, `${models}.away`);
     await pick();

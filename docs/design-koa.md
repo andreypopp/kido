@@ -45,8 +45,9 @@ a part can be tested with a fake of its neighbour.
 An installed koa is a shared app of `ko:app` (design-node-app.md,
 "The shared host"): the koa panes of one ko session are trees of one
 host process, keyed by the build, by the generation ("Reload, restart
-and failure") and by `PI_CODING_AGENT_DIR` and
-`PI_OFFLINE`, which pi reads from the process. A tree is one pane's
+and failure"), by `HOME` and the three `XDG_*` variables, which
+give koa's directories ("The directories"), and by `PI_OFFLINE`, which pi reads from the
+process. A tree is one pane's
 root, subagents, jobs, inbox, status publisher, feeds, identity,
 launch directory and environment, and it reads them from the init's
 context, never from `process`. The host shares only what Node
@@ -116,16 +117,10 @@ come from `loadSdk` and reach the code that uses them as arguments,
 because an import of pi is slow and the page must answer before it.
 Node's compile cache is enabled before the SDK loads.
 
-`settings` of the SDK reads two files of the agent directory: the
-user's `settings.json`, and koa's own `koa-durable/settings.json`
-over it. A top-level key of koa's file replaces the whole key of the
-user's file, so koa can load other package versions than the
-installed pi. koa never writes the user's file: a change of a global
-setting goes to koa's own file. The model and the thinking level that
-the user chooses are of the session and change no setting. The project's
-settings have one file, as in pi. All parts read settings through this
-function. An extension that opens the user's `settings.json` itself
-does not see koa's file.
+All parts read settings through `settings` of the SDK: koa's
+`settings.json`, with pi's keys, and the `.pi/settings.json` of a
+trusted project over it. The model and the thinking level that the user
+chooses are of the session and change no setting.
 
 The SDK boundary also imports pi modules that its public index does
 not export. A pi update must check these imports and the copied shell
@@ -137,8 +132,8 @@ name.
 koa's options are the spec of its `onInit` in `koa/koa-main.ts`;
 the runtime parses them (docs/design-node-app.md, "Arguments").
 koa takes no positional messages and no pi pass-through options:
-the page is the input, and a test sets up pi through the
-environment and a private agent directory. Two of `--session`, `--fork`
+the page is the input, and a test sets up koa through the
+environment, with private directories. Two of `--session`, `--fork`
 and `--import` are a `UsageError`, a rule that the spec cannot say.
 
 In a page pane koa reads the session from its location ("Views")
@@ -171,19 +166,58 @@ A child uses its own directory and resources; the root's
 command-line options are not inherited.
 
 Project trust uses pi's store and rules without a dialog: koa does not
-ask, so a project that the user did not decide in pi is not trusted, and
-its extensions, settings and MCP servers do not load. A subagent of a
+ask, so a project without a stored decision is not trusted, and its
+extensions, settings and MCP servers do not load. One warning says so,
+with the command that decides it: a project can have a guard as an
+extension, which must not go away in silence. A subagent of a
 trusted agent is trusted in each worktree of the same repository. The
 trust of its parent at each open counts ("Spawn, resume and peers").
 
+### The directories
+
+koa has its own directories and reads nothing of an installed pi: no
+settings, no login, no package (`Dirs` in `koa/koa-contract.ts`,
+`koaDirs` in `koa/koa-sdk.ts`). The rule of the paths is that of ko: the
+XDG variable, else the default in the home directory.
+
+- `~/.config/koa`: `settings.json`, `auth.json`, `models.json`,
+  `mcp.json`, `mcp-auth.json`, `trust.json`, `AGENTS.md`, `SYSTEM.md`,
+  `skills/`, `prompts/`, `extensions/` and the packages in `npm/` and
+  `git/`. pi's library and the plugins take all of these from one
+  directory, so secrets and packages are beside the user's files. A
+  repository of dotfiles must leave out `auth.json` and `mcp-auth.json`.
+- `~/.local/state/koa`: the sessions, the subagents, the commands and
+  their logs, `mcp.log` and the ko skill.
+- `~/.cache/koa`: the model catalog, the tool lists of the MCP servers
+  and the stubs that load the extensions. All of it can be deleted.
+
+`~/.agents/skills` and the `.pi/` directory of a project stay the
+places that koa and pi share. The launcher's generation file
+(design-node-app.md, "Generations") is in the directory of the program's
+name.
+
+**`PI_CODING_AGENT_DIR`.** The plugins, and pi's own code in them, find
+the directory through this variable, so `loadSdk` sets it to
+`~/.config/koa` in the process of koa. A value from outside does not move
+koa. A command that koa starts for the user or the agent does not get
+koa's value, because a `pi` or an older koa in that command must use its
+own directory; a value of the user's own stays. A process that pi's
+library or a plugin starts by itself, such as a local MCP server,
+inherits koa's value.
+
+**The model catalog.** pi refreshes its catalog only in its own
+interface. So each start of a root asks for a refresh in the background,
+for at most 15 s, and none with `PI_OFFLINE`. pi reads a list again only
+after 4 hours. Any other refresh in the host, such as one of a second
+pane that loads its plugins, ends a running one, so one refresh for each
+host would not be enough.
+
 ### The session file
 
-Each agent has one SQLite file. A root's file is in
-`koa-durable/sessions/`, a subagent's in `koa-durable/agents/`, below
-the agent directory, in a directory for each working directory
-(`sessionFile` in `koa/koa-store.ts`). A nonempty
-`PI_CODING_AGENT_SESSION_DIR` or pi's setting for the session directory
-replaces the directory of the roots. One file for each agent keeps
+Each agent has one SQLite file. A root's file is in `sessions/`, a
+subagent's in `agents/`, below koa's state directory, in a directory
+for each working directory (`sessionFile` in `koa/koa-store.ts`). The
+setting `sessionDir` replaces the directory of the roots. One file for each agent keeps
 `resume_from`, a message to an ended agent and a deletion simple, and a
 damaged file costs one agent.
 
@@ -572,8 +606,7 @@ keys, and an open picker has the keys first. The search matches the
 letters of the query in order, case-blind, in the name, the first
 message or the directory, and keeps the newest-first order (no
 ranking), so the newest match is the lowest row. Subagent files are
-in another directory, so the list does not find them. A nonempty
-`PI_CODING_AGENT_SESSION_DIR` wins over pi's settings, as in pi.
+in another directory, so the list does not find them.
 
 `koa --resume` opens the same list at the start, when no
 `--session`, `--fork`, `--import` or `--session-id` and no existing location
@@ -4349,7 +4382,7 @@ contract is in
 [reply-annotations.md](reply-annotations.md#the-function).
 
 The ko skill is a text import of the bundle; koa writes it to
-`koa-durable/skills/ko/SKILL.md` in the agent directory, because the
+`skills/ko/SKILL.md` in its state directory, because the
 prompt names the path and a session can continue in another process. It
 is discovered only where the agent's host tools can use it. A routed session does not advertise the host skill path.
 The skill adds guidance, not a new tool or server route.

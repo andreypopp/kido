@@ -138,7 +138,7 @@ koa does not import it. It asks it through the event that it has today.
 koa uses it for login, models, settings, skills and the loading of
 extensions. It does not use pi's agent.
 
-- **Why:** your login and your plugins work with no change.
+- **Why:** the kinds of login and your plugins work with no change.
 - **Else:** write these parts again, about 3,000 lines.
 - **To change later:** medium. It can be done one part at a time.
 
@@ -153,19 +153,19 @@ them.
 - **To change later:** easy. The risk is the time when the parts come
   together.
 
-### 21. `koa-durable` has its own settings file
+### 21. koa has its own directories (your decision)
 
-`~/.pi/agent/koa-durable/settings.json` is optional. A key in it
-replaces the same key of your settings.
+Settings, logins, packages and skills are in `~/.config/koa`, sessions
+and logs in `~/.local/state/koa`, caches in `~/.cache/koa`. koa reads
+nothing of pi and shares no login with it. The plan is
+[koa-config-dirs.md](koa-config-dirs.md).
 
-- **Why:** the trial needs a new memory and `pi-infer-questions` 0.1.8.
-  With their own list of packages, your koa and pi keep their versions.
-- **Else:** push the memory to your branch and change your settings
-  now, for all programs.
-- **What it means:** the list of packages is replaced as a whole. A
-  package that you add to your settings in the trial does not reach
-  `koa-durable`.
-- **To change later:** easy.
+- **Why:** you use pi and today's koa beside it. A change in one must not
+  reach the other.
+- **Before:** a second settings file over the one of pi.
+- **What it means:** you sign in once more with `/login`, and a change of
+  pi's settings or skills does not reach `koa-durable`.
+- **To change later:** hard. The files must move again.
 
 ### 22. What pi extensions cannot do in `koa-durable`
 
@@ -347,7 +347,7 @@ only once.
 ### 18. A separate program and store
 
 The program is `koa-durable`. Its sessions are in
-`~/.pi/agent/koa-durable`.
+`~/.local/state/koa` (decision 21).
 
 - **Why:** the experiment cannot damage your pi sessions, and both
   programs can run side by side.
@@ -393,7 +393,6 @@ notice. That an MCP server starts at its first use is decision 19.
 | --- | --- | --- | --- |
 | 27. `/model` and the thinking level change only the session, as today. koa-durable writes no default by itself, not in your settings and not in its own file | As in today's koa | Store the choice as the new default | Easy |
 | 28. koa never installs the package of an extension. If one is missing, you get a notice | pi keeps one version of each package, and an install could replace the one that your koa and pi use | Install it, as pi does | Easy |
-| 29. The settings of an extension itself (memory, web search) come only from your settings file. The same keys in koa's own file do nothing | The extensions read your file themselves | Give them the settings of both files | Medium |
 | 30. An extension cannot store anything when its session closes. It gets a notice if it tries | koa closes the session first. The other order lost an answer at a reload | Two orders, one for a reload and one for the rest | Medium |
 | 31. koa does not ask if you trust a project. A project that you have not decided on is not trusted: its own extensions, settings and MCP servers are not loaded | Today's koa does the same | A dialog on the page. That is a new feature | Easy |
 
@@ -447,7 +446,7 @@ These are smaller:
 ## Small changes against today's koa
 
 Taken by the managers of the packages. The full comparison is
-[koa-durable-parity.md](koa-durable-parity.md). Number 32 is not
+[koa-durable-parity.md](koa-durable-parity.md). Numbers 29 and 32 are not
 used any more.
 
 | Change | Why | Else | To change later |
@@ -532,14 +531,13 @@ None of this matters for the trial.
 
 ## What you must do
 
-**Before the trial: change nothing in your settings.** `koa-durable` has
-its own list of packages (decision 21). The file for it is ready. It
-must be in its place before the first start:
+**To move to koa's own directories,** once on each machine
+(decision 21): `/quit` in each `koa-durable`, then
 
-    mkdir -p ~/.pi/agent/koa-durable
-    cp -n ~/Workspace/kido-durable/plans/koa-durable-settings.json ~/.pi/agent/koa-durable/settings.json
+    node koa/scripts/migrate.ts            # shows the steps
+    node koa/scripts/migrate.ts --apply
 
-`-n` keeps a file that is already there.
+Start `koa-durable` and sign in with `/login`.
 
 **At the merge,** when the new koa replaces today's, two packages:
 

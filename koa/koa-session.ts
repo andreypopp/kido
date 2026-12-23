@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import { clearIn } from './koa-drafts.ts';
 import type { JsonValue } from '@earendil-works/chord/json';
@@ -6,10 +7,10 @@ import { clampThinkingLevel, getSupportedThinkingLevels, type Message, type Mode
 import type { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
 import { AgentDoc, type AgentState, AssistantEntry, CompactionTask, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryId, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask, type Tx } from '@earendil-works/pi-durable';
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
-import type { CloseReason, Drain, Input, LoadContext, Memory, OpenSession, PluginMessage, Session, SessionEvent, Usage } from './koa-contract.ts';
+import type { CloseReason, Dirs, Drain, Input, LoadContext, Memory, OpenSession, PluginMessage, Session, SessionEvent, Usage } from './koa-contract.ts';
 import { idleCompactionDue, loadContext } from './koa-context.ts';
 import { liveEvents, lostToCompaction, nothingToCompact, settledEvent } from './koa-live.ts';
-import { loadSdk, ownSettingsPath, type Sdk } from './koa-sdk.ts';
+import { loadSdk, type Sdk } from './koa-sdk.ts';
 import { isThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from './koa-records.ts';
 import { bashDraft, conversationOf, customDraft, inputEntry, messageDraft, sessionEntry } from './koa-store.ts';
 import { summaryModels } from './koa-summary.ts';
@@ -238,8 +239,8 @@ function createGates(compacts: (task: number, cancelled?: number) => void) {
   };
 }
 
-async function chooseModel({ sdk, models, settings, agentDir, cliModel, stored }: {
-  sdk: Pick<Sdk, 'pi' | 'findInitialModel'>; models: ModelRuntime; settings: SettingsManager; agentDir: string; cliModel: string | undefined; stored: ModelRef | undefined;
+async function chooseModel({ sdk, models, settings, dirs, cliModel, stored }: {
+  sdk: Pick<Sdk, 'pi' | 'findInitialModel'>; models: ModelRuntime; settings: SettingsManager; dirs: Dirs; cliModel: string | undefined; stored: ModelRef | undefined;
 }) {
   const chosen = cliModel ? sdk.pi.resolveCliModel({ cliModel, modelRuntime: models }) : undefined, named = chosen?.model;
   const [provider, modelId] = [settings.getDefaultProvider(), settings.getDefaultModel()], notices = chosen?.warning ? [chosen.warning] : [];
@@ -254,10 +255,10 @@ async function chooseModel({ sdk, models, settings, agentDir, cliModel, stored }
   const unnamed = cliModel && !named ? cliModel : undefined, wanted = unnamed ? cliRef : asked ?? preferred;
   const missing = unnamed !== undefined || !model || !!wanted && !is(wanted);
   if (missing && (unnamed || wanted)) {
-    const reason = wanted && !models.getProvider(wanted.provider) ? `its provider ${wanted.provider} is not registered. Check the packages in ${ownSettingsPath(agentDir)}`
+    const reason = wanted && !models.getProvider(wanted.provider) ? `its provider ${wanted.provider} is not registered. Check the packages in ${join(dirs.config, 'settings.json')}`
       : wanted && models.getModel(wanted.provider, wanted.modelId) ? 'its provider has no credentials' : 'the model is unknown';
     notices.push(`The model ${unnamed ?? `${wanted?.provider}/${wanted?.modelId}`} is not available: ${reason}. ${model ? `koa uses ${model.provider}/${model.id}.` : 'There is no other model.'}`);
-  } else if (!model) notices.push('No model is available. Log in to a provider first.');
+  } else if (!model) notices.push(`No model is available. Use /login. koa reads its settings from ${dirs.config}.`);
   return {
     model, notices, defaultLevel: found.thinkingLevel, thinkingLevel: chosen?.thinkingLevel ?? (unnamed && isThinkingLevel(suffix) ? suffix : undefined), wanted: missing ? wanted : undefined,
     // An extension can still register the provider.
@@ -266,7 +267,7 @@ async function chooseModel({ sdk, models, settings, agentDir, cliModel, stored }
 }
 
 export async function openSession(plan: Parameters<OpenSession>[0], parts: SessionParts = { loadContext, idleCompactionDue }): Promise<Session> {
-  const { store, models, plugins, ui, agentDir, trusted } = plan, facts = store.facts();
+  const { store, models, plugins, ui, dirs, trusted } = plan, facts = store.facts();
   // The compactions that have messages to summarize, or that were aborted.
   // cancelled: the tasks whose own compaction was aborted.
   const compacting = new Set<number>(), cancelled = new Set<number>();
@@ -311,12 +312,12 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
   }
 
   async function start(): Promise<Session> {
-    const sdk = await loadSdk(), settings = sdk.settings({ agentDir, cwd: facts.cwd, trusted }), plugin = plugins.bind({ id: facts.id, cwd: facts.cwd, ...(facts.parent ? { parent: facts.parent } : {}), ui, session: () => session, ...(plan.host ? { host: plan.host } : {}) });
+    const sdk = await loadSdk(), settings = sdk.settings({ dirs, cwd: facts.cwd, trusted }), plugin = plugins.bind({ id: facts.id, cwd: facts.cwd, ...(facts.parent ? { parent: facts.parent } : {}), ui, session: () => session, ...(plan.host ? { host: plan.host } : {}) });
     bound = plugin;
     // The model of the session and the Harness go by this view; the user's lists and the cache go by the plain runtime.
     const view = plugin.models;
     const registry = createRegistry(), installed = [plugin, ...plan.installed ?? []];
-    let files = await parts.loadContext({ agentDir, cwd: facts.cwd, trusted, skillPaths: plan.skillPaths });
+    let files = await parts.loadContext({ dirs, cwd: facts.cwd, trusted, skillPaths: plan.skillPaths });
     const showProblems = (problems: typeof files.problems) => { for (const { path, message } of problems) ui.notify(`${path}: ${message}`, 'warning'); };
     showProblems(files.problems);
     memory = await plugins.memory?.({
@@ -326,7 +327,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       async usage() { return { tokens: (await measure()).tokens, window: session.model?.contextWindow ?? 0 }; },
     });
     const { install, offer, ...toolset } = await codemodeInstaller({ registry, settings, sandbox: plan.sandbox, loaded: () => latest ? loadedTools(latest.docs[AgentDoc.definition.kind] ?? {}) : [] });
-    const prompt = await promptExtension({ settings, agentDir, cwd: facts.cwd, prompt: plan.prompt, context: () => files, models: view });
+    const prompt = await promptExtension({ settings, dirs, cwd: facts.cwd, prompt: plan.prompt, context: () => files, models: view });
     const tools = agentTools({ cwd: facts.cwd, settings, images: await (images ??= createNodePhotonImages()), routed: plan.routed });
     // The last steer is in this request, so the follow-ups come after its answer.
     const followUps = defineExtension({ name: 'koa.queue', hooks: [hook(GenerationTask, { beforeRequest: async (_request, api, at) => {
@@ -917,7 +918,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
 
     const choose = async (last: boolean): Promise<boolean> => {
       const wanted = await harness.snapshot(WantedDoc, root.id, context), { model: ref, thinkingLevel } = doc.agent();
-      const choice = await chooseModel({ sdk, models: view, settings, agentDir, cliModel: plan.model, stored: wanted?.model ?? ref }), next = choice.model;
+      const choice = await chooseModel({ sdk, models: view, settings, dirs, cliModel: plan.model, stored: wanted?.model ?? ref }), next = choice.model;
       if (!last && !choice.settled) return false;
       for (const notice of choice.notices) ui.notify(notice, 'warning');
       if (!next) return true;
@@ -937,7 +938,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const added = await plugin.resources(plan.reason === 'reload' ? 'reload' : 'startup');
     if (added.skillPaths.length || added.promptPaths.length) {
       const shown = files.problems;
-      files = await parts.loadContext({ agentDir, cwd: facts.cwd, trusted, skillPaths: [...plan.skillPaths, ...added.skillPaths], promptPaths: added.promptPaths });
+      files = await parts.loadContext({ dirs, cwd: facts.cwd, trusted, skillPaths: [...plan.skillPaths, ...added.skillPaths], promptPaths: added.promptPaths });
       showProblems(files.problems.filter(({ path, message }) => !shown.some(old => old.path === path && old.message === message)));
     }
     return session;

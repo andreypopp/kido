@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, closeSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep, type ToolResultMessage } from '@earendil-works/pi-ai';
 import { createRegistry, Harness, type Extension } from '@earendil-works/pi-durable';
@@ -138,7 +138,7 @@ function hostSite(): Site {
   return {
     name: 'host', base,
     async open(dir) {
-      const env = createHostEnv({ cwd: join(base, 'rt', dir), agentDir: join(base, 'agent'), env: { PATH: '/usr/bin:/bin', HOME: join(base, 'home') }, shell: { shell: '/bin/bash', args: ['-c'] } });
+      const env = createHostEnv({ cwd: join(base, 'rt', dir), env: { PATH: '/usr/bin:/bin', HOME: join(base, 'home') }, shell: { shell: '/bin/bash', args: ['-c'] } });
       return { env, extensions: [] };
     },
   };
@@ -943,10 +943,9 @@ async function hostRun(plan: { argv: string[]; cwd: string; env: NodeJS.ProcessE
 
 const variables = (output: string) => new Map(output.split('\n').filter(Boolean).map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
 
-test("the host env gives the pane's environment, the session's values at each command and agentDir/bin on PATH", async () => {
-  const agentDir = join(scratch, 'agent dir');
+test("the host env gives the pane's environment and the session's values at each command", async () => {
   let session: Record<string, string | undefined> = { PI_MODEL: 'first', DROPPED: undefined };
-  const env = createHostEnv({ cwd: scratch, agentDir, env: { PATH: '/usr/bin:/bin', KO_PANE: 'pane_7', DROPPED: 'x', PI_MODEL: 'old' }, shell: { shell: '/bin/bash', args: ['-c'] }, session: () => session });
+  const env = createHostEnv({ cwd: scratch, env: { PATH: '/usr/bin:/bin', KO_PANE: 'pane_7', DROPPED: 'x', PI_MODEL: 'old' }, shell: { shell: '/bin/bash', args: ['-c'] }, session: () => session });
   const own = new Set(['PWD', 'SHLVL', '_', 'OLDPWD', '__CF_USER_TEXT_ENCODING']);
   const seen = async (read: Promise<string>) => Object.fromEntries([...variables(await read)].filter(([name]) => !own.has(name)));
   const viaExec = async (options?: ShellExecOptions) => (await run(env, 'env', options)).stdout;
@@ -955,7 +954,7 @@ test("the host env gives the pane's environment, the session's values at each co
     assert.equal(plan.runtime, undefined);
     return hostRun(plan);
   };
-  const PATH = `${join(agentDir, 'bin')}${delimiter}/usr/bin:/bin`;
+  const PATH = '/usr/bin:/bin';
   assert.deepEqual(await seen(viaExec()), { PATH, KO_PANE: 'pane_7', PI_MODEL: 'first' });
   assert.deepEqual(await seen(viaPlan()), { PATH, KO_PANE: 'pane_7', PI_MODEL: 'first' });
   session = { PI_MODEL: 'second' };

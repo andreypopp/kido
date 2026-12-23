@@ -6,7 +6,7 @@ import { CODEMODE_TOOL_NAME } from '@earendil-works/pi-durable/codemode';
 import { createToolSearchTool, TOOL_SEARCH_TOOL_NAME } from '@earendil-works/pi-durable/tool-search';
 import { createMcpToolName, isMcpInputSchemaDeclarable, mcpNamespace, mcpServerSummary, type Tool } from '@earendil-works/pi-mcp';
 import type { Command, Dialogs, LoadMcp, Problem } from './koa-contract.ts';
-import { loadSdk, programName, type McpLibrary, type McpToolDefinition } from './koa-sdk.ts';
+import { loadSdk, type McpLibrary, type McpToolDefinition } from './koa-sdk.ts';
 import { errorText } from './text.ts';
 
 type Connection = InstanceType<McpLibrary['McpServerConnection']>;
@@ -56,17 +56,17 @@ function readListing(file: string): Listing | undefined {
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; }
 }
 
-export async function loadMcp({ agentDir, cwd, trusted, plugins }: Parameters<LoadMcp>[0],
+export async function loadMcp({ dirs, cwd, trusted, plugins }: Parameters<LoadMcp>[0],
   { openUrl, idleMs = 600_000, connectMs = 60_000, startMs = 10_000 }: { openUrl?(url: string): void; idleMs?: number; connectMs?: number; startMs?: number } = {}): ReturnType<LoadMcp> {
   const library = await (await loadSdk()).mcp();
-  const config = library.loadMcpConfig({ agentDir, cwd, projectTrusted: trusted });
-  const storeDir = join(agentDir, programName, 'mcp');
+  const config = library.loadMcpConfig({ agentDir: dirs.config, cwd, projectTrusted: trusted });
+  const storeDir = join(dirs.cache, 'mcp');
   const problems: Problem[] = config.errors.map(error => {
-    const path = [join(agentDir, 'mcp.json'), config.projectConfig].find(path => path && error.startsWith(`${path}: `));
+    const path = [join(dirs.config, 'mcp.json'), config.projectConfig].find(path => path && error.startsWith(`${path}: `));
     return path ? { path, message: error.slice(path.length + 2) } : { path: storeDir, message: error };
   });
-  const credentials = new library.McpOAuthCredentialStore(new library.FileAuthStorageBackend(join(agentDir, 'mcp-auth.json')), agentDir);
-  const log = new library.McpServerLog(join(agentDir, 'mcp.log'));
+  const credentials = new library.McpOAuthCredentialStore(new library.FileAuthStorageBackend(join(dirs.config, 'mcp-auth.json')), dirs.config);
+  const log = new library.McpServerLog(join(dirs.state, 'mcp.log'));
   const listeners = new Set<(extension: Extension) => void>();
   const lifetime = new AbortController();
   const closes: Promise<unknown>[] = [];
@@ -283,7 +283,7 @@ export async function loadMcp({ agentDir, cwd, trusted, plugins }: Parameters<Lo
       return `${server.entry.name}: ${stateOf(server)} (${exposureOf(server)})${error && state !== 'connected' ? `\n    ${error.replaceAll('\n', '\n    ')}` : ''}`;
     });
     lines.push(...config.errors.map(error => `config error: ${error}`), ...overridden.map(line => `overridden: ${line}`));
-    return lines.join('\n') || `No MCP servers configured. Add them to ${join(agentDir, 'mcp.json')} or .pi/mcp.json.`;
+    return lines.join('\n') || `No MCP servers configured. Add them to ${join(dirs.config, 'mcp.json')} or .pi/mcp.json.`;
   }
 
   const oauth = (server: Server) => enabled(server) && server.connection.oauthUrl !== undefined;

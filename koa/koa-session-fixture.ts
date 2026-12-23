@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { createFauxCore, type AssistantMessage, type FauxModelDefinition, type FauxResponseFactory } from '@earendil-works/pi-ai';
@@ -6,10 +6,17 @@ import { ModelRuntime, type SessionStartEvent } from '@earendil-works/pi-coding-
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { Extension } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
-import type { Bound, CloseReason, Input, OpenSession, Plugins, Session, SessionEvent } from './koa-contract.ts';
+import type { Bound, CloseReason, Dirs, Input, OpenSession, Plugins, Session, SessionEvent } from './koa-contract.ts';
 import { attachRun } from './koa-job-run.ts';
 import { openSession, type SessionParts } from './koa-session.ts';
 import { openStore } from './koa-store.ts';
+import { xdgEnv } from './koa-fake-provider.ts';
+import { koaDirs } from './koa-sdk.ts';
+
+// loadSdk() takes the directories of its model runtime from the environment, one time for a process.
+const home = mkdtempSync('/tmp/koa-home-');
+process.on('exit', () => rmSync(home, { recursive: true, force: true }));
+Object.assign(process.env, xdgEnv(home));
 
 export type FixtureReply = AssistantMessage | FauxResponseFactory;
 export type FixtureOptions = {
@@ -63,17 +70,17 @@ async function stopRuns(root: string) {
 }
 
 export async function sessionFixture(t: { after(hook: () => unknown): void }, options: FixtureOptions = {}) {
-  const dir = options.dir ?? await mkdtemp('/tmp/koa-session-'), agentDir = join(dir, 'agent'), file = options.file ?? join(dir, 'session.sqlite');
+  const dir = options.dir ?? await mkdtemp('/tmp/koa-session-'), dirs = koaDirs({}, dir), file = options.file ?? join(dir, 'session.sqlite');
   const sessions: Session[] = [];
   t.after(async () => {
     try { for (const session of sessions) await session.close('quit'); }
     finally { await stopRuns(dir); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); }
   });
-  await mkdir(agentDir, { recursive: true });
-  await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ retry: { baseDelayMs: 1 }, ...options.settings }));
+  await mkdir(dirs.config, { recursive: true });
+  await writeFile(join(dirs.config, 'settings.json'), JSON.stringify({ retry: { baseDelayMs: 1 }, ...options.settings }));
   const faux = createFauxCore({ ...(options.models ? { models: options.models } : {}), ...(options.tokensPerSecond ? { tokensPerSecond: options.tokensPerSecond } : {}) });
   faux.setResponses(options.replies ?? []);
-  const models = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: null, refreshOnCreate: false });
+  const models = await ModelRuntime.create({ authPath: join(dirs.config, 'auth.json'), modelsPath: null, refreshOnCreate: false });
   models.registerProvider(faux.provider, { api: faux.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'faux', streamSimple: faux.streamSimple, models: faux.models.map(({ id, name, reasoning, input, cost, contextWindow, maxTokens }) => ({ id, name, reasoning, input, cost, contextWindow, maxTokens, ...(options.promptCache ? { promptCache: options.promptCache } : {}) })) });
   await models.getAvailable();
   const sandbox = new CodemodeSandbox();
@@ -84,7 +91,7 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
     const store = await openStore(file, existsSync(file) ? undefined : { id: 'session-1', cwd: dir });
     if ('type' in store) throw Error(`The file ${file} is in use`);
     const session = await openSession({
-      store, models, plugins: { ...noPlugins(models), ...options.plugins, bind: plan => ({ models: options.plan?.models ?? models, ...(options.plugins?.bind ?? bare)(plan) }) }, extensions: options.extensions ?? [], root: options.root ?? true, agentDir, trusted: false, reason, sandbox, env: new NodeExecutionEnv({ cwd: dir }), skillPaths: [], prompt: { guidelines: [] },
+      store, models, plugins: { ...noPlugins(models), ...options.plugins, bind: plan => ({ models: options.plan?.models ?? models, ...(options.plugins?.bind ?? bare)(plan) }) }, extensions: options.extensions ?? [], root: options.root ?? true, dirs, trusted: false, reason, sandbox, env: new NodeExecutionEnv({ cwd: dir }), skillPaths: [], prompt: { guidelines: [] },
       ui: { select: async () => undefined, input: async () => undefined, confirm: async () => false, editor: async () => undefined, notify: (message, level = 'info') => { notices.push({ message, level }); }, setStatus() {}, setEditorText() {} },
       ...options.plan,
     }, {
@@ -102,10 +109,10 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
     });
     return { session, store, events, until };
   };
-  type Running = Awaited<ReturnType<typeof start>> & { faux: typeof faux; models: ModelRuntime; notices: typeof notices; dir: string; agentDir: string; file: string; reopen(close?: CloseReason): Promise<Running> };
+  type Running = Awaited<ReturnType<typeof start>> & { faux: typeof faux; models: ModelRuntime; notices: typeof notices; dir: string; dirs: Dirs; file: string; reopen(close?: CloseReason): Promise<Running> };
   const running = async (reason: SessionStartEvent['reason']): Promise<Running> => {
     const one = await start(reason);
-    return { ...one, faux, models, notices, dir, agentDir, file, reopen: async (close = 'reload') => { await one.session.close(close); return running(close === 'reload' ? 'reload' : 'resume'); } };
+    return { ...one, faux, models, notices, dir, dirs, file, reopen: async (close = 'reload') => { await one.session.close(close); return running(close === 'reload' ? 'reload' : 'resume'); } };
   };
   return running('startup');
 }

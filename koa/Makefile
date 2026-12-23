@@ -4,7 +4,7 @@ PREFIX ?= $(HOME)/.local
 KOAPP := ../webview/app/bin/koapp
 NAME := $(shell sed -n 's/^  "name": "\(.*\)",$$/\1/p' package.json)
 EXTERNAL := $(shell sed -n '/^  "dependencies"/,/}/s/^    "\(.*\)": .*/--ko-external=\1/p' package.json)
-SHARED := --ko-shared=PI_CODING_AGENT_DIR,PI_OFFLINE --ko-host-file=koa-sdk.ts --ko-host-file=koa-supervise.ts
+SHARED := --ko-shared=XDG_CONFIG_HOME,XDG_STATE_HOME,XDG_CACHE_HOME,HOME,PI_OFFLINE --ko-host-file=koa-sdk.ts --ko-host-file=koa-supervise.ts
 
 DEPS := node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json ../webview/app/node_modules/.package-lock.json
 SHARE := $(OUT)/share/$(NAME)

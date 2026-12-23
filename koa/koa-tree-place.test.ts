@@ -143,7 +143,7 @@ for (const [name, args] of [['read', { path: 'secret.txt' }], ['grep', { pattern
 
 for (const how of ['open', 'resumed'] as const) test(`a subagent loses the trust that the user withdrew, ${how}`, async t => {
   let kid = '';
-  const { dir, agentDir, start } = await treeFixture(t, {
+  const { dir, dirs, start } = await treeFixture(t, {
     settings: { defaultProjectTrust: 'always' },
     answer: ({ text, role }) => role !== 'user' ? 'done' : text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' }) : text === 'again' ? call('spawn_agent', { name: 'kid', task: 'more work', resume_from: kid }) : 'done',
   });
@@ -158,7 +158,7 @@ for (const how of ['open', 'resumed'] as const) test(`a subagent loses the trust
   kid = made.id;
   assert.deepEqual([first.root.host.trusted, made.host.trusted], [true, true]);
   await first.close(how === 'open' ? 'reload' : 'quit');
-  await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ koa: { topics: { model: 'off' } }, defaultProjectTrust: 'never' }));
+  await writeFile(join(dirs.config, 'settings.json'), JSON.stringify({ koa: { topics: { model: 'off' } }, defaultProjectTrust: 'never' }));
   const { tree } = await start(undefined, how === 'open' ? { KOA_RELOAD: '1' } : {});
   if (how === 'resumed') await open(tree.root).submit(prompt('again'));
   await eventually(() => children(tree).length === 1, 'the subagent again');
@@ -300,7 +300,7 @@ test('a command that runs over a reload gives its result when its runtime is gon
 for (const kind of ['a new session', 'a fork into another place', 'an idle session in another place', 'a cut session in another place', 'a reload'] as const) test(`a turn that a plugin starts at session_start goes on in ${kind}`, async t => {
   const options: Partial<TreeOptions> = {}, asked: string[] = [], cut = kind === 'a cut session in another place';
   let command = '';
-  const { dir, agentDir, said, kit, start } = await treeFixture(t, { options, answer: ({ text, role }) => { asked.push(text); return cut && text === 'hello' && role === 'user' ? call('bash', { command }) : 'done'; } });
+  const { dir, dirs, said, kit, start } = await treeFixture(t, { options, answer: ({ text, role }) => { asked.push(text); return cut && text === 'hello' && role === 'user' ? call('bash', { command }) : 'done'; } });
   const gate = join(dir, 'gate'), runs = join(dir, 'runs');
   command = `echo run >> '${runs}'; cat '${gate}'`;
   execFileSync('mkfifo', [gate]);
@@ -312,8 +312,8 @@ for (const kind of ['a new session', 'a fork into another place', 'an idle sessi
   if (cut) await open(first.root).submit({ type: 'user', id: 'old', sendId: 'old', mode: 'followUp', text: 'old', images: [] });
   await first.close('lost');
   asked.length = 0;
-  await mkdir(join(agentDir, 'extensions'));
-  await writeFile(join(agentDir, 'extensions/start.ts'), "export default pi => { pi.on('session_start', () => { pi.sendUserMessage('from the plugin'); }); };\n");
+  await mkdir(join(dirs.config, 'extensions'));
+  await writeFile(join(dirs.config, 'extensions/start.ts'), "export default pi => { pi.on('session_start', () => { pi.sendUserMessage('from the plugin'); }); };\n");
   const faux = kit.loadPlugins;
   kit.loadPlugins = async plan => {
     const { models } = await faux(plan), loaded = await loadPlugins(plan);

@@ -2,28 +2,35 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import type { SessionEntry, SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { Dialogs, LoadContext, Problem, ResolveTrust, Store } from './koa-contract.ts';
 import { userExtensions } from './koa-extensions.ts';
-import { loadSdk } from './koa-sdk.ts';
+import { loadSdk, piCommand } from './koa-sdk.ts';
 import { contentText, isRecord } from './text.ts';
 
-export async function resolveTrust({ agentDir, cwd, granted, ui }: Parameters<ResolveTrust>[0] & { ui: Partial<Pick<Dialogs, 'notify'>> }): Promise<boolean> {
+export async function resolveTrust({ dirs, cwd, granted, ui }: Parameters<ResolveTrust>[0] & { ui: Partial<Pick<Dialogs, 'notify'>> }): Promise<boolean> {
   if (granted !== undefined && existsSync(granted) && realpathSync(granted) === realpathSync(cwd)) return true;
   const sdk = await loadSdk(), { ProjectTrustStore, hasTrustRequiringProjectResources } = sdk.pi;
-  const needed = hasTrustRequiringProjectResources(cwd), settingsManager = sdk.settings({ agentDir, cwd, trusted: false });
-  return sdk.resolveProjectTrusted({
-    cwd, trustStore: new ProjectTrustStore(agentDir), defaultProjectTrust: settingsManager.getDefaultProjectTrust(),
-    extensionsResult: needed ? { extensions: await userExtensions(sdk, { agentDir, cwd }) } : undefined,
+  const needed = hasTrustRequiringProjectResources(cwd), settingsManager = sdk.settings({ dirs, cwd, trusted: false }), defaultProjectTrust = settingsManager.getDefaultProjectTrust();
+  // pi asks the store only when no extension decided.
+  const decisions: (boolean | null)[] = [];
+  const trustStore = new class extends ProjectTrustStore {
+    override get(path: string) { const decision = super.get(path); decisions.push(decision); return decision; }
+  }(dirs.config);
+  const trusted = await sdk.resolveProjectTrusted({
+    cwd, trustStore, defaultProjectTrust,
+    extensionsResult: needed ? { extensions: await userExtensions(sdk, { dirs, cwd }) } : undefined,
     projectTrustContext: sdk.createProjectTrustContext({ cwd, mode: 'rpc', settingsManager, hasUI: false }),
     onExtensionError: (message: string) => ui.notify?.(message, 'error'),
   });
+  if (!trusted && defaultProjectTrust !== 'never' && decisions.includes(null)) ui.notify?.(`koa does not load the .pi extensions, settings and MCP servers of ${cwd}, because you did not decide if you trust it. To decide, run this in that directory, then /reload: ${piCommand(dirs)}`, 'warning');
+  return trusted;
 }
 
-export async function loadContext({ agentDir, cwd, trusted, skillPaths, promptPaths = [] }: Parameters<LoadContext>[0]): ReturnType<LoadContext> {
-  const sdk = await loadSdk(), { pi } = sdk, settings = sdk.settings({ agentDir, cwd, trusted }), problems: Problem[] = [];
+export async function loadContext({ dirs, cwd, trusted, skillPaths, promptPaths = [] }: Parameters<LoadContext>[0]): ReturnType<LoadContext> {
+  const sdk = await loadSdk(), { pi } = sdk, settings = sdk.settings({ dirs, cwd, trusted }), problems: Problem[] = [];
   // DefaultResourceLoader installs missing packages. It gets settings without packages, and the paths of the installed ones.
-  const found = await new pi.DefaultPackageManager({ cwd, agentDir, settingsManager: settings }).resolve(async () => 'skip');
+  const found = await new pi.DefaultPackageManager({ cwd, agentDir: dirs.config, settingsManager: settings }).resolve(async () => 'skip');
   const paths = (resources: { path: string; enabled: boolean }[]) => resources.flatMap(({ path, enabled }) => enabled ? [path] : []);
   const loader = new pi.DefaultResourceLoader({
-    cwd, agentDir, settingsManager: pi.SettingsManager.inMemory({}, { projectTrusted: trusted }), noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
+    cwd, agentDir: dirs.config, settingsManager: pi.SettingsManager.inMemory({}, { projectTrusted: trusted }), noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
     additionalSkillPaths: [...paths(found.skills), ...skillPaths], additionalPromptTemplatePaths: [...paths(found.prompts), ...promptPaths],
   });
   await loader.reload();

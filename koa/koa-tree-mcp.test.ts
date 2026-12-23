@@ -14,16 +14,16 @@ const kidOf = (tree: Tree): Agent => { const [kid] = children(tree); assert.ok(k
 
 for (const when of ['before', 'after'] as const) test(`an MCP server that loads ${when} the session opens gives the root and a subagent its tools through scripts`, async t => {
   const offered: boolean[] = [], script = { code: 'text((await tools.mcp__demo__title({ id: 3 })).content[0].text)' };
-  const { dir, agentDir, start, kit } = await treeFixture(t, { answer: ({ text, role, context }) => {
+  const { dir, dirs, start, kit } = await treeFixture(t, { answer: ({ text, role, context }) => {
     if (role === 'user') offered.push(toolsOf(context).includes('codemode'));
     if (text === 'go' || text.includes('the task')) return call('codemode', script);
     return text === 'spawn' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'the task' }) : 'done';
   } });
-  await writeFile(join(agentDir, 'mcp.json'), JSON.stringify({ mcpServers: { demo: { command: process.execPath, args: [join(import.meta.dirname, 'testdata/mcp-server.mjs')] } } }));
+  await writeFile(join(dirs.config, 'mcp.json'), JSON.stringify({ mcpServers: { demo: { command: process.execPath, args: [join(import.meta.dirname, 'testdata/mcp-server.mjs')] } } }));
   const { openSession } = kit, opened = Promise.withResolvers<void>(), loaded = Promise.withResolvers<void>();
   kit.loadMcp = async plan => {
     if (when === 'after') await opened.promise;
-    const mcp = await loadMcp({ ...plan, agentDir, cwd: dir });
+    const mcp = await loadMcp({ ...plan, dirs, cwd: dir });
     loaded.resolve();
     return mcp;
   };
@@ -45,8 +45,8 @@ for (const when of ['before', 'after'] as const) test(`an MCP server that loads 
 
 test('an MCP server with direct exposure brings no scripts by itself', async t => {
   let names: string[] = [];
-  const { agentDir, start, kit } = await treeFixture(t, { answer: ({ context }) => { names = toolsOf(context); return 'done'; } });
-  await writeFile(join(agentDir, 'mcp.json'), JSON.stringify({ mcpServers: { demo: { command: process.execPath, args: [join(import.meta.dirname, 'testdata/mcp-server.mjs')], exposure: 'direct' } } }));
+  const { dirs, start, kit } = await treeFixture(t, { answer: ({ context }) => { names = toolsOf(context); return 'done'; } });
+  await writeFile(join(dirs.config, 'mcp.json'), JSON.stringify({ mcpServers: { demo: { command: process.execPath, args: [join(import.meta.dirname, 'testdata/mcp-server.mjs')], exposure: 'direct' } } }));
   kit.loadMcp = loadMcp;
   const { tree } = await start({ type: 'new' });
   await open(tree.root).submit(prompt('go'));

@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ExtensionContext, ExtensionFactory, ExtensionRuntime } from '@earendil-works/pi-coding-agent';
 import { defineExtension, ProviderDoc, section, type ConversationId, type Extension } from '@earendil-works/pi-durable';
 import { createRuns } from './koa-bridge.ts';
-import type { Bound, CloseReason, LoadPlugins, Memory, Plugins, Problem, Session } from './koa-contract.ts';
+import type { Bound, CloseReason, Dirs, LoadPlugins, Memory, Plugins, Problem, Session } from './koa-contract.ts';
 import { createActions, createCommands } from './koa-extensions-commands.ts';
 import { createCompaction } from './koa-extensions-compaction.ts';
 import { createContexts, createHistory, createLink, createNotices, guarded, json, type AgentPlan, type Contexts, type Link, type Notices, type PiExtension, type Plugin, type Source } from './koa-extensions-context.ts';
@@ -15,7 +15,7 @@ import { cancelled, createAnswers, createSessionEvents, refusedEvents } from './
 import { createPrompt, createRequests } from './koa-extensions-requests.ts';
 import { createTools, type StartServers, type Tools } from './koa-extensions-tools.ts';
 import { registerRouter, routerKey } from './koa-requests.ts';
-import { loadSdk, programName, type Sdk } from './koa-sdk.ts';
+import { loadSdk, piCommand, type Sdk } from './koa-sdk.ts';
 import { errorText, isRecord, mintId } from './text.ts';
 
 const SHUTDOWN_MS = 5000, SCOPE_MS = 15_000;
@@ -51,9 +51,9 @@ const isConversation = (id: number): id is ConversationId => Number.isSafeIntege
 
 // Only pi's loader has the jiti with pi's aliases, and it calls each default export as a factory.
 // jiti caches by path and text. A file that stays keeps its cache, and jiti then does not load babel.
-async function importWithPi(sdk: Sdk, path: string, agentDir: string): Promise<unknown> {
+async function importWithPi(sdk: Sdk, path: string, { cache }: Dirs): Promise<unknown> {
   const text = `import value from ${JSON.stringify(realpathSync(path))};\nexport default pi => pi.events.emit('value', value);\n`;
-  const directory = join(agentDir, programName, 'import'), file = join(directory, `${createHash('sha256').update(text).digest('hex')}.ts`), bus = sdk.pi.createEventBus();
+  const directory = join(cache, 'import'), file = join(directory, `${createHash('sha256').update(text).digest('hex')}.ts`), bus = sdk.pi.createEventBus();
   if (!existsSync(file)) {
     mkdirSync(directory, { recursive: true });
     const partial = `${file}.${mintId()}`;
@@ -67,8 +67,8 @@ async function importWithPi(sdk: Sdk, path: string, agentDir: string): Promise<u
   return value;
 }
 
-function importDefault(sdk: Sdk, path: string, agentDir: string): Promise<unknown> {
-  const pending = imports.get(path) ?? importWithPi(sdk, path, agentDir);
+function importDefault(sdk: Sdk, path: string, dirs: Dirs): Promise<unknown> {
+  const pending = imports.get(path) ?? importWithPi(sdk, path, dirs);
   imports.set(path, pending);
   return pending;
 }
@@ -92,7 +92,7 @@ async function providerActions(sdk: Sdk, providers: Set<string>): Promise<Pick<E
   };
 }
 
-async function loadSource(sdk: Sdk, path: string, { agentDir, cwd }: Pick<Parameters<LoadPlugins>[0], 'agentDir' | 'cwd'>, builtIn?: ExtensionFactory): Promise<Source | Problem> {
+async function loadSource(sdk: Sdk, path: string, { dirs, cwd }: Pick<Parameters<LoadPlugins>[0], 'dirs' | 'cwd'>, builtIn?: ExtensionFactory): Promise<Source | Problem> {
   const name = nameOf(path), bus = sdk.pi.createEventBus(), channels = new Set<string>(), providers = new Set<string>(), virtual = new Set<string>();
   const runtime = sdk.loader.createExtensionRuntime(), models = await sdk.modelRuntime();
   try {
@@ -102,7 +102,7 @@ async function loadSource(sdk: Sdk, path: string, { agentDir, cwd }: Pick<Parame
       registerVirtualModel(definition) { registerRouter(models, definition); virtual.add(routerKey(definition.provider, definition.id)); },
       unregisterVirtualModel(provider, id) { models.unregisterVirtualModel(provider, id); virtual.delete(routerKey(provider, id)); },
     } satisfies Partial<ExtensionRuntime>);
-    const factory = builtIn ?? await importDefault(sdk, path, agentDir);
+    const factory = builtIn ?? await importDefault(sdk, path, dirs);
     if (!isFunction<ExtensionFactory>(factory)) throw new Error('The file has no default export that is a function.');
     const template = await sdk.loader.loadExtensionFromFactory(factory, cwd, {
       emit: bus.emit,
@@ -116,22 +116,27 @@ async function loadSource(sdk: Sdk, path: string, { agentDir, cwd }: Pick<Parame
   } catch (error) { return { path, message: `${name}: ${errorText(error)}` }; }
 }
 
+// A path of the user is not a package that pi can install.
+const toInstall = (dirs: Dirs, { source, scope }: { source: string; scope: 'user' | 'project' }): string =>
+  /^(?:npm|git|https?|ssh):/.test(source) ? ` To install it: ${piCommand(dirs, 'install', ...(scope === 'project' ? ['-l'] : []), source)}` : '';
+
 async function loadSources(sdk: Sdk, plan: Parameters<LoadPlugins>[0]): Promise<{ loaded: Source[]; durable: string[]; problems: Problem[] }> {
-  const { agentDir, cwd } = plan, problems: Problem[] = [], paths: string[] = [], durable = new Set<string>();
-  const manager = new sdk.pi.DefaultPackageManager({ cwd, agentDir, settingsManager: sdk.settings(plan), builtinExtensions: ['llama.cpp'] });
+  const { dirs, cwd } = plan, problems: Problem[] = [], paths: string[] = [], durable = new Set<string>();
+  const manager = new sdk.pi.DefaultPackageManager({ cwd, agentDir: dirs.config, settingsManager: sdk.settings(plan), builtinExtensions: ['llama.cpp'] });
   // The other built-in extensions of pi are in durable or in koa-mcp.ts.
   const llama: unknown = sdk.builtInExtensions.find(({ name }) => name === 'llama.cpp');
   // pi does not ask about a local path, or about any package with PI_OFFLINE.
-  const absent = manager.listConfiguredPackages().filter(({ installedPath }) => !installedPath).map(({ source }) => source);
-  for (const source of absent) problems.push({ path: source, message: `The package ${source} that the settings name is not installed. koa does not load it.` });
+  const configured = manager.listConfiguredPackages(), absent = configured.filter(({ installedPath }) => !installedPath);
+  for (const found of absent) problems.push({ path: found.source, message: `The package ${found.source} that the settings name is not installed. koa does not load it.${toInstall(dirs, found)}` });
   const { extensions } = await manager.resolve(async source => {
-    if (!absent.includes(source)) problems.push({ path: source, message: `The version of ${source} that the settings name is not installed. koa does not load it.` });
+    const found = configured.find(one => one.source === source);
+    if (!absent.some(one => one.source === source)) problems.push({ path: source, message: `The version of ${source} that the settings name is not installed. koa does not load it.${found ? toInstall(dirs, found) : ''}` });
     return 'skip';
   });
   // With PI_OFFLINE, pi loads another version than the one that the settings name, and does not say so.
-  if (sdk.offline()) for (const { source, installedPath } of manager.listConfiguredPackages()) {
-    const wanted = /^npm:@?[^@]+@(\d[\w.+-]*)$/.exec(source)?.[1], version = installedPath && manifest(installedPath)?.version;
-    if (wanted && version && version !== wanted) problems.push({ path: source, message: `The settings name ${source}, but version ${version} is installed. koa loads that version, because PI_OFFLINE is set.` });
+  if (sdk.offline()) for (const found of configured) {
+    const { source, installedPath } = found, wanted = /^npm:@?[^@]+@(\d[\w.+-]*)$/.exec(source)?.[1], version = installedPath && manifest(installedPath)?.version;
+    if (wanted && version && version !== wanted) problems.push({ path: source, message: `The settings name ${source}, but version ${version} is installed. koa loads that version, because PI_OFFLINE is set.${toInstall(dirs, found)}` });
   }
   for (const { path, enabled, metadata: { packageRoot } } of extensions) {
     const name = nameOf(path), koa = packageRoot ? manifest(packageRoot)?.koa : undefined;
@@ -150,7 +155,7 @@ async function loadSources(sdk: Sdk, plan: Parameters<LoadPlugins>[0]): Promise<
   return { loaded, durable: [...durable], problems };
 }
 
-export async function userExtensions(sdk: Sdk, plan: { agentDir: string; cwd: string }): Promise<PiExtension[]> {
+export async function userExtensions(sdk: Sdk, plan: { dirs: Dirs; cwd: string }): Promise<PiExtension[]> {
   return (await loadSources(sdk, { ...plan, trusted: false })).loaded.map(({ template }) => template);
 }
 
@@ -160,7 +165,7 @@ export async function loadPlugins(plan: Parameters<LoadPlugins>[0]): Promise<Plu
   let memory: Memory | undefined;
   for (const path of durable) {
     try {
-      const value = await importDefault(sdk, path, plan.agentDir);
+      const value = await importDefault(sdk, path, plan.dirs);
       if (!isFunction<Memory>(value)) throw new Error('The file has no default export that is a function.');
       memory ??= value;
     } catch (error) { problems.push({ path, message: `${nameOf(path)}: ${errorText(error)}` }); }

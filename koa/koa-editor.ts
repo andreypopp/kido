@@ -7,6 +7,7 @@ import { createFloat, placeFloat, type FloatEnd } from "./koa-float.ts";
 import { KO_TIMEOUT_MS, runtimeExec } from "./runtime-exec.ts";
 import type { Api } from './koa-program.ts';
 import type { HostFacts } from "./koa-agents.ts";
+import type { Dirs } from "./koa-contract.ts";
 import type { CompletionContext } from "./completion-context.ts";
 import { pathToken } from "./path-token.ts";
 import { fileBlob } from './koa-file.ts';
@@ -26,8 +27,8 @@ function setting(path: string): string | undefined {
   } catch { return undefined; }
 }
 
-function editorCommand(agentDir: string, cwd: string, env: NodeJS.ProcessEnv): string[] {
-  const command = setting(join(cwd, ".pi", "settings.json")) ?? setting(join(agentDir, "settings.json")) ?? (env.VISUAL || env.EDITOR || "nano");
+function editorCommand(dirs: Dirs, cwd: string, env: NodeJS.ProcessEnv): string[] {
+  const command = setting(join(cwd, ".pi", "settings.json")) ?? setting(join(dirs.config, "settings.json")) ?? (env.VISUAL || env.EDITOR || "nano");
   return command.split(" ");
 }
 
@@ -47,7 +48,7 @@ export function pathEditorCommand(argv: string[], path: string, line?: number): 
 
 const keepFailedPath = 's=$?; if [ "$s" -ne 0 ] && [ "$s" -le 128 ]; then printf \'{"close":"keep"}\' | "$k" api -X PATCH --input - "/panes/$KO_PANE" >/dev/null; fi; exit "$s"';
 
-export async function openPathEditor(input: string | { path: string }, context: CompletionContext, agentDir: string, self: string, facts: Pick<HostFacts, "env" | "ko" | "cwd">, valid: () => boolean, preview: (path: string, context: Exclude<CompletionContext, { type: 'unavailable' }>, name: string) => string): Promise<Awaited<ReturnType<Api['editorPath']>>> {
+export async function openPathEditor(input: string | { path: string }, context: CompletionContext, dirs: Dirs, self: string, facts: Pick<HostFacts, "env" | "ko" | "cwd">, valid: () => boolean, preview: (path: string, context: Exclude<CompletionContext, { type: 'unavailable' }>, name: string) => string): Promise<Awaited<ReturnType<Api['editorPath']>>> {
   const text = typeof input === 'string' ? input : input.path;
   const warn = (reason: string) => ({ type: 'warning' as const, text: `${text}: ${reason}` });
   const token: ReturnType<typeof pathToken> = typeof input === 'string' ? pathToken(input) : input;
@@ -71,7 +72,7 @@ export async function openPathEditor(input: string | { path: string }, context: 
         }
       } catch (error) { return warn(isRecord(error) && error.code === 'ENOENT' ? 'no such file' : errorText(error)); }
       if (!valid()) return warn('the session changed');
-      argv = [ko, 'shell', '--', 'sh', '-c', 'k=$1; shift; "$@"; ' + keepFailedPath, 'sh', ko, ...pathEditorCommand(editorCommand(agentDir, cwd, env), path, token.line)];
+      argv = [ko, 'shell', '--', 'sh', '-c', 'k=$1; shift; "$@"; ' + keepFailedPath, 'sh', ko, ...pathEditorCommand(editorCommand(dirs, cwd, env), path, token.line)];
       break;
     }
     case 'runtime': {
@@ -105,7 +106,7 @@ export async function openPathEditor(input: string | { path: string }, context: 
 
 const clean = (text: string) => text.replace(/^\uFEFF/, "").replace(/\n$/, "");
 
-export function koaEditor(options: { facts: Pick<HostFacts, "env" | "pane" | "runtime" | "ko" | "cwd">; agentDir: string; cwd: () => string; session: () => string | undefined; name: () => string; replace(text: string): void; notify(text: string, level: NotifyLevel): void; changed(): void }) {
+export function koaEditor(options: { facts: Pick<HostFacts, "env" | "pane" | "runtime" | "ko" | "cwd">; dirs: Dirs; cwd: () => string; session: () => string | undefined; name: () => string; replace(text: string): void; notify(text: string, level: NotifyLevel): void; changed(): void }) {
   const { env, pane, runtime, ko } = options.facts;
   let current: Open | undefined;
   let opening: Promise<{ pane: string } | { error: string }> | undefined;
@@ -170,7 +171,7 @@ export function koaEditor(options: { facts: Pick<HostFacts, "env" | "pane" | "ru
       if (!self) return Promise.resolve({ error: "C-g needs a ko pane" });
       if (runtime) return Promise.resolve({ error: "C-g cannot open an editor from inside a runtime" });
       if (!ko) return Promise.resolve({ error: "ko is not on PATH" });
-      opening = start(text, self, ko, editorCommand(options.agentDir, options.cwd(), env));
+      opening = start(text, self, ko, editorCommand(options.dirs, options.cwd(), env));
       options.changed();
       return opening;
     },

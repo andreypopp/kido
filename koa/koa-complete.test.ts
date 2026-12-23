@@ -56,8 +56,8 @@ console.log(paths.filter(p=>(!shallow||p.replace(/\\/$/,'').split('/').length===
   assert.deepEqual((await complete('@missing/a', 10, options)).options.map(item => item.insert), ['@nested/missing/a.txt ']);
   assert.equal(scoped.to, 7);
   assert.deepEqual(scoped.options.map(item => item.insert), ['@"a b/child/"', '@"a b/inner.txt" ']);
-  assert.equal(findFd(fd, cwd, "", cwd), fd);
-  assert.equal(findFd("", cwd, "", cwd), undefined);
+  assert.equal(findFd(fd, "", cwd), fd);
+  assert.equal(findFd("", "", cwd), undefined);
   const aborted = new AbortController(); aborted.abort();
   assert.deepEqual((await complete("@", 1, { ...options, signal: aborted.signal })).options, []);
 });

@@ -12,7 +12,7 @@ import { createSyntheticSourceInfo, ModelRuntime, type SessionEntry } from '@ear
 import { obj, str } from '@earendil-works/pi-schema';
 import type { MemoryHost, Session, SessionEvent, Store } from './koa-contract.ts';
 import { bare, gate, notice, prompt, sessionFixture, viewOf, type Bare, type FixtureOptions } from './koa-session-fixture.ts';
-import { ownSettingsPath } from './koa-sdk.ts';
+import { koaDirs } from './koa-sdk.ts';
 import { saveDrafts, sentFiles } from './koa-drafts.ts';
 import { attachRun, startRun } from './koa-job-run.ts';
 import { endRuns } from './koa-run-fixture.ts';
@@ -516,10 +516,8 @@ test('counts reads only what is new at each call', async t => {
 
 test('the model and thinking level are stored in the session only', async t => {
   const models = [{ id: 'one' }, { id: 'two', reasoning: true }], settings = { defaultProvider: 'faux', defaultModel: 'one', defaultThinkingLevel: 'medium' };
-  const { session, models: runtime, events, reopen, faux, agentDir } = await sessionFixture(t, { models, settings });
-  const own = ownSettingsPath(agentDir), files = () => Promise.all([join(agentDir, 'settings.json'), own].map(file => readFile(file, 'utf8')));
-  await mkdir(dirname(own), { recursive: true });
-  await writeFile(own, '{}');
+  const { session, models: runtime, events, reopen, faux, dirs } = await sessionFixture(t, { models, settings });
+  const files = async () => [await readFile(join(dirs.config, 'settings.json'), 'utf8'), await readdir(dirs.config)];
   const before = await files();
   assert.equal(session.model?.id, 'one');
   const two = runtime.getModel(faux.provider ?? '', 'two');
@@ -560,10 +558,10 @@ test('a model that is missing gives a notice with the reason and the model in us
     [{ defaultProvider: 'faux', defaultModel: 'gone' }, {}, /faux\/gone is not available: the model is unknown.*uses faux\//],
     [{}, { model: 'claude-bridge/opus' }, /claude-bridge\/opus is not available: its provider claude-bridge is not registered/],
   ] as const) {
-    const { notices, agentDir } = await sessionFixture(t, { settings, plan });
+    const { notices, dirs } = await sessionFixture(t, { settings, plan });
     assert.equal(notices.length, 1);
     assert.match(notices[0]?.message ?? '', reason);
-    if (/registered/.test(reason.source)) assert.ok(notices[0]?.message.includes(ownSettingsPath(agentDir)));
+    if (/registered/.test(reason.source)) assert.ok(notices[0]?.message.includes(join(dirs.config, 'settings.json')));
   }
 });
 
@@ -1779,11 +1777,9 @@ test('a reload keeps a built-in tool off and an opened tool open, also for the r
 });
 
 test('a real plugin routes a virtual model, adds a message to a prompt and switches a tool off', async t => {
-  const dir = await mkdtemp('/tmp/koa-session-'), agentDir = join(dir, 'agent'), before = process.env.PI_CODING_AGENT_DIR;
-  t.after(() => { if (before === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = before; });
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  await mkdir(join(agentDir, 'extensions'), { recursive: true });
-  await writeFile(join(agentDir, 'extensions/plan.ts'), `export default pi => {
+  const dir = await mkdtemp('/tmp/koa-session-'), dirs = koaDirs({}, dir);
+  await mkdir(join(dirs.config, 'extensions'), { recursive: true });
+  await writeFile(join(dirs.config, 'extensions/plan.ts'), `export default pi => {
     pi.registerVirtualModel({ provider: 'auto', id: 'pick', name: 'Pick', thinkingLevels: ['off'], route: (_request, ctx) => ({ model: ctx.modelRegistry.find('faux', 'faux-1'), thinkingLevel: 'off' }) });
     pi.on('before_agent_start', ({ prompt }) => ({ message: { customType: 'fact', content: 'about ' + prompt, display: true } }));
     pi.registerCommand('plan', { handler: async () => { pi.setActiveTools(pi.getActiveTools().filter(name => name !== 'write')); } });
@@ -1791,7 +1787,7 @@ test('a real plugin routes a virtual model, adds a message to a prompt and switc
   const { loadPlugins } = await import('./koa-extensions.ts'), { loadSdk } = await import('./koa-sdk.ts');
   const faux = fauxProvider(), offered: string[][] = [];
   (await (await loadSdk()).modelRuntime()).registerNativeProvider(faux.provider);
-  const plugins = await loadPlugins({ agentDir, cwd: dir, trusted: false });
+  const plugins = await loadPlugins({ dirs, cwd: dir, trusted: false });
   assert.deepEqual(plugins.problems, []);
   const { session, store, until, notices, events } = await sessionFixture(t, { dir, plan: { plugins, models: plugins.models, model: 'auto/pick' } });
   assert.equal(session.model?.id, 'pick');

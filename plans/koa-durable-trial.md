@@ -6,16 +6,14 @@
 session opens fast, and the work goes on after a crash or a reload.
 
 Your `koa`, your pi sessions, your settings, ko and Kido.app stay as they are.
-`koa-durable` uses your login, settings, skills and extensions, and works on
-your real files. What it stores is in `~/.pi/agent/koa-durable`.
+`koa-durable` works on your real files. It has its own login, settings, skills
+and extensions in `~/.config/koa`, and its sessions are in `~/.local/state/koa`.
 
 ## 2. Install and start
 
 The agent `ko` builds it into `~/Workspace/koa-durable-trial`. Then do this once:
 
     ln -s ~/Workspace/koa-durable-trial/link/koa-durable ~/bin/koa-durable
-    mkdir -p ~/.pi/agent/koa-durable
-    cp -n ~/Workspace/kido-durable/plans/koa-durable-settings.json ~/.pi/agent/koa-durable/settings.json
 
 Open a terminal pane in ko, go to your project and type `koa-durable`. The page
 replaces the terminal, as with `koa`. `koa-durable --continue` opens the last
@@ -79,4 +77,4 @@ Type `/quit` in each `koa-durable` pane. This also ends its jobs. Then:
     rm -r ~/Workspace/koa-durable-trial
 
 Your old sessions are in `koa` as before. Work from `koa-durable` cannot go back
-into them. It stays in `~/.pi/agent/koa-durable` until you delete it.
+into them. It stays in `~/.local/state/koa` until you delete it.

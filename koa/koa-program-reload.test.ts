@@ -80,7 +80,7 @@ for (const mode of ["saved", "job", "turn"] as const) test(`/reload serves a cha
 test('a refused /reload or /restart is the answer of the command and no row, with a topic and without one, and koa goes on', async t => {
   const dir = await copiedBuild(t);
   const app = await realFixture(t, { replies: [{ text: 'still here' }], program: join(dir, 'server.js'), setup: saved, env: onPath(dir) });
-  const plugins = join(app.agentDir, 'extensions'), broken = join(plugins, 'broken.ts'), launcher = join(dir, '../../bin', programName), build = join(dir, 'build.json');
+  const plugins = join(app.dirs.config, 'extensions'), broken = join(plugins, 'broken.ts'), launcher = join(dir, '../../bin', programName), build = join(dir, 'build.json');
   const page = await (await fetch(app.base)).text(), topic = app.records().findLast(ofType('state', record => 'topics' in record && record.topics.length > 0));
   assert.ok(topic && 'topics' in topic);
   await mkdir(plugins, { recursive: true });
