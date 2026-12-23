@@ -232,6 +232,13 @@ tests are in `koa/`; `.test.ts` is left out.
     The call then ends with "This command was interrupted and may still run.
     Check before you run it again." If the command was not a job before, the
     user cannot stop it from koa, and koa gives no notice when it ends.
+28. **A known limit: `/reload` does not see each change in a package that is a
+    git checkout.** If only an ignored file changed, and a tracked entry
+    imports it (for example a generated `src/x.ts`), the pane can join a host
+    that another pane started before the change. It then runs the old code. A
+    second `/reload` gets a new id, and so the new code. koa sees a change of
+    an entry file that is itself ignored (a built `dist/`), and of its
+    directory.
 
 ## Gone, with the reason
 

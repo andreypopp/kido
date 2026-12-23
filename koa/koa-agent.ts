@@ -682,7 +682,7 @@ export function agentExtension(host: AgentHost): AgentPart {
   type Held = { agent: AgentRef; relation: Relation | undefined; text: string; runtime?: string; returnTo?: { session: string; pane: string } };
   const deliverAgentMessage = (id: string, { agent, relation, text, runtime, returnTo }: Held & { relation: Relation }): Promise<unknown> => custom(id, 'followUp', MESSAGE_CUSTOM_TYPE, `${senderHeader(agent.name, relation, runtime, returnTo)}\n${text}`,
     { ...topicOf(agent.session), from: agent.name, work: relation === 'parent', agent, body: text, inbound: { form: 'message', relation, ...(runtime ? { runtime } : {}) } } satisfies MessageDetails);
-  const deliverText = (id: string, text: string, topic?: TopicId): Promise<unknown> => submit({ type: 'user', id, sendId: id, mode: 'followUp', text, images: [], literal: true, ...(topic ? { topic } : {}) });
+  const deliverText = (id: string, text: string, topic?: TopicId): Promise<unknown> => submit({ type: 'user', id, mode: 'followUp', text, images: [], literal: true, ...(topic ? { topic, sendId: id } : {}) });
   const deliverMessage = async (id: string, held: Held): Promise<void> => {
     if (!held.text) return;
     if (held.relation) await deliverAgentMessage(id, { ...held, relation: held.relation });

@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { agentFixture, at, get, hold, pollUntil, text } from "./koa-agent-fixture.ts";
-import { call } from "./koa-tree-fixture.ts";
+import { call, open } from "./koa-tree-fixture.ts";
 import { contentText } from "./text.ts";
+import { parseTopicId } from "./records.ts";
 
 const parent = { name: "boss", session: "boss-session", pane: "pane_2" };
 const peer = { name: "peer", session: "peer-session", pane: "pane_3" };
@@ -60,6 +61,24 @@ test("a steer joins the running turn, a message waits for its end", async t => {
   after.open();
   await s.idle(s.root);
   assert.deepEqual(await kinds(), ["ko-steer", "ko-message"]);
+});
+
+test("a waiting prompt from ko has a sendId, which puts it in the page's queue, only with a topic; a repeated one runs once", async t => {
+  const s = await agentFixture(t), busy = hold("the answer"), topic = parseTopicId("0123456789abcdef");
+  assert.ok(topic);
+  s.on("start", busy.step);
+  await s.say(s.root, "start");
+  await busy.entered;
+  for (let i = 0; i < 2; i++) {
+    await s.root.extension?.receive({ kind: "user", text: "with a topic", topic }, "prompt-1");
+    await s.root.extension?.receive({ kind: "user", text: "with no topic" }, "prompt-2");
+  }
+  assert.deepEqual(open(s.root).queued.map(({ id, sendId }) => [id, sendId]), [["prompt-1", "prompt-1"], ["prompt-2", undefined]]);
+  busy.open();
+  const users = async () => (await s.entries(s.root)).flatMap(entry => entry.type === "message" && entry.message.role === "user" ? [contentText(entry.message.content)] : []);
+  await pollUntil(async () => (await users()).length >= 3);
+  await s.idle(s.root);
+  assert.deepEqual(await users(), ["start", "with a topic", "with no topic"]);
 });
 
 test("a child marks its work in its parent's document: a message of the parent and the user's own text", async t => {
