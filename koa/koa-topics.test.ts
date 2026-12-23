@@ -182,6 +182,13 @@ test('dropping requires no owned message or command', async t => {
   for (const protection of [user(A), bash(A, 8), posted('call', A, 9)]) assert.equal(hasTopic((await fixture(t, made(A), protection, dropped(A))).topics, A), true);
   assert.equal(hasTopic((await fixture(t, made(A), dropped(A))).topics, A), false);
 });
+test('a command without a topic, and an entry with a wrong value, give no topic a message', async t => {
+  const wrong: JsonValue[] = [{ type: 'entry', topic: A, entry: -1 }, { type: 'entry', topic: A, entry: 0.5 }, { type: 'entry', topic: A, entry: '1' }, { type: 'entry', topic: A }, { type: 'post', topic: A, at: 1, call: '' }, { type: 'post', topic: A, at: 'now', call: 'call' },
+      { type: 'post', topic: 'invalid topic', at: 1, call: 'call' }, { type: 'unknown', topic: A, at: 1, entry: 1 }];
+  const { topics } = await fixture(t, made(A), bashDraft({ role: 'bashExecution', command: 'true', output: '', exitCode: 0, cancelled: false, truncated: false, timestamp: 7 }), made('invalid topic'),
+    ...wrong.map(data => customDraft(MESSAGE, data, 1)));
+  assert.deepEqual([topicList(topics), allTopics(topics).map(row => row.id)], [[], [A]]);
+});
 test('naming eligibility excludes user names and accepts command names', async t => {
   const { topics, step } = await fixture(t, made(A), user(A)), eligible: boolean[] = [nameable(topics, A)];
   for (const by of ['command', 'model', 'user']) { await step(named(A, by, by)); eligible.push(nameable(topics, A)); }

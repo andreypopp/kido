@@ -853,6 +853,36 @@ for (const root of [true, false]) test(`the cut part of a sealed run goes withou
   s.view.close();
 });
 
+for (const next of ['clear', 'load'] as const) test(`a body that comes after a ${next} of the transcript changes nothing`, async t => {
+  const warned = t.mock.method(console, 'error', () => {}), s = await session(t, {}, ...made(A), user(1, A)), other = await storeFixture(t); await s.post('one', A, 'Is it so?', 2);
+  await s.feed(); const release = s.store.hold();
+  await s.add(annotated('one', 3, question([0, 5])));
+  if (next === 'clear') s.view.clear(); else await s.view.load(other, [], 'other');
+  release(); await s.store.entries([]); await new Promise(setImmediate);
+  s.view.notify('Hello', 'info'); s.view.notify('Again', 'info');
+  assert.deepEqual([s.view.items().map(item => item.kind), warned.mock.callCount()], [['notify', 'notify'], 0]);
+  assert.match(JSON.stringify(await runItems(s.view, (await s.reset()).lists[0].rows)), /Hello.*Again/);
+});
+
+test('a load that already has the row of an answer that streams shows it once', async t => {
+  const s = await session(t, { root: false }, user(1)), message = calls(2, { type: 'text', text: 'Said once' }, call('one', 'read')), feed = await followed(s); feed.rows();
+  s.stream(message, 'start'); s.stream(message, 'update');
+  const entries = await s.store.append(piDraft(message));
+  await s.load(); s.stream(message, 'end'); s.enter(entries, message);
+  s.view.toolDone('one', [{ type: 'text', text: 'The output' }], false, 3); await s.add(piDraft(result('one', 'The output', 3)), user(4));
+  const read = async () => { const { rows } = (await s.reset()).lists[0]; return [textRows(rows), (await runItems(s.view, rows)).flatMap(item => item.kind === 'assistant' ? item.blocks.map(block => block.type === 'tool' ? block.state : block.type) : [])]; };
+  const live = await read(); assert.deepEqual(live[0], ['Question 1', 'Said once', 'Question 4']); assert.match(JSON.stringify(live), /The output/);
+  assert.deepEqual(textRows(feed.rows()), live[0]);
+  feed.close(); await s.load(); assert.deepEqual(await read(), live);
+});
+
+test('the bodies of a prepared move leave memory when the move ends without its change', async t => {
+  const s = await session(t, {}, ...made(A, B), ...stored(320, A, 1)); await s.feed();
+  const { asked } = s.store, entry = (await s.store.items())[205].entry, again = async () => { const from = asked.length; await s.view.attachmentPath(205, 0); return asked.slice(from).includes(entry); };
+  const end = await s.view.prepareMove(205); await s.add(...stored(600, A, 1000)); assert.equal(await again(), false);
+  end(); await s.add(...stored(1200, A, 2000)); assert.equal(await again(), true);
+});
+
 test('a compaction summary takes the place of its live row, or its stored place below a prompt that ran inside', async t => {
   for (const inside of [false, true]) {
     const s = await session(t, {}, ...made(A), user(1, A)), feed = await followed(s); feed.rows();
@@ -904,17 +934,19 @@ test('a prompt inside a manual compaction of a real session gives the rows of a 
   assert.match(JSON.stringify(live), /First.*One.*Second.*Two.*Inside.*Three.*summary/);
 });
 
+// The first words of the answer are there, and most of it is still to come.
+const streams = (fake: Running, words = 'word word') => fake.until(event => event.type === 'message_update' && 'content' in event.message && JSON.stringify(event.message.content).includes(words));
 for (const root of [true, false]) for (const how of ['answered', 'answered at the second try', 'failed', 'stopped'] as const) test(`an answer cut in its stream is ${how} after a reopen (${root ? 'root' : 'subagent'})`, async t => {
-  const topic = root ? A : undefined, part = 'word '.repeat(1500), stopped = how === 'stopped', answered = how.startsWith('answered');
+  const topic = root ? A : undefined, part = 'word '.repeat(5000), stopped = how === 'stopped', answered = how.startsWith('answered');
   let first: Running = await sessionFixture(t, { root, waits: true, settings: { retry: { enabled: false } }, tokensPerSecond: 400, replies: [fauxAssistantMessage(part)] });
   first.session.resume();
   if (root) await first.session.commit([{ type: TOPIC, data: { topic: A, change: { type: 'made' } } }]);
-  let seen = 0; await first.session.submit({ ...prompt('Ask'), ...(topic && { topic }) });
-  await first.until(event => event.type === 'message_update' && ++seen > 40);
+  await first.session.submit({ ...prompt('Ask'), ...(topic && { topic }) });
+  await streams(first);
   if (stopped) await first.session.abort();
   if (how === 'answered at the second try') {
-    first = await first.reopen('reload'); first.faux.setResponses([fauxAssistantMessage(part)]); first.session.resume();
-    let seen = 0; await first.until(event => event.type === 'message_update' && ++seen > 40);
+    first = await first.reopen('reload'); first.faux.setResponses([fauxAssistantMessage('again '.repeat(5000))]); first.session.resume();
+    await streams(first, 'again again');
   }
   const next = await first.reopen('reload'), held = gate(how === 'failed' ? fauxAssistantMessage('Second', { stopReason: 'error', errorMessage: 'Provider failed' }) : fauxAssistantMessage('Full answer'));
   next.faux.setResponses([held.reply]);

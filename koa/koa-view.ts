@@ -90,6 +90,11 @@ export function createView(options: ViewOptions) {
       const topic = inputTopic(given), at = waiting.get(id) ?? Date.now();
       if (topic) activity.set(topic, Math.max(activity.get(topic) ?? at, at));
     }
+    // The row of a completed command comes only after the turn.
+    for (const card of state.bash) if (card.phase === 'completed' && card.topic) {
+      const topic = resolveTopic(topics, card.topic);
+      activity.set(topic, Math.max(activity.get(topic) ?? card.ended, card.ended));
+    }
     return topicSnapshot(topics, activity);
   };
   const naming = new Map<TopicId, AbortController>(), choosing = new Set<AbortController>();
@@ -225,13 +230,19 @@ export function createView(options: ViewOptions) {
     return '';
   };
   const say = (line: string) => { if (line) { lastText = line; status(root.value, line); } };
+  const prepared = async <T>(seq: number, run: () => Promise<T>): Promise<T> => {
+    const end = await feed.prepareMove(seq);
+    try { return await run(); } finally { end(); }
+  };
   const classify = async (owner: Bound, entry: number, at: number, text: string, from?: AgentRef & { relation?: Relation }) => {
     const key = { type: 'entry', entry } as const, message = (topic: TopicId): Edit => ({ type: MESSAGE, data: { ...key, topic, at } });
     const place = async (destination: string, ref = resolveTopicRef(topics, destination)) => {
-      const seq = feed.inputSeq(key);
-      if (seq !== undefined) { await feed.prepareMove(seq); if (!current(owner)) return; }
-      const { topic, edits } = openTopic(destination, ref);
-      await commit(owner, edits, [message(topic)]);
+      const seq = feed.inputSeq(key), write = async () => {
+        if (!current(owner)) return;
+        const { topic, edits } = openTopic(destination, ref);
+        await commit(owner, edits, [message(topic)]);
+      };
+      await (seq === undefined ? write() : prepared(seq, write));
     };
     const fallback = from ? '@' + utf8Prefix(replaceControlCharacters(from.name), 199) : 'from ko prompt';
     const placeFallback = () => place(fallback, fallbackTopic(topics, fallback));
@@ -279,15 +290,18 @@ export function createView(options: ViewOptions) {
       await locked(async () => { if (!messageTopic(topics, entry)) await placeFallback(); }, owner);
     } finally { choosing.delete(controller); }
   };
+  const applyChange = (owner: Bound, change: RowsChange, items = change.items) => {
+    feed.change(items, () => {
+      if (!options.root) return;
+      applyTopics(topics, change); nameSession(topics, owner.session.store.facts());
+    });
+  };
   const applyThrough = (owner: Bound, entry: number) => {
     while (owner.applied < entry) {
       const change = owner.kept.shift();
       if (!change) return;
       owner.applied = change.entry;
-      feed.change(change.items, () => {
-        if (!options.root) return;
-        applyTopics(topics, change); nameSession(topics, owner.session.store.facts());
-      });
+      applyChange(owner, change);
       owner.placed ||= change.topics.length > 0 || change.items.some(item => item.topic);
     }
   };
@@ -405,8 +419,18 @@ export function createView(options: ViewOptions) {
     }
     status(root.value, lastText);
     for (const { entry, until = entry } of items) owner.applied = Math.max(owner.applied, until);
-    owner.held = undefined;
-    for (const received of held ?? []) receive(owner, received);
+    owner.held = undefined; owner.placed = false;
+    // items() and topics() are two reads: the topics can be older than the rows.
+    const later = (held ?? []).filter(received => {
+      if (received.type !== 'rows' || received.entry > owner.applied) return true;
+      applyChange(owner, received, []);
+      return false;
+    });
+    const from = (owner.session.running ? feed.openTurn()?.from : undefined) ?? feed.items().length;
+    if (agentTurn) agentTurn = { ...agentTurn, from };
+    if (compaction) compaction.turn = { ...compaction.turn, from };
+    if (life.type === 'ready') publish();
+    for (const received of later) receive(owner, received);
   };
   const detach = () => {
     bound?.stop(); bound = undefined;
@@ -420,7 +444,7 @@ export function createView(options: ViewOptions) {
   const attach = async (session: Session): Promise<void> => {
     if (bound) detach();
     const stops: (() => void)[] = [];
-    const owner: Bound = { session, edits: Promise.resolve(), stop() { for (const stop of stops) stop(); }, held: [], kept: [], applied: 0, continues: session.working };
+    const owner: Bound = { session, edits: Promise.resolve(), stop() { for (const stop of stops) stop(); }, held: [], kept: [], applied: 0, continues: session.running };
     bound = owner;
     stops.push(session.store.follow(change => { receive(owner, change); }), session.subscribe(event => { receive(owner, event); }));
     const { id, cwd, file, name } = session.store.facts();
@@ -595,15 +619,16 @@ export function createView(options: ViewOptions) {
       if (!message) return { type: 'refused', reason: 'row' };
       const source = message.type === 'post' ? postMessage(topics, message.call)?.topic : messageTopic(topics, message.entry);
       if (source === row.id) return { type: 'unchanged' };
-      await feed.prepareMove(seq);
-      if (!current(owner) || epoch !== feed.epoch) return { type: 'refused', reason: 'stale' };
-      const edits: Edit[] = [];
-      if (message.type === 'post' && source) {
-        const from = seenAt(topics, source), into = seenAt(topics, row.id);
-        if (from !== undefined && into !== undefined && message.at <= from && message.at > into && feed.firstUnreadAt(row.id, into) === undefined) edits.push(seenEdit({ type: 'topics', times: [{ topic: row.id, at: message.at }] }));
-      }
-      await commit(owner, [], [...edits, { type: MESSAGE, data: { ...message, topic: row.id } }]);
-      return { type: 'changed' };
+      return prepared(seq, async () => {
+        if (!current(owner) || epoch !== feed.epoch) return { type: 'refused', reason: 'stale' };
+        const edits: Edit[] = [];
+        if (message.type === 'post' && source) {
+          const from = seenAt(topics, source), into = seenAt(topics, row.id);
+          if (from !== undefined && into !== undefined && message.at <= from && message.at > into && feed.firstUnreadAt(row.id, into) === undefined) edits.push(seenEdit({ type: 'topics', times: [{ topic: row.id, at: message.at }] }));
+        }
+        await commit(owner, [], [...edits, { type: MESSAGE, data: { ...message, topic: row.id } }]);
+        return { type: 'changed' };
+      });
     }),
     get topics(): Topics { return topics; },
     topicsState: listedTopics,
@@ -621,8 +646,7 @@ export function createView(options: ViewOptions) {
       card.output = appendBashOutput(card.output, delta);
       bashTimer ??= later(() => { publish(); }, FLUSH_MS);
     },
-    title: () => options.title(own()),
-    publish, status, background, running, stopping, cancelDialogs, removeDialog, finishCompaction, fail, sessionStats, setModel, announce, serial, dropBash,
+    publish, status, background, running, cancelDialogs, removeDialog, finishCompaction, fail, sessionStats, setModel, announce, serial,
     close: () => { closed = true; bound?.stop(); clearUnread(); cancelTopicModels(); cancelDialogs(); sessionStop.abort(); clearTimeout(bashTimer); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },
   };
 }

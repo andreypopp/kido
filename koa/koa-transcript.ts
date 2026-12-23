@@ -38,7 +38,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   let bound = topics?.();
   let slots: Slot[] = [], runCount = 0;
   const seqs = new Map<string, number>(), posts = new Map<string, Post>(), postCalls = new Map<number, Set<string>>(), waiting = new Map<number, ItemRow>();
-  const hot = new Set<number>(), moving = new Map<number, number[]>();   // moving: the bodies that each prepared move needs
+  const hot = new Set<number>(), moving = new Set<readonly number[]>();   // moving: the bodies that each prepared move needs
   let hotLimit = HOT_ITEMS, reading = 0;
   let source: { store: Store; id: string } | undefined, loading: Promise<void> | undefined;
   const resolve = (topic: TopicId) => bound ? resolveTopic(bound, topic) : topic;
@@ -173,7 +173,11 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       if (answer) return answer.value;
     }
   };
-  const soon = (seqs: ReadonlySet<number>, then: () => void) => { void load(seqs).then(then).catch(error => { if (source) report(error); }); };
+  // The seqs of an epoch mean nothing in the next one, and its load publishes everything again.
+  const soon = (seqs: ReadonlySet<number>, then: () => void) => {
+    const asked = epoch;
+    void load(seqs).then(() => { if (asked === epoch) then(); }).catch(error => { if (source) report(error); });
+  };
 
   let unreadDirty = true, unreadRecord: Extract<PageRecord, { type: 'unread' }> | undefined;
   const unreadRecords = () => unreadRecord ? [JSON.stringify(unreadRecord)] : [];
@@ -427,7 +431,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const trim = () => {
     if (reading) return;
     const floor = stage?.floor ?? slots.length, from = Math.min(currentState?.turn?.from ?? Infinity, openTurn()?.from ?? Infinity, slots.length - 1);
-    const kept = new Set([...inboxSeqs(floor), ...dirty, ...[...moving.values()].flat()]);
+    const kept = new Set([...inboxSeqs(floor), ...dirty, ...[...moving].flat()]);
     for (const seq of hot) {
       const slot = slots[seq];
       if (!slot.row || !slot.fact.final || seq >= from || kept.has(seq) || seq >= floor && !ranges.has(head(seq))) continue;
@@ -541,7 +545,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     const sealed = seal(dirty, currentState?.turn);
     if (sealed.split) {
       epoch = mintId(); closeStage(); sealAll();
-      if (rowSubscribers.size) void complete(openStage).catch(report);
+      void show().catch(report);
       return;
     }
     const changedHeads = new Set([...dirty].map(head).concat([...sealed.emitted])), late = new Set<number>();
@@ -602,6 +606,11 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     if (phase === "update") schedule(); else flush();
     return item;
   };
+  const hide = ({ seq, at }: Item) => {
+    const slot = slots[seq], body = emptyItem({ seq, revision: slot.revision, at }, final);
+    Object.assign(slot, { body, fact: factOfItem(body, undefined) });
+    dirty.add(seq);
+  };
   const entry = (entry: StoredEntry, live?: AgentMessage): Item[] => {
     flush();
     if (entry.type === 'message' && entry.message.role === 'toolResult') {
@@ -619,8 +628,15 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     }
     const id = Number(entry.id), row = waiting.get(id);
     waiting.delete(id);
+    const answer = live && ended.get(live), known = seqs.get(rowKey({ entry: id, part: 0 }));
+    if (answer && known !== undefined && known !== answer.seq && slots[answer.seq].body === answer) {
+      // A load read the row of this answer while the answer still streamed.
+      hide(answer);
+      const { body } = slots[known];
+      if (body) warm(known, body);
+      flush();
+    }
     if (!row || seqs.has(rowKey(row))) return [];
-    const answer = live && ended.get(live);
     if (answer) {
       const slot = slots[answer.seq];
       if (slot.body !== answer) return [];
@@ -641,9 +657,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       return [item];
     }
     if (slots.slice(running.seq + 1).some(slot => slot.row)) {
-      const { seq, at } = running, slot = slots[seq], body = emptyItem({ seq, revision: slot.revision, at }, final);
-      slots[seq] = { body, fact: factOfItem(body, undefined), revision: slot.revision };
-      dirty.add(seq);
+      hide(running);
       const item = addRow(row, seq => itemFrom(seq, row, entries));
       flush();
       return [item];
@@ -662,11 +676,17 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     settle();
     return { from, end, rows };
   };
-  const prepareMove = (seq: number): Promise<void> => whole(() => {
-    const topic = topicOf(seq);
-    const range = stage && topic && seq < stage.floor ? moveWindow({ type: 'topic', topic }, seq) : undefined;
-    if (range) moving.set(seq, range.rows.items.map(item => item.seq));
-  });
+  // Keeps the bodies that the move of `seq` needs, until the caller ends it: after the commit, also when the commit fails.
+  const prepareMove = (seq: number): Promise<() => void> => {
+    const asked = epoch;
+    return whole(() => {
+      const topic = asked === epoch ? topicOf(seq) : undefined;
+      const range = stage && topic && seq < stage.floor ? moveWindow({ type: 'topic', topic }, seq) : undefined;
+      const seqs = range?.rows.items.map(item => item.seq) ?? [];
+      moving.add(seqs);
+      return () => { moving.delete(seqs); };
+    });
+  };
   const planMove = (seq: number, target: TopicId) => {
     const active = stage, from = topicOf(seq), to = resolve(target), moved = from && from !== to ? { from, to, seq } : undefined;
     const scope = moved && active && seq < active.floor ? { type: 'topic' as const, topic: moved.from } : undefined;
@@ -689,7 +709,6 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       }
       add({ kind: 'retopic', seq: slots.length, revision: 0, at: Date.now(), final: true, ranges: [[seq, seq]], topic: target });
       flush(moved);
-      moving.delete(seq);
     };
   };
   const postRows = (entry: number) => [...postCalls.get(entry) ?? []].flatMap(call => posts.get(call)?.row ?? []);
@@ -787,7 +806,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     if (bound) watchTopics(bound, foldChanged);
     return running;
   };
-  const show = () => complete(() => { if (rowSubscribers.size) openStage(); else firstWindow(); });
+  const show = () => whole(() => { if (rowSubscribers.size) openStage(); else firstWindow(); });
   const loadSession = async (store: Store, rows: readonly ItemRow[], id: string): Promise<void> => {
     const running = install(rows, !source || source.id === id), own = source = { store, id };
     const turn = () => span(openTurn()?.from ?? slots.length, slots.length);
@@ -961,13 +980,14 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     if (!image || key.epoch !== epoch || key.revision !== image.ref.revision) throw Error('Image is not available');
     return fileBlob(image.path, image.ref.id + '.' + (imageExtensions[image.ref.mimeType] ?? 'bin'));
   };
-  const itemFile = (seq: number, index: number): Promise<string | undefined> => whole(() => {
-    const item = body(seq);
+  const bodyIn = (asked: string, seq: number) => asked === epoch ? body(seq) : undefined;
+  const itemFile = (seq: number, index: number, asked = epoch): Promise<string | undefined> => whole(() => {
+    const item = bodyIn(asked, seq);
     if (item?.kind === 'assistant') return pathArg(item.blocks[index]);
     if (item?.kind === 'command' && item.result.type === 'export' && index === 0) return item.result.path;
   });
-  const attachmentPath = (seq: number, index: number): Promise<string | undefined> => whole(() => {
-    const item = body(seq), file = item?.kind === 'user' ? item.attachments[index] : undefined;
+  const attachmentPath = (seq: number, index: number, asked = epoch): Promise<string | undefined> => whole(() => {
+    const item = bodyIn(asked, seq), file = item?.kind === 'user' ? item.attachments[index] : undefined;
     return file?.kind === 'file' ? file.path : undefined;
   });
   async function* details(from: number, end: number, current: () => boolean): AsyncGenerator<FullItem> {
@@ -1024,7 +1044,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   return {
     load: loadSession, clear, change, entry, message, prepareMove, openTurn,
     items: (): readonly Fact[] => slots.map(slot => slot.fact), newestMessages,
-    iterateRuns, filing: (seqs: Iterable<number>) => history?.filing(seqs),
+    iterateRuns,
     turnTopicIds,
     turnTopics: () => whole((): { topic: TopicId; text: string }[] => {
       flush();
