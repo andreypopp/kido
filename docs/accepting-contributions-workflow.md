@@ -18,10 +18,10 @@ They can run in parallel.
 2. Assign the review to Fable (`claude-bridge/claude-fable-5-2`).
    Ask the reviewer to check correctness, style and functionality.
    Ask the reviewer to check the PR against the project values in
-   AGENTS.md's "Code rules".
+   docs/code-rules.md.
    Ask the reviewer to check that the PR follows the existing code
-   standards: the AGENTS.md "Rust" conventions, and the naming, idiom
-   and layout of the code around the change.
+   standards: the "Rust" conventions of docs/code-rules.md, and the
+   naming, idiom and layout of the code around the change.
    Ask the reviewer to check each added comment against the "No comments
    unless absolutely necessary" rule.
    Each comment that the rule does not keep is a finding.
@@ -29,7 +29,7 @@ They can run in parallel.
    Require a severity (`P1`, `P2` or `nit`) and `file:line` for each finding.
 
 3. Run `make checks` (`scripts/checks.sh`) in the PR's worktree. It
-   selects checks for the changed paths (`AGENTS.md`, "Which verification").
+   selects checks for the changed paths (test-rules.md, "Which verification").
    CI still runs full `make verify` on the PR.
    Rerun each failing test on main.
    Separate failures that the PR causes from pre-existing failures.

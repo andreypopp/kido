@@ -3,7 +3,7 @@
 This file describes the build of ko: the crates and their layout,
 the toolchain, the platforms, the installed layout under `build/ko/`,
 the static Linux ko, the `ko_client` xcframework and the source trees.
-AGENTS.md, "Rust", holds the rules that a change can break;
+[code-rules.md](code-rules.md) holds the rules that a change can break;
 design-ko.md, "Crates", maps the coordinator's modules.
 [verification.md](verification.md) describes the checks.
 
@@ -71,8 +71,8 @@ directory, with the underscore.
 `ko_pane_wire::ring::mapping` and `ring::model`, `ko_client::ffi`
 with its submodules except `ffi::engine`, which denies it, and
 `ko_bench/src/alloc.rs`. Every other crate and module denies it
-(AGENTS.md, "Unsafe", holds the rules of a block and of its safe
-wrapper).
+([code-rules.md](code-rules.md), "Unsafe", holds the rules of a block
+and of its safe wrapper).
 
 ko has no C of its own; the only C is the measurement helpers of
 `bench/`, which `make build-bench` compiles. Every C file of `bench/`
@@ -438,7 +438,7 @@ fork pin bumps carry risk", gives the risk.
 ## Worktrees
 
 Each unit of work has its own worktree `~/Workspace/kido-<unit>`
-(AGENTS.md, "Worktrees"), which the top-level session creates with
+(agent-workflow.md, "Worktrees"), which the top-level session creates with
 `git worktree add --detach ~/Workspace/kido-<unit> <base>`.
 `.pi/extensions/no-git-writes/policy.ts` permits `git worktree add
 --detach` only to an absolute path there or under `/tmp`. For a unit

@@ -919,6 +919,7 @@ import XCTest
         XCTAssertNil(pane.find)
         view.visualHoldsProbe = false
         wait("find opens") { pane.find != nil }
+        XCTAssertEqual(pane.find?.accessibilityLabel(), "Find in Page")
         XCTAssertEqual(try javascript(view.browser, "return count") as? Int, 2)
     }
 

@@ -120,7 +120,7 @@ an idle `ko-pane` costs little memory. The price is one hop for each
 record, tens of microseconds.
 
 Every ko process is one thread on the readiness loop of
-`ko_sys/src/event.rs` (AGENTS.md, "The loop"): non-blocking
+`ko_sys/src/event.rs` (code-rules.md, "The loop"): non-blocking
 descriptors, the nearest deadline as the `poll` timeout and none
 without one, at most 16 reads of a source per turn. The server's
 listener accepts at most 16 connections per turn. Backpressure toward a
@@ -490,7 +490,7 @@ At its start, before it accepts a connection, the server reads
 group or other bit, does not decode or does not agree with its
 directory, or names an id that another file has, becomes
 `layout.bad`, and the log names it. There is no migration: a file
-of an older shape does not decode and is set aside (AGENTS.md, "No
+of an older shape does not decode and is set aside (code-rules.md, "No
 backward compatibility"). Each good file gives one closed
 session, in the order of `order`, then by id. No program and no
 runtime starts. With `server: persist: false` the server reads and
@@ -564,7 +564,7 @@ The ring is one anonymous shared mapping for each pane (1 MiB;
 `ko_sys/src/mapping.rs`: `memfd_create` with seals on Linux,
 `shm_open` with an immediate unlink on macOS), created by the
 coordinator before the spawn. Its indices are sequentially consistent
-atomics (AGENTS.md, "Proved modules"). The coordinator moves the
+atomics (code-rules.md, "Proved modules"). The coordinator moves the
 tail past data that no view can still resume from; a view whose
 unsent bytes passed the threshold gets a snapshot anyway, so it never
 holds the writer. No pending write ever references the ring: a partial
@@ -1166,7 +1166,7 @@ other binary message fails the stream. A stream whose link stays silent past
 the client's watchdog (protocol.md, section 1) fails with exit 1, as
 any other lost link does. `ko panes`, `ko layout` and `ko layout put` or `edit` are
 readers and writers of the document from the shell. The signal rules
-of AGENTS.md ("Signals") apply to every kill.
+of code-rules.md ("Signals") apply to every kill.
 
 **Completion.** `ko` completes its own command line in zsh and bash
 through clap_complete's environment callback (`ko/src/complete.rs`): a
@@ -1360,7 +1360,7 @@ codes and the JSON.
 
 ### 4.15 Signals
 
-AGENTS.md, "Signals", holds the rule: a signal goes only through the
+code-rules.md, "Signals", holds the rule: a signal goes only through the
 one signal module of its language, whose types refuse a pid from
 untrusted input. The modules:
 

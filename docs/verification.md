@@ -3,7 +3,7 @@
 This file describes the checks of ko: `make verify` and its stages,
 the e2e suite and its harness, the loom models, the Verus proofs, the
 fuzz targets, Miri, the view harness, CI and the Linux reproduction.
-AGENTS.md, "Tests", holds the rules: which verification a unit runs,
+[test-rules.md](test-rules.md) holds the rules: which verification a unit runs,
 test speed and the preference for e2e tests. [build.md](build.md)
 describes the build. Kido.app's checks are in design-app.md,
 "Testing".
@@ -66,7 +66,7 @@ binary message and exec readers of `ko_wire`, `ko_server`'s
 the macros.
 
 `scripts/lint.sh` holds the repository's own checks. Those that
-enforce a rule of AGENTS.md:
+enforce a rule of code-rules.md:
 
 - `scripts/crates.txt` lists every package of `Cargo.lock`, and lint
   compares the two.
@@ -89,7 +89,7 @@ enforce a rule of AGENTS.md:
 
 ## Test speed
 
-AGENTS.md, "Test speed", holds the rules. `make verify` prints the
+test-rules.md, "Test speed", holds the rules. `make verify` prints the
 time of each stage on its PASS/FAIL line. A product timer is
 shortened through the server's environment (design.md, "Knobs") or,
 for the linger and the runtime idle, through the `server:` key of
@@ -367,7 +367,7 @@ runs `ko version` with fuzz variables set to junk.
 
 `ko_pane_wire::ring::model` checks the ring's records and the wakeup
 handshake on the real `Reader` and `Writer` under `--cfg loom`
-(AGENTS.md, "Proved modules"). The handshake between `head` and
+(code-rules.md, "Proved modules"). The handshake between `head` and
 `read` is a store-buffering pattern: each side stores its index, then
 loads the other's. Under acquire/release, both loads can read the
 stale values, and a wakeup is lost. The proof assumes one
