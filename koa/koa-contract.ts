@@ -18,6 +18,7 @@ export type ItemRow = {
   topic?: string; at: number; index?: number; call?: string; peer?: AgentRef; shown: boolean; starts: boolean; movable: boolean;
   start?: number; end?: number; failed: boolean; aborted: boolean; error?: string; sendId?: string;
   input?: true;                                         // agent: a message or a steer, also with a topic; not a report or a notice
+  cut?: true;                                           // assistant: a part of an answer that a restart cut; its task stored a later answer; not shown
   until?: number;                                       // assistant: the newest entry of its tool results
   text?: number;                                        // post: the koa.message entry with its text; none: the text is in the call
   reply?: { entry: number; part: number };              // annotations: the item that they belong to
