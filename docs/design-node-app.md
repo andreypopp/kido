@@ -731,13 +731,13 @@ cannot check that. Whether Kido.app's scheme handler gives a
 
 ## Voice
 
-`onVoice` (`voice.ts`) lets Kido.app and the phone talk with an app:
-they read a context and send spoken requests. The registration
-belongs to the process and is made while the bundle evaluates, as
-for `onInit`; the call's signal selects the tree.
+`onVoice` (`voice.ts`) lets Kido.app talk with an app: it reads a
+context and sends spoken requests. The registration belongs to the
+process and is made while the bundle evaluates, as for `onInit`; the
+call's signal selects the tree.
 
 It is on the server, not in the page. A request outlives its page: a
-hidden page is released, a page reloads, and the phone has no page.
+hidden page is released, and a page reloads.
 The one fact that only the client has, the shown view, is the
 location that each call carries. A bridge in the page was rejected
 for this reason. The runtime keeps no voice state between two calls.

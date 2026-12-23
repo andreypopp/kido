@@ -3730,13 +3730,13 @@ reply that arrives meanwhile is unread, and the counts go on.
 
 ## Voice
 
-Kido.app and the phone hold the voice chat; koa gives the context
-and takes the spoken requests (`onVoice`, design-node-app.md,
-"Voice"). `koa/koa-voice.ts` holds both generators and
-`koa/speech.ts` the text that a voice reads. The location of a call
-is the page's own: the session file, the topic or the Inbox, and the
-record of a subagent or a job. A location with another session file
-fails, also when the session changes under an open stream.
+Kido.app holds the voice chat; koa gives the context and takes the
+spoken requests (`onVoice`, design-node-app.md, "Voice").
+`koa/koa-voice.ts` holds both generators and `koa/speech.ts` the text
+that a voice reads. The location of a call is the page's own: the
+session file, the topic or the Inbox, and the record of a subagent or
+a job. A location with another session file fails, also when the
+session changes under an open stream.
 
 **Pull.** A generator holds almost no state. It derives its answer
 from the tree each time that something changed (`changeSignal`), and
