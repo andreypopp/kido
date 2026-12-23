@@ -1028,8 +1028,8 @@ function runtimeTools(env: RuntimeEnv): Extension {
   });
 }
 
-const isRuntimeInfo = (value: unknown): value is Api['RuntimeInfo'] =>
-  isRecord(value) && isString(value.name) && Array.isArray(value.paths) && (value.koa === 'host' || value.koa === 'runtime') && isRecord(value.source);
+export const isRuntimeInfo = (value: unknown): value is Api['RuntimeInfo'] =>
+  isRecord(value) && isString(value.name) && Array.isArray(value.paths) && (value.koa === 'host' || value.koa === 'runtime') && isRecord(value.source) && isRecord(value.state);
 
 function parseBody(text: string): unknown {
   try { return JSON.parse(text); } catch { return undefined; }
