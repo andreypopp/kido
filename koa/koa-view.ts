@@ -499,13 +499,13 @@ export function createView(options: ViewOptions) {
     status(root.value, root.message); publish(true);
   });
   const text = (answer: DialogAnswer) => answer.type === "value" ? answer.value : undefined;
-  // The session of a scope that ended has no more part in the view.
+  // The session of a scope that ended has no more part in the view, but its notices show: they tell what went wrong.
   const dialogApi = (scope: AbortSignal): Dialogs => ({
     select: (title, choices, opts) => dialog(scope, (id, timing) => ({ id, title, method: "select", options: choices, ...timing }), opts, text),
     input: (title, placeholder, opts) => dialog(scope, (id, timing) => ({ id, title, method: "input", placeholder, ...timing }), opts, text),
     confirm: (title, message, opts) => dialog(scope, (id, timing) => ({ id, title, method: "confirm", message, ...timing }), opts, answer => answer.type === "confirmed" && answer.confirmed),
     editor: (title, prefill) => dialog(scope, id => ({ id, title, method: "editor", prefill }), undefined, text),
-    notify: (message, type) => { if (!scope.aborted) notify(message, type ?? "info"); },
+    notify: (message, type) => notify(message, type ?? "info"),
     setStatus: (key, value) => { if (scope.aborted) return; if (!value) delete state.statuses[key]; else state.statuses[key] = value; publish(); },
     setEditorText: value => { if (scope.aborted) return; state.editor = { id: randomUUID(), text: value }; publish(); },
   });

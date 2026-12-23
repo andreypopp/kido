@@ -661,6 +661,7 @@ test('the state of a reload is the last record of a page, and a page that connec
   await session.submit(prompt('alpha', 'alpha', { topic: A })); await reply.entered;
   const open = async (feed: 'openEvents' | 'openRows') => { const records = await captureFeed<RowFeedRecord>({ open: view.feed[feed] }, JSON.parse); t.after(records.close); return records; };
   const pages = [await open('openEvents'), await open('openRows')], start = events.length;
+  const { ui } = view.hooks;
   view.life = { type: 'reloading' }; view.publish();
   const sent = pages.map(records => records().length);
   for (const records of pages) { const last = records().at(-1); assert.ok(last?.type === 'state' && last.life.type === 'reloading' && 'topics' in last && last.topics.length === 1); }
@@ -672,7 +673,7 @@ test('the state of a reload is the last record of a page, and a page that connec
   silent('before detach()');
   view.detach(); silent('at detach()');
   await session.close('reload');
-  view.detach(); view.publish(); view.feed.notify('Late output', 'info', A); view.life = { type: 'ready' };
+  view.detach(); view.publish(); view.feed.notify('Late output', 'info', A); ui.notify('Late notice', 'info'); view.life = { type: 'ready' };
   silent('after detach()');
   for (const records of [await open('openEvents'), await open('openRows')]) {
     const state = records().find(record => record.type === 'state'); assert.ok(state && 'topics' in state);
@@ -731,9 +732,11 @@ test('a switch keeps the rows of the old session until the one reset of the next
   assert.deepEqual(sent(), [['one switching'], ['one switching']]);
   assert.deepEqual(pages.map(records => records().filter(({ type }) => type === 'unread').length), unread);
   assert.match(rowsText(await open('openRows')), /Prompt in one/);
-  two.read(); await attaching;
+  const { entries } = two.session.store; let between = false;
+  t.mock.method(two.session.store, 'entries', async (ids: readonly number[]) => { if (!between) { between = true; old.notify('Notice before ready', 'info'); } return entries(ids); });
+  two.read(); await attaching; assert.ok(between);
   assert.deepEqual(sent(), [['one switching', 'two switching', 'two ready'], ['one switching', 'two switching', 'reset', 'two ready']]);
-  assert.deepEqual(view.feed.items().map(({ kind }) => kind), ['user', 'assistant', 'notify']);
+  assert.deepEqual(view.feed.items().map(({ kind }) => kind), ['user', 'assistant', 'notify', 'notify', 'notify']);
   assert.deepEqual(view.state.statuses, {});
   assert.doesNotMatch(JSON.stringify((await open('openRows'))()), /in one/);
 });
