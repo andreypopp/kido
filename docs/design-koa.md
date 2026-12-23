@@ -4346,8 +4346,11 @@ a small Node process, the supervisor.
   that fails. So the supervisor reads the free space of the log's disk
   each second and at the end. Below 4 MiB, an exit becomes `failed`,
   with the exit code in its message: output can be missing. The command
-  is not stopped. A disk that is full for less than a second between
-  two readings is not seen.
+  is not stopped. Two losses are not seen: a disk that is full for less
+  than a second between two readings, and a write that is larger than
+  the space that is left while more than 4 MiB is free. A pipe would
+  show each failed write, but a command that outlives its reader would
+  block or die.
 - **Signals.** koa sends `stop` over the socket and never a pid. The
   supervisor signals only the group of its own child: `SIGTERM`, then
   `SIGKILL` at the end of the grace. After the leader has ended it

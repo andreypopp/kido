@@ -529,6 +529,9 @@ interrupted with a notice, and the session goes on when the user writes.
 Waiting prompts stay in the queue, where the user takes them back or
 removes them. A move into the field needs a new field in the page's
 state, and the phone would refuse the feed.
+After a restart of ko, a page pane takes the directory that the session
+file has stored. If it is gone, koa refuses the start and runs nothing
+(in work, by `durable-agent`).
 
 **Commands and jobs.** Each koa host starts one small supervisor process
 for the commands of `bash` and `async_bash`. One for each command would
