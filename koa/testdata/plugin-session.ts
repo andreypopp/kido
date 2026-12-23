@@ -4,13 +4,13 @@ import * as durable from '@earendil-works/pi-durable';
 import { AssistantEntry, createRegistry, Harness, LiveDoc, MemoryStorage, type Conversation, type ConversationView, type EntryDraft, type EntryRecord, type Extension, type HarnessSettings } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
-import type { Bound, CloseReason, Dialogs, Installed, Session, SessionEvent, SessionFacts, Store } from '../koa-contract.ts';
-import type { LoadedPlugins } from '../koa-extensions.ts';
-import { customDraft, messageDraft, openStore, sessionEntry } from '../koa-store.ts';
+import type { CloseReason, Dialogs, Installed, Session, SessionEvent, SessionFacts, Store } from '../koa-contract.ts';
+import type { AgentPlugins, LoadedPlugins } from '../koa-extensions.ts';
+import { customDraft, inputEntry, messageDraft, openStore, sessionEntry } from '../koa-store.ts';
 import { contentText, isRecord } from '../text.ts';
 
 export type TestSession = {
-  readonly session: Session; readonly bound: Bound; readonly conversation: Conversation; readonly notices: string[];
+  readonly session: Session; readonly bound: AgentPlugins; readonly conversation: Conversation; readonly notices: string[];
   prompt(text: string): Promise<string>;
   entries(): Promise<EntryRecord[]>;
   close(reason: CloseReason): Promise<void>;
@@ -57,7 +57,7 @@ export async function openTestSession(plan: {
     source.onExtension(extension => { registry.install(extension); });
   }
   const harness = await Harness.open(storage, {
-    models: plan.plugins.models, registry, settings: { afterFailedRun: 'continue', ...plan.settings }, env: () => new NodeExecutionEnv({ cwd: plan.cwd }), onReport(report) { notices.push(String(report.error)); },
+    models: bound.models, registry, settings: { afterFailedRun: 'continue', ...plan.settings }, env: () => new NodeExecutionEnv({ cwd: plan.cwd }), onReport(report) { notices.push(String(report.error)); },
   }, context);
   const conversation = await harness.root(context, { agent: { model: plan.model, cwd: plan.cwd } });
   const all = async (): Promise<EntryRecord[]> => {
@@ -90,7 +90,8 @@ export async function openTestSession(plan: {
     get running() { const live: unknown = view.docs[LiveDoc.definition.kind]; return isRecord(live) && live.run !== undefined; },
     get model() { return plan.plugins.models.getModel(plan.model.provider, plan.model.modelId); },
     async submit(input) {
-      await conversation.submit({ type: 'input', content: input.type === 'user' ? input.text : input.content, whenBusy: input.mode === 'steer' ? 'steer' : 'followUp' }, context);
+      const text = input.type === 'user' ? input.text : input.content;
+      await conversation.submit({ type: 'input', content: text, entry: inputEntry(input, text, Date.now()), whenBusy: input.mode === 'steer' ? 'steer' : 'followUp' }, context);
       return 'accepted';
     },
     append: (customType, data, text, display) => write(text === undefined ? customDraft(customType, data, Date.now()) : messageDraft({ customType, content: text, display: display !== false, details: data }, Date.now())),

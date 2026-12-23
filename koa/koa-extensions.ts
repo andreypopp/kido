@@ -6,10 +6,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { ImageContent, Message, TextContent } from '@earendil-works/pi-ai';
-import type { BuildSystemPromptOptions, CacheWarmingDecisionEventResult, ContextUsage, ExtensionCommandContext, ExtensionContext, ExtensionEvent, ExtensionFactory, ExtensionRuntime, ExtensionToolContext, ExtensionUIContext, InputEventResult, RegisteredCommand, SessionBeforeCompactResult, SessionEntry, ToolCallEventResult, ToolResultEventResult, ToolDefinition, ToolExposure, UserBashEventResult } from '@earendil-works/pi-coding-agent';
-import { CompactionEntry, CompactionTask, defineExtension, GenerationTask, hook, InboxDoc, LiveDoc, ProviderDoc, section, ToolTask, type CompactionReason, type ConversationId, type EntryId, type EntryRecord, type Extension, type HookApi, type JsonObject, type RunEndApi, type TaskId, type ToolExecutionApi, type ToolExecutionResult, type ToolHookCall, type ToolRegistration } from '@earendil-works/pi-durable';
+import type { AgentBeforeSettleEventResult, BuildSystemPromptOptions, CacheWarmingDecisionEventResult, ContextUsage, ExtensionCommandContext, ExtensionContext, ExtensionEvent, ExtensionFactory, ExtensionRuntime, ExtensionToolContext, ExtensionUIContext, InputEventResult, RegisteredCommand, SessionBeforeCompactResult, SessionEntry, SessionBoundaryDraft, ToolCallEventResult, ToolResultEventResult, ToolDefinition, ToolExposure, UserBashEventResult } from '@earendil-works/pi-coding-agent';
+import { CompactionEntry, CompactionTask, defineExtension, ConversationBusy, GenerationTask, hook, InboxDoc, LiveDoc, ProviderDoc, recordUsage, section, ToolTask, type CompactionReason, type ConversationId, type EntryId, type EntryRecord, type Extension, type HookApi, type JsonObject, type RunEndApi, type TaskId, type ToolExecutionApi, type ToolExecutionResult, type ToolHookCall, type ToolRegistration } from '@earendil-works/pi-durable';
 import { createRuns } from './koa-bridge.ts';
 import type { Bound, CloseReason, Command, Dialogs, LoadPlugins, Memory, Plugins, Problem, Session, SessionEvent } from './koa-contract.ts';
+import { agentRequests, registerRouter, routerKey } from './koa-requests.ts';
 import { loadSdk, type Sdk } from './koa-sdk.ts';
 import { isKoaType, sessionEntry } from './koa-store.ts';
 import { contentText, errorText, isRecord, mintId } from './text.ts';
@@ -25,9 +26,11 @@ type Outcome = Awaited<ReturnType<ExtensionToolContext['executeTool']>>;
 type Source = {
   readonly name: string; readonly path: string; readonly factory: ExtensionFactory; readonly template: PiExtension; readonly runtime: ExtensionRuntime;
   readonly problems: readonly Problem[]; readonly providers: Set<string>;
+  readonly virtual: Set<string>;   // virtual models, by routerKey()
 };
+export type AgentPlugins = Bound & { readonly models: Plugins['models'] };   // for Harness.open(), from bind() on
 type StartServers = (tool: string, signal?: AbortSignal) => Promise<void>;
-export type LoadedPlugins = Omit<Plugins, 'mcpServers'> & { readonly mcpServers: Plugins['mcpServers'] & { onCall(start: StartServers): () => void } };
+export type LoadedPlugins = Omit<Plugins, 'bind' | 'mcpServers'> & { readonly mcpServers: Plugins['mcpServers'] & { onCall(start: StartServers): () => void }; bind(plan: Parameters<Plugins['bind']>[0]): AgentPlugins };
 type Plugin = { readonly source: Source; readonly extension: PiExtension };
 
 const EVENTS: Record<EventName, 'sent' | 'silent' | 'unsupported'> = {
@@ -36,10 +39,10 @@ const EVENTS: Record<EventName, 'sent' | 'silent' | 'unsupported'> = {
   tool_call: 'sent', tool_result: 'sent', tool_execution_start: 'sent', tool_execution_update: 'sent', tool_execution_end: 'sent',
   context: 'sent', context_with_system: 'sent', before_provider_request: 'sent', thinking_level_select: 'sent',
   input: 'sent', user_bash: 'sent', model_select: 'sent', cache_warming_decision: 'sent',
+  before_provider_headers: 'sent', after_provider_response: 'sent', provider_stream_event: 'sent', ui_prompt_start: 'sent', ui_prompt_end: 'sent', mcp_servers_change: 'sent', agent_before_settle: 'sent',
   session_tree: 'silent', session_before_tree: 'silent', project_trust: 'silent',
   // koa cannot give their result or their data.
-  mcp_servers_change: 'unsupported', resources_discover: 'unsupported', session_before_switch: 'unsupported', session_before_fork: 'unsupported', agent_before_settle: 'unsupported',
-  before_provider_headers: 'unsupported', after_provider_response: 'unsupported', provider_stream_event: 'unsupported', ui_prompt_start: 'unsupported', ui_prompt_end: 'unsupported',
+  resources_discover: 'unsupported', session_before_switch: 'unsupported', session_before_fork: 'unsupported',
 };
 
 const support = new Map<string, string>(Object.entries(EVENTS));
@@ -60,6 +63,8 @@ const HISTORY = 200;
 const SHUTDOWN_MS = 5000;
 const SHUTDOWN: Record<CloseReason, 'quit' | 'resume' | 'reload'> = { stop: 'quit', quit: 'quit', switch: 'resume', reload: 'reload', lost: 'reload' };
 const OWN = new Set(['pi-idle-compact', 'pi-minimalist']);
+// Store.custom() gives back the entries of these types.
+const ROUTER = 'virtual-model-state', USAGE = 'usage', LABEL = 'label';
 const QUESTIONS = '@andreypopp/pi-infer-questions';
 
 const runs = createRuns();
@@ -93,7 +98,6 @@ function nameOf(path: string): string {
 const isFunction = <T extends (...args: never[]) => unknown>(value: unknown): value is T => typeof value === 'function';
 // What an extension of the user gives has the types of pi's documentation.
 const isObject = <T extends object>(value: unknown): value is T => typeof value === 'object' && value !== null;
-// The contract does not name the field: at run time the templates and skills are those of LoadContext.
 const isConversation = (id: number): id is ConversationId => Number.isSafeInteger(id);
 
 // `missing` hears each name that `target` does not have. The extension gets undefined for it.
@@ -150,10 +154,15 @@ async function providerActions(sdk: Sdk, providers: Set<string>): Promise<Pick<E
 }
 
 async function loadSource(sdk: Sdk, path: string, cwd: string, builtIn?: ExtensionFactory): Promise<Source | Problem> {
-  const name = nameOf(path), bus = sdk.pi.createEventBus(), channels = new Set<string>(), providers = new Set<string>();
-  const runtime = sdk.loader.createExtensionRuntime();
+  const name = nameOf(path), bus = sdk.pi.createEventBus(), channels = new Set<string>(), providers = new Set<string>(), virtual = new Set<string>();
+  const runtime = sdk.loader.createExtensionRuntime(), models = await sdk.modelRuntime();
   try {
-    Object.assign(runtime, await providerActions(sdk, providers));
+    Object.assign(runtime, await providerActions(sdk, providers), {
+      // For a request that no agent makes, such as one of the memory.
+      createContext: () => guarded<ExtensionContext>({ cwd, hasUI: false, mode: 'rpc', modelRegistry: new sdk.pi.ModelRegistry(models) }, () => {}),
+      registerVirtualModel(definition) { registerRouter(models, definition); virtual.add(routerKey(definition.provider, definition.id)); },
+      unregisterVirtualModel(provider, id) { models.unregisterVirtualModel(provider, id); virtual.delete(routerKey(provider, id)); },
+    } satisfies Partial<ExtensionRuntime>);
     const factory = builtIn ?? await importDefault(sdk, path);
     if (!isFunction<ExtensionFactory>(factory)) throw new Error('The file has no default export that is a function.');
     const template = await sdk.loader.loadExtensionFromFactory(factory, cwd, {
@@ -164,7 +173,7 @@ async function loadSource(sdk: Sdk, path: string, cwd: string, builtIn?: Extensi
     if (template.shortcuts.size) problems.push({ path, message: `${name} registers a keyboard shortcut, which koa does not support.` });
     const found = packageOf(path);
     if (found?.name === QUESTIONS && !channels.has('annotate-markdown')) problems.push({ path, message: `pi-infer-questions ${found.version} does not find questions in posts. Version 0.1.8 or newer does.` });
-    return { name, path, factory, template, runtime, problems, providers };
+    return { name, path, factory, template, runtime, problems, providers, virtual };
   } catch (error) { return { path, message: `${name}: ${errorText(error)}` }; }
 }
 
@@ -176,6 +185,11 @@ async function loadSources(sdk: Sdk, plan: Parameters<LoadPlugins>[0]): Promise<
   // pi does not ask about a local path, or about any package with PI_OFFLINE.
   const absent = manager.listConfiguredPackages().filter(({ installedPath }) => !installedPath).map(({ source }) => source);
   for (const source of absent) problems.push({ path: source, message: `The package ${source} that the settings name is not installed. koa does not load it.` });
+  // With PI_OFFLINE, pi loads another version than the one that the settings name, and does not say so.
+  if (sdk.offline()) for (const { source, installedPath } of manager.listConfiguredPackages()) {
+    const wanted = /^npm:@?[^@]+@(\d[\w.+-]*)$/.exec(source)?.[1], version = installedPath && manifest(installedPath)?.version;
+    if (wanted && version && version !== wanted) problems.push({ path: source, message: `The settings name ${source}, but version ${version} is installed. koa loads that version, because PI_OFFLINE is set.` });
+  }
   const { extensions } = await manager.resolve(async source => {
     if (!absent.includes(source)) problems.push({ path: source, message: `The version of ${source} that the settings name is not installed. koa does not load it.` });
     return 'skip';
@@ -251,14 +265,14 @@ export async function loadPlugins(plan: Parameters<LoadPlugins>[0]): Promise<Loa
       onChange(listener) { serverListeners.add(listener); return () => { serverListeners.delete(listener); }; },
       onCall(start) { startServers = start; return () => { if (startServers === start) startServers = undefined; }; },
     },
-    bind: agent => bind(sdk, { ...agent, modelRegistry, settings, trusted: plan.trusted, loaded, agentServers, serversChanged, startServers: async (tool, signal) => startServers?.(tool, signal) }),
+    bind: agent => bind(sdk, { ...agent, models, modelRegistry, settings, trusted: plan.trusted, loaded, agentServers, serversChanged, startServers: async (tool, signal) => startServers?.(tool, signal) }),
   };
 }
 
 function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
-  modelRegistry: ExtensionContext['modelRegistry']; settings: ReturnType<Sdk['settings']>; trusted: boolean; loaded: readonly Source[];
+  models: Plugins['models']; modelRegistry: ExtensionContext['modelRegistry']; settings: ReturnType<Sdk['settings']>; trusted: boolean; loaded: readonly Source[];
   agentServers: Set<ExtensionRuntime['mcpServers']>; serversChanged(): void; startServers: StartServers;
-}): Bound {
+}): AgentPlugins {
   const { ui } = plan, bus = sdk.pi.createEventBus();
   let plugins: readonly Plugin[] = plan.loaded.map(source => ({ source, extension: source.template }));
   let state: { type: 'new' } | { type: 'live'; session: Session } | { type: 'closed' } = { type: 'new' };
@@ -269,6 +283,8 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
   const history = new Map<string, SessionEntry>(), listeners = new Set<(extension: Extension) => void>(), noticed = new Set<string>();
   // By the task of the tool that calls, then by the task of the nested call: durable does not give the output for the model to the caller.
   const nested = new Map<TaskId, Map<TaskId, ToolExecutionResult>>();
+  const pending = new Set<ExtensionRuntime['pendingNamespaces']>(), injected = new Set<number>();   // injected: the times of the messages that plugins sent
+  let conversationId: ConversationId | undefined, prompts = 0, again = false, outcome: 'completed' | 'error' | 'aborted' = 'completed';
   const edge: SessionEntry[] = plan.parent === undefined ? [] : [custom('koa.edge', { owner: plan.id, at: Date.now(), parent: plan.parent }, 'koa.edge')];
 
   const once = (text: string) => {
@@ -309,6 +325,19 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
     usage = window > 0 ? { tokens, contextWindow: window, percent: tokens === null ? null : tokens / window * 100 } : undefined;
   };
 
+  const prompting = (dialogs: Dialogs): Dialogs => {
+    const prompt = async <T>(kind: 'select' | 'confirm' | 'input' | 'editor', title: string, ask: () => Promise<T>): Promise<T> => {
+      const tell = (type: 'ui_prompt_start' | 'ui_prompt_end') => queueMicrotask(() => { void emit({ type, reason: 'ui_prompt', kind, ...(title ? { title } : {}) }, undefined); });
+      if (prompts++ === 0) tell('ui_prompt_start');
+      try { return await ask(); } finally { if (--prompts === 0) tell('ui_prompt_end'); }
+    };
+    return {
+      ...dialogs,
+      select: (title, ...rest) => prompt('select', title, () => dialogs.select(title, ...rest)), confirm: (title, ...rest) => prompt('confirm', title, () => dialogs.confirm(title, ...rest)),
+      input: (title, ...rest) => prompt('input', title, () => dialogs.input(title, ...rest)), editor: (title, ...rest) => prompt('editor', title, () => dialogs.editor(title, ...rest)),
+    };
+  };
+
   const contextFor = <C extends ExtensionContext>(source: Source, signal: AbortSignal | undefined, dialogs: Dialogs = ui, own: Partial<ExtensionToolContext> = {}): C => {
     const missing = (prefix: string) => (name: string) => unsupported(source, `${prefix}.${name}`);
     const facts = () => state.type === 'live' ? state.session.store.facts() : undefined;
@@ -319,6 +348,10 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
       getSessionName: () => facts()?.name,
       getBranch: () => branch(), getEntries: () => branch(),
       getEntry: id => branch().find(entry => entry.id === id),
+      getLabel(id) {
+        const found = branch().findLast(entry => entry.type === 'custom' && entry.customType === LABEL && isRecord(entry.data) && entry.data.targetId === id);
+        return found?.type === 'custom' && isRecord(found.data) && typeof found.data.label === 'string' ? found.data.label : undefined;
+      },
       getLeafEntry: () => branch().at(-1),
       getLeafId: () => branch().at(-1)?.id ?? null,
     };
@@ -326,7 +359,7 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
       get model() { return state.type === 'live' ? model = state.session.model : model; },
       get thinkingLevel() { return level(source, 'ctx.thinkingLevel'); },
       modelRegistry: plan.modelRegistry, cwd: plan.cwd, hasUI: true, mode: 'rpc', signal,
-      ui: uiContext(sdk, dialogs, missing('ctx.ui')),
+      ui: uiContext(sdk, prompting(dialogs), missing('ctx.ui')),
       isIdle: () => state.type !== 'live' || !state.session.working,
       isProjectTrusted: () => plan.trusted,
       hasPendingMessages: () => state.type === 'live' && state.session.queued.length > 0,
@@ -359,6 +392,60 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
       } catch (error) { stop = thrown(source, error); }
       if (stop) return;
     }
+  };
+
+  const requests = agentRequests(plan.models, {
+    async headers(headers) { await emit({ type: 'before_provider_headers', headers }, undefined); return headers; },
+    response: ({ status, headers }) => emit({ type: 'after_provider_response', status, headers }, undefined),
+    event: (data, { provider, api, id }) => emit({ type: 'provider_stream_event', provider, api, model: id, data }, undefined),
+    wrote: ({ timestamp }) => !injected.has(timestamp),
+    store(state) { if (state) save(ROUTER, state).catch(error => ui.notify(`The state of a virtual model is not stored: ${errorText(error)}`, 'error')); },
+  });
+  const save = async (customType: string, data: unknown): Promise<void> => {
+    if (state.type !== 'live') throw new Error('The session is closed.');
+    const value = json(data) ?? null, entry = custom(customType, value, `pending:${mintId()}`);
+    history.set(entry.id, entry);
+    try {
+      const id = String(await state.session.append(customType, value));
+      if (!history.has(id)) history.set(id, { ...entry, id });
+    } finally { history.delete(entry.id); }
+  };
+
+  const conversationOf = async ({ harness }: Session) => {
+    const found = conversationId === undefined ? undefined : await harness.conversation(conversationId, BACKGROUND_CONTEXT);
+    if (!found) throw new Error('The session has no conversation.');
+    return found;
+  };
+  const owesAnswer = (messages: readonly Message[]) => { const role = messages.findLast(({ role }) => role !== 'system')?.role; return role !== undefined && role !== 'assistant'; };
+  // The drafts of a round are stored after its last handler, as in pi. The result says if a handler asked for one more request.
+  const boundary = async (session: Session, type: 'turn_end' | 'agent_before_settle', facts: object): Promise<boolean> => {
+    if (!plugins.some(({ extension }) => extension.handlers.has(type))) return false;
+    const { messages } = await (await conversationOf(session)).context(BACKGROUND_CONTEXT), runnable = owesAnswer(messages) || session.queued.length > 0;
+    const context = { contextMessages: messages, llmMessages: messages, canContinue: runnable }, drafts: SessionBoundaryDraft[] = [];
+    const event = { type, ...facts, outcome, entries: drafts, continue: false, context: guarded(context, name => once(`A plugin reads context.${name} of ${type}, which koa does not have.`)) };
+    await emit<AgentBeforeSettleEventResult>(event, undefined, (result, source) => {
+      event.continue = result.continue ?? event.continue;
+      if (!result.entries) return;
+      event.entries = result.entries.filter(draft => {
+        if (draft.type === 'context_edit') once(`${source.name} edits an entry in ${type}. koa cannot do it: a durable session keeps what the model has seen.`);
+        else if (draft.type === 'compaction') once(`${source.name} returns a compaction from ${type}. koa cannot store it: durable makes each compaction itself. Use ctx.compact() and session_before_compact.`);
+        return draft.type === 'custom' || draft.type === 'custom_message';
+      });
+      context.canContinue = runnable || event.entries.some(({ type }) => type === 'custom_message');
+    });
+    for (const draft of event.entries) {
+      if (draft.type === 'custom') await save(draft.customType, draft.data);
+      else if (draft.type === 'custom_message') await session.append(draft.customType, json(draft.details) ?? null, contentText(draft.content, '\n'), draft.display);
+    }
+    return event.continue;
+  };
+  // False: the context ends in an answer, so there is nothing to ask the model.
+  const continueRun = async (session: Session): Promise<boolean> => {
+    const conversation = await conversationOf(session);
+    if (!owesAnswer((await conversation.context(BACKGROUND_CONTEXT)).messages)) return session.queued.length > 0;
+    try { await conversation.submit({ type: 'continue' }, BACKGROUND_CONTEXT); }
+    catch (error) { if (!(error instanceof ConversationBusy)) throw error; }
+    return true;
   };
 
   const newestCompaction = async (api: HookApi | RunEndApi, after: EntryId, context: Context): Promise<EntryRecord | undefined> => {
@@ -415,7 +502,7 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
   const observe = async (event: SessionEvent): Promise<void> => {
     if (state.type !== 'live') return;
     switch (event.type) {
-      case 'agent_start': turn = 0; spoke = false; produced = []; begun.clear(); return;
+      case 'agent_start': again = false; turn = 0; spoke = false; produced = []; begun.clear(); return;
       case 'message_start':
         begun.add(`${event.message.role}:${event.message.timestamp}`);
         if (event.message.role === 'assistant' && !spoke) { spoke = true; await emit({ type: 'turn_start', turnIndex: turn, timestamp: Date.now() }, undefined); }
@@ -424,16 +511,25 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
       case 'turn_end': {
         const { message, toolResults } = event, stopReason = message.role === 'assistant' ? message.stopReason : undefined;
         const idOf = (at: number, role: string) => [...history.values()].findLast(entry => entry.type === 'message' && entry.message.role === role && entry.message.timestamp === at)?.id ?? '';
-        await emit({
-          type: 'turn_end', turnIndex: turn, message, toolResults, messageEntryId: idOf(message.timestamp, message.role), toolResultEntryIds: toolResults.map(({ timestamp }) => idOf(timestamp, 'toolResult')),
-          outcome: stopReason === 'aborted' ? 'aborted' : stopReason === 'error' ? 'error' : 'completed', entries: [], continue: false,
-        }, undefined, (_result, source) => unsupported(source, 'the result of turn_end'));
+        outcome = stopReason === 'aborted' ? 'aborted' : stopReason === 'error' ? 'error' : 'completed';
+        const facts = {
+          turnIndex: turn, message, toolResults, messageEntryId: idOf(message.timestamp, message.role), toolResultEntryIds: toolResults.map(({ timestamp }) => idOf(timestamp, 'toolResult')),
+        };
+        try { again = await boundary(state.session, 'turn_end', facts); } catch (error) { ui.notify(`turn_end: ${errorText(error)}`, 'error'); }
         turn++;
         spoke = false;
         return;
       }
       case 'agent_settled':
         await emit({ type: 'agent_end', messages: produced }, undefined);
+        try {
+          if (await boundary(state.session, 'agent_before_settle', {}) || again) {
+            again = false;
+            // The settlement of the new run is the end of this one, as in pi.
+            if (await continueRun(state.session)) return;
+            once('A plugin continues a run, but its context ends in an answer. koa has nothing to ask the model.');
+          }
+        } catch (error) { ui.notify(`agent_before_settle: ${errorText(error)}`, 'error'); }
         return emit(event, undefined);
       case 'thinking_level_changed': {
         const previousLevel = thinking;
@@ -452,7 +548,7 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
         if (!message || message.role === 'bashExecution' || (message.role === 'assistant' && !message.model)) return;
         produced.push(message);
         if (!begun.delete(`${message.role}:${message.timestamp}`)) await emit({ type: 'message_start', message }, undefined);
-        return emit({ type: 'message_end', message }, undefined, (_result, source) => unsupported(source, 'a changed message of message_end'));
+        return emit({ type: 'message_end', message }, undefined, (result, source) => { if ('message' in result) once(`${source.name} changes a message in message_end. koa cannot use it: durable stores the answer before a plugin can change it.`); });
       }
     }
   };
@@ -556,8 +652,9 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
     return refusal ?? (isDeepStrictEqual(input, call.arguments) ? {} : { arguments: jsonObject(input) });
   };
 
+  const connecting = () => [...pending].flatMap(namespaces => [...namespaces.values()]).map(({ namespace: { name, description = '', instructions } }) => ({ name, description, ...(instructions ? { instructions } : {}), pending: true }));
   const build = (): Extension => defineExtension({
-    name: 'pi-extensions',
+    name: 'pi-extensions', namespaces: connecting(),
     tools: [...definitions().values()].flatMap(({ definition }) => {
       const exposure = definition.exposure ?? 'direct';
       return exposure === 'hidden' ? [] : [durableTool(definition, exposure)];
@@ -600,6 +697,7 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
       hook(GenerationTask, {
         async beforeRequest(request, api, context) {
           await settleCompaction(api, context);
+          if (requests.routers.size) for (const entry of (await api.entries({}, 50, undefined, context)).items) if (entry.kind === 'koa.custom') for (const { timestamp } of entry.model ?? []) injected.add(timestamp);
           if (!running) {
             running = true;
             await emit({ type: 'agent_start' }, context.abortSignal);
@@ -614,6 +712,7 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
         },
         async onRunEnd(_end, api, context) {
           running = false;
+          requests.runEnded();
           runs.end(providerSessionId);
           await settleCompaction(api, context);
         },
@@ -627,7 +726,7 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
             type: 'session_before_compact', reason, willRetry: reason === 'overflow', signal: context.abortSignal, branchEntries: branch(), ...(instructions === undefined ? {} : { customInstructions: instructions }),
             preparation: guarded({ firstKeptEntryId: String(firstKept), messagesToSummarize: [...messages], turnPrefixMessages: [], isSplitTurn: false }, preparation),
           }, context.abortSignal, (next, source) => {
-            if (next.compaction && next.compaction.firstKeptEntryId !== String(firstKept)) unsupported(source, 'another first kept entry of a compaction');
+            if (next.compaction && next.compaction.firstKeptEntryId !== String(firstKept)) once(`${source.name} returns another first kept entry of a compaction. koa cannot use it: durable chooses the entry before a plugin hears of the compaction.`);
             else result = next;
             if (next.compaction?.details !== undefined) unsupported(source, 'details of a compaction');
             return next.cancel;
@@ -639,7 +738,7 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
       }),
     ],
   });
-  const shape = () => json([...definitions().values()].map(({ definition: { name, label, description, parameters, exposure, promptSnippet, promptGuidelines, namespace, defaultActive } }) => ({ name, label, description, parameters, exposure, promptSnippet, promptGuidelines, namespace, defaultActive })));
+  const shape = () => json([connecting(), [...definitions().values()].map(({ definition: { name, label, description, parameters, exposure, promptSnippet, promptGuidelines, namespace, defaultActive } }) => ({ name, label, description, parameters, exposure, promptSnippet, promptGuidelines, namespace, defaultActive }))]);
   let extension = build(), declared = shape();
   const changed = () => {
     const next = shape();
@@ -676,15 +775,18 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
         });
       },
       appendEntry(customType, data) {
-        act(source, 'pi.appendEntry', async session => {
-          const value = json(data) ?? null, entry = custom(customType, value, `pending:${mintId()}`);
-          history.set(entry.id, entry);
-          try {
-            const id = String(await session.append(customType, value));
-            if (!history.has(id)) history.set(id, { ...entry, id });
-          } finally { history.delete(entry.id); }
+        act(source, 'pi.appendEntry', () => save(customType, data));
+      },
+      // Session.usage() counts what is in the usage of durable.
+      appendUsage(spent) {
+        act(source, 'pi.appendUsage', async ({ harness }) => {
+          const { provider, model, usage } = spent, conversation = conversationId;
+          if (conversation === undefined) throw new Error('The session has no conversation.');
+          await harness.commit(tx => recordUsage(tx, conversation, 'models', `${provider}/${model}`, usage), BACKGROUND_CONTEXT);
+          await save(USAGE, spent);
         });
       },
+      setLabel: (targetId, label) => act(source, 'pi.setLabel', () => save(LABEL, { targetId, label })),
       setModel: async next => {
         if (!plan.modelRegistry.hasConfiguredAuth(next)) return false;
         return live(source, 'pi.setModel', Promise.resolve(false), async session => { await session.setModel(next); return true; });
@@ -704,8 +806,7 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
           ...skills.map(({ name, description, sourceInfo }) => ({ name: `skill:${name}`, description, source: 'skill' as const, sourceInfo })),
         ];
       },
-      setActiveTools: refuse('setActiveTools'), appendUsage: refuse('appendUsage'), setLabel: refuse('setLabel'),
-      registerVirtualModel: refuse('registerVirtualModel'), unregisterVirtualModel: refuse('unregisterVirtualModel'),
+      setActiveTools: refuse('setActiveTools'),
       refreshTools: changed,
       // pi names an event of the bus events:<channel>.
       reportError: ({ event, error }) => failed(source, event.replace(/^events:/, 'the event '), error),
@@ -717,8 +818,25 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
     for (const source of plan.loaded) {
       const runtime = sdk.loader.createExtensionRuntime(), register = await providerActions(sdk, source.providers);
       const fresh = (id: string) => !source.providers.has(id);
+      const namespaces = new class extends Map<string, NonNullable<ReturnType<ExtensionRuntime['pendingNamespaces']['get']>>> {
+        override set(...args: Parameters<ExtensionRuntime['pendingNamespaces']['set']>) { super.set(...args); changed(); return this; }
+        override delete(name: string) { const found = super.delete(name); changed(); return found; }
+      }();
+      pending.add(namespaces);
       Object.assign(runtime, register, {
-        mcpServers: servers,
+        mcpServers: servers, pendingNamespaces: namespaces,
+        createContext: () => contextFor(source, undefined),
+        // The template registered the model for all agents. Its router here is that of this agent.
+        registerVirtualModel(definition) {
+          const key = routerKey(definition.provider, definition.id);
+          requests.routers.set(key, definition.route);
+          if (!source.virtual.has(key)) { registerRouter(plan.models, definition); source.virtual.add(key); }
+        },
+        unregisterVirtualModel(provider, id) {
+          const key = routerKey(provider, id);
+          requests.routers.delete(key);
+          if (source.virtual.delete(key)) plan.models.unregisterVirtualModel(provider, id);
+        },
         // The provider of the template serves all agents.
         registerProvider: (id, config) => { if (fresh(id)) register.registerProvider(id, config); },
         registerNativeProvider: provider => { if (fresh(provider.id)) register.registerNativeProvider(provider); },
@@ -743,10 +861,12 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
   const readProviderSession = async ({ store, harness }: Session): Promise<string> => {
     const conversation = await store.conversation() ?? (await harness.root(BACKGROUND_CONTEXT)).id;
     if (!isConversation(conversation)) throw new Error(`${conversation} is not the id of a conversation.`);
+    conversationId = conversation;
     return harness.commit(async tx => (await tx.doc(ProviderDoc, conversation)).sessionId, BACKGROUND_CONTEXT);
   };
 
   return {
+    models: requests.models,
     get extensions() { return [extension]; },
     onExtension(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     get commands(): Command[] {
@@ -770,7 +890,10 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
       model = session.model;
       thinking = session.thinking;
       plan.agentServers.add(servers);
-      servers.setChangeListener(plan.serversChanged);
+      servers.setChangeListener(() => {
+        plan.serversChanged();
+        if (greeted) void emit({ type: 'mcp_servers_change', servers: servers.list() }, undefined);
+      });
       let started = () => {}, events = new Promise<void>(resolve => { started = resolve; });
       unsubscribe = session.subscribe(event => {
         if (event.type === 'entry') {
@@ -782,6 +905,9 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
         events = events.then(() => observe(event));
       });
       [providerSessionId] = await Promise.all([readProviderSession(session), readHistory(session), refreshUsage(session)]);
+      const stored = [...history.values()].flatMap(entry => entry.type === 'custom' && entry.customType === ROUTER && isRecord(entry.data) ? [entry.data] : []);
+      const answer = [...history.values()].findLast(entry => entry.type === 'message' && entry.message.role === 'assistant' && Boolean(entry.message.model));
+      requests.restore(stored.map(({ provider, modelId, state }) => ({ provider: String(provider), modelId: String(modelId), state })), answer?.type === 'message' && answer.message.role === 'assistant' ? answer.message : undefined);
       plugins = await instantiate();
       greeted = true;
       await emit({ type: 'session_start', reason }, undefined);

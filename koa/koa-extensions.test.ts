@@ -338,15 +338,15 @@ test('what koa does not have gives one notice for each name', async () => {
     pi.on('session_tree', () => {});
     pi.registerShortcut('ctrl+x', { handler() {} });
     pi.on('before_agent_start', event => { if (event.prompt.includes('x')) return; });
-    pi.on('session_start', () => { pi.on('ui_prompt_start', () => {}); });
+    pi.on('session_start', () => { pi.on('session_before_fork', () => {}); });
     pi.on('resources_discover', () => {});
-    pi.on('session_start', (event, ctx) => { for (let i = 0; i < 2; i++) { ctx.sessionManager.getTree; ctx.shutdown; pi.setLabel('1', 'x'); } });
+    pi.on('session_start', (event, ctx) => { for (let i = 0; i < 2; i++) { ctx.sessionManager.getTree; ctx.shutdown; pi.setActiveTools([]); } });
   };`, 'extensions/broken.ts': 'throw new Error("no start");' }));
   assert.deepEqual(messages(plugins).sort(), ['broken: Failed to load extension: no start', 'odd registers a keyboard shortcut, which koa does not support.', 'odd uses the event resources_discover, which koa does not support.']);
   const agent = await open(plugins, 'odd');
   assert.deepEqual(agent.notices, [
-    ...['ctx.sessionManager.getTree', 'ctx.shutdown', 'pi.setLabel'].map(name => `odd uses ${name}, which koa does not support.`),
-    'An extension reads prompt in before_agent_start. koa sends this event at the open of a session, before a prompt.', 'odd uses the event ui_prompt_start, which koa does not support.',
+    ...['ctx.sessionManager.getTree', 'ctx.shutdown', 'pi.setActiveTools'].map(name => `odd uses ${name}, which koa does not support.`),
+    'An extension reads prompt in before_agent_start. koa sends this event at the open of a session, before a prompt.', 'odd uses the event session_before_fork, which koa does not support.',
   ]);
   await agent.close('quit');
 });
@@ -391,9 +391,131 @@ test('packages: koa takes the field koa, skips what is not installed and install
     'The version of npm:pinned@2.0.0 that the settings name is not installed. koa does not load it.',
     'pi-infer-questions 0.1.7 does not find questions in posts. Version 0.1.8 or newer does.',
   ]);
-  assert.equal(messages(await load(dir)).filter(message => message.startsWith('The package')).length, 2);
+  const offline = messages(await load(dir));
+  assert.equal(offline.filter(message => message.startsWith('The package')).length, 2);
+  assert.ok(offline.includes('The settings name npm:pinned@2.0.0, but version 1.0.0 is installed. koa loads that version, because PI_OFFLINE is set.'));
   assert.deepEqual(readdirSync(join(dir, 'npm/node_modules')), installed);
   assert.equal(existsSync(join(dir, 'npm/package.json')), false);
+});
+
+test('a virtual model of an extension is routed in each request, and its state is there after a new open', async () => {
+  const plugins = await load(agentDir({ 'extensions/router.ts': `export default pi => {
+    let count = 0;
+    pi.registerVirtualModel({ provider: 'auto', id: 'pick', name: 'Pick', thinkingLevels: ['off'], route: ({ reason, state, failed }, ctx) => {
+      koaTest.routes.push([reason, state?.count, Boolean(failed), ++count, ctx.sessionManager?.getSessionId()].join());
+      return { model: ctx.modelRegistry.find('faux', 'faux-1'), thinkingLevel: 'off', state: { count } };
+    } });
+    pi.on('before_provider_headers', ({ headers }) => { headers.own = 'yes'; });
+    pi.registerCommand('note', { handler: async () => pi.sendMessage({ customType: 'note', content: 'n', display: true }, { triggerTurn: true }) });
+  };` })), routes: string[] = [], file = join(root, 'router.sqlite');
+  Object.assign(shared, { routes });
+  assert.equal(plugins.models.getModel('auto', 'pick')?.name, 'Pick');
+  const start = async (reason: 'startup' | 'resume') => open(plugins, 'routed', { store: await openTestStore(file, { id: 'routed', cwd: root }), reason, model: { provider: 'auto', modelId: 'pick' } });
+  const first = await start('startup'), headers: unknown[] = [];
+  faux.setResponses([(_context, options) => { headers.push(options?.headers?.own); return fauxAssistantMessage(fauxToolCall('bash', { command: 'true' }), { stopReason: 'toolUse' }); }, fauxAssistantMessage('one')]);
+  assert.equal(await first.prompt('go'), 'one');
+  assert.deepEqual(headers, ['yes']);
+  faux.setResponses([fauxAssistantMessage('noted')]);
+  await first.bound.commands.find(({ name }) => name === 'note')?.run('', quiet);
+  await until(async () => (await first.entries()).filter(AssistantEntry.is).length === 3);
+  await first.conversation.waitForIdle(BACKGROUND_CONTEXT);
+  const answer = (await first.entries()).findLast(AssistantEntry.is)?.model?.[0];
+  assert.deepEqual(answer?.role === 'assistant' && [answer.provider, answer.model], ['faux', 'faux-1']);
+  assert.equal(first.bound.models.getModel('auto', 'pick')?.contextWindow, faux.getModel().contextWindow);
+  await first.close('quit');
+  const second = await start('resume');
+  assert.equal(second.bound.models.getModel('auto', 'pick')?.contextWindow, faux.getModel().contextWindow);
+  faux.setResponses([fauxAssistantMessage('two')]);
+  await second.prompt('go');
+  assert.deepEqual(routes, ['user,,false,1,routed', 'continuation,1,false,2,routed', 'continuation,2,false,3,routed', 'user,3,false,1,routed']);
+  assert.deepEqual([first.notices, second.notices], [[], []]);
+  await second.close('quit');
+});
+
+test('a dialog, a new MCP server, a label and a usage of an extension', async () => {
+  const plugins = await load(agentDir({ 'extensions/many.ts': `export default pi => {
+    for (const name of ['ui_prompt_start', 'ui_prompt_end', 'mcp_servers_change']) pi.on(name, ({ type, kind, title, servers }) => { koaTest.seen.push([type, kind, title, servers?.map(({ name }) => name)].join()); });
+    pi.registerCommand('all', { async handler(args, ctx) {
+      await Promise.all([ctx.ui.select('Which?', ['a']), ctx.ui.confirm('Sure?', '')]);
+      pi.registerMcpServer('late', { command: 'none' });
+      pi.setLabel('7', 'here');
+      koaTest.label = ctx.sessionManager.getLabel('7');
+      pi.appendUsage({ kind: 'search', provider: 'faux', model: 'faux-1', usage: { input: 5, output: 7, cacheRead: 0, cacheWrite: 0, totalTokens: 12, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3 } } });
+    } });
+  };` })), seen: string[] = [];
+  Object.assign(shared, { seen });
+  const agent = await open(plugins, 'many');
+  await agent.bound.commands.find(({ name }) => name === 'all')?.run('', quiet);
+  await until(async () => seen.length === 3 && (await agent.entries()).length === 2);
+  assert.deepEqual(seen, ['ui_prompt_start,select,Which?,', 'ui_prompt_end,confirm,Sure?,', 'mcp_servers_change,,,late']);
+  assert.equal(Reflect.get(shared, 'label'), 'here');
+  assert.deepEqual((await agent.entries()).map(sessionEntry).map(entry => entry.type === 'custom' && entry.customType).sort(), ['label', 'usage']);
+  const { models } = await agent.session.harness.usage(BACKGROUND_CONTEXT);
+  assert.deepEqual([models['faux/faux-1']?.output, models['faux/faux-1']?.cost.total], [7, 3]);
+  assert.deepEqual(agent.notices, []);
+  await agent.close('quit');
+});
+
+test('an extension adds entries at the end of a run and continues it once', async () => {
+  const plugins = await load(agentDir({ 'extensions/end.ts': `export default pi => {
+    let rounds = 0;
+    pi.on('turn_end', ({ context }) => { koaTest.seen.push('turn ' + context.canContinue); return { entries: [{ type: 'custom', customType: 'mark', data: 1 }, { type: 'context_edit', targetId: '1', replacement: null }, { type: 'compaction', summary: 's', firstKeptEntryId: null }] }; });
+    pi.on('agent_before_settle', ({ outcome }) => { koaTest.seen.push('before ' + outcome); return ++rounds === 1 ? { entries: [{ type: 'custom_message', customType: 'more', content: 'go on', display: true }], continue: true } : rounds === 3 ? { continue: true } : undefined; });
+    pi.on('agent_before_settle', ({ entries, continue: again, context }) => { koaTest.seen.push([entries.length, again, context.canContinue].join()); });
+    pi.on('agent_settled', () => { koaTest.seen.push('settled'); });
+    pi.on('message_end', ({ message }) => ({ message }));
+  };` })), seen: string[] = [];
+  Object.assign(shared, { seen });
+  const agent = await open(plugins, 'end'), notices: string[] = [];
+  let listener: (event: SessionEvent) => void = () => {};
+  const bound = plugins.bind({ id: 'end-2', cwd: root, ui: { ...quiet, notify(text) { notices.push(text); } }, session: () => ({ ...agent.session, working: false, queued: [], model: agent.session.model, subscribe(next) { listener = next; return () => {}; } }) });
+  await bound.start('startup');
+  const message = fauxAssistantMessage('done');
+  const run = (): void => { const events: SessionEvent[] = [{ type: 'agent_start' }, { type: 'message_start', message }, { type: 'entry', entry: { type: 'message', id: '900', parentId: null, timestamp: '', message } }, { type: 'turn_end', message, toolResults: [] }, { type: 'agent_settled', aborted: false }]; for (const event of events) listener(event); };
+  let asked = '';
+  faux.setResponses([fauxAssistantMessage('first'), context => { asked = JSON.stringify(context.messages.at(-1)); return fauxAssistantMessage('second'); }]);
+  await agent.prompt('go');
+  // The session of the fixture sends no events of a run: The agent has its own plugins, and this one hears of the run here.
+  seen.length = 0;
+  run();
+  await until(() => asked !== '');
+  assert.match(asked, /go on/);
+  await agent.conversation.waitForIdle(BACKGROUND_CONTEXT);
+  assert.deepEqual(seen.splice(0), ['turn false', 'before completed', '1,true,true']);
+  run();
+  await until(() => seen.includes('settled'));
+  assert.deepEqual(seen.splice(0), ['turn false', 'before completed', '0,false,false', 'settled']);
+  run();
+  await until(() => seen.includes('settled'));
+  assert.equal((await agent.entries()).map(sessionEntry).filter(entry => entry.type === 'custom' && entry.customType === 'mark').length, 3);
+  assert.deepEqual(notices, [
+    'end changes a message in message_end. koa cannot use it: durable stores the answer before a plugin can change it.',
+    'end edits an entry in turn_end. koa cannot do it: a durable session keeps what the model has seen.',
+    'end returns a compaction from turn_end. koa cannot store it: durable makes each compaction itself. Use ctx.compact() and session_before_compact.',
+    'A plugin continues a run, but its context ends in an answer. koa has nothing to ask the model.',
+  ]);
+  await bound.shutdown('quit');
+  await agent.close('quit');
+});
+
+test('a script waits for a tool of a namespace that an extension connects', async t => {
+  const ready = Promise.withResolvers<void>();
+  Object.assign(shared, { ready: ready.promise });
+  const plugins = await load(agentDir({ 'extensions/slow.ts': `export default pi => {
+    pi.registerPendingNamespace({ name: 'slow', description: 'Slow tools' }, koaTest.ready);
+    pi.on('tool_call', ({ toolName }) => { if (toolName === 'codemode') setTimeout(() => {
+      pi.registerTool({ name: 'slow__hi', label: 'Hi', description: 'Hi', exposure: 'codemode', parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [{ type: 'text', text: 'hi there' }] }) });
+      koaTest.arrived();
+    }, 50); });
+  };` })), sandbox = new CodemodeSandbox();
+  Object.assign(shared, { arrived: ready.resolve });
+  const agent = await open(plugins, 'slow', { extensions: [createCodemodeExtension({ sandbox })] });
+  t.after(async () => { await agent.close('quit'); await sandbox.close(); });
+  assert.deepEqual(agent.bound.extensions[0]?.namespaces, [{ name: 'slow', description: 'Slow tools', pending: true }]);
+  faux.setResponses([fauxAssistantMessage(fauxToolCall('codemode', { code: 'text(JSON.stringify(await tools.slow__hi({})))' }), { stopReason: 'toolUse' }), fauxAssistantMessage('done')]);
+  await agent.prompt('go');
+  assert.match(JSON.stringify((await agent.entries()).find(({ kind }) => kind === 'pi.tool-result')?.model), /hi there/);
+  await until(() => agent.bound.extensions[0]?.namespaces?.length === 0);
 });
 
 test('an extension starts turns, adds text without a turn and compacts', async () => {

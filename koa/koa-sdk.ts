@@ -35,6 +35,7 @@ export type Sdk = {
   loader: Pick<typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js'), 'loadExtensions' | 'loadExtensionFromFactory' | 'createExtensionRuntime'>;
   settings(options: { agentDir: string; cwd: string; trusted: boolean }): SettingsManager;
   mcp(): Promise<McpLibrary>;
+  offline(): boolean;   // PI_OFFLINE, as pi reads it
   executeBashWithOperations: typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/bash-executor.js').executeBashWithOperations;
   expandPromptTemplate: typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/prompt-templates.js').expandPromptTemplate;
   slashCommands: typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/slash-commands.js').BUILTIN_SLASH_COMMANDS;
@@ -90,6 +91,7 @@ export async function loadSdk(): Promise<Sdk> {
     pi, loader, executeBashWithOperations: bash.executeBashWithOperations, expandPromptTemplate: prompts.expandPromptTemplate, slashCommands: slash.BUILTIN_SLASH_COMMANDS, findExactModelReferenceMatch: resolver.findExactModelReferenceMatch,
     findInitialModel: resolver.findInitialModel, processImage: image.processImage, CacheWarmer: warmer.CacheWarmer,
     settings: options => openSettings(settings, options),
+    offline: () => /^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? ''),
     async mcp() {
       const [config, runtime, resources, tools, auth, browser] = await Promise.all(['extensions/mcp/config.js', 'extensions/mcp/runtime.js', 'extensions/mcp/resources.js', 'extensions/mcp/tools.js', 'core/auth-storage.js', 'utils/open-browser.js'].map(file => import(dist(file))));
       return { ...config, ...runtime, ...resources, ...tools, ...auth, ...browser };

@@ -30,6 +30,8 @@ const small = { provider: 'claude-bridge', id: 'claude-haiku-5-5', thinking: 'lo
 writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(readFileSync(settingsFile, 'utf8')), 'observational-memory': { model: small, reflectorModel: small, fallbackModel: small, observeAfterTokens: 200, reflectAfterTokens: 100_000, showWorkerNotifications: true } }));
 // A clone, because the packages have 470 MB.
 execFileSync('cp', ['-cR', join(userDir, 'npm'), join(userDir, 'extensions'), agentDir]);
+writeFileSync(join(agentDir, 'extensions/check-router.ts'), `export default pi => pi.registerVirtualModel({ provider: 'check', id: 'router', name: 'Router', thinkingLevels: ['off'],
+  route: ({ reason, state }, ctx) => ({ model: ctx.modelRegistry.find('claude-bridge', 'claude-haiku-5-5'), thinkingLevel: 'off', state: { reasons: [...(state?.reasons ?? []), reason] } }) });`);
 writeFileSync(join(agentDir, 'koa-durable/settings.json'), JSON.stringify({ packages: ['npm:pi-claude-bridge', join(homedir(), 'Workspace/pi-infer-questions'), join(homedir(), 'Workspace/om-durable')] }));
 writeFileSync(join(agentDir, 'mcp.json'), JSON.stringify({ mcpServers: { demo: { command: process.execPath, args: [fileURLToPath(new URL('../testdata/mcp-server.mjs', import.meta.url))] } } }));
 process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -134,6 +136,17 @@ const checks: Record<string, () => Promise<void>> = {
     check(pids.size === 1, `the run had ${pids.size} Claude Code children`);
     const answers = await assistants(agent);
     check(answers.length > 1 && answers.slice(1).every(({ usage }) => usage.cacheRead > 0), `cacheRead was ${answers.map(({ usage }) => usage.cacheRead).join(', ')}`);
+    await noChild('the run');
+    await finish(agent);
+  },
+  async virtual() {
+    const agent = await open({ model: { provider: 'check', modelId: 'router' } });
+    const { value, pids } = await watchChildren(agent.prompt('Call the bash tool with: echo pine-$((40 + 2)). Then answer with its output.'));
+    has(value, 'pine-42');
+    check(pids.size === 1, `the run had ${pids.size} Claude Code children`);
+    check((await assistants(agent)).every(({ provider, model }) => provider === HAIKU.provider && model === HAIKU.modelId), 'an answer does not name the routed model');
+    const state = (await agent.entries()).map(sessionEntry).findLast(entry => entry.type === 'custom' && entry.customType === 'virtual-model-state');
+    has(JSON.stringify(state ?? {}), '["user","continuation"]');
     await noChild('the run');
     await finish(agent);
   },
@@ -278,8 +291,9 @@ const checks: Record<string, () => Promise<void>> = {
     const chrome = await loadMcp({ agentDir: dir, cwd: dir, trusted: false, plugins });
     try {
       const agent = await open({ model: FAUX, installed: [chrome] }), started = Date.now();
-      await scripted(agent, [fauxToolCall('codemode', { code: `const opened = JSON.stringify(await tools.mcp__chrome_devtools__new_page({ url: ${JSON.stringify(`file://${page}`)} })); const id = /(\\d+): (?:lamp|file)/.exec(opened); text(JSON.stringify(await tools.mcp__chrome_devtools__evaluate_script({ ...(id ? { pageId: Number(id[1]) } : {}), function: '() => document.title' })));` })]);
+      await scripted(agent, [fauxToolCall('codemode', { code: `const opened = JSON.stringify(await tools.mcp__chrome_devtools__new_page({ url: ${JSON.stringify(`file://${page}`)} })); const id = /(\\d+): [^\\\\]*page\\.html/.exec(opened); text(opened); text(JSON.stringify(await tools.mcp__chrome_devtools__evaluate_script({ ...(id ? { pageId: Number(id[1]) } : {}), function: '() => document.title' })));` })]);
       console.log(`  first script ${Date.now() - started} ms`);
+      console.log(`  ${(await results(agent)).slice(0, 900)}`);
       has(await results(agent), 'lamp-42');
       check(using(dir) > 0, 'no process of the server was seen');
       await finish(agent);
