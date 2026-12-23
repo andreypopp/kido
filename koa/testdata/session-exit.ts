@@ -10,7 +10,7 @@ const exit = (): never => process.exit(9);
 const tool = (name: string, replay: 'safe' | 'unsafe') => defineTool({ name, description: name, parameters: obj({}), replay, execute: async () => { appendFileSync(join(dir, 'effects'), `${name}\n`); return exit(); } });
 const held = gate(fauxAssistantMessage('never'));
 const replies: Record<string, FixtureReply[]> = {
-  submitted: [held.reply], queued: [held.reply], stopped: [held.reply, held.reply], held: [held.reply], steered: [held.reply, held.reply], compacting: [fauxAssistantMessage('first'), held.reply, exit], request: [exit], stream: [fauxAssistantMessage('word '.repeat(2000))],
+  submitted: [held.reply], queued: [held.reply], stopped: [held.reply, held.reply], held: [held.reply], steered: [held.reply, held.reply], compacting: [fauxAssistantMessage(fauxToolCall('read', { path: 'a.txt' }), { stopReason: 'toolUse' }), fauxAssistantMessage('first'), held.reply, exit], request: [exit], stream: [fauxAssistantMessage('word '.repeat(2000))],
   safe: [fauxAssistantMessage(fauxToolCall('safe', {}), { stopReason: 'toolUse' })], unsafe: [fauxAssistantMessage(fauxToolCall('unsafe', {}), { stopReason: 'toolUse' })],
   cut: [fauxAssistantMessage(fauxToolCall('safe', {}), { stopReason: 'length' })], compaction: [fauxAssistantMessage('first'), exit], summary: [fauxAssistantMessage('first'), exit],
   uncompacted: [fauxAssistantMessage('first'), fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'no summary' })],

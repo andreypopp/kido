@@ -65,7 +65,7 @@ export function agentTools({ cwd, settings, images, routed = [] }: {
   };
   const search: Record<string, Definition> = { grep: createGrepToolDefinition(cwd), find: createFindToolDefinition(cwd), ls: createLsToolDefinition(cwd) };
   const own = [
-    prompted(createReadTool({ images: processor }), createReadToolDefinition(cwd)), prompted(createEditTool(), createEditToolDefinition(cwd)), prompted(createWriteTool(), createWriteToolDefinition(cwd)),
+    prompted({ ...createReadTool({ images: processor }), subject: ({ path }) => ({ path }) }, createReadToolDefinition(cwd)), prompted(createEditTool(), createEditToolDefinition(cwd)), prompted(createWriteTool(), createWriteToolDefinition(cwd)),
   ];
   const searching = (tools: readonly ToolRegistration[]) => tools.flatMap(tool => { const definition = search[tool.name]; return !definition ? [tool] : active.has(tool.name) ? [prompted(tool, definition)] : []; });
   return [

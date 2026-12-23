@@ -5,16 +5,18 @@ import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type AssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai';
-import { AgentDoc, CompactionEntry, defineExtension, defineTool, hook, InboxDoc, ToolTask, type Extension } from '@earendil-works/pi-durable';
+import { AgentDoc, CompactionEntry, CompactionTask, defineExtension, defineTool, hook, InboxDoc, ToolTask, type Extension } from '@earendil-works/pi-durable';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
-import { createSyntheticSourceInfo, ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { createSyntheticSourceInfo, ModelRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { MemoryHost, Session, SessionEvent, Store } from './koa-contract.ts';
 import { bare, gate, notice, prompt, sessionFixture, viewOf, type FixtureOptions } from './koa-session-fixture.ts';
 import { ownSettingsPath } from './koa-sdk.ts';
 import { startRun } from './koa-job-run.ts';
+import { importSession } from './koa-import.ts';
 import { isClosing } from './koa-session.ts';
 import { copyFile, Self } from './koa-store.ts';
+import { fromPi } from './koa-tools.ts';
 import { contentText } from './text.ts';
 
 const tool = (name: string, execute: (text: string, signal: AbortSignal | undefined) => Promise<string> | string, replay: 'safe' | 'unsafe' = 'unsafe') => defineExtension({ name: `test.${name}`, tools: [defineTool({
@@ -565,6 +567,11 @@ for (const [at, ids] of Object.entries(EXITS)) {
     const answers = await Promise.all(ids.map(id => session.submit(prompt(id))));
     assert.deepEqual(answers, ids.map(() => at === 'unsent' ? 'accepted' : 'duplicate'));
     if (session.working || session.queued.length || !events.some(settled)) await until(event => settled(event) && !session.working && !session.queued.length);
+    if (at === 'compacting') {
+      const done = await until(event => event.type === 'entry' && event.entry.type === 'compaction');
+      assert.ok(done.type === 'entry' && done.entry.type === 'compaction');
+      assert.equal(done.entry.summary, 'done\n\n<read-files>\na.txt\n</read-files>');
+    }
     const entries = await rows(store);
     for (const id of ids) assert.equal(entries.filter(row => row === `user: ${id}`).length, 1);
     assert.equal(entries.at(-1), 'assistant: done');
@@ -1345,4 +1352,80 @@ test('the fixture stops a command that a test left, after the session closed', a
   assert.equal((await run.ended).type, 'signal');
   await assert.rejects(readFile(join(dir, 'session.sqlite')), { code: 'ENOENT' });
   await assert.rejects(session.submit(prompt('p')), /closed/);
+});
+
+test('a summary asks for the output limit of pi and ends with the files of the messages, as pi does', async t => {
+  type Compaction = typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/compaction.js');
+  const { prepareCompaction, compact } = await fromPi<Compaction>('core/compaction/compaction.js');
+  const limits: unknown[] = [], file = (name: string, path: string) => fauxToolCall(name, { path, ...(name === 'write' ? { content: 'x'.repeat(500) } : name === 'edit' ? { edits: [{ oldText: 'x', newText: 'y' }] } : {}) });
+  const summary: FauxResponseFactory = (_context, options) => { limits.push(options?.maxTokens); return fauxAssistantMessage('the summary'); };
+  const { session, store, until, events, faux, dir, models } = await sessionFixture(t, { settings: { compaction: { keepRecentTokens: 1 } } });
+  await writeFile(join(dir, 'a.txt'), 'a');
+  await writeFile(join(dir, 'b.txt'), 'b');
+  const entries: SessionEntry[] = [], own = async () => (await store.since(0)).flatMap(entry => entry.type === 'compaction' ? [entry.summary] : []);
+  const turn = async (id: string, calls: ReturnType<typeof fauxToolCall>[]) => {
+    faux.setResponses([fauxAssistantMessage(calls, { stopReason: 'toolUse' }), fauxAssistantMessage(`did ${id}`)]);
+    const from = events.length;
+    await session.submit(prompt(id));
+    await until(settled, from);
+  };
+  const model = session.model;
+  assert.ok(model);
+  let seenTo = 0;
+  const inPi = async () => {
+    for (const entry of await store.since(seenTo)) if (entry.type === 'message' && Number(entry.id) > seenTo) entries.push({ type: 'message', id: entry.id, parentId: entries.at(-1)?.id ?? null, timestamp: entry.timestamp, message: entry.message });
+    seenTo = Number((await store.since(0)).at(-1)?.id);
+    const plan = prepareCompaction(entries, { enabled: true, reserveTokens: 16384, keepRecentTokens: 1 });
+    assert.ok(plan);
+    const made = await compact(plan, model, undefined, undefined, undefined, undefined, undefined, (...args) => models.streamSimple(...args));
+    entries.push({ type: 'compaction', id: `c${entries.length}`, parentId: entries.at(-1)?.id ?? null, timestamp: '', ...made });
+    return made.summary.slice(made.summary.indexOf('\n\n<read-files>'));
+  };
+  await turn('p', [file('read', 'b.txt'), file('read', 'a.txt'), file('write', 'new.txt')]);
+  await turn('q', []);
+  const lists = [];
+  for (const step of [1, 2]) {
+    if (step === 2) { await turn('r', [file('edit', 'a.txt'), file('read', 'new.txt')]); await turn('s', []); }
+    faux.setResponses([summary, summary, summary]);
+    lists.push(await inPi());
+    faux.setResponses([summary]);
+    await session.compact();
+  }
+  assert.deepEqual(lists, ['\n\n<read-files>\na.txt\nb.txt\n</read-files>\n\n<modified-files>\nnew.txt\n</modified-files>', '\n\n<read-files>\nb.txt\n</read-files>\n\n<modified-files>\na.txt\nnew.txt\n</modified-files>']);
+  assert.deepEqual(await own(), lists.map(text => `the summary${text}`));
+  assert.ok(limits.length >= 4 && limits.every(limit => limit === undefined));
+});
+
+test('the files of a script are in the summary, and a summary of a plugin has no list', async t => {
+  const long = `${'./'.repeat(120)}a.txt`;
+  let own = false;
+  const { session, store, faux, dir } = await sessionFixture(t, {
+    settings: { compaction: { keepRecentTokens: 1 } }, plan: { installed: [{ extensions: [], codemode: true, onExtension: () => () => {} }] },
+    extensions: [defineExtension({ name: 'own', hooks: [hook(CompactionTask, { beforeCompact: () => own ? { kind: 'summary', summary: 'of the plugin' } : undefined })] })],
+    replies: [fauxAssistantMessage(fauxToolCall('codemode', { code: `await tools.read({ path: "${long}" }); await tools.write({ path: "b.txt", content: "x".repeat(500) });` }), { stopReason: 'toolUse' }), fauxAssistantMessage('one')],
+  });
+  await writeFile(join(dir, 'a.txt'), 'a');
+  const turn = async (id: string) => { const done = signalled(), off = session.subscribe(event => { if (settled(event)) done.resolve(); }); await session.submit(prompt(id)); await done.promise; off(); };
+  await turn('p');
+  faux.setResponses([fauxAssistantMessage('two'), fauxAssistantMessage('the summary'), fauxAssistantMessage('three')]);
+  await turn('q');
+  await session.compact();
+  await turn('r');
+  own = true;
+  await session.compact();
+  assert.deepEqual((await store.since(0)).flatMap(entry => entry.type === 'compaction' ? [entry.summary] : []), [`the summary\n\n<read-files>\n${long}\n</read-files>\n\n<modified-files>\nb.txt\n</modified-files>`, 'of the plugin']);
+});
+
+test('the files of an imported summary go on in the next one', async t => {
+  const dir = await mkdtemp('/tmp/koa-session-'), source = join(dir, 'old.jsonl'), file = join(dir, 'new.sqlite'), at = new Date(1).toISOString();
+  const user = (text: string) => ({ type: 'message', message: { role: 'user', content: text, timestamp: 1 } });
+  const bodies = [user('old'), user('kept'), { type: 'compaction', summary: 'of pi\n\n<read-files>\na.txt\nb.txt\n</read-files>\n\n<modified-files>\nc.txt\n</modified-files>', firstKeptEntryId: '2', tokensBefore: 9, details: { readFiles: ['a.txt', 'b.txt'], modifiedFiles: ['c.txt'] } }];
+  await writeFile(source, [{ type: 'session', version: 3, id: 'old', timestamp: at, cwd: dir }, ...bodies.map((body, index) => ({ ...body, id: String(index + 1), parentId: index ? String(index) : null, timestamp: at }))].map(line => JSON.stringify(line)).join('\n'));
+  await importSession({ source, target: file, id: 'new' });
+  const { session, store, until } = await sessionFixture(t, { dir, file, settings: { compaction: { keepRecentTokens: 1 } }, replies: [fauxAssistantMessage(fauxToolCall('write', { path: 'a.txt', content: 'a' }), { stopReason: 'toolUse' }), fauxAssistantMessage('done'), fauxAssistantMessage('the summary')] });
+  await session.submit(prompt('p'));
+  await until(settled);
+  await session.compact();
+  const last = (await store.since(0)).findLast(entry => entry.type === 'compaction');
+  assert.equal(last?.type === 'compaction' && last.summary, 'the summary\n\n<read-files>\nb.txt\n</read-files>\n\n<modified-files>\na.txt\nc.txt\n</modified-files>');
 });

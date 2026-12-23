@@ -3,13 +3,14 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { clampThinkingLevel, getSupportedThinkingLevels, type Message, type Model, type Api, type ImageContent, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import type { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { AgentDoc, type AgentState, type ConversationId, AssistantEntry, CompactionTask, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask, type Tx } from '@earendil-works/pi-durable';
+import { AgentDoc, type AgentState, type ConversationId, AssistantEntry, CompactionTask, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryId, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask, type Tx } from '@earendil-works/pi-durable';
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import type { CloseReason, Drain, Input, LoadContext, Memory, OpenSession, PluginMessage, Session, SessionEvent, Usage } from './koa-contract.ts';
 import { idleCompactionDue, loadContext } from './koa-context.ts';
 import { liveEvents } from './koa-live.ts';
 import { loadSdk, ownSettingsPath, type Sdk } from './koa-sdk.ts';
 import { bashDraft, customDraft, inputEntry, messageDraft, sessionEntry } from './koa-store.ts';
+import { summaryModels } from './koa-summary.ts';
 import { agentTools, codemodeInstaller, fromPi, promptExtension } from './koa-tools.ts';
 import { cacheWarming, type CacheWarmerClass } from './koa-warm.ts';
 import { contentText, errorText, isRecord, isString } from './text.ts';
@@ -89,6 +90,7 @@ const IdleDoc = defineDoc<{ input?: string; old?: TaskId }>({ kind: 'koa.idle', 
 const WantedDoc = defineDoc<{ model?: ModelRef; thinkingLevel?: string }>({ kind: 'koa.wanted-model', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({}), checkpointWhen: () => true });
 type Idle = { input?: string; old?: TaskId };
 // The deferred tools that tool_search loaded.
+const isEntryId = (id: unknown): id is EntryId => typeof id === 'number';
 const isConversation = (id: number): id is ConversationId => Number.isSafeInteger(id);
 const loadedTools = ({ modelTools }: AgentState): string[] => Array.isArray(modelTools) ? [] : [...modelTools?.add ?? []];
 // The entries after an input, or none for one that is not in the view.
@@ -328,7 +330,15 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       }
     };
     const { CacheWarmer } = await fromPi<{ CacheWarmer: CacheWarmerClass }>('core/cache-warmer.js');
-    warm = cacheWarming({ CacheWarmer, models: gates.models(view), plain: models, settings, decide: event => plugin.cacheWarming(event) });
+    const covered = async (): Promise<Message[]> => {
+      const { root } = open ?? {}, { tasks } = await harness.inspect(context);
+      const states = tasks.flatMap(({ record: { kind, state } }) => kind === CompactionTask.definition.name && 'checkpoint' in state && isRecord(state.checkpoint) && state.checkpoint.phase === 'summarize' ? [state.checkpoint] : []);
+      const { tail, firstKept } = states.at(-1) ?? {};
+      if (!root || !isEntryId(tail)) return [];
+      const { entries, contributions } = await root.context(context, { at: tail });
+      return contributions.slice(0, Math.max(0, entries.findIndex(({ id }) => id === firstKept))).flat();
+    };
+    warm = cacheWarming({ CacheWarmer, models: gates.models(summaryModels(view, covered)), plain: models, settings, decide: event => plugin.cacheWarming(event) });
     const harness = await Harness.open(store.storage, {
       models: warm.models, registry, env: () => plan.env,
       settings: () => {
