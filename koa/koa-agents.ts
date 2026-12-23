@@ -285,7 +285,7 @@ export function createTree(options: TreeOptions): Tree {
         value.onExtension(tell);
         for (const extension of value.extensions) tell(extension);
       }).catch(error => { if (!ended) root.view.hooks.notify('MCP: ' + errorText(error), 'error'); }),
-      installed: { get extensions() { return server.value?.extensions ?? []; }, onExtension(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; } },
+      installed: { get extensions() { return server.value?.extensions ?? []; }, get codemode() { return server.value?.codemode ?? false; }, onExtension(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; } },
     };
     return server;
   };
