@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { appendFileSync, chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test, type TestContext } from 'node:test';
 import timers from 'node:timers/promises';
@@ -20,9 +20,9 @@ function scratch(t: TestContext): string {
   const root = mkdtempSync('/tmp/koa-run-');
   const alive = setInterval(() => {}, 1000);
   t.after(async () => {
-    for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
-      if (basename(file) !== 'socket') continue;
-      const run = await attachRun(join(root, dirname(file)));
+    // find does not go through the link to the directory of Node's libraries.
+    for (const file of execFileSync('find', [root, '-name', 'socket'], { encoding: 'utf8' }).split('\n').filter(Boolean)) {
+      const run = await attachRun(dirname(file));
       run?.stop(0);
       await run?.ended;
     }

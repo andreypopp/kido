@@ -32,7 +32,7 @@ function prune(directory: string): void {
 const loaded = [
   'pi-ai/dist/auth/oauth/*.js', 'pi-ai/dist/api/bedrock-converse-stream.js', 'pi-ai/dist/providers/all.js', 'pi-ai/dist/utils/{estimate,event-stream,streaming-json,transcript}.js', 'pi-tui/dist/index.js',
   `pi-coding-agent/dist/{${[
-    'cli/project-trust', 'core/auth-storage', 'core/bash-executor', 'core/cache-warmer', 'core/extensions/loader', 'core/extensions/pi-ai-extension-view', 'core/model-resolver', 'core/project-trust',
+    'cli/project-trust', 'core/auth-storage', 'core/bash-executor', 'core/cache-warmer', 'core/compaction/utils', 'core/extensions/loader', 'core/extensions/pi-ai-extension-view', 'core/model-resolver', 'core/project-trust',
     'core/prompt-templates', 'core/settings-manager', 'core/slash-commands', 'core/system-prompt', 'extensions/codemode/tool', 'extensions/index', 'extensions/mcp/config', 'extensions/mcp/resources',
     'extensions/mcp/runtime', 'extensions/mcp/tools', 'modes/interactive/theme/theme', 'utils/image-process', 'utils/open-browser',
   ].join()}}.js`,
