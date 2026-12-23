@@ -1,0 +1,29 @@
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { obj } from '@earendil-works/pi-schema';
+import { gate, prompt, sessionFixture, type FixtureReply } from '../koa-session-fixture.ts';
+
+const [dir = '', at = ''] = process.argv.slice(2);
+const exit = (): never => process.exit(9);
+const tool = (name: string, replay: 'safe' | 'unsafe') => defineTool({ name, description: name, parameters: obj({}), replay, execute: async () => { appendFileSync(join(dir, 'effects'), `${name}\n`); return exit(); } });
+const held = gate(fauxAssistantMessage('never'));
+const replies: Record<string, FixtureReply[]> = {
+  submitted: [held.reply], queued: [held.reply], request: [exit], stream: [fauxAssistantMessage('word '.repeat(2000))],
+  safe: [fauxAssistantMessage(fauxToolCall('safe', {}), { stopReason: 'toolUse' })], unsafe: [fauxAssistantMessage(fauxToolCall('unsafe', {}), { stopReason: 'toolUse' })],
+  cut: [fauxAssistantMessage(fauxToolCall('safe', {}), { stopReason: 'length' })], compaction: [fauxAssistantMessage('first'), exit],
+};
+let due = false;
+const { session, store, until } = await sessionFixture({ after() {} }, {
+  dir, replies: replies[at] ?? [], settings: { compaction: { keepRecentTokens: 1 } }, extensions: [defineExtension({ name: 'exit', tools: [tool('safe', 'safe'), tool('unsafe', 'unsafe')] })],
+  ...(at === 'stream' ? { tokensPerSecond: 200 } : {}), parts: { idleCompactionDue: async () => due },
+});
+if (at === 'unsent') store.storage.commit = async () => exit();
+if (at === 'stream') session.subscribe(event => { if (event.type === 'message_update') exit(); });
+if (at === 'cut') session.subscribe(event => { if (event.type === 'turn_end') exit(); });
+if (at === 'compaction') { await session.submit(prompt('old')); await until(event => event.type === 'agent_settled'); due = true; }
+await session.submit(prompt('p'));
+if (at === 'submitted') exit();
+if (at === 'queued') { await held.entered; await session.submit(prompt('q')); await session.submit(prompt('r', 'r', { mode: 'steer' })); exit(); }
+await new Promise(() => { setInterval(() => {}, 1000); });
