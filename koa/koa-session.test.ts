@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type AssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai';
-import { AgentDoc, CompactionEntry, CompactionTask, defineExtension, defineTool, hook, InboxDoc, ToolTask, type Extension } from '@earendil-works/pi-durable';
+import { AgentDoc, CompactionEntry, CompactionTask, defineDoc, defineExtension, defineTool, hook, InboxDoc, ToolTask, type Extension } from '@earendil-works/pi-durable';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { createSyntheticSourceInfo, ModelRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { obj, str } from '@earendil-works/pi-schema';
@@ -643,6 +643,196 @@ for (const [at, ids] of Object.entries(EXITS)) {
     if (at === 'unsafe') { assert.equal(results.length, 1); assert.doesNotMatch(results[0] ?? '', /again/); }
   });
 }
+
+const INTERRUPTS = { called: ['q followUp'], request: [], stream: [], compaction: [], compacting: ['q followUp', 'r steer'], queued: ['q followUp', 'r steer'], stopped: ['q followUp', 's followUp'], held: ['q followUp', 'r steer'] };
+const PlaceDoc = defineDoc<{ at?: string }>({ kind: 'test.place', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
+const queue = ({ queued }: Session) => queued.map(({ id, mode }) => `${id} ${mode}`);
+for (const [at, waiting] of Object.entries(INTERRUPTS)) test(`interrupt() ends the stored work of an exit, and the queue waits for the user: ${at}`, async t => {
+  const dir = await mkdtemp('/tmp/koa-session-exit-'), requests: string[][] = [];
+  let ran = 0;
+  const options = (): FixtureOptions => ({ waits: true, settings: { compaction: { keepRecentTokens: 1 } }, extensions: [tool('safe', () => { ran++; return 'again'; }, 'safe')], replies: Array.from({ length: 6 }, () => seen(requests, fauxAssistantMessage('done'))) });
+  const code = await new Promise(resolve => { execFile(process.execPath, ['--experimental-import-text', join(import.meta.dirname, 'testdata/session-exit.ts'), dir, at], error => resolve(error?.code ?? 0)); });
+  assert.equal(code, 9);
+  const one = await sessionFixture(t, { dir, ...options() }), { session, store, events, notices } = one, stored = session.running, root = await session.harness.root(BACKGROUND_CONTEXT);
+  // The file after each commit is one that an exit can leave: the first has the mark and the stored work.
+  const files: string[] = [], commit = session.harness.commit.bind(session.harness);
+  session.harness.commit = async (...args) => { const done = await commit(...args), file = join(dir, `cut-${files.length}.sqlite`); files.push(file); await copyFile(one.file, file); return done; };
+  assert.equal(await session.interrupt(async (tx, conversation) => { (await tx.doc(PlaceDoc, conversation)).at = 'new'; }), true);
+  session.harness.commit = commit;
+  session.resume();
+  await assert.rejects(session.interrupt(async () => {}), /has started/);
+  await turns();
+  const entries = await rows(store), quiet = async (of: Session) => [requests.length, ran, of.waits, of.working, of.running, queue(of), (await of.harness.inspect(BACKGROUND_CONTEXT)).tasks.length];
+  assert.deepEqual(await quiet(session), [0, 0, true, false, false, waiting, 0]);
+  assert.deepEqual([events.filter(settled), events.flatMap(event => event.type === 'queue' ? [event.inputs.length] : []), notices], [stored ? [{ type: 'agent_settled', aborted: true }] : [], [waiting.length], []]);
+  assert.deepEqual(events.flatMap(event => event.type === 'compaction_end' ? [event.aborted] : []), at === 'compacting' || at === 'compaction' ? [true] : []);
+  if (at === 'called') assert.match(entries.find(row => row.startsWith('toolResult')) ?? '', /^toolResult: Tool safe was interrupted/);
+  assert.ok(files.length);
+  for (const file of files) {
+    const cut = await sessionFixture(t, { ...options(), file });
+    cut.session.resume();
+    await turns();
+    assert.deepEqual([await quiet(cut.session), await rows(cut.store), await cut.session.harness.snapshot(PlaceDoc, root.id, BACKGROUND_CONTEXT)], [[0, 0, true, false, false, waiting, 0], entries, { at: 'new' }]);
+  }
+  // A report waits too, also over a new start. The user takes the old prompts back, and the report goes first.
+  assert.equal(await session.submit(notice('n')), 'accepted');
+  assert.equal(await session.submit(notice('n')), 'duplicate');
+  assert.equal(await session.submit(notice('now', 'now', { mode: 'steer' })), 'accepted');
+  const next = await one.reopen();
+  assert.deepEqual([queue(next.session), next.session.running], [[...waiting, 'n followUp', 'now steer'], false]);
+  assert.deepEqual((await next.session.withdraw(['p', 'q', 'r', 's'])).map(({ id }) => id), waiting.map(row => row[0]));
+  next.session.resume();
+  await turns();
+  assert.deepEqual(await quiet(next.session), [0, 0, true, false, false, ['n followUp', 'now steer'], 0]);
+  assert.equal(await next.session.submit(prompt('next')), 'accepted');
+  await next.until(event => settled(event) && !next.session.working);
+  assert.deepEqual([(await rows(next.store)).slice(entries.length), requests.length, ran, next.session.waits], [['custom: now', 'assistant: done', 'custom: n', 'assistant: done', 'user: next', 'assistant: done'], 3, 0, false]);
+  const last = await next.reopen();
+  assert.equal(last.session.waits, false);
+});
+
+for (const wake of ['a prompt', 'a literal steer', 'a message'] as const) test(`${wake} wakes an interrupted session, and the old prompts wait for withdraw()`, async t => {
+  const held = gate(fauxAssistantMessage('never')), all = { steeringMode: 'all', followUpMode: 'all' }, done = () => Array.from({ length: 6 }, () => fauxAssistantMessage('done'));
+  const one = await sessionFixture(t, { replies: [held.reply] });
+  await one.session.submit(prompt('p'));
+  await held.entered;
+  for (const input of [prompt('q'), notice('n'), prompt('r', 'r', { mode: 'steer', literal: true })]) await one.session.submit(input);
+  const next = await crash(t, one, { settings: all, waits: true, replies: done() }), { session } = next, old = ['q followUp', 'r steer'];
+  assert.equal(await session.interrupt(async () => {}), true);
+  session.resume();
+  await session.submit(notice('m'));
+  await turns();
+  assert.deepEqual([next.faux.state.callCount, queue(session), session.working], [0, ['q followUp', 'n followUp', 'r steer', 'm followUp'], false]);
+  const input = wake === 'a prompt' ? prompt('w') : wake === 'a message' ? notice('w', 'w', { wakes: true }) : prompt('w', 'w', { literal: true, mode: 'steer' });
+  assert.equal(await session.submit(input), 'accepted');
+  if (session.working) await next.until(event => settled(event) && !session.working);
+  const inputs = async (of: Store) => (await rows(of)).filter(row => /^(user|custom)/.test(row));
+  // The interrupted run and one more: none is spent on an old prompt. The notice that waits first is alone, and a steer goes before the others.
+  assert.deepEqual([next.faux.state.callCount, next.events.filter(({ type }) => type === 'agent_start').length], [wake === 'a literal steer' ? 3 : 2, 2]);
+  const first = ['user: p', 'custom: n', 'custom: m', wake === 'a message' ? 'custom: w' : 'user: w'];
+  assert.deepEqual([(await inputs(next.store)).toSorted(), queue(session), session.waits, session.working, session.running], [first.toSorted(), old, true, false, false]);
+  // A run that fails, a stop, text and a compaction leave them too.
+  next.faux.setResponses([fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'bad' }), ...done()]);
+  let from = next.events.length;
+  await session.submit(prompt('fails'));
+  await next.until(settled, from);
+  await session.append('koa.note', null, 'text');
+  await session.abort();
+  await session.compact().catch(() => {});
+  await turns();
+  assert.deepEqual([queue(session), session.working, session.running], [old, false, false]);
+  const again = await next.reopen('quit'), calls = again.faux.state.callCount;
+  again.session.resume();
+  await turns();
+  assert.deepEqual([again.faux.state.callCount, queue(again.session), again.session.waits, again.session.working], [calls, old, true, false]);
+  from = again.events.length;
+  await again.session.submit(prompt('x'));
+  await again.until(settled, from);
+  assert.deepEqual([(await inputs(again.store)).slice(-1), queue(again.session)], [['user: x'], old]);
+  from = again.events.length;
+  assert.deepEqual((await again.session.withdraw(['q', 'r'])).map(({ id, mode }) => `${id} ${mode}`), old);
+  assert.deepEqual([again.session.waits, again.events.slice(from).filter(({ type }) => type === 'queue')], [false, [{ type: 'queue', inputs: [] }]]);
+  assert.equal((await again.reopen()).session.waits, false);
+});
+
+test('an interrupted session stores, compacts and takes text without a run', async t => {
+  const one = await twoAnswers(t, { settings: { compaction: { keepRecentTokens: 1 } } }), summary = gate(fauxAssistantMessage('never'));
+  one.faux.setResponses([summary.reply]);
+  void one.session.compact().catch(() => {});
+  await summary.entered;
+  // A compaction without a run is work to stop.
+  const next = await crash(t, one, { settings: { compaction: { keepRecentTokens: 1 } }, waits: true, replies: [fauxAssistantMessage('the summary'), fauxAssistantMessage('done')] }), { session } = next;
+  assert.equal(await session.interrupt(async () => {}), true);
+  await session.submit(notice('n'));
+  session.resume();
+  const command = { id: 'c', role: 'bashExecution' as const, command: 'ls', output: 'files', exitCode: 0, cancelled: false, truncated: false, timestamp: 1 }, entry = await session.recordCommand(command);
+  assert.equal(await session.recordCommand(command), entry);
+  await session.append('koa.note', null, 'text');
+  await session.append('koa.data', 1);
+  await session.setName('name');
+  await session.compact();
+  await turns();
+  assert.deepEqual([next.faux.state.callCount, session.waits, session.working, queue(session)], [1, true, false, ['n followUp']]);
+  await session.submit(prompt('next'));
+  await next.until(event => settled(event) && !session.working);
+  assert.deepEqual((await rows(next.store)).filter(row => row === 'custom: n' || row === 'user: next'), ['custom: n', 'user: next']);
+});
+
+test('interrupt() with nothing to stop writes only its edit, and an edit that fails writes nothing', async t => {
+  const held = gate(fauxAssistantMessage('never')), one = await sessionFixture(t, { waits: true }), root = await one.session.harness.root(BACKGROUND_CONTEXT), place = (of: typeof one) => of.session.harness.snapshot(PlaceDoc, root.id, BACKGROUND_CONTEXT);
+  assert.equal(await one.session.interrupt(async (tx, conversation) => { (await tx.doc(PlaceDoc, conversation)).at = 'new'; }), false);
+  assert.deepEqual([await place(one), one.session.waits, await rows(one.store), one.events, (await one.session.harness.inspect(BACKGROUND_CONTEXT)).scheduling], [{ at: 'new' }, false, [], [], 'paused']);
+  one.session.resume();
+  one.faux.setResponses([held.reply]);
+  await one.session.submit(prompt('p'));
+  await held.entered;
+  const next = await crash(t, one, { waits: true, replies: [fauxAssistantMessage('done')] });
+  await assert.rejects(next.session.interrupt(async (tx, conversation) => { (await tx.doc(PlaceDoc, conversation)).at = 'bad'; throw Error('no place'); }), /no place/);
+  assert.deepEqual([await place(next), next.session.waits, next.session.running], [{ at: 'new' }, false, true]);
+  next.session.resume();
+  await next.until(settled);
+  assert.equal((await rows(next.store)).at(-1), 'assistant: done');
+});
+
+test('interrupt() ends the call of a script', async t => {
+  const started = signalled(), settings = { defaultTools: ['codemode'] };
+  let ran = 0;
+  const one = await sessionFixture(t, {
+    settings, extensions: [tool('safe', (_text, signal) => { ran++; started.resolve(); return new Promise((_resolve, reject) => { signal?.addEventListener('abort', () => reject(Error('cut'))); }); }, 'safe')],
+    replies: [fauxAssistantMessage(fauxToolCall('codemode', { code: 'return await tools.safe({ text: "x" });' }), { stopReason: 'toolUse' })],
+  });
+  await one.session.submit(prompt('p'));
+  await started.promise;
+  const next = await crash(t, one, { settings, waits: true, extensions: [tool('safe', () => { ran++; return 'again'; }, 'safe')] });
+  assert.equal(await next.session.interrupt(async () => {}), true);
+  next.session.resume();
+  await turns();
+  assert.deepEqual([ran, next.faux.state.callCount, next.session.working], [1, 0, false]);
+  assert.match((await rows(next.store)).find(row => row.startsWith('toolResult')) ?? '', /was interrupted/);
+  // The queue is empty.
+  const from = next.events.length;
+  next.faux.setResponses([fauxAssistantMessage('done')]);
+  await next.session.submit(prompt('q'));
+  await next.until(settled, from);
+  assert.deepEqual([(await rows(next.store)).slice(-2), next.session.waits], [['user: q', 'assistant: done'], false]);
+});
+
+for (const how of ['throws', 'throws in a script'] as const) for (const end of ['reload', 'a released drain', 'a stop'] as const) test(`a safe tool that ${how} while its host closes: ${end}`, async t => {
+  const nested = how === 'throws in a script', settings = nested ? { defaultTools: ['codemode'] } : {}, started = signalled(), release = signalled(), failed = signalled();
+  let runs = 0;
+  const own = defineExtension({ name: 'own', tools: [defineTool({ name: 'own', description: 'own', parameters: obj({}), replay: 'safe', execute: async () => {
+    if (++runs > 1) return { output: [{ type: 'text', text: 'good' }] };
+    started.resolve();
+    await release.promise;
+    setImmediate(failed.resolve);
+    throw Error('koa is stopping');
+  } })] });
+  // The harness stays open until the failure had its time to settle.
+  const plugins: FixtureOptions['plugins'] = { memory: async () => ({ extensions: [], commands: [], shutdown: async () => { release.resolve(); await failed.promise; await turns(); } }) };
+  const { session, store, until, reopen } = await sessionFixture(t, { settings, extensions: [own], plugins, replies: [fauxAssistantMessage(nested ? fauxToolCall('codemode', { code: 'return await tools.own({});' }) : fauxToolCall('own', {}), { stopReason: 'toolUse' }), fauxAssistantMessage('done'), fauxAssistantMessage('done')] });
+  const results = async (of: Store) => (await rows(of)).filter(row => row.startsWith('toolResult'));
+  await session.submit(prompt('p'));
+  await started.promise;
+  const drain = session.drain();
+  await drain.safe;
+  if (end === 'reload') {
+    const next = await reopen();
+    await next.until(settled);
+    const [result, ...more] = await results(next.store);
+    assert.match(result ?? '', /good/);
+    assert.deepEqual([more, runs], [[], 2]);
+    return;
+  }
+  release.resolve();
+  await failed.promise;
+  await turns();
+  assert.deepEqual([await results(store), drain.holds()], [[], []]);
+  if (end === 'a stop') { await session.close('stop'); assert.equal((await results((await reopen()).store)).length, 1); return; }
+  drain.release();
+  await until(settled);
+  assert.match((await results(store)).join(), /koa is stopping/);
+  assert.equal(runs, 1);
+});
 
 // away: the command ends while no process is there. unstored: the exit comes after its end and before its result is stored.
 for (const at of ['away', 'unstored']) test(`a command of bash runs once and gives its output after an exit: ${at}`, async t => {

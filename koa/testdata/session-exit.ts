@@ -8,9 +8,9 @@ import { gate, prompt, sessionFixture, type FixtureReply } from '../koa-session-
 const [dir = '', at = ''] = process.argv.slice(2);
 const exit = (): never => process.exit(9);
 const tool = (name: string, replay: 'safe' | 'unsafe') => defineTool({ name, description: name, parameters: obj({}), replay, execute: async () => { appendFileSync(join(dir, 'effects'), `${name}\n`); return exit(); } });
-const held = gate(fauxAssistantMessage('never'));
+const held = gate(fauxAssistantMessage('never')), calls = gate(fauxAssistantMessage(fauxToolCall('safe', {}), { stopReason: 'toolUse' }));
 const replies: Record<string, FixtureReply[]> = {
-  submitted: [held.reply], queued: [held.reply], stopped: [held.reply, held.reply], held: [held.reply], steered: [held.reply, held.reply], compacting: [fauxAssistantMessage(fauxToolCall('read', { path: 'a.txt' }), { stopReason: 'toolUse' }), fauxAssistantMessage('first'), held.reply, exit], request: [exit], stream: [fauxAssistantMessage('word '.repeat(2000))],
+  called: [calls.reply], submitted: [held.reply], queued: [held.reply], stopped: [held.reply, held.reply], held: [held.reply], steered: [held.reply, held.reply], compacting: [fauxAssistantMessage(fauxToolCall('read', { path: 'a.txt' }), { stopReason: 'toolUse' }), fauxAssistantMessage('first'), held.reply, exit], request: [exit], stream: [fauxAssistantMessage('word '.repeat(2000))],
   safe: [fauxAssistantMessage(fauxToolCall('safe', {}), { stopReason: 'toolUse' })], unsafe: [fauxAssistantMessage(fauxToolCall('unsafe', {}), { stopReason: 'toolUse' })],
   cut: [fauxAssistantMessage(fauxToolCall('safe', {}), { stopReason: 'length' })], compaction: [fauxAssistantMessage('first'), exit], summary: [fauxAssistantMessage('first'), exit],
   uncompacted: [fauxAssistantMessage('first'), fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'no summary' })],
@@ -27,6 +27,7 @@ if (at === 'uncompacted') session.subscribe(event => { if (event.type === 'compa
 if (['compaction', 'summary', 'uncompacted', 'compacting'].includes(at)) { await session.submit(prompt('old')); await until(event => event.type === 'agent_settled'); due = at !== 'compacting'; }
 await session.submit(prompt('p'));
 if (at === 'submitted') exit();
+if (at === 'called') { await calls.entered; await session.submit(prompt('q')); calls.open(); }
 if (at === 'queued') { await held.entered; await session.submit(prompt('q')); await session.submit(prompt('r', 'r', { mode: 'steer' })); exit(); }
 const exitAfter = (text: string) => {
   const { storage } = store, commit = storage.commit.bind(storage);

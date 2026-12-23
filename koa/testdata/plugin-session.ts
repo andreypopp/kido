@@ -89,7 +89,7 @@ export async function openTestSession(plan: {
   };
   const write = async (entry: EntryDraft) => Number((await (await conversation.submit({ type: 'write', entry }, context)).wait(context)).entry);
   session = {
-    store,
+    store, waits: false, interrupt: async () => false,
     harness, models: plan.plugins.models, levels: [], commands: [...bound.commands, ...memory?.commands ?? []], prompts: plan.prompts ?? [], skills: plan.skills ?? [], queued: [], thinking: 'off',
     get tools(): SessionTool[] { return [CodingTools, ...bound.extensions].flatMap(({ tools }) => tools ?? []).map(({ name, description, parameters }) => ({ name, description, parameters: isRecord(parameters) ? JSON.parse(JSON.stringify(parameters)) : {}, active: !inactive.has(name) })); },
     async setActiveTools(names) { inactive.clear(); for (const { name } of session.tools) if (!names.includes(name)) inactive.add(name); },

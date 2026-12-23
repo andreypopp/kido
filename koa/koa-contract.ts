@@ -2,7 +2,7 @@ import type { SessionEntry, BuildSystemPromptOptions, SessionBeforeForkEvent, Se
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { ImageContent, TextContent, Model, Api } from '@earendil-works/pi-ai';
-import type { EntryRecord, Extension, Harness, JsonObject, Storage } from '@earendil-works/pi-durable';
+import type { ConversationId, EntryRecord, Extension, Harness, JsonObject, Storage, Tx } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { AgentEnd, AgentRef, JobEnd } from './records.ts';
@@ -68,7 +68,7 @@ export type AttachRun = (dir: string) => Promise<Run | undefined>;
 
 // One agent: koa/koa-session.ts
 export type Input = { id: string; mode: 'prompt' | 'steer' | 'followUp'; topic?: string; line?: string; sendId?: string }   // with a sendId, id is the same
-  & ({ type: 'user'; text: string; images: ImageContent[]; attachments?: JsonValue; modelText?: string; literal?: true } | { type: 'custom' } & PluginMessage);   // text: as typed. modelText: for the model, when it differs. literal: no template, no skill
+  & ({ type: 'user'; text: string; images: ImageContent[]; attachments?: JsonValue; modelText?: string; literal?: true } | { type: 'custom'; wakes?: true } & PluginMessage);   // text: as typed. modelText: for the model, when it differs. wakes: ends the wait after interrupt(), as a user's input does. literal: no template, no skill
 export type Edit = { type: string; data: JsonValue };
 export type SessionEvent = { type: 'entry'; entry: StoredEntry; live?: AgentMessage }   // live: the object that its message_end had
   | { type: 'queue'; inputs: readonly Input[] } | { type: 'failed'; message: string }
@@ -102,6 +102,8 @@ export type Session = {
   compact(instructions?: string): Promise<void>;
   usage(): Promise<Usage>;
   counts(): Promise<{ user: number; assistant: number; toolCalls: number; toolResults: number; total: number }>;   // of the messages, for /session; the first call reads the whole session
+  interrupt(edit: (tx: Tx, conversation: ConversationId) => Promise<void>): Promise<boolean>;   // before resume(): the stored work ends as interrupted, and nothing starts until a new input of the user or one with `wakes`, also in the next process. The user's inputs in the queue wait for withdraw(). edit is in the first commit. false: there was nothing to stop
+  readonly waits: boolean;                              // interrupt() still holds the session or old inputs; changes with a 'queue' event
   resume(): void;                                       // starts the work that the open found: call it when all agents of the tree are open
   drain(): Drain;
   close(reason: CloseReason): Promise<void>;            // abort (not for reload, lost), Memory.shutdown(), Harness.close(), Bound.shutdown()

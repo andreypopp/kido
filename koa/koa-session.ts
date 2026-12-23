@@ -87,6 +87,9 @@ const entriesOf = (values: readonly unknown[]): EntryRecord[] => values.filter(i
 const SwitchedDoc = defineDoc<Switched>({ kind: 'koa.switched-tools', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
 // The input that found the session idle for long: a compaction comes before its answer. `old` is a failure from before.
 const IdleDoc = defineDoc<{ input?: string; old?: TaskId }>({ kind: 'koa.idle', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
+// After interrupt(). quiet: nothing starts until an input wakes the session, and an open ends the stored work first. kept: the old prompts of the user, which only withdraw() takes from the queue.
+type Waiting = { quiet?: true; kept?: number[] };
+const WaitingDoc = defineDoc<Waiting>({ kind: 'koa.waiting', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
 // The model that the user chose, while the session uses another one because it is missing.
 const WantedDoc = defineDoc<{ model?: ModelRef; thinkingLevel?: string }>({ kind: 'koa.wanted-model', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({}), checkpointWhen: () => true });
 type Idle = { input?: string; old?: TaskId };
@@ -124,17 +127,19 @@ function lostToCompaction(view: ConversationView, { input, old }: Idle): string 
 const HELD = 'held';
 const isHeld = ({ mode }: { mode: string }): boolean => mode === HELD;
 const modeOf = (item: Exclude<InboxItem, { mode: 'write' }>): 'steer' | 'followUp' => 'real' in item ? item.real === 'steer' ? 'steer' : 'followUp' : item.mode;
-function hold(items: InboxItem[], waits: (mode: 'steer' | 'followUp', item: InboxItem) => boolean): void {
+// The queued inputs, without the ones that only withdraw() takes.
+const canStart = (items: readonly InboxItem[], { kept = [] }: Waiting) => items.flatMap(item => item.mode === 'write' || kept.includes(item.id) ? [] : [item]);
+function hold(items: InboxItem[], { kept = [] }: Waiting, waits: (mode: 'steer' | 'followUp', item: InboxItem) => boolean): void {
   for (const item of items) if (item.mode !== 'write') {
-    const real = modeOf(item), held = waits(real, item);
+    const real = modeOf(item), held = kept.includes(item.id) || waits(real, item);
     if (held === isHeld(item)) continue;
     Object.assign(item, held ? { mode: HELD, real } : { mode: real });
     if (!held) Reflect.deleteProperty(item, 'real');
   }
 }
-function holdBehindSteer(items: InboxItem[]): void {
-  const steered = items.some(item => item.mode !== 'write' && modeOf(item) === 'steer');
-  hold(items, mode => steered && mode === 'followUp');
+function holdBehindSteer(items: InboxItem[], pause: Waiting): void {
+  const steered = canStart(items, pause).some(item => modeOf(item) === 'steer');
+  hold(items, pause, mode => steered && mode === 'followUp');
 }
 
 export function inputOf(item: InboxItem): Input | undefined {
@@ -150,7 +155,7 @@ export function inputOf(item: InboxItem): Input | undefined {
 function createGates(compacts: (task: number) => void) {
   const drains = new Set<() => void>(), held = new Map<number, number | undefined>(), tools = new Map<number, { name: string; safe: boolean }>(), signals = new Map<number, AbortSignal>();
   const starting = Promise.withResolvers<void>();
-  let opened = Promise.withResolvers<void>(), graph: TaskGraph = { tasks: {} }, ended = false, started = false;
+  let opened = Promise.withResolvers<void>(), graph: TaskGraph = { tasks: {} }, ended = false, started = false, moved = false;
   const holds = () => {
     if (!started) return [];
     const safe = new Set(held.keys());
@@ -184,7 +189,10 @@ function createGates(compacts: (task: number) => void) {
         if (abortSignal) signals.set(api.taskId, abortSignal);
         await pass(api.taskId, call.parent?.taskId, abortSignal);
         return undefined;
-      } }),
+      },
+      // Only interrupt() and a stop end a call before start().
+      afterTool: async (call, result) => started || !result.diagnostics?.some(({ code }) => code === 'aborted') ? undefined
+        : { ...result, diagnostics: [{ severity: 'error', code: 'interrupted', message: `Tool ${call.name} was interrupted when koa stopped, and it did not go on. It may have run in part.` }] } }),
       hook(CompactionTask, { beforeCompact: async (_compaction, api, { abortSignal }) => { compacts(api.taskId); await begun(abortSignal); return undefined; } }),
     ] }),
     // Durable asks no hook before the request of a compaction that it continues, or before it polls for an answer.
@@ -207,7 +215,10 @@ function createGates(compacts: (task: number) => void) {
         tools.set(api.taskId, { name: tool.name, safe: tool.replay === 'safe' });
         if (context.abortSignal) signals.set(api.taskId, context.abortSignal);
         await begun(context.abortSignal);
-        return tool.execute(args, api, context);
+        if (tool.replay !== 'safe') return tool.execute(args, api, context);
+        // A failure can come from the host that closes for a move. The next host runs the call again, so it must not settle here.
+        const moving = () => wait(context.abortSignal, () => moved || drains.size > 0, () => opened.promise);
+        try { return await tool.execute(args, api, context); } catch (error) { await moving(); throw error; }
       },
     })) },
     show(next: TaskGraph) {
@@ -227,7 +238,7 @@ function createGates(compacts: (task: number) => void) {
         opened = Promise.withResolvers();
       } };
     },
-    close(aborts: boolean) { ended = true; if (!aborts) for (const signal of signals.values()) closed.add(signal); check(); },
+    close(aborts: boolean) { ended = true; moved = !aborts; opened.resolve(); opened = Promise.withResolvers(); if (!aborts) for (const signal of signals.values()) closed.add(signal); check(); },
   };
 }
 
@@ -265,7 +276,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
   const gates = createGates(task => { compacting.add(task); });
   const listeners = new Set<(event: SessionEvent) => void>();
   const live = liveEvents(sessionEntry, task => compacting.has(task));
-  let closing: Promise<void> | undefined, idle: Idle = {}, latest: ConversationView | undefined, over = false, ready = false, stopped = false, withheld = false, recovering: TaskId | undefined, resumed = false, ending = false;
+  let closing: Promise<void> | undefined, pause: Waiting = {}, shownPause: Waiting = {}, idle: Idle = {}, latest: ConversationView | undefined, over = false, ready = false, stopped = false, withheld = false, recovering: TaskId | undefined, resumed = false, ending = false;
   const arriving = new Set<{ id: string }>(), waits = new Set<(error: unknown) => void>();
   // A plugin or a write can wait for ever; the close ends the call.
   const untilClosed = <T>(work: Promise<T>) => new Promise<T>((done, failed) => {
@@ -319,8 +330,8 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const tools = agentTools({ cwd: facts.cwd, settings, images: await (images ??= createNodePhotonImages()), routed: plan.routed });
     // The last steer is in this request, so the follow-ups come after its answer.
     const followUps = defineExtension({ name: 'koa.queue', hooks: [hook(GenerationTask, { beforeRequest: async (_request, api, at) => {
-      if (!(await api.snapshot(InboxDoc, api.conversationId, at))?.items.some(isHeld)) return undefined;
-      await harness.commit(async tx => { holdBehindSteer((await tx.doc(InboxDoc, api.conversationId)).items); }, context);
+      if (!canStart((await api.snapshot(InboxDoc, api.conversationId, at))?.items ?? [], pause).some(isHeld)) return undefined;
+      await harness.commit(async tx => { holdBehindSteer((await tx.doc(InboxDoc, api.conversationId)).items, pause); }, context);
       return undefined;
     } })] });
     for (const extension of [cutAnswers(message => ui.notify(message, 'warning')), gates.extension, followUps, prompt.extension, ...tools, ...plan.extensions, ...installed.flatMap(source => source.extensions), ...memory?.extensions ?? []]) install(gates.watch(extension));
@@ -373,7 +384,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     if (!root) throw Error(`The session has no conversation ${self}`);
     open.root = root;
 
-    type Held = { newest: number; view: ConversationView; added: EntryRecord[] };
+    type Held = { newest: number; view: ConversationView; added: EntryRecord[]; pause: Waiting };
     const held: Held[] = [];
     let indexed = 0, received = 0, shown = 0, begun = false, current: ConversationView;
     const deliver = (events: readonly SessionEvent[]) => {
@@ -384,6 +395,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         emit(event.type === 'entry' && event.entry.type === 'session_info' ? [event, { type: 'session_info_changed', name: event.entry.name }] : [event]);
       }
     };
+    const waits = () => shownPause.quiet === true || !!shownPause.kept?.length;
     const waiting: { at: number; done(): void; failed(error: unknown): void }[] = [];
     const begin = () => {
       if (begun) return;
@@ -404,7 +416,9 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         if (begun) deliver(live.advance(current, next.added));
         ending = false;
         if (thinking() !== level) emit([{ type: 'thinking_level_changed', level: thinking() }]);
-        if (before.docs[InboxDoc.definition.kind] !== current.docs[InboxDoc.definition.kind] && order(before) !== order(current)) emit([{ type: 'queue', inputs: queued() }]);
+        const waited = waits();
+        shownPause = next.pause;
+        if (waited !== waits() || before.docs[InboxDoc.definition.kind] !== current.docs[InboxDoc.definition.kind] && order(before) !== order(current)) emit([{ type: 'queue', inputs: queued() }]);
       }
       while (waiting[0] && waiting[0].at <= shown) waiting.shift()?.done();
     };
@@ -432,14 +446,17 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       const state = liveOf(view);
       if (state.generation?.retry || state.run?.taskId !== recovering) recovering = undefined;
     };
+    const show = (view: ConversationView, added: EntryRecord[]) => {
+      held.push({ newest: newest(view), view, added, pause });
+      received++;
+      queueMicrotask(flush);
+    };
     const observation = await harness.observeConversation(root.id, {
       advance(call) { if (call.kind === 'value') {
         latest = call.value;
         recovered(latest);
         // The window of the view can be smaller than one commit.
-        held.push({ newest: newest(latest), view: latest, added: call.ops.flatMap(op => op[0] === 'p' && op[1].length === 1 && op[1][0] === 'entries' ? entriesOf(op[4]) : []) });
-        received++;
-        queueMicrotask(flush);
+        show(latest, call.ops.flatMap(op => op[0] === 'p' && op[1].length === 1 && op[1][0] === 'entries' ? entriesOf(op[4]) : []));
       } },
       end() { queueMicrotask(release); },
     }, context);
@@ -452,6 +469,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       else await harness.commit(async tx => { const kept = await tx.doc(SwitchedDoc, root.id); delete kept.off; delete kept.on; }, context);
     }
     detach.push(await warm.follow(harness, root.id));
+    pause = shownPause = { ...await harness.snapshot(WaitingDoc, root.id, context) };
     ready = true;
     const graph = await harness.observeTaskGraph({ advance(call) { if (call.kind === 'value') gates.show(call.value); }, end() {} }, context);
     gates.show(graph.value);
@@ -475,7 +493,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     };
 
     // Durable ends a failed run past the inputs that are held.
-    const goesOn = () => !stopped && !closing && (lostToCompaction(current, idle) !== undefined || resumed && !doc.live().run && doc.inbox().some(isHeld));
+    const goesOn = () => !pause.quiet && !stopped && !closing && (lostToCompaction(current, idle) !== undefined || resumed && !doc.live().run && canStart(doc.inbox(), pause).some(isHeld));
     // The model that the plugins know.
     let told: Model<Api> | undefined;
     const tellModel = (next: Model<Api>) => {
@@ -515,16 +533,33 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await settled();
     };
     open.settle = settle;
-    const inputsWait = async (tx: Tx) => !closing && !(await tx.doc(LiveDoc, root.id)).run && (await tx.doc(InboxDoc, root.id)).items.some(item => item.mode !== 'write');
+    const setPause = async (tx: Tx, { quiet, kept = [] }: Waiting) => {
+      const stored = await tx.doc(WaitingDoc, root.id);
+      delete stored.quiet; delete stored.kept;
+      pause = { ...(quiet ? { quiet } : {}), ...(kept.length ? { kept: [...kept] } : {}) };
+      Object.assign(stored, pause);
+    };
+    const wake = async (tx: Tx) => { if (pause.quiet) await setPause(tx, { kept: pause.kept }); };
+    // The scheduler is paused at an open, so no task starts before all have the mark of the abort.
+    const endStored = async () => {
+      const { tasks } = await harness.inspect(context);
+      if (!tasks.length) return;
+      stopped = true;
+      for (const { record } of tasks) await harness.abortTask(record.id, context);
+      await root.abort(context, { background: true });
+      await settle();
+    };
+    const inputsWait = async (tx: Tx) => !closing && !(await tx.doc(LiveDoc, root.id)).run && canStart((await tx.doc(InboxDoc, root.id)).items, pause).length > 0;
     // An idle agent goes on without a compaction that failed, or with one input of its queue. The others follow by the user's modes.
-    const pump = async () => {
+    const pump = async (wakes = false) => {
       await settle();
       await harness.commit(async tx => {
+        if (wakes) await wake(tx); else if (pause.quiet) return;
         const { items } = await tx.doc(InboxDoc, root.id), lost = goesOn() ? lostToCompaction(current, idle) : undefined;
-        const inputs = items.flatMap(item => item.mode === 'write' ? [] : [{ id: item.id, mode: modeOf(item) }]);
+        const inputs = canStart(items, pause).map(item => ({ id: item.id, mode: modeOf(item) }));
         const first = lost === undefined ? inputs.find(({ mode }) => mode === 'steer') ?? inputs[0] : undefined;
         if (closing || lost === undefined && !first || (await tx.doc(LiveDoc, root.id)).run) return;
-        hold(items, (_mode, { id }) => id !== first?.id);
+        hold(items, pause, (_mode, { id }) => id !== first?.id);
         await root.admit(tx, { type: 'continue' });
         stopped = false;
         if (lost === undefined) return;
@@ -552,6 +587,13 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       const submission = { type: 'write' as const, entry: draft, ...(requestId === undefined ? {} : { requestId }) };
       // The next step of a run comes only after resume(), and that can wait for this write.
       const admit = () => harness.commit(async tx => {
+        if (pause.quiet) {
+          const known = requestId === undefined ? undefined : await tx.submissionByRequest(root.id, requestId);
+          if (known) return known.id;
+          const { id } = await tx.createSubmission({ conversationId: root.id, ...(requestId === undefined ? {} : { requestId }), type: 'write', status: 'queued' });
+          tx.placeSubmission(id, (await tx.appendEntry(root.id, draft)).id);
+          return id;
+        }
         if (draft.model && await inputsWait(tx)) return undefined;
         const id = await root.admit(tx, submission);
         if (resumed) return id;
@@ -648,7 +690,15 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         const due = !doc.live().run && await parts.idleCompactionDue({ now: at, ...await measure(), settings, store });
         const add = () => harness.commit(async tx => {
           if (await tx.submissionByRequest(root.id, input.id)) return false;
+          const mode = input.mode === 'steer' ? 'steer' as const : 'followUp' as const;
+          if (pause.quiet && input.type === 'custom' && !input.wakes) {
+            const { id } = await tx.createSubmission({ conversationId: root.id, requestId: input.id, type: 'input', status: 'queued' }), { items } = await tx.doc(InboxDoc, root.id);
+            items.push({ id, mode, content, entry, onAbort: 'keep' });
+            holdBehindSteer(items, pause);
+            return true;
+          }
           if (await inputsWait(tx)) return undefined;
+          await wake(tx);
           const { run, compactionFailure } = await tx.doc(LiveDoc, root.id);
           if (!run && (due || idle.input !== undefined)) {
             const stored = await tx.doc(IdleDoc, root.id), next = due ? { input: input.id, ...(compactionFailure ? { old: compactionFailure.taskId } : {}) } : {};
@@ -656,15 +706,15 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
             Object.assign(stored, next);
             idle = next;
           }
-          const id = await root.admit(tx, { type: 'input', requestId: input.id, content, entry, whenBusy: input.mode === 'steer' ? 'steer' : 'followUp', onAbort: 'keep' });
+          const id = await root.admit(tx, { type: 'input', requestId: input.id, content, entry, whenBusy: mode, onAbort: 'keep' });
           // They belong to a prompt that starts its run.
           if (!run && !(await tx.doc(InboxDoc, root.id)).items.some(item => item.id === id)) for (const message of beside) await tx.appendEntry(root.id, messageDraft(message, at));
-          holdBehindSteer((await tx.doc(InboxDoc, root.id)).items);
+          holdBehindSteer((await tx.doc(InboxDoc, root.id)).items, pause);
           stopped = false;
           return true;
         }, context);
         let added = await add();
-        for (; added === undefined; added = await add()) await pump();
+        for (; added === undefined; added = await add()) await pump(true);
         if (!added) return 'duplicate' as const;
         await settled();
         return 'accepted' as const;
@@ -695,8 +745,9 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       get skills() { return files.skills; },
       get running() { return running(); },
       // From the answer of the plugins to a prompt, over the time that its entry is held for the index, to agent_settled.
-      get working() { return running() || arriving.size > 0 || doc.inbox().some(item => item.mode !== 'write'); },
+      get working() { return running() || arriving.size > 0 || !shownPause.quiet && canStart(doc.inbox(), shownPause).length > 0; },
       get queued() { return queued(); },
+      get waits() { return waits(); },
       get model() { return model(); },
       get thinking() { return thinking(); },
       get levels() { const at = model(); return at ? getSupportedThinkingLevels(at) : [...THINKING]; },
@@ -725,9 +776,28 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
             tx.settleSubmission(item.id, { status: 'unanswered', reason: 'aborted' });
             doc.items.splice(doc.items.findIndex(({ id }) => id === item.id), 1);
           }
-          holdBehindSteer(doc.items);
+          if (pause.kept) await setPause(tx, { ...pause, kept: pause.kept.filter(id => doc.items.some(item => item.id === id)) });
+          holdBehindSteer(doc.items, pause);
           return found;
         }, context);
+        await settled();
+        return found;
+      },
+      async interrupt(edit) {
+        if (resumed) throw Error('The session has started');
+        const { tasks } = await harness.inspect(context);
+        const found = await harness.commit(async tx => {
+          await edit(tx, root.id);
+          const { items } = await tx.doc(InboxDoc, root.id);
+          if (!tasks.length && !items.some(item => item.mode !== 'write')) return false;
+          await setPause(tx, { quiet: true, kept: items.flatMap(item => inputOf(item)?.type === 'user' ? [item.id] : []) });
+          holdBehindSteer(items, pause);
+          const stored = await tx.doc(IdleDoc, root.id);
+          delete stored.input; delete stored.old;
+          idle = {};
+          return true;
+        }, context);
+        if (found) { show(latest ?? current, []); await endStored(); }
         await settled();
         return found;
       },
@@ -768,7 +838,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         if (run) { stopped = true; await harness.abortTask(run.taskId, context); await root.waitForIdle(context); await settle(); }
         try {
           // Durable starts a run with the queue when it stores the summary.
-          await harness.commit(async tx => { if (!(await tx.doc(LiveDoc, root.id)).run) hold((await tx.doc(InboxDoc, root.id)).items, () => true); }, context);
+          await harness.commit(async tx => { if (!(await tx.doc(LiveDoc, root.id)).run) hold((await tx.doc(InboxDoc, root.id)).items, pause, () => true); }, context);
           const task = await root.compact(instructions, context), { outcome } = (await harness.waitForTask(task, context)).state;
           if (outcome.status === 'aborted') throw Error('Compaction cancelled');
           if (outcome.status === 'orphaned') throw Error(outcome.reason);
@@ -818,6 +888,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     };
     const chosen = await choose(false);
     told = model();
+    if (pause.quiet) await endStored();
     await plugin.start(plan.reason);
     if (!chosen) await choose(true);
     const added = await plugin.resources(plan.reason === 'reload' ? 'reload' : 'startup');
