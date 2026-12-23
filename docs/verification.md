@@ -66,7 +66,7 @@ binary message and exec readers of `ko_wire`, `ko_server`'s
 the macros.
 
 `scripts/lint.sh` holds the repository's own checks. Those that
-enforce a rule of AGENTS.md:
+enforce a rule of code-rules.md or AGENTS.md:
 
 - `scripts/crates.txt` lists every package of `Cargo.lock`, and lint
   compares the two.

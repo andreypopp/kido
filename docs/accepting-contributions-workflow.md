@@ -18,10 +18,10 @@ They can run in parallel.
 2. Assign the review to Fable (`claude-bridge/claude-fable-5-2`).
    Ask the reviewer to check correctness, style and functionality.
    Ask the reviewer to check the PR against the project values in
-   AGENTS.md's "Code rules".
+   docs/code-rules.md.
    Ask the reviewer to check that the PR follows the existing code
-   standards: the AGENTS.md "Rust" conventions, and the naming, idiom
-   and layout of the code around the change.
+   standards: the "Rust" conventions of docs/code-rules.md, and the
+   naming, idiom and layout of the code around the change.
    Ask the reviewer to check each added comment against the "No comments
    unless absolutely necessary" rule.
    Each comment that the rule does not keep is a finding.
