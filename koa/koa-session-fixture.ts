@@ -5,6 +5,7 @@ import { createFauxCore, type AssistantMessage, type FauxModelDefinition, type F
 import { ModelRuntime, SettingsManager, type SessionStartEvent } from '@earendil-works/pi-coding-agent';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { Extension } from '@earendil-works/pi-durable';
+import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import type { Bound, CloseReason, Input, OpenSession, Plugins, SessionEvent } from './koa-contract.ts';
 import { findInitialModel } from './node_modules/@earendil-works/pi-coding-agent/dist/core/model-resolver.js';
 import { processImage } from './node_modules/@earendil-works/pi-coding-agent/dist/utils/image-process.js';
@@ -13,7 +14,7 @@ import { openStore } from './koa-store.ts';
 
 export type FixtureReply = AssistantMessage | FauxResponseFactory;
 export type FixtureOptions = {
-  replies?: FixtureReply[]; dir?: string; file?: string; extensions?: Extension[]; plugins?: Partial<Plugins>; root?: boolean; settings?: object; models?: FauxModelDefinition[]; tokensPerSecond?: number; plan?: Partial<Parameters<OpenSession>[0]>; parts?: Partial<SessionParts>;
+  replies?: FixtureReply[]; dir?: string; file?: string; extensions?: Extension[]; plugins?: Partial<Plugins>; root?: boolean; settings?: object; models?: FauxModelDefinition[]; tokensPerSecond?: number; waits?: boolean; plan?: Partial<Parameters<OpenSession>[0]>; parts?: Partial<SessionParts>;
 };
 
 // A reply that waits until the test opens it. An abort ends the wait.
@@ -29,7 +30,7 @@ export function gate(reply: AssistantMessage) {
 }
 
 export const bare = (): Bound => ({
-  extensions: [], commands: [], onExtension: () => () => {}, start: async () => {}, shutdown: async () => {}, input: async () => ({ action: 'continue' }), userBash: async () => undefined,
+  extensions: [], commands: [], onExtension: () => () => {}, start: async () => {}, shutdown: async () => {}, input: async () => ({ action: 'continue' }), userBash: async () => undefined, cacheWarming: async ({ action }) => action,
 });
 
 export const noPlugins = (models: ModelRuntime): Plugins => ({
@@ -55,16 +56,16 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
     const store = await openStore(file, existsSync(file) ? undefined : { id: 'session-1', cwd: dir });
     if ('type' in store) throw Error(`The file ${file} is in use`);
     const session = await openSession({
-      store, models, plugins: { ...noPlugins(models), ...options.plugins }, extensions: options.extensions ?? [], root: options.root ?? true, agentDir, trusted: false, reason, sandbox, skillPaths: [], prompt: { guidelines: [] },
+      store, models, plugins: { ...noPlugins(models), ...options.plugins }, extensions: options.extensions ?? [], root: options.root ?? true, agentDir, trusted: false, reason, sandbox, env: new NodeExecutionEnv({ cwd: dir }), skillPaths: [], prompt: { guidelines: [] },
       ui: { select: async () => undefined, input: async () => undefined, confirm: async () => false, editor: async () => undefined, notify: (message, level = 'info') => { notices.push({ message, level }); }, setStatus() {}, setEditorText() {} },
       ...options.plan,
     }, {
-      images: { prepare: async () => undefined }, sdk: { pi, findInitialModel, processImage, settings: ({ cwd, agentDir, trusted }) => SettingsManager.create(cwd, agentDir, { projectTrusted: trusted }) },
+      sdk: { pi, findInitialModel, processImage, settings: ({ cwd, agentDir, trusted }) => SettingsManager.create(cwd, agentDir, { projectTrusted: trusted }) },
       loadContext: async () => ({ files: [], skills: [], templates: [], problems: [], expand: text => text }), idleCompactionDue: async () => false, ...options.parts,
     });
     t.after(() => session.close('quit'));
     session.subscribe(event => { events.push(event); for (const watch of [...watchers]) watch(event); });
-    session.harness.resume();
+    if (!options.waits) session.resume();
     // The first event since `from` that matches, also one that came already.
     const until = (matches: (event: SessionEvent) => boolean, from = 0) => new Promise<SessionEvent>(resolve => {
       const found = events.slice(from).find(matches);

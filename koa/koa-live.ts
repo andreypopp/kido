@@ -38,7 +38,7 @@ function growth(before: AssistantMessage, after: AssistantMessage, ended: boolea
 
 export function liveEvents(sessionEntry: ToSessionEntry): { start(view: ConversationView): SessionEvent[]; advance(view: ConversationView): SessionEvent[] } {
   let last = 0, running = false, failed = false;
-  let partial: AssistantMessage | undefined, round: Round | undefined, cut: Round | undefined, compactions: Compaction[] = [];
+  let partial: AssistantMessage | undefined, round: Round | undefined, compactions: Compaction[] = [];
   let events: SessionEvent[] = [];
   const emit = (...next: SessionEvent[]) => { events.push(...next); };
   const begin = () => {
@@ -80,8 +80,8 @@ export function liveEvents(sessionEntry: ToSessionEntry): { start(view: Conversa
   const append = (entry: StoredEntry, live: LiveState | undefined) => {
     const message = entry.type === 'message' && entry.message.role !== 'bashExecution' ? entry.message : undefined;
     if (message?.role === 'toolResult') {
-      const waits = ({ call, state }: Call) => call.id === message.toolCallId && state !== 'done', at = [round, cut].find(at => at?.calls.some(waits));
-      if (at) endCall(at, at.calls.findIndex(waits), message);
+      const waits = ({ call, state }: Call) => call.id === message.toolCallId && state !== 'done', index = round?.calls.findIndex(waits) ?? -1;
+      if (round && index >= 0) endCall(round, index, message);
       emit({ type: 'message_start', message }, { type: 'message_end', message }, { type: 'entry', entry, live: message });
       return;
     }
@@ -98,8 +98,6 @@ export function liveEvents(sessionEntry: ToSessionEntry): { start(view: Conversa
     partial = undefined;
     emit({ type: 'message_end', message }, { type: 'entry', entry, live: message });
     const next = openRound(message);
-    // Durable ends the run at calls that the token limit cut. The next run gives them their errors.
-    cut = message.stopReason === 'length' ? next : undefined;
     if (message.stopReason === 'toolUse' && next.calls.length) { round = next; return; }
     failed = message.stopReason === 'error' || message.stopReason === 'aborted';
     emit({ type: 'turn_end', message, toolResults: [] });

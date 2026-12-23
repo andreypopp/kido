@@ -268,10 +268,9 @@ test('pi and koa\'s session give the same events: an answer with a tool call cut
   const { session, events, until } = await sessionFixture(t, { extensions: [defineExtension({ name: 'work', tools: [work] })], plan: { models: runtime, plugins: noPlugins(runtime), model: 'script/one' } });
   await session.submit(prompt('p', 'Go'));
   await until(settled);
-  // Durable ends the run at the cut answer, so its turn_end comes before the errors of the calls and has none.
-  const expected = lines(pi), at = expected.findIndex(line => line.startsWith('turn_end')), [end] = expected.splice(at, 1);
-  expected.splice(expected.findIndex(line => line.startsWith('tool_execution_start')), 0, (end ?? '').replace(/"toolResults":\[.*\]/, '"toolResults":[]'));
-  assert.deepEqual(lines({ events, dropped: new Set() }), expected);
+  // The session stores a cut answer as one with tool calls and a mark.
+  const cut = lines({ events, dropped: new Set() }).map(line => line.replace(/,?"diagnostics":\[[^\]]*\]/, ''));
+  assert.deepEqual(cut, lines(pi).map(line => line.replace('"stopReason":"length"', '"stopReason":"toolUse"')));
 });
 
 test('the entry of an abort without an answer gives only its entry', { timeout: 10_000 }, async t => {
