@@ -69,6 +69,23 @@ test('a fork in a running tool takes the history, and neither the turn nor the q
   assert.deepEqual(readdirSync(join(dir, 'agents')).sort(), ['fork.sqlite', 'fork.sqlite.lock', 'second.sqlite', 'second.sqlite.lock']);
 });
 
+test('a report starts a turn in a fork that was made in a turn', async t => {
+  const dir = directory(t), source = join(dir, 'source.sqlite'), paths = ['turn', 'fork', 'idle'].map(name => join(dir, `${name}.sqlite`)), [inTurn, ofFork, idle] = paths;
+  const agent = await harness(await open(source, facts), [fauxAssistantMessage([fauxToolCall('hold', {}, { id: 'h1' })], { stopReason: 'toolUse' }), fauxAssistantMessage('done')], () => forkSession({ source, target: inTurn, facts }));
+  await agent.add(topic(A, { type: 'made' }));
+  assert.equal(await agent.turn('go'), 'done');
+  await forkSession({ source: inTurn, target: ofFork, facts });
+  await forkSession({ source, target: idle, facts });
+  await agent.close();
+  for (const [file, aborted] of [[inTurn, 1], [ofFork, 1], [idle, 0]] as const) {
+    const store = await open(file), fork = await harness(store);
+    await fork.add({ kind: 'koa.custom', data: { customType: 'ko-message', display: true, details: { topic: A, agent: { name: 'Child' }, body: 'x', inbound: { form: 'report' } } }, model: [{ role: 'user', content: 'x', timestamp: 1 }] });
+    const rows = await store.items();
+    assert.deepEqual([rows.at(-1)?.starts, rows.filter(row => row.aborted).length], [true, aborted]);
+    await fork.close();
+  }
+});
+
 test('a build removes the temporary files of a dead process and none of a build in work', async t => {
   const dir = directory(t), source = join(dir, 'source.sqlite'), agent = await harness(await open(source, facts));
   await agent.add(topic(A, { type: 'made' }));

@@ -118,7 +118,7 @@ function peerCall(name: string, args: Record<string, unknown>): { tool: 'spawn' 
   if (name === 'message_agent' && typeof args.to === 'string' && typeof args.message === 'string' && (mode === 'message' || mode === 'steer' || mode === 'interrupt-and-steer')) return { tool: 'message', to: { name: args.to.replace(/^@/, '') } };
 }
 
-const VERSION = 4, PAGE = 200;
+const VERSION = 5, PAGE = 200;
 const TABLES = `
 CREATE TABLE koa_index(one INTEGER PRIMARY KEY CHECK(one = 1), version INTEGER NOT NULL, epoch TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('complete', 'building', 'broken')), reason TEXT, through INTEGER NOT NULL) STRICT;
 CREATE TABLE koa_session(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, cwd TEXT NOT NULL, parent TEXT, given TEXT, made REAL NOT NULL, name TEXT, first TEXT, at REAL NOT NULL, messages INTEGER NOT NULL DEFAULT 0, imported INTEGER) STRICT;
@@ -133,12 +133,12 @@ CREATE INDEX koa_topic_target ON koa_topic(target) WHERE target IS NOT NULL;
 CREATE TABLE koa_seen(one INTEGER PRIMARY KEY CHECK(one = 1), floor INTEGER NOT NULL) STRICT;
 CREATE TABLE koa_started(key TEXT PRIMARY KEY, topic TEXT NOT NULL, at REAL NOT NULL) STRICT, WITHOUT ROWID;
 CREATE INDEX koa_started_topic ON koa_started(topic);
-CREATE TABLE koa_custom(entry INTEGER PRIMARY KEY, kind TEXT NOT NULL) STRICT;`;
+CREATE TABLE koa_custom(entry INTEGER PRIMARY KEY, list TEXT NOT NULL CHECK(list IN ('ledger', 'extensions'))) STRICT;`;
 
 type IndexState = { version: number; epoch: string; state: 'complete' | 'building' | 'broken'; reason: string | null; through: number };
 type SessionColumns = { id: string; cwd: string; parent: string | null; given: string | null; made: number; name: string | null; first: string | null; at: number; messages: number; imported: number | null };
 type Stored = { id: number; record: string };
-type AssistantDraft = { steps: boolean; end: number; failed: boolean; peers: { call: string; tool: 'spawn' | 'message'; to: AgentRef; sent: boolean }[] };
+type AssistantDraft = { task?: number; steps: boolean; end: number; failed: boolean; peers: { call: string; tool: 'spawn' | 'message'; to: AgentRef; sent: boolean }[] };
 type PostDraft = { visible: boolean; named: boolean; state: 'pending' | 'done' | 'failed' | 'skipped' };
 type Saved<D> = { row: ItemRow; draft: D };
 type Changes = { items: Map<string, string>; topics: Map<string, string>; floor?: number; session: boolean };
@@ -216,6 +216,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
     if (sent.length) row.sent = sent;
   };
 
+  const newestAssistant = async () => saved<AssistantDraft>(await tx.get("SELECT record, draft FROM koa_item WHERE +kind = 'assistant' ORDER BY entry DESC LIMIT 1"));
   const message = async (entry: EntryRecord) => {
     const message = entry.model?.[0], data = object(entry.data);
     if (!message) return;
@@ -242,10 +243,16 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         return;
       }
       case 'assistant': {
+        // A generation that a stop of the host cut stores its part as aborted and asks again in the same task.
+        const cut = entry.byTaskId === undefined ? undefined : await newestAssistant();
+        if (cut?.row.aborted && cut.draft.task === entry.byTaskId) {
+          const { error: _error, start: _start, end: _end, ...row } = cut.row;
+          await update({ ...row, cut: true, role: 'inert', shown: false, aborted: false, failed: false }, cut.draft);
+        }
         const aborted = message.stopReason === 'aborted', skipped = aborted || message.stopReason === 'error', error = aborted ? undefined : message.errorMessage;
         const row: ItemRow = { ...plain({ entry: entry.id, kind: 'assistant', at, role: terminalStop(message.stopReason) ? 'terminal' : 'work' }),
           shown: message.content.some(block => block.type === 'text' && visible(block.text)), aborted, until: entry.id, ...(error && { error }) };
-        const draft: AssistantDraft = { steps: false, end: at, failed: false, peers: [] };
+        const draft: AssistantDraft = { ...(entry.byTaskId !== undefined && { task: entry.byTaskId }), steps: false, end: at, failed: false, peers: [] };
         for (const [index, block] of message.content.entries()) {
           if (block.type === 'toolCall' && block.name === 'post_message') {
             const post: Saved<PostDraft> = { row: { ...plain({ entry: entry.id, kind: 'post', at, role: 'inert' }), part: index + 1, call: block.id, shown: false },
@@ -264,11 +271,11 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         return;
       }
       case 'toolResult': {
-        const found = saved<AssistantDraft>(await tx.get("SELECT record, draft FROM koa_item WHERE +kind = 'assistant' ORDER BY entry DESC LIMIT 1"));
+        const found = await newestAssistant();
         await touchSession(at, 1);
         if (!found) return;
-        const { row, draft } = found, details = isRecord(message.details) ? message.details : {}, outcome = isRecord(details.outcome) ? details.outcome.ok : undefined;
-        const failed = message.isError || outcome === false, called = await post(message.toolCallId);
+        const { row, draft } = found, details = isRecord(message.details) ? message.details : {}, peer = draft.peers.find(peer => peer.call === message.toolCallId);
+        const outcome = peer && isRecord(details.outcome) ? details.outcome.ok : undefined, failed = message.isError || outcome === false, called = await post(message.toolCallId);
         row.until = entry.id;
         if (called?.row.entry === row.entry) {
           called.draft.state = failed ? 'failed' : 'done';
@@ -277,8 +284,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
           await update(called.row, called.draft);
         } else {
           draft.end = Math.max(draft.end, at); draft.failed ||= failed;
-          const peer = failed || outcome !== true ? undefined : draft.peers.find(peer => peer.call === message.toolCallId);
-          if (peer) { peer.sent = true; peer.to = agentRef(details.agent) ?? (typeof details.to === 'string' ? { name: details.to } : peer.to); }
+          if (peer && !failed && outcome === true) { peer.sent = true; peer.to = agentRef(details.agent) ?? (typeof details.to === 'string' ? { name: details.to } : peer.to); }
         }
         await summarize(found);
         await update(row, draft);
@@ -382,7 +388,9 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
   return async (entry: EntryRecord): Promise<void> => {
     const { id, kind, data } = entry;
     const customType = kind === 'koa.custom' ? object(data)?.customType : undefined;
-    if (kind.startsWith('om.') || kind === 'pi.compaction' || !kind.startsWith('pi.') && !kind.startsWith('koa.') || typeof customType === 'string' && !isKoaType(customType)) await tx.run('INSERT INTO koa_custom VALUES(?, ?)', id, kind);
+    const list = kind.startsWith('om.') || kind === 'pi.compaction' ? 'ledger'
+      : !kind.startsWith('pi.') && !kind.startsWith('koa.') || typeof customType === 'string' && !isKoaType(customType) ? 'extensions' : undefined;
+    if (list) await tx.run('INSERT INTO koa_custom VALUES(?, ?)', id, list);
     switch (kind) {
       case 'pi.user': case 'koa.user': case 'koa.custom': case 'pi.assistant': case 'pi.tool-result': case 'pi.system': await message(entry); return;
       case 'pi.compaction': await insert(plain({ entry: id, kind: 'summary', at: entry.model?.[0]?.timestamp ?? 0, role: 'inert' })); return;
@@ -416,8 +424,8 @@ async function undo(tx: SqliteExecutor, error: unknown): Promise<void> {
 }
 const noChanges = (): Changes => ({ items: new Map(), topics: new Map(), session: false });
 
-export async function hasSession(database: SqliteExecutor): Promise<boolean> {
-  return !!await database.get("SELECT 1 FROM sqlite_master WHERE name = 'koa_session'") && !!await database.get('SELECT 1 FROM koa_session');
+export async function hasSession(get: (sql: string) => unknown): Promise<boolean> {
+  return !!await get("SELECT 1 FROM sqlite_master WHERE name = 'koa_session'") && !!await get('SELECT 1 FROM koa_session');
 }
 
 const sessionRow = (row: SessionColumns | undefined, file: string): SessionRow | undefined => row && { id: row.id, cwd: row.cwd, ...(row.name !== null && { name: row.name }), ...(row.parent !== null && { parent: row.parent }), file, first: row.first ?? '', at: row.at, messages: row.messages };
@@ -436,6 +444,10 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
   let live = false, closed: Promise<void> | undefined, repairing: Promise<void> | undefined, failure: Error | undefined;
   let epoch = '', facts: SessionRow = { id: '', cwd: '', file, first: '', at: 0, messages: 0 }, last: { reason: string; left: number[] } | undefined;
 
+  // A full disk ends the transaction, so the rollback of the database fails too and hides the reason.
+  const transaction = <T>(body: (tx: SqliteExecutor) => Promise<T>): Promise<T> => inner.transaction(body).catch(error => {
+    throw error instanceof AggregateError ? Error(errorText(error.errors[0]), { cause: error }) : error;
+  });
   const check = () => { if (failure) throw failure; };
   const readFacts = async (tx: SqliteExecutor): Promise<SessionRow> => {
     const row = sessionRow(await tx.get('SELECT * FROM koa_session'), file);
@@ -479,7 +491,7 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
 
   const rebuild = async (reason: string | undefined, create?: SessionFacts): Promise<void> => {
     const next = mintId(), left: number[] = [];
-    await inner.transaction(async tx => {
+    await transaction(async tx => {
       const kept = create ? { id: create.id, cwd: create.cwd, parent: create.parent ?? null, given: create.name ?? null, made: Date.now() } : await tx.get<SessionColumns>('SELECT * FROM koa_session');
       if (!kept) throw Error(`The file ${file} is not a koa session`);
       for (const { name } of await tx.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'koa_*'")) await tx.exec(`DROP TABLE "${name}"`);
@@ -488,7 +500,7 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
       await tx.run("INSERT INTO koa_index VALUES(1, ?, ?, 'building', ?, 0)", VERSION, next, reason ?? null);
     });
     for (let through = 0, more = true; more && !closed;) {
-      await inner.transaction(async tx => {
+      await transaction(async tx => {
         const rows = await entriesAfter(tx, through, PAGE);
         for (const row of rows) {
           await tx.exec('SAVEPOINT koa_step');
@@ -520,7 +532,7 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
     async transaction(body) {
       check();
       let after: (() => void) | undefined;
-      const result = await inner.transaction(async tx => {
+      const result = await transaction(async tx => {
         const value = await body(tx);
         if (live) after = await advance(tx);
         return value;
@@ -545,7 +557,7 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
       }
       live = true;
     },
-    settled, epoch: () => epoch, facts: () => facts, repair: () => last,
+    epoch: () => epoch, facts: () => facts, repair: () => last,
     follow(listener: (change: IndexChange) => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async items(): Promise<ItemRow[]> {
       await settled();
@@ -572,9 +584,9 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
       }
       return found;
     },
-    async custom(of: 'ledger' | 'extensions'): Promise<EntryRecord[]> {
+    async custom(list: 'ledger' | 'extensions'): Promise<EntryRecord[]> {
       await settled();
-      return (await inner.all<{ record: string }>(`SELECT e.record FROM koa_custom AS c JOIN entries AS e ON e.id = c.entry WHERE ${of === 'ledger' ? '' : 'NOT'} (c.kind GLOB 'om.*' OR c.kind = 'pi.compaction') ORDER BY c.entry`)).map(({ record }) => JSON.parse(record));
+      return (await inner.all<{ record: string }>('SELECT e.record FROM koa_custom AS c JOIN entries AS e ON e.id = c.entry WHERE c.list = ? ORDER BY c.entry', list)).map(({ record }) => JSON.parse(record));
     },
     async importedAgents(): Promise<{ name: string; session: string }[]> {
       await settled();

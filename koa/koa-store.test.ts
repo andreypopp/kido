@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -9,8 +9,8 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import { fauxAssistantMessage, fauxThinking, fauxToolCall, type Message } from '@earendil-works/pi-ai';
 import type { EntryDraft } from '@earendil-works/pi-durable';
 import type { IndexChange, Store } from './koa-contract.ts';
-import { bashDraft, checkFile, copyFile, customDraft, inputEntry, listSessions, messageDraft, openStore, sessionEntry, sessionFile } from './koa-store.ts';
-import { A, B, C, D, context, directory, dump, facts, harness, open, post, sameAsNewBuild, topic } from './koa-store-fixture.ts';
+import { bashDraft, buildSession, checkFile, copyFile, customDraft, inputEntry, listSessions, messageDraft, openStore, sessionEntry, sessionFile } from './koa-store.ts';
+import { A, atPartial, B, C, D, context, directory, dump, facts, harness, open, post, sameAsNewBuild, topic } from './koa-store-fixture.ts';
 
 function followed(store: Store) {
   const items = new Map<string, unknown>(), topics = new Map<string, unknown>(), changes: IndexChange[] = [];
@@ -241,6 +241,94 @@ await agent.turn('one'); await agent.turn('two');`], { stdio: ['ignore', 'inheri
     await (await harness(store)).close();
     await sameAsNewBuild(file, live);
   })));
+});
+
+test('an answer that a restart cut is not shown when its task stores the next one', async t => {
+  const file = join(directory(t), 'cut.sqlite'), url = JSON.stringify(import.meta.resolve('./koa-store-fixture.ts'));
+  for (const [text, create, start] of [['alpha', 'facts', "agent.turn('go')"], ['beta', 'undefined', 'agent.host.resume()']]) {
+    const child = spawn(process.execPath, ['--experimental-import-text', '--input-type=module', '-e', `import { fauxAssistantMessage, fauxText } from '@earendil-works/pi-ai';
+import { atPartial, facts, harness, open, post } from ${url};
+const agent = await harness(await open(${JSON.stringify(file)}, ${create}), [fauxAssistantMessage([post('${text}', 'hello'), fauxText('${text} '.repeat(9000))])], undefined, 2000);
+atPartial('${text} ${text}', () => process.exit(7));
+await ${start};
+await agent.root.waitForIdle((await import(${url})).context);`], { stdio: ['ignore', 'inherit', 'inherit'] });
+    assert.deepEqual(await once(child, 'exit'), [7, null]);
+  }
+  const closing = Promise.withResolvers<void>(), closed = await harness(await open(file), [fauxAssistantMessage('gamma '.repeat(9000))], undefined, 2000);
+  atPartial('gamma gamma', closing.resolve);
+  closed.host.resume();
+  await closing.promise;
+  await closed.close();
+
+  const store = await open(file), view = followed(store), agent = await harness(store, [fauxAssistantMessage('whole')]);
+  agent.host.resume();
+  await agent.root.waitForIdle(context);
+  const rows = await store.items(), answers = rows.filter(row => row.kind === 'assistant'), database = new DatabaseSync(file, { readOnly: true });
+  assert.equal(database.prepare("SELECT count(DISTINCT record ->> 'byTaskId') AS tasks FROM entries WHERE record ->> 'kind' = 'pi.assistant'").get()?.tasks, 1);
+  database.close();
+  assert.deepEqual(answers.map(({ cut, role, shown, aborted, failed, start }) => ({ cut, role, shown, aborted, failed, span: start !== undefined })), [
+    ...Array.from({ length: 3 }, () => ({ cut: true, role: 'inert', shown: false, aborted: false, failed: false, span: false })),
+    { cut: undefined, role: 'terminal', shown: true, aborted: false, failed: false, span: true },
+  ]);
+  assert.deepEqual(rows.filter(row => row.kind === 'post').map(row => [row.call, row.shown]), [['alpha', false], ['beta', false]]);
+  assert.deepEqual(view.changes.flatMap(change => change.type === 'rows' && change.items.length ? [change.items.map(row => row.entry)] : []).at(-1), answers.slice(-2).map(row => row.entry));
+  assert.equal((await store.entries(answers.map(row => row.entry))).length, 4);
+  const live = await dump(store);
+  await agent.close();
+  await sameAsNewBuild(file, live);
+});
+
+test('an answer that the user aborted keeps its row after a later turn', async t => {
+  const store = await open(join(directory(t), 'aborted.sqlite'), facts), agent = await harness(store, [fauxAssistantMessage('delta '.repeat(9000)), fauxAssistantMessage('next')], undefined, 2000), partial = Promise.withResolvers<void>();
+  atPartial('delta delta', partial.resolve);
+  const turn = agent.turn('go');
+  await partial.promise;
+  await agent.root.abort(context);
+  assert.equal(await turn, 'unanswered');
+  assert.equal(await agent.turn('more'), 'done');
+  assert.deepEqual((await store.items()).filter(row => row.kind === 'assistant').map(({ cut, role, shown, aborted }) => ({ cut, role, shown, aborted })), [
+    { cut: undefined, role: 'terminal', shown: true, aborted: true }, { cut: undefined, role: 'terminal', shown: true, aborted: false }]);
+  await agent.close();
+});
+
+test('a link to a session file has the owner of the file', async t => {
+  const dir = directory(t), file = join(dir, 'real.sqlite'), links = join(dir, 'links'), link = join(links, 'link.sqlite'), agent = await harness(await open(file, facts));
+  await agent.add(user('one', 1));
+  mkdirSync(links); symlinkSync(file, link); symlinkSync(dir, join(dir, 'self'));
+  const second = await openStore(link);
+  if (!('type' in second)) await second.storage.close(context);
+  assert.deepEqual(second, { type: 'busy' });
+  assert.deepEqual(await checkFile(link), []);
+  assert.deepEqual((await listSessions(links, new AbortController().signal)).map(row => [row.file, row.first]), [[link, 'one']]);
+  await assert.rejects(buildSession(join(dir, 'self', 'real.sqlite'), async () => {}), /in use/);
+  const order: string[] = [], copy = copyFile(link, join(dir, 'copy.sqlite')).then(() => order.push('copy'));
+  await agent.close().then(() => order.push('close'));
+  await copy;
+  assert.deepEqual(order, ['copy', 'close']);
+});
+
+test('only the outcome of an agent call fails its message', async t => {
+  const store = await open(join(directory(t), 'outcome.sqlite'), facts), agent = await harness(store);
+  for (const [name, args] of [['plugin', {}], ['message_agent', { to: 'Child', message: 'x' }]] as const) await agent.add(assistant([fauxToolCall(name, args, { id: name })], 1, 'toolUse'),
+    { kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: name, toolName: name, content: [], isError: false, timestamp: 2, details: { outcome: { ok: false } } }] });
+  assert.deepEqual((await store.items()).map(row => row.failed), [false, true]);
+  await agent.close();
+});
+
+test('a full disk in a build of the index gives its reason', async t => {
+  const file = join(directory(t), 'build.sqlite'), agent = await harness(await open(file, facts)), { exec } = DatabaseSync.prototype;
+  await agent.add(...Array.from({ length: 300 }, (_, at) => user('text', at)));
+  await agent.close();
+  const database = new DatabaseSync(file);
+  database.exec('UPDATE koa_index SET version = 0; DELETE FROM koa_item; VACUUM');
+  database.close();
+  const full = t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
+    if (sql === 'SAVEPOINT koa_step') exec.call(this, `PRAGMA max_page_count = ${this.prepare('PRAGMA page_count').get()?.page_count}`);
+    exec.call(this, sql);
+  });
+  await assert.rejects(openStore(file), /database or disk is full/);
+  full.mock.restore();
+  await (await harness(await open(file))).close();
 });
 
 test('a full disk in the step is a fault of the storage, and nothing of the commit stays', async t => {

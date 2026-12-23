@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -45,8 +45,9 @@ const call = (id: string, name: string, args: Record<string, string> = {}) => ({
 async function imported(t: import('node:test').TestContext, text: string) {
   const dir = await mkdtemp(join(tmpdir(), 'koa-import-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const source = join(dir, 'old.jsonl'), target = join(dir, 'new', 'new.sqlite');
-  await writeFile(source, text);
+  const source = join(dir, 'old', 'old.jsonl'), target = join(dir, 'new', 'new.sqlite');
+  await mkdir(join(dir, 'old'));
+  await writeFile(source, text, { mode: 0o444 });
   return { dir, source, target, run: () => importSession({ source, target, id: 'new-session' }) };
 }
 
@@ -102,10 +103,13 @@ test('an import keeps the rows, the topics, the memory and the model context of 
   s.add({ type: 'session_info', name: 'Named' }, 57);
   s.add({ type: 'thinking_level_change', thinkingLevel: 'high' }, 58);
 
-  const { dir, target, run } = await imported(t, s.lines.join('\n') + '\n{"type":"mess');
+  const { dir, source, target, run } = await imported(t, s.lines.join('\n') + '\n{"type":"mess');
   await mkdir(join(dir, 'new'));
   for (const suffix of ['', '-wal', '.lock']) await writeFile(join(dir, 'new', `killed.sqlite.new${suffix}`), 'stale');
+  const before = { bytes: await readFile(source), modified: (await stat(source, { bigint: true })).mtimeNs };
   const result = await run();
+  assert.deepEqual({ bytes: await readFile(source), modified: (await stat(source, { bigint: true })).mtimeNs }, before);
+  assert.deepEqual(await readdir(join(dir, 'old')), ['old.jsonl']);
   assert.deepEqual(result.left.toSorted(), ['koa.agent: 1', 'koa.message: 1', 'koa.work: 1', 'reply-annotations: 1']);
   assert.deepEqual(await readdir(join(dir, 'new')), ['killed.sqlite.lock', 'new.sqlite', 'new.sqlite.lock']);
 
@@ -145,11 +149,11 @@ test('an import keeps the rows, the topics, the memory and the model context of 
   assert.deepEqual((await store.custom()).map(entry => entry.type === 'custom' && [entry.customType, entry.data]), [['other-plugin', { kept: true }]]);
 
   const entries = await store.since(0), found = (type: string) => entries.find(entry => entry.type === 'custom' && entry.customType === type);
-  const picturedNow = String(items[2].entry), before = entries[entries.findIndex(entry => entry.type === 'custom' && entry.customType === 'om.observations.recorded') - 2].id;
+  const picturedNow = String(items[2].entry), covered = entries[entries.findIndex(entry => entry.type === 'custom' && entry.customType === 'om.observations.recorded') - 2].id;
   const recorded = found('om.observations.recorded'), fold = found('om.folded');
   assert.ok(recorded?.type === 'custom' && fold?.type === 'custom');
-  assert.deepEqual(recorded.data, { observations: [{ ...observation, sourceEntryIds: [picturedNow, 'ffffffff'] }], coversUpToId: before });
-  assert.deepEqual(fold.data, { firstKeptEntryId: String(reply.entry), fullFold: true, observationIds: [observation.id], reflectionIds: [], foldThroughEntryId: before });
+  assert.deepEqual(recorded.data, { observations: [{ ...observation, sourceEntryIds: [picturedNow, 'ffffffff'] }], coversUpToId: covered });
+  assert.deepEqual(fold.data, { firstKeptEntryId: String(reply.entry), fullFold: true, observationIds: [observation.id], reflectionIds: [], foldThroughEntryId: covered });
   const compaction = entries.find(entry => entry.type === 'compaction');
   assert.ok(compaction?.type === 'compaction');
   assert.deepEqual([compaction.summary, compaction.firstKeptEntryId], ['Short', String(reply.entry)]);
@@ -178,5 +182,5 @@ test('the model context of a session with no compaction is the same, and a wrong
 
   const bad = await imported(t, [...s.lines.slice(0, 4), '{"type":', ...s.lines.slice(4)].join('\n'));
   await assert.rejects(bad.run(), /old\.jsonl:5: The line is not a session record/);
-  assert.deepEqual(await readdir(bad.dir), ['old.jsonl']);
+  assert.deepEqual(await readdir(bad.dir), ['old']);
 });

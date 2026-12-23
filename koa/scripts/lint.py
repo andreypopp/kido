@@ -56,13 +56,15 @@ for path in core:
     for match in re.finditer(r'\bas\b(?!\s+const\b)|(?<![\w.])any\b|(?<=[\w)\]])!(?!=)', code):
         report(path, text, match.start(), 'TS hygiene: assertion or any')
 
-for path in glob.glob('koa/**/*.ts', recursive=True):
-    if '/node_modules/' in path or path == 'koa/koa-store.ts':
-        continue
-    text = pathlib.Path(path).read_text()
-    code, _ = lexical(text)
-    for match in re.finditer(r'\b(?:openNodeSqliteStorage|openNodeSqliteDatabase|SqliteStorage)\b', code):
-        report(path, text, match.start(), match.group() + ': only openStore of koa/koa-store.ts opens a session file')
+for directory, children, files in os.walk('koa'):
+    children[:] = [child for child in children if child != 'node_modules']
+    for path in (os.path.join(directory, file) for file in files if file.endswith('.ts')):
+        if path == 'koa/koa-store.ts':
+            continue
+        text = pathlib.Path(path).read_text()
+        code, _ = lexical(text)
+        for match in re.finditer(r'\b(?:openNodeSqliteStorage|openNodeSqliteDatabase|SqliteStorage)\b', code):
+            report(path, text, match.start(), match.group() + ': only openStore of koa/koa-store.ts opens a session file')
 
 history = r'\b(previously|no longer|(?<!be )used to|formerly|as of now|since this fix)\b'
 for path in ts_sources:

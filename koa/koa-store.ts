@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readdir, rename, rm } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { scheduler } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -99,6 +99,13 @@ export const Self = defineDoc<{ conversation: number }>({ kind: 'koa.self', vers
 
 const SQLITE_BUSY = 5;
 
+// SQLite opens the file behind a link, so the lock, the -wal file and the copies go by that file.
+function realFile(file: string): string {
+  file = resolve(file);
+  if (existsSync(file)) return realpathSync(file);
+  return existsSync(dirname(file)) ? join(realpathSync(dirname(file)), basename(file)) : file;
+}
+
 // A read of this file by its owner's process releases the lock, so nothing opens it but this function.
 function lockFile(file: string): DatabaseSync | undefined {
   const lock = new DatabaseSync(file + '.lock', { timeout: 0 });
@@ -118,6 +125,7 @@ export function sessionFile(agentDir: string, role: 'root' | 'subagent', cwd: st
 
 // Durable's own read-only mode can migrate a file below another host.
 function openRead(file: string): DatabaseSync {
+  file = realFile(file);
   const url = pathToFileURL(file);
   // A read-only connection leaves a -wal and a -shm file beside a closed session; an immutable one makes none.
   if (!existsSync(file + '-wal')) url.searchParams.set('immutable', '1');
@@ -130,8 +138,8 @@ export async function checkFile(file: string): Promise<Problem[]> {
   if (!existsSync(file)) return problem(`There is no session file ${file}`);
   let database: DatabaseSync | undefined;
   try {
-    database = openRead(file);
-    if (!database.prepare("SELECT 1 FROM sqlite_master WHERE name = 'koa_session'").get() || !database.prepare('SELECT 1 FROM koa_session').get()) return problem(`The file ${file} is not a koa session`);
+    const opened = database = openRead(file);
+    if (!await hasSession(sql => opened.prepare(sql).get())) return problem(`The file ${file} is not a koa session`);
     const version = database.prepare('SELECT version FROM durable_schema').get()?.version;
     return typeof version === 'number' && version <= CURRENT_SQLITE_SCHEMA_VERSION ? [] : problem(`The session file ${file} has the format ${version}. This koa reads up to ${CURRENT_SQLITE_SCHEMA_VERSION}.`);
   } catch (error) { return problem(`The session file ${file} cannot be read: ${errorText(error)}`); }
@@ -158,14 +166,14 @@ export const openStore: OpenStore = async (file, create) => {
   file = resolve(file);
   if (create) await mkdir(dirname(file), { recursive: true });
   else if (!existsSync(file)) throw Error(`There is no session file ${file}`);
-  const lock = lockFile(file);
+  const real = realFile(file), lock = lockFile(real);
   if (!lock) return { type: 'busy' };
   const unlock = () => { if (lock.isOpen) lock.close(); };
   let inner: SqliteDatabase | undefined;
   try {
-    inner = await openNodeSqliteDatabase(file, { busyTimeoutMs: 200 });
-    if (await hasSession(inner) !== !create) throw Error(create ? `The session file ${file} exists` : `The file ${file} is not a koa session`);
-    const index = indexDatabase(inner, file, async () => { await Promise.allSettled(copies.get(file) ?? []); });
+    const opened = inner = await openNodeSqliteDatabase(real, { busyTimeoutMs: 200 });
+    if (await hasSession(sql => opened.get(sql)) !== !create) throw Error(create ? `The session file ${file} exists` : `The file ${file} is not a koa session`);
+    const index = indexDatabase(inner, file, async () => { await Promise.allSettled(copies.get(real) ?? []); });
     const storage = await SqliteStorage.open({ ...index.database, async close() { try { await index.database.close(); } finally { unlock(); } } }, {});
     await index.start(create);
     const { facts, epoch, items, topics, follow, importedAgents, repair } = index;
@@ -191,9 +199,9 @@ const PART = /^(.+)\.new(?:-wal|-shm|-journal|\.lock)?$/;
 const removePart = (target: string) => Promise.all(['', '-wal', '-shm', '-journal', '.lock'].map(suffix => rm(`${target}.new${suffix}`, { force: true })));
 // The builder of a session holds the lock of the target, not of the temporary file, which a copy cannot lock.
 export async function buildSession(target: string, build: (part: string) => Promise<void>): Promise<void> {
-  target = resolve(target);
+  await mkdir(dirname(resolve(target)), { recursive: true });
+  target = realFile(target);
   const dir = dirname(target);
-  await mkdir(dir, { recursive: true });
   const lock = lockFile(target);
   if (!lock) throw Error(`The session file ${target} is in use`);
   try {
@@ -212,7 +220,7 @@ export async function buildSession(target: string, build: (part: string) => Prom
 
 // A close of the source truncates its -wal file and waits for each reader, so it first waits for these copies.
 export function copyFile(source: string, target: string): Promise<void> {
-  source = resolve(source);
+  source = realFile(source);
   const running = copies.get(source) ?? new Set();
   copies.set(source, running);
   const copy = new Promise<void>((done, fail) => {
