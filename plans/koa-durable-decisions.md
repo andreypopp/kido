@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:16.
+Last change: 2026-12-23, 02:22.
 
 ## Your decisions
 
@@ -164,6 +164,28 @@ replaces the same key of your settings.
   package that you add to your settings in the trial does not reach
   `koa-durable`.
 - **To change later:** easy.
+
+### 22. What pi extensions cannot do in `koa-durable`
+
+All that works for an extension in today's koa is built, because of
+decision 10. These are the exceptions:
+
+- move in the session tree, or hear of such a move. Today's koa has no
+  branches for you either;
+- change a finished message of the model, as far as durable does not
+  permit it;
+- choose another place where a compaction cuts, also as far as durable
+  does not permit it.
+
+The final list comes from `durable-ext`.
+
+- **Why:** durable itself decides these things.
+- **Else:** change durable. koa then has its own copy of it to keep up
+  to date.
+- **What it means for you:** none of your plugins needs one of these.
+  The memory moves the cut in pi, but in `koa-durable` it works another
+  way: it first reads all up to durable's cut.
+- **To change later:** hard without a change in durable.
 
 ## Decisions of the plan's author
 

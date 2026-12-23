@@ -259,7 +259,7 @@ at each phase; a cache read on each normal round. A long run is not a
 gate (user decision). A fault that the user finds is repaired like
 each other fault.
 
-### Extensions: a closed list of events
+### Extensions: pi's interface on durable
 
 pi's loader (`core/extensions/loader.ts`) gives an extension's tools,
 handlers and providers as maps, without a session [V].
@@ -268,10 +268,9 @@ handlers and providers as maps, without a session [V].
 - a tool becomes a durable tool; a provider goes to `ModelRuntime`;
 - a `tool_call` handler becomes a `beforeTool` hook, which also sees
   the calls of a `codemode` script [V];
-- these events are sent: `session_start`, `before_agent_start`,
-  `agent_start`, `message_end`, `session_before_compact`,
-  `session_compact` and `session_shutdown`. The tree events are
-  accepted and never sent;
+- pi's events and methods that work in today's koa work here too, also
+  those that none of the user's plugins uses (user decision 9). The
+  exceptions are below;
 - the `ctx` has the model registry with `streamSimple`, the model, the
   cwd, a session id, the dialogs, a `mode` that is not `tui`, and
   `getEntries()` and `getBranch()`;
@@ -301,7 +300,15 @@ unmodified (user decision). It needs more than the other plugins
 other plugin's `ctx` has koa's. With one id for all, either the guard
 does not find its agent or the bridge does not end its child [V].
 
-Another event or method gives a notice that names it.
+**What cannot work.** `durable-ext` sends the final list later:
+
+- `pi.navigateTree` and the tree events. koa has no branches for the
+  user, today also. A handler is accepted and never called.
+- A changed message in `message_end`, and another cut of a compaction,
+  as far as durable does not permit them.
+
+koa gives a notice that names what an extension asked for and does not
+get.
 
 ### Storage: one SQLite file for each agent
 
@@ -743,9 +750,10 @@ Worse:
 - `/export` is gone.
 - The subagents of an imported session stay in the old koa. The old koa
   cannot start an ended agent of `koa-durable`.
-- A pi extension that uses an event outside the list does not get it,
-  and koa says so. All of the user's plugins are in the list, except
-  `pi-minimalist`, which only draws in a terminal.
+- A pi extension cannot change a finished message or the cut of a
+  compaction, as far as durable does not permit it ("Extensions"). The
+  user's plugins work without this. `pi-minimalist` is not loaded: it
+  only draws in a terminal.
 - Each durable release can break the build.
 
 ## Dependencies
