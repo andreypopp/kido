@@ -9,7 +9,7 @@ import type { RowModel } from './row-client.ts';
 import { parseTopicId } from './records.ts';
 import { TOPIC, MESSAGE } from './koa-topics.ts';
 import { contentText } from './text.ts';
-import { A, B, send, state, branch, finished, topicsOf, reopen, type App } from './testdata/topic-program.ts';
+import { A, B, send, state, branch, finished, settled, topicsOf, reopen, type App } from './testdata/topic-program.ts';
 const visible = (model: RowModel, name: string) => {
   const topic = parseTopicId(name); assert.ok(topic);
   return model.scopes.get(topic)?.list.rows ?? [];
@@ -233,7 +233,7 @@ test('root posts go to new and saved UUID topics and copy excludes plain model o
   const other = s.topics.find(topic => topic.name === 'Another subject'); assert.ok(other);
   await app.call('topicsArchive', { topic: other.id, archived: true });
   app.provider.release('list');
-  await app.until(ofType('state', record => !record.turn), cursor);
+  await settled(app, app.records().indexOf(s), () => app.provider.requests.length >= 3);
   assert.match(other.id, /^[0-9a-f]{8}$/);
   for (const [topic, text] of [[existing, 'Answer A'], [other.id, 'Answer B']]) {
     const response = await send(app, '/copy', topic);

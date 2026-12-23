@@ -37,6 +37,12 @@ export async function finished(app: App, text: string, topic = A, nudged = false
   await waitForTurns(app, cursor, nudged);
 }
 
+// The end of the work after a cursor: until() reads old records too, so an idle state from before the turn would match.
+export async function settled(app: App, cursor: number, done: () => boolean) {
+  const started = await app.until(ofType('state', record => !!record.turn), cursor);
+  return app.until(ofType('state', record => !record.turn && !record.queue.steering.length && !record.queue.followUp.length && record === state(app) && done()), app.records().indexOf(started) + 1);
+}
+
 export async function waitForTurns(app: App, cursor: number, nudged: boolean) {
   for (let remaining = nudged ? 2 : 1; remaining > 0; remaining--) {
     const started = await app.until(ofType('state', record => !!record.turn), cursor);

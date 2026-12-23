@@ -5,7 +5,7 @@ import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
 import { rm } from 'node:fs/promises';
 import { MESSAGE, TOPIC } from './koa-topics.ts';
 import { isRecord } from './text.ts';
-import { state, branch, finished, topicsOf, reopen, type App } from './testdata/topic-program.ts';
+import { state, branch, finished, settled, topicsOf, reopen, type App } from './testdata/topic-program.ts';
 import type { RowsPage, RunsReply, Step, WireRow } from './koa-records.ts';
 import type { RowModel } from './row-client.ts';
 import { parseTopicId } from './records.ts';
@@ -95,13 +95,13 @@ for (const modes of [['number', 'new', 'bad'], ['off-prompt'], ['off-peer']] sat
         return !!topic && (await topicsOf(app, inputText(mode, 1)))[0] === topic;
       }, 5000, `input placed in ${name}`);
     } finally { app.provider.release('classifier-' + mode); app.provider.release(gate); }
-    await app.until(ofType('state', record => !record.turn && mainCalls() === main + 2), count);
+    await settled(app, count, () => mainCalls() === main + 2);
     const topic = target(); assert.ok(topic);
     const filed = () => topicsOf(app, `unbound ${mode} `);
     if (!gated) {
       const next = app.count();
       await send(mode, 2);
-      await app.until(ofType('state', record => !record.turn && mainCalls() === main + 3), next);
+      await settled(app, next, () => mainCalls() === main + 3);
       await pollUntil(async () => (await filed()).filter(Boolean).length === 2, 5000, 'second topic assignment');
       const root = state(app); assert.ok('topics' in root);
       assert.deepEqual(root.topics.filter(row => row.name === name).map(row => row.id), [topic]);
@@ -121,7 +121,7 @@ for (const modes of [['number', 'new', 'bad'], ['off-prompt'], ['off-peer']] sat
   const peer = checks.get('off-peer');
   if (peer) {
     const next = app.count(); await send('off-peer', 3);
-    await app.until(ofType('state', record => !record.turn && app.provider.requests.length === before + 1), next);
+    await settled(app, next, () => app.provider.requests.length === before + 1);
     const request = app.provider.requests.at(-1); assert.ok(request);
     assert.ok(JSON.stringify(request.body.messages).includes(peer.label));
   }
@@ -148,7 +148,7 @@ for (const mode of ['first-prompt', 'first-peer', 'composer-first'] as const) te
   const cursor = app.count(), calls = app.provider.requests.length;
   await app.feed({ id: `unbound-${mode}`, kind: mode === 'first-peer' ? 'message' : 'user', text: 'Input without a topic',
     ...(mode === 'first-peer' ? { from: { type: 'pane', pane: 'pane_2', session: 'peer-session', name: 'Reporter' } } : { record: '' }) });
-  await app.until(ofType('state', row => !row.turn && app.provider.requests.length > calls), cursor);
+  await settled(app, cursor, () => app.provider.requests.length > calls);
   await pollUntil(async () => (await topicsOf(app, 'Input without a topic')).some(Boolean), 5000, 'saved input assignment');
   assert.deepEqual(app.provider.requests.slice(calls).filter(call => call.body.model === 'small').map(call => call.body.model), mode === 'composer-first' ? ['small'] : []);
   const root = state(app); assert.ok('topics' in root);
@@ -181,7 +181,7 @@ for (const mode of ['existing', 'new'] as const) test(`a peer after the first pa
   await app.untilRows(model => visible(model, A).find(row => row.kind === 'bash'));
   const calls = app.provider.requests.length, cursor = app.count();
   await app.feed({ id: `shell-peer-${mode}`, kind: 'message', text: 'Peer after shell', from: { type: 'pane', pane: 'pane_2', session: 'peer-session', name: 'Reporter' } });
-  await app.until(ofType('state', row => !row.turn && app.provider.requests.length > calls), cursor);
+  await settled(app, cursor, () => app.provider.requests.length > calls);
   await pollUntil(async () => (await topicsOf(app, 'Peer after shell')).some(Boolean));
   const root = state(app); assert.ok('topics' in root);
   const small = app.provider.requests.slice(calls).filter(call => call.body.model === 'small');
@@ -244,7 +244,7 @@ test('another chat steers the same run and each user message owns its topic', as
 });
 
 test('a stop takes back only the prompts of its chat, and the run of the other chats follows in order', async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'initial', text: 'aborted' }, { gate: 'other', text: 'other reply' }, { text: 'last reply' }] });
+  const app = await realFixture(t, { replies: [{ gate: 'initial', text: 'aborted' }, { gate: 'other', text: 'other reply' }, { text: 'last reply' }, { when: 'without post_message', text: 'reminded' }] });
   const send = (text: string, topic: string, mode = 'prompt') => app.call('prompt', { topic, text, mode, attachments: [] });
   await send('initial', A);
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'initial request');
@@ -257,7 +257,7 @@ test('a stop takes back only the prompts of its chat, and the run of the other c
   const state = app.records().filter(ofType('state')).at(-1); assert.ok(state);
   assert.deepEqual(state.queue.followUp.map(row => [row.text, row.topic]), [['other second', B]]);
   app.provider.release('initial'); app.provider.release('other');
-  await app.until(ofType('state', record => !record.turn && app.provider.requests.length === 3));
+  await settled(app, app.records().indexOf(state), () => app.provider.requests.length === 4);
   const delivered = [A, B].flatMap(topic => users(visible(app.readRows(), topic))).sort((a, b) => a.item - b.item);
   assert.deepEqual(delivered.map(row => [row.text, row.topic]), [['initial', A], ['other first', B], ['other second', B]]);
 });
@@ -322,7 +322,7 @@ for (const taken of [true, false]) test(`a stop loses no prompt when a queued fi
 
 test('removing a page prompt preserves a queued extension prompt', async t => {
   const app = await realFixture(t, {
-    replies: [{ gate: 'hold', text: 'first' }, { text: 'second' }],
+    replies: [{ gate: 'hold', text: 'first' }, { text: 'second' }, { when: 'without post_message', text: 'reminded' }],
     extensions: { 'external.ts': `export default function(pi) { pi.registerCommand('external', { description: 'fixture', handler: async () => {
       pi.sendUserMessage('External prompt kept', { deliverAs: 'steer' });
     } }); }` },
@@ -336,7 +336,7 @@ test('removing a page prompt preserves a queued extension prompt', async t => {
   assert.equal((await app.call('queueRemove', { topic: A, id: removed?.id })).status, 200);
   app.provider.release('hold');
   await app.untilRows(model => [...model.scopes.values()].flatMap(({ list }) => users(list.rows)).find(row => row.text === 'External prompt kept'));
-  await app.until(ofType('state', record => !record.turn && app.provider.requests.length === 2));
+  await settled(app, app.records().indexOf(queued), () => app.provider.requests.length === 3);
   assert.doesNotMatch(JSON.stringify(app.provider.requests[1].body.messages), /Page prompt removed/);
 });
 
@@ -364,7 +364,7 @@ test('a ko prompt with a topic files its message in that topic like the composer
   const prompt = async (id: string, text: string, topic: string) => {
     const count = app.count();
     await app.feed({ id, kind: 'user', record: '', text, topic });
-    await app.until(ofType('state', record => !record.turn && app.provider.requests.some(request => JSON.stringify(request.body.messages).includes(text))), count);
+    await settled(app, count, () => app.provider.requests.some(request => JSON.stringify(request.body.messages).includes(text)));
     await pollUntil(async () => (await filed(text)).length > 0, 5000, `${text} filed`);
     return filed(text);
   };
@@ -386,9 +386,9 @@ test('a ko prompt with a topic files its message in that topic like the composer
   await app.feed({ id: 'busy-0001', kind: 'user', record: '', text: 'busy turn', topic: 'Alpha' });
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('busy turn')), 5000, 'busy turn started');
   await app.feed({ id: 'queued-0001', kind: 'user', record: '', text: 'queued while busy', topic: 'Beta' });
-  await app.until(ofType('state', record => record.queue.followUp.some(entry => entry.text === 'queued while busy' && entry.topic === B)), count);
+  const queued = await app.until(ofType('state', record => record.queue.followUp.some(entry => entry.text === 'queued while busy' && entry.topic === B)), count);
   app.provider.release('busy');
-  await app.until(ofType('state', record => !record.turn && app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('queued while busy'))), count);
+  await settled(app, app.records().indexOf(queued), () => app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('queued while busy')));
   await pollUntil(async () => (await filed('queued while busy')).length > 0, 5000, 'queued prompt filed');
   assert.deepEqual(await filed('queued while busy'), [B]);
   assert.deepEqual(await filed('busy turn'), [A]);

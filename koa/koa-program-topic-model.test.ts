@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { posted, realFixture } from './koa-program-fixture.ts';
 import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
 import { TOPIC } from './koa-topics.ts';
-import { A, B, send, state, branch, finished } from './testdata/topic-program.ts';
+import { A, B, send, state, branch, finished, settled } from './testdata/topic-program.ts';
 import { waitNotice } from './testdata/row-assertions.ts';
 import type { RowModel } from './row-client.ts';
 import type { RunsReply } from './koa-records.ts';
@@ -51,12 +51,11 @@ for(const model of ['fake/missing','broken'])test(`an unusable topic model ${mod
 test('off makes no small-model call or warning for names and peer messages', async t=>{
   const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: [...posted(A, 'A'), ...posted(B, 'B'), { text: 'Peer' }] });
   await finished(app, 'A', A); await finished(app, 'B', B);
-  const cursor = app.count();
+  const cursor = app.count(), calls = app.provider.requests.length;
   await app.feed({ id: 'off-peer', kind: 'message', text: 'Peer report', from: { type: 'pane', pane: 'pane_2', session: 'peer-session', name: 'Reporter' } });
-  await app.until(ofType('state', record => !!record.turn), cursor);
-  const settled = await app.until(ofType('state', record => !record.turn), cursor + 1);
-  assert.ok('topics' in settled);
-  const topic = settled.topics.find(row => row.name === '@Reporter')?.id;
+  const idle = await settled(app, cursor, () => app.provider.requests.length > calls);
+  assert.ok('topics' in idle);
+  const topic = idle.topics.find(row => row.name === '@Reporter')?.id;
   assert.ok(topic && topic !== A && topic !== B);
   const model = app.readRows();
   const parts = model.scopes.get(topic)?.list.rows.flatMap(row => row.kind === 'run' ? row.parts : []) ?? [];

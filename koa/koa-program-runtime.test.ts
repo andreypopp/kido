@@ -105,7 +105,7 @@ test('a subagent of a routed agent has its tools and commands in the same runtim
   const first = results('first work');
   assert.ok(first[0]?.includes(inside), first[0]);
   assert.match(String(first[1]), /inside needle/);
-  await app.until(ofType('state', record => !record.turn), app.count() - 1);
+  await app.until(ofType('state', record => !record.turn), app.records().lastIndexOf(state(app)));
   assert.equal((await bang(app, '/restart')).status, 200);
   const next = await app.next();
   await next.until(ofType('state', record => record.life.type === 'ready'));
