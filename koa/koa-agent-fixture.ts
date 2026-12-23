@@ -11,6 +11,7 @@ import { fauxAssistantMessage, type AssistantMessage } from "@earendil-works/pi-
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Extension } from "@earendil-works/pi-durable";
 import { Agents, conversationOf } from "./koa-agent.ts";
+import { endRuns } from "./koa-run-fixture.ts";
 import { attachments } from "./koa-attach.ts";
 import type { Agent, RootStart, Tree } from "./koa-agents.ts";
 import type { Input, Plugins, StoredEntry } from "./koa-contract.ts";
@@ -385,6 +386,7 @@ export function makeFixture(): Fixture {
         } catch (error) { first ??= error; } finally { clearTimeout(timer); }
       }
       try {
+        await endRuns(dir);
         await pollUntil(() => work.size === 0, 15000, "all fake commands to close");
       } catch (error) { first ??= error; } finally {
         commandWork.delete(command);

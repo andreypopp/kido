@@ -66,7 +66,7 @@ test('a child-only topic stays readable while its child is live', async t => {
   ] });
   try {
     await send(app, 'spawn');
-    const root = await app.until(ofType('state', record => 'topics' in record && record.topics.some(topic => topic.name === 'Work') && !!record.children?.length));
+    const root = await app.until(ofType('state', record => 'topics' in record && record.topics.some(topic => topic.name === 'Work') && !!record.children?.some(child => child.started !== undefined)));
     assert.ok('topics' in root);
     const topic = root.topics.find(topic => topic.name === 'Work'); assert.ok(topic);
     const child = root.children?.find(child => child.name === 'kid'); assert.ok(child);
@@ -677,18 +677,16 @@ test('a one-row move persists over a real reopen without rebuilt retopic', async
 });
 
 test('a replacement failure clears old queued prompts and topics', async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }], args: ['--model', 'fake/fake-model'], setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, 'other'); } });
+  let other = '';
+  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }], args: ['--model', 'fake/fake-model'], setup: async ({ cwd, sessions }) => { other = await writeSession(cwd, sessions, 1, 'other'); } });
   await send(app, 'A working');
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
   await send(app, 'heldB', B);
   await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === B)));
-  const rows = await (await app.call('sessionsList', { scope: 'current' })).json();
-  const other = rows.rows.find((row: { name?: string }) => row.name === 'other');
-  assert.ok(other);
   const models = join(app.agentDir, 'models.json'), good = await readFile(models, 'utf8');
   await writeFile(models, JSON.stringify({ providers: {} }));
   const cursor = app.count();
-  assert.deepEqual((await app.call('sessionsSwitch', { path: other.path })).status, 500);
+  assert.deepEqual((await app.call('sessionsSwitch', { path: other })).status, 500);
   const failed = await app.until(ofType('state', record => record.life.type === 'failed'), cursor);
   assert.ok('topics' in failed);
   assert.deepEqual(failed.queue, { steering: [], followUp: [] });

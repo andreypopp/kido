@@ -35,7 +35,7 @@ tests are in `koa/`; `.test.ts` is left out.
 | Section | Code, owner | Test | State | Proof |
 | --- | --- | --- | --- | --- |
 | Ownership, 29 | `koa-main.ts` (kd-program), `koa-agents.ts` (kd-tree), `koa-session.ts` (durable-session), `koa-supervise.ts` (durable-core) | `koa-shared`, `koa-tree` | changed | tree: run; shared: run, three cases red (below) |
-| Startup and the SDK boundary, 78 | `koa-main.ts`, `koa-sdk.ts` (durable-ext) | `koa-program-lifecycle`, `koa-program-restore`; `koa-sdk` | changed; **gap 4** | restore, sdk: owner; lifecycle: name |
+| Startup and the SDK boundary, 78 | `koa-main.ts`, `koa-sdk.ts` (durable-ext) | `koa-program-lifecycle`, `koa-program-restore`; `koa-sdk` | changed | restore, sdk: owner; lifecycle: name |
 | Binding and readiness, 139 | `koa-agents.ts` `openAgent()`, `koa-extensions.ts`, `koa-context.ts` (durable-ext) | `koa-program-session`, `koa-program-agents`; `koa-extensions`, `koa-context` | changed | name; ext: owner |
 | Session changes, 190 | `koa-agents.ts` `replace()`, `page/sessions.tsx` | `koa-tree-wait`, `koa-program-session`, `koa-dom`, `koa-sessions` | **gap 1** | tree, dom: run |
 | Reload, restart and failure, 237 | `koa-generation.ts` (durable-core), `koa-reload.ts`, `koa-main.ts` `moveTree()`, `koa-agents.ts` `drain()`, `close()` | `koa-generation`, `koa-reload`, `koa-tree`, `koa-tree-wait`, `koa-program-reload` | changed | run, scene; program: name |
@@ -60,10 +60,10 @@ tests are in `koa/`; `.test.ts` is left out.
 | Composer, commands and queue, 1919 | `page/composer.ts`, `koa-commands.ts`, `koa-user-bash.ts`, `koa-jobs.ts` `command()` | `koa-dom`, `koa-program-commands`, `koa-program-real`, `koa-user-bash`, `koa-stop` | changed | dom, user-bash, stop: run; program: name |
 | Keyboard navigation, 2097 | `page/transcript/mark.ts`, `page/page.ts` | `koa-dom`, `koa-scroll` | same | source; dom: run |
 | The chips line, 2289 | `page/work-chip.tsx`, `page/work-view.tsx` | `koa-dom` | same | source, run |
-| Completion and editors, 2356 | `koa-complete.ts`, `koa-shell.ts`, `koa-editor.ts`, `koa-float.ts` | `koa-complete`, `koa-shell`, `koa-editor`, `koa-program-editor` | same, and new: the arguments of a command complete; **gap 5** | complete, shell, editor: run; program-editor: red |
+| Completion and editors, 2356 | `koa-complete.ts`, `koa-shell.ts`, `koa-editor.ts`, `koa-float.ts` | `koa-complete`, `koa-shell`, `koa-editor`, `koa-program-editor` | same, and new: the arguments of a command complete | run |
 | Images, attachments and previews, 2462 | `koa-image.ts`, `koa-attach.ts`, `koa-file.ts`, `koa-path-preview.ts` | `koa-image`, `koa-attach`, `koa-path-preview` | changed: the place of the uploads | run |
 | Job views, 2519 | `koa-job-view.ts`, `koa-job-log.ts`, `page/job-output.ts` | `koa-job-log`, `koa-job-output`; `koa-job-view`, `koa-program-job-view` | same | log, output: run; view: owner |
-| Reply annotations, 2544 | `koa-extensions.ts` `annotate()`, `koa-view.ts`, `page/annotations.ts` | `koa-program-annotations`, `koa-transcript` | **gap 6** | program: red; transcript: owner |
+| Reply annotations, 2544 | `koa-extensions.ts` `annotate()`, `koa-view.ts`, `page/annotations.ts` | `koa-program-annotations`, `koa-transcript` | same | owner |
 
 ### Topics
 
@@ -109,22 +109,10 @@ tests are in `koa/`; `.test.ts` is left out.
    packages beside `server.js`, and `scripts/release.sh` and `kow/kow` must
    ship them. The name of the program is also open. Both are in "Before a
    release" of the decisions. They do not stop the trial.
-3. **Other extension features that pi has today are refused.** koa gives one
-   notice for each name. durable-ext builds all of them:
-   - written, not checked: `agent_before_settle`, `mcp_servers_change`,
-     `before_provider_headers`, `after_provider_response`,
-     `provider_stream_event`, `ui_prompt_start`, `ui_prompt_end`,
-     `appendUsage`, `setLabel`, `registerVirtualModel`,
-     `unregisterVirtualModel`. The last two need `Bound.models` in the
-     contract;
-   - next: `resources_discover`, `session_before_switch`,
-     `session_before_fork`, `setActiveTools`.
-4. **The question about project trust.** koa now asks it with a dialog at the
-   start. The old test expects no dialog and waits. durable-ext has it.
-5. **The external editor.** `koa-program-editor` was red (11 of 11), and
-   nobody has read the cause yet. kd-program has it.
-6. **Reply annotations.** A handler that calls an action of the session gives
-   no annotation and no error. durable-ext has it.
+3. **Some extension features that pi has today are still refused.** koa gives
+   one notice for each name: `resources_discover`, `session_before_switch`,
+   `session_before_fork` and `setActiveTools`. durable-ext has built them.
+   They come with gap 1.
 
 ## Changed, with the reason
 
@@ -137,7 +125,9 @@ tests are in `koa/`; `.test.ts` is left out.
    editor, then at most 60 s for the agents. A second `/reload` cancels it.
    Reason: Node cannot unload code (decision 16).
 3. **`/restart` moves only its own pane** and continues the work. Today it
-   ends the work of all panes of the ko session. Reason: decision 16.
+   ends the work of all panes of the ko session. The session keeps its name
+   and model; today `/restart` applies `--name` and `--model` again. After
+   `/reload` they are kept too, as today. Reason: decision 16.
 4. **koa has its own copy of the pi packages.** It does not search for the
    installed pi and does not check its version. Reason: `brew upgrade pi`
    cannot break koa.
@@ -156,29 +146,27 @@ tests are in `koa/`; `.test.ts` is left out.
    gone. Logs are in the run directory below the agent directory, and a start
    removes ended runs that are older than 7 days. A `!` command also continues over a
    reload. Reason: decision 17.
-9. **A log ends at 2 GiB,** and koa then stops the command. Today a log has
-   no limit. Reason: a limit of `koa-job-run.ts`; no user decision names it.
-10. **A lost command** (the small process crashed, or the Mac restarted)
+9. **A lost command** (the small process crashed, or the Mac restarted)
     ends as failed with "This command was interrupted and may still run.
     Check before you run it again." The old text about processes that left
     the group is gone.
-11. **A refused notice of a job goes again** at the next start or at the next
+10. **A refused notice of a job goes again** at the next start or at the next
     end of a job, not at the next settle.
-12. **The reminder to post reads the session file,** not a flag in memory, so
+11. **The reminder to post reads the session file,** not a flag in memory, so
     it also comes after a crash or a reload.
-13. **An MCP server starts at its first use,** and the agents of a pane share
+12. **An MCP server starts at its first use,** and the agents of a pane share
     it. Reason: decision 19.
-14. **Uploads and the ko skill are not in a temporary directory of the
+13. **Uploads and the ko skill are not in a temporary directory of the
     process.** Reason: a queued prompt and the model's prompt name these
     paths, and both must hold after a reload.
-15. **The runtime's sentence in the prompt names only the tools that the
+14. **The runtime's sentence in the prompt names only the tools that the
     agent has.** Today it also names `ls`, `find` and `grep` when they are
     not offered. Reason: a fault of today.
-16. **A message to another pane has an id that comes from the task,** so a
+15. **A message to another pane has an id that comes from the task,** so a
     tool call that runs again sends the same message, not a second one. A
     peer with a new session file starts again with
     `--session FILE`; one with an old pi file uses `koa`.
-17. **An extension** cannot change a finished message (`message_end`) or the
+16. **An extension** cannot change a finished message (`message_end`) or the
     cut of a compaction. Reason: decision 22. These parts are not in the
     decisions yet and belong there:
     - `agent_before_settle` gives no `context_edit` and no compaction draft;
@@ -189,15 +177,33 @@ tests are in `koa/`; `.test.ts` is left out.
 
     `registerShortcut` has no effect today either. New is only the problem
     that koa shows at the load.
-18. **A model request waits at most 60 s for the context files of a runtime,**
+17. **A model request waits at most 60 s for the context files of a runtime,**
     then goes without them with a notice, and the next request asks again.
     Today it waits without a limit, and a known directory gets one try.
     While the read fails, the prompt has the directory of the host. That
     part is a fault; durable-session has it.
-19. **A change of `models.json` or of a plugin applies after `/reload`,** not at
-    `/new` or a switch. Today each session reads them again. Reason: the
-    agents of a pane share the loaded plugins and models. This is read from
-    the code; no test has it.
+18. **A change of a plugin applies after `/reload`,** not at `/new`, at a
+    switch or in a new subagent. This is the code of a plugin and the
+    `packages` list, and also `mcp.json`. Today each session loads the
+    plugins again. Reason: the agents of a pane share the loaded plugins. The
+    first agent in a directory that the pane has not used reads the list
+    again, but a plugin file that koa has loaded before keeps its old code.
+    Test: `koa-tree-wait`, "/new keeps the plugins that the pane loaded".
+    No change: each session, also of a subagent, reads `models.json`, the
+    settings, the context files, the skills and the templates. A broken
+    `models.json` gives its warning once for each new session of the pane.
+    Test: `koa-tree-wait`, "each session reads models.json again and keeps the
+    providers of the plugins".
+19. **With `--name` at the start, `/name` also changes the name on the page,**
+    and the new name stays after `/reload` and `/restart`. Today koa stores
+    the new name but shows the name of the start. Test:
+    `koa/koa-program-reload.test.ts`, "/restart runs koa on PATH even while
+    a job runs".
+20. **A `/reload` or a `/restart` without a topic that cannot start** gives its
+    text as the answer above the composer. Today nothing shows there.
+21. **A new subagent that cannot start gives its error to the agent that
+    spawned it,** and leaves the list. Today it stays in the list as failed,
+    with Start again.
 
 ## Gone, with the reason
 
@@ -225,29 +231,19 @@ list by mistake.
 - A real kill of koa while a job runs. The tests of a job close with `lost`.
   Real exits are tested for a command (`koa-job-run`) and for a subagent
   (`koa-tree`).
-- A pane that closes, against a restart of ko: `quit` or `lost`.
 - The notices to the user about a routed or failed runtime. `koa-tree-wait`
   has only the case of an unknown runtime.
-- `no-git-writes` through the real plugin loader. The tests call its real
-  policy from a hook.
 - A runtime of a real ko server in this worktree. durable-env ran one.
 - `/reload` with a page in a real pane, two reloads one after the other, and
   a routed agent over a reload. kd-program has a scene for them.
 - `/restart` that cuts a waiting `/reload`, and a second `/reload` that cancels
   it.
-- The end of a log at 2 GiB in a job, with its text for the model.
 - VoiceOver, as today: a check by hand.
 
 ## Tests
 
 **Red or not usable here now**
 
-- `koa-topics`, `koa-transcript`, `koa-view`, `koa-seen`, `koa-row-stage` and
-  `koa-job-view` are the old files and do not compile. The new ones are in the
-  worktree of durable-transcript.
-- `koa-sdk` is the old file. The new one is in the worktree of durable-ext.
-- `koa-shared`: three cases of a saved model whose provider an extension
-  registers late. The fix is in the next version of durable-session.
 - `koa-jobs`: "an abort ends ! while its runtime starts, and the command never
   runs" failed in one run at about 02:55 and passed in the next one. Nobody
   has read the cause. It belongs to kd-jobs.
@@ -266,8 +262,9 @@ list by mistake.
   held switch shows the switching phase" (gap 1), and the same part of a test
   in `koa-program-topics`.
 - `koa-program-message-topics`: the deadline of the classifier, and a topic
-  that is only in the queue. They used a fake of pi's session. Nobody has
-  checked that `koa-view` or `koa-topics` has these cases.
+  that is only in the queue. They used a fake of pi's session. `koa-view`
+  has both cases on the real session, in the next version of
+  durable-transcript.
 - `koa-program-real`: `/export`. `koa-program-seen`: restore and navigation of
   the tree. `koa-program-lifecycle`: a missing pi; it is now a missing
   session file. `koa-child`: the search for pi.

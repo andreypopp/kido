@@ -7,7 +7,7 @@ import timers, { scheduler } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { Message } from '@earendil-works/pi-ai';
-import { AssistantEntry, defineDoc, defineTool, GenerationTask, hook, InboxDoc, LiveDoc, type Conversation, type EntryRecord, type Extension, type RunEnd, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
+import { AssistantEntry, defineDoc, defineTool, GenerationTask, hook, InboxDoc, LiveDoc, type Conversation, type ConversationId, type EntryRecord, type Extension, type RunEnd, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { Type, type Static, type TSchema } from 'typebox';
 import type { components } from '../webview/ko-api.d.ts';
 import { koaAgent, MIN_ID_PREFIX, parsePanes, peerPanes, placesOf, reconnectBackoff, runningRows, VAR_ACTIVITY, VAR_NAME, VAR_RUNTIME, VAR_SESSION, VAR_TASK, type AgentRow, type PaneInfo, type Where } from './agents.ts';
@@ -224,11 +224,11 @@ export const writeEdge = ({ harness }: Pick<Session, 'harness'>, { id }: Convers
   await tx.appendEntry(id, customDraft('koa.edge', { ...edge, at }, at));
 }, background);
 
+const isConversationId = (id: number): id is ConversationId => Number.isSafeInteger(id) && id > 0;
 export async function conversationOf({ harness, store }: Pick<Session, 'harness' | 'store'>): Promise<Conversation> {
   const self = await store.conversation();
   if (self === undefined) return harness.root(background);
-  const record = (await store.storage.scanConversations({}, 1000, undefined, background)).items.find(({ id }) => id === self);
-  const found = record && await harness.conversation(record.id, background);
+  const found = isConversationId(self) ? await harness.conversation(self, background) : undefined;
   if (!found) throw Error(`The session has no conversation ${self}`);
   return found;
 }
@@ -345,15 +345,20 @@ export function agentExtension(host: AgentHost): AgentPart {
 
   // ---- koa.agents, the document of the own session ----
 
-  const change = async (edit: (value: AgentsDoc) => void, entry?: { type: string; data: JsonValue }): Promise<void> => {
+  const change = async (edit: (value: AgentsDoc) => void, entry?: { type: string; data: JsonValue }, stored?: (value: AgentsDoc, id: number) => void): Promise<void> => {
     const { harness } = current(), at = conversation;
     if (!at) throw Error('this agent is not started');
     edit(doc);
     try {
-      await harness.commit(async tx => {
-        edit(await tx.doc(Agents, at.id));
-        if (entry) await tx.appendEntry(at.id, customDraft(entry.type, entry.data, Date.now()));
+      const id = await harness.commit(async tx => {
+        const value = await tx.doc(Agents, at.id);
+        edit(value);
+        if (!entry) return undefined;
+        const { id } = await tx.appendEntry(at.id, customDraft(entry.type, entry.data, Date.now()));
+        stored?.(value, id);
+        return id;
       }, background);
+      if (id !== undefined) stored?.(doc, id);
     } catch (error) {
       doc = structuredClone(await harness.snapshot(Agents, at.id, background)) ?? { children: {}, peers: {} };
       throw error;
@@ -370,18 +375,17 @@ export function agentExtension(host: AgentHost): AgentPart {
     works.set(child, (works.get(child) ?? 0) + 1);
     if (!doc.children[child].owes) await change(editChild(child, row => { row.owes = true; }));
   };
-  type Report = { text: string; at: number };
-  let reports: Promise<Map<string, Report[]>> | undefined;
-  const reportsOf = (): Promise<Map<string, Report[]>> => reports ??= (async () => {
-    const found = new Map<string, Report[]>();
-    for (const entry of await current().store.since(0)) {
-      if (entry.type !== 'custom' || entry.customType !== REPORT || !isRecord(entry.data) || !isString(entry.data.child)) continue;
-      const list = found.get(entry.data.child) ?? [];
-      list.push({ text: str(entry.data.text), at: Date.parse(entry.timestamp) });
-      found.set(entry.data.child, list);
-    }
-    return found;
-  })();
+  const reportsIn = (entries: readonly StoredEntry[]) => entries.flatMap(entry => entry.type === 'custom' && entry.customType === REPORT && isRecord(entry.data) && isString(entry.data.child)
+    ? [{ entry: Number(entry.id), child: entry.data.child, text: str(entry.data.text), at: Date.parse(entry.timestamp) }] : []);
+  let unlisted: Promise<ReturnType<typeof reportsIn>> | undefined;
+  const reportIds = async ({ session: id, reports, report }: ChildInfo): Promise<readonly number[]> => {
+    if (reports || report === undefined) return reports ?? [];
+    return (await (unlisted ??= current().store.since(0).then(reportsIn))).filter(({ child }) => child === id).map(({ entry }) => entry);
+  };
+  const lastReports = async (): Promise<Map<string, string>> => {
+    const last = (await Promise.all(children().map(reportIds))).flatMap(ids => ids.slice(-1));
+    return new Map(last.length ? reportsIn(await current().store.entries(last)).map(({ child, text }) => [child, text]) : []);
+  };
 
   const pendingPeers = new Map<string, string>();
   const pendingByPane = (recorded: ReadonlyMap<string, PeerData>) => new Map([...pendingPeers].flatMap(([id, pane]) => {
@@ -512,14 +516,14 @@ export function agentExtension(host: AgentHost): AgentPart {
   };
 
   const discovery = async (maxAgeMs = 0, liveOnly = false): Promise<Snapshot> => {
-    const [{ ok, panes }, told] = await Promise.all([layout(maxAgeMs), Object.keys(doc.children).length ? reportsOf() : new Map<string, Report[]>()]);
+    const [{ ok, panes }, told] = await Promise.all([layout(maxAgeMs), lastReports()]);
     const byPane = new Map(panes.map(p => [p.pane, p])), me = panes.find(p => p.pane === pane), registryPeers = peers();
     if (ok) for (const [id, paneId] of pendingPeers) {
       const row = byPane.get(paneId);
       if (!row || row.dead || koaAgent(row.kind)?.session === id) pendingPeers.delete(id);
     }
     const facts = (child: ChildInfo) => {
-      const report = told.get(child.session)?.at(-1)?.text;
+      const report = told.get(child.session);
       return { model: child.model, reported: !child.owes, ...(report === undefined ? {} : { report: utf8Prefix(report, MAX_REPORT_BYTES) }), ...(child.runtime ? { runtime: child.runtime } : {}) };
     };
     const self = host.self, all: AgentRow[] = [], elsewhere: AgentRow[] = [], live = new Set<string>([self.id]);
@@ -663,13 +667,16 @@ export function agentExtension(host: AgentHost): AgentPart {
   // ---- inputs of this agent ----
 
   const submit = (input: Input): Submitted => current().submit(input);
-  const custom = (id: string, mode: 'steer' | 'followUp', customType: string, content: string, details: JsonValue, display = true): Submitted =>
-    submit({ type: 'custom', id, mode, customType, content, display, details });
+  const custom = (id: string, mode: 'steer' | 'followUp', customType: string, content: string, details: JsonValue, display = true): Submitted => {
+    const topic = isRecord(details) ? parseTopicId(details.topic) : undefined;
+    return submit({ type: 'custom', id, mode, customType, content, display, details, ...(topic ? { topic } : {}) });
+  };
   const known = async (id: string): Promise<boolean> => {
     const at = conversation;
     return !!at && current().harness.commit(async tx => await tx.submissionByRequest(at.id, id) !== undefined, background);
   };
-  const childTopic = (id: string | undefined): TopicId | undefined => isRoot() && id ? parseTopicId(doc.children[id]?.topic) : undefined;
+  const launching = new Map<string, TopicId>();
+  const childTopic = (id: string | undefined): TopicId | undefined => isRoot() && id ? launching.get(id) ?? parseTopicId(doc.children[id]?.topic) : undefined;
   const topicOf = (id: string | undefined): { topic?: TopicId } => { const topic = childTopic(id); return topic ? { topic } : {}; };
 
   type Held = { agent: AgentRef; relation: Relation | undefined; text: string; runtime?: string; returnTo?: { session: string; pane: string } };
@@ -721,14 +728,14 @@ export function agentExtension(host: AgentHost): AgentPart {
     return made;
   };
   const placeReport: AgentExtension['receiveReport'] = async (child, text, { interim, entry, work }) => {
-    const row = doc.children[child.session];
+    const row = childBySession(child.session);
     if (!row || row.report !== undefined && row.report >= entry) return;
     await custom(`report:${child.session}:${entry}`, 'steer', NOTICE_CUSTOM_TYPE, `${noticeHeader(child.name)}\n${reportNotice(child.name, text)}`,
       { from: child.name, inbound: { form: 'report', relation: 'child' }, agent: { name: child.name, session: child.session }, body: text, ...topicOf(child.session) } satisfies NoticeDetails);
     const owes = interim || (works.get(child.session) ?? 0) !== work;
-    const told = await reportsOf();
-    await change(editChild(child.session, value => { value.report = entry; value.owes = owes; }), { type: REPORT, data: { child: child.session, name: child.name, text, interim } });
-    told.set(child.session, [...told.get(child.session) ?? [], { text, at: Date.now() }]);
+    const before = await reportIds(row);
+    await change(editChild(child.session, value => { value.report = entry; value.owes = owes; }), { type: REPORT, data: { child: child.session, name: child.name, text, interim } },
+      (value, id) => editChild(child.session, row => { row.reports = [...before, id]; })(value));
   };
 
   // ---- the end of a run ----
@@ -914,6 +921,7 @@ export function agentExtension(host: AgentHost): AgentPart {
 
   const startChild = async (plan: SpawnPlan, task: string, taskId: string): Promise<Agent | { error: string }> => {
     const { topic } = plan;
+    if (topic) launching.set(plan.id, topic);
     const made = await host.spawn(plan, async child => {
       if (task) await child.extension?.receive({ kind: 'user', text: task }, taskId);
       const row = doc.children[plan.id];
@@ -921,11 +929,11 @@ export function agentExtension(host: AgentHost): AgentPart {
       const model = (child.session && modelRef(child.session)) ?? plan.model ?? '', file = child.file;
       if (!file) throw Error('the subagent has no file');
       const fork = plan.mode.kind === 'copy', runtime = plan.runtime ? { runtime: plan.runtime } : {};
-      const next: AgentsDoc['children'][string] = { name: plan.name, file, cwd: plan.cwd, model, fork, ...runtime, ...(plan.granted ? { trusted: plan.granted } : {}), ...(topic ? { topic } : {}), owes: task !== '', ...(row?.report === undefined ? {} : { report: row.report }) };
+      const next: AgentsDoc['children'][string] = { name: plan.name, file, cwd: plan.cwd, model, fork, ...runtime, ...(plan.granted ? { trusted: plan.granted } : {}), ...(topic ? { topic } : {}), owes: task !== '', ...(row?.report === undefined ? {} : { report: row.report }), ...(row?.reports ? { reports: [...row.reports] } : {}) };
       if (task) works.set(plan.id, (works.get(plan.id) ?? 0) + 1);
       await change(value => { delete value.children[plan.id]; value.children[plan.id] = { ...next }; },
         { type: AGENT, data: { role: 'subagent', name: plan.name, session: plan.id, model, cwd: plan.cwd, fork, ...(plan.runtime ? { runtime: plan.runtime } : {}), ...(topic ? { topic } : {}) } });
-    });
+    }).finally(() => { launching.delete(plan.id); });
     if ('error' in made) return made;
     if (topic) await host.self.view.workStarted(topic);
     return made;
@@ -1013,7 +1021,7 @@ export function agentExtension(host: AgentHost): AgentPart {
         if ('error' in resolved) return reply(`could not read a report of ${agent}: ${resolved.error}`);
         const child = childBySession(resolved.agent.id);
         if (!child) return reply(`could not read a report of ${agent}: it is not a subagent of this session`);
-        const told = (await reportsOf()).get(child.session) ?? [];
+        const told = reportsIn(await current().store.entries(await reportIds(child)));
         if (!told.length) return reply(`${child.name} has not reported`);
         if (which !== 'all') return reply(told.at(-1)?.text ?? '');
         return reply(told.map((r, i) => `--- report ${i + 1} of ${told.length}, ${new Date(r.at).toISOString()} ---\n${r.text}`).join('\n\n'));
@@ -1050,6 +1058,8 @@ export function agentExtension(host: AgentHost): AgentPart {
         const name = agentName(target);
         if (target.self) return reply(`${name} is this agent`, { to: name, outcome: { ok: false, failure: 'error', message: `${name} is this agent` } satisfies AgentOutcome });
         await api.memo('target', target.id, background);
+        const opening = host.opening(target.id);
+        if (opening) { await opening; target = (await discovery()).all.find(({ id }) => id === resolved.agent.id) ?? target; }
         const child = childBySession(target.id), peer = peers().find(row => row.session === target.id);
         if (target.state === 'ended') {
           if (!child && !peer || mode !== 'message') return refuse(`${name} is no longer running`, 'not_running', name);

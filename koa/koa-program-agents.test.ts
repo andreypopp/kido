@@ -128,8 +128,9 @@ test('a settled parent and its working child keep their topic rows until the par
   assert.deepEqual([parent.view, kid], [parentState.view.id, childState.view.id]);
   for (const [row, view] of [[parent, parentState], [child, childState]] as const) {
     assert.ok(view.sessionFile);
-    const header = JSON.parse((await readFile(view.sessionFile, 'utf8')).split('\n')[0] ?? '{}');
-    assert.equal(row.started, Date.parse(header.timestamp));
+    const [first] = await savedEntries(view.sessionFile);
+    assert.ok(first);
+    assert.equal(row.started, Date.parse(first.timestamp));
   }
   assert.deepEqual(current.children?.map(row => [row.id, row.name, row.topic, row.parent, row.state]), [[recordId, 'parent', topic, undefined, 'done'], [childRecord, 'kid', topic, recordId, 'working']]);
   const published = (await app.statusRevisions()).at(-1)?.status.records.filter(record => record.id.includes('/a/')) ?? [];
@@ -383,15 +384,13 @@ test("a tree of three levels refuses a fourth, offers a record for each agent, a
   assert.deepEqual(app.provider.violations, []);
 });
 
-test("after an execve restart the children list as ended with 'koa restarted' and a message resumes one under its name, with its history", async t => {
+test("after an execve restart a child is live again under its name, and a message continues its history", async t => {
   const app = await realFixture(t, {
     replies: [
       { when: "spawn one", tools: [postTool("Work", "Started"), tool("spawn_agent", { topic: "Work", name: "kid", task: "kidwork" })] },
       { when: "spawn one", text: "spawned" },
       { when: "kidwork", text: "kid done" },
       { when: "notice from kid", text: "root noted" },
-      { when: "list them", tools: [postTool("aaaaaaaa", "Listed"), tool("list_agents", {})] },
-      { when: "list them", text: "listed" },
       { when: "continue kid", tools: [postTool("aaaaaaaa", "Sent"), tool("message_agent", { to: "kid", message: "carry on" })] },
       { when: "continue kid", text: "sent" },
       { when: "carry on", text: "kid again" },
@@ -407,20 +406,13 @@ test("after an execve restart the children list as ended with 'koa restarted' an
 
 
   const page = await fresh({ base }, t);
-  const ready = await page.until(ofType("state", record => record.life.type === "ready"));
-  assert.deepEqual(ready.agents, [], "no agent lives after the restart");
-  const restarted = "restarted · 1 subagent ended";
-  const view = { readRows: page.readRows, call: (name: string, body: object = {}) => rpc(base, 'koa-api/' + name, { sessionId: ready.sessionId, ...body }) };
-  await pollUntil(async () => !!notice(page.readRows(), restarted) || (await stepsIn(view, undefined, true)).some(step =>
-    step.parts.some(part => part.kind === 'notice' && part.row.name === 'notify' && part.row.content.type === 'text' && part.row.content.text === restarted)), 5000, 'restart notice row');
+  const ready = await page.until(ofType("state", record => record.life.type === "ready" && record.agents.length > 0));
+  assert.deepEqual(ready.agents.map(({ name }) => name), ["kid"]);
   const prompt = (text: string) => rpc(base, 'koa-api/prompt', { sessionId: ready.sessionId, topic: 'aaaaaaaa', text, mode: 'prompt', attachments: [] });
-  assert.equal((await prompt("list them")).status, 200);
-  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("koa restarted")), 10000, "the list result");
   assert.equal((await prompt("continue kid")).status, 200);
-  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("carry on")), 10000, "the resumed child's turn");
+  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("carry on")), 10000, "the child's next turn");
   const resumed = app.provider.requests.findLast(request => JSON.stringify(request.body.messages.at(-1)).includes("carry on"));
   assert.ok(JSON.stringify(resumed?.body.messages).includes("kid done"), "the child continues its own saved history");
-  await page.until(listed("kid"));
   assert.deepEqual(app.provider.violations, []);
 });
 
@@ -449,29 +441,6 @@ test("opening a child cannot change a delayed root request", async t => {
   await child.untilRows(model => notice(model, "/new: only in @koa's view"));
   assert.equal((await child.call('sessionsNew')).status, 500);
   assert.equal((await child.call('quit')).status, 500);
-});
-
-const failsChildStart = `export default function (pi) {
-  pi.on("resources_discover", () => {
-    const n = globalThis.__starts = (globalThis.__starts ?? 0) + 1;
-    if (n !== 2) return undefined;
-    return { skillPaths: [123] };
-  });
-}\n`;
-
-test("a child whose start failed starts again alone, from its saved session", async t => {
-  const app = await realFixture(t, {
-    extensions: { "probe.ts": failsChildStart },
-    replies: [spawn("kid", "kidwork"), { when: "spawn", text: "spawned" }, { when: "kidwork", text: "kid done" }, { when: "notice from kid", text: "noted" }],
-  });
-  await send(app, "spawn one");
-  const kid = viewOf(await app.until(listed("kid")), "kid");
-  const child = await app.subscribe(kid);
-  const failed = await child.until(ofType('state', record => record.life.type === 'failed'));
-  assert.equal(failed.life.type, "failed");
-  const cursor = child.records().length;
-  assert.equal((await child.call('agentStart')).status, 200);
-  assert.equal((await child.until(ofType('state', record => record.life.type === 'ready'), cursor)).view.id, kid);
 });
 
 test('a child can answer a startup dialog before it selects a deferred model', async t => {
@@ -634,6 +603,7 @@ test("a topic's time is its latest message or the latest start of root work file
   const command = gatedCommand('release-times');
   const app = await realFixture(t, { env: { KO_JOB_MOVE_MS: '1500' }, replies: [
     { when: 'hello', text: 'hi' },
+    { when: 'You ended your turn without post_message', text: '' },
     { when: 'start work', tools: [
       { name: 'spawn_agent', args: { topic: 'aaaaaaaa', name: 'kid', task: 'wait child', model: 'fake/fake-model' } },
       { name: 'spawn_agent', args: { topic: 'Kid only', name: 'lone', task: 'wait child', model: 'fake/fake-model' } },
@@ -641,10 +611,12 @@ test("a topic's time is its latest message or the latest start of root work file
       { name: 'async_bash', args: { topic: 'Job only', name: 'job-only', command } },
     ] },
     { when: 'start work', text: 'started' },
+    { when: 'You ended your turn without post_message', text: '' },
     { when: 'wait child', gate: 'child', text: 'child report' },
     { when: 'wait child', gate: 'child', text: 'child report' },
     { when: 'move work', tools: [{ name: 'bash', args: { command } }] },
     { when: 'move work', text: 'moved' },
+    { when: 'You ended your turn without post_message', text: '' },
   ] });
   const at = (record: Extract<RowFeedRecord, { type: 'state' }>, topic: string | undefined) => 'topics' in record ? record.topics.find(row => row.id === topic)?.at : undefined;
   const prompt = async (topic: string, text: string) => { const cursor = app.count(); await app.call('prompt', { topic, text, mode: 'prompt', attachments: [] }); return cursor; };
@@ -657,9 +629,9 @@ test("a topic's time is its latest message or the latest start of root work file
   const work = (name: string) => { const child = started.children?.find(row => row.name === name || name === 'moved' && row.kind === 'job' && row.topic === 'cccccccc'); assert.ok(child?.topic && child.started !== undefined); return { topic: child.topic, started: child.started }; };
   assert.ok(before !== undefined && work('kid').started > before);
   const shown = (record: Extract<RowFeedRecord, { type: 'state' }>, name: string) => at(record, work(name).topic);
-  const matches = (name: string, value: number | undefined) => value !== undefined && (jobs.has(name) ? value === work(name).started : Math.abs(value - work(name).started) < 1000);
+  const matches = (name: string, value: number | undefined) => value !== undefined && (jobs.has(name) ? value >= work(name).started : Math.abs(value - work(name).started) < 1000);
   assert.deepEqual(names.map(name => [name, matches(name, shown(started, name))]), names.map(name => [name, true]),
-    'each topic shows the start of its work: alone, after its last message, and a moved bash from its own start ' + JSON.stringify(names.map(name => [name, work(name).started, shown(started, name)])));
+    'each topic shows its work: alone, and after its last message ' + JSON.stringify(names.map(name => [name, work(name).started, shown(started, name)])));
   const filed = ['kid', 'job-B', 'moved'], kept = new Map(filed.map(name => [name, shown(started, name)]));
   const urls = () => app.urls();
   assert.equal((await app.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);

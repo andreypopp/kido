@@ -11,6 +11,7 @@ export function feedUrl(base: string, view: string | null = null, cursor: RowCur
 }
 import { newestTopic } from './koa-records.ts';
 import { applyRows, createRowModel, type RowModel } from './row-client.ts';
+import { endRuns } from './koa-run-fixture.ts';
 import { newTopicId } from './records.ts';
 import type { components } from "../webview/ko-api.d.ts";
 import assert from "node:assert/strict";
@@ -255,9 +256,9 @@ export async function realFixture(t: After, options: Real) {
   });
   const scope: After = { after: hook => { hooks.push(hook); } };
   const dir = await mkdtemp(join(tmpdir(), "koa-real-"));
-  scope.after(() => {
+  scope.after(async () => {
     // A fake ko can create its log during removal, but it cannot create the directory again.
-    return rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    try { await endRuns(dir); } finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); }
   });
   const provider = await startProvider(options.replies, 10000, options.models?.map(model => model.id));
   scope.after(() => provider.close());

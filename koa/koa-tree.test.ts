@@ -94,11 +94,10 @@ for (const at of ['child-file', 'child-open', 'child-resume', 'task-sent', 'chil
   const { start, said, kit } = await treeFixture(t, { dir, ...(at === 'child-streams' ? { settings: { retry: { enabled: false } } } : {}), answer: request => { asked++; return reply(request); } });
   // Gives each commit of the subagent's open the time to start work, which must wait for resume() or the task.
   kit.openSession = (make => async plan => {
-    const session = await make(plan), commit = session.harness.commit.bind(session.harness), { resume, submit } = session;
+    const session = await make(plan), commit = session.harness.commit.bind(session.harness), { resume } = session;
     let started = false;
     if (!plan.root) queued.push(session.queued.length + Number(session.working));
     session.resume = () => { started = true; resume(); };
-    session.submit = input => { started = true; return submit(input); };
     session.harness.commit = async (...given) => {
       const before = asked, done = await commit(...given);
       if (!plan.root && !started) { await scheduler.wait(100); early.push(asked - before); }

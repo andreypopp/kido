@@ -76,10 +76,11 @@ test('/reload applies a changed koa.topics.model to the next topic name', async 
   await pollUntil(() => { const s = state(app); return 'topics' in s && s.topics.some(row => row.id === A && row.name === 'Alpha named'); }, 5000, 'Alpha name');
   await writeFile(settings, JSON.stringify({ ...JSON.parse(await readFile(settings, 'utf8')), koa: { topics: { model: 'fake/small2' } } }));
   assert.equal((await (await send(app, '/reload', A)).json()).row, false);
-  await waitNotice(app, row => row.content.type === 'text' && row.content.text.startsWith('reloaded'));
-  await finished(app, 'Beta context', B);
+  const next = { ...app, ...await app.next() };
+  await waitNotice(next, row => row.content.type === 'text' && row.content.text.startsWith('reloaded'));
+  await finished(next, 'Beta context', B);
   const small = () => app.provider.requests.filter(request => request.body.model !== 'fake-model').map(request => request.body.model);
   await pollUntil(() => small().length === 2, 5000, 'second name request');
   assert.deepEqual(small(), ['small', 'small2']);
-  await pollUntil(() => { const s = state(app); return 'topics' in s && s.topics.some(row => row.id === B && row.name === 'Beta named'); }, 5000, 'Beta name');
+  await pollUntil(() => { const s = state(next); return 'topics' in s && s.topics.some(row => row.id === B && row.name === 'Beta named'); }, 5000, 'Beta name');
 });

@@ -6,6 +6,7 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { createTree, hostFacts, type Agent, type Kit, type RootStart, type Tree, type TreeOptions } from './koa-agents.ts';
 import { idleCompactionDue, loadContext, resolveTrust } from './koa-context.ts';
+import { endRuns } from './koa-run-fixture.ts';
 import type { Input, Session, SessionEvent } from './koa-contract.ts';
 import { createHostEnv, openEnv, runtimePrompt, shellRun } from './koa-env.ts';
 import { forkSession } from './koa-fork.ts';
@@ -62,7 +63,7 @@ function treeView(name: string, cwd: string, dir: string, said: string[], models
 export async function treeFixture(t: { after(hook: () => unknown): void }, { answer, dir: given, kit: parts, options, env = {}, deaf = false, settings, tokensPerSecond }: TreeFixture) {
   const dir = given ?? await realpath(await mkdtemp('/tmp/koa-tree-')), agentDir = join(dir, 'agent');
   const trees: Tree[] = [];
-  t.after(async () => { await Promise.all(trees.map(tree => tree.close('quit'))); await rm(dir, { recursive: true, force: true }); });
+  t.after(async () => { await Promise.all(trees.map(tree => tree.close('quit'))); if (!given) await endRuns(dir); await rm(dir, { recursive: true, force: true }); });
   await mkdir(agentDir, { recursive: true });
   await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ retry: { baseDelayMs: 1 }, koa: { topics: { model: 'off' } }, ...settings }));
   const faux = createFauxCore(tokensPerSecond ? { tokensPerSecond } : {}), library = await loadSdk(), said: string[] = [];
@@ -71,7 +72,7 @@ export async function treeFixture(t: { after(hook: () => unknown): void }, { ans
     const last = context.messages.findLast(({ role }) => role !== 'system'), reply = await Promise.race([answer({ text: last ? contentText(last.content, '') : '', role: last?.role ?? '', context }), cut]);
     return typeof reply === 'string' ? fauxAssistantMessage(reply) : reply;
   }));
-  const models = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: null, refreshOnCreate: false });
+  const models = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: join(agentDir, 'models.json'), refreshOnCreate: false });
   models.registerProvider(faux.provider, { api: faux.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'faux', streamSimple: faux.streamSimple, models: faux.models.map(({ id, name, reasoning, input, cost, contextWindow, maxTokens }) => ({ id, name, reasoning, input, cost, contextWindow, maxTokens })) });
   await models.getAvailable();
   const plugins = noPlugins(models);
@@ -95,6 +96,6 @@ export async function treeFixture(t: { after(hook: () => unknown): void }, { ans
   return { dir, agentDir, said, kit, start };
 }
 
-export const children = (tree: Tree): Agent[] => tree.all().filter(agent => agent.parent);
+export const children = (tree: Tree): Agent[] => tree.all().filter(agent => agent.parent && agent.session);
 export const entriesOf = async (agent: Agent) => open(agent).store.since(0);
 export const shownReports = (agent: Agent): number => agent.view.feed.items().filter(({ kind, peer }) => kind === 'agent' && peer?.name === 'kid').length;

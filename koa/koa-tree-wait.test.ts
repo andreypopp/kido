@@ -5,11 +5,13 @@ import { once } from 'node:events';
 import { chmod, cp, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { scheduler } from 'node:timers/promises';
-import type { Agent, Tree } from './koa-agents.ts';
+import type { Agent, Tree, TreeOptions } from './koa-agents.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { loadPlugins } from './koa-extensions.ts';
 import { forkSession } from './koa-fork.ts';
 import { openStore } from './koa-store.ts';
+import { Agents, conversationOf } from './koa-agent.ts';
+import { agentFixture, text } from './koa-agent-fixture.ts';
 import { call, children, entriesOf, eventually, open, prompt, settled, treeFixture, type Answer } from './koa-tree-fixture.ts';
 import { isRecord } from './text.ts';
 
@@ -45,7 +47,7 @@ for (const reloads of [false, true]) test(`a subagent whose job runs reports onl
   assert.equal(await texts(kidOf(tree), 'notice from build'), 1);
 });
 
-test('a start opens each agent before the notice of a job, and a message reaches a subagent that still opens', async t => {
+test('a start opens each agent before a prompt or the notice of a job starts work', async t => {
   let gate = '', asked = 0;
   const { dir, start, kit } = await treeFixture(t, { answer: ({ role, text }) => {
     asked++;
@@ -75,7 +77,8 @@ test('a start opens each agent before the notice of a job, and a message reaches
   await scheduler.wait(200);
   assert.equal(asked, before);
   await session.submit(prompt('tell'));
-  await eventually(() => asked > before, 'the call of message_agent');
+  await scheduler.wait(200);
+  assert.equal(asked, before);
   held.resolve();
   const { tree } = await starting;
   await eventually(async () => await texts(kidOf(tree), 'one more thing') && await texts(tree.root, 'notice from build'), 'the message and the notice');
@@ -243,6 +246,33 @@ test('a reload keeps the name and the model of the session, and --model applies 
   assert.deepEqual(now(), [undefined, one.id]);
 });
 
+test('/new keeps the plugins that the pane loaded', async t => {
+  const { agentDir, start, kit } = await treeFixture(t, { answer: () => 'x' }), faux = kit.loadPlugins, file = join(agentDir, 'extensions/probe.ts');
+  kit.loadPlugins = async plan => ({ ...await loadPlugins(plan), models: (await faux(plan)).models });
+  const plugin = (name: string) => writeFile(file, `export default pi => { pi.registerCommand('${name}', { description: '', handler: async () => {} }); };\n`);
+  await mkdir(join(agentDir, 'extensions'));
+  await plugin('before');
+  const { tree } = await start({ type: 'new' });
+  const names = () => tree.root.commands.flatMap(({ name }) => name === 'before' || name === 'after' ? [name] : []);
+  assert.deepEqual(names(), ['before']);
+  await plugin('after');
+  await tree.newSession();
+  assert.deepEqual(names(), ['before']);
+});
+
+test('each session reads models.json again and keeps the providers of the plugins', async t => {
+  const { agentDir, said, start } = await treeFixture(t, { answer: () => 'x' }), { tree } = await start({ type: 'new' }), first = open(tree.root).model;
+  const file = join(agentDir, 'models.json'), late = () => open(tree.root).models.getModel('late', 'm')?.name;
+  assert.ok(first);
+  assert.equal(late(), undefined);
+  await writeFile(file, JSON.stringify({ providers: { late: { baseUrl: 'http://127.0.0.1:1', apiKey: 'x', api: 'openai-completions', models: [{ id: 'm', name: 'Late' }] } } }));
+  await tree.newSession();
+  assert.deepEqual([late(), open(tree.root).model?.id], ['Late', first.id]);
+  await writeFile(file, '{');
+  await tree.newSession();
+  assert.deepEqual([late(), open(tree.root).model?.id, said.filter(line => line.startsWith('models.json error: ')).length], [undefined, first.id, 1]);
+});
+
 test('a report whose parent does not answer holds no close, and the next start sends it once', async t => {
   const { start, kit } = await treeFixture(t, { env: { KO_REPORT_TIMEOUT_MS: '100' }, answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' }) : text.includes('do the work') ? 'the result' : 'waiting' });
   let held = 0;
@@ -264,6 +294,119 @@ test('a report whose parent does not answer holds no close, and the next start s
   assert.deepEqual([await reports(tree.root), await texts(tree.root, 'notice from kid')], [['the result'], 1]);
 });
 
+test('a command that runs over a reload gives its result when its runtime is gone, and a new command is refused', async t => {
+  let command = '';
+  const options: Partial<TreeOptions> = {};
+  const answer: Answer = ({ text }) => text === 'go' || text === 'more' ? call('bash', { command }) : 'done';
+  const { dir, start } = await treeFixture(t, { answer, options, kit: { openEnv: async () => { throw Error('runtime box is gone'); } } });
+  const gate = join(dir, 'gate'), runs = join(dir, 'runs');
+  command = `echo run >> '${runs}'; cat '${gate}'; echo over`;
+  execFileSync('mkfifo', [gate]);
+  const { tree: first } = await start();
+  await open(first.root).submit(prompt('go'));
+  await eventually(() => readFile(runs, 'utf8').then(text => text !== '', () => false), 'the command');
+  await first.close('reload');
+  options.runtime = 'box';
+  const { tree } = await start(undefined, reload), { root } = tree;
+  const results = async () => (await entriesOf(root)).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' ? [JSON.stringify(entry.message.content)] : []);
+  await writeFile(gate, 'go\n');
+  await eventually(async () => (await results()).length === 1, 'the result');
+  assert.match((await results())[0] ?? '', /over/);
+  await open(root).submit(prompt('more'));
+  await eventually(async () => (await results()).length === 2, 'the refusal');
+  assert.match((await results())[1] ?? '', /runtime box/);
+  assert.equal(await readFile(runs, 'utf8'), 'run\n');
+});
+
+test('a steer and a message through ko to a subagent that starts again wait for it', async t => {
+  const s = await agentFixture(t), kid = await s.spawn('kid', 'the task', 'done'), entered = Promise.withResolvers<void>(), opened = Promise.withResolvers<void>();
+  await eventually(() => owes(s.root, kid) === false, 'the report');
+  const { openStore } = s.kit;
+  s.kit.openStore = async (file, create) => { entered.resolve(); await opened.promise; return openStore(file, create); };
+  s.tree.openInbox();
+  const starting = s.tree.retry(kid);
+  await entered.promise;
+  s.fx.feed({ id: 'from-ko-0001', kind: 'message', text: 'look right', data: { to: kid.id }, from: { type: 'pane', pane: 'pane_2', session: 'boss-session', name: 'boss' }, relation: 'sibling' });
+  const sent = s.run(s.root, 'message_agent', { to: 'kid', message: 'turn left', mode: 'steer' });
+  await eventually(async () => await texts(s.root, '"name":"message_agent"'), 'the call');
+  await scheduler.wait(100);
+  opened.resolve();
+  await starting;
+  assert.match(text(await sent), /^delivered to kid/);
+  await eventually(() => s.fx.acks().length, 'the answer to ko');
+  assert.deepEqual([await texts(kid, 'turn left'), await texts(kid, 'look right'), s.fx.acks()], [1, 1, [{ type: 'ack', id: 'from-ko-0001' }]]);
+});
+
+test('a reload leaves the status records of the pane to the next koa', async t => {
+  const s = await agentFixture(t), posts = () => s.fx.posts('/panes/pane_1/status');
+  await eventually(() => posts().length, 'the first records');
+  await s.idle(s.root);
+  await s.tree.records.drain();
+  const before = posts().length;
+  await s.tree.close('reload');
+  assert.equal(posts().length, before);
+  await s.reopen();
+  await eventually(() => posts().length > before, 'the records of the next koa');
+  await s.tree.close('quit');
+  assert.deepEqual(posts().at(-1)?.records, []);
+});
+
+test('the reports of a subagent are read by their entries, also of a row that names none', async t => {
+  const s = await agentFixture(t), kid = await s.spawn('kid', 'first task', 'first result'), { id } = kid;
+  await eventually(() => owes(s.root, kid) === false, 'the first report');
+  const more = async (task: string, result: string) => {
+    s.on(task, result);
+    await s.run(s.root, 'message_agent', { to: 'kid', message: task });
+    await eventually(async () => (await reports(s.root)).includes(result) && owes(s.root, s.agent('kid')) === false, result);
+    await s.idle(s.root);
+  };
+  await more('second task', 'second result');
+  let scans = 0;
+  const { openStore } = s.kit;
+  s.kit.openStore = async (file, create) => {
+    const store = await openStore(file, create);
+    return 'type' in store || file !== s.root.file ? store : Object.create(store, { since: { value: (entry: number) => { if (entry === 0) scans++; return store.since(entry); } } });
+  };
+  const read = async () => text(await s.run(s.root, 'read_report', { agent: 'kid', which: 'all' }));
+  await s.reopen();
+  scans = 0;
+  const rows = await s.root.extension?.scope(0, true);
+  assert.deepEqual([rows?.rows.find(row => row.id === id)?.report, scans], ['second result', 0]);
+  assert.match(await read(), /report 1 of 2[^]*first result[^]*report 2 of 2[^]*second result/);
+  const conversation = await conversationOf(open(s.root));
+  await open(s.root).harness.commit(async tx => { const row = (await tx.doc(Agents, conversation.id)).children[id]; assert.ok(row); delete row.reports; }, BACKGROUND_CONTEXT);
+  await s.reopen();
+  assert.match(await read(), /report 1 of 2[^]*first result[^]*report 2 of 2[^]*second result/);
+  await more('third task', 'third result');
+  assert.match(await read(), /report 1 of 3[^]*first result[^]*report 3 of 3[^]*third result/);
+});
+
+for (const end of ['an answer', 'a stop', '/new', 'a quit'] as const) test(`a subagent that asks a question at its start is in the tree, and ${end} ends the wait`, async t => {
+  const s = await agentFixture(t), answers: boolean[] = [], { openSession } = s.kit;
+  s.kit.openSession = async plan => {
+    if (!plan.root) answers.push(await plan.ui.confirm('Model', 'Register the model?'));
+    return openSession(plan);
+  };
+  s.on('go', call('spawn_agent', { topic: 'work', name: 'kid', task: 'the task' }));
+  s.on('the task', 'done');
+  await s.say(s.root, 'go');
+  await eventually(() => s.root.children[0]?.view.state.dialogs.length, 'the question in the tree');
+  const kid = s.agent('kid'), [dialog] = kid.view.state.dialogs;
+  assert.ok(dialog);
+  assert.equal(s.tree.resolveView(kid.id)?.agent.name, 'kid');
+  assert.deepEqual(s.tree.dialogs(), ['kid']);
+  assert.ok(s.root.extension?.childTopic(kid.id));
+  assert.ok(kid.started !== undefined);
+  assert.deepEqual((await s.root.extension?.scope(0, true))?.rows.map(({ name, state }) => [name, state]), [['kid', 'running']]);
+  if (end === 'an answer') {
+    kid.view.removeDialog(dialog.id, { type: 'confirmed', confirmed: true });
+    await eventually(async () => (await reports(s.root)).includes('done'), 'the report');
+  } else if (end === 'a stop') await s.tree.stop(kid, 'stopped');
+  else if (end === '/new') await s.tree.newSession();
+  else await s.tree.close('quit');
+  assert.deepEqual([answers, s.root.children.map(({ name }) => name)], [[end === 'an answer'], end === 'an answer' ? ['kid'] : []]);
+});
+
 test('resume_from continues a stopped subagent in its own session', async t => {
   let id = '';
   const { start } = await treeFixture(t, { answer: ({ text, context }) => {
@@ -280,7 +423,7 @@ test('resume_from continues a stopped subagent in its own session', async t => {
   await tree.stop(kidOf(tree), 'stopped');
   assert.deepEqual(children(tree), []);
   await open(root).submit(prompt('again'));
-  await eventually(() => children(tree).length && owes(root, kidOf(tree)) === false, 'the second report');
+  await eventually(async () => (await reports(root)).length === 2 && owes(root, kidOf(tree)) === false, 'the second report');
   assert.equal(kidOf(tree).id, id);
   assert.deepEqual(await reports(root), ['the result', 'more, with the history']);
 });

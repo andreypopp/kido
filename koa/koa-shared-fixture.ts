@@ -11,6 +11,7 @@ import { ofType, pollUntil, selfPane, sse } from './koa-agent-fixture.ts';
 import { buildId, share } from './koa-build-fixture.ts';
 import { startProvider, writeAgentDir, type Reply } from './koa-fake-provider.ts';
 import { apiCalls, feedUrl, stopChild, writeSession, type After } from './koa-program-fixture.ts';
+import { endRuns } from './koa-run-fixture.ts';
 import { newTopicId, type TopicId } from './records.ts';
 
 export async function sharedFixture(t: After, replies: Reply[], count: number, setup?: (dir: string) => Promise<Record<string, string>>) {
@@ -18,7 +19,7 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
   t.after(async () => { for (const close of hooks.reverse()) await close(); });
   const scope: After = { after: hook => { hooks.push(hook); } };
   const dir = await mkdtemp('/tmp/koa-shared-');
-  scope.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3 }));
+  scope.after(async () => { try { await endRuns(dir); } finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); } });
   const provider = await startProvider(replies);
   scope.after(() => provider.close());
   const agentDir = join(dir, 'agent'), home = join(dir, 'home'), socket = join(dir, 'host.sock');
