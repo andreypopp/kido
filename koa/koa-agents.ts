@@ -712,6 +712,8 @@ export function createTree(options: TreeOptions): Tree {
         for (const child of [...root.children]) { const text = await stop(child, 'stopped'); if (text) still.push(`@${child.name} is stopped. ${text}`); }
         await closeAgent(root, 'switch');
         leaving = false;
+        // The open file: its lock is free only after the close.
+        if (store === session.store) store = await openStore(store.facts().file);
         await openRoot(store, kind, false);
       } catch (error) { if (!ended) view.fail(error); throw error; } finally { leaving = false; }
       const messages = store.facts().messages;
@@ -729,7 +731,7 @@ export function createTree(options: TreeOptions): Tree {
   const newSession = (opened?: Use): Promise<Replaced> => replace('new', bound => bound.beforeSwitch({ reason: 'new' }), () => newStore(undefined, root.cwd), opened);
   const switchSession = async (path: string, opened?: Use): Promise<Replaced> => {
     const file = resolve(facts.cwd, path);
-    return file === root.file ? { cancelled: true } : replace('resume', bound => bound.beforeSwitch({ reason: 'resume', targetSessionFile: file }), () => openStore(file), opened);
+    return replace('resume', bound => bound.beforeSwitch({ reason: 'resume', targetSessionFile: file }), async () => file === root.file && root.session ? root.session.store : openStore(file), opened);
   };
   const fork = async (entry: number, { position }: { position: 'before' | 'at' }, opened?: Use): Promise<Replaced> => {
     let text: string | undefined;
@@ -820,7 +822,7 @@ export function createTree(options: TreeOptions): Tree {
       return { continued, notices: notices.splice(0) };
     }),
     newSession: () => newSession(),
-    switchSession: file => switchSession(file),
+    switchSession: async file => resolve(facts.cwd, file) === root.file ? { cancelled: true } : switchSession(file),
     openInbox() {
       started.resolve();
       if (!facts.pane || !facts.ko || !facts.insideKo) return;

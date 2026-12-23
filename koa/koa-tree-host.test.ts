@@ -17,7 +17,7 @@ const plugin = `export default pi => {
 type Result = { cancelled: boolean };
 type Next = { sessionManager: { getSessionId(): string } };
 type Commands = Next & {
-  newSession(options?: { withSession(ctx: Commands): Promise<void> }): Promise<Result>; switchSession(file: string): Promise<Result>;
+  newSession(options?: { withSession(ctx: Commands): Promise<void> }): Promise<Result>; switchSession(file: string, options?: { withSession(ctx: Commands): Promise<void> }): Promise<Result>;
   fork(id: string, options?: { position: 'before' | 'at' }): Promise<Result>; reload(): Promise<void>; shutdown(): void;
 };
 type Before = { type: string; reason?: string; targetSessionFile?: string; entryId?: string; position?: string };
@@ -165,4 +165,18 @@ test('plugins get startup at each start of koa, reload after a reload, and resum
   const [entry] = await entriesOf(tree.root);
   await f.run(tree.root, ctx => ctx.fork(entry.id, { position: 'at' }));
   assert.deepEqual(seen(), [`${tree.root.id},fork`]);
+});
+
+test('a plugin that switches to the open session opens it again, and the list of the page does nothing', async t => {
+  const f = await hosted(t), { tree, started } = f, { id, file = '' } = tree.root, seen: string[] = [];
+  const kid = await f.works(), before = tree.root.session;
+  await eventually(() => !open(tree.root).working, 'the end of the turn');
+  assert.deepEqual([await tree.switchSession(file), f.asked, tree.root.session === before, kid.stopping], [{ cancelled: true }, [], true, false]);
+  started.length = 0;
+  assert.deepEqual(await f.run(tree.root, ctx => ctx.switchSession(file, { withSession: async next => { seen.push(next.sessionManager.getSessionId()); } })), { cancelled: false });
+  assert.deepEqual([f.asked.map(({ reason, targetSessionFile }) => [reason, targetSessionFile]), started, seen], [[['resume', file]], [`${id},resume`], [id]]);
+  assert.deepEqual([tree.root.id, tree.root.file, f.life(), tree.root.session === before, kid.stopping], [id, file, 'ready', false, true]);
+  await open(tree.root).submit(prompt('after'));
+  await eventually(() => f.requests.at(-1)?.includes('after'), 'the request');
+  assert.ok(f.requests.at(-1)?.includes('the task'));
 });
