@@ -92,6 +92,7 @@ export type Session = {
   abort(): Promise<void>;                               // ends the run and withdraws nothing; a run for the queue follows
   compact(instructions?: string): Promise<void>;
   usage(): Promise<Usage>;
+  resume(): void;                                       // starts the work that the open found: call it when all agents of the tree are open
   drain(): Drain;
   close(reason: CloseReason): Promise<void>;            // abort (not for reload, lost), Memory.shutdown(), Harness.close(), Bound.shutdown()
 };
@@ -100,7 +101,7 @@ export type OpenSession = (plan: {
   agentDir: string; trusted: boolean; ui: Dialogs; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
   env?: ExecutionEnv; routed?: Extension[];             // of OpenEnv
   prompt: { guidelines: string[]; sections?: Record<string, string>; contextFiles?: { path: string; content: string }[]; cwd?: string };
-}) => Promise<Session>;                                 // then subscribe(), then harness.resume()
+}) => Promise<Session>;                                 // then subscribe(), then session.resume(), when all agents of the tree are open; never harness.resume()
 
 // Context files, skills, templates, trust: koa/koa-context.ts
 export type LoadContext = (plan: { agentDir: string; cwd: string; trusted: boolean; skillPaths: string[] }) => Promise<{
