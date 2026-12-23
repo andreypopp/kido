@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -38,6 +38,15 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
   assert.equal(await key({ KO_APP_GENERATION: "a.1" }), ":generation=a.1");
   assert.equal(await key({ XDG_STATE_HOME: join(dir, "none") }), "");
   await rm(state);
+  const pane = join(dir, "pane"), place = async (script: string, extra: NodeJS.ProcessEnv) => (await exec("/bin/sh", ["-c", `${script}; exec "$2"`, "sh", pane, launcher],
+    { env: { ...env, ...extra, PATH: `${join(dir, "where")}:${env.PATH}` }, timeout: 5000 })).stdout.trim();
+  await mkdir(join(dir, "where"));
+  await writeFile(join(dir, "where/ko"), '#!/bin/sh\necho "$(/bin/pwd -P) ${KO_APP_CWD-unset}"\n', { mode: 0o700 });
+  const real = await realpath(dir);
+  for (const [script, to, expected] of [
+    ['mkdir "$1"; cd "$1"; rm -r "$1"; mkdir "$1"', pane, join(real, "pane")], ['cd "$1"; rm -r "$1"', dir, real],
+    ['mkdir "$1"; cd "$1"; rm -r "$1"', pane, "/"], ["cd /", dir, "/"],
+  ] as const) assert.equal(await place(script, { KO_APP_CWD: to }), `${expected} unset`);
   await Promise.all(([ [[], undefined], [["--ko-browser"], env.KO_PANE] ] as const).map(async ([args, pane]) => {
     const child = spawn(launcher, [...args], { cwd: dir, env: { ...env, KO_PANE: pane }, stdio: ["ignore", "pipe", "pipe"] });
     const closed = once(child, "close");
@@ -72,7 +81,7 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
     const facts = { SHELF_DIR: `images-${name}`, LABEL: name, ...extra };
     const cwd = join(dir, name);
     await mkdir(cwd, { recursive: true });
-    return { facts, args, pid, ...stub(t, path, { args, cwd, env: facts, pid }) };
+    return { facts, args, pid, cwd, ...stub(t, path, { args, cwd, env: facts, pid }) };
   }
   async function rpc(socketPath: string, path: string, init?: RequestInit): Promise<Response> {
     const body = init?.body == null ? undefined : Buffer.from(await new Response(init.body).arrayBuffer());
@@ -136,7 +145,7 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
   const third = await tree("third");
   await second.call("reopen").catch(() => undefined);
   for (const stub of [second, third]) {
-    assert.deepEqual(await stub.read(), { type: "restart", args: stub.args, env: stub.facts });
+    assert.deepEqual(await stub.read(), { type: "restart", args: stub.args, env: { ...stub.facts, KO_APP_CWD: stub.cwd } });
     await assert.rejects(stat(socket), { code: "ENOENT" });
   }
   assert.deepEqual(await host.closed, [0, null], host.stderr());
@@ -191,7 +200,7 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
   lost.close();
   await lost.closed;
   await moving.call("reload", "g2").catch(() => undefined);
-  const moved = { type: "restart", args: ["--"], env: { ...moving.facts, KO_APP_GENERATION: "g2" } } as const;
+  const moved = { type: "restart", args: ["--"], env: { ...moving.facts, KO_APP_CWD: moving.cwd, KO_APP_GENERATION: "g2" } } as const;
   assert.deepEqual(await moving.read(), moved);
   assert.equal(await readFile(state, "utf8"), "g2\n");
   assert.equal((await staying.call("list")).status, 200);
@@ -202,7 +211,8 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
   await arrived.call("reopen").catch(() => undefined);
   assert.deepEqual(await arrived.read(), moved);
   assert.deepEqual(await next.closed, [0, null], next.stderr());
+  await rm(staying.cwd, { recursive: true });
   await staying.call("reload", "g3").catch(() => undefined);
-  assert.deepEqual(await staying.read(), { type: "restart", args: [], env: { ...staying.facts, KO_APP_GENERATION: "g3" } });
+  assert.deepEqual(await staying.read(), { type: "restart", args: [], env: { ...staying.facts, KO_APP_CWD: dir, KO_APP_GENERATION: "g3" } });
   assert.deepEqual(await current.closed, [0, null], current.stderr());
 });

@@ -439,6 +439,10 @@ if ! ko_accept "\${KO_APP_GENERATION-}" && [ -f "$ko_state" ]; then
 fi
 export KO_APP_GENERATION="$ko_generation"
 [ -n "$ko_generation" ] || unset KO_APP_GENERATION
+if [ -n "\${KO_APP_CWD-}" ]; then
+  [ -n "$(/bin/pwd -P 2>/dev/null)" ] || cd "$KO_APP_CWD" 2>/dev/null || cd /
+  unset KO_APP_CWD
+fi
 for a do
   case $a in
     --) break ;;

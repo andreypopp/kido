@@ -325,6 +325,32 @@ for (const command of ['/reload', '/restart']) test(`${command} stays in the dir
   await pollUntil(() => app.stdout().split(':cwd=').at(-1)?.startsWith(Buffer.from(other).toString('base64')) === true, 5000, 'the restore command of the other directory');
 });
 
+for (const command of ['/reload', '/restart']) test(`${command} works after the directory of koa was deleted, and made again`, async t => {
+  const dir = await copiedBuild(t);
+  let other = '';
+  const app = await realFixture(t, {
+    replies: [], program: join(dir, 'server.js'), env: onPath(dir),
+    setup: async ({ dir, sessions }) => { other = join(dir, 'other'); await mkdir(other); await writeSession(other, sessions, 1, 'other'); },
+  });
+  const now = (reader: Pick<App, 'records'>) => reader.records().findLast(ofType('state'));
+  const moved = async (from: Pick<App, 'call'>) => {
+    assert.equal((await from.call('prompt', { text: command, mode: 'prompt', attachments: [] })).status, 200);
+    const next = await app.next();
+    await pollUntil(() => now(next)?.life.type === 'ready', 10000, 'the new koa');
+    return next;
+  };
+  await rm(app.cwd, { recursive: true });
+  await mkdir(app.cwd);
+  const again = await moved(app);
+  assert.deepEqual([now(again)?.sessionId, now(again)?.cwd], [now(app)?.sessionId, app.cwd]);
+  const { path } = (await (await again.call('sessionsList', { scope: 'all' })).json()).rows.find((row: { name?: string }) => row.name === 'other');
+  assert.equal((await again.call('sessionsSwitch', { path })).status, 200);
+  await pollUntil(() => now(again)?.sessionFile === path && now(again)?.life.type === 'ready', 10000, 'the session of the other directory');
+  await rm(app.cwd, { recursive: true });
+  const elsewhere = await moved(again);
+  assert.deepEqual([now(elsewhere)?.sessionFile, now(elsewhere)?.cwd], [path, other]);
+});
+
 test('/reload checks the plugins of the directory of the session that the user resumed', async t => {
   const dir = await copiedBuild(t);
   let plugins = '';

@@ -276,6 +276,14 @@ each stub ends with the log's tail. The SDK's `Remote` target lets
 the stub, not the SDK, run the serve bridge (docs/design-koa.md,
 "The webview SDK").
 
+The stub runs the launcher in its own directory, which can be
+deleted, also when a new directory has the same path. `ko webview
+attach` fails there. So each restart answer names a directory that
+exists in `KO_APP_CWD`: the directory of the tree by its path, else
+the `cwd` of the app's `restart` answer, else the home directory. The
+launcher goes there only when its present directory does not resolve.
+The shell of the launcher then prints one `getcwd` error first.
+
 **The start of Node.** The launcher starts Node one time. Node loads
 `start.cjs` before the imports of `server.js`: it refuses a Node
 below 24 and turns on the compile cache, which else would miss the

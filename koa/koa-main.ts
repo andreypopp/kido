@@ -1094,6 +1094,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     return { value: instance, stop: shutdown, exit() { loaded?.tree.exit(); removeDir(); }, fault() {
       if (tty && facts.pane && facts.ko) { try { apiCallSync(facts, "PATCH", `/panes/${facts.pane}`, { close: "keep" }, 2000, facts.ko); } catch {} }
     }, restart: () => ({
+      cwd: rootView.state.cwd,
       args: restartArgs(rootView.state.sessionFile),
       env: { KOA_RELOAD: moving && !moving.cut ? 'reload' : 'restart', KOA_UPLOADS: uploadLifetime, KOA_CWD: rootView.state.cwd,
         ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) },

@@ -516,7 +516,9 @@ export async function upgrade(): Promise<void> {
   one `onInit` can return one. Its answer gives the arguments and
   the added environment of the new process. Without it, the new
   process gets the arguments of the start. The watch's restart after
-  a server edit uses the same answer.
+  a server edit uses the same answer. Its optional `cwd` is the
+  directory for the new process when the directory of the start does
+  not exist.
 - A restart loses the state of the server. Keep the state that must
   survive in files.
 

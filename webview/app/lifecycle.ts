@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { parse, UsageError, usesBrowser, type Args, type ArgSpec } from "./args.ts";
 import { checkHost, host, remote, type Link, type Problem } from "./host.ts";
 import { checkCommand, loadPage, restartCommand, rpcAdmission, saveGeneration, serve, stopWatching, type AppView, type RestartMode, type RpcTree } from "./server.ts";
@@ -24,7 +26,7 @@ export type Check<S extends ArgSpec = {}> = (args: Args<S>, ctx: Pick<Init, "arg
 export type Teardown = (reason: StopReason) => void | Promise<void>;
 export type Lifecycle<T = unknown> = {
   stop?: Teardown;
-  restart?: () => { args: string[]; env: Record<string, string> };
+  restart?: () => { args: string[]; env: Record<string, string>; cwd?: string };
   exit?: () => void;
   fault?: () => void;
   value?: T;
@@ -38,6 +40,7 @@ type AppTree = RpcTree & {
   binding: Binding;
   generation: string | undefined;
   env: NodeJS.ProcessEnv;
+  cwd: string;
   argv: string[];
   results: Lifecycle[];
   pending?: Promise<void>;
@@ -106,6 +109,7 @@ const validGeneration = (id: string | undefined) => id !== undefined && /^[A-Za-
 function takeGeneration(env: NodeJS.ProcessEnv) {
   const id = env.KO_APP_GENERATION;
   delete env.KO_APP_GENERATION;
+  delete env.KO_APP_CWD;
   return validGeneration(id) ? id : undefined;
 }
 
@@ -124,8 +128,10 @@ function generationAnswer(tree: AppTree, id: string): Answer {
 const ownArgs = ({ browser }: { browser: boolean }, args: string[]) => browser && !usesBrowser(args) ? ["--ko-browser", ...args] : args;
 
 function restartAnswer(tree: AppTree, generation = tree.generation): Answer {
-  const { args, env } = tree.results.find(result => result.restart)?.restart?.() ?? { args: tree.argv, env: {} };
-  return { args, env: { ...tree.env, ...env, ...(generation === undefined ? {} : { KO_APP_GENERATION: generation }) } };
+  const { args, env, cwd = tree.cwd } = tree.results.find(result => result.restart)?.restart?.() ?? { args: tree.argv, env: {} };
+  // The stub can be in a deleted directory, where ko webview attach fails, so the launcher gets one that exists.
+  const directory = [tree.cwd, cwd, homedir()].find(path => existsSync(path)) ?? "/";
+  return { args, env: { ...tree.env, ...env, KO_APP_CWD: directory, ...(generation === undefined ? {} : { KO_APP_GENERATION: generation }) } };
 }
 
 export function prepareAppRestart(mode: RestartMode) {
@@ -294,7 +300,7 @@ async function inspect(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, 
 
 async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd: string, presentation: "app" | "placeholder" = "app") {
   const port = takePort(env);
-  const tree: AppTree = { type: "app", binding, generation: takeGeneration(env), env, argv: raw, admission: rpcAdmission(), results: [], state: { type: "running" },
+  const tree: AppTree = { type: "app", binding, generation: takeGeneration(env), env, cwd, argv: raw, admission: rpcAdmission(), results: [], state: { type: "running" },
     bindCall(signal) { owners.set(signal, tree); } };
   trees.add(tree);
   for (const other of trees) if (other.type === "check" && other.state.type === "holding") void release(other);
@@ -331,7 +337,7 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
       async check(id) {
         const answer = generationAnswer(tree, id);
         const command = checkCommand(answer.env.PATH);
-        return command ? checkHost([...command, "--ko-check", ...binding.type === "own" ? ownArgs(binding, answer.args) : answer.args], answer.env, cwd) : [];
+        return command ? checkHost([...command, "--ko-check", ...binding.type === "own" ? ownArgs(binding, answer.args) : answer.args], answer.env, answer.env.KO_APP_CWD!) : [];
       },
       prepare(id) {
         const answer = generationAnswer(tree, id), command = restartCommand("fresh", answer.env.PATH);
