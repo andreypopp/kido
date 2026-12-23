@@ -9,7 +9,7 @@ import { agentDetails } from './koa-delivery.ts';
 import type { ImportSession } from './koa-contract.ts';
 import { SEEN } from './koa-seen.ts';
 import { bashDraft, BRANCH_WRAPPER, buildSession, COMPACTION_WRAPPER, customDraft, openStore } from './koa-store.ts';
-import { AGENT, BASH, JOB, MESSAGE, TOPIC } from './koa-topics.ts';
+import { AGENT, JOB, MESSAGE, TOPIC } from './koa-topics.ts';
 import { bashOwners, messageKey, messageTopicEntry, noPiTopics, stepPiTopics, type MessageKey } from './koa-import-topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { isRecord } from './text.ts';
@@ -129,12 +129,12 @@ function spent(entry: PiEntry): { bucket: 'models' | 'tools'; key?: string; usag
   }
 }
 const editable = (entry: PiEntry) => entry.type === 'custom_message' || entry.type === 'message' && entry.message.role !== 'bashExecution';
+const OWN_RECORD = /^(koa|ko-pi)\./;
 function folded(entry: PiEntry): boolean {
   switch (entry.type) {
     case 'model_change': case 'thinking_level_change': case 'label': case 'usage': return true;
     case 'message': return entry.message.role === 'system';
-    case 'custom': return entry.customType === BASH || entry.customType === JOB || entry.customType === MESSAGE && ['user', 'delivery'].includes(messageTopicEntry(entry)?.type ?? '')
-      || entry.customType === AGENT && isRecord(entry.data) && entry.data.role === 'subagent' && !!parseTopicId(entry.data.topic);
+    case 'custom': return OWN_RECORD.test(entry.customType);
     default: return false;
   }
 }
@@ -243,11 +243,11 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
               return fact({ ...value, ...(typeof coversUpToId === 'string' && { coversUpToId: covered(coversUpToId) }),
                 ...(Array.isArray(observations) && { observations: observations.map(row => isRecord(row) && !Array.isArray(row) && Array.isArray(row.sourceEntryIds) ? { ...row, sourceEntryIds: row.sourceEntryIds.map(source) } : row) }) });
             }
-            if (customType === TOPIC ? value.change !== undefined : customType === SEEN || customType === 'koa.annotations' || !/^(koa|ko-pi)\./.test(customType)) return fact(data);
+            if (customType === TOPIC ? value.change !== undefined : customType === SEEN || customType === 'koa.annotations' || !OWN_RECORD.test(customType)) return fact(data);
           }
         }
       };
-      const skip = (kind: string, count = 1) => left.set(kind, (left.get(kind) ?? 0) + count);
+      const skip = (kind: string) => left.set(kind, (left.get(kind) ?? 0) + 1);
       const step = async (tx: Tx, entry: PiEntry) => {
         const at = Date.parse(entry.timestamp), before = newest;
         if (claim?.entry === entry.id) await write(tx, customDraft(TOPIC, { topic: claim.topic, change: { type: 'made', claimed: claim.at } }, at));
@@ -273,7 +273,6 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
       const now = Date.now();
       await conversation.commit(async tx => {
         for (const [topic, { key, at }] of plan.started) await write(tx, customDraft('job' in key ? JOB : AGENT, { ...key, topic }, at));
-        for (const lost of moves.values()) skip(MESSAGE, lost.length);
         await write(tx, customDraft('koa.import', { source, session: header.id, agents: plan.agents, left: Object.fromEntries(left) }, now));
       }, context);
       await harness.close(context);

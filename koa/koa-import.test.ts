@@ -112,7 +112,7 @@ test('an import keeps the rows, the topics, the memory and the model context of 
   const result = await run();
   assert.deepEqual({ bytes: await readFile(source), modified: (await stat(source, { bigint: true })).mtimeNs }, before);
   assert.deepEqual(await readdir(join(dir, 'old')), ['old.jsonl']);
-  assert.deepEqual(result.left.toSorted(), ['broken line: 1', 'koa.agent: 1', 'koa.message: 1', 'koa.work: 1']);
+  assert.deepEqual(result.left.toSorted(), ['broken line: 1']);
   assert.deepEqual(await readdir(join(dir, 'new')), ['killed.sqlite.lock', 'new.sqlite', 'new.sqlite.lock']);
 
   await assert.rejects(run(), /new\.sqlite exists/);
@@ -255,4 +255,18 @@ test('a drop of a topic with a command, before a merge of it, has no effect', as
   await run();
   const { store } = await openImported(t, target);
   assert.deepEqual((await store.topics()).rows.slice(1).map(({ id, dropped, into }) => ({ id, dropped, into })), [{ id: A, dropped: false, into: B }, { id: B, dropped: false, into: undefined }]);
+});
+
+test('an import names what the user can lose, and no record of koa itself', async t => {
+  const s = session();
+  s.user('In the gap', 10);
+  s.user('Question', 11);
+  s.custom('koa.agent', { role: 'peer', name: 'other', session: 'other-session' }, 12);
+  s.custom('koa.work', { at: 13 }, 13);
+  s.custom('ko-pi.work', { at: 14 }, 14);
+  s.custom('koa.message', { type: 'user', topic: A, at: 99, index: 0 }, 15);
+  for (const at of [16, 17]) s.add({ type: 'label', targetId: 'none', label: 'later' }, at);
+  s.add({ type: 'context_edit', targetId: 'none', replacement: null }, 18);
+  const { run } = await imported(t, [s.lines[0], '{"type":', ...s.lines.slice(2)].join('\n').replaceAll('"type":"label"', '"type":"future"'));
+  assert.deepEqual((await run()).left.toSorted(), ['broken line: 1', 'context_edit: 1', 'future: 2', 'missing parent: 1']);
 });
