@@ -1,14 +1,13 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { createFauxCore, type AssistantMessage, type FauxModelDefinition, type FauxResponseFactory } from '@earendil-works/pi-ai';
-import { ModelRuntime, SettingsManager, type SessionStartEvent } from '@earendil-works/pi-coding-agent';
+import { ModelRuntime, type SessionStartEvent } from '@earendil-works/pi-coding-agent';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { Extension } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
-import type { Bound, CloseReason, Input, OpenSession, Plugins, SessionEvent } from './koa-contract.ts';
-import { findInitialModel } from './node_modules/@earendil-works/pi-coding-agent/dist/core/model-resolver.js';
-import { processImage } from './node_modules/@earendil-works/pi-coding-agent/dist/utils/image-process.js';
+import type { Bound, CloseReason, Input, OpenSession, Plugins, Session, SessionEvent } from './koa-contract.ts';
+import { attachRun } from './koa-job-run.ts';
 import { openSession, type SessionParts } from './koa-session.ts';
 import { openStore } from './koa-store.ts';
 
@@ -49,9 +48,27 @@ export const noPlugins = (models: ModelRuntime): Plugins => ({
   bind: () => ({ models, ...bare() }),
 });
 
+// The commands that a failed test left. A run does not keep the process alive.
+async function stopRuns(root: string) {
+  if (!existsSync(root)) return;
+  const alive = setInterval(() => {}, 1000);
+  try {
+    for (const file of await readdir(root, { recursive: true })) {
+      if (basename(file) !== 'socket') continue;
+      const run = await attachRun(join(root, dirname(file)));
+      run?.stop(0);
+      await run?.ended;
+    }
+  } finally { clearInterval(alive); }
+}
+
 export async function sessionFixture(t: { after(hook: () => unknown): void }, options: FixtureOptions = {}) {
   const dir = options.dir ?? await mkdtemp('/tmp/koa-session-'), agentDir = join(dir, 'agent'), file = options.file ?? join(dir, 'session.sqlite');
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sessions: Session[] = [];
+  t.after(async () => {
+    try { for (const session of sessions) await session.close('quit'); }
+    finally { await stopRuns(dir); await rm(dir, { recursive: true, force: true }); }
+  });
   await mkdir(agentDir, { recursive: true });
   await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ retry: { baseDelayMs: 1 }, ...options.settings }));
   const faux = createFauxCore({ ...(options.models ? { models: options.models } : {}), ...(options.tokensPerSecond ? { tokensPerSecond: options.tokensPerSecond } : {}) });
@@ -59,7 +76,7 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
   const models = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: null, refreshOnCreate: false });
   models.registerProvider(faux.provider, { api: faux.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'faux', streamSimple: faux.streamSimple, models: faux.models.map(({ id, name, reasoning, input, cost, contextWindow, maxTokens }) => ({ id, name, reasoning, input, cost, contextWindow, maxTokens, ...(options.promptCache ? { promptCache: options.promptCache } : {}) })) });
   await models.getAvailable();
-  const sandbox = new CodemodeSandbox(), pi = await import('@earendil-works/pi-coding-agent');
+  const sandbox = new CodemodeSandbox();
   const notices: { message: string; level: string }[] = [];
 
   const start = async (reason: SessionStartEvent['reason']) => {
@@ -71,10 +88,9 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
       ui: { select: async () => undefined, input: async () => undefined, confirm: async () => false, editor: async () => undefined, notify: (message, level = 'info') => { notices.push({ message, level }); }, setStatus() {}, setEditorText() {} },
       ...options.plan,
     }, {
-      sdk: { pi, findInitialModel, processImage, settings: ({ cwd, agentDir, trusted }) => SettingsManager.create(cwd, agentDir, { projectTrusted: trusted }) },
       loadContext: async () => ({ files: [], skills: [], templates: [], problems: [], expand: text => text }), idleCompactionDue: async () => false, ...options.parts,
     });
-    t.after(() => session.close('quit'));
+    sessions.push(session);
     session.subscribe(event => { events.push(event); for (const watch of [...watchers]) watch(event); });
     if (!options.waits) session.resume();
     // The first event since `from` that matches, also one that came already.

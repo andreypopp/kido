@@ -1,29 +1,22 @@
-import { join } from 'node:path';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { clampThinkingLevel, getSupportedThinkingLevels, type Message, type Model, type Api, type ImageContent, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import type { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { AgentDoc, type AgentState, type ConversationId, AssistantEntry, CompactionTask, ConversationBusy, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask } from '@earendil-works/pi-durable';
+import { AgentDoc, type AgentState, type ConversationId, AssistantEntry, CompactionTask, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask, type Tx } from '@earendil-works/pi-durable';
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
-import type { CloseReason, Drain, Input, LoadContext, Memory, OpenSession, PluginMessage, Session, SessionEvent, Store, Usage } from './koa-contract.ts';
+import type { CloseReason, Drain, Input, LoadContext, Memory, OpenSession, PluginMessage, Session, SessionEvent, Usage } from './koa-contract.ts';
+import { idleCompactionDue, loadContext } from './koa-context.ts';
 import { liveEvents } from './koa-live.ts';
-import type { Sdk } from './koa-sdk.ts';
+import { loadSdk, ownSettingsPath, type Sdk } from './koa-sdk.ts';
 import { bashDraft, customDraft, inputEntry, messageDraft, sessionEntry } from './koa-store.ts';
 import { agentTools, codemodeInstaller, fromPi, promptExtension } from './koa-tools.ts';
 import { cacheWarming, type CacheWarmerClass } from './koa-warm.ts';
 import { contentText, errorText, isRecord, isString } from './text.ts';
 
-type ModelResolver = typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/model-resolver.js');
 type ModelRef = { provider: string; modelId: string };
-type ImageProcess = typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/utils/image-process.js');
-// These come from koa-sdk.ts and koa-context.ts when those are merged.
-export type SessionParts = {
-  sdk: Pick<Sdk, 'pi'> & Pick<ModelResolver, 'findInitialModel'> & Pick<ImageProcess, 'processImage'> & { settings(options: { agentDir: string; cwd: string; trusted: boolean }): SettingsManager };
-  loadContext: LoadContext;
-  idleCompactionDue(plan: { now: number; lastAssistant: number | undefined; tokens: number | null; settings: SettingsManager; store: Pick<Store, 'ledger' | 'since'> }): Promise<boolean>;
-};
-export const ownSettingsPath = (agentDir: string): string => join(agentDir, 'koa-durable', 'settings.json');
+// Tests replace them.
+export type SessionParts = { loadContext: LoadContext; idleCompactionDue: typeof idleCompactionDue };
 
 const ABORTS: Record<CloseReason, boolean> = { stop: true, switch: true, quit: true, reload: false, lost: false };
 
@@ -109,6 +102,11 @@ function compactsIdle(view: ConversationView, { input, old }: Idle): boolean {
   const live = liveOf(view), inbox: { items?: InboxItem[] } = view.docs[InboxDoc.definition.kind] ?? {}, later = after(view, input);
   if (live.compactions?.length || live.compactionFailure?.taskId !== old) return false;
   return later ? !later.some(entry => entry.head !== undefined || isAnswer(entry)) : !!inbox.items?.some(item => inputOf(item)?.id === input);
+}
+// The input is answered before the queue, also after its compaction failed.
+function holdsQueue(view: ConversationView, idle: Idle): boolean {
+  const { compactionFailure } = liveOf(view), later = idle.input === undefined ? undefined : after(view, idle.input);
+  return compactsIdle(view, idle) || later !== undefined && compactionFailure !== undefined && compactionFailure.taskId !== idle.old && !later.some(isAnswer);
 }
 // Durable ends the run at a failed compaction, but the request of the input fits without it.
 function lostToCompaction(view: ConversationView, { input, old }: Idle): string | undefined {
@@ -210,7 +208,7 @@ function createGates() {
 }
 
 async function chooseModel({ sdk, models, settings, agentDir, cliModel, stored }: {
-  sdk: SessionParts['sdk']; models: ModelRuntime; settings: SettingsManager; agentDir: string; cliModel: string | undefined; stored: ModelRef | undefined;
+  sdk: Pick<Sdk, 'pi' | 'findInitialModel'>; models: ModelRuntime; settings: SettingsManager; agentDir: string; cliModel: string | undefined; stored: ModelRef | undefined;
 }) {
   const chosen = cliModel ? sdk.pi.resolveCliModel({ cliModel, modelRuntime: models }) : undefined, named = chosen?.model;
   const [provider, modelId] = [settings.getDefaultProvider(), settings.getDefaultModel()], notices = chosen?.warning ? [chosen.warning] : [];
@@ -236,12 +234,12 @@ async function chooseModel({ sdk, models, settings, agentDir, cliModel, stored }
   };
 }
 
-export async function openSession(plan: Parameters<OpenSession>[0], parts: SessionParts): Promise<Session> {
-  const { store, models, plugins, ui, agentDir, trusted } = plan, { sdk } = parts, facts = store.facts();
+export async function openSession(plan: Parameters<OpenSession>[0], parts: SessionParts = { loadContext, idleCompactionDue }): Promise<Session> {
+  const { store, models, plugins, ui, agentDir, trusted } = plan, facts = store.facts();
   const gates = createGates();
   const listeners = new Set<(event: SessionEvent) => void>();
   const live = liveEvents(sessionEntry);
-  let closing: Promise<void> | undefined, placeAll = false, idle: Idle = {}, latest: ConversationView | undefined, over = false, ready = false, stopped = false, withheld = false, recovering: TaskId | undefined, resumed = false, ending = false;
+  let closing: Promise<void> | undefined, idle: Idle = {}, latest: ConversationView | undefined, over = false, ready = false, stopped = false, withheld = false, recovering: TaskId | undefined, resumed = false, ending = false;
   const arriving = new Set<{ id: string }>(), waits = new Set<(error: unknown) => void>();
   // A plugin or a write can wait for ever; the close ends the call.
   const untilClosed = <T>(work: Promise<T>) => new Promise<T>((done, failed) => {
@@ -276,7 +274,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
   }
 
   async function start(): Promise<Session> {
-    const settings = sdk.settings({ agentDir, cwd: facts.cwd, trusted }), plugin = plugins.bind({ id: facts.id, cwd: facts.cwd, ...(facts.parent ? { parent: facts.parent } : {}), ui, session: () => session, ...(plan.host ? { host: plan.host } : {}) });
+    const sdk = await loadSdk(), settings = sdk.settings({ agentDir, cwd: facts.cwd, trusted }), plugin = plugins.bind({ id: facts.id, cwd: facts.cwd, ...(facts.parent ? { parent: facts.parent } : {}), ui, session: () => session, ...(plan.host ? { host: plan.host } : {}) });
     bound = plugin;
     // The model of the session and the Harness go by this view; the user's lists and the cache go by the plain runtime.
     const view = plugin.models;
@@ -310,11 +308,11 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       settings: () => {
         const { modelOverrides } = settings.getSettings().compaction ?? {}, provider = settings.getProviderRetrySettings(), quiet = settings.getHttpIdleTimeoutMs(), retry = settings.getRetrySettings();
         return {
-          retry: recovering === undefined ? retry : { ...retry, enabled: true, maxRetries: Math.max(retry.maxRetries + 1, RECOVERIES), baseDelayMs: 0 }, afterFailedRun: 'continue',
+          retry: recovering === undefined ? retry : { ...retry, enabled: true, maxRetries: Math.max(retry.maxRetries + 1, RECOVERIES), baseDelayMs: 0 }, afterFailedRun: latest && holdsQueue(latest, idle) ? 'keep' : 'continue',
           compaction: latest && compactsIdle(latest, idle)
             ? { enabled: true, reserveTokens: Number.MAX_SAFE_INTEGER, keepRecentTokens: settings.getCompactionKeepRecentTokens(session.model), backgroundTokens: 0 }
             : { ...settings.getCompactionSettings(), backgroundTokens: 0, ...(modelOverrides ? { modelOverrides } : {}) },
-          steeringMode: placeAll ? 'all' : settings.getSteeringMode(), followUpMode: placeAll ? 'all' : settings.getFollowUpMode(),
+          steeringMode: settings.getSteeringMode(), followUpMode: settings.getFollowUpMode(),
           stream: {
             transport: settings.getTransport(), timeoutMs: provider.timeoutMs ?? (quiet || 2147483647), websocketConnectTimeoutMs: settings.getWebSocketConnectTimeoutMs(),
             thinkingBudgets: settings.getThinkingBudgets(), maxRetries: provider.maxRetries, maxRetryDelayMs: provider.maxRetryDelayMs,
@@ -471,16 +469,19 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await settled();
     };
     open.settle = settle;
-    // An idle agent goes on with its queue, or without a compaction that failed, in one run.
+    const inputsWait = async (tx: Tx) => !closing && !(await tx.doc(LiveDoc, root.id)).run && (await tx.doc(InboxDoc, root.id)).items.some(item => item.mode !== 'write');
+    // An idle agent goes on without a compaction that failed, or with one input of its queue. The others follow by the user's modes.
     const pump = async () => {
       await settle();
       await harness.commit(async tx => {
         const { items } = await tx.doc(InboxDoc, root.id), lost = goesOn() ? lostToCompaction(current, idle) : undefined;
-        if (closing || !goesOn() && !items.some(item => item.mode !== 'write')) return;
-        placeAll = true;
-        try { await root.admit(tx, { type: 'continue' }); }
-        catch (error) { if (!(error instanceof ConversationBusy)) throw error; return; }
-        finally { placeAll = false; }
+        const first = lost === undefined ? items.find(({ mode }) => mode === 'steer') ?? items.find(({ mode }) => mode === 'followUp') : undefined;
+        if (closing || lost === undefined && !first || (await tx.doc(LiveDoc, root.id)).run) return;
+        // Durable places a steer and a follow-up at once, in each mode.
+        const rest = items.flatMap(item => item.mode === 'write' || item.id === first?.id ? [] : [{ ...item }]);
+        for (const { id } of rest) items.splice(items.findIndex(item => item.id === id), 1);
+        await root.admit(tx, { type: 'continue' });
+        items.push(...rest);
         if (lost === undefined) return;
         delete (await tx.doc(IdleDoc, root.id)).input;
         idle = {};
@@ -505,15 +506,20 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       if (added !== undefined) return added;
       const submission = { type: 'write' as const, entry: draft, ...(requestId === undefined ? {} : { requestId }) };
       // The next step of a run comes only after resume(), and that can wait for this write.
-      const id = resumed ? undefined : await harness.commit(async tx => {
-        const id = await root.admit(tx, submission), { items } = await tx.doc(InboxDoc, root.id), at = items.findIndex(item => item.id === id), item = items[at];
+      const admit = () => harness.commit(async tx => {
+        if (draft.model && await inputsWait(tx)) return undefined;
+        const id = await root.admit(tx, submission);
+        if (resumed) return id;
+        const { items } = await tx.doc(InboxDoc, root.id), at = items.findIndex(item => item.id === id), item = items[at];
         if (item?.mode !== 'write' || !isDraft(item.entry)) return id;
         const { entry } = item;
         items.splice(at, 1);
         tx.placeSubmission(id, (await tx.appendEntry(root.id, entry)).id);
         return id;
       }, context);
-      const written = id === undefined ? await root.submit(submission, context) : await harness.submission(id, context);
+      let id = await admit();
+      for (; id === undefined; id = await admit()) await pump();
+      const written = await harness.submission(id, context);
       if (!written) throw Error(`The entry ${draft.kind} is lost`);
       const { entry, status } = await written.wait(context);
       if (entry === undefined) throw Error(`The entry ${draft.kind} is ${status}`);
@@ -595,8 +601,9 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         const beside: PluginMessage[] = [];
         for (const message of messages) beside.push({ ...message, content: await fitContent(message.content) });
         const due = !doc.live().run && await parts.idleCompactionDue({ now: at, ...await measure(), settings, store });
-        const added = await harness.commit(async tx => {
+        const add = () => harness.commit(async tx => {
           if (await tx.submissionByRequest(root.id, input.id)) return false;
+          if (await inputsWait(tx)) return undefined;
           const { run, compactionFailure } = await tx.doc(LiveDoc, root.id);
           if (!run && (due || idle.input !== undefined)) {
             const stored = await tx.doc(IdleDoc, root.id), next = due ? { input: input.id, ...(compactionFailure ? { old: compactionFailure.taskId } : {}) } : {};
@@ -610,6 +617,8 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
           stopped = false;
           return true;
         }, context);
+        let added = await add();
+        for (; added === undefined; added = await add()) await pump();
         if (!added) return 'duplicate' as const;
         await settled();
         return 'accepted' as const;

@@ -5,7 +5,7 @@ import { createFauxCore, fauxAssistantMessage, fauxToolCall, type AssistantMessa
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { createTree, hostFacts, type Agent, type Kit, type RootStart, type Tree, type TreeOptions } from './koa-agents.ts';
-import { idleCompactionDue, loadContext, resolveTrust } from './koa-context.ts';
+import { resolveTrust } from './koa-context.ts';
 import { endRuns } from './koa-run-fixture.ts';
 import type { Input, Session, SessionEvent } from './koa-contract.ts';
 import { createHostEnv, openEnv, runtimePrompt, shellRun } from './koa-env.ts';
@@ -78,7 +78,7 @@ export async function treeFixture(t: { after(hook: () => unknown): void }, { ans
   const plugins = noPlugins(models);
   const kit: Kit = {
     library, sandbox: new CodemodeSandbox(), openStore, listSessions, forkSession, importSession, resolveTrust, openEnv, createHostEnv, shellRun, runtimePrompt, startRun, attachRun, runDir,
-    openSession: plan => openSession(plan, { sdk: library, loadContext, idleCompactionDue }),
+    openSession,
     loadPlugins: async () => ({ ...plugins, bind: plan => ({ ...plugins.bind(plan), input: async () => ({ action: 'continue' }), userBash: async () => undefined }) }),
     loadMcp: async () => ({ extensions: [], onExtension: () => () => {}, command: { name: 'mcp', description: '', run: async () => {} }, problems: [], close: async () => {} }),
     ...parts,

@@ -10,7 +10,7 @@ const exit = (): never => process.exit(9);
 const tool = (name: string, replay: 'safe' | 'unsafe') => defineTool({ name, description: name, parameters: obj({}), replay, execute: async () => { appendFileSync(join(dir, 'effects'), `${name}\n`); return exit(); } });
 const held = gate(fauxAssistantMessage('never'));
 const replies: Record<string, FixtureReply[]> = {
-  submitted: [held.reply], queued: [held.reply], request: [exit], stream: [fauxAssistantMessage('word '.repeat(2000))],
+  submitted: [held.reply], queued: [held.reply], stopped: [held.reply, held.reply], request: [exit], stream: [fauxAssistantMessage('word '.repeat(2000))],
   safe: [fauxAssistantMessage(fauxToolCall('safe', {}), { stopReason: 'toolUse' })], unsafe: [fauxAssistantMessage(fauxToolCall('unsafe', {}), { stopReason: 'toolUse' })],
   cut: [fauxAssistantMessage(fauxToolCall('safe', {}), { stopReason: 'length' })], compaction: [fauxAssistantMessage('first'), exit], summary: [fauxAssistantMessage('first'), exit],
   uncompacted: [fauxAssistantMessage('first'), fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'no summary' })],
@@ -28,4 +28,11 @@ if (['compaction', 'summary', 'uncompacted'].includes(at)) { await session.submi
 await session.submit(prompt('p'));
 if (at === 'submitted') exit();
 if (at === 'queued') { await held.entered; await session.submit(prompt('q')); await session.submit(prompt('r', 'r', { mode: 'steer' })); exit(); }
+if (at === 'stopped') {
+  await held.entered;
+  for (const input of [prompt('q'), prompt('r', 'r', { mode: 'steer' }), prompt('s')]) await session.submit(input);
+  const { storage } = store, commit = storage.commit.bind(storage);
+  storage.commit = async (...args) => { const done = await commit(...args); return JSON.stringify(args).includes('"continue"') ? exit() : done; };
+  await session.abort();
+}
 await new Promise(() => { setInterval(() => {}, 1000); });

@@ -11,7 +11,9 @@ import { createSyntheticSourceInfo, ModelRuntime } from '@earendil-works/pi-codi
 import { obj, str } from '@earendil-works/pi-schema';
 import type { MemoryHost, Session, SessionEvent, Store } from './koa-contract.ts';
 import { bare, gate, notice, prompt, sessionFixture, viewOf, type FixtureOptions } from './koa-session-fixture.ts';
-import { isClosing, ownSettingsPath } from './koa-session.ts';
+import { ownSettingsPath } from './koa-sdk.ts';
+import { startRun } from './koa-job-run.ts';
+import { isClosing } from './koa-session.ts';
 import { copyFile, Self } from './koa-store.ts';
 import { contentText } from './text.ts';
 
@@ -35,33 +37,81 @@ test('a prompt runs a tool and gets its answer', async t => {
   assert.equal(await next.session.submit(prompt('p1', 'say hello')), 'duplicate');
 });
 
-for (const [name, inputs] of [['one user prompt', [prompt('a')]], ['one report', [notice('a')]], ['several, one at a time', [prompt('a'), notice('b'), prompt('c', 'c', { mode: 'steer' }), prompt('d', 'd', { mode: 'steer' })]]] as const) {
-  test(`abort keeps the queue and one run answers it: ${name}`, async t => {
-    const held = gate(fauxAssistantMessage('never')), requests: string[][] = [];
-    const { session, store, until, events } = await sessionFixture(t, { settings: { steeringMode: 'one-at-a-time', followUpMode: 'one-at-a-time' }, replies: [held.reply, seen(requests, fauxAssistantMessage('all'))] });
-    await session.submit(prompt('first'));
-    await held.entered;
-    for (const input of inputs) await session.submit(input);
-    assert.deepEqual(session.queued.map(({ id }) => id), inputs.map(({ id }) => id));
-    await session.abort();
-    const from = events.findIndex(settled) + 1;
-    await until(settled, from);
-    assert.deepEqual(requests, [['first', ...inputs.map(({ id }) => id)]]);
-    assert.deepEqual(session.queued, []);
-    assert.equal((await rows(store)).filter(row => row.endsWith(': all')).length, 1);
-    for (const input of inputs) assert.equal(await session.submit(input), 'duplicate');
-  });
-}
-
-test('an open answers inputs that were queued without a run', async t => {
+const ONE = 'one-at-a-time' as const, ALL = 'all' as const, steer = (id: string) => prompt(id, id, { mode: 'steer' }), later = (id: string) => prompt(id, id, { mode: 'followUp' });
+for (const [name, mode, inputs, expected] of [
+  ['one user prompt', ONE, [prompt('a')], ['a']],
+  ['one report', ONE, [notice('a')], ['a']],
+  ['three prompts one at a time', ONE, [later('a'), prompt('b'), later('c')], ['a', 'b', 'c']],
+  ['three prompts, the first alone', ALL, [later('a'), later('b'), later('c')], ['a', 'b c']],
+  ['a report before a prompt', ONE, [notice('a'), prompt('b')], ['a', 'b']],
+  ['a steer before an older follow-up', ONE, [later('a'), steer('b')], ['b', 'a']],
+  ['a steer before a follow-up, also with all', ALL, [later('a'), steer('b')], ['b', 'a']],
+  ['a report that steers before two prompts', ONE, [later('b'), notice('a', 'a', { mode: 'steer' }), later('c')], ['a', 'b', 'c']],
+  ['a report that steers before two prompts, with all', ALL, [notice('a', 'a', { mode: 'steer' }), later('b'), later('c')], ['a', 'b c']],
+  // At the end of an answer durable places a steer and a follow-up together; pi sends the steer first.
+  ['the second steer comes with the follow-up', ONE, [steer('a'), later('b'), steer('c')], ['a', 'b c']],
+] as const) for (const at of ['abort', 'reopen'] as const) test(`after ${at === 'abort' ? 'a Stop' : 'a close by stop'} the first input runs alone, the others follow: ${name}`, async t => {
   const held = gate(fauxAssistantMessage('never')), requests: string[][] = [];
-  const { session, reopen } = await sessionFixture(t, { replies: [held.reply, seen(requests, fauxAssistantMessage('later'))] });
+  let run = await sessionFixture(t, { settings: { steeringMode: mode, followUpMode: mode }, replies: [held.reply, ...expected.map(ids => seen(requests, fauxAssistantMessage(`answer ${ids}`)))] }), from = 0;
+  await run.session.submit(prompt('first'));
+  await held.entered;
+  for (const input of inputs) await run.session.submit(input);
+  assert.deepEqual(run.session.queued.map(({ id }) => id), inputs.map(({ id }) => id));
+  if (at === 'abort') { await run.session.abort(); from = run.events.findIndex(settled) + 1; } else run = await run.reopen('stop');
+  const { session, store, until, faux } = run;
+  await until(event => settled(event) && faux.state.callCount > expected.length, from);
+  let sent = ['first'];
+  assert.deepEqual(requests, expected.map(ids => sent = [...sent, ...ids.split(' ')]));
+  assert.deepEqual([session.queued, session.working], [[], false]);
+  assert.deepEqual((await rows(store)).filter(row => row.startsWith('assistant: answer')), expected.map(ids => `assistant: answer ${ids}`));
+  for (const input of inputs) assert.equal(await session.submit(input), 'duplicate');
+});
+
+test('a reload between two waiting prompts loses none and sends none twice', async t => {
+  const held = gate(fauxAssistantMessage('never')), second = gate(fauxAssistantMessage('never')), requests: string[][] = [], inputs = [later('a'), later('b'), later('c')];
+  const { session, reopen } = await sessionFixture(t, { settings: { followUpMode: ONE }, replies: [held.reply, fauxAssistantMessage('answer a'), second.reply, ...['b', 'c'].map(id => seen(requests, fauxAssistantMessage(`answer ${id}`)))] });
   await session.submit(prompt('first'));
   await held.entered;
-  await session.submit(prompt('second'));
+  for (const input of inputs) await session.submit(input);
+  await session.abort();
+  await second.entered;
+  const next = await reopen('reload');
+  for (const input of inputs) assert.equal(await next.session.submit(input), 'duplicate');
+  await next.until(event => settled(event) && !next.session.queued.length);
+  assert.deepEqual(requests, [['first', 'a', 'b'], ['first', 'a', 'b', 'c']]);
+  assert.deepEqual((await rows(next.store)).filter(row => row !== 'assistant: '), ['user: first', 'user: a', 'assistant: answer a', 'user: b', 'assistant: answer b', 'user: c', 'assistant: answer c']);
+});
+
+for (const first of ['an input', 'a command']) test(`${first} that comes after a close by stop does not change the order`, async t => {
+  const held = gate(fauxAssistantMessage('never')), requests: string[][] = [];
+  const { session, reopen } = await sessionFixture(t, { waits: true, settings: { steeringMode: ALL, followUpMode: ALL }, replies: [held.reply, ...['a', 'b', 'c'].map(text => seen(requests, fauxAssistantMessage(text)))] });
+  session.resume();
+  await session.submit(prompt('first'));
+  await held.entered;
+  for (const input of [later('a'), later('b')]) await session.submit(input);
   const next = await reopen('stop');
-  await next.until(settled);
-  assert.deepEqual(requests, [['first', 'second']]);
+  if (first === 'a command') await next.session.recordCommand({ id: 'c', role: 'bashExecution', command: 'ls', output: 'files', exitCode: 0, cancelled: false, truncated: false, timestamp: 1 });
+  await next.session.submit(later('new'));
+  assert.deepEqual(next.session.queued.map(({ id }) => id), ['b', 'new']);
+  next.session.resume();
+  await next.until(event => settled(event) && !next.session.queued.length);
+  assert.deepEqual(requests.map(texts => texts.filter(text => !text.includes('files'))), [['first', 'a'], ['first', 'a', 'b', 'new']]);
+});
+
+test('no queued input joins a prompt that goes on without its compaction', async t => {
+  const summary = gate(fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'no summary' })), requests: string[][] = [];
+  let due = false;
+  const { session, until, events, faux, notices } = await twoAnswers(t, { parts: { idleCompactionDue: async () => due } });
+  due = true;
+  faux.setResponses([summary.reply, ...['p', 'a', 'b'].map(text => seen(requests, fauxAssistantMessage(text)))]);
+  const from = events.length;
+  await session.submit(prompt('p'));
+  await summary.entered;
+  for (const input of [later('a'), later('b')]) await session.submit(input);
+  summary.open();
+  await until(event => settled(event) && !session.queued.length, from);
+  assert.deepEqual(requests.map(texts => texts.slice(texts.indexOf('p'))), [['p'], ['p', 'a'], ['p', 'a', 'b']]);
+  assert.equal(notices.length, 1);
 });
 
 test('withdraw gives back typed text and the same id stays withdrawn', async t => {
@@ -403,7 +453,7 @@ test('a storage fault rejects each call and is told once', async t => {
   assert.deepEqual(events.filter(event => event.type === 'failed').map(event => event.message), ['disk full']);
 });
 
-const EXITS = { unsent: ['p'], submitted: ['p'], request: ['p'], stream: ['p'], safe: ['p'], unsafe: ['p'], cut: ['p'], compaction: ['old', 'p'], summary: ['old', 'p'], uncompacted: ['old', 'p'], queued: ['p', 'q', 'r'] };
+const EXITS = { unsent: ['p'], submitted: ['p'], request: ['p'], stream: ['p'], safe: ['p'], unsafe: ['p'], cut: ['p'], compaction: ['old', 'p'], summary: ['old', 'p'], uncompacted: ['old', 'p'], queued: ['p', 'q', 'r'], stopped: ['p', 'q', 'r', 's'] };
 for (const [at, ids] of Object.entries(EXITS)) {
   test(`an exit loses and doubles no input: ${at}`, async t => {
     const dir = await mkdtemp('/tmp/koa-session-exit-');
@@ -420,6 +470,7 @@ for (const [at, ids] of Object.entries(EXITS)) {
     const entries = await rows(store);
     for (const id of ids) assert.equal(entries.filter(row => row === `user: ${id}`).length, 1);
     assert.equal(entries.at(-1), 'assistant: done');
+    if (at === 'stopped') assert.deepEqual(entries.filter(row => row !== 'assistant: '), ['user: p', 'user: r', 'assistant: done', 'user: q', 'assistant: done', 'user: s', 'assistant: done']);
     assert.deepEqual(events.filter(settled), [{ type: 'agent_settled', aborted: false }]);
     assert.deepEqual(events.filter(({ type }) => type === 'failed'), []);
     assert.deepEqual(notices.map(({ message }) => message.replace(/: .*/, '')), at === 'summary' || at === 'uncompacted' ? ['The session was not compacted'] : []);
@@ -1185,4 +1236,13 @@ test('a session finds its conversation among more than a thousand', async t => {
   await next.session.append('koa.note', null, 'mine');
   const own = await next.session.harness.conversation(last.id, BACKGROUND_CONTEXT);
   assert.deepEqual((await own?.entries({ order: 'ascending' }, 9, undefined, BACKGROUND_CONTEXT))?.items.map(({ kind }) => kind), ['koa.custom']);
+});
+
+test('the fixture stops a command that a test left, after the session closed', async () => {
+  const hooks: (() => unknown)[] = [], { dir, session } = await sessionFixture({ after: hook => hooks.push(hook) });
+  const run = await startRun({ dir: join(dir, 'runs', 'left'), argv: ['/bin/sh', '-c', 'mkfifo gate; cat gate'], cwd: dir, env: { PATH: '/usr/bin:/bin' } });
+  for (const hook of hooks) await hook();
+  assert.equal((await run.ended).type, 'signal');
+  await assert.rejects(readFile(join(dir, 'session.sqlite')), { code: 'ENOENT' });
+  await assert.rejects(session.submit(prompt('p')), /closed/);
 });

@@ -35,7 +35,7 @@ import { createHostEnv, openEnv, runtimePrompt, shellRun } from "./koa-env.ts";
 import { attachRun, runDir, startRun } from "./koa-job-run.ts";
 import { loadPlugins } from "./koa-extensions.ts";
 import { loadMcp } from "./koa-mcp.ts";
-import { idleCompactionDue, loadContext, resolveTrust } from "./koa-context.ts";
+import { resolveTrust } from "./koa-context.ts";
 import { createGenerations } from "./koa-generation.ts";
 import { newProblems, reloadId, writeSkill } from "./koa-reload.ts";
 import type { CloseReason, Move } from "./koa-contract.ts";
@@ -179,7 +179,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     const sessionDirectory = configured ? resolve(cwd, configured.replace(/^~(?=\/|$)/, homedir())) : library.settings({ agentDir, cwd, trusted: false }).getSessionDir();
     const kit: Kit = {
       library, sandbox, openStore, listSessions, forkSession, importSession, resolveTrust, loadPlugins, loadMcp,
-      openSession: plan => openSession(plan, { sdk: library, loadContext, idleCompactionDue }),
+      openSession,
       openEnv, createHostEnv, shellRun, runtimePrompt, startRun, attachRun, runDir,
     };
     return { kit, agentDir, sessionDirectory, ...commandCatalog(library.slashCommands) };
