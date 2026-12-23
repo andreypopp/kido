@@ -51,7 +51,7 @@ file of the mechanism that you work on:
   the e2e harness, loom, Verus, fuzzing, Miri, CI and ci-like.
 - [docs/release.md](docs/release.md): the release mechanics.
 - [docs/reply-annotations.md](docs/reply-annotations.md): the
-  contract between a pi extension that annotates a reply and koa.
+  contract between an extension that annotates a reply and koa.
 - [docs/accepting-contributions-workflow.md](docs/accepting-contributions-workflow.md):
   the steps for a contributor's PR.
 
@@ -79,7 +79,8 @@ delegates as its brief says and does not write code.
   other agent: do not commit, push, reset, add, checkout or stash.
   Leave work uncommitted. Nobody uses `git stash`. In a subagent
   (its session has its own `koa.edge` entry),
-  `.pi/extensions/no-git-writes` guards bash tool calls. The one
+  `.koa/extensions/no-git-writes.ts` guards the commands in koa, and
+  `.pi/extensions/no-git-writes` does so in pi. The one
   exception is the Ghostty fork stack: `git -C` with the absolute
   path of a worktree's `third_party/ghostty` may rebase and commit
   there, but never push or tag.
