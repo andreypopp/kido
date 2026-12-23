@@ -934,7 +934,7 @@ export function agentExtension(host: AgentHost): AgentPart {
       const model = (child.session && modelRef(child.session)) ?? plan.model ?? '', file = child.file;
       if (!file) throw Error('the subagent has no file');
       const fork = plan.mode.kind === 'copy', runtime = plan.runtime ? { runtime: plan.runtime } : {};
-      const next: AgentsDoc['children'][string] = { name: plan.name, file, cwd: plan.cwd, model, fork, ...runtime, ...(plan.granted ? { trusted: plan.granted } : {}), ...(topic ? { topic } : {}), owes: task !== '', ...(row?.report === undefined ? {} : { report: row.report }), ...(row?.reports ? { reports: [...row.reports] } : {}) };
+      const next: AgentsDoc['children'][string] = { name: plan.name, file, cwd: plan.cwd, model, fork, ...runtime, ...(topic ? { topic } : {}), owes: task !== '', ...(row?.report === undefined ? {} : { report: row.report }), ...(row?.reports ? { reports: [...row.reports] } : {}) };
       if (task) works.set(plan.id, (works.get(plan.id) ?? 0) + 1);
       await change(value => { delete value.children[plan.id]; value.children[plan.id] = { ...next }; },
         { type: AGENT, data: { role: 'subagent', name: plan.name, session: plan.id, model, cwd: plan.cwd, fork, ...(plan.runtime ? { runtime: plan.runtime } : {}), ...(topic ? { topic } : {}) } });
@@ -963,7 +963,7 @@ export function agentExtension(host: AgentHost): AgentPart {
   const resumeChild = (child: ChildInfo, task: string, taskId: string): Promise<Agent | { running: Agent } | { error: string }> => locked(child.session, async () => {
     const live = host.find(child.session);
     if (live) return { running: live };
-    return startChild({ id: child.session, name: child.name, cwd: child.cwd, model: child.model, override: false, runtime: child.runtime, granted: await grant(child.cwd), topic: parseTopicId(child.topic), mode: { kind: 'continue', file: child.file } }, task, taskId);
+    return startChild({ id: child.session, name: child.name, cwd: child.cwd, model: child.model, override: false, runtime: child.runtime, topic: parseTopicId(child.topic), mode: { kind: 'continue', file: child.file } }, task, taskId);
   });
 
   const deliverTask = async (): Promise<void> => {
@@ -1164,7 +1164,7 @@ export function agentExtension(host: AgentHost): AgentPart {
   ];
 
   type SpawnParams = { topic?: string; task: string; name: string; model?: string; cwd?: string; resume_from?: string; toplevel?: boolean; fork?: boolean; runtime?: string };
-  type SpawnMemo = { session: string; cwd: string; model?: string; override: boolean; runtime?: { name: string; mode: 'routed' | 'inside' }; mode: SpawnPlan['mode']; toplevel: boolean; topic?: string; granted?: string; source?: { id: string; name?: string } };
+  type SpawnMemo = { session: string; cwd: string; model?: string; override: boolean; runtime?: { name: string; mode: 'routed' | 'inside' }; mode: SpawnPlan['mode']; toplevel: boolean; topic?: string; source?: { id: string; name?: string } };
   const spawnAgent = async (params: SpawnParams, api: ToolExecutionApi): Promise<Result> => {
     const { name } = params, refuse = (text: string): Result => reply(`could not spawn agent: ${text}`, { outcome: { ok: false, failure: 'error', message: text } satisfies AgentOutcome });
     if (!name) return refuse('name is required');
@@ -1211,7 +1211,7 @@ export function agentExtension(host: AgentHost): AgentPart {
             { ...common, agent: { name, session: plan.session, pane: childPane } satisfies AgentRef, window, pane: childPane });
         }
         await api.memo('plan', plan, background);
-        const made = await startChild({ id: plan.session, name, cwd: plan.cwd, model: plan.model, override: plan.override, runtime: plan.runtime?.name, granted: plan.granted, topic, mode: plan.mode }, task, taskId);
+        const made = await startChild({ id: plan.session, name, cwd: plan.cwd, model: plan.model, override: plan.override, runtime: plan.runtime?.name, topic, mode: plan.mode }, task, taskId);
         if ('error' in made) return refuse(made.error);
         return reply(`spawned ${name} (session ${plan.session}${inRuntime ? `, in runtime ${inRuntime}` : ''})${forked}; session id is what resume_from takes later; ${task ? liveRunRule(SPAWN_RESULT_RULE) : SPAWN_RESULT_RULE}`, { ...common, agent: { name, session: plan.session } satisfies AgentRef });
       } finally { nameClaims.delete(key); }
@@ -1255,8 +1255,7 @@ export function agentExtension(host: AgentHost): AgentPart {
     const cwd = resolve(host.self.cwd, params.cwd ?? source?.cwd ?? host.self.cwd);
     if (mode.kind === 'continue' && source && cwd !== resolve(source.cwd)) return `a continued session runs in its recorded directory ${source.cwd}; fork copies it into another`;
     if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) return `cwd is not a directory: ${cwd}`;
-    const granted = await grant(cwd);
-    return { session: mode.kind === 'continue' && source ? source.id : fresh, cwd, ...(model ? { model } : {}), override: params.model !== undefined, ...(runtime ? { runtime } : {}), mode, toplevel, ...(granted ? { granted } : {}), ...(source ? { source: { id: source.id, ...(source.name ? { name: source.name } : {}) } } : {}) };
+    return { session: mode.kind === 'continue' && source ? source.id : fresh, cwd, ...(model ? { model } : {}), override: params.model !== undefined, ...(runtime ? { runtime } : {}), mode, toplevel, ...(source ? { source: { id: source.id, ...(source.name ? { name: source.name } : {}) } } : {}) };
   };
 
   const sink: AgentExtension = {
@@ -1277,6 +1276,7 @@ export function agentExtension(host: AgentHost): AgentPart {
     markWork,
     childState: child => { const row = doc.children[child]; return row && { owes: row.owes, report: row.report, work: works.get(child) ?? 0 }; },
     childTopic,
+    grant,
     receiveReport,
     markEnded: (child, cause) => change(editChild(child, row => { row.ended = cause; })),
   };

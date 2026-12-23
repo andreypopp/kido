@@ -124,3 +124,20 @@ test('a subagent cannot change its session, and shutdown ends it with no report;
   await eventually(() => f.calls.length === 2, 'the end of koa');
   assert.deepEqual(f.calls, ['reload', 'shutdown']);
 });
+
+test('a new session and a fork stay in the directory of the session that was resumed', async t => {
+  const f = await hosted(t), { tree } = f, other = join(f.dir, 'other');
+  await mkdir(other);
+  const { tree: before } = await f.start({ type: 'new' }, {}, other), { file } = before.root;
+  assert.ok(file);
+  await open(before.root).submit(prompt('say one'));
+  await eventually(() => f.requests.at(-1)?.includes('say one') && !open(before.root).working, 'the answer');
+  await before.close('quit');
+  await tree.switchSession(file);
+  const one = (await entriesOf(tree.root)).find(entry => entry.type === 'message' && entry.message.role === 'user');
+  assert.ok(one);
+  assert.deepEqual(await f.run(tree.root, ctx => ctx.fork(one.id, { position: 'at' })), { cancelled: false });
+  assert.equal(tree.root.cwd, other);
+  await tree.newSession();
+  assert.equal(tree.root.cwd, other);
+});

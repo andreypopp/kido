@@ -182,7 +182,7 @@ export type Memory = (host: MemoryHost) => Promise<{ extensions: Extension[]; co
 // Tree: koa/koa-agents.ts, koa/koa-jobs.ts. Both are documents of the owner's session; a fork starts with empty ones.
 export type AgentsDoc = {
   children: Record<string, {                            // by session id
-    name: string; file: string; cwd: string; model: string; fork: boolean; runtime?: string; trusted?: string; topic?: string;
+    name: string; file: string; cwd: string; model: string; fork: boolean; runtime?: string; topic?: string;
     owes: boolean;                                      // it has a task and has not reported
     report?: number;                                    // the entry of its last report, in its own file
     reports?: number[];                                 // the koa.report entries in this file, oldest first; written with the entry in one commit

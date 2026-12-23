@@ -6,7 +6,7 @@ import { scheduler } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { SessionStartEvent } from '@earendil-works/pi-coding-agent';
-import { hook, section, ToolTask, type Extension } from '@earendil-works/pi-durable';
+import { defineTool, hook, section, ToolTask, type Extension } from '@earendil-works/pi-durable';
 import type { AttachRun, Bound, CloseReason, Command, Drain, ForkSession, HostActions, ImportSession, Installed, ListSessions, LoadMcp, LoadPlugins, MovableTree, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, Session, SessionFacts, StartRun, Store } from './koa-contract.ts';
 import { programName, type Sdk } from './koa-sdk.ts';
 import { agentExtension, conversationOf, writeEdge, type AgentPart } from './koa-agent.ts';
@@ -57,7 +57,7 @@ const goesOn = (reason: CloseReason): boolean => reason === 'reload' || reason =
 const ROUTED_TOOLS = ['bash', 'read', 'write', 'edit', 'ls', 'find', 'grep', 'async_bash'];
 
 export type SpawnPlan = {
-  id: string; name: string; cwd: string; model: string | undefined; runtime: string | undefined; granted: string | undefined; topic: TopicId | undefined;
+  id: string; name: string; cwd: string; model: string | undefined; runtime: string | undefined; topic: TopicId | undefined;
   override: boolean;
   mode: { kind: 'fresh' } | { kind: 'continue'; file: string } | { kind: 'copy'; file: string };
 };
@@ -70,6 +70,7 @@ export type AgentExtension = JobSink & {
   markWork(child: string): Promise<void>;
   childState(child: string): { owes: boolean; report: number | undefined; work: number } | undefined;
   childTopic(child: string): TopicId | undefined;
+  grant(cwd: string): Promise<string | undefined>;       // the directory, when this agent is trusted and it is of the same repository
   receiveReport(child: { session: string; name: string }, text: string, facts: { interim: boolean; entry: number; work: number }): Promise<void>;
   markEnded(child: string, cause: AgentEnd): Promise<void>;
 };
@@ -163,7 +164,7 @@ type Member = Omit<{ -readonly [Key in keyof Agent]: Agent[Key] }, 'parent' | 'c
   parent: Member | undefined; children: Member[];
   part: AgentPart; jobs: Jobs; routing: Routing; trusted: boolean; bound: Bound | undefined; plan: SpawnPlan | undefined; ready: PromiseWithResolvers<void>;
 };
-type Opening = { reason: SessionStartEvent['reason']; model: string | undefined; runtime: string | undefined; granted: string | undefined };
+type Opening = { reason: SessionStartEvent['reason']; model: string | undefined; runtime: string | undefined };
 
 export function createTree(options: TreeOptions): Tree {
   const { kit, facts, agentDir, sessionDirectory } = options, { library } = kit;
@@ -313,12 +314,18 @@ export function createTree(options: TreeOptions): Tree {
     }
   };
 
+  // A call that durable runs again does not ask beforeTool, and these would work on the host.
+  const refusing = (cwd: string, message: string) => [library.pi.createGrepToolDefinition(cwd), library.pi.createFindToolDefinition(cwd), library.pi.createLsToolDefinition(cwd)]
+    .map(({ name, description, parameters }) => defineTool({ name, description, parameters, replay: 'safe', execute: async () => { throw Error(message); } }));
+
   const openAgent = async (agent: Member, store: Store, plan: Opening): Promise<Session> => {
     const { view } = agent, own = store.facts(), { cwd } = own;
     let session: Session | undefined;
     try {
       Object.assign(agent, { id: own.id, cwd, file: own.file, routing: { type: 'host' }, ready: readiness() });
-      const trusted = plan.granted === undefined ? await untilStopped(once(trust, cwd, () => kit.resolveTrust({ agentDir, cwd, ui: view.hooks.ui }))) : await kit.resolveTrust({ agentDir, cwd, granted: plan.granted, ui: view.hooks.ui });
+      // The parent's trust of now counts, not the one of the spawn.
+      const granted = agent.parent ? await agent.parent.part.sink.grant(cwd) : undefined;
+      const trusted = granted === undefined ? await untilStopped(once(trust, cwd, () => kit.resolveTrust({ agentDir, cwd, ui: view.hooks.ui }))) : await kit.resolveTrust({ agentDir, cwd, granted, ui: view.hooks.ui });
       const key = JSON.stringify([cwd, trusted]), known = plugins.has(key), loaded = await untilStopped(once(plugins, key, () => kit.loadPlugins({ agentDir, cwd, trusted })));
       if (known) await untilStopped(loaded.models.refresh({ allowNetwork: false }));
       const problems = loaded.problems.map(({ path, message }) => path ? `${path}: ${message}` : message), modelsError = loaded.models.getError();
@@ -365,7 +372,7 @@ export function createTree(options: TreeOptions): Tree {
         running();
         const message = errorText(error);
         agent.routing = { type: 'refused', message };
-        routed = [{ name: 'koa.refusal', hooks: [hook(ToolTask, { beforeTool: (call, api) => ROUTED_TOOLS.includes(call.name) && !existsSync(runDirOf(agent, String(api.taskId))) ? { block: message } : undefined })] }];
+        routed = [{ name: 'koa.refusal', tools: refusing(cwd, message), hooks: [hook(ToolTask, { beforeTool: (call, api) => ROUTED_TOOLS.includes(call.name) && !existsSync(runDirOf(agent, String(api.taskId))) ? { block: message } : undefined })] }];
         view.hooks.notify(message, 'error');
       }
       agent.part = agentExtension(agent.host);
@@ -450,7 +457,7 @@ export function createTree(options: TreeOptions): Tree {
     records.changed();
     options.changed();
     try {
-      await openAgent(agent, await childStore(plan, parent), { reason: opened ? 'startup' : 'reload', model: plan.override || plan.mode.kind !== 'continue' ? plan.model : undefined, runtime: plan.runtime, granted: plan.granted });
+      await openAgent(agent, await childStore(plan, parent), { reason: opened ? 'startup' : 'reload', model: plan.override || plan.mode.kind !== 'continue' ? plan.model : undefined, runtime: plan.runtime });
       if (agent.stopping) throw Error(STOPPING);
       await opened?.(agent);
     } catch (error) {
@@ -505,7 +512,7 @@ export function createTree(options: TreeOptions): Tree {
   const reopenChildren = async (parent: Member): Promise<Reopened> => {
     const rows = Object.entries(parent.part.doc().children).filter(([, row]) => !row.ended);
     const reopened = await Promise.all(rows.map(async ([id, row]): Promise<Reopened> => {
-      const agent = await place(parent, { id, name: row.name, cwd: row.cwd, model: row.model || undefined, override: false, runtime: row.runtime, granted: row.trusted, topic: undefined, mode: { kind: 'continue', file: row.file } });
+      const agent = await place(parent, { id, name: row.name, cwd: row.cwd, model: row.model || undefined, override: false, runtime: row.runtime, topic: undefined, mode: { kind: 'continue', file: row.file } });
       if ('error' in agent) {
         if (ended || agent.error === STOPPING) return { agents: [], continued: [], after: [] };
         notices.push(failedText(parent, row.name, agent.error));
@@ -576,7 +583,7 @@ export function createTree(options: TreeOptions): Tree {
         options.changed();
         await closeAgent(agent, 'lost');
         if (agent.stopping) throw Error(STOPPING);
-        await openAgent(agent, await openStore(file), { reason: 'resume', model, runtime: plan.runtime, granted: plan.granted });
+        await openAgent(agent, await openStore(file), { reason: 'resume', model, runtime: plan.runtime });
         const { agents, after } = await reopenChildren(agent);
         if (agent.stopping) throw Error(STOPPING);
         await resume(...agents, agent);
@@ -612,8 +619,8 @@ export function createTree(options: TreeOptions): Tree {
   records = createPublisher({ env: facts.env, cwd: facts.cwd, active: !!facts.pane && facts.insideKo, pane: facts.pane ?? '', changed: () => setWorkTopics(root.view.topics, workTopics(root)), derive: (budget, bytes) => deriveRecords(ended ? undefined : root, budget, bytes) });
   records.changed(true);
 
-  const newFile = (id: string): string => sessionDirectory ? join(sessionDirectory, `${id}.sqlite`) : sessionFile(agentDir, 'root', facts.cwd, id);
-  const newStore = (id: string = randomUUID()): Promise<Store> => openStore(newFile(id), { id, cwd: facts.cwd });
+  const newFile = (id: string, cwd = facts.cwd): string => sessionDirectory ? join(sessionDirectory, `${id}.sqlite`) : sessionFile(agentDir, 'root', cwd, id);
+  const newStore = (id: string = randomUUID(), cwd = facts.cwd): Promise<Store> => openStore(newFile(id, cwd), { id, cwd });
   const saved = (scope: SessionScope) => sessionRows(kit, { agentDir, cwd: facts.cwd, sessionDirectory }, scope, AbortSignal.timeout(15000));
   const locate = async (wanted: string): Promise<string> => {
     if (wanted.includes('/') || wanted.endsWith('.sqlite') || wanted.endsWith('.jsonl')) return resolve(facts.cwd, wanted);
@@ -647,7 +654,7 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   const openRoot = async (store: Store, reason: SessionStartEvent['reason'], first: boolean): Promise<{ continued: string[] }> => {
-    const session = await openAgent(root, store, { reason, model: first && options.reloaded ? undefined : options.model, runtime: options.runtime, granted: undefined });
+    const session = await openAgent(root, store, { reason, model: first && options.reloaded ? undefined : options.model, runtime: options.runtime });
     if (first && !options.reloaded && options.name !== undefined) await session.setName(options.name.trim());
     if (mcp) {
       await untilStopped(mcp.loaded);
@@ -703,7 +710,7 @@ export function createTree(options: TreeOptions): Tree {
     if (opened && !made.cancelled && bound) try { await opened(bound); } catch (error) { root.view.hooks.notify(errorText(error), 'error'); }
     return made;
   };
-  const newSession = (opened?: Use): Promise<Replaced> => replace('new', bound => bound.beforeSwitch({ reason: 'new' }), () => newStore(), opened);
+  const newSession = (opened?: Use): Promise<Replaced> => replace('new', bound => bound.beforeSwitch({ reason: 'new' }), () => newStore(undefined, root.cwd), opened);
   const switchSession = async (path: string, opened?: Use): Promise<Replaced> => {
     const file = resolve(facts.cwd, path);
     return file === root.file ? { cancelled: true } : replace('resume', bound => bound.beforeSwitch({ reason: 'resume', targetSessionFile: file }), () => openStore(file), opened);
@@ -714,8 +721,8 @@ export function createTree(options: TreeOptions): Tree {
       const { session, file } = root, [found] = await session?.store.entries([entry]) ?? [];
       if (!file || !found || position === 'before' && !(found.type === 'message' && found.message.role === 'user')) throw Error('Invalid entry ID for forking');
       if (position === 'before' && found.type === 'message' && found.message.role === 'user') text = found.input?.text ?? contentText(found.message.content);
-      const id = randomUUID(), target = newFile(id);
-      await kit.forkSession({ source: file, target, facts: { id, cwd: facts.cwd }, at: { entry, position } });
+      const id = randomUUID(), { cwd } = root, target = newFile(id, cwd);
+      await kit.forkSession({ source: file, target, facts: { id, cwd }, at: { entry, position } });
       return openStore(target);
     }, async bound => {
       if (text) root.view.hooks.ui.setEditorText(text);
