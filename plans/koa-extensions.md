@@ -20,10 +20,18 @@ through today's adapter and the memory through its `"koa"` entry.
 - `pi-claude-bridge` 0.13.4. It has the two models of the user's local
   edit (`MEASURED_ONE_M`), so koa needs no patch file.
 - `pi-observational-memory` as
-  `github:andreypopp/pi-observational-memory#COMMIT`. npm resolves such
-  a pin, and `npm ci` gets it without SSH `[V]`. `dist/` is in git, so
-  no build step runs. The commit with the koa entry is
-  45ef77e9b38fcbd46243a2641d3456f5b83b0e94, on the branch `durable`.
+  `git+https://github.com/andreypopp/pi-observational-memory.git#45ef77e9b38fcbd46243a2641d3456f5b83b0e94`,
+  the head of the public branch `durable`. No npm release has the koa
+  entry.
+
+`npm ci` installs both with an empty npm cache, no git configuration,
+no credentials and SSH blocked `[V]` (npm 11.21.3), so CI needs no
+secret. The lockfile says `git+ssh://` for the memory, but npm gets it
+over https. `dist/` is in git and the package has no `prepare` script,
+so no build step runs. Its peer versions of pi are `*` and resolve to
+koa's own 1.11.0: the tree has one copy of each pi package, and no
+version in today's lockfile changes `[V]`. npm does not check the
+integrity hash of a git dependency; the commit hash does that job.
 
 Both are MIT, by Eli Dickinson and by elpapi42. The pruned tree keeps
 their `LICENSE` files `[V]`.
@@ -31,15 +39,17 @@ their `LICENSE` files `[V]`.
 **`koa/scripts/packages.ts`.** `kept` gets `pi-claude-bridge/src`,
 `pi-observational-memory/dist` and `zod`, which the Claude Agent SDK
 needs. The text of the `zod` rule goes away. The bridge stays
-TypeScript, because pi's loader loads it. From the pruned tree it loads
-in about 0.3 s and registers its models `[V]`.
+TypeScript, because pi's loader loads it. From the pruned tree both
+load with no problem: the bridge with its models, the memory with
+`recall` and its four commands `[V]`.
 
-**Size** on darwin-arm64: `node_modules` goes from 85 MB to 426 MB
+**Size** on darwin-arm64: `node_modules` goes from 85 MB to 421 MB
 `[V]`. The native Claude Code binary is 320 MB of that. The rest of the
-bridge, its SDK and the memory is about 21 MB. The binary has 324 to
+bridge, its SDK and the memory is about 16 MB. The binary has 324 to
 346 MB on each platform, and npm installs only that of the machine.
 `koa/scripts/install.ts` keeps one `node_modules` for each lockfile, so
-two can be on the disk after an update.
+two can be on the disk after an update. Each worktree with
+`koa/node_modules` and each CI job gets the binary too.
 
 **The bridge uses the binary of its SDK (2.1.321), not the user's
 `claude`** (2.1.355). Keep that. With `pathToClaudeCodeExecutable` the
@@ -303,8 +313,8 @@ directory, so the output stays in that place.
 **The memory** changes its `src/durable.ts` to
 `extension(koa => …)`. `ledger`, `since` and `entries` become the one
 `entries(query)`. Its copy of `Memory` and `MemoryHost`
-(`src/durable-host.ts`) goes away. This is one more commit on the fork
-and a new pin.
+(`src/durable-host.ts`) goes away. This is one more commit on the fork,
+a push that the user approves, and a new pin.
 
 ## 6. The user's extensions
 
