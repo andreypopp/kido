@@ -179,16 +179,19 @@ export async function storedPlace(file: string): Promise<StoredPlace> {
   }
 }
 
+// undefined: not a koa session, or a file that cannot be read now.
+export function listedSession(file: string): SessionRow | undefined {
+  let database: DatabaseSync | undefined;
+  try { return readSession(database = openRead(file), file); } catch { return undefined; } finally { database?.close(); }
+}
 export const listSessions: ListSessions = async (dir, signal) => {
   const rows: SessionRow[] = [];
   for (const file of await readdir(dir, { recursive: true }).catch((): string[] => [])) {
     if (!file.endsWith('.sqlite')) continue;
     await scheduler.yield();
     signal.throwIfAborted();
-    const path = join(dir, file);
-    let database: DatabaseSync | undefined;
-    try { database = openRead(path); const row = readSession(database, path); if (row) rows.push(row); }
-    catch {} finally { database?.close(); }
+    const row = listedSession(join(dir, file));
+    if (row) rows.push(row);
   }
   return rows.sort((a, b) => b.at - a.at);
 };

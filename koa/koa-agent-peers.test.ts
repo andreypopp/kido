@@ -2,7 +2,8 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { agentFixture, agentPane, at, get, jsonRows, pollUntil, selfPane, text, type AgentFixture } from "./koa-agent-fixture.ts";
 import { programName } from "./koa-sdk.ts";
@@ -52,6 +53,21 @@ test("peers observed only on /client can end and resume as independent peers", a
   assert.equal(at(fx.posts("/panes"), 1).parent, undefined);
   assert.equal(s.tree.all().length, 1);
   assert.deepEqual(await s.data(s.root, "koa.agent"), [], "a peer is no child");
+});
+
+test("a message to an ended peer opens only the file of its session", async t => {
+  const s = await agentFixture(t), other = "0123456789abcdee", read = new Set<string>();
+  await s.saved(ID);
+  await s.saved(other);
+  s.fx.setClientPanes([selfPane(), peerPane()]);
+  await recorded(s, ID);
+  const { prepare } = DatabaseSync.prototype;
+  t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
+    read.add(basename(this.location() ?? ""));
+    return prepare.call(this, sql);
+  });
+  assert.match(await message(s, ID), /restarted Peer/);
+  assert.deepEqual([ID, other].map(id => read.has(`${id}.sqlite`)), [true, false]);
 });
 
 test("a recorded peer whose saved session is an old pi file restarts with a resume command", async t => {

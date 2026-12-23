@@ -67,21 +67,21 @@ test('a start opens each agent before a prompt or the notice of a job starts wor
   await eventually(async () => await texts(first.root, 'started job') && idle(), 'the job');
   await first.close('reload');
   await writeFile(gate, 'built\n');
+  let atLastOpen: number | undefined;
   const before = asked, held = Promise.withResolvers<void>(), root = Promise.withResolvers<ReturnType<typeof open>>();
   kit.openSession = (make => async plan => {
     if (!plan.root) await held.promise;
     const session = await make(plan);
-    if (plan.root) root.resolve(session);
+    if (plan.root) root.resolve(session); else atLastOpen = asked;
     return session;
   })(kit.openSession);
   const starting = start(undefined, reload), session = await root.promise;
-  await scheduler.wait(200);
-  assert.equal(asked, before);
+  assert.deepEqual([session.working, session.queued, asked], [false, [], before]);
   await session.submit(prompt('tell'));
-  await scheduler.wait(200);
-  assert.equal(asked, before);
+  await eventually(async () => (await session.harness.inspect(BACKGROUND_CONTEXT)).tasks.some(({ record: { state } }) => state.status === 'running' && isRecord(state.checkpoint) && state.checkpoint.phase === 'request'), 'the run that waits before its request');
   held.resolve();
   const { tree } = await starting;
+  assert.equal(atLastOpen, before);
   await eventually(async () => await texts(kidOf(tree), 'one more thing') && await texts(tree.root, 'notice from build'), 'the message and the notice');
   assert.deepEqual([await texts(kidOf(tree), 'one more thing'), await texts(tree.root, 'notice from build'), children(tree).length], [1, 1, 1]);
 });
@@ -647,8 +647,8 @@ test('a reload while a fork is made waits for it and leaves one subagent with on
   await open(tree.root).submit(prompt('go'));
   await entered.promise;
   const drain = tree.drain(), order: string[] = [], safe = drain.safe.then(() => { order.push('safe'); });
+  await scheduler.yield();
   assert.ok(drain.holds().includes('@kid is starting'), drain.holds().join(', '));
-  await scheduler.wait(100);
   order.push('fork');
   opened.resolve();
   await safe;

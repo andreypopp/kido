@@ -2,7 +2,7 @@ import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import timers, { scheduler } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
@@ -18,7 +18,7 @@ import { agentDetails } from './koa-delivery.ts';
 import { envelope } from './koa-index.ts';
 import { failureText, settledEvent } from './koa-live.ts';
 import { programName } from './koa-sdk.ts';
-import { customDraft } from './koa-store.ts';
+import { customDraft, listedSession } from './koa-store.ts';
 import { AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, topicLabel, storedLine } from './koa-topics.ts';
 import { isAgentFailure, parseTopicId, type AgentOutcome, type AgentRef, type InProcessMessage, type MessageDetails, type NoticeDetails, type Relation, type SteerDetails, type TopicId } from './records.ts';
 import { apiCall, apiCallSync, KO_TIMEOUT_MS, lineReader, openStream, runCommand, type CommandEnv, type Reply } from './runtime-exec.ts';
@@ -288,7 +288,6 @@ export function agentExtension(host: AgentHost): AgentPart {
   let ko: string | null = null, pane: string | null = null;
   let active = false, closed = false;
   const moves = (): boolean => host.moves;
-  const lifetime = new AbortController();
   const written = new Map<string, string>();
   const failed = (error: unknown): void => { if (!closed) host.notify(errorText(error), 'error'); };
   const liveRunRule = (rule: string): string => rule + (isRoot() ? '' : SUBAGENT_RESULT_RULE);
@@ -925,9 +924,10 @@ export function agentExtension(host: AgentHost): AgentPart {
     });
   };
   const isOld = (path: string): boolean => path.endsWith('.jsonl');
-  const readSaved = async ({ id, path }: { id: string; path: string }): Promise<SavedSession | { error: string }> => {
+  const readSaved = ({ id, path }: { id: string; path: string }): SavedSession | { error: string } => {
     if (!isOld(path)) {
-      const row = (await host.kit.listSessions(dirname(path), lifetime.signal)).find(row => basename(row.file) === basename(path));
+      if (closed) throw Error('this agent is stopping');
+      const row = listedSession(path);
       return row ? { id: row.id, path, cwd: row.cwd, ...(row.name ? { name: row.name } : {}) } : { error: `invalid session file: ${path}` };
     }
     try {
@@ -1008,7 +1008,7 @@ export function agentExtension(host: AgentHost): AgentPart {
     const files = sessionFiles().filter(file => file.id === peer.session), [file] = files;
     if (files.length > 1) return { error: `several session files have id ${peer.session}` };
     if (!file) return { error: `session file is missing for ${peer.session}` };
-    const saved = await readSaved(file);
+    const saved = readSaved(file);
     if ('error' in saved) return saved;
     const plan: PanePlan = { name: saved.name ?? peer.name, session: peer.session, cwd: saved.cwd, ...(peer.runtime ? { runtime: { name: peer.runtime, mode: 'routed' } } : {}), task, taskId, mode: { kind: 'continue', file: file.path }, koSession: snapshot.me?.session ?? '' };
     const made = await createPane(plan);
@@ -1285,7 +1285,7 @@ export function agentExtension(host: AgentHost): AgentPart {
       if (await imported(wanted)) return OLD_AGENT;
       if (!file) return `unknown session ${quote(wanted)}`;
       if (matches.length > 1) return `${quote(wanted)} matches several sessions by id: ${matches.slice(0, 5).map(row => row.id).sort().join(', ')}`;
-      const saved = await readSaved(file);
+      const saved = readSaved(file);
       if ('error' in saved) return saved.error;
       source = saved;
     }
@@ -1379,7 +1379,6 @@ export function agentExtension(host: AgentHost): AgentPart {
     async close(reason) {
       if (closed) return;
       closed = true;
-      lifetime.abort();
       stopPeerClient();
       pendingPeers.clear();
       await reporting;
