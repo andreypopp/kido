@@ -1,20 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { gatedCommand, ofType, pollUntil } from './koa-agent-fixture.ts';
 import type { Reply } from './koa-fake-provider.ts';
-import { postTool, realFixture, stopChild, type After } from './koa-program-fixture.ts';
+import { postTool, realFixture, type After } from './koa-program-fixture.ts';
 import { sessionWithTopic, waitNotice } from './testdata/row-assertions.ts';
+import { koApi, options, startKo, userEnv } from './testdata/private-ko.ts';
 import { finished, state, A, type App } from './testdata/topic-program.ts';
-
-const ko = join(import.meta.dirname, '..', 'build', 'ko', 'bin', 'ko');
-if (!existsSync(ko) && process.env.KO_TS_TEST_REQUIRED === '1') throw Error('build/ko/bin/ko is missing: run make build');
-const options = { skip: existsSync(ko) ? false : 'build/ko/bin/ko is missing' };
 
 // koa with the identity of a pane of a private server, whose runtime `dev` has the project at another path.
 async function routed(t: After, replies: Reply[], runtime = 'dev') {
@@ -25,21 +20,16 @@ async function routed(t: After, replies: Reply[], runtime = 'dev') {
   await mkdir(work, { recursive: true });
   await writeFile(join(work, 'AGENTS.md'), 'RUNTIME-RULES');
   await writeFile(join(work, 'seen.txt'), 'inside needle\n');
-  const env: NodeJS.ProcessEnv = { PATH: `${join(ko, '..')}:${join(ko, '../../../koa/bin')}:${process.env.PATH}`, KO_STATE_DIR: dir, KO_SOCKET: join(dir, 'socket') };
+  const env = userEnv(dir);
   const app = await realFixture({ after: step => { cleanup.push(step); } }, { replies, env, settings: { defaultTools: ['+grep', '+find', '+ls'] }, args: [`--runtime=${runtime}`], async setup(paths) {
     const { cwd } = paths;
-    const config = join(dir, 'config.yaml');
     await writeFile(join(cwd, 'seen.txt'), 'outside needle\n');
     await writeFile(join(cwd, 'AGENTS.md'), 'HOST-RULES');
-    await writeFile(config, JSON.stringify({ runtimes: { dev: { command: {}, env: { HOME: home, PATH: '/usr/bin:/bin' }, paths: [{ host: cwd, runtime: work }] } } }));
-    const server = spawn(ko, ['server', '--server', dir, '--config', config], { env: { PATH: '/usr/bin:/bin', HOME: dir, SHELL: '/bin/sh', KO_RUNTIME_COMMAND_KIND: '1' }, stdio: 'ignore' });
-    const closed = once(server, 'close');
+    const stop = await startKo(dir, { dev: { command: {}, env: { HOME: home, PATH: '/usr/bin:/bin' }, paths: [{ host: cwd, runtime: work }] } });
     // Before the cleanup of koa, so it runs after it.
-    cleanup.splice(1, 0, () => stopChild(server, closed));
-    await pollUntil(() => spawnSync(ko, ['api', '/runtimes'], { env }).status === 0, 10000, 'the server');
+    cleanup.splice(1, 0, stop);
     const script = `printf '%s' "$KO_PANE $KO_PANE_TOKEN" > '${dir}/pane.new'; mv '${dir}/pane.new' '${dir}/pane'; exec cat`;
-    const pane = spawnSync(ko, ['api', '/panes', '--input', '-'], { env, encoding: 'utf8', input: JSON.stringify({ command: { type: 'argv', argv: ['/bin/sh', '-c', script] } }) });
-    assert.equal(pane.status, 0, pane.stdout + pane.stderr);
+    koApi(dir, 'POST', '/panes', { command: { type: 'argv', argv: ['/bin/sh', '-c', script] } });
     await pollUntil(() => existsSync(join(dir, 'pane')), 10000, 'the pane');
     [env.KO_PANE, env.KO_PANE_TOKEN] = (await readFile(join(dir, 'pane'), 'utf8')).split(' ');
     return sessionWithTopic(paths);

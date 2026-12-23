@@ -198,6 +198,17 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
   const sandbox = new CodemodeSandbox();
   const generations = createGenerations(ctx);
   let quitting = false;
+  // ko refuses each call that carries the identity of a removed pane.
+  const { KO_PANE: _pane, KO_PANE_TOKEN: _token, ...userEnv } = facts.env;
+  const askKo = (path: string) => apiCall({ env: userEnv, cwd }, 'GET', path, undefined, PANE_CHECK_MS);
+  const koInstance = async (): Promise<string | undefined> => {
+    const reply = await askKo('/version');
+    try {
+      const version: unknown = 'status' in reply && reply.status === 200 ? JSON.parse(reply.body) : undefined;
+      return isRecord(version) && typeof version.instance === 'string' ? version.instance : undefined;
+    } catch { return undefined; }
+  };
+  const firstInstance = facts.insideKo && facts.pane ? koInstance() : undefined;
   const stopping = () => lifetime.signal.aborted;
   const closeReason = async (reason: StopReason): Promise<CloseReason> => {
     switch (reason) {
@@ -206,8 +217,9 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       case 'failed': return 'lost';
       case 'shutdown': {
         if (quitting || !facts.insideKo || !facts.pane) return 'quit';
-        const reply = await apiCall(facts, 'GET', `/panes/${facts.pane}`, undefined, PANE_CHECK_MS);
-        return 'status' in reply && reply.status === 404 ? 'quit' : 'lost';
+        // A restarted ko also gives 404 until a client opens the session, so only the instance of the start, asked last, proves a closed pane.
+        const reply = await askKo(`/panes/${facts.pane}`), started = await firstInstance;
+        return 'status' in reply && reply.status === 404 && started !== undefined && await koInstance() === started ? 'quit' : 'lost';
       }
     }
   };

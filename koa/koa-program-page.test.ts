@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import schema from "./openapi.json" with { type: "json" };
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { ofType, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
@@ -118,14 +119,18 @@ test("a closed pane shuts down a page koa and its live registry job's descendant
   await pollUntil(() => pids.every(pid => { const status = alive(pid); return !status || status.startsWith("Z"); }), 5000, "the descendant ends before fixture cleanup");
 });
 
-test('a page koa that loses its link to a pane that stays leaves its job at work', async t => {
-  const app = await realFixture(t, { page: true, replies: [
+for (const pane of ['stays', 'a restarted ko does not have yet'] as const) test(`a page koa that loses its link to a pane that ${pane} leaves its job at work`, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'koa-instance-')), instance = join(dir, 'instance');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(instance, 'a'.repeat(32));
+  const app = await realFixture(t, { page: true, env: { KO_FAKE_INSTANCE: instance }, replies: [
     { tools: [{ name: 'async_bash', args: { topic: 'Work', name: 'live-job', command: `echo at work > started; (${gatedCommand('release-job')}); echo ended > ended` } }] }, { text: 'job ready' },
   ] });
   const written = (name: string) => readFile(join(app.cwd, name), 'utf8').catch(() => '');
   await app.call('prompt', { text: 'start the job', mode: 'prompt', attachments: [] });
   await pollUntil(async () => !!await written('started'), 5000, 'the job');
   await app.until(ofType('state', record => !record.turn && app.provider.requests.length >= 2));
+  if (pane !== 'stays') { await writeFile(instance, 'b'.repeat(32)); await writeFile(join(app.dir, 'panes.json'), '[]'); }
   app.endStdin();
   assert.deepEqual(await app.close, [0, null]);
   await writeFile(join(app.cwd, 'release-job'), '');
