@@ -5,7 +5,8 @@ const MAX_OUTPUT_BYTES = 1 << 20;
 const FRAME_BYTES = Buffer.byteLength(frame(""));
 
 type Queued = { json: string; bytes: number; reset: boolean };
-export type Subscriber = { records: (Queued | undefined)[]; bytes: number; resetBytes: number; closed: boolean; wake?: () => void };
+type Mark = { written: () => void };
+export type Subscriber = { records: (Queued | Mark | undefined)[]; bytes: number; resetBytes: number; closed: boolean; wake?: () => void };
 
 type FeedCounters = { bytes: number; highWater: number; caps: number };
 const owners = new Map<Subscriber, { set: Set<Subscriber>; view: string; empty: () => void }>();
@@ -27,10 +28,15 @@ export function queueFeed(signal: AbortSignal) {
   const wake = () => subscriber.wake?.();
   signal.addEventListener("abort", wake, { once: true });
   function take(): string | undefined {
-    if (head === records.length) { records = subscriber.records; subscriber.records = []; head = 0; }
-    const record = records[head];
-    if (!record) return undefined;
-    records[head++] = undefined;
+    let record: Queued | Mark | undefined;
+    for (;;) {
+      if (head === records.length) { records = subscriber.records; subscriber.records = []; head = 0; }
+      record = records[head];
+      if (!record) return undefined;
+      records[head++] = undefined;
+      if (!('written' in record)) break;
+      setImmediate(record.written);
+    }
     subscriber.bytes -= record.bytes;
     if (record.reset) subscriber.resetBytes -= record.bytes;
     return record.json;
@@ -54,6 +60,13 @@ export function queueFeed(signal: AbortSignal) {
       forget(subscriber);
     },
   };
+}
+
+// The server asks for the next record after it took the last one, and writes what it took before the next turn of the event loop.
+export function whenWritten(subscriber: Subscriber, written: () => void): void {
+  if (subscriber.closed) return;
+  subscriber.records.push({ written });
+  subscriber.wake?.();
 }
 
 export function reloadPages(): void {

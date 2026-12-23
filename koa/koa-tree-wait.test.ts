@@ -10,6 +10,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { loadPlugins } from './koa-extensions.ts';
 import { forkSession } from './koa-fork.ts';
 import { openStore } from './koa-store.ts';
+import { queueFeed } from './koa-feed.ts';
 import { Agents, conversationOf } from './koa-agent.ts';
 import { agentFixture, text } from './koa-agent-fixture.ts';
 import { call, children, entriesOf, eventually, open, prompt, settled, treeFixture, type Answer } from './koa-tree-fixture.ts';
@@ -169,6 +170,39 @@ test('a root session that resumes as a subagent is refused a git write by the re
   assert.match((await results())[1] ?? '', /No git writes in this repo/);
 });
 
+test('a start shows the rows before the plugins load, runs nothing until they are bound, and the git guard refuses the first tool', async t => {
+  let requests = 0;
+  const f = await treeFixture(t, { settings: { defaultProjectTrust: 'always' }, answer: ({ text }) => {
+    requests++;
+    return text === 'commit it' ? call('bash', { command: 'git commit --dry-run -m x' }) : 'done';
+  } }), { kit, dir } = f, faux = kit.loadPlugins;
+  await cp(new URL('../.pi/extensions/no-git-writes', import.meta.url), join(dir, '.pi/extensions/no-git-writes'), { recursive: true });
+  const first = (await f.start({ type: 'new' })).tree;
+  await open(first.root).submit(prompt('hello'));
+  await eventually(() => requests > 0 && !open(first.root).working, 'the first answer');
+  const file = String(first.root.file), { id } = first.root;
+  await first.close('lost');
+  const gate = Promise.withResolvers<void>(), loading = Promise.withResolvers<void>();
+  kit.loadPlugins = async plan => {
+    loading.resolve();
+    await gate.promise;
+    const loaded = await loadPlugins(plan), { models } = await faux(plan);
+    return { ...loaded, models, bind: agent => Object.assign(loaded.bind({ ...agent, parent: 'an-agent' }), { models }) };
+  };
+  requests = 0;
+  const started = f.start({ type: 'session', file });
+  await loading.promise;
+  const { root } = f.trees[1];
+  await eventually(() => root.view.feed.items().some(({ kind }) => kind === 'user'), 'the rows');
+  assert.deepEqual([root.id, root.session, root.userBash, root.commands, root.view.state.sessionId, requests], [id, undefined, undefined, [], id, 0]);
+  gate.resolve();
+  const { tree } = await started;
+  await open(tree.root).submit(prompt('commit it'));
+  const results = async () => (await entriesOf(tree.root)).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' ? [JSON.stringify(entry.message.content)] : []);
+  await eventually(async () => (await results()).length === 1, 'the tool');
+  assert.match((await results())[0] ?? '', /No git writes in this repo/);
+});
+
 for (const how of ['a quit', 'stop_agent'] as const) test(`${how} stops the runs and the jobs of ${how === 'a quit' ? 'the root' : 'a subagent'} also when a subagent below hangs`, async t => {
   const hang = Promise.withResolvers<void>(), loop = 'while :; do :; done';
   t.after(() => hang.resolve());
@@ -197,6 +231,49 @@ for (const how of ['a quit', 'stop_agent'] as const) test(`${how} stops the runs
   assert.deepEqual([ended, job?.end], [false, { type: 'stopped' }]);
   hang.resolve();
   await end;
+});
+
+for (const page of ['is there before the rows', 'comes during the wait', 'never asks', 'asks and never opens', 'cannot show', 'stops'] as const) test(`a start and its first page: ${page}`, async t => {
+  const f = await treeFixture(t, { answer: () => 'done', options: { pageAsked: () => page === 'cannot show' ? undefined : page === 'never asks' || page === 'stops' ? new Promise(() => {}) : Promise.resolve() } }), { kit } = f, load = kit.loadPlugins;
+  const first = (await f.start({ type: 'new' })).tree, file = String(first.root.file);
+  await open(first.root).submit(prompt('hello'));
+  await eventually(() => !open(first.root).working && first.root.view.feed.items().length > 1, 'the first answer');
+  await first.close('lost');
+  let loads = 0;
+  kit.loadPlugins = plan => { loads++; return load(plan); };
+  const from = performance.now(), started = f.start({ type: 'session', file }), { root } = f.trees[1];
+  const feed = queueFeed(new AbortController().signal);
+  t.after(() => { feed.close(); });
+  if (page === 'is there before the rows') { await root.view.feed.openRows(feed.subscriber, root.id); assert.equal(root.view.feed.items().length, 0); }
+  const shows = () => root.view.feed.items().some(({ kind }) => kind === 'user');
+  if (page === 'cannot show') { await started; assert.ok(performance.now() - from < 1000); return; }
+  await eventually(shows, 'the rows');
+  assert.equal(loads, 0);
+  if (page === 'stops') {
+    const refused = assert.rejects(started, /koa is stopping/);
+    await f.trees[1].close('quit');
+    await refused;
+    assert.equal(loads, 0);
+    return;
+  }
+  if (page === 'never asks' || page === 'asks and never opens') {
+    await started;
+    const ms = performance.now() - from;
+    assert.ok(page === 'never asks' ? ms >= 245 && ms < 1000 : ms >= 990, `${ms} ms`);
+    return;
+  }
+  if (page === 'comes during the wait') await root.view.feed.openRows(feed.subscriber, root.id);
+  await scheduler.wait(50);
+  assert.equal(loads, 0, 'the page has not taken its records');
+  const reader = feed[Symbol.asyncIterator](), records: string[] = [];
+  const reading = (async () => { for (let next = await reader.next(); !next.done; next = await reader.next()) { if (!loads) records.push(next.value); } })();
+  await started;
+  const through = records.map(record => JSON.parse(record)).filter(({ type }) => type === 'reset').map(reset => reset.through);
+  assert.ok(through.at(-1) >= 1, `the stored rows came before the plugins: ${through}`);
+  if (page === 'is there before the rows') assert.ok(through[0] < 1, `no rows before the store is open: ${through}`);
+  await f.trees[1].close('quit');
+  feed.close(); feed.subscriber.wake?.();
+  await reading;
 });
 
 for (const reason of ['reload', 'lost'] as const) for (const name of ['spawn_agent', 'message_agent'] as const) test(`a ${name} that a close by ${reason} cuts runs once after the next start and has its result`, async t => {

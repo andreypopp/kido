@@ -56,6 +56,12 @@ const within = async (ms: number, work: Promise<unknown>): Promise<void> => {
   try { await Promise.race([work, scheduler.wait(ms, { signal: cut.signal }).then(() => { throw Error('an agent did not close in time'); })]); }
   finally { cut.abort(); }
 };
+const PAGE_ASKS_MS = 250, PAGE_OPENS_MS = 1000;
+const comes = async (work: Promise<void>, ms: number): Promise<boolean> => {
+  const cut = new AbortController();
+  try { return await Promise.race([work.then(() => true), scheduler.wait(ms, { signal: cut.signal }).then(() => false)]); }
+  finally { cut.abort(); }
+};
 const goesOn = (reason: CloseReason): boolean => reason === 'reload' || reason === 'lost';
 const ROUTED_TOOLS = ['bash', 'read', 'write', 'edit', 'ls', 'find', 'grep', 'async_bash'];
 
@@ -137,6 +143,7 @@ export type TreeOptions = {
   jobOutput(job: BackgroundJob): void;
   jobChanged(agent: Agent, job: BackgroundJob): void;
   editors(): string[];
+  pageAsked(): Promise<void> | undefined;               // the first request of the page; undefined: no client shows pages
   commands: { holds(): string[]; settled(): Promise<void>; cancel(agent?: Agent): Promise<void> };
   beforeStop(agent: Agent): void;
   changed(): void;
@@ -168,7 +175,7 @@ type Member = Omit<{ -readonly [Key in keyof Agent]: Agent[Key] }, 'parent' | 'c
   part: AgentPart; jobs: Jobs; routing: Routing; trusted: boolean; bound: Bound | undefined; moved: { at: number; text: string; hidden: Hidden[] } | undefined; old: readonly string[]; plan: SpawnPlan | undefined; ready: PromiseWithResolvers<void>;
 };
 type Hidden = { id: string; text: string };
-type Opening = { reason: SessionStartEvent['reason']; model: string | undefined; runtime: string | undefined };
+type Opening = { waitsForPage?: boolean; reason: SessionStartEvent['reason']; model: string | undefined; runtime: string | undefined };
 
 // The text of pi's MissingSessionCwdError.
 export const missingDirectory = (cwd: string, file: string | undefined): string => `Stored session working directory does not exist: ${cwd}${file ? `\nSession file: ${file}` : ''}`;
@@ -383,6 +390,12 @@ export function createTree(options: TreeOptions): Tree {
     let session: Session | undefined, cut: string[] = [];
     try {
       Object.assign(agent, { id: own.id, cwd, file: own.file, routing: { type: 'host' }, ready: readiness() });
+      if (!agent.parent) {
+        await untilStopped(view.show(store));
+        // The load of the plugins blocks the event loop, so a page that has no rows by then gets them only after it.
+        const asked = plan.waitsForPage ? options.pageAsked() : undefined;
+        if (asked && await untilStopped(comes(asked, PAGE_ASKS_MS))) await untilStopped(comes(view.feed.pageHasRows(), PAGE_OPENS_MS));
+      }
       // The parent's trust of now counts, not the one of the spawn.
       const { granted, problem } = agent.parent ? await untilStopped(grant(agent.parent, cwd)) : {};
       const trusted = granted === undefined ? await untilStopped(once(trust, cwd, () => kit.resolveTrust({ agentDir, cwd, ui: view.hooks.ui }))) : await kit.resolveTrust({ agentDir, cwd, granted, ui: view.hooks.ui });
@@ -468,8 +481,10 @@ export function createTree(options: TreeOptions): Tree {
       for (const drain of drains) drain.cover();
       return session;
     } catch (error) {
+      // The caller shows the failure of a root, with the rows that its store gave.
+      const shown = !agent.parent && !agent.session;
       agent.session = undefined;
-      try { view.detach(); }
+      try { if (!shown) view.detach(); }
       finally { if (session) await session.close('lost').catch(() => {}); else await store.storage.close(background).catch(() => {}); }
       throw error;
     }
@@ -742,7 +757,7 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   const openRoot = async (store: Store, reason: SessionStartEvent['reason'], first: boolean): Promise<{ continued: string[] }> => {
-    const session = await openAgent(root, store, { reason, model: first && options.reloaded ? undefined : options.model, runtime: options.runtime });
+    const session = await openAgent(root, store, { reason, waitsForPage: first, model: first && options.reloaded ? undefined : options.model, runtime: options.runtime });
     if (first && !options.reloaded && options.name !== undefined) await session.setName(options.name.trim());
     if (mcp) {
       await untilStopped(mcp.loaded);

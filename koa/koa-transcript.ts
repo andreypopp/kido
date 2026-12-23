@@ -15,7 +15,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { imageInfo, imageExtensions } from "./koa-image.ts";
 import { pathArg, through, type Assistant, type Block, type CommandResult, type FullItem, type ImageRef, type Item, type MovedTurn, type NotifyLevel, type PageRecord, type PostTarget, type Ref, type RowCursor, type RowFeedRecord, type RowScope, type RowWorkScope, type State, type Text, type WireItem, type Work } from "./koa-records.ts";
-import { send, follow, expire, closeFeeds, broadcastRecord, type Subscriber } from "./koa-feed.ts";
+import { send, follow, expire, closeFeeds, broadcastRecord, type Subscriber, whenWritten } from "./koa-feed.ts";
 import { mintId, errorText, cleanLine, isRecord, type Content } from "./text.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
@@ -893,6 +893,11 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     write(subscriber, unreadRecords(), 'live');
     if (!subscriber.closed) follow(subscribers, subscriber, view);
   };
+  let reader: (() => void) | undefined;
+  const pageHasRows = (): Promise<void> => new Promise(done => {
+    const mine = reader = () => { if (reader === mine) reader = undefined; done(); };
+    for (const subscriber of rowSubscribers) whenWritten(subscriber, mine);
+  });
   const openRows = (subscriber: Subscriber, view: string, cursor?: RowCursor): Promise<void> => {
     if (counters) counters.opens++;
     return whole(() => {
@@ -904,6 +909,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       if (counters) counters[resumable ? 'cursors' : 'resets']++;
       write(subscriber, [...unreadRecords(), JSON.stringify(resumable ? { type: 'resume', epoch: active.epoch, version: active.version } : active.reset())], 'reset');
       if (!subscriber.closed) follow(rowSubscribers, subscriber, view, closeStage);
+      if (reader) whenWritten(subscriber, reader);
     });
   };
   const historyEntries = (selection?: string) => whole(() => {
@@ -1135,6 +1141,6 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       const item = seq < 0 ? undefined : body(seq);
       return item?.kind === 'assistant' ? assistantText(item) : undefined;
     }),
-    openEvents, openRows, historyEntries, rowsPage, rowsTop, workDetails, command, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
+    openEvents, openRows, pageHasRows, historyEntries, rowsPage, rowsTop, workDetails, command, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
     expire(parent: string) { expire(subscribers, parent); expire(rowSubscribers, parent); }, textTime, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size + rowSubscribers.size, bodies: hot.size, rowTimes, rowMoves }; } };
 }

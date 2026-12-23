@@ -74,36 +74,33 @@ for (const mode of ["saved", "job", "turn"] as const) test(`/reload serves a cha
   }
 });
 
-test("/reload with a build that does not start keeps the running koa", async t => {
-  const dir = await copiedBuild(t);
-  const app = await realFixture(t, { replies: [], program: join(dir, "server.js"), setup: saved, env: onPath(dir) });
-  const before = await (await fetch(app.base)).text();
-  await rm(join(dir, "build.json"));
-  assert.match((await (await reload(app)).json()).action.text, /^\/reload: /);
-  assert.equal(await (await fetch(app.base)).text(), before);
-  assert.equal(urls(app), 1);
-});
-
-test("/reload with a plugin that fails to load keeps the running koa", async t => {
-  const dir = await copiedBuild(t);
-  const app = await realFixture(t, { replies: [{ text: 'still here' }], program: join(dir, "server.js"), setup: saved, env: onPath(dir) });
-  const plugins = join(app.agentDir, 'extensions');
-  await mkdir(plugins, { recursive: true });
-  await writeFile(join(plugins, 'broken.ts'), "throw new Error('no such luck');\n");
-  assert.match((await (await reload(app)).json()).action.text, /^\/reload: the new koa cannot start\n.*broken\.ts: .*no such luck/);
-  assert.equal((await app.call('prompt', { text: 'go on', mode: 'prompt', attachments: [] })).status, 200);
-  await waitRunStep(app, step => step.body?.text === 'still here');
-  assert.equal(urls(app), 1);
-});
-
-for (const command of ['/reload', '/restart']) test(`${command} in a directory that is gone keeps the running koa`, async t => {
+test('a refused /reload or /restart is the answer of the command and no row, with a topic and without one, and koa goes on', async t => {
   const dir = await copiedBuild(t);
   const app = await realFixture(t, { replies: [{ text: 'still here' }], program: join(dir, 'server.js'), setup: saved, env: onPath(dir) });
-  await rename(app.cwd, `${app.cwd}-away`);
-  try {
-    const { text } = (await (await app.call('prompt', { text: command, mode: 'prompt', attachments: [] })).json()).action;
-    assert.ok(text.startsWith(`${command}: Stored session working directory does not exist: ${app.cwd}`), text);
-  } finally { await rename(`${app.cwd}-away`, app.cwd); }
+  const plugins = join(app.agentDir, 'extensions'), broken = join(plugins, 'broken.ts'), launcher = join(dir, '../../bin', programName), build = join(dir, 'build.json');
+  const page = await (await fetch(app.base)).text(), topic = app.records().findLast(ofType('state', record => 'topics' in record && record.topics.length > 0));
+  assert.ok(topic && 'topics' in topic);
+  await mkdir(plugins, { recursive: true });
+  const away = (path: string) => ({ start: () => rename(path, `${path}-away`), end: () => rename(`${path}-away`, path) });
+  const refusals = [
+    { ...away(app.cwd), says: `: Stored session working directory does not exist: ${app.cwd}` },
+    { start: () => writeFile(broken, "throw new Error('no such luck');\n"), end: () => rm(broken), says: /: the new koa cannot start\n.*broken\.ts: .*no such luck/ },
+    { ...away(launcher), says: `: ${programName} was not found on PATH` },
+    { ...away(build), says: /: ./ },
+  ];
+  for (const { start, end, says } of refusals) {
+    await start();
+    try {
+      for (const command of ['/reload', '/restart']) for (const id of [topic.topics[0].id, undefined]) {
+        const { action, row } = await (await app.call('prompt', { text: command, mode: 'prompt', attachments: [], sendId: randomUUID(), ...(id && { topic: id }) })).json();
+        assert.equal(action.type, 'warning');
+        assert.ok(typeof says === 'string' ? action.text.startsWith(command + says) : action.text.startsWith(command) && says.test(action.text), action.text);
+        assert.equal(row, false);
+      }
+    } finally { await end(); }
+  }
+  assert.deepEqual((await allNotices(app)).filter(({ level }) => level), []);
+  assert.equal(await (await fetch(app.base)).text(), page);
   assert.equal((await app.call('prompt', { text: 'go on', mode: 'prompt', attachments: [] })).status, 200);
   await waitRunStep(app, step => step.body?.text === 'still here');
   assert.equal(urls(app), 1);

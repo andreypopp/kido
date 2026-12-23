@@ -454,6 +454,18 @@ connects the view after the extensions started, but the view already
 takes their dialogs and notices, so a `session_start` handler can ask a
 dialog.
 
+The root shows the rows of its session before the plugins load
+(`view.show(store)` in `openAgent`, `koa/koa-agents.ts`); nothing runs
+before the plugins are bound. The load of the plugins blocks the event
+loop, so at a start or a reload of the program koa waits before it: at
+most 250 ms for the first request of the page, and, when that came, at
+most 1 s until the page's first rows are written. A hidden pane sends no
+request, and with no client that shows webviews koa does not wait. The
+time that Kido.app needs from ko's `serving` event to its first request
+is not measured; a longer one only takes the gain away and breaks
+nothing. Until the session is ready, koa refuses a read mark as not
+ready, and the page sends it again at `ready`.
+
 A host has one pi model runtime (`koa/koa-sdk.ts`), and every tree,
 root and subagent uses it, as all sessions of one pi process do. Auth and
 the providers that extensions register are therefore shared by these

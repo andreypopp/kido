@@ -125,7 +125,7 @@ test('unit3 cross-topic Return steers during work and explicit follow-up keeps i
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
     { gate: 'working', text: 'initial reply' }, { text: 'steered reply' }, ...posted(A, 'followed reply'),
   ] });
-  const cursor = app.count(), sendId = 'c68885a6-1fe6-47ff-8177-a43f4099bfba';
+  const sendId = 'c68885a6-1fe6-47ff-8177-a43f4099bfba';
   await send(app, 'A working', A);
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'working request');
   try {
@@ -145,7 +145,7 @@ test('unit3 cross-topic Return steers during work and explicit follow-up keeps i
     assert.equal(steer?.id, sendId);
     assert.equal(queued.queue.followUp.find(row => row.text === 'A follow')?.topic, A);
   } finally { app.provider.release('working'); }
-  await app.until(ofType('state', record => !record.turn && !record.queue.steering.length && !record.queue.followUp.length), cursor);
+  await app.until(ofType('state', record => !record.turn && !record.queue.steering.length && !record.queue.followUp.length), app.count());
   const delivered = (await pageRows(app)).rows.find(item => item.kind === 'user' && item.text === 'B steer');
   assert.equal(delivered?.kind === 'user' ? delivered.sendId : undefined, sendId);
   assert.ok(app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('B steer')));
@@ -676,13 +676,15 @@ test('a one-row move persists over a real reopen without rebuilt retopic', async
   assert.deepEqual(placement(await fetchRows(app, A)), placement(reportTopic));
 });
 
-test('a replacement failure clears old queued prompts and topics', async t => {
+test('a replacement failure clears old queued prompts and topics, and shows those of the new session', async t => {
   let other = '';
   const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }], args: ['--model', 'fake/fake-model'], setup: async ({ cwd, sessions }) => { other = await writeSession(cwd, sessions, 1, 'other'); } });
   await send(app, 'A working');
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
   await send(app, 'heldB', B);
-  await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === B)));
+  const held = await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === B)));
+  assert.ok('topics' in held);
+  const old = held.topics.map(({ id }) => id);
   const models = join(app.agentDir, 'models.json'), good = await readFile(models, 'utf8');
   await writeFile(models, JSON.stringify({ providers: {} }));
   const cursor = app.count();
@@ -690,7 +692,7 @@ test('a replacement failure clears old queued prompts and topics', async t => {
   const failed = await app.until(ofType('state', record => record.life.type === 'failed'), cursor);
   assert.ok('topics' in failed);
   assert.deepEqual(failed.queue, { steering: [], followUp: [] });
-  assert.deepEqual(failed.topics, []);
+  assert.ok(failed.topics.length && !failed.topics.some(({ id }) => old.includes(id)), JSON.stringify(failed.topics));
   assert.match(JSON.stringify(failed.life), /model/i);
   await writeFile(models, good);
   const recovery = app.count();

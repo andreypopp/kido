@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmod, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -50,6 +51,35 @@ export default () => {};` } });
   assert.equal(app.records().some(ofType('state', record => record.life.type === 'ready')), false);
   await writeFile(gate, '');
   await app.until(ofType('state', record => record.life.type === 'ready'));
+});
+
+test('before koa is ready a read mark is refused as not ready, one of another session as stale, and a prompt that is sent again runs once', { timeout: 10000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'koa-seen-gate-')), gate = join(dir, 'open');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const app = await realFixture(t, { replies: [{ text: 'the answer' }, { text: 'silent' }], start: false, setup: async ({ cwd, sessions }) => ['--session', await writeSession(cwd, sessions, 1, 'seen')], extensions: { 'gate.ts': `import { existsSync, watch } from 'node:fs';
+await new Promise(resolve => {
+  const watcher = watch(${JSON.stringify(dir)}, done);
+  function done() { if (existsSync(${JSON.stringify(gate)})) { watcher.close(); resolve(); } }
+  done();
+});
+export default () => {};` } });
+  const starting = await app.until(ofType('state', record => record.life.type === 'starting' && record.sessionId !== undefined));
+  const seen = async (sessionId: string | undefined) => { const reply = await app.call('seen', { sessionId, topics: [{ topic: 'aaaaaaaa', at: 1 }] }); return { status: reply.status, body: await reply.json() }; };
+  const early = await seen(starting.sessionId);
+  assert.notEqual(early.status, 200);
+  assert.deepEqual([early.body.message, early.body.data], ['koa is starting', undefined]);
+  assert.deepEqual((await seen('another')).body.data, { kind: 'stale' });
+  const sendId = randomUUID(), send = () => app.call('prompt', { sessionId: starting.sessionId, text: 'sent early', mode: 'prompt', attachments: [], sendId });
+  const refused = await send();
+  assert.notEqual(refused.status, 200);
+  assert.equal((await refused.json()).message, 'koa is starting');
+  await writeFile(gate, '');
+  await app.until(ofType('state', record => record.life.type === 'ready'));
+  assert.equal((await seen(starting.sessionId)).status, 200);
+  assert.equal((await send()).status, 200);
+  await app.until(ofType('state', record => record.life.type === 'ready' && !record.turn && app.provider.requests.length === 2));
+  assert.equal((await send()).status, 200);
+  assert.equal(app.provider.requests.length, 2);
 });
 
 test('resume publishes the picker before it loads a plugin and starts only the chosen file', { timeout: 10000 }, async t => {

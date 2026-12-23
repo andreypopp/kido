@@ -260,6 +260,14 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     metricsWrites = write.catch(() => {});
     return write;
   };
+  const steps: { rows?: number; asked?: number; feed?: number } = {};
+  const mark = (step: keyof typeof steps) => {
+    if (!metricsFile || steps[step] !== undefined) return;
+    steps[step] = Date.now();
+    const { rows, asked, feed } = steps;
+    if (rows !== undefined && asked !== undefined && feed !== undefined) background(appendMetric(metricsFile, { type: 'start', rowsToRequestMs: asked - rows, rowsToFeedMs: feed - rows }));
+  };
+  const asked = view.asked.then(() => { mark('asked'); });
   if (metricsFile) teardown.push(watchLoop(sample => background(appendMetric(metricsFile, sample))));
     let reportedSession: string | undefined;
     let closeDialog: Extract<Dialog, { method: "close" }> | undefined;
@@ -470,6 +478,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           await settledCommands(agent);
         },
       },
+      pageAsked() { mark('rows'); return view.supported ? asked : undefined; },
       editors: () => edit?.editor.busy() ? [nameOf(edit.agent)] : [],
       changed: invalidateRows,
       shutdown: () => { quitting = true; stop('shutdown'); },
@@ -779,7 +788,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         const times = decodeSeenTimes(value.topics);
         if (!times) throw new Error('Invalid seen times');
         const view = agent.view;
-        if (value.sessionId !== view.state.sessionId || !view.running()) throw refuse('the session changed', { kind: 'stale' });
+        checkSession(view, value.sessionId);
+        if (!view.running()) throw new Error(ageError(view));
         await view.acceptSeen(times);
         return {};
       },
@@ -1061,7 +1071,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         const tree = loaded?.tree;
         const id = view ?? tree?.root.id ?? '';
         const open = (feed: AgentView['feed']) => {
-          if (request.type === 'rows') feed.openRows(subscriber, id, request.cursor ?? undefined);
+          if (request.type === 'rows') { mark('feed'); void feed.openRows(subscriber, id, request.cursor ?? undefined); }
           else feed.openEvents(subscriber, id);
         };
         if (!tree && !id) { open(rootView.feed); return; }

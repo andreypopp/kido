@@ -441,6 +441,10 @@ largest copied session, 2026-10-05 with 29 topics, is at most
 larger value needs a reason.
 Under `--metrics` each tree also writes a `loop` record each second
 with the delay of the host's loop (`koa/koa-loop.ts`).
+The `start` record has the time from the rows of the session to the first
+request of the page (`rowsToRequestMs`) and to its open feed
+(`rowsToFeedMs`). A negative time means that the page asked before the
+rows were ready.
 `KOA_MEASURE_CASE=S` measures that delay in a fresh shared host with
 1 and with 7 trees that stream at once; its budget is a p99 of at
 most 16 ms or twice the p99 of 1 tree, and a max of at most 100 ms. It takes about ten

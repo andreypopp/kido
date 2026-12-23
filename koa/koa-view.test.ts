@@ -1077,3 +1077,15 @@ test('root status keeps the latest visible message through work, errors and a ne
   await view.attach(fake.session);
   assert.deepEqual(statuses.at(-1), ['idle', 'Last block']);
 });
+
+test('a wait for the first page that ends does not end a later one', async t => {
+  const { view } = createTestView(t), open = async () => { const page = await captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(page.close); return page; };
+  const one = await open(), first = view.feed.pageHasRows();
+  one(); one.close();
+  let ended = false;
+  const second = view.feed.pageHasRows().then(() => { ended = true; });
+  await first;
+  assert.equal(ended, false);
+  (await open())();
+  await second;
+});

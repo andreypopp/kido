@@ -227,7 +227,11 @@ const draftText = (key: string) => drafts.get(key)?.text;
 const pathWarnings = new Map<number, string>();
 let pathWarningEpoch = 0;
 let widgetRoot: (RootState & { aliases: ReadonlyMap<TopicId, TopicId> }) | undefined;
-function setWidgetRoot(root: RootState) { return widgetRoot = { ...root, aliases: new Map(root.merged) }; }
+function setWidgetRoot(root: RootState) {
+  // The rows can show before koa takes a read mark, so the marks of that time go out at 'ready'.
+  if (root.life.type === 'ready' && widgetRoot?.life.type !== 'ready') schedule();
+  return widgetRoot = { ...root, aliases: new Map(root.merged) };
+}
 const listings = (root?: RootState) => JSON.stringify(root?.topics.map(topic => [topic.id, topic.archived]) ?? []);
 const labels = (root?: RootState) => JSON.stringify(root?.topics.map(topic => [topic.id, topic.name, topic.colour]) ?? []);
 let state: State = { jobs: [], topics: [], merged: [], pathEditor: false, view: { id: '', path: [], type: 'root' }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
@@ -812,13 +816,22 @@ function commitSwitch() {
   for (const [at, record] of pending.records.entries()) if (!('version' in record) || at >= rowsRead) apply(record);
   transcript.frame();
 }
+// The id of the /reload or /restart that koa took without a word: a problem that it meets later comes as a line with this id.
+let openMove: { sendId: string; command: string } | undefined;
 function apply(record: BufferedRecord) {
   switch (record.type) {
     case 'unread': transcript.unread(record); break;
     case 'reset': resetTranscript(record); break;
     case 'rows': {
       if (record.moved) { movedTurn = record.moved; finder.reset(); selected = undefined; }
-      transcript.rows(record); transcriptHistory.update(transcript.model, sessionOf(state), record.scopes); break;
+      transcript.rows(record); transcriptHistory.update(transcript.model, sessionOf(state), record.scopes);
+      for (const row of record.changes.flatMap(change => change.rows)) {
+        if (!openMove) break;
+        if (row.kind === 'notice' && row.sendId === openMove.sendId && row.notice.content.type === 'text') setAlert(row.notice.content.text);
+        // A run has only the id of a line in it; its text comes when the run opens.
+        else if (row.kind === 'run' && row.sends.includes(openMove.sendId)) { setAlert(`${openMove.command} has a message in the work of this chat`); openMove = undefined; }
+      }
+      break;
     }
     case 'work':
       transcript.rows(record); transcriptHistory.update();
@@ -1207,7 +1220,7 @@ function projectionScope() {
 let seenSending = false;
 function reportSeen() {
   const ledger = transcript.root?.ledger, sessionId = ledger?.sessionId;
-  if (seenSending || !ledger || !sessionId) return;
+  if (seenSending || !ledger || !sessionId || widgetRoot?.life.type !== 'ready' || widgetRoot.sessionId !== sessionId) return;
   const topics = seenReport(ledger);
   if (!topics.length) return;
   seenSending = true;
@@ -1960,6 +1973,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     transcript.sendResult(sendScope, outcome, room);
     const refused = moves && result.disposition === 'handled' && result.action.type === 'warning' ? result.action.text : undefined;
     if (refused) setAlert(refused);
+    if (moves) openMove = refused ? undefined : { sendId: room.sendId, command: text.trim().split(/\s/, 1)[0] };
     if (!currentView()) return;
     if (minted && commandTopicSend?.room.sendId === room.sendId) {
       if (outcome === 'started' || outcome === 'queued' || outcome === 'row') {

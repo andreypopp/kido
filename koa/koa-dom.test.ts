@@ -2491,6 +2491,26 @@ test('a refused /reload stays above the composer until the next send, also when 
   evaluate(`editor.setText('go on')`); await evaluate('send(activeBinding())');
   assert.equal(evaluate('alertText'), '');
 });
+for (const folded of [false, true]) test(`a problem that a taken /reload meets later ${folded ? 'in a folded run is named' : 'shows'} above the composer, and one of another command is not`, async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl(), ids: string[] = [];
+  const records = idleTopicRecords(), reset = records.find(record => record.type === 'reset');
+  if (!folded && reset?.type === 'reset') reset.items = [];
+  let seq = Math.max(0, ...reset?.type === 'reset' ? reset.items.map(item => item.seq) : []);
+  Object.assign(app.context, { rootRecords: records, rpc: async (_path: string, options: { body: string }) => {
+    ids.push(JSON.parse(options.body).sendId);
+    return ids.length === 1 ? { disposition: 'handled', action: { type: 'none' }, row: false } : { disposition: 'started' };
+  } });
+  const line = (sendId: string, text: string) => {
+    Object.assign(app.context, { late: { type: 'item', item: { kind: 'notify', seq: ++seq, revision: 1, at: Date.now(), final: true, level: 'error', topic: B, sendId, text: { text, cut: 0 } } } });
+    evaluate('apply(late)');
+  };
+  evaluate(`for(const record of rootRecords)apply(record);editor.setText('/reload')`); await evaluate('send(activeBinding())');
+  evaluate(`editor.setText('go on')`); await evaluate('send(activeBinding())');
+  line('another', '/say: no');
+  assert.equal(evaluate('alertText'), '');
+  line(ids[0], '/reload: too late');
+  assert.equal(evaluate('alertText'), folded ? '/reload has a message in the work of this chat' : '/reload: too late');
+});
 for (const command of ['/reload', '/new']) test(`a draft written after ${command === '/new' ? 'a refused /new' : command} stays with its session when the session changes later`, async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }], ['next-session', { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: async (path: string) => path === '/sessionsNew' ? rpcFailure({ message: 'koa is not ready' }) : { disposition: 'handled', action: command === '/new' ? { type: 'session', kind: 'new' } : { type: 'none' }, row: false } });
@@ -6620,7 +6640,7 @@ test('a query restores its topic and anchor at the first ready state', async () 
 test('a failed seen report retries on the next frame', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   evaluate(`window.attempts=0;callApi=async()=>{if(++window.attempts===1)throw Error('offline');return {}};
-    window.current=rootLedger('root','r');window.current.pending.set('aaaaaaaa',{at:10,state:'send'});Object.defineProperty(transcript,'root',{get:()=>({ledger:window.current})});afterFrame()`);
+    window.current=rootLedger('root','r');widgetRoot={...state,topics:[],merged:[],sessionId:window.current.sessionId,life:{type:'ready'}};window.current.pending.set('aaaaaaaa',{at:10,state:'send'});Object.defineProperty(transcript,'root',{get:()=>({ledger:window.current})});afterFrame()`);
   await new Promise<void>(resolve => setImmediate(resolve));
   evaluate('afterFrame()');
   assert.equal(evaluate('window.attempts'), 2);
@@ -6630,7 +6650,7 @@ test('seen reports serialize one request and coalesce the newest time', async ()
   const app = await page(null, 'raw'), evaluate = app.repl();
   evaluate(`window.calls=[];let release;const gate=new Promise(resolve=>{release=resolve});window.release=release;
     callApi=async(path,body)=>{window.calls.push([path,body]);if(window.calls.length===1)await gate;return {}};
-    window.current=rootLedger('root','r');Object.defineProperty(transcript,'root',{get:()=>({ledger:window.current})});
+    window.current=rootLedger('root','r');widgetRoot={...state,topics:[],merged:[],sessionId:window.current.sessionId,life:{type:'ready'}};Object.defineProperty(transcript,'root',{get:()=>({ledger:window.current})});
     for(const at of [1,2,3]){window.current.pending.set('aaaaaaaa',{at,state:'send'});afterFrame()}`);
   assert.equal(evaluate('window.calls.length'), 1);
   evaluate('window.release()'); await new Promise<void>(resolve => setImmediate(resolve));
@@ -8161,6 +8181,22 @@ test('a read confirmed by the host does not mask unread posts after a merge', as
   assert.equal(p.evaluate('window.reports.length'), 1);
   p.evaluate("apply({type:'unread',epoch:harness.store.epoch,topics:[]});apply({...state,merged:[['aaaaaaaa','bbbbbbbb']],topics:state.topics.filter(row=>row.id!=='aaaaaaaa')});apply({type:'unread',epoch:harness.store.epoch,topics:[{topic:'bbbbbbbb',at:10,count:1,first:20,newest:20}]});renderDirty()");
   assert.equal(p.evaluate("window.topicsShown.rows.find(row=>row.id==='bbbbbbbb').unread"), 1);
+});
+
+for (const first of ['is not sent', 'is refused'] as const) test(`a read mark that ${first} before koa is ready goes out once at ready, with the newest time`, async () => {
+  const p = await flowPage(); p.monitor.enabled = false;
+  Object.assign(p.app.context, { records: idleTopicRecords(), RpcError });
+  p.evaluate(`for(const record of records)apply(record);showTopic('bbbbbbbb');window.reports=[];
+    callApi=async(path,body)=>{if(path!=='/seen')return {};window.reports.push(body);if(window.starting)throw new RpcError('koa is starting');return {}}`);
+  const life = (type: string) => p.evaluate(`window.starting=${type !== 'ready'};apply({...state,life:{type:'${first === 'is refused' && type !== 'ready' ? 'ready' : type}'}})`);
+  const read = (seq: number) => { p.add(unreadPost(B, seq)); p.settle(); p.evaluate(`apply({type:'unread',epoch:harness.store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:20,newest:${seq}}]});transcript.input({type:'latest'});renderDirty()`); };
+  const reports = () => JSON.parse(String(p.evaluate('JSON.stringify(window.reports)')));
+  life('starting');
+  read(20); await p.settled(); read(21); await p.settled();
+  if (first === 'is not sent') assert.deepEqual(reports(), []); else assert.ok(reports().length > 0);
+  p.evaluate("window.reports=[];apply({...state,life:{type:'starting'}})");
+  life('ready'); p.settle(); await p.settled(); p.settle(); await p.settled();
+  assert.deepEqual(reports(), [{ sessionId: session, topics: [{ topic: B, at: 21 }] }]);
 });
 
 test('a merge that lowers the read time after the seen answer makes the replies unread again', async () => {
