@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -6,21 +7,16 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pollUntil, ofType } from "./koa-agent-fixture.ts";
 import { manifest, share } from './koa-build-fixture.ts';
-import { feedUrl, postTool, realFixture, rowFeed, upload, uploadOpen } from "./koa-program-fixture.ts";
+import { copiedBuild, feedUrl, postTool, realFixture, rowFeed, upload, uploadOpen } from "./koa-program-fixture.ts";
+import { programName } from './koa-sdk.ts';
 import type { NoticeData } from './koa-records.ts';
-import { allNotices, sessionWithTopic, waitNotice, waitRunStep } from './testdata/row-assertions.ts';
+import { sessionWithTopic, waitNotice, waitRunStep } from './testdata/row-assertions.ts';
 import { waitForTurns, type App } from './testdata/topic-program.ts';
 
 const note = (text: string) => (row: NoticeData) => row.content.type === 'text' && row.content.text === text;
 const reload = (app: App) => app.call("prompt", { text: "/reload", mode: "prompt", attachments: [] });
 const urls = (app: App) => app.urls().length;
 
-async function install(t: TestContext) {
-  const dir = await mkdtemp("/tmp/koa-reload-");
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  await cp(share, dir, { recursive: true });
-  return dir;
-}
 const updatePage = async (dir: string) => {
   const prior = manifest(dir), build = randomUUID();
   const path = join(dir, 'index.html');
@@ -29,19 +25,13 @@ const updatePage = async (dir: string) => {
 };
 const saved = sessionWithTopic;
 
-async function pageStream(t: TestContext, app: App, build: string) {
-  const controller = new AbortController();
-  t.after(() => controller.abort());
-  const response = await fetch(feedUrl(app.base, null, null, build), { signal: controller.signal });
-  assert.ok(response.body);
-  return rowFeed(Readable.from(response.body));
-}
+const onPath = (dir: string) => ({ PATH: `${join(dir, '../../bin')}:${process.env.PATH}` });
 
-for (const mode of ["saved", "job", "turn"] as const) test(`a page change swaps the document with ${mode}`, async t => {
-  const dir = await install(t);
+for (const mode of ["saved", "job", "turn"] as const) test(`/reload serves a changed page from a new host with ${mode}`, async t => {
+  const dir = await copiedBuild(t);
   const app = await realFixture(t, {
     replies: mode === "job" ? [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg" } }, postTool("Work", "Started")] }, { text: "started" }] : mode === "turn" ? [{ gate: "finish", text: "done" }] : [],
-    program: join(dir, "server.js"), setup: saved,
+    program: join(dir, "server.js"), setup: saved, env: onPath(dir),
   });
   if (mode === "job" || mode === "turn") {
     const cursor = app.count();
@@ -53,83 +43,92 @@ for (const mode of ["saved", "job", "turn"] as const) test(`a page change swaps 
     }
   }
   const before = manifest(dir).build;
-  const stream = await pageStream(t, app, before);
-  const oldUpload = mode === 'saved' ? await (async () => {
+  const files = mode === 'saved' ? await (async () => {
     const probe = await upload(app.base, new File(['x'], 'probe'));
     assert.equal(probe.status, 200);
-    const store = dirname(dirname((await probe.json()).path)), entries = await readdir(store);
-    const uploadCall = await uploadOpen(app.base, { name: 'unfinished', size: 2, type: '' });
-    assert.deepEqual(await uploadCall.reply.json(), { next: 0 });
+    const file = await probe.json(), store = dirname(dirname(file.path)), entries = await readdir(store);
+    const unfinished = await uploadOpen(app.base, { name: 'unfinished', size: 2, type: '' });
+    assert.deepEqual(await unfinished.reply.json(), { next: 0 });
     assert.equal((await readdir(store)).length, entries.length + 1);
-    return { store, entries, uploadCall };
+    return { file, store, entries };
   })() : undefined;
-  await stream.until(ofType("state"));
   await updatePage(dir);
   const response = await reload(app);
-  const result = await response.json();
-  assert.deepEqual(result.action, { type: "none" });
-  assert.equal(result.row, mode === 'turn');
-  const after = await (await fetch(app.base)).text();
-  assert.ok(after.includes("RELOADED-MARKER"), "the served document has the page marker");
-  await stream.until(ofType("reload"));
-  await pollUntil(() => stream.state.ended, 5000, "the old document stream to end");
-  const refused = await fetch(app.base + '@rpc/koa-api/models', { method: 'POST', headers: { 'X-App-Build': before, 'Content-Type': 'application/json' }, body: '[{}]' });
+  assert.deepEqual((await response.json()).action, { type: "none" });
+  if (mode === "turn") app.provider.release("finish");
+  const next = await app.next(manifest(dir).build);
+  await pollUntil(app.ended, 5000, "the old document stream to end");
+  assert.ok((await (await fetch(next.base)).text()).includes("RELOADED-MARKER"), "the served document has the page marker");
+  const refused = await fetch(next.base + '@rpc/koa-api/models', { method: 'POST', headers: { 'X-App-Build': before, 'Content-Type': 'application/json' }, body: '[{}]' });
   assert.equal(refused.status, 409);
   assert.deepEqual(await refused.json(), { reload: true });
-  const staleStream = await fetch(feedUrl(app.base, null, null, before));
-  assert.equal(await staleStream.text(), "event: reload\ndata:\n\n");
-  if (oldUpload) {
-    const chunk = await oldUpload.uploadCall.step('0?last=1', new Blob(['xy']));
-    assert.equal(chunk.status, 409);
-    assert.deepEqual(await chunk.json(), { reload: true });
-    await pollUntil(async () => (await readdir(oldUpload.store)).length === oldUpload.entries.length, 1000, 'old upload reservation to be removed');
-    assert.deepEqual(await readdir(oldUpload.store), oldUpload.entries);
+  assert.equal(await (await fetch(feedUrl(next.base, null, null, before))).text(), "event: reload\ndata:\n\n");
+  await waitNotice(next, note("reloaded"));
+  const session = (reader: Pick<App, 'records'>) => reader.records().findLast(ofType('state'))?.sessionId;
+  assert.equal(session(next), session(app));
+  if (mode === "job") await next.until(ofType('state', record => record.jobs.length === 1));
+  if (mode === "turn") await waitRunStep(next, step => step.body?.text === 'done');
+  if (files) {
+    assert.deepEqual(await readdir(files.store), files.entries);
+    assert.equal((await next.call('prompt', { text: 'with the file', mode: 'prompt', attachments: [files.file.id] })).status, 200);
   }
-  const newStream = await pageStream(t, app, manifest(dir).build);
-  const message = mode === "turn" ? "new page · agents not reloaded: a turn, a command, a queue, a dialog or an editor is open" : "reloaded · new page";
-  await newStream.until(ofType('reset'));
-  const reopened = await newStream.until(ofType('state'));
-  const call = (name: string, value: object = {}, signal?: AbortSignal) => fetch(app.base + '@rpc/koa-api/' + name, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': manifest(dir).build },
-    body: JSON.stringify([{ sessionId: reopened.sessionId, ...value }]), signal,
-  });
-  const reader = { call, readRows: newStream.readRows, until: newStream.until, records: () => newStream.state.records };
-  const deadline = AbortSignal.timeout(5000);
-  await waitNotice(reader, note(message), deadline);
-  const notices = await allNotices(reader, deadline);
-  assert.equal(urls(app), 1);
-  assert.equal(notices.some(row => row.content.type === 'text' && row.content.text.includes('a newer koa')), false);
-  if (mode === "turn") app.provider.release("finish");
 });
 
-test("an unreadable page keeps the old document", async t => {
-  const dir = await install(t);
-  const app = await realFixture(t, { replies: [], program: join(dir, "server.js"), setup: saved });
+test("/reload with a build that does not start keeps the running koa", async t => {
+  const dir = await copiedBuild(t);
+  const app = await realFixture(t, { replies: [], program: join(dir, "server.js"), setup: saved, env: onPath(dir) });
   const before = await (await fetch(app.base)).text();
   await rm(join(dir, "build.json"));
-  assert.equal((await (await reload(app)).json()).row, true);
+  assert.equal((await reload(app)).status, 200);
+  await waitNotice(app, row => row.level === 'error' && row.content.type === 'text' && row.content.text.startsWith('/reload: '), AbortSignal.timeout(15000));
   assert.equal(await (await fetch(app.base)).text(), before);
-  await waitNotice(app, row => row.level === 'warning' && row.content.type === 'text' && row.content.text.includes('page could not be read') );
+  assert.equal(urls(app), 1);
 });
 
-test("/reload keeps the process and page when the program changed", async t => {
-  const dir = await install(t);
-  const app = await realFixture(t, { replies: [], program: join(dir, "server.js"), setup: saved });
-  const before = await (await fetch(app.base)).text();
-  const installed = manifest(dir);
-  await writeFile(join(dir, 'build.json'), JSON.stringify({ ...installed, server: 'replacement' }));
-  assert.deepEqual((await (await reload(app)).json()).action, { type: "none" });
-  await waitNotice(app, note("reloaded · /restart needed to load the new koa"));
+test("/reload starts the installed program", async t => {
+  const dir = await copiedBuild(t);
+  const app = await realFixture(t, { replies: [], program: join(dir, "server.js"), setup: saved, env: onPath(dir) });
+  const server = join(dir, 'server.js');
+  await writeFile(server, `${await readFile(server, 'utf8')}\nprocess.stderr.write('installed later\\n');\n`);
+  assert.equal((await reload(app)).status, 200);
+  await waitNotice(await app.next(), note("reloaded"));
+  assert.match(app.stderr(), /installed later/);
+});
+
+for (const second of ['/reload', '/restart'] as const) test(`a ${second} ${second === '/reload' ? 'cancels' : 'cuts'} a /reload that waits for a dialog`, async t => {
+  const dir = await copiedBuild(t);
+  const app = await realFixture(t, {
+    replies: [{ text: 'still here' }], program: join(dir, 'server.js'), env: onPath(dir),
+    extensions: { 'ask.ts': `export default pi => { pi.registerCommand('ask', { description: 'ask', handler: async (_args, ctx) => { await ctx.ui.select('Pick', ['a', 'b']); } }); };` },
+  });
+  const send = async (text: string) => { assert.equal((await app.call('prompt', { text, mode: 'prompt', attachments: [] })).status, 200); };
+  const text = (start: string) => waitNotice(app, row => row.content.type === 'text' && row.content.text.startsWith(start), AbortSignal.timeout(15000));
+  await app.until(ofType('state', record => record.life.type === 'ready'));
+  const asked = app.call('prompt', { text: '/ask', mode: 'prompt', attachments: [] });
+  const { dialogs: [dialog] } = await app.until(ofType('state', record => record.dialogs.length === 1));
+  assert.ok(dialog);
+  await send('/reload');
+  await text('the reload waits for a dialog or an editor of ');
+  await send(second);
+  if (second === '/restart') {
+    await waitNotice(await app.next(), note('restarted'));
+    await asked.catch(() => {});
+    return;
+  }
+  await text('reload cancelled');
   assert.equal(urls(app), 1);
-  assert.equal(await (await fetch(app.base)).text(), before);
+  assert.equal((await app.call('dialog', { id: dialog.id, type: 'cancelled' })).status, 200);
+  await asked;
+  await send('go on');
+  await waitRunStep(app, step => step.body?.text === 'still here');
 });
 
 test("/restart runs koa on PATH even while a job runs", async t => {
-  const dir = await install(t);
+  const dir = await copiedBuild(t);
   const argsFile = join(dir, "args");
   const bin = await mkdtemp("/tmp/koa-path-");
   t.after(() => rm(bin, { recursive: true, force: true }));
-  await writeFile(join(bin, "koa"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\nexec '${process.execPath}' '${join(share, 'server.js')}' "$@"\n`, { mode: 0o700 });
+  await writeFile(join(bin, programName), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\nexec '${process.execPath}' '${join(share, 'server.js')}' "$@"\n`, { mode: 0o700 });
   const app = await realFixture(t, {
     replies: [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg" } }, postTool("Work", "Started")] }, { text: "started" }],
     program: join(dir, "server.js"), setup: saved, args: ['--name', 'restart-name'], env: { PATH: `${bin}:${process.env.PATH}` },
@@ -177,9 +176,11 @@ async function checkout(t: TestContext) {
   return { source, program, cache: join(dir, 'cache'), scope: { after(hook: () => unknown) { hooks.push(hook); } } };
 }
 
+const externals = () => execFileSync('make', ['-s', '--no-print-directory', 'run-flags'], { cwd: import.meta.dirname, encoding: 'utf8' }).trim().split(' ');
+
 test('watch restarts koa on the current session after a server edit', async t => {
   const { source, program, cache, scope } = await checkout(t);
-  const app = await realFixture(scope, { replies: [{ text: 'watch response' }], program: [...program, '--ko-watch'], env: { XDG_CACHE_HOME: cache } });
+  const app = await realFixture(scope, { replies: [{ text: 'watch response' }], program: [...program, '--ko-watch', ...externals()], env: { XDG_CACHE_HOME: cache } });
   const cursor = app.count();
   assert.equal((await app.call('prompt', { text: 'save this session', mode: 'prompt', attachments: [] })).status, 200);
   const active = await app.until(ofType('state', record => !!record.turn), cursor);
@@ -219,7 +220,7 @@ test("/restart without koa on PATH keeps serving", async t => {
   const app = await realFixture(t, { replies: [], setup: saved, env: { PATH: bin } });
   const response = await app.call("prompt", { text: "/restart", mode: "prompt", attachments: [] });
   assert.deepEqual((await response.json()).action, { type: "none" });
-  await waitNotice(app, row => row.level === 'error' && row.content.type === 'text' && row.content.text === '/restart: koa was not found on PATH' );
+  await waitNotice(app, row => row.level === 'error' && row.content.type === 'text' && row.content.text === `/restart: ${programName} was not found on PATH`);
   assert.equal(urls(app), 1);
   assert.equal((await fetch(app.base)).status, 200);
 });

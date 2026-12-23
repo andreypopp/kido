@@ -11,11 +11,11 @@ const message = (extra: object): Api => api({ seq: 1, id: "message-id-1", kind: 
 
 function recorder() {
   const log: Array<{ to: string | undefined; message: InProcessMessage }> = [];
-  const closes: string[] = [];
+  const closes: string[] = [], ids: string[] = [];
   let stops = 0;
   return {
-    log, closes, stops: () => stops,
-    dispatch: { user: async (record: string, text: string, topic: string | undefined) => { log.push({ to: record, message: { kind: "user", text, ...(topic !== undefined ? { topic } : {}) } }); return "ack" as const; }, message: async (to: string | undefined, m: InProcessMessage) => { log.push({ to, message: m }); return to === "gone" ? "refuse" as const : "ack" as const; }, close: (record: string) => { closes.push(record); return "ack" as const; }, stop: () => { stops++; } },
+    log, closes, ids, stops: () => stops,
+    dispatch: { user: async (record: string, text: string, topic: string | undefined, id: string) => { ids.push(id); log.push({ to: record, message: { kind: "user", text, ...(topic !== undefined ? { topic } : {}) } }); return "ack" as const; }, message: async (to: string | undefined, m: InProcessMessage) => { log.push({ to, message: m }); return to === "gone" ? "refuse" as const : "ack" as const; }, close: (record: string) => { closes.push(record); return "ack" as const; }, stop: () => { stops++; } },
   };
 }
 
@@ -48,7 +48,7 @@ test("a user text is plain, only a user can close a record, and a stop with a ta
   assert.equal(r.stops(), 1);
 });
 
-test("the stream acks what it delivered once, acks a repeat without delivering it, and survives a dropped stream", async () => {
+test("the stream acks what it delivered, gives a repeat again with its id, and survives a dropped stream", async () => {
   const fx = makeFixture();
   try {
     fx.setPanes([selfPane()]);
@@ -65,7 +65,7 @@ test("the stream acks what it delivered once, acks a repeat without delivering i
     fx.dropStream();
     await pollUntil(() => fx.streamOpens("/panes/pane_1/messages") === 2, 2000, "the stream to open again");
     await pollUntil(() => fx.acks().some(ack => ack.id === "once-0001"), 2000, "the repeat to be acked");
-    assert.deepEqual(r.log.map(entry => entry.message.kind), ["user"], "a repeat is acked and not delivered again");
+    assert.deepEqual(r.ids, ["once-0001", "once-0001"], "the session drops the repeat by its id");
     inbox.close();
   } finally {
     await fx.restore();

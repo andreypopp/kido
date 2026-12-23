@@ -660,11 +660,13 @@ async function stop() {
   const command = bashHere().some(item => item.phase === 'running'), turn = !!state.turn;
   if (!command && !turn) return;
   owner.submitting.add(key);
-  const origin = state.view.id, session = state.sessionId;
+  const origin = state.view.id, session = state.sessionId, bound = sessionOf(state);
   try {
-    await calls.abort({ ...sessionOf(state), target: command ? 'command' : 'turn' }, callSignal());
-    if (state.view.id !== origin || state.sessionId !== session || submissions.get(origin) !== owner) return;
-    if (!command) await takeBack(target);
+    if (!command) {
+      await takeBack(target).catch(reportError);
+      if (submissions.get(origin) !== owner || state.view.id === origin && (state.sessionId !== session || !state.turn)) return;
+    }
+    await calls.abort({ ...bound, target: command ? 'command' : 'turn' }, callSignal());
   } catch (error) { reportError(error); }
   finally { finishSubmission(origin, key, owner); }
 }

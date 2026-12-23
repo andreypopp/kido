@@ -34,7 +34,7 @@ import { arrange, span, type Layout } from "./page/transcript/layout.ts";
 import { fileSegments, fileStep, filingRole, startFiling, selectTopicRows, shownInTopic, placeInTopic, runs, openWork, type Source } from "./runs.ts";
 import { sourceKey } from './row-wire.ts';
 import { rowSegments } from './page/transcript/find.ts';
-import { work } from './koa-run-feed.ts';
+import { assistantRange, work } from './koa-run-feed.ts';
 import { createStore, installStore, patchStore, putItem, sorted } from './row-store.ts';
 import type { Block, Digest, FullItem, TopicChild, WireItem, Work } from "./koa-records.ts";
 import { createTopics, topicKids } from './page/topics.ts';
@@ -184,8 +184,9 @@ test('post buckets open work only in projections that hide their destination', (
 test('untimed output uses its item time before and after sealing', () => {
   const item: FullItem = { kind: 'assistant', seq: 1, revision: 1, at: 1234, final: true, stop: 'stop', error: '',
     blocks: [{ type: 'output', text: 'Work before the post' }] };
-  const compact = work(item, 0, topic => topic);
-  assert.ok(compact);
+  const fact = assistantRange(item);
+  assert.ok(fact && fact.role !== 'body');
+  const compact = work(fact, { id: 0, seq: 1, at: 1234, revision: 1 }, undefined, topic => topic);
   const post: FullItem = { ...item, seq: 2, at: 3234, topic: topicId('aaaaaaaa'), post: { call: 'post' },
     blocks: [{ type: 'text', text: 'Reply' }] };
   for (const row of [item, compact]) {

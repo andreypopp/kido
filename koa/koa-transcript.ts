@@ -1,10 +1,12 @@
-import { messageTopic, messageTopicEntry, postMessage, resolveTopicRef, resolveTopic, pairedBashTopic, watchTopics, messageKey, type BashExecution, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
+import { resolveTopicRef, resolveTopic, watchTopics, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
 import { refuse } from './koa-program.ts';
 import { createStage } from './row-stage.ts';
-import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
-import { countedMessage, finalItemRef, firstRunPart, isInput, isInputForm, liveSource, openWork, runParts, terminalStop } from './runs.ts';
-import { digest, extendWork, work } from './koa-run-feed.ts';
+import { parseTopicId, parseRootSelection, type AgentRef, type TopicId } from './records.ts';
+import { finalItemRef, liveSource, mergePostBuckets, openWork, runParts } from './runs.ts';
+import { bodyRange, extendWork, work } from './koa-run-feed.ts';
 import { historyFacts, newHistory, type HistoryMetrics } from './koa-history.ts';
+import { applyResult, bodyEntries, capText, emptyItem, factOfItem, factOfRow, itemOf, messageBlocks, newAssistant, notRun, sameBlock, sameTiming, type AssistantMessage, type Fact, type ToolBlock, type ToolResult } from './koa-item.ts';
+import type { ItemRow, Store, StoredEntry } from './koa-contract.ts';
 
 import { later } from "./koa-timer.ts";
 import { fileBlob } from "./koa-file.ts";
@@ -12,149 +14,46 @@ import { createHash } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { imageInfo, imageExtensions } from "./koa-image.ts";
-import { pathArg, through, type Annotation } from "./koa-records.ts";
-import { isAgentFailure } from "./records.ts";
-import { decodePrompt } from "./prompt.ts";
-import type { Text, Block, Item, Assistant, WireItem, FullItem, Work, Digest, Ref, State, PageRecord, RowFeedRecord, ImageRef, Attachment, AgentCall, NotifyLevel, CommandResult, BashResult, RowCursor, RowScope, RowWorkScope, MovedTurn } from "./koa-records.ts";
+import { pathArg, through, type Assistant, type Block, type CommandResult, type FullItem, type ImageRef, type Item, type MovedTurn, type NotifyLevel, type PageRecord, type PostTarget, type Ref, type RowCursor, type RowFeedRecord, type RowScope, type RowWorkScope, type State, type Text, type WireItem, type Work } from "./koa-records.ts";
 import { send, follow, expire, closeFeeds, broadcastRecord, type Subscriber } from "./koa-feed.ts";
-import { agentRef, agentDetails } from './koa-delivery.ts';
-import type { AgentRef, JobPlace, AgentOutcome, JobRef, JobEnd, NoticeDetails, StreamDetails } from "./records.ts";
-import { mintId, contentText, utf8Prefix, isRecord, errorText, cleanLine, type Content } from "./text.ts";
+import { mintId, errorText, cleanLine, isRecord, type Content } from "./text.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
-export const POST_ANNOTATIONS = 'koa.annotations';
-type AnnotationTarget = { type: 'text'; at: number; block: number; length: number } | { type: 'post'; call: string };
-function decodeAnnotation(entry: SessionEntry): { at: number; target: AnnotationTarget; annotations: unknown[] } | undefined {
-  if (entry.type !== 'custom' || !isRecord(entry.data)) return;
-  const { reply, call, annotations } = entry.data, at = Date.parse(entry.timestamp);
-  if (!Number.isFinite(at) || !Array.isArray(annotations)) return;
-  switch (entry.customType) {
-    case POST_ANNOTATIONS: return typeof call === 'string' ? { at, target: { type: 'post', call }, annotations } : undefined;
-    case 'reply-annotations':
-      if (!isRecord(reply) || typeof reply.at !== 'number' || !Number.isFinite(reply.at) || typeof reply.block !== 'number' || !Number.isSafeInteger(reply.block) || reply.block < 0 || typeof reply.length !== 'number' || !Number.isSafeInteger(reply.length) || reply.length < 0) return;
-      return { at, target: { type: 'text', at: reply.at, block: reply.block, length: reply.length }, annotations };
-  }
-}
-
-const MAX_WEBVIEW_WINDOW_MESSAGES = 100;
-const MAX_WEBVIEW_ARGS_BYTES = 4 * 1024;
-const MAX_WEBVIEW_RESULT_BYTES = 16 * 1024;
-
-const sameText = (a: Text | undefined, b: Text | undefined): boolean => a?.text === b?.text && a?.cut === b?.cut;
-const sameTiming = (a: Block, b: Block): boolean => a.started === b.started && a.ended === b.ended;
-
-export function appendBashOutput(output: Text, delta: string): Text {
-  const bytes = Buffer.from(output.text + delta);
-  let start = Math.max(0, bytes.length - MAX_WEBVIEW_RESULT_BYTES);
-  while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
-  return { text: bytes.toString('utf8', start), cut: output.cut + start };
-}
-
-export function bashResult(value: { output: string; exitCode?: number; cancelled: boolean; truncated: boolean; fullOutputPath?: string }): BashResult {
-  return { output: cap(value.output, MAX_WEBVIEW_RESULT_BYTES), cancelled: value.cancelled, truncated: value.truncated, ...(value.exitCode === undefined ? {} : { exit: value.exitCode }), ...(value.fullOutputPath === undefined ? {} : { fullOutputPath: value.fullOutputPath }) };
-}
-
-function cap(text: string, limit: number): Text {
-  const bytes = Buffer.byteLength(text);
-  const prefix = utf8Prefix(text, limit);
-  return { text: prefix, cut: bytes - Buffer.byteLength(prefix) };
-}
-
-function jobRef(value: unknown): JobRef | undefined {
-  if (!isRecord(value) || typeof value.id !== 'string' || !value.id || typeof value.name !== 'string' || typeof value.log !== 'string' || typeof value.service !== 'boolean') return;
-  const where = value.place;
-  const place: JobPlace | undefined = !isRecord(where) ? undefined : where.type === 'runtime' && typeof where.name === 'string' ? { type: 'runtime', name: where.name } : where.type === 'remote' && typeof where.host === 'string' ? { type: 'remote', host: where.host } : where.type === 'mac' || where.type === 'machine' ? { type: where.type } : undefined;
-  if (typeof value.command !== 'string' || typeof value.startedAt !== 'number' || !Number.isFinite(value.startedAt) || !place) return;
-  return { id: value.id, name: value.name, log: value.log, service: value.service, command: value.command, startedAt: value.startedAt, place };
-}
-function outcome(value: unknown): AgentOutcome | undefined {
-  if (!isRecord(value)) return;
-  if (value.ok === true) return { ok: true };
-  if (value.ok === false && typeof value.message === 'string' && isAgentFailure(value.failure)) return { ok: false, failure: value.failure, message: cap(value.message, MAX_WEBVIEW_RESULT_BYTES).text };
-}
-function jobEnd(value: unknown): JobEnd | undefined {
-  if (!isRecord(value)) return;
-  switch (value.type) {
-    case 'exit': return typeof value.code === 'number' && Number.isInteger(value.code) ? { type: 'exit', code: value.code } : undefined;
-    case 'signal': return typeof value.signal === 'string' ? { type: 'signal', signal: value.signal } : undefined;
-    case 'failed': return typeof value.message === 'string' ? { type: 'failed', message: cap(value.message, MAX_WEBVIEW_RESULT_BYTES).text } : undefined;
-    case 'stopped': return { type: 'stopped' };
-    case 'timeout': return typeof value.seconds === 'number' && Number.isFinite(value.seconds) && value.seconds >= 0 ? { type: 'timeout', seconds: value.seconds } : undefined;
-    default: return;
-  }
-}
-function noticeDetails(value: unknown): Extract<NoticeDetails, { kind: 'job' }> | undefined {
-  if (!isRecord(value)) return;
-  const job = jobRef(value.job), end = isRecord(value.job) ? jobEnd(value.job.end) : undefined;
-  return value.kind === 'job' && job && end && typeof value.tail === 'string' ? { kind: 'job', job: { ...job, end }, tail: value.tail } : undefined;
-}
-function streamDetails(value: unknown): StreamDetails | undefined {
-  if (!isRecord(value)) return;
-  const job = jobRef(value.job);
-  return job && typeof value.batch === 'string' && typeof value.omitted === 'number' && Number.isSafeInteger(value.omitted) && value.omitted >= 0 && typeof value.cut === 'boolean' ? { job, batch: value.batch, omitted: value.omitted, cut: value.cut } : undefined;
-}
-function sameJob(a: JobRef | undefined, b: JobRef | undefined): boolean {
-  return a === b || !!a && !!b && a.id === b.id && a.name === b.name && a.service === b.service && a.log === b.log && a.command === b.command && a.startedAt === b.startedAt;
-}
-
-function agentCall(name: string, value: unknown): AgentCall | undefined {
-  if (!isRecord(value)) return;
-  if (name === 'spawn_agent' && typeof value.name === 'string') return { direction: 'out', to: { name: value.name }, text: cap(typeof value.task === 'string' ? value.task : '', MAX_WEBVIEW_RESULT_BYTES), call: { tool: 'spawn', fork: value.fork === true, ...(typeof value.model === 'string' ? { model: value.model } : {}), ...(typeof value.runtime === 'string' ? { runtime: value.runtime } : {}) } };
-  if (name !== 'message_agent' || typeof value.to !== 'string' || typeof value.message !== 'string') return;
-  const mode = value.mode ?? 'message';
-  if (mode !== 'message' && mode !== 'steer' && mode !== 'interrupt-and-steer') return;
-  return { direction: 'out', to: { name: value.to.replace(/^@/, '') }, text: cap(value.message, MAX_WEBVIEW_RESULT_BYTES), call: { tool: 'message', mode } };
-}
-function sameAgent(a: AgentCall | undefined, b: AgentCall | undefined): boolean {
-  return a === b || !!a && !!b && a.to.name === b.to.name && a.to.session === b.to.session && a.to.pane === b.to.pane && sameText(a.text, b.text)
-    && (a.call.tool === 'spawn' && b.call.tool === 'spawn' ? a.call.model === b.call.model && a.call.fork === b.call.fork && a.call.runtime === b.call.runtime : a.call.tool === 'message' && b.call.tool === 'message' && a.call.mode === b.call.mode)
-    && (a.outcome === b.outcome || !!a.outcome && !!b.outcome && a.outcome.ok === b.outcome.ok && (a.outcome.ok || !b.outcome.ok && a.outcome.failure === b.outcome.failure && a.outcome.message === b.outcome.message));
-}
+const WINDOW_MESSAGES = 100, NAME_BYTES = 4 * 1024;
+const DETAIL_ITEMS = 100;
+const HOT_ITEMS = 400;
 
 const samePeer = (a: AgentRef, b: AgentRef) => a.session && b.session ? a.session === b.session : !(a.pane && b.pane && a.pane !== b.pane) && a.name === b.name;
-
 const assistantText = (item: Assistant) => item.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n');
+const rowKey = (row: Pick<ItemRow, 'entry' | 'part'>) => `${row.entry}:${row.part}`;
 
-function notRun(item: Assistant): void {
-  for (const block of item.blocks) if (block.type === "tool" && block.state.type === "pending") block.state = { type: "not_run" };
-}
+// A slot with no row lives only in memory, so its body stays.
+type Slot = { fact: Fact; revision: number; run?: number } & ({ row: ItemRow; body?: Item } | { row?: undefined; body: Item });
+type Post = { seq?: number; row?: ItemRow; started?: number; complete?: true };
+type Range = Work | { kind: 'body' };
+type Stage = ReturnType<typeof createStage>;
 
-export function transcript({ dir, flushMs, metrics = false, verifyRows = false, sessionEntryToContextMessages, topics, topicSeenAt, activityChanged, turnChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; verifyRows?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; activityChanged?: () => void; turnChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
-  const bashRows = new Map<BashExecution, number>();
+export function transcript({ dir, flushMs, metrics = false, verifyRows = false, topics, topicSeenAt, activityChanged, turnChanged, unreadChanged, historyMetrics }: { dir: string; flushMs: number; metrics?: boolean; verifyRows?: boolean; topics?: () => Topics; topicSeenAt?: (topic: TopicId) => number | undefined; activityChanged?: () => void; turnChanged?: () => void; unreadChanged?: () => void; historyMetrics?: HistoryMetrics }) {
+  const root = topics !== undefined;
   let bound = topics?.();
-  const userIndices = new Map<number, number>(), deliveryIndices = new Map<number, number>();
-  const itemTopic = (item: Item): TopicId | undefined => {
-    if (!bound) return undefined;
-    switch (item.kind) {
-      case 'user': return messageTopic(bound, { type: 'user', at: item.at, index: item.index });
-      case 'assistant': { const post = item.post && tools.get(item.post.call)?.block.post; return item.post ? postMessage(bound, item.post.call)?.topic ?? (post?.type === 'topic' ? resolveTopic(bound, post.topic) : undefined) : undefined; }
-      case 'agent': return item.topic ? resolveTopic(bound, item.topic) : messageTopic(bound, { type: 'delivery', at: item.at, index: item.index });
-      case 'job': case 'notice': case 'bash': case 'notify': case 'command': return item.topic ? resolveTopic(bound, item.topic) : undefined;
-      default: return undefined;
-    }
-  };
-  const movableDelivery = (item: Extract<Item, { kind: 'agent' }>) => !item.topic && isInputForm(item.inbound.form);
-  const wireItem = (item: Item): FullItem => {
-    const topic = itemTopic(item), owner = topic ? { topic } : {}, fold = bound;
+  let slots: Slot[] = [], runCount = 0;
+  const seqs = new Map<string, number>(), posts = new Map<string, Post>(), postCalls = new Map<number, Set<string>>(), waiting = new Map<number, ItemRow>();
+  const hot = new Set<number>(), moving = new Map<number, number[]>();   // moving: the bodies that each prepared move needs
+  let hotLimit = HOT_ITEMS, reading = 0;
+  let source: { store: Store; id: string } | undefined, loading: Promise<void> | undefined;
+  const resolve = (topic: TopicId) => bound ? resolveTopic(bound, topic) : topic;
+  const topicOf = (seq: number): TopicId | undefined => { const topic = slots[seq]?.fact.topic; return topic && resolve(topic); };
+  const wireItem = (seq: number, item: Item): FullItem => {
+    const topic = topicOf(seq), { revision, row } = slots[seq], owner = { revision, ...(topic && { topic }) };
     switch (item.kind) {
       case 'assistant': {
         const { lifecycle, ...wire } = item;
-        return { ...wire, ...owner, blocks: wire.blocks.map(block => block.type === 'tool' ? { ...block, ...(block.post?.type === 'topic' && fold ? { post: { type: 'topic' as const, topic: resolveTopic(fold, block.post.topic) } } : {}) } : block) };
-      }
-      case 'job': {
-        const { topic, ...wire } = item;
-        return { ...wire, ...owner };
+        return { ...wire, ...owner, blocks: wire.blocks.map(block => block.type === 'tool' && block.post?.type === 'topic' ? { ...block, post: { type: 'topic' as const, topic: resolve(block.post.topic) } } : block) };
       }
       case 'user': { const { index, ...wire } = item; return { ...wire, ...owner }; }
-      case 'agent': { const { index, topic, ...wire } = item; return { ...wire, ...owner, ...(messageAt(item.seq)?.type === 'delivery' && { movable: true as const }) }; }
-      case 'notice': { const { topic, ...wire } = item; return { ...wire, ...owner }; }
-      case 'bash': {
-        const { topic, ...wire } = item;
-        return { ...wire, ...owner };
-      }
-      case 'notify': case 'command': { const { topic, ...wire } = item; return { ...wire, ...owner }; }
-      default: return item;
+      case 'agent': { const { index, topic: _own, ...wire } = item; return { ...wire, ...owner, ...(topic && row?.movable && { movable: true as const }) }; }
+      case 'job': case 'notice': case 'bash': case 'notify': case 'command': { const { topic: _own, ...wire } = item; return { ...wire, ...owner }; }
+      default: return { ...item, revision };
     }
   };
   const imageDir = join(dir, "images");
@@ -179,22 +78,18 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const counters = metrics ? { flushes: 0, bytes: 0, highWater: 0, opens: 0, resets: 0, cursors: 0, caps: 0 } : undefined;
   let currentState: Extract<PageRecord, { type: "state" }> | undefined;
   let epoch = mintId();
-  let items: Item[] = [];
-  let session: { type: 'unbound' } | { type: 'bound'; id: string | undefined } = { type: 'unbound' };
-  let assistant: number | undefined, idle = true;
+  let streaming: Assistant | undefined;
+  const ended = new WeakMap<AgentMessage, Assistant>();
   const subscribers = new Set<Subscriber>(), rowSubscribers = new Set<Subscriber>();
-  let stage: ReturnType<typeof createStage> | undefined, installed = 0, lastRowVersion = -1;
-  type RowTiming = { max: number; count: number; samples: { ms: number; scopes: number }[]; maxScopes: ReturnType<typeof createStage>['scopeTimes'] };
+  let stage: Stage | undefined, installed = 0, lastRowVersion = -1;
+  type RowTiming = { max: number; count: number; samples: { ms: number; scopes: number }[]; maxScopes: Stage['scopeTimes'] };
   const rowTimes: { unchanged: RowTiming; changed: RowTiming } | undefined = metrics ? {
     unchanged: { max: 0, count: 0, samples: [], maxScopes: [] }, changed: { max: 0, count: 0, samples: [], maxScopes: [] },
   } : undefined;
   let rowApplyMs = 0;
   const rowMoves = metrics ? { corrected: 0, reopened: 0 } : undefined;
-  const tools = new Map<string, { item: Assistant; block: Extract<Block, { type: "tool" }> }>();
-  const posts = new Map<string, Assistant>();
-  const postStarts = new Map<string, number>();
-  const completedCalls = new Set<string>();
-  let history = bound && newHistory(bound, historyMetrics), rebuilding = false;
+  const tools = new Map<string, { item: Assistant; block: ToolBlock }>();
+  let history = bound && newHistory(bound, historyMetrics);
   const turnTopicIds = (from?: number) => history?.turnTopics(from) ?? [];
   let publishedTurnTopics: readonly TopicId[] = [];
   const notifyTurnTopics = () => {
@@ -205,97 +100,148 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     turnChanged();
   };
   const activityBefore = new Map<TopicId, number | undefined>();
-  const inputs = new Map<string, number>();
-  const rowKey = (seq: number): (MessageKey & { at: number }) | undefined => {
-    const item = items[seq];
-    if (item?.kind === 'user') return { type: 'user', at: item.at, index: item.index };
-    if (item?.kind === 'agent' && movableDelivery(item)) return { type: 'delivery', at: item.at, index: item.index };
-    if (item?.kind === 'assistant' && item.post) return { type: 'post', at: item.at, call: item.post.call };
+  const classify = (seq: number) => historyFacts(slots[seq].fact, topicOf(seq));
+  const report = (error: unknown) => { process.stderr.write(`koa: transcript: ${errorText(error)}\n`); };
+
+  let missing: Set<number> | undefined;
+  const attempt = <T>(run: () => T): { value: T; missing?: undefined } | { missing: Set<number> } => {
+    const outer = missing, own = missing = new Set<number>();
+    try {
+      const value = run();
+      if (!own.size) return { value };
+    } catch (error) { if (!own.size) throw error; } finally { missing = outer; }
+    return { missing: own };
   };
-  const messageAt = (seq: number) => {
-    const key = rowKey(seq);
-    if (key?.type === 'delivery' && !itemTopic(items[seq])) return;
-    return key;
+  const settle = () => { if (missing?.size) throw Error('The bodies are not loaded'); };
+  const body = (seq: number): Item | undefined => {
+    const item = slots[seq]?.body;
+    if (!item && slots[seq]) { if (!missing) throw Error(`The body of item ${seq} is not loaded`); missing.add(seq); }
+    return item;
   };
-  const topicActivity = () => new Map(history?.maxima);
-  const classify = (seq: number) => {
-    if (!bound) throw Error('Root history has no topic fold');
-    const item = items[seq];
-    const key = rowKey(seq);
-    if (key && key.type !== 'post') inputs.set(messageKey(key), seq);
-    const transient = item.kind === 'assistant' && !!item.post && !postMessage(bound, item.post.call);
-    return historyFacts(item, itemTopic(item), transient);
+  const final = (item: Assistant): boolean => {
+    if (item.post) { const state = tools.get(item.post.call)?.block.state; return !state || state.type === 'done' || state.type === 'not_run'; }
+    return item.lifecycle === 'ended' && item.blocks.every(block => block.type !== 'tool' || block.state.type === 'done' || block.state.type === 'not_run');
   };
+  const postTarget = (call: string, args: Record<string, unknown>, ended: boolean): PostTarget | undefined => {
+    const known = posts.get(call), stored = parseTopicId(known?.row?.topic);
+    if (stored) return { type: 'topic', topic: stored };
+    if (!bound || typeof args.topic !== 'string') return;
+    const keys = Object.keys(args), index = keys.indexOf('topic');
+    const ref = ended || known?.complete || index < keys.length - 1 ? resolveTopicRef(bound, args.topic) : undefined;
+    return ref?.type === 'known' ? { type: 'topic', topic: ref.topic } : { type: 'name', name: cleanLine(args.topic, NAME_BYTES) };
+  };
+  const itemFrom = (seq: number, row: ItemRow, entries: ReadonlyMap<number, StoredEntry>, reply?: { seq: number; row: ItemRow }, continues = !!currentState?.turn && seq >= currentState.turn.from): Item =>
+    itemOf(row, { seq, revision: slots[seq]?.revision ?? 0, root, entries, reply, final, images: saveImages, target: (call, args) => postTarget(call, args, true), continues });
+  const replyOf = (row: ItemRow) => {
+    const seq = row.reply && seqs.get(rowKey(row.reply)), target = seq === undefined ? undefined : slots[seq].row;
+    return seq !== undefined && target ? { seq, row: target } : undefined;
+  };
+  const fetch = async (wanted: Iterable<number>): Promise<Map<number, Item>> => {
+    const from = source, at = epoch, answer = new Map<number, Item>();
+    const cold = [...wanted].flatMap(seq => { const slot = slots[seq]; return slot?.row && !slot.body ? [{ seq, slot, row: slot.row, reply: replyOf(slot.row) }] : []; });
+    if (!cold.length) return answer;
+    if (!from) throw Error('The session is closed');
+    const ids = new Set(cold.flatMap(({ row, reply }) => bodyEntries(row, reply?.row)));
+    let entries: ReadonlyMap<number, StoredEntry>;
+    try { entries = new Map((await from.store.entries([...ids].sort((a, b) => a - b))).map(entry => [Number(entry.id), entry])); }
+    catch (error) { if (source !== from) return answer; throw error; }
+    if (at === epoch) for (const { seq, slot, row, reply } of cold) if (slots[seq] === slot && slot.row === row && !slot.body) answer.set(seq, itemFrom(seq, row, entries, reply));
+    return answer;
+  };
+  const warm = (seq: number, item: Item) => {
+    const slot = slots[seq];
+    slot.body = item; hot.add(seq);
+    if (item.kind === 'assistant' && !item.post) for (const block of item.blocks) if (block.type === 'tool') tools.set(block.id, { item, block });
+    if (slot.fact.first === 'unread') slot.fact = factOfItem(item, slot.fact.topic, slot.row);
+  };
+  const load = async (wanted: Iterable<number>) => { for (const [seq, item] of await fetch(wanted)) warm(seq, item); };
+  const complete = async <T>(run: () => T): Promise<T> => {
+    reading++;
+    try {
+      for (;;) {
+        const answer = attempt(run);
+        if (!answer.missing) return answer.value;
+        await load(answer.missing);
+      }
+    } finally { reading--; }
+  };
+  // The one way to an answer that needs bodies: `run` computes it again after each load and changes nothing before settle().
+  const whole = async <T>(run: () => T): Promise<T> => {
+    for (;;) {
+      while (loading) await loading;
+      const answer = await complete(() => loading ? undefined : { value: run() });
+      if (answer) return answer.value;
+    }
+  };
+  const soon = (seqs: ReadonlySet<number>, then: () => void) => { void load(seqs).then(then).catch(error => { if (source) report(error); }); };
+
   let unreadDirty = true, unreadRecord: Extract<PageRecord, { type: 'unread' }> | undefined;
   const unreadRecords = () => unreadRecord ? [JSON.stringify(unreadRecord)] : [];
+  let changing = false;
   const foldChanged = (changes: readonly TopicChange[]) => {
-    if (changes.some(change => change.type === 'merge' || change.type === 'message' && change.key.type === 'post')) unreadDirty = true;
     for (const change of changes) if (change.type === 'merge') {
-      for (const seq of history?.topicRows(change.source) ?? []) {
-        if (ranges.get(head(seq))?.kind === 'work') dirty.add(seq);
-      }
+      unreadDirty = true;
+      for (const seq of history?.topicRows(change.source) ?? []) if (ranges.get(head(seq))?.kind === 'work') dirty.add(seq);
     }
-    history?.foldChanged(changes, key => key.type === 'post' ? posts.get(key.call)?.seq : inputs.get(messageKey(key)), classify, activityBefore);
-    let corrected = false;
-    for (const change of changes) if (change.type === 'bash' && bound) {
-      const seq = bashRows.get(change.execution), item = seq === undefined ? undefined : items[seq];
-      if (item?.kind === 'bash') {
-        const owner = pairedBashTopic(bound, change.execution);
-        item.topic = owner?.topic; item.sendId = owner?.sendId;
-        publish(item); corrected = true;
-      }
-    }
+    history?.foldChanged(changes, classify, activityBefore);
+    if (changing) return;
     refreshThreads();
-    if (corrected) flush(); else notifyTurnTopics();
+    notifyTurnTopics();
   };
   if (bound) watchTopics(bound, foldChanged);
-  let replayCalls: Set<string> | undefined;
-  const dirty = new Set<number>(), ordinal = new Map<number, number>();
-  const ranges = new Map<number, Work | Digest>(), heads = new Map<number, number>();
+  const dirty = new Set<number>();
+  const ranges = new Map<number, Range>(), heads = new Map<number, number>();
   let heldWork = new Set<number>();
   const blocked = new Set<number>();
   let publishedTurn: number | undefined;
   const activeShapes = new Map<number, string>();
   const head = (seq: number) => heads.get(seq) ?? seq;
-  const published = (seqs: Iterable<number>): WireItem[] => [...new Set([...seqs].map(head))].sort((a, b) => a - b)
-    .map(seq => ranges.get(seq) ?? wireItem(items[seq]));
-  const seal = (changed: ReadonlySet<number>, turn: State['turn'], rebuild = false) => {
-    if (!rebuild && changed.size === 0 && publishedTurn === turn?.from) return { emitted: new Set<number>(), split: false };
+  const wireOf = (seq: number): WireItem | undefined => {
+    const range = ranges.get(seq);
+    if (range?.kind === 'work') return { ...range, ...('topic' in range && range.topic && { topic: resolve(range.topic) }), ...('posts' in range && range.posts && { posts: mergePostBuckets(range.posts, resolve) }) };
+    const item = body(seq);
+    if (!item) return;
+    const full = wireItem(seq, item);
+    return range && bodyRange(full, slots[seq].run) || full;
+  };
+  const published = (seqs: Iterable<number>): WireItem[] => [...new Set([...seqs].map(head))].sort((a, b) => a - b).flatMap(seq => wireOf(seq) ?? []);
+  const seal = (changed: ReadonlySet<number>, turn: State['turn'], rebuild = false): { emitted: Set<number>; split: boolean } => {
+    const emitted = new Set<number>();
+    if (!rebuild && changed.size === 0 && publishedTurn === turn?.from) return { emitted, split: false };
     let structureChanged = rebuild || publishedTurn !== turn?.from;
     publishedTurn = turn?.from;
     if (structureChanged) activeShapes.clear();
     const shape = (item: Item) => [item.kind === 'assistant' && item.post && !item.final ? 'pending-post' : '', ...runParts(item).map(part =>
       part.kind === 'boundary' ? 'boundary' : part.kind + (liveSource(item, part.source) ? ':live' : ''))].join('|');
     if (turn && !structureChanged) for (const seq of changed) if (seq >= turn.from) {
-      const next = shape(items[seq]);
-      if (activeShapes.get(seq) !== next) { structureChanged = true; activeShapes.set(seq, next); }
+      const item = slots[seq].body, next = item && shape(item);
+      if (next !== undefined && activeShapes.get(seq) !== next) { structureChanged = true; activeShapes.set(seq, next); }
     }
     let held = heldWork;
     if (structureChanged) {
-      const active = turn ? items.slice(turn.from) : [];
+      const active = turn ? slots.slice(turn.from).flatMap(slot => slot.body ?? []) : [];
       held = turn ? new Set(openWork(active, turn.from).steps.map(source => source.seq)) : new Set();
       for (const item of active) {
         if (!activeShapes.has(item.seq)) activeShapes.set(item.seq, shape(item));
         if (item.kind !== 'assistant' || !item.post || item.final) continue;
-        for (let seq = item.seq - 1; seq >= (turn?.from ?? 0); seq--) {
-          if (firstRunPart(items[seq])?.kind === 'boundary') break;
-          held.add(seq);
-        }
+        for (let seq = item.seq - 1; seq >= (turn?.from ?? 0) && slots[seq].fact.first !== 'boundary'; seq--) held.add(seq);
       }
     }
     const refresh = new Set([...changed, ...blocked, ...[...heldWork].filter(seq => !held.has(seq))].map(head));
-    const emitted = new Set<number>();
     blocked.clear();
     heldWork = held;
     let split = false;
-    const resolve = (topic: TopicId) => bound ? resolveTopic(bound, topic) : topic;
-    const compact = (seq: number): Work | Digest | undefined => {
-      const item = items[seq];
-      if (!item || !item.final || held.has(seq)) return;
-      if (item.kind === 'summary') return digest(item);
-      const id = ordinal.get(seq);
-      if (id !== undefined && (item.kind === 'assistant' || item.kind === 'agent' && !(bound && movableDelivery(item)) || item.kind === 'job'))
-        return work({ ...item, topic: itemTopic(item) }, id, resolve);
+    for (const seq of new Set([...changed, ...held])) {
+      const range = ranges.get(head(seq));
+      if (!range || slots[seq].fact.final && !held.has(seq)) continue;
+      if (range.kind === 'work' && range.through !== range.seq) return { emitted, split: true };
+      ranges.delete(seq); emitted.add(seq);
+    }
+    const compact = (seq: number): Range | undefined => {
+      const slot = slots[seq];
+      if (!slot?.fact.final || held.has(seq) || !slot.fact.range) return;
+      if (slot.fact.range.role === 'body') return { kind: 'body' };
+      if (slot.run !== undefined) return work(slot.fact.range, { id: slot.run, seq, at: slot.fact.at, revision: slot.revision }, topicOf(seq), resolve);
     };
     pendingRanges: for (const seq of [...refresh].sort((a, b) => a - b)) {
       if (head(seq) !== seq) continue;
@@ -303,20 +249,17 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       if (!candidate) continue;
       let first = seq, last = seq, result = candidate;
       if (candidate.kind === 'work') {
-        const owner = history?.owner(seq), row = items[seq];
-        const topic = row.kind === 'agent' || row.kind === 'job' ? row.topic : undefined;
-        const compatible = (other: number) => {
-          const item = items[other], original = item?.kind === 'agent' || item?.kind === 'job' ? item.topic : undefined;
-          return original === topic && (!history || owner !== undefined && owner === history.owner(other));
-        };
-        const hasError = (seq: number) => { const item = items[seq]; return item?.kind === 'assistant' && !!item.error; };
-        const pending = (seq: number) => { const item = items[seq]; return item?.kind === 'assistant' && !item.post && !item.final && !item.error; };
-        if (candidate.role !== 'mixed' && candidate.role !== 'input' && candidate.role !== 'start' && pending(seq - 1) && compatible(seq - 1)) { blocked.add(seq); continue; }
+        const owner = history?.owner(seq);
+        const given = (seq: number) => { const fact = slots[seq]?.fact; return fact?.kind === 'agent' || fact?.kind === 'job' ? fact.topic : undefined; };
+        const compatible = (other: number) => given(other) === given(seq) && (!history || owner !== undefined && owner === history.owner(other));
+        const hasError = (seq: number) => !!slots[seq]?.fact.error;
+        const pending = (seq: number) => { const fact = slots[seq]?.fact; return fact?.kind === 'assistant' && fact.call === undefined && !fact.final && !fact.error; };
+        if (candidate.role !== 'input' && candidate.role !== 'start' && pending(seq - 1) && compatible(seq - 1)) { blocked.add(seq); continue; }
         const previous = ranges.get(head(seq - 1));
         const joined = previous?.kind === 'work' && !hasError(previous.through) && compatible(previous.seq) ? extendWork(previous, candidate) : undefined;
         let stretch = joined ?? candidate;
         first = stretch.seq;
-        for (let next = seq + 1; next < items.length && !hasError(next - 1) && compatible(next); next++) {
+        for (let next = seq + 1; next < slots.length && !hasError(next - 1) && compatible(next); next++) {
           if (stretch.role === 'work' && pending(next)) { blocked.add(seq); continue pendingRanges; }
           const part = compact(next);
           const joined = part?.kind === 'work' ? extendWork(stretch, part) : undefined;
@@ -326,9 +269,9 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
         result = stretch; last = stretch.through;
       }
       const old = ranges.get(first);
-      if (old?.kind === 'work' && old.through > last) { split = true; continue; }
-      if (!rebuild) items[first].revision++;
-      result = { ...result, revision: items[first].revision };
+      if (old?.kind === 'work' && old.through > last) return { emitted, split: true };
+      if (!rebuild) slots[first].revision++;
+      if (result.kind === 'work') result = { ...result, revision: slots[first].revision };
       for (let member = seq; member <= last; member++) {
         if (member !== first) { heads.set(member, first); ranges.delete(member); emitted.delete(member); }
         sent.delete(member);
@@ -339,21 +282,21 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     return { emitted, split };
   };
   const sent = new Map<number, Assistant & { topic?: TopicId }>();
-  const pending = new Map<number, { message: Extract<AgentMessage, { role: "assistant" }>; phase: "update" | "end" }>();
-  const pendingTimes: { seq: number; index: number; edge: 'started' | 'ended'; at: number }[] = [];
-  const savedPeerCalls = new Set<string>();
-  const pendingTools = new Map<string, { type: "running"; content: Content } | { type: "done"; content: Content; error: boolean; at?: number; durationMs?: number; structuredContent?: unknown; details?: unknown }>();
+  const pending = new Map<Assistant, { message: AssistantMessage; phase: "update" | "end" }>();
+  const pendingTimes: { item: Assistant; index: number; edge: 'started' | 'ended'; at: number }[] = [];
+  const pendingTools = new Map<string, ToolResult>();
   let flushTimer: NodeJS.Timeout | null = null;
-  const body = (req: Subscriber, text: string | string[], mode: "live" | "reset"): void => send(req, text, mode, counters);
-  const applyRowsInput = (record: Parameters<ReturnType<typeof createStage>['apply']>[0]) => {
+  const write = (req: Subscriber, text: string | string[], mode: "live" | "reset"): void => send(req, text, mode, counters);
+  const reopenUnder = (active: Stage, seq: number) => {
+    const membership = history?.membership(seq) ?? 'wide';
+    for (const scope of active.scopes()) if (membership === 'wide' || membership !== 'none' && (scope.type === 'agent' || membership.includes(scope.topic))) active.reopen(scope);
+  };
+  const applyRowsInput = (record: Parameters<Stage['apply']>[0]) => {
     if (!stage) return;
     const start = rowTimes && performance.now();
     const under = record.type === 'item' && record.item.kind !== 'retopic' && through(record.item) < stage.floor ? record.item.seq
       : record.type === 'patch' && record.seq < stage.floor ? record.seq : undefined;
-    if (under !== undefined) {
-      const membership = history?.membership(under) ?? 'wide';
-      for (const scope of stage.scopes()) if (membership === 'wide' || membership !== 'none' && (scope.type === 'agent' || membership.includes(scope.topic))) stage.reopen(scope);
-    }
+    if (under !== undefined) reopenUnder(stage, under);
     stage.apply(record);
     if (start !== undefined) rowApplyMs += performance.now() - start;
   };
@@ -365,32 +308,28 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     broadcastRecord(rowSubscribers, json, counters);
   };
   const flushRecord = (bytes: number, id: number): Extract<RowFeedRecord, { type: "flush" }> => ({ type: "flush", id, t: Date.now(), bytes });
+  const span = (start: number, end: number) => Array.from({ length: Math.max(0, end - start) }, (_, index) => start + index);
   const window = (before: number) => {
     before = head(before);
-    const end = Math.min(before, items.length);
+    const end = Math.min(before, slots.length);
     let start = end, messages = 0;
-    while (start > 0 && messages < MAX_WEBVIEW_WINDOW_MESSAGES) { start--; if (countedMessage(items[start])) messages++; }
-    while (start > 0 && firstRunPart(items[start])?.kind !== 'boundary') start--;
-    for (let row = items[start]; start > 0 && start < end && row && !(history ? history.messageBoundary(start) : isInput(row)); row = items[start]) start--;
+    const boundary = (seq: number) => slots[seq].fact.first === 'boundary' || slots[seq].fact.first === 'unread' && !body(seq);
+    while (start > 0 && messages < WINDOW_MESSAGES) { start--; if (slots[start].fact.counted) messages++; }
+    while (start > 0 && start < slots.length && !boundary(start)) start--;
+    while (start > 0 && start < end && !(history ? history.messageBoundary(start) : slots[start].fact.role.type === 'input')) start--;
     start = head(start);
-    return { items: published(items.slice(start, end).map(item => item.seq)), more: start > 0, from: start < end ? start : before };
+    return { items: published(span(start, end)), more: start > 0, from: start < end ? start : before };
   };
-  function* storedPosts() {
-    if (bound) for (const [call, item] of posts) {
-      const stored = postMessage(bound, call);
-      if (stored) yield { item, ...stored };
-    }
-  }
   const updateUnread = (notify: boolean) => {
     if (!topicSeenAt || !unreadDirty) return;
     unreadDirty = false;
     const topics = new Map<TopicId, Extract<PageRecord, { type: 'unread' }>['topics'][number]>();
-    for (const { item, topic, at } of storedPosts()) {
-      if (!countedMessage(item)) continue;
+    for (const { seq, topic, at } of storedPosts()) {
+      if (!slots[seq].fact.counted) continue;
       const row = topics.get(topic), seen = row?.at ?? topicSeenAt(topic);
       if (seen === undefined || at <= seen) continue;
-      if (row) { row.count++; row.first = Math.min(row.first, item.seq); row.newest = Math.max(row.newest, at); }
-      else topics.set(topic, { topic, at: seen, count: 1, first: item.seq, newest: at });
+      if (row) { row.count++; row.first = Math.min(row.first, seq); row.newest = Math.max(row.newest, at); }
+      else topics.set(topic, { topic, at: seen, count: 1, first: seq, newest: at });
     }
     const record = { type: 'unread', epoch, topics: [...topics.values()] } satisfies PageRecord;
     if (unreadRecord?.epoch === epoch && unreadRecord.topics.length === topics.size && unreadRecord.topics.every(row => {
@@ -402,17 +341,34 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     refreshThreads();
     unreadChanged?.();
   };
-  const snapshot = () => ({ type: 'reset' as const, epoch, ...window(items.length) });
-  const inboxItems = (before: number) => history ? published(history.inbox(head(before), new Map(unreadRecord?.topics.map(row => [row.topic, row])))) : [];
-  const refreshThreads = () => { if (stage && history) stage.threads(inboxItems(stage.floor)); };
+  function* storedPosts() {
+    for (const { seq, row } of posts.values()) {
+      const topic = seq === undefined || !row?.topic ? undefined : topicOf(seq);
+      if (seq !== undefined && row && topic) yield { seq, topic, at: row.at };
+    }
+  }
+  const inboxSeqs = (before: number) => history?.inbox(head(before), new Map(unreadRecord?.topics.map(row => [row.topic, row]))) ?? [];
+  const refreshThreads = () => {
+    const active = stage;
+    if (!active || !history) return;
+    const answer = attempt(() => published(inboxSeqs(active.floor)));
+    if (answer.missing) soon(answer.missing, () => { refreshThreads(); emitRows(); });
+    else active.threads(answer.value);
+  };
+  const firstWindow = () => {
+    const next = window(slots.length);
+    return { next, threads: history ? published(inboxSeqs(next.items[0]?.seq ?? 0)) : undefined };
+  };
+  const rowHooks = (active: Stage) => {
+    const rows = history;
+    return { filing: rows && (() => rows.filing(active.seqs())), past: (scope: RowScope, before: number) => {
+      const seq = scope.type === 'topic' ? rows?.lastVisible(scope.topic, before) : Math.min(before, slots.length) - 1;
+      return seq === undefined || seq < 0 ? undefined : head(seq);
+    } };
+  };
   const emitRows = (sendChanges = true, moved?: MovedTurn) => {
     if (!stage) return;
-    const rootHistory = history, active = stage;
-    const filing = rootHistory && (() => rootHistory.filing(active.seqs()));
-    const past = (scope: RowScope, before: number) => {
-      const seq = scope.type === 'topic' ? rootHistory?.lastVisible(scope.topic, before) : items[Math.min(before, items.length) - 1]?.seq;
-      return seq === undefined ? undefined : head(seq);
-    };
+    const active = stage, { filing, past } = rowHooks(active);
     const start = rowTimes && performance.now(), records = active.flush(filing, past, { moved });
     let scopes = active.projectedScopes, verification = active.verifyMs, scopeTimes = active.scopeTimes;
     const publish = (batch: typeof records) => {
@@ -420,12 +376,18 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     };
     publish(records);
     if (stage === active && active.size > 2 * installed) {
-      const updates = active.rewindow(window(items.length), filing, rootHistory && inboxItems, past);
-      installed = active.size;
-      scopes += active.projectedScopes; verification += active.verifyMs;
-      if (rowTimes) scopeTimes = [...scopeTimes, ...active.scopeTimes];
-      publish(updates);
-      records.push(...updates);
+      const answer = attempt(firstWindow);
+      if (answer.missing) soon(answer.missing, () => emitRows());
+      else {
+        const { next, threads } = answer.value;
+        const updates = active.rewindow(next, filing, threads && (() => threads), past);
+        installed = active.size;
+        scopes += active.projectedScopes; verification += active.verifyMs;
+        if (rowTimes) scopeTimes = [...scopeTimes, ...active.scopeTimes];
+        publish(updates);
+        records.push(...updates);
+        trim();
+      }
     }
     if (rowTimes && start !== undefined) {
       const ms = performance.now() - start + rowApplyMs - verification;
@@ -436,183 +398,163 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       bucket.samples[bucket.count++ % 512] = { ms, scopes };
     }
   };
-  const installRows = (record: ReturnType<typeof snapshot>) => {
-    if (!stage) return;
+  const openStage = (): Stage => {
+    if (stage) return stage;
+    const { next } = firstWindow();
+    settle();
+    stage = createStage({ verify: verifyRows, startVersion: lastRowVersion + 1, measure: metrics });
+    if (currentState) applyRowsInput(currentState);
     if (unreadRecord) applyRowsInput(unreadRecord);
-    applyRowsInput(record);
+    applyRowsInput({ type: 'reset', epoch, ...next });
     installed = stage.size;
     refreshThreads();
     emitRows(false);
-  };
-  const resetSubscribers = () => {
-    for (const req of subscribers) body(req, unreadRecords(), 'live');
-    if (!stage) return;
-    installRows(snapshot());
     const rows = [...unreadRecords(), JSON.stringify(stage.reset())];
-    for (const req of rowSubscribers) body(req, rows, 'reset');
-  };
-  const ensureRows = () => {
-    if (!stage) {
-      stage = createStage({ verify: verifyRows, startVersion: lastRowVersion + 1, measure: metrics });
-      if (currentState) applyRowsInput(currentState);
-      installRows(snapshot());
-    }
+    for (const req of rowSubscribers) write(req, rows, 'reset');
     return stage;
+  };
+  const closeStage = () => {
+    if (stage) lastRowVersion = stage.version;
+    stage = undefined;
+  };
+  const sealAll = () => {
+    ranges.clear(); heads.clear(); sent.clear(); dirty.clear(); heldWork.clear(); blocked.clear();
+    seal(new Set(slots.keys()), currentState?.turn, true);
+    unreadDirty = true; updateUnread(false);
+    notifyTurnTopics();
+    for (const req of subscribers) write(req, unreadRecords(), 'live');
+  };
+  const trim = () => {
+    if (reading) return;
+    const floor = stage?.floor ?? slots.length, from = Math.min(currentState?.turn?.from ?? Infinity, openTurn()?.from ?? Infinity, slots.length - 1);
+    const kept = new Set([...inboxSeqs(floor), ...dirty, ...[...moving.values()].flat()]);
+    for (const seq of hot) {
+      const slot = slots[seq];
+      if (!slot.row || !slot.fact.final || seq >= from || kept.has(seq) || seq >= floor && !ranges.has(head(seq))) continue;
+      if (slot.body?.kind === 'assistant') for (const block of slot.body.blocks) if (block.type === 'tool') tools.delete(block.id);
+      delete slot.body; hot.delete(seq);
+    }
+    hotLimit = Math.max(HOT_ITEMS, 2 * hot.size);
   };
   const schedule = (): void => {
     if (!flushTimer) flushTimer = later(flush, flushMs);
   };
-  const publish = (item: Item): void => { dirty.add(item.seq); };
-  const final = (item: Assistant): boolean => {
-    if (item.post) { const state = tools.get(item.post.call)?.block.state; return !state || state.type === 'done' || state.type === 'not_run'; }
-    return item.lifecycle === 'ended' && item.blocks.every(block => block.type !== 'tool' || block.state.type === 'done' || block.state.type === 'not_run');
+  const remember = (seq: number, row: ItemRow) => {
+    seqs.set(rowKey(row), seq);
+    if (row.call !== undefined) postOf(row.call).seq = seq;
   };
-  const post = (call: string, topic: TopicId | undefined, text: string, at: number): void => {
-    let item = posts.get(call);
-    const tool = tools.get(call);
-    if (item && item.blocks.length === 1 && item.blocks[0].type === 'text' && item.blocks[0].text === text && tool?.block.post?.type === 'topic' && tool.block.post.topic === topic) return;
-    if (!item) {
-      item = { kind: 'assistant', post: { call }, seq: items.length, revision: 0, at, blocks: [], stop: '', error: '', lifecycle: 'ended', get final() { return final(this); } };
-      posts.set(call, item); postStarts.delete(call); items.push(item);
+  const push = (slot: Slot): number => {
+    const seq = slots.length, { kind, call } = slot.fact;
+    if (kind === 'assistant' && call === undefined || kind === 'agent' || kind === 'job') slot.run = runCount++;
+    slots.push(slot);
+    if (slot.row) remember(seq, slot.row);
+    return seq;
+  };
+  const add = (item: Item, topic?: TopicId): void => { dirty.add(push({ fact: factOfItem(item, topic), revision: 0, body: item })); };
+  const addRow = (row: ItemRow, item: (seq: number) => Item): Item => {
+    const seq = push({ fact: factOfRow(row, root, replyOf(row)?.seq), revision: 0, row });
+    const made = item(seq);
+    warm(seq, made);
+    if (made.kind === 'assistant' && !made.post) slots[seq].fact = factOfItem(made, undefined, row);
+    dirty.add(seq);
+    return made;
+  };
+  const postOf = (call: string): Post => {
+    let known = posts.get(call);
+    if (!known) posts.set(call, known = {});
+    return known;
+  };
+  const publish = (item: Item): void => { dirty.add(item.seq); };
+  const post = (call: string, topic: TopicId, text: string): void => {
+    const known = postOf(call), item = known.seq === undefined ? undefined : slots[known.seq].body;
+    if (item?.kind !== 'assistant') {
+      known.seq = slots.length;
+      add(newAssistant({ post: { call }, seq: slots.length, revision: 0, at: known.started ?? Date.now(), blocks: [{ type: 'text', text }], stop: '', error: '', lifecycle: 'ended' }, final), topic);
+      return;
     }
-    item.blocks = [{ type: 'text', text }];
-    if (tool && topic) tool.block.post = { type: 'topic', topic };
+    const slot = slots[item.seq], [block] = item.blocks;
+    if (block?.type === 'text' && block.text === text && slot.fact.topic === topic) return;
+    item.blocks = [{ type: 'text', text }]; slot.fact.topic = topic;
     publish(item);
   };
-  const applyAssistant = (item: Assistant, message: Extract<AgentMessage, { role: "assistant" }>, ended: boolean): void => {
-    const previousBlocks = item.blocks;
-    item.blocks = message.content.flatMap((block, index): Block[] => {
-      if (block.type === "text") { const previous = previousBlocks[index]; return [{ type: topics ? 'output' : 'text', text: block.text, ...(previous?.type === 'output' ? { started: previous.started, ended: previous.ended } : {}) }]; }
-      if (block.type === "thinking") {
-        const previous = previousBlocks[index];
-        return [{ type: "thinking", text: block.thinking, redacted: !!block.redacted, ...(previous?.type === "thinking" ? { started: previous.started, ended: previous.ended } : {}) }];
-      }
-      const existing = tools.get(block.id)?.block;
-      const next: Extract<Block, { type: "tool" }> = { ...existing, type: "tool", id: block.id, name: block.name, args: existing && existing.state.type !== "pending" ? existing.args : cap(JSON.stringify(block.arguments), MAX_WEBVIEW_ARGS_BYTES), state: existing?.state ?? { type: "pending" } };
-      const card = existing && existing.state.type !== 'pending' ? existing.agent : agentCall(block.name, block.arguments);
-      if (card) next.agent = sameAgent(existing?.agent, card) ? existing?.agent : card;
-      tools.set(block.id, { item, block: next });
-      if (bound && block.name === 'post_message') {
-        const stored = postMessage(bound, block.id);
-        const keys = Object.keys(block.arguments), topicIndex = keys.indexOf('topic');
-        const complete = ended || completedCalls.has(block.id) || topicIndex >= 0 && topicIndex < keys.length - 1;
-        const ref = !stored && complete && typeof block.arguments.topic === 'string' ? resolveTopicRef(bound, block.arguments.topic) : undefined;
-        const topic = stored?.topic ?? (ref?.type === 'known' ? ref.topic : undefined);
-        if (topic) {
-          next.post = { type: 'topic', topic };
-          const text = stored?.message ?? block.arguments.message;
-          if (typeof text === 'string' && (!replayCalls || replayCalls.has(block.id) && stored)) post(block.id, topic, text, stored?.at ?? posts.get(block.id)?.at ?? postStarts.get(block.id) ?? Date.now());
-        } else if (typeof block.arguments.topic === 'string') next.post = { type: 'name', name: cleanLine(block.arguments.topic, MAX_WEBVIEW_ARGS_BYTES) };
-      }
-      return [next];
-    });
+  const applyAssistant = (item: Assistant, message: AssistantMessage, ended: boolean): void => {
+    item.blocks = messageBlocks(message, root, (call, args) => postTarget(call, args, ended), item.blocks, call => tools.get(call)?.block);
+    for (const [index, block] of item.blocks.entries()) {
+      if (block.type !== 'tool') continue;
+      tools.set(block.id, { item, block });
+      const call = message.content[index];
+      if (block.post?.type === 'topic' && call.type === 'toolCall' && typeof call.arguments.message === 'string' && !posts.get(block.id)?.row?.topic) post(block.id, block.post.topic, call.arguments.message);
+    }
     item.stop = message.stopReason;
     item.error = message.stopReason === "aborted" ? "" : message.errorMessage ?? "";
     item.lifecycle = ended ? "ended" : "streaming";
     if (ended && (message.stopReason === "error" || message.stopReason === "aborted")) {
-      notRun(item);
-      for (const block of item.blocks) if (block.type === 'tool' && block.state.type === 'not_run') {
-        const row = posts.get(block.id);
-        if (row) { row.blocks = [{ type: 'text', text: '' }]; publish(row); }
-      }
+      notRun(item.blocks);
+      for (const block of item.blocks) if (block.type === 'tool' && block.state.type === 'not_run') emptyPost(block.id);
     }
     publish(item);
   };
-  const sameBlock = (a: Block, b: Block): boolean => {
-    if (a.type !== b.type) return false;
-    if (a.type !== "tool" && b.type !== "tool") return a.text === b.text && a.redacted === b.redacted && (a.type === 'text' || sameTiming(a, b));
-    if (a.type !== "tool" || b.type !== "tool") return false;
-    const left = "result" in a.state ? a.state.result?.images : undefined, right = "result" in b.state ? b.state.result?.images : undefined;
-    return sameTiming(a, b) && a.durationMs === b.durationMs && a.exit === b.exit && a.id === b.id && a.name === b.name && JSON.stringify(a.post) === JSON.stringify(b.post) && sameAgent(a.agent, b.agent) && sameJob(a.job, b.job) && sameText(a.args, b.args) && a.state.type === b.state.type
-      && sameText("result" in a.state ? a.state.result : undefined, "result" in b.state ? b.state.result : undefined)
-      && left?.length === right?.length && (left?.every((ref, index) => ref === right?.[index]) ?? true)
-      && (a.state.type !== "done" || b.state.type === "done" && a.state.error === b.state.error);
+  const emptyPost = (call: string) => {
+    const seq = posts.get(call)?.seq, row = seq === undefined ? undefined : slots[seq].body;
+    if (row?.kind === 'assistant') { row.blocks = [{ type: 'text', text: '' }]; publish(row); }
   };
-  const flush = (notify = true, moved?: MovedTurn): void => {
+  // A block that did not run belongs to a final item, and a reader may keep what it made of it. Its result makes a new block.
+  const answering = (tool: { item: Assistant; block: ToolBlock }): ToolBlock => {
+    if (tool.block.state.type === 'not_run') { const old = tool.block; tool.block = { ...old }; tool.item.blocks[tool.item.blocks.indexOf(old)] = tool.block; }
+    return tool.block;
+  };
+  const flush = (moved?: MovedTurn): void => {
     if (flushTimer) clearTimeout(flushTimer);
     flushTimer = null;
-    for (const [seq, held] of pending) {
-      pending.delete(seq);
-      try {
-        const item = items[seq];
-        if (item?.kind === "assistant") applyAssistant(item, held.message, held.phase === "end");
-      } catch (error) { process.stderr.write(`koa: transcript: ${errorText(error)}\n`); }
+    for (const [item, held] of pending) {
+      pending.delete(item);
+      try { applyAssistant(item, held.message, held.phase === "end"); } catch (error) { report(error); }
     }
-    for (const { seq, index, edge, at } of pendingTimes.splice(0)) {
-      const item = items[seq], block = item?.kind === 'assistant' ? item.blocks[index] : undefined;
-      if ((block?.type === 'thinking' || block?.type === 'output') && item) { block[edge] = at; publish(item); }
+    for (const { item, index, edge, at } of pendingTimes.splice(0)) {
+      const block = item.blocks[index];
+      if (block?.type === 'thinking' || block?.type === 'output') { block[edge] = at; publish(item); }
     }
     for (const [id, held] of pendingTools) {
       pendingTools.delete(id);
       try {
         const found = tools.get(id);
         if (!found) continue;
-        let text = contentText(held.content);
-        if (held.type === "done" && found.block.name === "bash") {
-          const footer = text.match(/\n*Command exited with code (\d+)\s*$/);
-          const structured = held.structuredContent;
-          const code = structured && typeof structured === "object" && "exit_code" in structured ? structured.exit_code : footer ? Number(footer[1]) : undefined;
-          if (typeof code === "number" && Number.isInteger(code) && code >= 0) {
-            found.block.exit = code;
-            if (footer && code !== 0 && code === Number(footer[1])) text = text.slice(0, footer.index);
-          }
-        }
-        if (held.type === 'done') {
-          const details = isRecord(held.details) ? held.details : undefined;
-
-          const done = outcome(details?.outcome), card = found.block.agent;
-          if (card && done) {
-            const to = agentRef(details?.agent) ?? (typeof details?.to === 'string' ? { name: details.to } : card.to);
-            found.block.agent = { ...card, to, text: !done.ok && (card.call.tool === 'spawn' || !card.text.text) ? cap(done.message, MAX_WEBVIEW_RESULT_BYTES) : card.text, outcome: done };
-          } else if (card) delete found.block.agent;
-          if ((found.block.name === 'async_bash' || found.block.name === 'bash') && details) { const job = jobRef(details.job); if (job) found.block.job = job; }
-        }
-        const previous = "result" in found.block.state ? found.block.state.result?.images : undefined;
-        const index = found.item.blocks.indexOf(found.block);
-        const result = { ...cap(text, MAX_WEBVIEW_RESULT_BYTES), images: saveImages(found.item.seq + "." + index, held.content, previous) };
-        found.block.state = held.type === "done" ? { type: "done", result, error: held.error } : { type: "running", result };
-        if (held.type === "done") {
-          if (held.at !== undefined) found.block.ended = held.at;
-          if (held.durationMs !== undefined) found.block.durationMs = held.durationMs;
-        }
-        const row = posts.get(id);
-        if (row && held.type === 'done') {
-          if (held.error) row.blocks = [{ type: 'text', text: '' }];
-          publish(row);
-        }
-        publish(found.item);
-      } catch (error) { process.stderr.write(`koa: transcript: ${errorText(error)}\n`); }
+        const block = answering(found), { item } = found, previous = "result" in block.state ? block.state.result?.images : undefined;
+        applyResult(block, held, saveImages(item.seq + "." + item.blocks.indexOf(block), held.content, previous));
+        const post = posts.get(id)?.seq;
+        if (held.type === 'done' && post !== undefined) { if (held.error) emptyPost(id); dirty.add(post); }
+        publish(item);
+      } catch (error) { report(error); }
     }
-    if (history && !rebuilding && (dirty.size || history.length < items.length)) {
-      const changed = new Set(dirty);
-      for (const seq of dirty) {
-        const item = items[seq];
-        if (item?.kind === 'assistant' && !item.post) for (const block of item.blocks) if (block.type === 'tool') {
-          const post = posts.get(block.id);
-          if (post) changed.add(post.seq);
-        }
+    const changed = new Set(dirty);
+    for (const seq of changed) {
+      const { body, row, fact } = slots[seq];
+      if (body?.kind !== 'assistant' && row) continue;
+      if (body) slots[seq].fact = factOfItem(body, fact.topic, row);
+      if (body?.kind === 'assistant' && !body.post) for (const block of body.blocks) {
+        const post = block.type === 'tool' ? posts.get(block.id)?.seq : undefined;
+        if (post !== undefined) changed.add(post);
       }
-      history.update(changed, classify, items.length, activityBefore);
     }
-    const sealed = notify ? seal(dirty, currentState?.turn) : { emitted: new Set<number>(), split: false };
+    if (history && (changed.size || history.length < slots.length)) history.update(changed, classify, slots.length, activityBefore);
+    if (loading) return;
+    const sealed = seal(dirty, currentState?.turn);
     if (sealed.split) {
-      epoch = mintId(); ranges.clear(); heads.clear(); sent.clear(); dirty.clear(); heldWork.clear(); blocked.clear();
-      seal(new Set(items.map(item => item.seq)), currentState?.turn, true);
-      unreadDirty = true; updateUnread(false);
-      notifyTurnTopics();
-      resetSubscribers();
+      epoch = mintId(); closeStage(); sealAll();
+      if (rowSubscribers.size) void complete(openStage).catch(report);
       return;
     }
-    const changedHeads = new Set([...dirty].map(head).concat([...sealed.emitted]));
-    if (!notify) { dirty.clear(); return; }
+    const changedHeads = new Set([...dirty].map(head).concat([...sealed.emitted])), late = new Set<number>();
     for (const seq of changedHeads) {
-      const item = items[seq];
-      if (!item) continue;
-      const compact = ranges.get(seq);
-      if (compact) { applyRowsInput({ type: 'item', item: compact }); continue; }
-      if (bound && item.kind === 'assistant' && item.post && postMessage(bound, item.post.call)) unreadDirty = true;
+      const slot = slots[seq], item = slot.body, topic = topicOf(seq);
+      if (ranges.has(seq)) {
+        const answer = attempt(() => wireOf(seq));
+        if (answer.missing) late.add(seq); else if (answer.value) applyRowsInput({ type: 'item', item: answer.value });
+        continue;
+      }
+      if (slot.fact.call !== undefined && slot.fact.stored) unreadDirty = true;
       const previous = sent.get(seq);
-      if (item.kind === "assistant" && previous && previous.topic === itemTopic(item) && item.blocks.length === previous.blocks.length) {
+      if (item?.kind === "assistant" && previous && previous.topic === topic && item.blocks.length === previous.blocks.length) {
         const blocks = item.blocks.flatMap<{ index: number; suffix: string } | { index: number; block: Block }>((block, index) => {
           const old = previous.blocks[index];
           if (sameBlock(block, old)) return [];
@@ -620,13 +562,19 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
           return [{ index, block }];
         });
         if (blocks.length || item.final !== previous.final || item.stop !== previous.stop || item.error !== previous.error || item.ended !== previous.ended) {
-          const baseRevision = item.revision++;
-          applyRowsInput({ type: "patch", seq, baseRevision, revision: item.revision, blocks, final: item.final, stop: item.stop, error: item.error, ended: item.ended });
+          const baseRevision = slot.revision++;
+          applyRowsInput({ type: "patch", seq, baseRevision, revision: slot.revision, blocks, final: item.final, stop: item.stop, error: item.error, ended: item.ended });
         }
-      } else { item.revision++; applyRowsInput({ type: "item", item: wireItem(item) }); }
-      if (item.kind === "assistant" && !item.final) sent.set(seq, { ...item, topic: itemTopic(item), blocks: item.blocks.map((block) => ({ ...block })) });
+      } else {
+        slot.revision++;
+        if (item) applyRowsInput({ type: "item", item: wireItem(seq, item) });
+        else if (stage && seq < stage.floor) reopenUnder(stage, seq);
+        else if (stage) late.add(seq);
+      }
+      if (item?.kind === "assistant" && !item.final) sent.set(seq, { ...item, topic, blocks: item.blocks.map((block) => ({ ...block })) });
       else sent.delete(seq);
     }
+    if (late.size) soon(late, () => { for (const seq of late) dirty.add(seq); flush(); });
     if (counters && dirty.size) { counters.flushes++; if (rowSubscribers.size) broadcastRecord(rowSubscribers, JSON.stringify(flushRecord(counters.bytes, counters.flushes)), counters); }
     dirty.clear();
     notifyTurnTopics();
@@ -639,219 +587,255 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       if (changed) activityChanged?.();
     }
     if (!moved) emitRows();
+    if (hot.size > hotLimit) trim();
   };
-  const applyMessage = (message: AgentMessage, phase: "start" | "update" | "end" | "branch", ended?: number, attachments: Attachment[] = [], send?: { id: string; text: string }): Item | undefined => {
-    const branch = phase === "branch";
-    if (message.role === "toolResult") {
-      if (phase === "end" || branch) {
-        pendingTools.set(message.toolCallId, { type: "done", content: message.content, error: message.isError, details: message.details, ...(branch ? { at: message.timestamp } : {}) });
-        if (!branch) flush();
-      }
-      return;
+  const message = (message: AgentMessage, phase: "start" | "update" | "end", endedAt?: number): Item | undefined => {
+    if (message.role !== 'assistant') return;
+    if (root) for (const block of message.content) if (block.type === 'toolCall' && block.name === 'post_message') postOf(block.id).started ??= Date.now();
+    let item = streaming;
+    if (phase === 'start' || !item) {
+      item = streaming = newAssistant({ seq: slots.length, revision: 0, at: message.timestamp, blocks: [], stop: "", error: "", lifecycle: "streaming" }, final);
+      add(item);
     }
-    if (message.role === "assistant") {
-      if (!branch && topics) for (const block of message.content) if (block.type === 'toolCall' && block.name === 'post_message' && !posts.has(block.id) && !postStarts.has(block.id)) postStarts.set(block.id, Date.now());
-      let item = !branch && assistant !== undefined ? items[assistant] : undefined;
-      if (phase === "start" || branch || item?.kind !== "assistant") {
-        idle = false;
-        item = { seq: items.length, revision: 0, at: message.timestamp, get final() { return final(this); }, kind: "assistant", blocks: [], stop: "", error: "", lifecycle: "streaming" };
-        items.push(item);
-        ordinal.set(item.seq, ordinal.size);
-        if (!branch) assistant = item.seq;
-      }
-      if (item.kind !== "assistant") return;
-      if (branch || phase === "start") {
-        applyAssistant(item, message, branch);
-        if (branch) for (const block of item.blocks) if (block.type === "tool") block.started ??= message.timestamp;
-      } else pending.set(item.seq, { message, phase });
-      if (phase === "end") { item.ended = ended; assistant = undefined; }
-      if (branch || phase === 'end') idle = terminalStop(message.stopReason);
-      if (!branch) { if (phase === "update") schedule(); else flush(); }
-      return item;
-    }
-    if (phase !== "end" && !branch) return;
-    if (!branch) flush();
-
-    const seq = items.length;
-    let item: Item;
-    switch (message.role) {
-      case "user": {
-        idle = false;
-        const files = phase === "branch" ? [] : attachments;
-        const decoded = decodePrompt(send?.text ?? contentText(message.content), files);
-        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "user", index: userIndices.get(message.timestamp) ?? 0, ...decoded,
-          ...(send ? { sendId: send.id } : {}), images: saveImages(String(seq), message.content), attachments: files };
-        userIndices.set(message.timestamp, item.index + 1); break;
-      }
-      case 'custom': {
-        if (!message.display) return;
-        const details = isRecord(message.details) ? message.details : undefined;
-        const agent = agentDetails(details), notice = agent ? undefined : noticeDetails(details), stream = agent || notice ? undefined : streamDetails(details);
-        const topic = agent ? agent.topic : parseTopicId(details?.topic), delivery = agent || notice || stream || topic;
-        const starts = bound && (idle && delivery || agent && !topic && isInputForm(agent.inbound.form));
-        const placement = { ...(topic && { topic }), ...(starts && { starts: true as const }) };
-        if (delivery) idle = false;
-        if (agent) {
-          const index = deliveryIndices.get(message.timestamp) ?? 0;
-          deliveryIndices.set(message.timestamp, index + 1);
-          item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'agent', index, ...placement, direction: 'in', from: agent.agent, text: cap(agent.body, MAX_WEBVIEW_RESULT_BYTES), inbound: agent.inbound };
-        }
-        else if (notice) { const { end, ...job } = notice.job; item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', ...placement, job, event: { type: 'ended', end, tail: cap(notice.tail, MAX_WEBVIEW_RESULT_BYTES) } }; }
-        else if (stream) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', ...placement, job: stream.job, event: { type: 'stream', batch: cap(stream.batch, MAX_WEBVIEW_RESULT_BYTES), omitted: stream.omitted, cut: stream.cut } };
-        else item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'notice', ...placement, customType: message.customType, from: typeof details?.from === 'string' ? details.from : '', text: contentText(message.content) };
-        break;
-      }
-      case "bashExecution": {
-        const owner = bound ? pairedBashTopic(bound, message) : send ? { sendId: send.id } : undefined;
-        bashRows.set(message, seq);
-        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "bash", ...owner, command: message.command, excludeFromContext: message.excludeFromContext ?? false, result: bashResult(message) }; break;
-      }
-      case "branchSummary": case "compactionSummary": item = { seq, revision: 0, at: message.timestamp, final: true, kind: "summary", source: message.role === "branchSummary" ? "branch" : "compaction", text: message.summary }; break;
-      default: return;
-    }
-    const running = !branch && message.role === 'compactionSummary' ? items.findLast(value => value.kind === 'command' && value.result.type === 'compaction' && value.result.state.type === 'running') : undefined;
-    if (running) { item.seq = running.seq; item.revision = running.revision; if (running.sendId) item.sendId = running.sendId; items[running.seq] = item; }
-    else items.push(item);
-    if (item.kind === 'agent' || item.kind === 'job') ordinal.set(item.seq, ordinal.size);
-    if (!branch) { publish(item); flush(); }
+    if (phase === 'start') applyAssistant(item, message, false); else pending.set(item, { message, phase });
+    if (phase === "end") { item.ended = endedAt; streaming = undefined; ended.set(message, item); }
+    if (phase === "update") schedule(); else flush();
     return item;
   };
-  const annotation = (entry: SessionEntry, notify = true): void => {
-    const decoded = decodeAnnotation(entry);
-    if (!decoded) return;
-    flush(notify);
-    const { target, at } = decoded;
-    const item = target.type === 'post' ? posts.get(target.call) : items.findLast(item => item.kind === 'assistant' && !item.post && item.at === target.at);
-    if (item?.kind !== 'assistant') return;
-    const block = target.type === 'post' ? 0 : target.block, text = item.blocks[block];
-    if (text?.type !== 'text') return;
-    const length = Array.from(text.text).length;
-    if (target.type === 'text' && target.length !== length) return;
-    const span = (value: unknown, start: number, end: number): value is [number, number] => Array.isArray(value) && value.length === 2 && value.every(Number.isSafeInteger) && value[0] >= start && value[0] < value[1] && value[1] <= end;
-    const disjoint = <T>(spans: T[], range: (value: T) => [number, number]): T[] => {
-      let end = 0;
-      return spans.sort((a, b) => range(a)[0] - range(b)[0]).filter(value => {
-        const next = range(value);
-        if (next[0] < end) return false;
-        end = next[1]; return true;
-      });
-    };
-    const annotations = disjoint(decoded.annotations.flatMap((value): Annotation[] => {
-      if (!isRecord(value) || value.type !== 'question' || !span(value.range, 0, length)) return [];
-      const range = value.range;
-      switch (value.kind) {
-        case 'choice':
-          if (!Array.isArray(value.options)) return [];
-          return [{ type: 'question', kind: value.kind, range, options: disjoint(value.options.filter((option): option is [number, number] => span(option, range[0], range[1])), option => option) }];
-        case 'yes_no': case 'open': return [{ type: 'question', kind: value.kind, range }];
-        default: return [];
-      }
-    }), value => value.range);
-    if (!annotations.length) return;
-    const added: Item = { kind: 'annotations', seq: items.length, revision: 0, at, final: true, reply: { seq: item.seq, block }, annotations };
-    items.push(added);
-    if (notify) publish(added);
-    if (notify) flush();
-  };
-  type Saved = { type: 'annotation'; at: number; entry: SessionEntry } | { type: 'message'; message: AgentMessage } | { type: 'post'; at: number; call: string; message: string };
-  const saved = (entry: SessionEntry): Saved[] => {
-    if (entry.type === 'custom') {
-      const decoded = decodeAnnotation(entry), record = bound && messageTopicEntry(entry);
-      if (record?.type === 'post' && record.message !== undefined) return [{ type: 'post', at: record.at, call: record.call, message: record.message }];
-      return decoded ? [{ type: 'annotation', at: decoded.at, entry }] : [];
+  const entry = (entry: StoredEntry, live?: AgentMessage): Item[] => {
+    flush();
+    if (entry.type === 'message' && entry.message.role === 'toolResult') {
+      const { toolCallId, content, isError, details, timestamp } = entry.message, found = tools.get(toolCallId);
+      if (found && found.block.state.type !== 'done') { pendingTools.set(toolCallId, { type: 'done', content, error: isError, details, at: timestamp }); flush(); }
+      return [];
     }
-    return sessionEntryToContextMessages(entry).map(message => ({ type: 'message', message }));
-  };
-  const recordSavedResult = (message: AgentMessage) => {
-    if (history && message.role === 'toolResult' && !message.isError && (message.toolName === 'message_agent' || message.toolName === 'spawn_agent')) savedPeerCalls.add(message.toolCallId);
-  };
-  const applySavedMessage = (message: AgentMessage, phase: 'end' | 'branch', send?: { id: string; text: string }) => {
-    recordSavedResult(message);
-    applyMessage(message, phase, undefined, [], send);
-  };
-  const savedPost = (call: string, text: string): boolean => {
-    const stored = bound && postMessage(bound, call);
-    if (!stored || tools.has(call) || posts.has(call)) return false;
-    post(call, stored.topic, text, stored.at);
-    return true;
-  };
-  const appendEntry = (entry: SessionEntry, send?: { id: string; text: string }): Item[] => {
-    const start = items.length;
-    for (const value of saved(entry)) {
-      if (value.type === 'annotation') annotation(value.entry);
-      else if (value.type === 'post') { if (savedPost(value.call, value.message)) flush(); }
-      else applySavedMessage(value.message, 'end', send);
+    if (entry.type === 'custom' && isRecord(entry.data) && typeof entry.data.call === 'string' && typeof entry.data.message === 'string') {
+      const known = posts.get(entry.data.call), row = known?.row, topic = root ? parseTopicId(row?.topic) : undefined;
+      if (!known || !row || row.text !== Number(entry.id) || !topic) return [];
+      if (known.seq !== undefined) post(entry.data.call, topic, entry.data.message);
+      else if (row.shown) addRow(row, seq => itemFrom(seq, row, new Map([[Number(entry.id), entry]])));
+      flush();
+      return known.seq === undefined ? [] : [slots[known.seq].body ?? []].flat();
     }
-    return items.slice(start);
+    const id = Number(entry.id), row = waiting.get(id);
+    waiting.delete(id);
+    if (!row || seqs.has(rowKey(row))) return [];
+    const answer = live && ended.get(live);
+    if (answer) {
+      const slot = slots[answer.seq];
+      if (slot.body !== answer) return [];
+      Object.assign(slot, { row }); hot.add(answer.seq); remember(answer.seq, row);
+      publish(answer); flush();
+      return [];
+    }
+    const reply = replyOf(row), entries = new Map([[id, entry]]);
+    if (row.kind === 'annotations') {
+      if (reply && !(root && reply.row.kind === 'assistant')) dirty.add(push({ fact: factOfRow(row, root, reply.seq), revision: 0, row }));
+      flush();
+      return [];
+    }
+    const running = row.kind === 'summary' ? runningCompaction() : undefined;
+    if (!running) {
+      const item = addRow(row, seq => itemFrom(seq, row, entries, undefined, true));
+      flush();
+      return [item];
+    }
+    if (slots.slice(running.seq + 1).some(slot => slot.row)) {
+      const { seq, at } = running, slot = slots[seq], body = emptyItem({ seq, revision: slot.revision, at }, final);
+      slots[seq] = { body, fact: factOfItem(body, undefined), revision: slot.revision };
+      dirty.add(seq);
+      const item = addRow(row, seq => itemFrom(seq, row, entries));
+      flush();
+      return [item];
+    }
+    const { seq, sendId } = running, saved = { ...row, ...(sendId !== undefined && { sendId }) };
+    slots[seq] = { fact: factOfRow(saved, root), revision: slots[seq].revision, row: saved };
+    remember(seq, saved);
+    const item = itemFrom(seq, saved, entries);
+    warm(seq, item); publish(item); flush();
+    return [item];
   };
-  const rebuild = (branch: readonly SessionEntry[], nextSession?: string): void => {
-    const notices = session.type === 'unbound' || session.id === nextSession ? items.filter(item => item.kind === 'notify' || item.kind === 'command').sort((a, b) => a.at - b.at) : [];
-    session = { type: 'bound', id: nextSession };
-    images.clear(); rmSync(imageDir, { recursive: true, force: true }); mkdirSync(imageDir, { mode: 0o700 });
-    epoch = mintId();
-    if (bound) watchTopics(bound);
-    bound = topics?.(); history = bound && newHistory(bound, historyMetrics); rebuilding = true;
-    items = [];
-    inputs.clear(); userIndices.clear(); deliveryIndices.clear(); bashRows.clear(); ordinal.clear();
-    ranges.clear(); heads.clear(); heldWork.clear(); blocked.clear();
-    assistant = undefined; idle = true;
-    sent.clear();
-    dirty.clear();
-    pending.clear(); pendingTimes.length = 0;
-    pendingTools.clear(); savedPeerCalls.clear();
-    tools.clear(); posts.clear(); postStarts.clear(); completedCalls.clear();
-    try {
-      const events = branch.flatMap(saved);
-      const replayMessages = events.filter(event => event.type === 'message' || event.type === 'post');
-      replayCalls = new Set(replayMessages.flatMap(event => event.type === 'message' && event.message.role === 'toolResult' && !event.message.isError ? [event.message.toolCallId] : []));
-      const extra = [
-        ...notices.map(notice => ({ type: 'notice' as const, at: notice.at, notice })),
-        ...events.filter(event => event.type === 'annotation'),
-      ].sort((a, b) => a.at - b.at);
-      let next = 0;
-      const replay = replayMessages.flatMap((event): (typeof event | (typeof extra)[number])[] => {
-        const start = next, at = event.type === 'post' ? event.at : event.message.timestamp;
-        while (next < extra.length && extra[next].at < at) next++;
-        return [...extra.slice(start, next), event];
-      });
-      replay.push(...extra.slice(next));
-      for (const event of replay) {
-        switch (event.type) {
-          case 'message': {
-            applySavedMessage(event.message, 'branch');
-            break;
-          }
-          case 'post': savedPost(event.call, event.message); break;
-          case 'notice': items.push({ ...event.notice, seq: items.length, revision: 0 }); break;
-          case 'annotation': annotation(event.entry, false); break;
+  const moveWindow = (scope: Extract<RowScope, { type: 'topic' }>, seq: number, range?: { from: number; end: number }) => {
+    const from = range?.from ?? history?.countedNear(scope.topic, seq, -1), end = range?.end ?? history?.countedNear(scope.topic, seq, 2);
+    if (from === undefined || end === undefined) return;
+    const rows = rowWindow(scope, from, end, false);
+    settle();
+    return { from, end, rows };
+  };
+  const prepareMove = (seq: number): Promise<void> => whole(() => {
+    const topic = topicOf(seq);
+    const range = stage && topic && seq < stage.floor ? moveWindow({ type: 'topic', topic }, seq) : undefined;
+    if (range) moving.set(seq, range.rows.items.map(item => item.seq));
+  });
+  const planMove = (seq: number, target: TopicId) => {
+    const active = stage, from = topicOf(seq), to = resolve(target), moved = from && from !== to ? { from, to, seq } : undefined;
+    const scope = moved && active && seq < active.floor ? { type: 'topic' as const, topic: moved.from } : undefined;
+    const affected = new Set(scope ? history?.segmentTopics(seq) : []);
+    const old = scope && active ? attempt(() => { const range = moveWindow(scope, seq); return range && { range, list: active.historyList(scope, range.rows) }; }) : undefined;
+    return () => {
+      flush();
+      if (scope && active && stage === active) {
+        active.reopen({ type: 'topic', topic: target });
+        for (const id of history?.segmentTopics(seq) ?? []) affected.add(id);
+        for (const id of affected) if (id !== from && id !== target) active.reopen({ type: 'topic', topic: id });
+        const before = old && !old.missing ? old.value : undefined, after = before && attempt(() => moveWindow(scope, seq, before.range));
+        if (before && after && !after.missing && after.value) {
+          const result = active.correct(before.list, after.value.rows);
+          if (rowMoves && result) rowMoves[result]++;
+        } else {
+          active.reopen(scope);
+          if (rowMoves) rowMoves.reopened++;
         }
       }
-    } finally {
-      flush(false);
-      replayCalls = undefined;
-      for (const item of items) if (item.kind === "assistant") notRun(item);
-      history?.build(classify, items.length); rebuilding = false; activityBefore.clear();
-      seal(new Set(items.map(item => item.seq)), undefined, true);
-      if (bound) watchTopics(bound, foldChanged);
+      add({ kind: 'retopic', seq: slots.length, revision: 0, at: Date.now(), final: true, ranges: [[seq, seq]], topic: target });
+      flush(moved);
+      moving.delete(seq);
+    };
+  };
+  const postRows = (entry: number) => [...postCalls.get(entry) ?? []].flatMap(call => posts.get(call)?.row ?? []);
+  const rememberPost = (row: ItemRow, call: string) => {
+    postOf(call).row = row;
+    if (!row.part) return;
+    let calls = postCalls.get(row.entry);
+    if (!calls) postCalls.set(row.entry, calls = new Set());
+    calls.add(call);
+  };
+  const retarget = (row: ItemRow, call: string, topic: TopicId) => {
+    const tool = tools.get(call), owner = row.part ? seqs.get(rowKey({ entry: row.entry, part: 0 })) : undefined;
+    if (tool) {
+      const { item, block } = tool;
+      if (block.post?.type === 'topic' && block.post.topic === topic) return;
+      if (!sent.has(item.seq)) sent.set(item.seq, { ...item, topic: topicOf(item.seq), blocks: item.blocks.map(block => ({ ...block })) });
+      block.post = { type: 'topic', topic };
+      publish(item);
+    } else if (owner !== undefined && slots[owner].row) {
+      slots[owner].fact = factOfRow(slots[owner].row, root, undefined, postRows(row.entry));
+      dirty.add(owner);
     }
-    sent.clear();
-    unreadDirty = true;
-    updateUnread(false);
-    resetSubscribers();
+  };
+  const change = (items: readonly ItemRow[], fold: () => void): void => {
+    flush();
+    const known = items.flatMap(row => {
+      const seq = row.call === undefined ? seqs.get(rowKey(row)) : posts.get(row.call)?.seq;
+      return seq === undefined || row.kind === 'post' && !row.topic ? [] : [{ row, seq, topic: root ? parseTopicId(row.topic) : undefined }];
+    });
+    const moves = known.flatMap(({ row, seq, topic }) => topic && slots[seq].row && slots[seq].row.topic !== row.topic ? [planMove(seq, topic)] : []);
+    for (const row of items) if (row.call !== undefined) { rememberPost(row, row.call); unreadDirty = true; } else if (!seqs.has(rowKey(row))) waiting.set(row.entry, row);
+    const changed = new Set<number>();
+    for (const { row, seq, topic } of known) {
+      const slot = slots[seq], moved = slot.fact.topic !== topic;
+      Object.assign(slot, { row });
+      if (row.cut && slot.body?.kind === 'assistant' && slot.body.blocks.length) { slot.body = itemFrom(seq, row, new Map()); dirty.add(seq); }
+      if (slot.body) hot.add(seq);
+      slot.fact = slot.body?.kind === 'assistant' ? factOfItem(slot.body, topic, row) : factOfRow(row, root, slot.fact.reply, row.kind === 'assistant' ? postRows(row.entry) : []);
+      changed.add(seq);
+      if (row.kind === 'post') remember(seq, row);
+      if (moved && (row.kind === 'agent' || row.kind === 'post' && !tools.has(row.call ?? ''))) dirty.add(seq);
+    }
+    for (const row of items) { const topic = parseTopicId(row.topic); if (row.call !== undefined && topic) retarget(row, row.call, topic); }
+    changing = true;
+    try { fold(); } finally { changing = false; }
+    history?.update(changed, classify, slots.length, activityBefore);
+    refreshThreads();
+    for (const move of moves) move();
+    flush();
+  };
+  const openTurn = (): { from: number; since: number } | undefined => {
+    for (let seq = slots.length - 1; seq >= 0; seq--) {
+      const { fact: { kind, at, call, role }, row } = slots[seq];
+      // An input has the time when it was sent, and it can wait behind the work above it.
+      if (role.type === 'input') return { from: seq, since: slots.slice(0, seq).reduce((since, { fact, row }) => Math.max(since, fact.at, row?.end ?? 0), at) };
+      if (kind === 'assistant' && call === undefined && role.type === 'work' && role.terminal && !row?.aborted) return;
+    }
+  };
+  const install = (rows: readonly ItemRow[], same: boolean) => {
+    const old = same ? slots.flatMap(slot => slot.row || slot.fact.kind === 'retopic' ? [] : [slot]) : [], running = same ? new Map(tools) : new Map<string, never>();
+    const stored = new Set(rows.flatMap(row => row.call !== undefined && row.topic ? [row.call] : []));
+    const added = new Set(rows.flatMap(row => row.kind === 'assistant' && !seqs.has(rowKey(row)) ? [row.at] : []));
+    const live = old.filter(({ body, fact }) => body.kind === 'command' ? !fact.final
+      : body.kind === 'assistant' && (body.post ? !fact.final && !stored.has(body.post.call) : body.lifecycle === 'streaming' || body.blocks.length > 0 && !added.has(body.at)));
+    const notices = old.filter(({ fact }) => fact.kind === 'notify' || fact.kind === 'command' && fact.final).sort((a, b) => a.fact.at - b.fact.at);
+    const begun = same ? [...posts].filter(([, { started }]) => started !== undefined) : [];
+    if (!same) { images.clear(); rmSync(imageDir, { recursive: true, force: true }); mkdirSync(imageDir, { mode: 0o700 }); streaming = undefined; pendingTools.clear(); }
+    epoch = mintId(); closeStage();
+    if (bound) watchTopics(bound);
+    bound = topics?.(); history = bound && newHistory(bound, historyMetrics);
+    slots = []; runCount = 0;
+    seqs.clear(); posts.clear(); postCalls.clear(); waiting.clear(); hot.clear(); moving.clear(); tools.clear(); dirty.clear(); sent.clear(); ranges.clear(); heads.clear();
+    for (const [call, { started, complete }] of begun) posts.set(call, { started, complete });
+    for (const row of rows) if (row.call !== undefined) rememberPost(row, row.call);
+    let next = 0;
+    const keep = ({ body, fact }: Slot & { row?: undefined }) => {
+      body.seq = slots.length; body.revision = 0;
+      if (body.kind === 'assistant') for (const block of body.blocks) if (block.type === 'tool') tools.set(block.id, { item: body, block });
+      if (body.kind === 'assistant' && body.post) postOf(body.post.call).seq = body.seq;
+      push({ body, revision: 0, fact: factOfItem(body, fact.topic) });
+    };
+    for (const row of rows) {
+      while (next < notices.length && notices[next].fact.at < row.at) keep(notices[next++]);
+      const reply = replyOf(row);
+      if (row.kind === 'post' ? !row.shown : row.kind === 'annotations' && (!reply || root && reply.row.kind === 'assistant')) continue;
+      push({ row, revision: 0, fact: factOfRow(row, root, reply?.seq, row.kind === 'assistant' ? postRows(row.entry) : []) });
+    }
+    for (const slot of [...notices.slice(next), ...live]) keep(slot);
+    for (const item of pending.keys()) if (slots[item.seq]?.body !== item) pending.delete(item);
+    history?.build(classify, slots.length); activityBefore.clear();
+    if (currentState?.turn) {
+      const { turn, ...rest } = currentState;
+      currentState = same ? Object.assign(rest, { turn: { ...turn, from: openTurn()?.from ?? slots.length } }) : rest;
+    }
+    if (bound) watchTopics(bound, foldChanged);
+    return running;
+  };
+  const show = () => complete(() => { if (rowSubscribers.size) openStage(); else firstWindow(); });
+  const loadSession = async (store: Store, rows: readonly ItemRow[], id: string): Promise<void> => {
+    const running = install(rows, !source || source.id === id), own = source = { store, id };
+    const turn = () => span(openTurn()?.from ?? slots.length, slots.length);
+    const opening = loading = complete(() => { if (source === own) for (const seq of turn()) body(seq); }).then(() => {
+      if (source !== own) return;
+      for (const seq of turn()) {
+        const slot = slots[seq], item = slot.body;
+        if (item?.kind !== 'assistant') continue;
+        for (const block of item.blocks) if (block.type === 'tool' && (block.state.type === 'pending' || block.state.type === 'not_run')) {
+          const before = running.get(block.id)?.block;
+          if (before && before.state.type !== 'pending') Object.assign(block, before);
+        }
+        slot.fact = factOfItem(item, slot.fact.topic, slot.row);
+      }
+      history?.update(new Set(turn()), classify, slots.length, activityBefore);
+      sealAll();
+    }).finally(() => { if (loading === opening) loading = undefined; });
+    await opening;
+    if (source === own) await show();
+  };
+  const clear = (): void => {
+    source = loading = undefined;
+    install([], false); sealAll();
+    void show().catch(report);
   };
 
-  const message: (message: AgentMessage, phase: "start" | "update" | "end", ended?: number, attachments?: Attachment[], send?: { id: string; text: string }) => Item | undefined = applyMessage;
   const textTime = (index: number, edge: "started" | "ended", at: number): void => {
-    if (assistant !== undefined) { pendingTimes.push({ seq: assistant, index, edge, at }); schedule(); }
+    if (streaming) { pendingTimes.push({ item: streaming, index, edge, at }); schedule(); }
   };
-  const append = (value: { kind: 'notify'; sendId?: string; topic?: TopicId; level: NotifyLevel; text: Text } | { kind: 'command'; sendId?: string; topic?: TopicId; result: CommandResult } | Pick<Extract<Item, { kind: 'retopic' }>, 'kind' | 'ranges' | 'topic'>,
-    beforeItem?: () => void, moved?: MovedTurn): void => {
+  type Notice = { sendId?: string; at: number } & ({ kind: 'notify'; level: NotifyLevel; text: Text } | { kind: 'command'; result: CommandResult });
+  const append = (value: Notice, topic?: TopicId): void => {
     flush();
-    beforeItem?.();
-    const item: Item = { seq: items.length, revision: 0, at: Date.now(), final: !(value.kind === 'command' && value.result.type === 'compaction' && value.result.state.type === 'running'), ...value };
-    items.push(item); publish(item); flush(true, moved);
+    add({ seq: slots.length, revision: 0, final: !(value.kind === 'command' && value.result.type === 'compaction' && value.result.state.type === 'running'), ...(topic && { topic }), ...value }, topic);
+    flush();
   };
-  const notify = (text: string, level: NotifyLevel, topic?: TopicId, sendId?: string): void => append({ kind: 'notify', ...(sendId ? { sendId } : {}), ...(topic ? { topic } : {}), level, text: cap(text, MAX_WEBVIEW_RESULT_BYTES) });
+  const notify = (text: string, level: NotifyLevel, topic?: TopicId, sendId?: string): void => append({ kind: 'notify', at: Date.now(), ...(sendId ? { sendId } : {}), level, text: capText(text) }, topic);
+  const runningCompaction = () => {
+    for (let seq = slots.length - 1; seq >= 0; seq--) {
+      const item = slots[seq].body;
+      if (item?.kind === 'command' && item.result.type === 'compaction' && item.result.state.type === 'running') return item;
+    }
+  };
+  const command = (result: CommandResult, topic?: TopicId, sendId?: string): void => {
+    flush();
+    const current = result.type === 'compaction' ? runningCompaction() : undefined;
+    if (current) { current.result = result; current.final = result.type !== 'compaction' || result.state.type !== 'running'; publish(current); flush(); }
+    else append({ kind: 'command', at: Date.now(), result, ...(sendId ? { sendId } : {}) }, topic);
+  };
   const state = (record: State): void => {
     const settled = currentState?.turn && !record.turn;
     currentState = { ...record, type: 'state' }; broadcast(currentState);
@@ -861,7 +845,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const toolRunning = (id: string, at: number): void => {
     flush();
     const found = tools.get(id);
-    if (found) { found.block.started = at; found.block.state = { type: "running" }; publish(found.item); flush(); }
+    if (found) { const block = answering(found); block.started = at; block.state = { type: "running" }; publish(found.item); flush(); }
   };
   const toolPartial = (id: string, content: Content): void => {
     pendingTools.set(id, { type: "running", content }); schedule();
@@ -870,6 +854,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     pendingTools.set(id, { type: "done", content, error, at, durationMs, structuredContent, details }); flush();
   };
   const close = (): void => {
+    source = undefined;
     if (bound) watchTopics(bound);
     if (flushTimer) clearTimeout(flushTimer);
     flushTimer = null;
@@ -878,212 +863,231 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   };
   const openEvents = (subscriber: Subscriber, view: string): void => {
     flush();
-    if (currentState) body(subscriber, JSON.stringify(currentState), 'live');
-    body(subscriber, unreadRecords(), 'live');
+    if (currentState) write(subscriber, JSON.stringify(currentState), 'live');
+    write(subscriber, unreadRecords(), 'live');
     if (!subscriber.closed) follow(subscribers, subscriber, view);
   };
-  const openRows = (subscriber: Subscriber, view: string, cursor?: RowCursor): void => {
+  const openRows = (subscriber: Subscriber, view: string, cursor?: RowCursor): Promise<void> => {
     if (counters) counters.opens++;
-    flush();
-    if (currentState) body(subscriber, JSON.stringify(currentState), 'live');
-    if (subscriber.closed) return;
-    const existing = stage, active = ensureRows();
-    if (existing && cursor?.epoch === active.epoch && cursor.version === active.version) {
-      if (counters) counters.cursors++;
-      body(subscriber, [...unreadRecords(), JSON.stringify({ type: 'resume', epoch: active.epoch, version: active.version })], 'reset');
-    } else {
-      if (counters) counters.resets++;
-      body(subscriber, [...unreadRecords(), JSON.stringify(active.reset())], 'reset');
-    }
-    if (!subscriber.closed) follow(rowSubscribers, subscriber, view, () => {
-      lastRowVersion = active.version;
-      stage = undefined;
+    return whole(() => {
+      flush();
+      if (subscriber.closed) return;
+      const resumable = stage && cursor?.epoch === stage.epoch && cursor.version === stage.version, active = openStage();
+      if (currentState) write(subscriber, JSON.stringify(currentState), 'live');
+      if (subscriber.closed) return;
+      if (counters) counters[resumable ? 'cursors' : 'resets']++;
+      write(subscriber, [...unreadRecords(), JSON.stringify(resumable ? { type: 'resume', epoch: active.epoch, version: active.version } : active.reset())], 'reset');
+      if (!subscriber.closed) follow(rowSubscribers, subscriber, view, closeStage);
     });
   };
-  const historyEntries = (selection?: string) => {
+  const historyEntries = (selection?: string) => whole(() => {
     const scope = parseRootSelection(selection);
-    if (topics ? !scope : selection !== undefined) throw new Error('The history scope is invalid');
-    const topic = scope?.type === 'topic' && bound ? resolveTopic(bound, scope.topic) : undefined;
+    if (root ? !scope : selection !== undefined) throw new Error('The history scope is invalid');
+    const topic = scope?.type === 'topic' ? resolve(scope.topic) : undefined;
     const entries: string[] = [];
-    for (let index = items.length - 1; index >= 0 && entries.length < 100; index--) {
-      const item = items[index];
-      if (item.kind !== 'user' && item.kind !== 'bash' || topic !== undefined && itemTopic(item) !== topic) continue;
-      const text = (item.kind === 'user' ? item.text : (item.excludeFromContext ? '!!' : '!') + item.command).trim();
+    for (let seq = slots.length - 1, unread = 0; seq >= 0 && entries.length + unread < 100; seq--) {
+      const { kind } = slots[seq].fact;
+      if (kind !== 'user' && kind !== 'bash' || topic !== undefined && topicOf(seq) !== topic) continue;
+      const item = body(seq);
+      if (!item) unread++;
+      const text = item?.kind === 'user' ? item.text.trim() : item?.kind === 'bash' ? ((item.excludeFromContext ? '!!' : '!') + item.command).trim() : '';
       if (text && entries.at(-1) !== text) entries.push(text);
     }
     return { entries };
-  };
-  const rowWindow = (scope: RowScope, from: number, end: number, more: boolean, selection = { until: from, seqs: new Set<number>() }) => {
+  });
+  function rowWindow(scope: RowScope, from: number, end: number, more: boolean, selection = { until: from, seqs: new Set<number>() }) {
     const start = selection.until;
     const selected = history && scope.type === 'topic'
       ? [...history.between(scope.topic, start, end), ...history.inputs(start, end)]
-      : items.slice(start, end).map(item => item.seq);
+      : span(start, Math.min(end, slots.length));
     for (const seq of selected) selection.seqs.add(seq);
     selection.until = end;
     const rows = published(selection.seqs);
     return { items: rows, from, more, filing: history?.filing(rows.map(item => item.seq)) };
-  };
+  }
   const pageUpper = (scope: RowScope, before: number, count: number): number => {
-    if (history && scope.type === 'topic') return history.countedNear(scope.topic, before, count) ?? items.length;
-    for (let seq = before + 1; seq < items.length; seq++) if (countedMessage(items[seq]) && --count === 0) return seq;
-    return items.length;
+    if (history && scope.type === 'topic') return history.countedNear(scope.topic, before, count) ?? slots.length;
+    for (let seq = before + 1; seq < slots.length; seq++) if (slots[seq].fact.counted && --count === 0) return seq;
+    return slots.length;
   };
+  const noFeed = () => refuse('The row feed is not open', { kind: 'stale' });
   const rowsPage = (scope: RowScope, before: number) => {
-    flush();
-    const selection = scope?.type === 'topic' ? parseRootSelection(scope.topic) : undefined;
-    if (!Number.isSafeInteger(before) || before < 0 || (topics ? selection?.type !== 'topic' : scope?.type !== 'agent'))
-      throw Error('The history scope is invalid');
-    if (!stage || !rowSubscribers.size) throw refuse('The row feed is not open', { kind: 'stale' });
-    const covered = history && selection?.type === 'topic' ? history.coverage(head(before), selection.topic, MAX_WEBVIEW_WINDOW_MESSAGES) : window(before);
-    covered.from = head(covered.from);
-    const selected = { until: covered.from, seqs: new Set<number>() };
-    for (let count = 2;; count *= 2) {
-      const upper = pageUpper(scope, before, count), b = rowWindow(scope, covered.from, upper, covered.more, selected);
-      const { answer, common } = stage.page(scope, before, b);
-      if (common || upper === items.length) return { epoch, ...answer };
-    }
+    const asked = epoch;
+    return whole(() => {
+      flush();
+      const selection = scope?.type === 'topic' ? parseRootSelection(scope.topic) : undefined;
+      if (!Number.isSafeInteger(before) || before < 0 || (root ? selection?.type !== 'topic' : scope?.type !== 'agent'))
+        throw Error('The history scope is invalid');
+      if (!stage || !rowSubscribers.size || epoch !== asked) throw noFeed();
+      const covered = history && selection?.type === 'topic' ? history.coverage(head(before), selection.topic, WINDOW_MESSAGES) : window(before);
+      const from = head(covered.from), selected = { until: from, seqs: new Set<number>() };
+      for (let count = 2;; count *= 2) {
+        const upper = pageUpper(scope, before, count), b = rowWindow(scope, from, upper, covered.more, selected);
+        settle();
+        const { answer, common } = stage.page(scope, before, b);
+        if (common || upper === slots.length) return { epoch, ...answer };
+      }
+    });
   };
   const workDetails = (scope: RowWorkScope, keys: readonly string[]) => {
     flush();
     return stage?.workDetails(scope, keys);
   };
   const rowsTop = (scope: RowScope) => {
-    flush();
-    const active = stage, before = active?.ownedFrom(scope);
-    if (!active || before === undefined) throw refuse('The row feed is not open', { kind: 'stale' });
-    const ownUpper = pageUpper(scope, before, 2);
-    const upper = ownUpper < items.length ? ownUpper : history?.nextInput(before) ?? items.length;
-    const first = scope.type === 'topic' ? history?.firstVisible(scope.topic, before) : items.length && before ? 0 : undefined;
-    if (first === undefined) return { type: 'top' as const, epoch, version: active.version, change: { scope, from: before, to: before, rows: [] } };
-    for (let count = 1;; count *= 2) {
-      let from = first;
-      if (history && scope.type === 'topic') from = history.countedNear(scope.topic, before, -count) ?? first;
-      else for (let seq = Math.min(before, items.length) - 1, remaining = count; seq >= 0; seq--) {
-        if (countedMessage(items[seq]) && --remaining === 0) { from = seq; break; }
+    const asked = epoch;
+    return whole(() => {
+      flush();
+      const active = stage, before = active?.ownedFrom(scope);
+      if (!active || before === undefined || epoch !== asked) throw noFeed();
+      const ownUpper = pageUpper(scope, before, 2);
+      const upper = ownUpper < slots.length ? ownUpper : history?.nextInput(before) ?? slots.length;
+      const first = scope.type === 'topic' ? history?.firstVisible(scope.topic, before) : slots.length && before ? 0 : undefined;
+      if (first === undefined) return { type: 'top' as const, epoch, version: active.version, change: { scope, from: before, to: before, rows: [] } };
+      for (let count = 1;; count *= 2) {
+        let from = first;
+        if (history && scope.type === 'topic') from = history.countedNear(scope.topic, before, -count) ?? first;
+        else for (let seq = Math.min(before, slots.length) - 1, remaining = count; seq >= 0; seq--) {
+          if (slots[seq].fact.counted && --remaining === 0) { from = seq; break; }
+        }
+        const rows = rowWindow(scope, from, upper, false);
+        settle();
+        const answer = active.top(scope, rows, before, from === first);
+        if (answer) return answer;
       }
-      const answer = active.top(scope, rowWindow(scope, from, upper, false), before, from === first);
-      if (answer) return answer;
-    }
+    });
   };
   const imageFile = (id: string, key: { epoch: string; revision: number }): Promise<File> => {
     const image = images.get(id);
     if (!image || key.epoch !== epoch || key.revision !== image.ref.revision) throw Error('Image is not available');
     return fileBlob(image.path, image.ref.id + '.' + (imageExtensions[image.ref.mimeType] ?? 'bin'));
   };
-  const itemFile = (seq: number, index: number): string | undefined => {
-    const item = items[seq];
+  const itemFile = (seq: number, index: number): Promise<string | undefined> => whole(() => {
+    const item = body(seq);
     if (item?.kind === 'assistant') return pathArg(item.blocks[index]);
     if (item?.kind === 'command' && item.result.type === 'export' && index === 0) return item.result.path;
-  };
-  const command = (result: CommandResult, topic?: TopicId, sendId?: string): void => {
-    flush();
-    const current = result.type === 'compaction' ? items.findLast(item => item.kind === 'command' && item.result.type === 'compaction' && item.result.state.type === 'running') : undefined;
-    if (current?.kind === 'command') { current.result = result; current.final = result.type !== 'compaction' || result.state.type !== 'running'; publish(current); flush(); }
-    else append({ kind: 'command', result, ...(sendId ? { sendId } : {}), ...(topic ? { topic } : {}) });
-  };
-  const attachmentPath = (seq: number, index: number): string | undefined => {
-    const item = items[seq];
-    const file = item?.kind === 'user' ? item.attachments[index] : undefined;
+  });
+  const attachmentPath = (seq: number, index: number): Promise<string | undefined> => whole(() => {
+    const item = body(seq), file = item?.kind === 'user' ? item.attachments[index] : undefined;
     return file?.kind === 'file' ? file.path : undefined;
-  };
-  const iterateRuns = (asked: string, refs: readonly Ref[]) => {
-    flush();
-    if (asked !== epoch) return { type: 'stale' as const };
-    const groups: { ref: Ref; items: Iterable<FullItem>; current(): boolean }[] = [];
-    for (const ref of refs) {
-      const range = ranges.get(ref.seq);
-      if (!range) {
-        const item = items[ref.seq], address = finalItemRef(item);
-        if (!address || head(ref.seq) !== ref.seq || ref.part !== undefined) return { type: 'invalid' as const };
-        if (ref.revision !== address.revision) return { type: 'stale' as const };
-        groups.push({ ref, items: [wireItem(item)], current: () => asked === epoch && head(ref.seq) === ref.seq
-          && items[ref.seq]?.revision === address.revision });
-        continue;
-      }
-      if (range.revision !== ref.revision) return { type: 'stale' as const };
-      const current = () => asked === epoch && ranges.get(ref.seq) === range;
-      if (range.kind === 'work' && range.role === 'mixed') {
-        const part = ref.part, index = range.parts.findIndex(entry => entry.type === 'work' && entry.index === part), row = items[ref.seq];
-        if (part === undefined || index < 0 || row.kind !== 'assistant') return { type: 'invalid' as const };
-        const end = range.parts[index + 1]?.index ?? row.blocks.length;
-        groups.push({ ref, current, items: { *[Symbol.iterator]() {
-          yield wireItem({ ...row, blocks: row.blocks.slice(part, end), error: end === row.blocks.length ? row.error : '' });
-        } } });
-      } else {
-        if (ref.part !== undefined) return { type: 'invalid' as const };
-        const end = range.kind === 'work' ? range.through : range.seq;
-        groups.push({ ref, current, items: { *[Symbol.iterator]() { for (let seq = range.seq; seq <= end; seq++) yield wireItem(items[seq]); } } });
-      }
-    }
-    return { type: 'details' as const, epoch, groups };
-  };
-  function* peerRows(peer: AgentRef) {
-    for (let seq = items.length - 1; seq >= 0; seq--) {
-      const item = items[seq];
-      if (item.kind === 'agent' && samePeer(item.from, peer)) yield { type: 'in' as const, topic: itemTopic(item), text: item.text.text };
-      if (item.kind !== 'assistant' || item.post) continue;
-      for (let index = item.blocks.length - 1; index >= 0; index--) {
-        const block = item.blocks[index];
-        if (block.type === 'tool' && savedPeerCalls.has(block.id) && block.agent?.outcome?.ok && samePeer(block.agent.to, peer)) {
-          yield { type: block.agent.call.tool, topic: history?.segmentTopics(seq)[0] ?? history?.segmentStartTopic(seq), text: block.agent.text.text };
-        }
+  });
+  async function* details(from: number, end: number, current: () => boolean): AsyncGenerator<FullItem> {
+    for (let start = from; start <= end; start += DETAIL_ITEMS) {
+      const part = span(start, Math.min(end + 1, start + DETAIL_ITEMS)), cold = await fetch(part);
+      for (const seq of part) {
+        if (!current()) return;
+        const item = slots[seq].body ?? cold.get(seq);
+        if (item) yield wireItem(seq, item);
       }
     }
   }
+  const iterateRuns = (asked: string, refs: readonly Ref[]) => whole(() => {
+    flush();
+    if (asked !== epoch) return { type: 'stale' as const };
+    const groups: { ref: Ref; items: AsyncIterable<FullItem>; current(): boolean }[] = [];
+    for (const ref of refs) {
+      const slot = slots[ref.seq], range = ranges.get(ref.seq);
+      if (!slot || head(ref.seq) !== ref.seq) return { type: 'invalid' as const };
+      const current = () => asked === epoch && slots[ref.seq].revision === ref.revision && head(ref.seq) === ref.seq && ranges.has(ref.seq) === !!range;
+      if (range?.kind === 'work' && ref.part === undefined) {
+        if (!current()) return { type: 'stale' as const };
+        groups.push({ ref, current, items: details(ref.seq, range.through, current) });
+        continue;
+      }
+      const item = body(ref.seq);
+      if (!item) continue;
+      const wire = wireOf(ref.seq), part = ref.part;
+      if (range && wire?.kind === 'work' && wire.role === 'mixed') {
+        const index = wire.parts.findIndex(entry => entry.type === 'work' && entry.index === part);
+        if (slot.revision !== ref.revision) return { type: 'stale' as const };
+        if (part === undefined || index < 0 || item.kind !== 'assistant') return { type: 'invalid' as const };
+        const end = wire.parts[index + 1]?.index ?? item.blocks.length;
+        groups.push({ ref, current, items: { async *[Symbol.asyncIterator]() {
+          yield wireItem(ref.seq, { ...item, blocks: item.blocks.slice(part, end), error: end === item.blocks.length ? item.error : '' });
+        } } });
+        continue;
+      }
+      if (part !== undefined || !finalItemRef(item)) return { type: 'invalid' as const };
+      if (!current()) return { type: 'stale' as const };
+      groups.push({ ref, current, items: details(ref.seq, ref.seq, current) });
+    }
+    return { type: 'details' as const, epoch, groups };
+  });
+  async function* newestMessages(): AsyncGenerator<Item> {
+    const asked = epoch;
+    for (let seq = slots.length - 1; seq >= 0 && asked === epoch; seq--) {
+      const { counted } = slots[seq].fact;
+      if (!counted) continue;
+      const item = slots[seq].body ?? (await fetch([seq])).get(seq);
+      if (item && asked === epoch) yield item;
+    }
+  }
   return {
-    iterateRuns, filing: (seqs: Iterable<number>) => history?.filing(seqs), items: (): readonly Item[] => items,
+    load: loadSession, clear, change, entry, message, prepareMove, openTurn,
+    items: (): readonly Fact[] => slots.map(slot => slot.fact), newestMessages,
+    iterateRuns, filing: (seqs: Iterable<number>) => history?.filing(seqs),
     turnTopicIds,
-    turnTopics(): { topic: TopicId; text: string }[] {
+    turnTopics: () => whole((): { topic: TopicId; text: string }[] => {
       flush();
       const hints = new Map(turnTopicIds().map(topic => [topic, '']));
-      const missing = new Set(hints.keys());
-      for (let seq = items.length - 1; seq >= 0 && missing.size; seq--) {
-        const item = items[seq], topic = itemTopic(item);
-        if (topic && missing.has(topic)) {
-          let text: string | undefined;
-          switch (item.kind) {
-            case 'user': case 'notice': text = item.text; break;
-            case 'agent': text = item.text.text; break;
-            case 'job': text = item.job.command; break;
-            case 'assistant': if (item.post) text = assistantText(item); break;
+      const open = new Set(hints.keys());
+      for (let seq = slots.length - 1; seq >= 0 && open.size; seq--) {
+        const { kind, call, role } = slots[seq].fact, topic = topicOf(seq);
+        if (topic && open.has(topic) && (kind === 'user' || kind === 'notice' || kind === 'agent' || kind === 'job' || call !== undefined)) {
+          const item = body(seq);
+          open.delete(topic);
+          switch (item?.kind) {
+            case 'user': case 'notice': hints.set(topic, item.text); break;
+            case 'agent': hints.set(topic, item.text.text); break;
+            case 'job': hints.set(topic, item.job.command); break;
+            case 'assistant': hints.set(topic, assistantText(item)); break;
           }
-          if (text !== undefined) { hints.set(topic, text); missing.delete(topic); }
         }
-        if (isInput({ ...item, topic })) break;
+        if (role.type === 'input') break;
       }
       return [...hints].map(([topic, text]) => ({ topic, text }));
-    },
+    }),
     get epoch() { return epoch; },
-    userIndex(at: number) { return userIndices.get(at) ?? 0; },
-    deliveryIndex(at: number) { return deliveryIndices.get(at) ?? 0; },
-    messageAt,
-    inputSeq(key: MessageKey): number | undefined { return inputs.get(messageKey(key)); },
-    lastPeerTopic(peer: AgentRef): TopicId | undefined {
-      flush();
-      for (const row of peerRows(peer)) if (row.type !== 'in') return row.topic;
+    messageAt(seq: number): (MessageKey & { at: number; topic?: TopicId }) | undefined {
+      const slot = slots[seq], topic = topicOf(seq);
+      if (!slot) return;
+      const { fact: { kind, at, call }, row } = slot;
+      if (call !== undefined) return { type: 'post', call, at, topic };
+      if (row && (kind === 'user' || topic && row.movable)) return { type: 'entry', entry: row.entry, at, topic };
     },
-    peerContext(peer: AgentRef) {
+    inputSeq: (key: MessageKey): number | undefined => key.type === 'post' ? posts.get(key.call)?.seq : seqs.get(rowKey({ entry: key.entry, part: 0 })),
+    lastPeerTopic(peer: AgentRef): TopicId | undefined {
+      for (let seq = slots.length - 1; seq >= 0; seq--)
+        if (slots[seq].fact.sent?.some(to => samePeer(to, peer))) return history?.segmentTopics(seq)[0] ?? history?.segmentStartTopic(seq);
+    },
+    peerContext: (peer: AgentRef) => whole(() => {
       const inbound: { topic: TopicId; text: string }[] = [], outbound: typeof inbound = [];
-      for (const row of peerRows(peer)) {
-        const list = row.type === 'in' ? inbound : row.type === 'message' ? outbound : undefined;
-        if (list && list.length < 5 && row.topic) list.push({ topic: row.topic, text: row.text });
-        if (inbound.length === 5 && outbound.length === 5) break;
+      for (let seq = slots.length - 1; seq >= 0 && (inbound.length < 5 || outbound.length < 5); seq--) {
+        const { peer: from, sent } = slots[seq].fact;
+        if (from && samePeer(from, peer) && inbound.length < 5) {
+          const topic = topicOf(seq), item = topic && body(seq);
+          if (topic) inbound.push({ topic, text: item?.kind === 'agent' ? item.text.text : '' });
+        }
+        if (outbound.length === 5 || !sent?.some(to => to.tool === 'message' && samePeer(to, peer))) continue;
+        const topic = history?.segmentTopics(seq)[0] ?? history?.segmentStartTopic(seq), item = topic && body(seq);
+        if (topic && item?.kind === 'assistant') for (const block of item.blocks.toReversed()) {
+          if (outbound.length < 5 && block.type === 'tool' && block.agent?.outcome?.ok && block.agent.call.tool === 'message' && samePeer(block.agent.to, peer)) outbound.push({ topic, text: block.agent.text.text });
+        }
       }
       return { inbound, outbound };
-    },
-    recentTopicMessages(topic: TopicId) {
+    }),
+    recentTopicMessages: (topic: TopicId) => whole(() => {
       const messages: { role: 'user' | 'agent'; text: string }[] = [];
+      let count = 0;
       for (const seq of history?.recentMessages(topic) ?? []) {
-        const row = items[seq];
-        if (row.kind === 'user') messages.push({ role: 'user', text: row.text });
-        if (row.kind === 'assistant') messages.push({ role: 'agent', text: assistantText(row) });
-        if (messages.length === 3) break;
+        const item = body(seq);
+        if (item?.kind === 'user') messages.push({ role: 'user', text: item.text });
+        if (item?.kind === 'assistant') messages.push({ role: 'agent', text: assistantText(item) });
+        if (++count === 3) break;
       }
       return messages.reverse();
-    },
-    post(call: string, topic: TopicId, text: string, at: number) { flush(); post(call, topic, text, at); flush(); },
-    completeToolCall(call: string) { completedCalls.add(call); flush(); },
-    postAt(call: string) { flush(); return posts.get(call)?.at ?? postStarts.get(call); },
+    }),
+    completeToolCall(call: string) { postOf(call).complete = true; flush(); },
+    postAt(call: string) { flush(); const known = posts.get(call); return known?.seq === undefined ? known?.started : slots[known.seq].fact.at; },
     newestPosts() {
       const newest = new Map<TopicId, number>();
       for (const { topic, at } of storedPosts()) newest.set(topic, Math.max(at, newest.get(topic) ?? 0));
@@ -1091,50 +1095,19 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     },
     firstUnreadAt(target: TopicId, seen: number): number | undefined {
       let first: number | undefined;
-      for (const { item, topic, at } of storedPosts()) {
-        if (topic === target && at > seen && (first === undefined || at < first) && countedMessage(item)) first = at;
-      }
+      for (const { seq, topic, at } of storedPosts()) if (topic === target && at > seen && (first === undefined || at < first) && slots[seq].fact.counted) first = at;
       return first;
     },
     unreadTopics: () => unreadRecord?.topics ?? [],
     seenChanged() { unreadDirty = true; flush(); },
-    topicActivity,
-    lastAssistantText(topic?: TopicId): string | undefined {
+    topicActivity: () => new Map(history?.maxima),
+    lastAssistantText: (topic?: TopicId) => whole((): string | undefined => {
       flush();
-      const target = bound && topic ? resolveTopic(bound, topic) : topic;
-      const item = items.findLast(row => row.kind === 'assistant' && countedMessage(row) && (!topics || target !== undefined && itemTopic(row) === target));
+      const target = topic && resolve(topic);
+      const seq = slots.findLastIndex(({ fact }, seq) => fact.kind === 'assistant' && fact.counted && (!root || target !== undefined && topicOf(seq) === target));
+      const item = seq < 0 ? undefined : body(seq);
       return item?.kind === 'assistant' ? assistantText(item) : undefined;
-    },
-    retopic(seq: number, topic: TopicId, move: () => void) {
-      flush();
-      const row = items[seq], tool = row?.kind === 'assistant' && row.post ? tools.get(row.post.call) : undefined;
-      const active = stage, source = row && itemTopic(row), to = bound ? resolveTopic(bound, topic) : topic;
-      const moved = source && source !== to ? { from: source, to, seq } : undefined;
-      const scope = moved && active && seq < active.floor ? { type: 'topic' as const, topic: moved.from } : undefined;
-      const affected = new Set(scope ? history?.segmentTopics(seq) : []);
-      const lo = scope ? history?.countedNear(scope.topic, seq, -1) : undefined;
-      const upper = scope ? history?.countedNear(scope.topic, seq, 2) : undefined;
-      const before = scope && lo !== undefined && upper !== undefined ? active?.historyList(scope, rowWindow(scope, lo, upper, false)) : undefined;
-      move();
-      if (tool) {
-        if (!sent.has(tool.item.seq)) sent.set(tool.item.seq, { ...tool.item, topic: itemTopic(tool.item), blocks: tool.item.blocks.map(block => ({ ...block })) });
-        tool.block.post = { type: 'topic', topic }; publish(tool.item);
-      }
-      if (row?.kind === 'agent' || row?.kind === 'assistant' && !tool) publish(row);
-      append({ kind: 'retopic', ranges: [[seq, seq]], topic }, () => {
-        if (!scope || !active || stage !== active) return;
-        active.reopen({ type: 'topic', topic });
-        for (const id of history?.segmentTopics(seq) ?? []) affected.add(id);
-        for (const id of affected) if (id !== source && id !== topic) active.reopen({ type: 'topic', topic: id });
-        if (!before || lo === undefined || upper === undefined) {
-          active.reopen(scope);
-          if (rowMoves) rowMoves.reopened++;
-          return;
-        }
-        const result = active.correct(before, rowWindow(scope, lo, upper, false));
-        if (rowMoves && result) rowMoves[result]++;
-      }, moved);
-    },
+    }),
     openEvents, openRows, historyEntries, rowsPage, rowsTop, workDetails, command, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
-    expire(parent: string) { expire(subscribers, parent); expire(rowSubscribers, parent); }, message, textTime, annotation, appendEntry, recordSavedResult, rebuild, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size + rowSubscribers.size, rowTimes, rowMoves }; } };
+    expire(parent: string) { expire(subscribers, parent); expire(rowSubscribers, parent); }, textTime, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size + rowSubscribers.size, bodies: hot.size, rowTimes, rowMoves }; } };
 }

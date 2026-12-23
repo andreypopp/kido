@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import type { components } from "../webview/ko-api.d.ts";
 import type { Agent } from "./koa-agents.ts";
-import type { BackgroundJob } from "./koa-agent.ts";
+import type { BackgroundJob } from "./koa-jobs.ts";
 import { resolveTopic, liveTopicPosition, type Topics } from "./koa-topics.ts";
-import type { TopicId } from "./records.ts";
+import { parseTopicId, type TopicId } from "./records.ts";
 import { newestActivityFirst } from "./koa-records.ts";
 import { apiArgs, apiCall, type Reply } from "./runtime-exec.ts";
 import { cleanLine, errorText, utf8Prefix } from "./text.ts";
@@ -27,7 +27,7 @@ function childTopic(agent: Agent, job?: BackgroundJob): TopicId | undefined {
   const root = rootOf(agent);
   let top = agent;
   while (top.parent && top.parent !== root) top = top.parent;
-  const topic = top.parent ? root.extension?.childTopic(top.id) : job?.topic;
+  const topic = top.parent ? root.extension?.childTopic(top.id) : parseTopicId(job?.topic);
   return topic && resolveTopic(root.view.topics, topic);
 }
 function prefix(agent: Agent, job?: BackgroundJob): string {
@@ -51,11 +51,7 @@ function* liveWork(agent: Agent, top?: Agent): Generator<LiveWork> {
     top ??= agent;
     yield { kind: 'agent', agent, owner: agent.parent, top, topic: childTopic(agent) };
   }
-  for (const job of agent.host.jobs.registry.jobs.values()) {
-    if (job.mode.type !== 'job' || job.state.type !== 'running') continue;
-    const running = { ...job, mode: job.mode };
-    yield { kind: 'job', job: running, owner: agent, top, topic: childTopic(agent, running) };
-  }
+  for (const job of agent.host.jobs.jobs.values()) if (job.end === undefined) yield { kind: 'job', job, owner: agent, top, topic: childTopic(agent, job) };
   for (const child of agent.children) yield* liveWork(child, top);
 }
 export function* workTopics(root: Agent): Generator<TopicId> {
@@ -74,9 +70,9 @@ export function liveRecords(root: Agent) {
       const title = cleanLine(agent.name, 192), msg = cleanLine(dialog ?? failed ?? agent.view.root.message, 2048), id = agentPath(agent);
       children.push({ kind: 'agent', agent, owner, topic, group: top ? agentPath(top) : id, ...(owner.parent ? { parent: agentPath(owner) } : {}), record: { id, title, ...selection, closeable: true, promptable: true, ...(msg && msg !== title ? { msg } : {}), ...(dialog ? { state: 'blocked', kind: 'question' } : { state: agent.view.life.type === 'failed' ? 'error' : agent.view.root.value }) } });
     } else {
-      const { job } = work, { mode } = job;
-      const title = cleanLine(mode.name, 192), msg = cleanLine(job.command, 2048), id = jobRecord(owner, job);
-      children.push({ kind: 'job', job, owner, topic, group: top ? agentPath(top) : id, ...(owner.parent ? { parent: agentPath(owner) } : {}), record: { id, state: mode.origin.type === 'async_bash' && mode.origin.service ? 'idle' : 'working', ...(title ? { title } : {}), ...(msg && msg !== title ? { msg } : {}), ...(owner.host.jobs.selectable ? { ...selection, closeable: true } : {}) } });
+      const { job } = work;
+      const title = cleanLine(job.name, 192), msg = cleanLine(job.command, 2048), id = jobRecord(owner, job);
+      children.push({ kind: 'job', job, owner, topic, group: top ? agentPath(top) : id, ...(owner.parent ? { parent: agentPath(owner) } : {}), record: { id, state: job.service ? 'idle' : 'working', ...(title ? { title } : {}), ...(msg && msg !== title ? { msg } : {}), ...(owner.host.jobs.selectable ? { ...selection, closeable: true } : {}) } });
     }
   }
   const snapshot = root.view.topicsState(), counts = root.view.unreadCounts();

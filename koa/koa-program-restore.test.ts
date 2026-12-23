@@ -1,10 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { realFixture, writeSession } from './koa-program-fixture.ts';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { postTool, realFixture, savedEntries, writeSession } from './koa-program-fixture.ts';
+import { appendFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { isRecord } from './text.ts';
+import { waitNotice } from './testdata/row-assertions.ts';
+import { A, finished, send, state } from './testdata/topic-program.ts';
 import { createHash } from 'node:crypto';
-import { ofType, pollUntil } from './koa-agent-fixture.ts';
+import { programName } from './koa-sdk.ts';
+import { gatedCommand, ofType, pollUntil } from './koa-agent-fixture.ts';
+import type { Reply } from './koa-fake-provider.ts';
 
 test('terminal resume report is authenticated and explicit quit clears it', async t => {
   const token = 'restore-test-secret';
@@ -16,7 +22,7 @@ test('terminal resume report is authenticated and explicit quit clears it', asyn
   assert.equal(mac, createHash('sha256').update(payload + ':' + token).digest('hex'));
   assert.match(payload, new RegExp(`^pid=${app.pid}:time=\\d+:argv=`));
   const argv = payload.split(':argv=')[1].split(':cwd=')[0].split(',').map(value => Buffer.from(value, 'base64').toString());
-  assert.equal(argv[0], 'koa');
+  assert.equal(argv[0], programName);
   assert.ok(argv.some(arg => arg.startsWith('--session=')));
   assert.equal(argv.includes('--session'), false);
   assert.equal(Buffer.from(payload.split(':cwd=')[1], 'base64').toString(), app.cwd);
@@ -48,7 +54,7 @@ childProcess.spawn = (file, args, options) => {
 syncBuiltinESMExports();\n`);
   const env = { OSC7577_TOKEN: 'secret', NODE_OPTIONS: `--import=${hook}` };
   let bash = '', job = '', user = '';
-  const replies: import('./koa-fake-provider.ts').Reply[] = [];
+  const replies: Reply[] = [];
   const command = (path: string) => `if test -z "\u0024{OSC7577_TOKEN+x}"; then echo absent; else echo leaked; fi > '${path}'`;
   const app = await realFixture(t, {
     env, replies,
@@ -74,7 +80,7 @@ for (const signal of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) test(`${signal} c
 
 test('a missing surface session falls back to startup arguments', async t => {
   let saved = '';
-  const app = await realFixture(t, { page: true, replies: [], surfacePath: () => '/?session=/missing/session.jsonl', setup: async ({ cwd, sessions }) => { saved = await writeSession(cwd, sessions, 1, 'saved'); return ['--session', saved]; } });
+  const app = await realFixture(t, { page: true, replies: [], surfacePath: () => '/?session=/missing/session.sqlite', setup: async ({ cwd, sessions }) => { saved = await writeSession(cwd, sessions, 1, 'saved'); return ['--session', saved]; } });
   assert.equal(app.records().filter(ofType('state')).at(-1)?.sessionFile, saved);
 });
 
@@ -94,7 +100,7 @@ for (const option of ['session', 'fork', 'session-id']) test(`--${option} takes 
   assert.ok(started?.sessionId);
   if (option === 'session-id') assert.equal(started.sessionId, id);
   else {
-    const savedId = JSON.parse((await readFile(saved, 'utf8')).split('\n')[0]).id;
+    const savedId = basename(saved, '.sqlite');
     if (option === 'session') {
       assert.equal(started.sessionId, savedId);
       assert.equal(started.sessionFile, saved);
@@ -102,7 +108,7 @@ for (const option of ['session', 'fork', 'session-id']) test(`--${option} takes 
       assert.notEqual(started.sessionId, savedId);
       assert.ok(started.sessionFile);
       assert.notEqual(started.sessionFile, saved);
-      assert.match(await readFile(started.sessionFile, 'utf8'), /saved answer 0/);
+      assert.match(JSON.stringify(await savedEntries(started.sessionFile)), /saved answer 0/);
     }
   }
 });
@@ -121,6 +127,80 @@ for (const start of ['session', 'fork', 'continue', 'resume', 'new']) test(`surf
   assert.equal(states[0]?.life.type, 'starting');
   const state = states.at(-1);
   assert.equal(state?.sessionFile, saved);
-  assert.equal(state?.sessionId, JSON.parse((await readFile(saved, 'utf8')).split('\n')[0]).id);
-  assert.equal((await readdir(app.sessions)).filter(path => path.endsWith('.jsonl')).length, 2);
+  assert.equal(state?.sessionId, basename(saved, '.sqlite'));
+  assert.equal((await readdir(app.sessions)).filter(path => path.endsWith('.sqlite')).length, 2);
+});
+
+test('--import starts from a copy of a pi session and does not change the source', async t => {
+  let source = '', before = '';
+  const app = await realFixture(t, { replies: [{ when: 'go on', text: 'gone on' }], setup: async ({ dir, cwd }) => {
+    const manager = SessionManager.create(cwd, join(dir, 'pi'));
+    manager.appendMessage({ role: 'user', content: 'old question', timestamp: 1 });
+    manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'old answer' }], api: 'openai-completions', provider: 'fake', model: 'fake-model', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: 'stop', timestamp: 2 });
+    source = manager.getSessionFile() ?? ''; await appendFile(source, '{broken\n'); before = await readFile(source, 'utf8');
+    return ['--import', source];
+  } });
+  const { sessionId, sessionFile } = state(app);
+  assert.ok(sessionFile && sessionId);
+  assert.equal(before.includes(sessionId), false);
+  await waitNotice(app, row => row.content.type === 'text' && /^Some parts of the file were not imported: .*not valid JSON\.$/.test(row.content.text));
+  assert.equal((await send(app, 'go on')).status, 200);
+  await pollUntil(() => app.provider.requests.length > 0, 5000, 'the request');
+  assert.match(JSON.stringify(app.provider.requests[0].body.messages), /old question.*old answer.*go on/);
+  const entries = await savedEntries(sessionFile);
+  assert.ok(entries.some(entry => entry.type === 'custom' && entry.customType === 'koa.import' && isRecord(entry.data) && entry.data.source === source));
+  assert.equal(await readFile(source, 'utf8'), before);
+});
+
+test('a koa that is killed in an answer goes on at the next start: no prompt is lost, one report, each command ran once', async t => {
+  const replies: Reply[] = [
+    { when: 'set up', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'kid work' } }, postTool(A, 'Started')] }, { when: 'set up', text: '' },
+    { when: 'kid work', tools: [{ name: 'bash', args: { command: `echo run >> ran; ${gatedCommand('release-kid')}; echo KIWI` } }] }, { when: 'kid work', text: 'kid result' },
+    { when: 'open question', gate: 'never', text: 'cut' },
+    { when: 'open question', tools: [postTool(A, 'Answered')] }, { when: 'open question', text: '' },
+    { when: 'queued question', tools: [postTool(A, 'Answered too')] }, { when: 'queued question', text: '' },
+    { when: 'notice from', text: 'noted' }, { when: 'You ended your turn', text: '' },
+  ];
+  const app = await realFixture(t, { replies });
+  await finished(app, 'set up');
+  await pollUntil(async () => await readFile(join(app.cwd, 'ran'), 'utf8').catch(() => '') === 'run\n', 5000, 'the command of the subagent');
+  assert.equal((await send(app, 'open question')).status, 200);
+  await pollUntil(() => app.provider.requests.some(({ body }) => JSON.stringify(body.messages).includes('open question')), 5000, 'the answer that the kill cuts');
+  assert.deepEqual(await (await send(app, 'queued question')).json(), { disposition: 'queued' });
+  const { sessionFile } = state(app); assert.ok(sessionFile);
+  app.signal('SIGKILL');
+  await app.close;
+  const next = await app.again(['--session', sessionFile]);
+  await writeFile(join(app.cwd, 'release-kid'), '');
+  await pollUntil(async () => {
+    const saved = await savedEntries(sessionFile);
+    return JSON.stringify(saved).includes('Answered too') && saved.some(entry => entry.type === 'custom_message' && JSON.stringify(entry).includes('kid result'));
+  }, 15000, 'both answers and the report');
+  await next.until(ofType('state', record => !record.turn && !record.queue.steering.length));
+  const entries = await savedEntries(sessionFile), count = (type: string, text: string) => entries.filter(entry => entry.type === type && JSON.stringify(entry).includes(text)).length;
+  const posts = entries.flatMap(entry => entry.type === 'message' && entry.message.role === 'assistant' ? entry.message.content.flatMap(block => block.type === 'toolCall' && block.name === 'post_message' ? [block.arguments.message] : []) : []);
+  assert.deepEqual(posts.toSorted(), ['Answered', 'Answered too', 'Started']);
+  assert.deepEqual([count('message', 'open question'), count('message', 'queued question'), count('custom_message', 'kid result')], [1, 1, 1]);
+  assert.equal(count('custom_message', 'koa stopped and started again'), 1);
+  assert.equal(await readFile(join(app.cwd, 'ran'), 'utf8'), 'run\n');
+});
+
+for (const move of ['reload', 'restart']) test(`a start by /${move} is not a crash: plugins get the reason reload and the model gets no text about a stop`, async t => {
+  const app = await realFixture(t, {
+    extensions: { 'reason.ts': `import { appendFileSync } from 'node:fs'; export default pi => pi.on('session_start', (event, ctx) => { if (ctx.sessionManager.getSessionFile()?.includes('/sessions/')) appendFileSync(ctx.cwd + '/reasons', event.reason + '\\n'); });` },
+    replies: [
+      { when: 'set up', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'kid work' } }, postTool(A, 'Started')] }, { when: 'set up', text: '' },
+      { when: 'kid work', gate: 'never', text: 'cut' }, { when: 'kid work', text: 'kid result' },
+      { when: 'notice from', text: 'noted' },
+    ],
+  });
+  await finished(app, 'set up');
+  await pollUntil(() => app.provider.requests.some(({ body }) => JSON.stringify(body.messages).includes('kid work') && !JSON.stringify(body.messages).includes('set up')), 5000, 'the answer of the subagent');
+  const { sessionFile } = state(app); assert.ok(sessionFile);
+  app.signal('SIGKILL');
+  await app.close;
+  await app.again(['--session', sessionFile], { KOA_RELOAD: move });
+  await pollUntil(async () => JSON.stringify(await savedEntries(sessionFile)).includes('kid result'), 15000, 'the report');
+  assert.ok(!JSON.stringify(await savedEntries(sessionFile)).includes('koa stopped and started again'));
+  assert.deepEqual((await readFile(join(app.cwd, 'reasons'), 'utf8')).trim().split('\n'), ['startup', 'reload']);
 });

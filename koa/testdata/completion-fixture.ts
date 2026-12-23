@@ -7,7 +7,7 @@ import { Decoration, EditorView, ViewPlugin, WidgetType, showTooltip, tooltips }
 import { acceptCompletion, autocompletion, closeCompletion, completionStatus, moveCompletionSelection, pickedCompletion, selectedCompletion, startCompletion, currentCompletions } from '@codemirror/autocomplete';
 import { syntaxTree } from '@codemirror/language';
 import { markdown } from '@codemirror/lang-markdown';
-import { fileToken, slashToken } from '../token.ts';
+import { argumentToken, fileToken, slashToken } from '../token.ts';
 import { callSignal } from '../page/call.ts';
 import { bashCommand } from '../prompt.ts';
 
@@ -43,7 +43,7 @@ export async function feedbackFixture(t: TestContext, menus = false) {
   const read = async (name: string) => stripTypeScriptTypes(await readFile(new URL('../' + name, import.meta.url), 'utf8')).replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   const body = new Fake(), replies: ((value: unknown) => void)[] = [], popup = { open: false }, capture: { config?: Parameters<typeof autocompletion>[0] } = {};
   const context = {
-    StateEffect, StateField, EditorState, Decoration, showTooltip, tooltips, ViewPlugin, EditorView, WidgetType, capture, currentCompletions: menus ? currentCompletions : () => popup.open ? [{}] : [], autocompletion: (config: Parameters<typeof autocompletion>[0]) => { capture.config = config; return autocompletion(config); }, acceptCompletion, closeCompletion, completionStatus, moveCompletionSelection, pickedCompletion, selectedCompletion, startCompletion, syntaxTree, fileToken, slashToken, bashCommand,
+    StateEffect, StateField, EditorState, Decoration, showTooltip, tooltips, ViewPlugin, EditorView, WidgetType, capture, currentCompletions: menus ? currentCompletions : () => popup.open ? [{}] : [], autocompletion: (config: Parameters<typeof autocompletion>[0]) => { capture.config = config; return autocompletion(config); }, acceptCompletion, closeCompletion, completionStatus, moveCompletionSelection, pickedCompletion, selectedCompletion, startCompletion, syntaxTree, argumentToken, fileToken, slashToken, bashCommand,
     menus, markdown,
     withDocument: (run: () => unknown) => {
       const before = Object.getOwnPropertyDescriptor(globalThis, 'document');

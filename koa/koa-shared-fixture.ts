@@ -10,7 +10,7 @@ import type { Surface } from '../webview/index.ts';
 import { ofType, pollUntil, selfPane, sse } from './koa-agent-fixture.ts';
 import { buildId, share } from './koa-build-fixture.ts';
 import { startProvider, writeAgentDir, type Reply } from './koa-fake-provider.ts';
-import { apiCalls, feedUrl, linkFakeKo, realPi, stopChild, writeSession, type After } from './koa-program-fixture.ts';
+import { apiCalls, feedUrl, stopChild, writeSession, type After } from './koa-program-fixture.ts';
 import { newTopicId, type TopicId } from './records.ts';
 
 export async function sharedFixture(t: After, replies: Reply[], count: number, setup?: (dir: string) => Promise<Record<string, string>>) {
@@ -23,7 +23,10 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
   scope.after(() => provider.close());
   const agentDir = join(dir, 'agent'), home = join(dir, 'home'), socket = join(dir, 'host.sock');
   await mkdir(home);
-  await linkFakeKo(dir);
+  // The fake ko has no `webview attach`, which a move uses to check the new host.
+  const { KO_FAKE_KO: fake } = process.env;
+  if (!fake) throw Error('KO_FAKE_KO is not set; run make -C koa test');
+  await writeFile(join(dir, 'ko'), `#!/bin/sh\ncase " $* " in *' --ko-check '*) echo '[]'; exit 0 ;; esac\nexec '${fake}' "$@"\n`, { mode: 0o755 });
   await writeAgentDir(agentDir, provider.baseUrl, { koa: { topics: { model: 'off' } } });
   const panes = join(dir, 'panes.json');
   await writeFile(panes, JSON.stringify(Array.from({ length: count }, (_, i) => selfPane({ id: `pane_${i + 1}` }))));
@@ -50,20 +53,18 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
     }
   }, 5000, 'shared host to listen');
   async function attach(index: number, options: { terminal?: boolean; metrics?: string; topic?: TopicId; env?: Record<string, string>; start?: boolean; model?: string; savedModel?: { provider: string; id: string; thinking?: string } } = {}) {
-    const slot = join(dir, `tree-${++next}`), cwd = join(slot, 'cwd'), sessions = join(slot, 'sessions');
+    const own = ++next, slot = join(dir, `tree-${own}`), cwd = join(slot, 'cwd'), sessions = join(slot, 'sessions');
     await mkdir(cwd, { recursive: true });
     await mkdir(sessions);
-    const name = `agent-${index}`, sessionFile = await writeSession(cwd, sessions, 1, name);
-    if (options.savedModel) {
-      const { SessionManager } = await import('@earendil-works/pi-coding-agent');
-      const manager = SessionManager.open(sessionFile);
-      manager.appendModelChange(options.savedModel.provider, options.savedModel.id);
-      if (options.savedModel.thinking !== undefined) manager.appendThinkingLevelChange(options.savedModel.thinking);
-    }
-    const pane = `pane_${index}`, token = `token-for-${slot}`, pid = 10000 + next;
+    const name = `agent-${index}`, saved = options.savedModel;
+    const sessionFile = await writeSession(cwd, sessions, 1, name, manager => {
+      if (saved) manager.appendModelChange(saved.provider, saved.id);
+      if (saved?.thinking !== undefined) manager.appendThinkingLevelChange(saved.thinking);
+    });
+    const pane = `pane_${index}`, token = `token-for-${slot}`, pid = 10000 + own;
     const api = join(slot, 'api');
     const resumeToken = options.terminal ? 'shared-test-resume-token' : '';
-    const link = stub(scope, socket, { args: ['--pi', realPi, `--session=${sessionFile}`, ...(options.model ? [`--model=${options.model}`] : []), ...(options.metrics ? ['--metrics', options.metrics] : [])], cwd, pid,
+    const link = stub(scope, socket, { args: [`--session=${sessionFile}`, ...(options.model ? [`--model=${options.model}`] : []), ...(options.metrics ? ['--metrics', options.metrics] : [])], cwd, pid,
       env: { ...env, PATH: `../..:${tools}`, KO_PANE: pane, KO_PANE_TOKEN: token, KO_SOCKET: join(dir, 'ko.sock'), KO_FAKE_PANES: panes, KO_FAKE_API_LOG: api,
         PI_CODING_AGENT_SESSION_DIR: sessions, ...options.env, ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) } });
     const record = await link.read();

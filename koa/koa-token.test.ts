@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { atToken, fileToken, slashToken, unknownMentions } from "./token.ts";
+import { argumentToken, atToken, fileToken, slashToken, unknownMentions } from "./token.ts";
 
 test("agent and file mentions share boundaries, wrappers and quoted paths", () => {
   const cases: [string, string | undefined, string | undefined][] = [
@@ -22,4 +22,10 @@ test("slash commands start on the first line with only blank text before them", 
 
 test("a quoted file token is never an agent mention, even for a missing path", () => {
   assert.deepEqual(unknownMentions('see @"dir/@kid file" and @"dir/@ghost file" and @kid @nope', ["kid"], () => false), ["nope"]);
+});
+
+test("only the first line of a slash command has arguments", () => {
+  assert.deepEqual(argumentToken("/mcp log", 8), { command: "mcp", prefix: "log" });
+  assert.deepEqual(argumentToken("/mcp ", 5), { command: "mcp", prefix: "" });
+  for (const text of ["/mcp", "/usr/bin is a path", "see /mcp log", "/mcp log\nmore", "plain text"]) assert.equal(argumentToken(text, text.length), undefined);
 });

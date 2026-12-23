@@ -1,4 +1,4 @@
-import { isRelation, parseTopicId, type AgentDetails, type AgentRef, type Inbound } from './records.ts';
+import { isRelation, parseTopicId, type AgentDetails, type AgentRef, type Inbound, type JobEnd, type JobPlace, type JobRef, type NoticeDetails, type StreamDetails } from './records.ts';
 import { isRecord } from './text.ts';
 
 export function agentRef(value: unknown): AgentRef | undefined {
@@ -20,4 +20,32 @@ export function agentDetails(value: unknown): AgentDetails | undefined {
   if (!isRecord(value) || typeof value.body !== 'string') return;
   const agent = agentRef(value.agent), form = inbound(value.inbound);
   return agent && form ? { agent, body: value.body, inbound: form, topic: parseTopicId(value.topic) } : undefined;
+}
+export function jobRef(value: unknown): JobRef | undefined {
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id || typeof value.name !== 'string' || typeof value.log !== 'string' || typeof value.service !== 'boolean') return;
+  const where = value.place;
+  const place: JobPlace | undefined = !isRecord(where) ? undefined : where.type === 'runtime' && typeof where.name === 'string' ? { type: 'runtime', name: where.name } : where.type === 'remote' && typeof where.host === 'string' ? { type: 'remote', host: where.host } : where.type === 'mac' || where.type === 'machine' ? { type: where.type } : undefined;
+  if (typeof value.command !== 'string' || typeof value.startedAt !== 'number' || !Number.isFinite(value.startedAt) || !place) return;
+  return { id: value.id, name: value.name, log: value.log, service: value.service, command: value.command, startedAt: value.startedAt, place };
+}
+function jobEnd(value: unknown): JobEnd | undefined {
+  if (!isRecord(value)) return;
+  switch (value.type) {
+    case 'exit': return typeof value.code === 'number' && Number.isInteger(value.code) ? { type: 'exit', code: value.code } : undefined;
+    case 'signal': return typeof value.signal === 'string' ? { type: 'signal', signal: value.signal } : undefined;
+    case 'failed': return typeof value.message === 'string' ? { type: 'failed', message: value.message } : undefined;
+    case 'stopped': return { type: 'stopped' };
+    case 'timeout': return typeof value.seconds === 'number' && Number.isFinite(value.seconds) && value.seconds >= 0 ? { type: 'timeout', seconds: value.seconds } : undefined;
+    default: return;
+  }
+}
+export function noticeDetails(value: unknown): Extract<NoticeDetails, { kind: 'job' }> | undefined {
+  if (!isRecord(value)) return;
+  const job = jobRef(value.job), end = isRecord(value.job) ? jobEnd(value.job.end) : undefined;
+  return value.kind === 'job' && job && end && typeof value.tail === 'string' ? { kind: 'job', job: { ...job, end }, tail: value.tail } : undefined;
+}
+export function streamDetails(value: unknown): StreamDetails | undefined {
+  if (!isRecord(value)) return;
+  const job = jobRef(value.job);
+  return job && typeof value.batch === 'string' && typeof value.omitted === 'number' && Number.isSafeInteger(value.omitted) && value.omitted >= 0 && typeof value.cut === 'boolean' ? { job, batch: value.batch, omitted: value.omitted, cut: value.cut } : undefined;
 }

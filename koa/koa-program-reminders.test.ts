@@ -27,7 +27,7 @@ for (const outcome of ['recovers', 'still silent', 'posts', 'script posts', 'inv
   }
   const nudged = outcome === 'recovers' || outcome === 'still silent';
   await waitForTurns(app, cursor, nudged);
-  const history = branch(app);
+  const history = await branch(app);
   const notices = history.filter(entry => entry.type === 'custom_message' && contentText(entry.content).includes(reminder));
   assert.equal(notices.length, nudged ? 1 : 0);
   assert.ok(notices.every(entry => entry.type === 'custom_message' && !entry.display));

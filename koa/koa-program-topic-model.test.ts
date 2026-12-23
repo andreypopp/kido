@@ -4,6 +4,7 @@ import { posted, realFixture } from './koa-program-fixture.ts';
 import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
 import { TOPIC } from './koa-topics.ts';
 import { A, B, send, state, branch, finished } from './testdata/topic-program.ts';
+import { waitNotice } from './testdata/row-assertions.ts';
 import type { RowModel } from './row-client.ts';
 import type { RunsReply } from './koa-records.ts';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -25,12 +26,12 @@ test('the small model names new topics with one tool-free low-reasoning request 
   await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === C && row.name === 'Model subject')), cursor);
 });
 
-for(const action of ['rename','merge','navigate'])test(`an in-flight topic name is cancelled by ${action} and fast turns share it`, async t=>{
-  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},extensions:{'back.ts':`export default function(pi){pi.registerCommand('back',{description:'back',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.message.role==='assistant');if(!entry)throw Error('missing target');await ctx.navigateTree(entry.id,{summarize:false})}})}`},replies:[...posted(A, 'A'), ...posted(B, 'B'), ...posted(B, 'B again'), {model:'small',when:'Alpha context',text:'Alpha named'},{model:'small',when:'Beta context',gate:'name',text:'Late name'}]});
+for(const action of ['rename','merge'])test(`an in-flight topic name is cancelled by ${action} and fast turns share it`, async t=>{
+  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), ...posted(B, 'B again'), {model:'small',when:'Alpha context',text:'Alpha named'},{model:'small',when:'Beta context',gate:'name',text:'Late name'}]});
   await finished(app,'Alpha context',A);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===A&&row.name==='Alpha named')},5000,'Alpha name');await finished(app,'Beta context',B);await finished(app,'Beta again',B);
   const calls=app.provider.requests.filter(request=>request.body.model==='small');assert.equal(calls.length,2);const pending=calls.find(request=>JSON.stringify(request.body.messages).includes('Beta context'));assert.ok(pending);
-  try{if(action==='rename'){const cursor=app.count();assert.equal((await app.call('topicsName',{topic:B,name:'User name'})).status,200);await app.until(ofType('state',record=>'topics'in record&&record.topics.some(row=>row.id===B&&row.name==='User name')),cursor);}else if(action==='merge')assert.equal((await app.call('topicsMerge',{from:B,into:A})).status,200);else{const cursor=app.count();await send(app,'/back',A);await app.until(ofType('reset'),cursor)}await pollUntil(()=>pending.aborted,5000,'name cancelled');}finally{app.provider.release('name')}
-  assert.equal(branch(app).some(entry=>entry.type==='custom'&&entry.customType===TOPIC&&JSON.stringify(entry.data).includes('Late name')),false);
+  try{if(action==='rename'){const cursor=app.count();assert.equal((await app.call('topicsName',{topic:B,name:'User name'})).status,200);await app.until(ofType('state',record=>'topics'in record&&record.topics.some(row=>row.id===B&&row.name==='User name')),cursor);}else assert.equal((await app.call('topicsMerge',{from:B,into:A})).status,200);await pollUntil(()=>pending.aborted,5000,'name cancelled');}finally{app.provider.release('name')}
+  assert.equal((await branch(app)).some(entry=>entry.type==='custom'&&entry.customType===TOPIC&&JSON.stringify(entry.data).includes('Late name')),false);
   if(action==='rename'){const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,'User name')}
 });
 
@@ -75,6 +76,7 @@ test('/reload applies a changed koa.topics.model to the next topic name', async 
   await pollUntil(() => { const s = state(app); return 'topics' in s && s.topics.some(row => row.id === A && row.name === 'Alpha named'); }, 5000, 'Alpha name');
   await writeFile(settings, JSON.stringify({ ...JSON.parse(await readFile(settings, 'utf8')), koa: { topics: { model: 'fake/small2' } } }));
   assert.equal((await (await send(app, '/reload', A)).json()).row, false);
+  await waitNotice(app, row => row.content.type === 'text' && row.content.text.startsWith('reloaded'));
   await finished(app, 'Beta context', B);
   const small = () => app.provider.requests.filter(request => request.body.model !== 'fake-model').map(request => request.body.model);
   await pollUntil(() => small().length === 2, 5000, 'second name request');

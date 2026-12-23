@@ -2,12 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { SessionManager } from "@earendil-works/pi-coding-agent";
 
 import { execFileSync } from "node:child_process";
 import { pollUntil, ofType } from "./koa-agent-fixture.ts";
 import { userParts } from "./koa-fake-provider.ts";
-import { bytesUrl, fresh, posted, realFixture } from "./koa-program-fixture.ts";
+import { fresh, posted, realFixture, savedEntries, savedSession } from "./koa-program-fixture.ts";
 import type { RunsReply } from './koa-records.ts';
 
 import type { NoticeData } from './koa-records.ts';
@@ -23,17 +23,16 @@ const compaction = (state: string) => (row: NoticeData) => row.content.type === 
 const idle = () => ofType("state", record => record.compaction === "idle" && !record.turn);
 const assistantEntry = (text: string, timestamp: number) => ({ role: "assistant" as const, content: [{ type: "text" as const, text }], api: "openai-completions", provider: "fake", model: "fake-model", usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop" as const, timestamp });
 const seeded = (turns: number, extra?: (manager: SessionManager) => void, pad = "") => async ({ cwd, sessions }: { cwd: string; sessions: string }) => {
-  const manager = SessionManager.create(cwd, sessions), topic = newTopicId();
-  manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
-  for (let i = 0; i < turns; i++) {
-    if (i === turns - 1) manager.appendCustomEntry(MESSAGE, { type: 'user', topic, at: 2 * i + 1, index: 0 });
-    manager.appendMessage({ role: "user", content: `prompt ${i}${pad}`, timestamp: 2 * i + 1 });
-    manager.appendMessage(assistantEntry(`answer ${i}${pad}`, 2 * i + 2));
-  }
-  extra?.(manager);
-  const file = manager.getSessionFile();
-  assert.ok(file);
-  return ["--session", file];
+  const topic = newTopicId();
+  return ["--session", await savedSession(cwd, sessions, manager => {
+    manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
+    for (let i = 0; i < turns; i++) {
+      if (i === turns - 1) manager.appendCustomEntry(MESSAGE, { type: 'user', topic, at: 2 * i + 1, index: 0 });
+      manager.appendMessage({ role: "user", content: `prompt ${i}${pad}`, timestamp: 2 * i + 1 });
+      manager.appendMessage(assistantEntry(`answer ${i}${pad}`, 2 * i + 2));
+    }
+    extra?.(manager);
+  })];
 };
 
 test("root slash commands need no topic but prompts and bash do", async t => {
@@ -65,7 +64,7 @@ test("root slash commands need no topic but prompts and bash do", async t => {
   assert.deepEqual((await (await app.call('history', { topic: 'all' })).json()).entries, []);
 });
 
-test("model, thinking, statistics, copy and export use real pi", async t => {
+test("model, thinking, statistics and copy answer from the session", async t => {
   const app = await realFixture(t, { replies: [{ tools: [{ name: 'post_message', args: { topic: 'Answers', message: 'Posted answer' } }] }, { text: 'Model output is not copied' }], setup: seeded(1) });
   assert.equal((await send(app, "/thinking high")).status, 200);
   await waitNotice(app, note("thinking high"));
@@ -83,16 +82,6 @@ test("model, thinking, statistics, copy and export use real pi", async t => {
   await app.until(ofType('state', record => !record.turn), cursor);
   assert.deepEqual(await (await send(app, '/copy')).json(), { disposition: 'handled', row: false, action: { type: 'copy', text: 'Posted answer' } });
   assert.equal(app.stdout().includes("\x1b]52;"), false);
-  assert.equal((await (await send(app, "/export")).json()).row, true);
-  const exported = await waitNotice(app, row => row.content.type === 'command' && row.content.result.type === 'export');
-  assert.ok(exported.content.type === 'command');
-  const state = app.records().findLast(ofType('state')); assert.ok(state);
-  const refused = await fetch(bytesUrl(app.base, 'stepFile', { sessionId: 'stale' }, exported.content.seq, 0));
-  assert.equal(refused.status, 500);
-  assert.deepEqual(await refused.json(), { message: 'pi session changed', data: { kind: 'stale' } });
-  const bytes = await fetch(bytesUrl(app.base, 'stepFile', { sessionId: state.sessionId }, exported.content.seq, 0));
-  assert.equal(bytes.status, 200);
-  assert.match(await bytes.text(), /<html/i);
   assert.equal((await send(app, '/quit')).status, 200);
   assert.equal((await app.close)[0], 0);
 });
@@ -125,7 +114,7 @@ test("manual compaction ends once as cancelled when aborted, as failed and as a 
   assert.deepEqual([count('cancelled'), count('failed'), count('done')], [1, 1, 0]);
   const saved = app.records().findLast(ofType('state'))?.sessionFile;
   assert.ok(saved);
-  const digests = SessionManager.open(saved).getBranch().filter(entry => entry.type === 'compaction');
+  const digests = (await savedEntries(saved)).filter(entry => entry.type === 'compaction');
   assert.equal(digests.length, 1);
   assert.match(digests[0].summary, /^## Goal/);
   const published = notices.filter(row => row.name === 'compacted');
@@ -192,16 +181,16 @@ test("a bang command streams once, is replayed once and stays out of the provide
   assert.deepEqual(app.provider.requests, []);
 });
 
-test("/reload reloads the extensions of the running agent in place", async t => {
+test("/reload reloads the extensions of the running agent", async t => {
   const source = (description: string) => `export default function (pi) { pi.registerCommand('probe', { description: '${description}', handler: async () => {} }); }\n`;
   const app = await realFixture(t, { replies: [], extensions: { "probe.ts": source("first") }, setup: sessionWithTopic });
-  const detail = async () => (await (await app.call("complete", { text: "/pro", pos: 4 })).json()).options.find((option: { label: string }) => option.label === "/probe")?.detail;
-  assert.equal(await detail(), "first");
+  const detail = async (at: Pick<typeof app, 'call'>) => (await (await at.call("complete", { text: "/pro", pos: 4 })).json()).options.find((option: { label: string }) => option.label === "/probe")?.detail;
+  assert.equal(await detail(app), "first");
   await writeFile(join(app.agentDir, "extensions", "probe.ts"), source("second"));
   await send(app, "/reload");
-  await waitNotice(app, note("reloaded"));
-  assert.equal(await detail(), "second");
-  assert.equal(app.urls().length, 1);
+  const next = await app.next();
+  await waitNotice(next, note("reloaded"));
+  assert.equal(await detail(next), "second");
 });
 
 test("restart keeps the session, the model and the thinking level", async t => {

@@ -1,0 +1,121 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, realpath } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { openStore } from './koa-store.ts';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { children, entriesOf, eventually, open, prompt, settled, shownReports, spawning, treeFixture } from './koa-tree-fixture.ts';
+import { isRecord } from './text.ts';
+import { scheduler } from 'node:timers/promises';
+import type { Agent, Tree } from './koa-agents.ts';
+
+const reportsIn = async (agent: Agent): Promise<number> => (await entriesOf(agent)).filter(entry => JSON.stringify(entry).includes('"form":"report"')).length;
+const tasksIn = async (agent: Agent): Promise<number> => (await entriesOf(agent)).filter(entry => entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message.content).includes('do the work')).length;
+const child = (tree: Tree): Agent => { const [one] = children(tree); assert.ok(one); return one; };
+
+test('a subagent does its task and its report reaches the parent once', async t => {
+  const reported = Promise.withResolvers<void>(), { start } = await treeFixture(t, { answer: spawning(async () => 'the result', reported.resolve) });
+  const { tree } = await start();
+  await open(tree.root).submit(prompt('go'));
+  await reported.promise;
+  const kid = child(tree);
+  await eventually(() => tree.root.extension?.childState(kid.id)?.owes === false, 'the report');
+  assert.equal(await reportsIn(tree.root), 1);
+  assert.equal(await tasksIn(kid), 1);
+});
+
+for (const deaf of [false, true]) test(`a reload while a subagent works continues it and loses and repeats nothing${deaf ? ', also when the provider ignores the abort' : ''}`, async t => {
+  const working = Promise.withResolvers<void>(), reported = Promise.withResolvers<void>();
+  let runs = 0;
+  const { start } = await treeFixture(t, { deaf, answer: spawning(async () => {
+    if (++runs > 1) return 'the result';
+    working.resolve();
+    return new Promise<string>(() => {});
+  }, reported.resolve) });
+  const first = await start(), root = open(first.tree.root), idle = settled(root);
+  await root.submit(prompt('go'));
+  await Promise.all([working.promise, idle]);
+  const { id } = child(first.tree), closing = first.tree.close('reload'), lives = () => first.tree.all().map(agent => agent.view.life.type);
+  assert.deepEqual(lives(), ['reloading', 'reloading']);
+  await closing;
+  assert.deepEqual(lives(), ['reloading', 'reloading']);
+  const { tree, continued } = await start(undefined, { KOA_RELOAD: '1' });
+  assert.deepEqual(continued, ['kid']);
+  assert.equal(child(tree).id, id);
+  await reported.promise;
+  await eventually(() => tree.root.extension?.childState(id)?.owes === false, 'the report');
+  assert.equal(await reportsIn(tree.root), 1);
+  assert.equal(await tasksIn(child(tree)), 1);
+  assert.equal(children(tree).length, 1);
+  await eventually(() => shownReports(tree.root), 'the report in the view');
+  assert.equal(shownReports(tree.root), 1);
+  assert.ok(!(await entriesOf(tree.root)).some(entry => entry.type === 'custom_message' && entry.customType === 'koa.continued'));
+});
+
+test('a stopped subagent makes no report and does not open again', async t => {
+  const working = Promise.withResolvers<void>(), { start } = await treeFixture(t, { answer: spawning(async () => { working.resolve(); return new Promise<string>(() => {}); }) });
+  const first = await start(), root = open(first.tree.root), idle = settled(root);
+  await root.submit(prompt('go'));
+  await Promise.all([working.promise, idle]);
+  await first.tree.stop(child(first.tree), 'stopped');
+  assert.equal(await reportsIn(first.tree.root), 0);
+  await first.tree.close('reload');
+  const { tree, continued } = await start(undefined, { KOA_RELOAD: '1' });
+  assert.deepEqual([continued, children(tree)], [[], []]);
+});
+
+for (const [name, close] of [['fails', () => Promise.reject(Error('no close'))], ['hangs', () => new Promise<void>(() => {})]] as const) test(`a subagent whose close ${name} leaves no session file locked`, async t => {
+  const working = Promise.withResolvers<void>(), { start } = await treeFixture(t, { answer: spawning(async () => { working.resolve(); return new Promise<string>(() => {}); }) });
+  const { tree } = await start(), root = open(tree.root), idle = settled(root);
+  await root.submit(prompt('go'));
+  await Promise.all([working.promise, idle]);
+  const files = tree.all().map(agent => agent.file);
+  open(child(tree)).close = close;
+  await tree.close('reload');
+  for (const file of files) {
+    assert.ok(file);
+    const store = await openStore(file);
+    assert.ok(!('type' in store), `${file} is locked`);
+    await store.storage.close(BACKGROUND_CONTEXT);
+  }
+});
+
+for (const at of ['child-file', 'child-open', 'child-resume', 'task-sent', 'child-works', 'child-streams', 'report-before', 'report-sent', 'parent-answers']) test(`koa exits at ${at}: one child, one task, one report`, async t => {
+  const dir = await realpath(await mkdtemp('/tmp/koa-tree-'));
+  const first = spawn(process.execPath, ['--experimental-import-text', fileURLToPath(new URL('testdata/tree-exit.ts', import.meta.url)), dir, at], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 15_000 });
+  let errors = '';
+  first.stderr.on('data', data => { errors += String(data); });
+  const [code] = await once(first, 'close');
+  assert.equal(code, 9, errors);
+  let asked = 0;
+  const early: number[] = [], queued: number[] = [], reply = spawning(async () => 'the result');
+  const { start, said, kit } = await treeFixture(t, { dir, ...(at === 'child-streams' ? { settings: { retry: { enabled: false } } } : {}), answer: request => { asked++; return reply(request); } });
+  // Gives each commit of the subagent's open the time to start work, which must wait for resume() or the task.
+  kit.openSession = (make => async plan => {
+    const session = await make(plan), commit = session.harness.commit.bind(session.harness), { resume, submit } = session;
+    let started = false;
+    if (!plan.root) queued.push(session.queued.length + Number(session.working));
+    session.resume = () => { started = true; resume(); };
+    session.submit = input => { started = true; return submit(input); };
+    session.harness.commit = async (...given) => {
+      const before = asked, done = await commit(...given);
+      if (!plan.root && !started) { await scheduler.wait(100); early.push(asked - before); }
+      return done;
+    };
+    return session;
+  })(kit.openSession);
+  const { tree } = await start();
+  await eventually(async () => {
+    const [kid] = children(tree);
+    return kid && tree.root.extension?.childState(kid.id)?.owes === false && !open(tree.root).working && !open(tree.root).queued.length;
+  }, `the report (${said.join('; ')})`);
+  const spawned = (await entriesOf(tree.root)).filter(entry => entry.type === 'custom' && entry.customType === 'koa.agent').length;
+  assert.deepEqual({ children: children(tree).length, spawned, tasks: await tasksIn(child(tree)), reports: await reportsIn(tree.root) }, { children: 1, spawned: 1, tasks: 1, reports: 1 });
+  const edges = (await entriesOf(child(tree))).flatMap(entry => entry.type === 'custom' && entry.customType === 'koa.edge' && isRecord(entry.data) ? [[entry.data.owner, entry.data.parent]] : []);
+  assert.deepEqual(edges, [[child(tree).id, tree.root.id]]);
+  assert.ok(early.length && early.every(count => count === 0), early.join());
+  if (at === 'task-sent') assert.deepEqual(queued, [1]);
+  if (at === 'child-works') assert.equal((await entriesOf(tree.root)).filter(entry => entry.type === 'custom_message' && entry.customType === 'koa.continued' && JSON.stringify(entry.content).includes('@kid')).length, 1);
+});

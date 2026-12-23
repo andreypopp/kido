@@ -87,7 +87,7 @@ test("a root close asks while a turn is running and publishes the question", asy
   assert.deepEqual(await app.close, [0, null]);
 });
 
-test("stdin end shuts down a page koa and its live registry job's descendant", async t => {
+test("a closed pane shuts down a page koa and its live registry job's descendant", async t => {
   const replies: Real["replies"] = [];
   let pidPath = "", leaderPath = "";
   const app = await realFixture(t, { page: true, replies, setup: async ({ dir }) => {
@@ -112,6 +112,7 @@ test("stdin end shuts down a page koa and its live registry job's descendant", a
   const viewing = await job.until(ofType("state", record => record.view.type === "job" && record.dialogs[0]?.id === asking.dialogs[0].id));
   assert.equal(viewing.dialogs.length, 1);
   assert.equal((await job.call("dialog", { id: asking.dialogs[0].id, sessionId: "stale", type: 'cancelled' })).status, 200);
+  await writeFile(join(app.dir, 'panes.json'), '[]');
   app.endStdin();
   assert.deepEqual(await app.close, [0, null]);
   await pollUntil(() => pids.every(pid => { const status = alive(pid); return !status || status.startsWith("Z"); }), 5000, "the descendant ends before fixture cleanup");

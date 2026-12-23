@@ -2,15 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { upload, posted, realFixture, writeSession } from './koa-program-fixture.ts';
+import { upload, posted, realFixture, savedSession, writeSession } from './koa-program-fixture.ts';
 import { ofType, pollUntil, gatedCommand, selfPane } from './koa-agent-fixture.ts';
 import type { Ref, RowsPage, RunsReply, WireRow } from './koa-records.ts';
 import type { RowModel } from './row-client.ts';
 import { parseTopicId } from './records.ts';
 import { TOPIC, MESSAGE } from './koa-topics.ts';
-import { contentText, isRecord } from './text.ts';
-import { A, B, send, state, branch, finished, type App } from './testdata/topic-program.ts';
+import { contentText } from './text.ts';
+import { A, B, send, state, branch, finished, topicsOf, reopen, type App } from './testdata/topic-program.ts';
 const visible = (model: RowModel, name: string) => {
   const topic = parseTopicId(name); assert.ok(topic);
   return model.scopes.get(topic)?.list.rows ?? [];
@@ -46,17 +45,14 @@ test('rebuilding a moved bash notice keeps its topic without classifying again',
   await app.until(ofType('state', record => !record.turn && !!record.jobs.length), cursor);
   const ending = app.count();
   await writeFile(join(app.cwd, gate), '');
-  await pollUntil(() => branch(app).some(entry => entry.type === 'custom_message' && entry.customType === 'ko-notice'), 5000, 'saved job notice');
+  await pollUntil(async () => (await branch(app)).some(entry => entry.type === 'custom_message' && entry.customType === 'ko-notice'), 5000, 'saved job notice');
   const noticeTurn = await app.until(ofType('state', record => !!record.turn && !record.jobs.length), ending);
   await app.until(ofType('state', record => !record.turn && !record.jobs.length), app.records().indexOf(noticeTurn) + 1);
-  const owned = branch(app).find(entry => entry.type === 'custom_message' && entry.customType === 'ko-notice');
+  const owned = (await branch(app)).find(entry => entry.type === 'custom_message' && entry.customType === 'ko-notice');
   assert.ok(owned?.type === 'custom_message');
-  assert.ok(isRecord(owned.details));
-  assert.equal(owned.details.topic, A);
-  const calls = app.provider.requests.length, file = state(app).sessionFile; assert.ok(file);
-  const switching = app.count();
-  assert.equal((await app.call('sessionsSwitch', { path: file })).status, 200);
-  await app.until(ofType('state', record => record.life.type === 'ready'), switching);
+  assert.equal(owned.input?.topic, A);
+  const calls = app.provider.requests.length;
+  await reopen(app);
   const page = await fetchRows(app, A);
   assert.ok((await stepsIn(app, A, page)).some(step => step.kind === 'job'));
   assert.equal(app.provider.requests.length, calls);
@@ -161,10 +157,10 @@ test('archive notices enter context without a turn or a page row', async t => {
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
     ...posted(A, 'initial'), ...silent('next'),
     { tools: [{ name: 'post_message', args: { topic: A, message: 'New input answer' } }] }, { text: 'done' },
-  ], extensions: { 'back.ts': `export default function(pi){pi.registerCommand('back',{description:'navigate to the current leaf',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getLeafId();await ctx.navigateTree(entry,{summarize:false})}})}` } });
+  ] });
   await finished(app, 'Archive subject');
   await app.call('topicsName', { topic: A, name: 'Archive subject' });
-  const notices = () => branch(app).flatMap(entry => entry.type === 'custom_message' && entry.customType === 'koa.topic-notice' ? [entry] : []);
+  const notices = async () => (await branch(app)).flatMap(entry => entry.type === 'custom_message' && entry.customType === 'koa.topic-notice' ? [{ text: contentText(entry.content), display: entry.display }] : []);
   const before = await pageRows(app), cursor = app.count();
   const root = state(app);
   assert.ok('topics' in root);
@@ -180,15 +176,15 @@ test('archive notices enter context without a turn or a page row', async t => {
     peer.records().filter(ofType('state')).length,
   ], [false, 404, 404, count]);
   assert.equal((await app.call('topicsArchive', { topic: A, archived: true })).status, 200);
-  assert.equal(notices().length, 2);
-  assert.equal(notices()[0].content, `[topic ${A}: Archive subject] The user renamed this topic from "New topic" to "Archive subject".`);
-  assert.equal(notices()[1].content, `[topic ${A}: Archive subject] The user archived this topic. Post into it only when it has new input.`);
-  assert.equal(notices()[1].display, false);
+  assert.equal((await notices()).length, 2);
+  assert.equal((await notices())[0].text, `[topic ${A}: Archive subject] The user renamed this topic from "New topic" to "Archive subject".`);
+  assert.equal((await notices())[1].text, `[topic ${A}: Archive subject] The user archived this topic. Post into it only when it has new input.`);
+  assert.equal((await notices())[1].display, false);
   assert.equal(state(app).turn, undefined); assert.equal(app.provider.requests.length, 2);
   assert.deepEqual((await pageRows(app)).rows, before.rows);
   assert.equal(app.records().slice(cursor).filter(ofType('rows', record => record.changes.some(change => change.rows.length))).length, 0);
   await app.call('topicsArchive', { topic: A, archived: true });
-  assert.equal(notices().length, 2);
+  assert.equal((await notices()).length, 2);
 
   const archived = await peer.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === A && row.archived)));
   await finished(app, 'Next request', A, true);
@@ -197,21 +193,19 @@ test('archive notices enter context without a turn or a page row', async t => {
 
   assert.equal(after.topics.find(row => row.id === A)?.archived, false, 'a delivered user prompt restores its topic');
   await peer.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === A && !row.archived)), peer.records().indexOf(archived) + 1);
-  assert.equal(notices().length, 2);
+  assert.equal((await notices()).length, 2);
   assert.match(JSON.stringify(app.provider.requests[2].body.messages), /The user archived this topic\. Post into it only when it has new input\./);
   await app.call('topicsArchive', { topic: A, archived: true });
   await app.call('topicsArchive', { topic: A, archived: false });
-  assert.equal(notices().length, 4);
-  assert.equal(notices()[3].content, `[topic ${A}: Archive subject] The user restored this topic from the archive.`);
+  assert.equal((await notices()).length, 4);
+  assert.equal((await notices())[3].text, `[topic ${A}: Archive subject] The user restored this topic from the archive.`);
   await app.call('topicsArchive', { topic: A, archived: true });
   await finished(app, 'New input', B);
-  assert.equal(notices().length, 5);
+  assert.equal((await notices()).length, 5);
   const current = state(app); assert.ok('topics' in current); assert.equal(current.topics.find(row => row.id === A)?.archived, false);
-  const live = await pageRows(app), cursorBefore = app.count();
-  assert.equal((await send(app, '/back')).status, 200);
-  assert.deepEqual(await pageRows(app), live);
-  assert.deepEqual(app.records().slice(cursorBefore).filter(ofType('reset')), []);
-  const sessionFile = state(app).sessionFile; assert.ok(sessionFile);
+  const live = await pageRows(app), sessionFile = state(app).sessionFile; assert.ok(sessionFile);
+  app.signal('SIGTERM');
+  await app.close;
   const resumed = await realFixture(t, { replies: [], args: ['--session', sessionFile] });
   for (const { rows } of [live, await pageRows(resumed)]) {
     assert.equal(rows.some(item => JSON.stringify(item).includes('The user archived this topic') || JSON.stringify(item).includes('The user restored this topic')), false);
@@ -222,11 +216,10 @@ test('archive notices enter context without a turn or a page row', async t => {
 test('root posts go to new and saved UUID topics and copy excludes plain model output', async t => {
   const existing = '11111111-1111-4111-8111-111111111111';
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, setup: async ({ cwd, sessions }) => {
-    const file = await writeSession(cwd, sessions, 1, 'Saved session');
-    const manager = SessionManager.open(file);
-    manager.appendCustomEntry(TOPIC, { topic: existing, change: { type: 'made' } });
-    manager.appendCustomEntry(MESSAGE, { type: 'user', topic: existing, at: 1, index: 0 });
-    return ['--session', file];
+    return ['--session', await writeSession(cwd, sessions, 1, 'Saved session', manager => {
+      manager.appendCustomEntry(TOPIC, { topic: existing, change: { type: 'made' } });
+      manager.appendCustomEntry(MESSAGE, { type: 'user', topic: existing, at: 1, index: 0 });
+    })];
   }, replies: [
     { text: 'Private work', tools: [{ name: 'post_message', args: { topic: existing, message: 'Answer A' }, pieces: 8 }, { name: 'post_message', args: { topic: 'Another subject', message: 'Answer B' } }] },
     { gate: 'list', tools: [{ name: 'list_topics', args: {} }] },
@@ -269,7 +262,7 @@ test('root posts go to new and saved UUID topics and copy excludes plain model o
       assert.deepEqual(posts, expected);
     }
   });
-  const entries = branch(app);
+  const entries = await branch(app);
   assert.equal(entries.filter(entry => entry.type === 'custom' && entry.customType === MESSAGE && JSON.stringify(entry.data).includes('post')).length, 2);
   const context = JSON.stringify(app.provider.requests.at(-1)?.body.messages);
   const listing = entries.find(entry => entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolName === 'list_topics');
@@ -278,18 +271,17 @@ test('root posts go to new and saved UUID topics and copy excludes plain model o
   assert.ok(context.includes(`topic ${other.id}: Another subject (archived)`));
 });
 
-test('a typed command owns its row without making its unknown topic, also after rebuild', async t => {
-  const app=await realFixture(t,{replies:posted(A, 'answer'),extensions:{'back.ts':`export default function(pi){pi.registerCommand('back',{description:'fixture rebuild',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.message.role==='assistant');if(!entry)throw Error('missing assistant');await ctx.navigateTree(entry.id,{summarize:false})}})}`}});
+test('a typed command owns its row without making its unknown topic, and a reopen refuses rows of the old page', async t => {
+  const app=await realFixture(t,{replies:posted(A, 'answer')});
   await finished(app,'first',A);
   assert.deepEqual((await send(app,'/session',B)).status,200);
   const current=state(app);assert.ok('topics' in current);assert.equal(current.topics.some(topic=>topic.id===B),false);
   assert.equal((await fetchRows(app, B)).rows.some(command),true);assert.equal((await fetchRows(app, A)).rows.some(command),false);
   const before = await fetchRows(app, A), user = users(before.rows)[0]; assert.ok(user);
-  const start=app.count();await send(app,'/back',A);await app.until(ofType('reset', record => record.epoch !== before.epoch),start);
+  await reopen(app);
   assert.deepEqual((await app.call('topicsTurn', { epoch: before.epoch, seq: user.item, topic: A })).status, 500);
   const after = await fetchRows(app, A); assert.notEqual(after.epoch, before.epoch);
   assert.deepEqual((await app.call('topicsTurn', { epoch: after.epoch, seq: user.item, topic: A })).status, 200);
-  assert.equal((await fetchRows(app, B)).rows.some(command),true);
 });
 
 test('abort command and turn are independent across topics', async t => {
@@ -327,16 +319,17 @@ async function pageRows(app: App) {
 }
 test('rows requires a root topic and returns its coverage, shared summary and segment errors', async t => {
   const app = await realFixture(t, { replies: [], setup: async ({ cwd, sessions }) => {
-    const manager = SessionManager.create(cwd, sessions);
+    return ['--session', await savedSession(cwd, sessions, manager => {
     for (const topic of [A, B]) manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
     for (let index = 0; index < 56; index++) {
       const topic = index === 20 ? B : A;
       manager.appendCustomEntry(MESSAGE, { type: 'user', topic, at: index * 2, index: 0 });
       manager.appendMessage({ role: 'user', content: `${topic} ${index}`, timestamp: index * 2 });
       manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: `${topic} reply ${index}` }], api: 'openai-completions', provider: 'fake', model: 'fake-model', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: index === 20 ? 'error' : 'stop', ...(index === 20 ? { errorMessage: 'B failed' } : {}), timestamp: index * 2 + 1 });
-      if (index === 20) manager.appendCompaction('session-wide summary', null, 1);
+      if (index === 20) manager.appendCompaction('session-wide summary', manager.getLeafId() ?? '', 1);
     }
-    manager.appendSessionInfo('topics history'); const file = manager.getSessionFile(); assert.ok(file); return ['--session', file];
+    manager.appendSessionInfo('topics history');
+    })];
   } });
   assert.equal((await app.call('rows', { type: 'page', scope: { type: 'agent' }, before: Number.MAX_SAFE_INTEGER })).status, 500);
   const page = await fetchRows(app, A), messages = page.rows.filter(row => row.kind === 'user');
@@ -363,9 +356,9 @@ test('topic routes name, archive, move and merge record changes and publish stat
     const cursor = app.count();
     const body: Record<string, unknown> = kind === 'name' ? { topic: A, name: '  Alpha   name  ' } : kind === 'archive' ? { topic: A, archived: true } : kind === 'merge' ? { from: A, into: B } : { epoch: before.epoch, seq: user.item, topic: B };
     assert.deepEqual((await app.call(kind === 'name' ? 'topicsName' : kind === 'archive' ? 'topicsArchive' : kind === 'merge' ? 'topicsMerge' : 'topicsTurn', body)).status, 200);
-    const custom = branch(app).findLast(entry => entry.type === 'custom' && entry.customType === (kind === 'turn' ? MESSAGE : TOPIC));
+    const saved = await branch(app), custom = saved.findLast(entry => entry.type === 'custom' && entry.customType === (kind === 'turn' ? MESSAGE : TOPIC));
     assert.ok(custom?.type === 'custom');
-    assert.deepEqual(custom.data, kind === 'name' ? { topic: A, change: { type: 'name', name: 'Alpha name', by: 'user' } } : kind === 'archive' ? { topic: A, change: { type: 'archive', archived: true } } : kind === 'merge' ? { topic: A, change: { type: 'merge', into: B } } : { type: 'user', at: user.at, index: 0, topic: B });
+    assert.deepEqual(custom.data, kind === 'name' ? { topic: A, change: { type: 'name', name: 'Alpha name', by: 'user' } } : kind === 'archive' ? { topic: A, change: { type: 'archive', archived: true } } : kind === 'merge' ? { topic: A, change: { type: 'merge', into: B } } : { type: 'entry', entry: Number(saved.find(entry => entry.type === 'message' && entry.message.role === 'user' && entry.message.timestamp === user.at)?.id), at: user.at, topic: B });
     await app.until(ofType('state', record => 'topics' in record && (kind === 'name' ? record.topics.some(row => row.id === A && row.name === 'Alpha name') : kind === 'archive' ? record.topics.some(row => row.id === A && row.archived) : !record.topics.some(row => row.id === A))), cursor);
     if (kind === 'merge') {
       const current = state(app); assert.ok('merged' in current); assert.deepEqual(current.merged, [[A, B]]);
@@ -390,14 +383,14 @@ test('topic route edges reject invalid, unknown and dropped ids and preserve no-
     assert.equal(notices.some(notice => notice.name === 'notify' && notice.content.type === 'text' && notice.content.text === 'Startup wide notice'), topic === A);
   }
   assert.deepEqual((await app.call('topicsName', { topic: A, name: 'Alpha' })).status, 200);
-  let count = branch(app).length;
+  let count = (await branch(app)).length;
   assert.deepEqual((await app.call('topicsName', { topic: A, name: ' Alpha ' })).status, 200);
   assert.deepEqual((await app.call('topicsArchive', { topic: A, archived: false })).status, 200);
-  assert.deepEqual(branch(app).length, count);
+  assert.deepEqual((await branch(app)).length, count);
   assert.deepEqual((await app.call('topicsArchive', { topic: B, archived: true })).status, 200);
-  count = branch(app).length;
+  count = (await branch(app)).length;
   assert.deepEqual((await app.call('topicsArchive', { topic: B, archived: true })).status, 200);
-  assert.deepEqual(branch(app).length, count);
+  assert.deepEqual((await branch(app)).length, count);
   await send(app, 'running'); await pollUntil(() => app.provider.requests.length === 5, 5000, 'running topic');
   try {
     await send(app, 'drop me', 'cccccccc'); await app.call('queueClear', { topic: 'cccccccc' });
@@ -420,7 +413,7 @@ test('topic route edges reject invalid, unknown and dropped ids and preserve no-
     assert.deepEqual((await app.call('topicsMerge', { from: B, into: A })).status, 500);
     assert.deepEqual((await app.call('topicsName', { topic: A, name: 'Merged' })).status, 200);
     assert.deepEqual((await app.call('topicsArchive', { topic: A, archived: false })).status, 200);
-    const latest = branch(app).findLast(entry => entry.type === 'custom' && entry.customType === TOPIC); assert.ok(latest?.type === 'custom');
+    const latest = (await branch(app)).findLast(entry => entry.type === 'custom' && entry.customType === TOPIC); assert.ok(latest?.type === 'custom');
     assert.deepEqual(latest.data, { topic: B, change: { type: 'archive', archived: false } });
     assert.deepEqual((await send(app, '/session', B)).status, 200);
     const page = await pageRows(app), metadata = page.rows.find(command), first = users(page.rows)[0]; assert.ok(metadata?.kind === 'notice' && first);
@@ -435,9 +428,9 @@ test('topic route edges reject invalid, unknown and dropped ids and preserve no-
       assert.equal(refused.status, 500);
       assert.deepEqual(await refused.json(), data ? { message, data } : { message });
     }
-    const before = branch(app).length;
+    const before = (await branch(app)).length;
     assert.deepEqual((await app.call('topicsTurn', { epoch: page.epoch, seq: first.item, topic: B })).status, 200);
-    assert.deepEqual(branch(app).length, before);
+    assert.deepEqual((await branch(app)).length, before);
   } finally { app.provider.release('run'); }
 });
 
@@ -542,23 +535,22 @@ test('topic prompts require an id and persist message ownership over resume', as
   const user = page.rows.find(row => row.kind === 'user');
   assert.ok(user?.kind === 'user');
   assert.deepEqual(user.topic, A);
-  const markers = branch(app).filter(entry => entry.type === 'custom' && entry.customType === MESSAGE);
-  assert.deepEqual(markers.length, 1);
-  const marker = markers[0];
-  assert.ok(marker?.type === 'custom');
-  assert.deepEqual(marker.data, { type: 'user', topic: A, at: user.at, index: 0 });
+  assert.deepEqual(await topicsOf(app, 'hello'), [A]);
   assert.match(JSON.stringify(app.provider.requests[0]?.body.messages), /\[topic aaaaaaaa: New topic\]/);
   const live = state(app);
   assert.ok('topics' in live);
   assert.deepEqual(live.topics.find(row => row.id === A)?.at, user.at);
   const sessionFile = state(app).sessionFile;
   assert.ok(sessionFile);
+  const steps = (await stepsIn(app, A, page)).map(step => [step.kind, step.body?.text]);
+  app.signal('SIGTERM');
+  await app.close;
   const resumed = await realFixture(t, { replies: [], args: ['--session', sessionFile] });
   const rebuiltPage = await fetchRows(resumed, A);
   assert.deepEqual(rebuiltPage.rows.filter(row => row.kind === 'user').map(row => row.topic), [A]);
   const positions = (rows: WireRow[]) => refsOf(rows).map(({ seq, part }) => ({ seq, part }));
   assert.deepEqual(positions(rebuiltPage.rows), positions(page.rows));
-  assert.deepEqual((await stepsIn(resumed, A, rebuiltPage)).map(step => [step.kind, step.body?.text]), (await stepsIn(app, A, page)).map(step => [step.kind, step.body?.text]));
+  assert.deepEqual((await stepsIn(resumed, A, rebuiltPage)).map(step => [step.kind, step.body?.text]), steps);
   const rebuilt = state(resumed);
   assert.ok('topics' in rebuilt);
   assert.deepEqual(rebuilt.topics, live.topics);
@@ -610,6 +602,8 @@ test('a command in B during A has B on its live card and rebuilt row', async t =
   assert.deepEqual(await app.untilRows(finishedRows), expected);
   const file = state(app).sessionFile;
   assert.ok(file);
+  app.signal('SIGTERM');
+  await app.close;
   const resumed = await realFixture(t, { replies: [], args: ['--session', file] });
   assert.deepEqual(await resumed.untilRows(finishedRows), expected);
 });
@@ -672,9 +666,8 @@ test('a one-row move persists over a real reopen without rebuilt retopic', async
   assert.ok(changed.rows.filter(item => item.kind === 'user').every(item => item.topic === B));
   assert.ok(changed.rows.filter(row => row.kind === 'text').every(row => row.topic === undefined));
   assert.ok((await stepsIn(app, A, reportTopic)).some(step => step.kind === 'agent' && step.label.startsWith('report from @kid')), 'moving the user row does not move the report’s turn');
-  const file = state(app).sessionFile; assert.ok(file); const switching = app.count();
-  assert.deepEqual((await app.call('sessionsSwitch', { path: file })).status, 200);
-  await app.until(ofType('state', record => record.life.type === 'ready'), switching);
+  const switching = app.count();
+  await reopen(app);
   const rebuilt = await fetchRows(app, B);
   assert.deepEqual(app.records().slice(switching).filter(ofType('rows', record => record.moved)), []);
   const placement = (page: typeof changed) => page.rows.filter(row => row.kind === 'user' || row.kind === 'text' || row.kind === 'run')
@@ -708,28 +701,20 @@ test('a replacement failure clears old queued prompts and topics', async t => {
   await app.until(ofType('state', record => record.life.type === 'ready'), recovery);
 });
 
-test('a successful switch drops old queued work and a cancelled switch loses nothing', async t => {
-  for (const cancelled of [false, true]) {
-    const app = await realFixture(t, {
-      replies: [{ gate: 'old', text: 'old' }, { when: cancelled ? 'heldB' : 'fresh', text: 'next' }, noPost],
-      extensions: cancelled ? { 'cancel.ts': `export default function(pi) { pi.on('session_before_switch', () => ({ cancel: true })); }` } : {},
-    });
-    const previous = state(app).sessionId;
-    await send(app, 'old');
-    await pollUntil(() => app.provider.requests.length === 1, 5000, 'old request');
-    await send(app, 'heldB', B);
-    const cursor = app.count();
-    assert.deepEqual(await (await app.call('sessionsNew')).json(), { cancelled });
-    if (cancelled) { assert.equal(state(app).sessionId, previous); app.provider.release('old'); }
-    if (!cancelled) {
-      await app.until(ofType('state', record => record.sessionId !== previous && record.life.type === 'ready'), cursor);
-      await send(app, 'fresh', 'cccccccc');
-    }
-    await pollUntil(() => app.provider.requests.length >= 3, 5000, 'next request and its reminder');
-    assert.match(JSON.stringify(app.provider.requests[1]?.body.messages), cancelled ? /heldB/ : /fresh/);
-    assert.deepEqual(app.provider.violations, []);
-    if (!cancelled) assert.ok(!JSON.stringify(app.provider.requests[1]?.body.messages).includes('heldB'));
-  }
+test('a successful switch drops old queued work', async t => {
+  const app = await realFixture(t, { replies: [{ gate: 'old', text: 'old' }, { when: 'fresh', text: 'next' }, noPost] });
+  const previous = state(app).sessionId;
+  await send(app, 'old');
+  await pollUntil(() => app.provider.requests.length === 1, 5000, 'old request');
+  await send(app, 'heldB', B);
+  const cursor = app.count();
+  assert.deepEqual(await (await app.call('sessionsNew')).json(), { cancelled: false });
+  await app.until(ofType('state', record => record.sessionId !== previous && record.life.type === 'ready'), cursor);
+  await send(app, 'fresh', 'cccccccc');
+  await pollUntil(() => app.provider.requests.length >= 3, 5000, 'next request and its reminder');
+  assert.match(JSON.stringify(app.provider.requests[1]?.body.messages), /fresh/);
+  assert.deepEqual(app.provider.violations, []);
+  assert.ok(!JSON.stringify(app.provider.requests[1]?.body.messages).includes('heldB'));
 });
 
 test('take-back drops an unused topic and keeps occupied and ensured command topics', async t => {

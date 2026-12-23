@@ -3,12 +3,11 @@ import assert from "node:assert/strict";
 import { ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { resolve } from 'node:path';
-import { signalChild, piPackage, which } from './koa-child.ts';
+import { signalChild, which } from './koa-child.ts';
 
-test('pi package resolution follows an executable found through PATH', async () => {
+test('an executable is found through a relative PATH', () => {
   const root = resolve('./node_modules/@earendil-works/pi-coding-agent');
   assert.equal(which('cli.js', 'dist', root), root + '/dist/cli.js');
-  assert.deepEqual(await piPackage('./dist/cli.js', '', root), root);
 });
 
 test("signal errors are reported without throwing", t => {

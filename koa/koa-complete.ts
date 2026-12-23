@@ -3,9 +3,10 @@ import { statSync } from 'node:fs';
 import { basename, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { agentCompletionItems } from "./agents.ts";
+import type { Command } from "./koa-contract.ts";
 import type { CompletionCommand, CompletionOption, PromptCompletion } from "./koa-records.ts";
 import { signalChild, which } from "./koa-child.ts";
-import { fileToken, slashToken, pathSeparator } from "./token.ts";
+import { argumentToken, fileToken, slashToken, pathSeparator } from "./token.ts";
 
 function scorePositions(textLower: string, positions: number[]) {
   let score = 0;
@@ -153,11 +154,11 @@ async function files(query: string, cwd: string, fd: string | undefined, env: No
   });
 }
 
-export async function complete(text: string, pos: number, options: { cwd: string; env: NodeJS.ProcessEnv; commands(): Promise<readonly CompletionCommand[]>; fd: string | undefined; signal: AbortSignal; agents?: (token: string) => Promise<ReturnType<typeof agentCompletionItems>> }): Promise<PromptCompletion> {
+export async function complete(text: string, pos: number, options: { cwd: string; env: NodeJS.ProcessEnv; commands(): Promise<readonly CompletionCommand[]>; fd: string | undefined; signal: AbortSignal; agents?: (token: string) => Promise<ReturnType<typeof agentCompletionItems>>; args?: (command: string, prefix: string) => Promise<Awaited<ReturnType<NonNullable<Command['complete']>>>> }): Promise<PromptCompletion> {
   const result: PromptCompletion = { type: 'prompt', from: pos, to: pos, options: [] };
   if (options.signal.aborted) return result;
   const lineStart = text.lastIndexOf("\n", pos - 1) + 1, before = text.slice(lineStart, pos);
-  const mention = fileToken(before), command = slashToken(text, pos);
+  const mention = fileToken(before), command = slashToken(text, pos), typed = argumentToken(text, pos);
   if (mention !== undefined) {
     result.from = pos - mention.text.length;
     const { quoted, agent: token } = mention;
@@ -174,6 +175,10 @@ export async function complete(text: string, pos: number, options: { cwd: string
     const bareItems = new Set(bare.map(match => match.item));
     const full = fuzzyFilter(commands.filter(item => item.name.startsWith("skill:") && !bareItems.has(item)), query, item => item.name);
     result.options = [...bare, ...full].map(({ item, matched }) => ({ label: "/" + item.name, detail: item.description, insert: "/" + item.name + " ", kind: "command", source: item.source, matched: matched.map(index => index + (item.name.startsWith("skill:") && bareItems.has(item) ? 7 : 1)) }));
+  } else if (typed) {
+    result.from = pos - typed.prefix.length;
+    const values = await options.args?.(typed.command, typed.prefix) ?? [];
+    result.options = values.map(({ value, label, description }) => ({ label, detail: description, insert: value, kind: "command", source: "extension", matched: fuzzyMatch(typed.prefix, label).positions }));
   }
   return options.signal.aborted ? { ...result, options: [] } : result;
 }

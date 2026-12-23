@@ -44,11 +44,11 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
   const switching = one.state.records.length;
   assert.equal((await one.call('sessionsSwitch', { path: nextSession })).status, 200);
   await one.until(ofType('state', record => record.sessionFile === nextSession && record.life.type === 'ready'), switching);
-  const restart = await one.call('prompt', prompt('/restart'));
-  assert.equal(restart.status, 200, restart.text);
-  const { token } = JSON.parse(restart.text);
-  if (token) await one.call('leave', { token }).catch(() => undefined);
   for (const tree of [one, two]) {
+    const restart = await tree.call('prompt', prompt('/restart'));
+    assert.equal(restart.status, 200, restart.text);
+    const { token } = JSON.parse(restart.text);
+    if (token) await tree.call('leave', { token }).catch(() => undefined);
     const deadline = Date.now() + 5000;
     for (;;) {
       assert.ok(Date.now() < deadline, `No restart for ${tree.pane}`);
@@ -59,10 +59,11 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
       assert.ok(record.args.includes(`--session=${tree === one ? nextSession : tree.sessionFile}`), JSON.stringify(record.args));
       assert.equal(record.env.OSC7577_TOKEN, tree === one ? one.resumeToken : undefined);
       assert.ok(record.env.PATH.startsWith('../..:'));
-      assert.equal(record.env.KOA_RELOAD, '0');
+      assert.equal(record.env.KOA_RELOAD, 'restart');
       assert.equal(record.env.KO_PANE_TOKEN, tree.token);
       break;
     }
+    if (tree === one) assert.equal((await two.call('history', { topic: 'all' })).status, 200);
   }
   await assert.rejects(stat(fx.socket), { code: 'ENOENT' });
   assert.deepEqual(await fx.closed, [0, null], fx.stderr());
@@ -190,4 +191,23 @@ test('detaching during a variable write does not start the peer client', { timeo
   await pollUntil(async () => (await opening.api()).some(call => call.method === 'DELETE' && call.path === '/panes/pane_1/vars'), 5000, 'the stopped root to clear its vars');
   assert.equal((await keep.call('history', { topic: 'all' })).status, 200);
   await assert.rejects(stat(join(fx.dir, 'peer')), { code: 'ENOENT' });
+});
+
+for (const [name, listed, ending] of [['a pane that closes stops its job', false, 'stopped\n'], ['a lost link to ko leaves the job of its pane running', true, 'done\n']] as const) test(name, { timeout: 20000 }, async t => {
+  const topic = newTopicId();
+  const command = `trap 'echo stopped > end; exit 1' TERM; mkfifo gate; : > ready; cat gate; echo done > end`;
+  const fx = await sharedFixture(t, [{ when: 'build', tools: [{ name: 'async_bash', args: { topic, name: 'build', command } }] }, { when: 'build', tools: [postTool(topic, 'started')] }, { when: 'build', text: '' }], 1);
+  const tree = await fx.attach(1, { topic });
+  assert.equal((await tree.call('prompt', prompt('build'))).status, 200);
+  await pollUntil(() => stat(join(tree.cwd, 'ready')).then(() => true, () => false), 5000, 'the job');
+  await tree.until(ofType('state', record => !record.turn && fx.provider.requests.length === 3));
+  if (!listed) await writeFile(join(fx.dir, 'panes.json'), '[]');
+  tree.close();
+  assert.deepEqual(await fx.closed, [0, null], fx.stderr());
+  const end = () => readFile(join(tree.cwd, 'end'), 'utf8').catch(() => '');
+  if (listed) {
+    assert.equal(await end(), '');
+    await writeFile(join(tree.cwd, 'gate'), 'go\n');
+  }
+  await pollUntil(async () => await end() === ending, 5000, `the end of the job: ${ending}`);
 });

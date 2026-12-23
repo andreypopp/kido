@@ -61,3 +61,15 @@ console.log(paths.filter(p=>(!shallow||p.replace(/\\/$/,'').split('/').length===
   const aborted = new AbortController(); aborted.abort();
   assert.deepEqual((await complete("@", 1, { ...options, signal: aborted.signal })).options, []);
 });
+
+test("the arguments of a command complete from the command itself", async () => {
+  const asked: string[][] = [];
+  const options = { cwd: "/tmp", env: process.env, fd: undefined, signal: new AbortController().signal, commands: async () => [],
+    args: async (command: string, prefix: string) => { asked.push([command, prefix]); return command === "mcp" ? [{ value: "login github", label: "login github", description: "Sign in" }] : []; } };
+  assert.deepEqual(await complete("/mcp log", 8, options), { type: "prompt", from: 5, to: 8, options: [
+    { label: "login github", detail: "Sign in", insert: "login github", kind: "command", source: "extension", matched: [0, 1, 2] },
+  ] });
+  assert.deepEqual((await complete("/mcp ", 5, options)).options.map(item => item.insert), ["login github"]);
+  assert.deepEqual((await complete("text /mcp log", 13, options)).options, []);
+  assert.deepEqual(asked, [["mcp", "log"], ["mcp", ""]]);
+});

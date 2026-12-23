@@ -1,25 +1,24 @@
-
 import { enableCompileCache } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, rm, stat, writeFile } from "node:fs/promises";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFile, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 
 import { basename, join, resolve } from "node:path";
 import { unknownMentions } from "./token.ts";
 import { homedir, tmpdir } from "node:os";
-import type { AgentSession, SlashCommandSource } from "@earendil-works/pi-coding-agent";
-import { bashResult } from "./koa-transcript.ts";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { attachmentsOf, bashResult } from "./koa-item.ts";
 import { later } from "./koa-timer.ts";
 
 import { openFile, snapshotFile } from "./koa-file.ts";
-import { reloadPages, send } from "./koa-feed.ts";
+import { send } from "./koa-feed.ts";
 
 
 
 import { bind, refuse, type Access, type Api, type PickerRpc, type PickerScope, type Program, type Rpc, type Scope } from "./koa-program.ts";
-import { onInit, refresh, restart, UsageError, type StopReason } from "../webview/app/app.ts";
+import { onInit, UsageError, type StopReason } from "../webview/app/app.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
-import { errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./text.ts";
+import { errorText, cleanLine, isRecord, replaceControlCharacters, utf8Prefix } from "./text.ts";
 import type { RootStatus } from "../webview/index.ts";
 
 import { complete, findFd } from "./koa-complete.ts";
@@ -27,28 +26,41 @@ import { stepSegments, FOLD, lowered, matchesIn } from './page/find.ts';
 import { shownInTopic } from './runs.ts';
 import { stepsForItem } from './steps.ts';
 import type { Step } from './koa-records.ts';
-import { piPackage } from "./koa-child.ts";
-import { loadSdk } from "./koa-sdk.ts";
+import { loadSdk, programName } from "./koa-sdk.ts";
+import { checkFile, listSessions, openStore } from "./koa-store.ts";
+import { forkSession } from "./koa-fork.ts";
+import { importSession } from "./koa-import.ts";
+import { openSession } from "./koa-session.ts";
+import { createHostEnv, openEnv, runtimePrompt, shellRun } from "./koa-env.ts";
+import { attachRun, runDir, startRun } from "./koa-job-run.ts";
+import { loadPlugins } from "./koa-extensions.ts";
+import { loadMcp } from "./koa-mcp.ts";
+import { idleCompactionDue, loadContext, resolveTrust } from "./koa-context.ts";
+import { createGenerations } from "./koa-generation.ts";
+import { newProblems, reloadId, writeSkill } from "./koa-reload.ts";
+import type { CloseReason, Move } from "./koa-contract.ts";
+import type { UserCommand } from "./koa-jobs.ts";
+import { chooseUserBash } from "./koa-user-bash.ts";
+import { submitPrompt } from "./koa-submit.ts";
 import { shellComplete } from "./koa-shell.ts";
-import koSkill from "./skills/ko/SKILL.md" with { type: "text" };
 import schema from "./openapi.json" with { type: "json" };
 import { attachments } from "./koa-attach.ts";
 import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts';
 
-import { bashCommand } from "./prompt.ts";
+import { bashCommand, slashCommand } from "./prompt.ts";
 import { koaEditor, openPathEditor, stepFileAt } from "./koa-editor.ts";
 import { displayPath, wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
-import { apiCallSync } from "./runtime-exec.ts";
-import { jobView, liveSource } from "./koa-job-view.ts";
+import { apiCall, apiCallSync } from "./runtime-exec.ts";
+import { jobView } from "./koa-job-view.ts";
 import { watchLoop } from "./koa-loop.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
-import { alive, clearPrompts, commandList, createTree, hostFacts, listSessions, queuedMessages, runBash, submitPrompt, type Agent, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
+import { createTree, hostFacts, sessionRows, type Agent, type Kit, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
 import { jobRecord, liveRecords } from "./koa-status.ts";
 import { createView, type AgentView, type Own } from "./koa-view.ts";
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
 import { setTimeout } from 'node:timers/promises';
-import { ATTACHMENT_LIMITS, type QueuedPrompt, type PromptMode, type PageRecord, type State, type StateDraft, type ThinkingLevel, type Dialog, type DialogAnswer, type TopicChild, type CompletionCommand, type PromptResult, type Session, type SessionStats, type Bash, type View, type Ref } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, type PageRecord, type State, type StateDraft, type ThinkingLevel, type Dialog, type DialogAnswer, type TopicChild, type Session, type Bash, type View, type Ref } from "./koa-records.ts";
 
 function dialogBody(answer: Parameters<Api['dialog']>[0], dialog: Dialog): DialogAnswer {
   if (answer.type === "cancelled") return answer;
@@ -58,14 +70,17 @@ function dialogBody(answer: Parameters<Api['dialog']>[0], dialog: Dialog): Dialo
   throw new Error("A valid dialog answer is required");
 }
 
+type AgentSession = NonNullable<Agent['session']>;
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const thinkingLevelsMatch: Same<ThinkingLevel, import("@earendil-works/pi-agent-core").ThinkingLevel> = true;
-const statsMatch: Same<SessionStats, ReturnType<AgentSession['getSessionStats']>> = true;
-const commandSourcesMatch: Same<Exclude<CompletionCommand["source"], 'builtin'>, SlashCommandSource> = true;
-void [thinkingLevelsMatch, commandSourcesMatch, statsMatch];
+void thinkingLevelsMatch;
 
 const MAX_PENDING_BASH = 16;
 const QUIT_REPLY_MS = 1000;
+const DRAIN_MS = 60_000;
+const PANE_CHECK_MS = 1500;
+const uploadsOf = (sessionFile: string) => `${sessionFile}.files`;
+const unsentPath = (sessionFile: string) => join(uploadsOf(sessionFile), 'unsent.json');
 
 function signalOf(args: readonly unknown[]): AbortSignal {
   const signal = args.at(-1);
@@ -81,19 +96,19 @@ export function runPicker<K extends keyof PickerRpc>(name: K, scope: PickerScope
   return program(signalOf(args)).runPicker(name, scope, ...args);
 }
 
-export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD"], options: {
+export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS"], options: {
   resume: { type: "flag", short: "r", help: "Select a session" },
   continue: { type: "flag", short: "c", help: "Continue the latest session" },
   session: { type: "value", value: "FILE", help: "Open a session file" },
   fork: { type: "value", value: "FILE", help: "Start from a copy of a session file" },
+  import: { type: "value", value: "FILE", help: "Start from a copy of a pi session" },
   name: { type: "value", short: "n", value: "NAME", help: "Name the agent" },
-  pi: { type: "value", value: "PATH", help: "Use this pi executable" },
   metrics: { type: "value", value: "PATH", help: "Write rendering metrics" },
   "session-id": { type: "value", value: "ID", help: "Use this id for a new session" },
   model: { type: "value", value: "MODEL", help: "provider/model-id[:thinking]" },
   runtime: { type: "value", value: "NAME", help: "Route tools to a runtime" },
-} }, async (args, { view, argv, env, cwd, pid, tty, write, taken, stop }) => {
-
+} }, async (args, ctx) => {
+  const { view, argv, env, cwd, pid, tty, write, taken, stop } = ctx;
   const resumeToken = taken.OSC7577_TOKEN;
   enableCompileCache();
   const terminalReporter = view.surface?.type !== 'page';
@@ -104,8 +119,9 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     write(`\x1b]7577;${payload}:mac=${createHash('sha256').update(payload + ':' + resumeToken).digest('hex')}\x1b\\`);
   };
   const facts = hostFacts(env, cwd);
-  const reloaded = taken.KOA_RELOAD === undefined ? undefined : Number(taken.KOA_RELOAD);
-  if (args.session !== undefined && args.fork !== undefined) throw new UsageError("--session and --fork conflict");
+  const reloaded = taken.KOA_RELOAD;
+  const sources = (['session', 'fork', 'import'] as const).filter(name => args[name] !== undefined);
+  if (sources.length > 1) throw new UsageError(`--${sources[0]} and --${sources[1]} conflict`);
   const browser = view.url !== undefined;
   const surfaceQuery = view.surface?.type === 'page' ? new URL(view.surface.page.path, 'http://koa').searchParams : undefined;
   const surfaceSession = surfaceQuery?.get('session');
@@ -113,6 +129,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
   const id = args['session-id'];
   let selection: RootStart | undefined = file !== undefined ? { type: 'session', file }
     : args.fork !== undefined ? { type: 'fork', file: args.fork, id }
+    : args.import !== undefined ? { type: 'import', file: args.import }
     : args.resume && id === undefined ? undefined
     : args.continue ? { type: 'continue' } : { type: 'new', id };
   const metricsMode = env.KOA_METRICS_MODE;
@@ -121,7 +138,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
   if (metricsMode && !metricsFile) throw new UsageError("KOA_METRICS_MODE requires --metrics");
   const metrics = metricsFile ? metricsMode ?? "frame" : undefined;
   if (metricsFile) await writeFile(metricsFile, "");
-  const uploadLifetime = randomUUID();
+  const uploadLifetime = taken.KOA_UPLOADS ?? randomUUID();
   if (tty) write('\x1b]0;koa\x1b\\');
   const restartArgs = (file: string | undefined) => {
     if (file === undefined) return [...argv];
@@ -130,7 +147,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       const arg = argv[i];
       if (arg === undefined || arg === '--') break;
       const name = arg.split('=', 1)[0];
-      if (name === '--session' || name === '--session-id' || name === '--fork') {
+      if (name === '--session' || name === '--session-id' || name === '--fork' || name === '--import') {
         if (arg === name) i++;
       } else if (name !== '--continue' && name !== '-c' && name !== '--resume' && name !== '-r') kept.push(arg);
     }
@@ -152,16 +169,21 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     pendingStop = { token, timer: later(() => leave(token), QUIT_REPLY_MS), stop };
     return { token };
   };
-  const loadPi = async (packageRoot: string) => {
+  const loadLibrary = async () => {
     lifetime.signal.throwIfAborted();
-    const sdk = await loadSdk(packageRoot);
+    const library = await loadSdk();
     lifetime.signal.throwIfAborted();
-    const agentDir = sdk.pi.getAgentDir(), configured = env.PI_CODING_AGENT_SESSION_DIR;
-    const sessionDirectory = configured ? resolve(cwd, configured.replace(/^~(?=\/|$)/, homedir())) : sdk.pi.SettingsManager.create(cwd, agentDir).getSessionDir();
-    return { sdk, packageRoot, agentDir, sessionDirectory };
+    const agentDir = library.pi.getAgentDir(), configured = env.PI_CODING_AGENT_SESSION_DIR;
+    const sessionDirectory = configured ? resolve(cwd, configured.replace(/^~(?=\/|$)/, homedir())) : library.settings({ agentDir, cwd, trusted: false }).getSessionDir();
+    const kit: Kit = {
+      library, sandbox, openStore, listSessions, forkSession, importSession, resolveTrust, loadPlugins, loadMcp,
+      openSession: plan => openSession(plan, { sdk: library, loadContext, idleCompactionDue }),
+      openEnv, createHostEnv, shellRun, runtimePrompt, startRun, attachRun, runDir,
+    };
+    return { kit, agentDir, sessionDirectory, ...commandCatalog(library.slashCommands) };
   };
-  let pendingPi: { packageRoot: Promise<string>; settings: ReturnType<typeof loadPi> } | undefined;
-  let loaded: Awaited<ReturnType<typeof loadPi>> & { tree: Tree; fd: string | undefined } & Awaited<ReturnType<typeof commandCatalog>> | undefined;
+  let pendingLibrary: ReturnType<typeof loadLibrary> | undefined;
+  let loaded: Awaited<ReturnType<typeof loadLibrary>> & { tree: Tree; fd: string | undefined } | undefined;
   const active = () => {
     if (!loaded) throw Error(ageError(rootView));
     return loaded;
@@ -170,24 +192,42 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
   const dir = mkdtempSync(join(tmpdir(), `koa-${process.pid}-`));
   const removeDir = () => { try { rmSync(dir, { recursive: true, force: true }); } catch (error) { process.stderr.write(`koa: ${errorText(error)}\n`); } };
   teardown.push(() => rm(dir, { recursive: true, force: true }));
-  const skillPath = join(dir, "skills");
-  mkdirSync(join(skillPath, "ko"), { recursive: true });
-  writeFileSync(join(skillPath, "ko/SKILL.md"), koSkill);
   const lifetime = new AbortController();
+  const sandbox = new CodemodeSandbox();
+  const generations = createGenerations(ctx);
+  let quitting = false;
   const stopping = () => lifetime.signal.aborted;
+  const closeReason = async (reason: StopReason): Promise<CloseReason> => {
+    switch (reason) {
+      case 'restart': return 'reload';
+      case 'user': return 'quit';
+      case 'failed': return 'lost';
+      case 'shutdown': {
+        if (quitting || !facts.insideKo || !facts.pane) return 'quit';
+        const reply = await apiCall(facts, 'GET', `/panes/${facts.pane}`, undefined, PANE_CHECK_MS);
+        return 'status' in reply && reply.status === 404 ? 'quit' : 'lost';
+      }
+    }
+  };
   const shutdown = async (reason: StopReason) => {
     lifetime.abort();
     clearTimeout(pendingStop?.timer); pendingStop = undefined;
     if (reason === 'user') reportResume('clear=1');
     const tree = loaded?.tree;
     for (const agent of tree?.all() ?? []) agent.view.cancelDialogs();
-    await tree?.dispose().catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
+    const why = await closeReason(reason), file = rootView.state.sessionFile;
+    const unsent = attached.close(why === 'reload' && file !== undefined);
+    if (why === 'reload' && file !== undefined && unsent.length) await writeFile(unsentPath(file), JSON.stringify(unsent), { mode: 0o600 }).catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
+    await tree?.close(why).catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
     await Promise.allSettled(teardown.reverse().map(async close => close()));
   };
   const background = (work: Promise<unknown>) => { void work.catch(error => { if (!stopping()) process.stderr.write(`koa: ${errorText(error)}\n`); }); };
-  const attached = attachments(join(dir, "attachments"));
+  const attached = attachments(() => {
+    const { sessionFile } = rootView.state;
+    if (!sessionFile) throw Error(ageError(rootView));
+    return uploadsOf(sessionFile);
+  });
   const previews = pathPreviews(facts);
-  teardown.push(() => attached.close());
   let metricsWrites: Promise<void> | undefined;
   const appendMetric = (file: string, value: object) => {
     const line = JSON.stringify(value) + "\n";
@@ -232,7 +272,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     const publishDialogs = () => { for (const agent of active().tree.all()) agent.view.publish(true); publishRoot(); };
     const requestClose = () => {
       if (closeDialog || stopping()) return;
-      const busy = active().tree.all().some(agent => !agent.stopping && (!!agent.view.state.turn || agent.view.state.bash.some(command => command.phase !== "completed") || [...agent.host.jobs.registry.jobs.values()].some(job => job.state.type === "running")));
+      const busy = active().tree.all().some(agent => !agent.stopping && (!!agent.view.state.turn || agent.view.state.bash.some(command => command.phase !== "completed") || [...agent.host.jobs.jobs.values()].some(job => job.end === undefined)));
       if (!busy) { stop('user'); return; }
       closeDialog = { id: randomUUID(), method: "close", title: "Close koa?", message: "A turn, a command or a job is still running." };
       publishDialogs();
@@ -295,15 +335,15 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       const { children, topics, snapshot } = liveRecords(agent);
       return { snapshot, topics, children: children.map((entry): TopicChild => {
         const topic = entry.topic;
-        const started = entry.kind === 'job' ? Date.parse(entry.job.startedAt) : entry.agent.runtime ? Date.parse(entry.agent.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
-        return { id: entry.record.id, view: entry.kind === 'agent' ? entry.agent.id : entry.job.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(entry.parent ? { parent: entry.parent } : {}), ...(topic ? { topic } : {}), ...(Number.isFinite(started) ? { started } : {}) };
+        const started = entry.kind === 'job' ? entry.job.startedAt : entry.agent.started;
+        return { id: entry.record.id, view: entry.kind === 'agent' ? entry.agent.id : entry.job.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(entry.parent ? { parent: entry.parent } : {}), ...(topic ? { topic } : {}), ...(started === undefined ? {} : { started }) };
       }) };
     };
     let rootRepublish = false;
     const republishRoot = () => { if (rootRepublish) return; rootRepublish = true; queueMicrotask(() => { rootRepublish = false; root().view.publish(); }); };
     const compose = (agent: Agent) => (own: Own): StateDraft => {
       const view = agentViewOf(agent);
-      const common = { ...own, jobs: [...agent.host.jobs.registry.jobs.values()].filter(job => job.mode.type === 'job' && job.state.type === 'running').map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === edit?.agent ? { edit: edit.editor.view() } : {}), agents: agentsFor(agent) };
+      const common = { ...own, jobs: [...agent.host.jobs.jobs.values()].filter(job => job.end === undefined).map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === edit?.agent ? { edit: edit.editor.view() } : {}), agents: agentsFor(agent) };
       if (view.type !== 'root') return { ...common, view: { ...view, type: 'subagent' } };
       const { children, topics, snapshot } = topicProjection(agent);
       return { ...common, ...snapshot, topics: snapshot.topics.map(topic => ({ ...topic, record: topics.get(topic.id)?.record.id })), children, view: { ...view, type: 'root' } };
@@ -313,9 +353,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       const agentRef = first ? () => loaded?.tree.root : place.agent;
       return createView({
         root: first ? () => loaded?.tree.topicModels : undefined,
-        sessionEntryToContextMessages: entry => active().sdk.pi.sessionEntryToContextMessages(entry),
         dir: join(dir, randomUUID()), metrics: metricsFile !== undefined, attached, name: first ? args.name : place.name, cwd: first ? cwd : place.cwd, home: homedir(),
-        agent: () => { const agent = agentRef(); if (!agent?.runtime) throw new Error("the agent is not started"); return { session: agent.runtime.session, runtime: agent.runtime, extension: agent.extension }; },
         compose: (own) => {
           const agent = agentRef();
           if (!agent) return { ...own, jobs: [], agents: [], pathEditor, topics: [], merged: [], children: [], view: { type: 'root', id: '', path: [] } };
@@ -341,7 +379,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
             rosterRoot = { id: own.sessionId, name: own.name, extension }; invalidateRows();
           }
           if (own.sessionFile && own.sessionFile !== reportedSession && terminalReporter) {
-            const argv = ['koa', ...restartArgs(own.sessionFile)];
+            const argv = [programName, ...restartArgs(own.sessionFile)];
             if (argv.length <= 64 && [...argv, cwd].every(value => !/[\x00-\x1f\x7f-\x9f]/u.test(value))) {
               reportResume(`argv=${argv.map(value => Buffer.from(value).toString('base64')).join(',')}:cwd=${Buffer.from(cwd).toString('base64')}`);
               reportedSession = own.sessionFile;
@@ -352,6 +390,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           if (view.surface?.type === "page") publishRoot();
         },
         closed: stopping,
+        abortCommand: () => { for (const { id, phase } of agentRef()?.view.state.bash ?? []) if (phase === 'cancelling') commands.get(id)?.abort(); },
         cancelEditor: () => { if (edit && edit.agent === agentRef()) void edit.editor.cancel(); },
         shutdown: () => { if (first) stop('user'); },
         changed: () => { loaded?.tree.changed(); publishRoot("unread"); },
@@ -370,19 +409,19 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       const id = view.job.id;
       let open = feeds.get(id);
       if (!open) {
-        open = { view, feed: jobView(liveSource(view.job), () => retire(id)) };
+        open = { view, feed: jobView(view.job, () => retire(id)) };
         feeds.set(id, open);
         view.agent.view.publish();
       }
       return open.feed;
     };
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
-    const buildTree = (pi: Awaited<ReturnType<typeof loadPi>>) => createTree({
-      ...pi, name: args.name, model: args.model, runtime: args.runtime, facts, browser, pathEditor, skillPath, rootView,
+    const buildTree = ({ kit, agentDir, sessionDirectory }: Awaited<ReturnType<typeof loadLibrary>>) => createTree({
+      kit, agentDir, sessionDirectory, name: args.name, model: args.model, runtime: args.runtime, reloaded: reloaded !== undefined, facts, browser, pathEditor, skillPath: writeSkill(agentDir), rootView,
       makeView: (agent, name, cwd) => makeView({ type: 'child', agent, name, cwd }),
       jobOutput: job => feeds.get(job.id)?.feed.output(),
       jobChanged: (agent, job) => {
-        if (job.state.type === 'ended') {
+        if (job.end) {
           feeds.get(job.id)?.feed.expire(root().id);
           retire(job.id);
         }
@@ -398,8 +437,17 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         for (const [id, open] of [...feeds]) if (inside(open.view.agent)) retire(id);
         root().view.publish();
       },
+      commands: {
+        holds: () => [...new Set(attachedOf().map(([, { agent }]) => nameOf(agent)))],
+        settled: () => settledCommands(),
+        async cancel(agent) {
+          for (const [id] of attachedOf(agent)) commands.get(id)?.abort();
+          await settledCommands(agent);
+        },
+      },
+      editors: () => edit?.editor.busy() ? [nameOf(edit.agent)] : [],
       changed: invalidateRows,
-      shutdown: () => stop('shutdown'),
+      shutdown: () => { quitting = true; stop('shutdown'); },
       closeRoot: () => {
         if (view.surface?.type !== "page") return "refuse";
         setImmediate(requestClose);
@@ -407,8 +455,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       },
     });
     teardown.push(() => { for (const child of loaded?.tree.all().slice(1) ?? []) child.view.close(); rootView.close(); });
-    const ageError = (view: AgentView) => view.life.type === "starting" ? "pi is starting" : view.life.type === "picking" ? "select a session first" : "pi is not ready";
-    const checkSession = (view: AgentView, id: unknown) => { if (id !== view.state.sessionId) throw refuse("pi session changed", { kind: "stale" }); };
+    const ageError = (view: AgentView) => view.life.type === "starting" ? "koa is starting" : view.life.type === "picking" ? "select a session first" : "koa is not ready";
+    const checkSession = (view: AgentView, id: unknown) => { if (id !== view.state.sessionId) throw refuse("the session changed", { kind: "stale" }); };
     const checkFailed = (view: AgentView, id: unknown) => {
       checkSession(view, id);
       if (stopping() || view.life.type !== "failed") throw Error("the agent is already running");
@@ -419,10 +467,10 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       switch (mode) {
         case "dialog":
           checkSession(agent.view, sessionId);
-          if (stopping() || agent.stopping || life.type === "failed") throw new Error("pi is not running");
+          if (stopping() || agent.stopping || life.type === "failed") throw new Error("the agent is not running");
           break;
         case "session": case "ready": checkSession(agent.view, sessionId); if (!running) throw new Error(ageError(agent.view)); break;
-        case "alive": checkSession(agent.view, sessionId); if (stopping() || agent.stopping || life.type === "failed" || life.type === "picking" || life.type === "switching" || life.type === "reloading") throw new Error("pi is not running"); break;
+        case "alive": checkSession(agent.view, sessionId); if (stopping() || agent.stopping || life.type === "failed" || life.type === "picking" || life.type === "switching" || life.type === "reloading") throw new Error("the agent is not running"); break;
         case "failed": checkFailed(agent.view, sessionId); break;
         case "any": checkSession(agent.view, sessionId); break;
         default: { const unexpected: never = mode; throw new Error(unexpected); }
@@ -434,178 +482,149 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       agent.view.feed.notify(`/${command}: only in @${rootName()}'s view`, "warning", topic, sendId);
       return true;
     };
-    const restartKoa = (agent: Agent, topic?: TopicId, sendId?: string): PromptResult => {
-      try {
-        const left = Promise.withResolvers<void>();
-        restart(left.promise);
-        return { disposition: "handled", action: { type: "reload" }, row: false, ...prepareStop(left.resolve) };
-      } catch (error) {
-        agent.view.feed.notify(`/restart: ${errorText(error)}`, "error", topic, sendId);
-        return { disposition: "handled", action: { type: "none" }, row: true };
+    type Moving = { cut: boolean; move?: Move; cancel: AbortController };
+    let moving: Moving | undefined;
+    const moveTree = async (kind: 'reload' | 'restart', tell: (text: string, level: 'info' | 'warning' | 'error') => void) => {
+      if (moving) {
+        if (kind === 'restart') { moving.cut = true; moving.move?.cut(); } else moving.cancel.abort();
+        return;
       }
+      const current: Moving = moving = { cut: kind === 'restart', cancel: new AbortController() };
+      try {
+        const { tree, kit, agentDir } = active(), signal = AbortSignal.any([lifetime.signal, current.cancel.signal]);
+        const id = kind === 'restart' ? randomUUID() : await reloadId({ library: kit.library, agentDir, cwd, env, current: ctx.generation.id });
+        const problems = newProblems(await generations.start(id), tree.problems());
+        if (stopping()) return;
+        if (problems.length) { tell([`/${kind}: the new koa cannot start`, ...problems.map(({ path, message }) => `${path}: ${message}`)].join('\n'), 'error'); return; }
+        const open = current.cut ? [] : tree.dialogs();
+        if (open.length) tell(`the reload waits for a dialog or an editor of ${open.join(', ')} · /reload cancels it, /restart does it now`, 'info');
+        const move = generations.move(tree, id, { waitMs: current.cut ? 0 : DRAIN_MS, signal });
+        current.move = move;
+        if (await move.done === 'cancelled' && !stopping()) tell('reload cancelled', 'info');
+      } catch (error) { if (!stopping()) tell(`/${kind}: ${errorText(error)}`, 'error'); }
+      finally { moving = undefined; }
     };
-    const reloadBusy = () => active().tree.all().some(agent => agent.view.reloadBusy()) || !!edit?.editor.busy();
     let started = false;
     const startRoot = async () => {
       const v = rootView, file = v.state.sessionFile;
       const start = file === undefined ? selection : { type: 'session', file } as const;
-      v.life = { type: start ? 'starting' : 'picking' }; v.resetSession(); v.newSessionScope(); v.publish(true);
+      v.life = { type: start ? 'starting' : 'picking' }; v.detach();
       if (!start) {
-        const packageRoot = piPackage(args.pi, env.PATH ?? '', cwd);
-        const settings = packageRoot.then(loadPi);
-        pendingPi = { packageRoot, settings };
-        try { await settings; }
+        pendingLibrary = loadLibrary();
+        try { await pendingLibrary; }
         catch (error) {
-          if (v.life.type === 'picking' && !stopping()) { pendingPi = undefined; v.fail(error); }
+          if (v.life.type === 'picking' && !stopping()) { pendingLibrary = undefined; v.fail(error); }
         }
         return;
       }
       try {
         if (!loaded) {
-          const packageRoot = pendingPi?.packageRoot ?? piPackage(args.pi, env.PATH ?? '', cwd);
-          const [pi, commands] = await Promise.all([pendingPi?.settings ?? packageRoot.then(loadPi), packageRoot.then(commandCatalog)]);
-          const fd = findFd(env.KOA_FD, pi.agentDir, env.PATH ?? "", cwd);
+          const library = await (pendingLibrary ?? loadLibrary());
+          const fd = findFd(env.KOA_FD, library.agentDir, env.PATH ?? "", cwd);
           if (!fd) process.stderr.write("koa: fd not found; file completion is unavailable\n");
           lifetime.signal.throwIfAborted();
-          loaded = { ...pi, tree: buildTree(pi), fd, ...commands };
+          loaded = { ...library, tree: buildTree(library), fd };
         }
         const { tree } = loaded;
-        await tree.start(start);
+        const { continued, notices } = await tree.start(start);
         if (stopping()) return;
-        v.refresh();
+        for (const agent of tree.all()) continueCommands(agent);
         refreshRows(root());
         if (!started) {
           started = true; tree.openInbox(); publishRoot();
-          if (reloaded !== undefined) v.feed.notify(reloaded ? `restarted · ${reloaded} ${reloaded === 1 ? "subagent" : "subagents"} ended` : "reloaded", "info", parseTopicId(surfaceQuery?.get('topic')));
-        }
-      } catch (error) { if (!stopping()) v.fail(error); }
-      finally { pendingPi = undefined; }
-    };
-    const reload = async (agent: Agent, topic?: TopicId, sendId?: string): Promise<PromptResult> => {
-      const busy = reloadBusy();
-      let failure: unknown;
-      if (!busy) {
-        const { tree } = active();
-        const release = tree.freeze();
-        const agents = tree.all();
-        for (const member of agents) { member.view.cancelDialogs(); member.view.newSessionScope(); member.view.begin(); member.view.state.statuses = {}; }
-        const v = root().view;
-        v.life = { type: "reloading" }; v.publish();
-        try {
-          for (const member of agents) {
-            if (!member.runtime || member.stopping) continue;
-            await member.session.reload();
-            member.view.refresh();
+          const { sessionFile } = v.state;
+          if (reloaded !== undefined && sessionFile) {
+            const saved = await readFile(unsentPath(sessionFile), 'utf8').catch(() => undefined);
+            if (saved !== undefined) { attached.restore(attachmentsOf(JSON.parse(saved))); await rm(unsentPath(sessionFile), { force: true }); }
           }
-          tree.reloadSettings();
-        } catch (error) { failure = error ?? Error("reload failed"); }
-        finally { release(); }
-        if (v.life.type === "reloading") { v.life = { type: "ready" }; v.publish(); }
-        for (const member of agents) member.view.replaySwitching();
-      }
-      const answer = (row: boolean): PromptResult => ({ disposition: "handled", action: { type: "none" }, row });
-      const feed = agent.view.feed;
-      if (failure !== undefined) { feed.notify(errorText(failure), "error", topic, sendId); return answer(true); }
-      const page = await refresh().catch(() => undefined);
-
-      const blocked = "a turn, a command, a queue, a dialog or an editor is open";
-
-
-      if (!page) feed.notify("page could not be read · keeping the current page", "warning", topic, sendId);
-      else if (page === 'server') {
-        feed.notify(busy ? `agents not reloaded: ${blocked} · /restart needed to load the new koa` : "reloaded · /restart needed to load the new koa", busy ? "warning" : "info", topic, sendId);
-      } else if (page === 'page') {
-        feed.notify(busy ? `new page · agents not reloaded: ${blocked}` : "reloaded · new page", busy ? "warning" : "info", topic, sendId);
-        reloadPages();
-      } else feed.notify(busy ? `reload: not while ${blocked}` : "reloaded", busy ? "warning" : "info", topic, sendId);
-      return answer(busy || !page);
+          if (reloaded !== undefined) v.feed.notify((reloaded === 'restart' ? 'restarted' : 'reloaded') + (continued.length ? ` · ${continued.length} ${continued.length === 1 ? 'agent continues' : 'agents continue'}` : ''), 'info', parseTopicId(surfaceQuery?.get('topic')));
+        }
+        for (const text of notices) v.feed.notify(text, 'warning');
+      } catch (error) { if (!stopping()) v.fail(error); }
+      finally { pendingLibrary = undefined; }
     };
-    const ensureAlive = (agent: Agent, owner: AgentSession) => { if (!alive(agent, owner)) throw refuse('pi session changed', { kind: 'stale' }); };
-    const owned = ({ agent, valid }: Req, owner: AgentSession) => { ensureAlive(agent, owner); if (!valid()) throw refuse('pi session changed', { kind: 'stale' }); };
-    const restoreAttachments = (v: AgentView, prompts: readonly QueuedPrompt[]) => v.attached.restore(prompts.flatMap(prompt => prompt.attachments.map(file => file.id)));
-    const preparePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, validate: () => void, topic?: TopicId, id?: string) => {
-      const v = agent.view;
-      validate();
-      const message = [text, ...files.paths].filter(Boolean).join("\n");
-      const typed = unknownMentions(text, agentsFor(agent).map(row => row.name), path => existsSync(resolve(v.state.cwd, path)));
+    const live = (agent: Agent): AgentSession => {
+      if (!agent.session) throw Error(ageError(agent.view));
+      return agent.session;
+    };
+    const owned = ({ agent, valid }: Req, owner: AgentSession) => { if (agent.stopping || agent.session !== owner || !valid()) throw refuse('the session changed', { kind: 'stale' }); };
+    const unknownAgents = async (agent: Agent, text: string): Promise<string | undefined> => {
+      const typed = unknownMentions(text, agentsFor(agent).map(row => row.name), path => existsSync(resolve(agent.view.state.cwd, path)));
       const discovered = typed.length ? (await agent.extension?.scope(0, true))?.rows.map(row => row.name) ?? [] : [];
       const unknown = typed.filter(name => !discovered.includes(name));
-      validate();
-      const warning = unknown.length ? `${unknown.map(name => `@${name}`).join(", ")} ${unknown.length === 1 ? "matches" : "match"} no agent` : undefined;
-      return async () => {
-        ensureAlive(agent, session);
-        const sending = requested === 'follow_up' ? 'followUp' : 'steer';
-        const entry = v.prompts.add(message, files.files, warning, topic, id);
-        try {
-          const disposition = await submitPrompt(v.hooks.notify, session, message, {
-            ...(files.images.length ? { images: files.images } : {}), streamingBehavior: sending,
-            accepted: result => { if (result === 'started') v.prompts.started(entry, id !== undefined); },
-            queued: queued => { v.prompts.queued(entry, sending, queued); v.publish(); },
-          });
-          if (disposition === 'handled' && topic) v.dropEmptyTopic(topic);
-          return disposition;
-        } catch (error) {
-          if (agent.runtime?.session === session && !agent.stopping) v.settleBash();
-          if (topic) v.dropEmptyTopic(topic);
-          throw error;
-        }
-      };
+      return unknown.length ? `${unknown.map(name => `@${name}`).join(', ')} ${unknown.length === 1 ? 'matches' : 'match'} no agent` : undefined;
+    };
+    const commands = new Map<string, AbortController>();
+    const attachedCommands = new Map<string, { agent: Agent; done: Promise<void> }>();
+    const attachedOf = (agent?: Agent) => [...attachedCommands].filter(([, command]) => !agent || command.agent === agent);
+    const settledCommands = async (agent?: Agent) => { await Promise.all(attachedOf(agent).map(([, command]) => command.done)); };
+    const runUserCommand = async (agent: Agent, { id, command, data }: UserCommand, continued: boolean) => {
+      const v = agent.view, session = live(agent), controller = new AbortController();
+      const saved = isRecord(data) ? data : {}, topic = typeof saved.topic === 'string' ? parseTopicId(saved.topic) : undefined;
+      const owner = { ...(typeof saved.sendId === 'string' ? { sendId: saved.sendId } : {}), ...(topic ? { topic } : {}) };
+      const excludeFromContext = saved.excludeFromContext === true, started = typeof saved.startedAt === 'number' ? saved.startedAt : Date.now();
+      const running: Bash & { phase: 'running' | 'cancelling' } = { id, ...owner, command, excludeFromContext, phase: 'running', started, output: { text: '', cut: 0 } };
+      const shown = () => agent.session === session && v.state.bash.includes(running);
+      const finished = Promise.withResolvers<void>();
+      commands.set(id, controller);
+      v.state.bash.push(running); v.publish();
+      try {
+        const onData = (text: string) => v.bashOutput(id, text);
+        const job = () => agent.host.jobs.command({ id, command, data, signal: controller.signal, onData });
+        if (!continued) attachedCommands.set(id, { agent, done: finished.promise });
+        const chosen = continued ? { type: 'job' as const, run: job } : await chooseUserBash({
+          userBash: agent.userBash, execute: active().kit.library.executeBashWithOperations, job, command, excludeFromContext, cwd: agent.cwd, signal: controller.signal, onData,
+        });
+        if (!shown()) return;
+        if (chosen.type === 'job') { attachedCommands.delete(id); finished.resolve(); }
+        const result = await chosen.run();
+        if (!result || !shown()) return;
+        const ended = Date.now(), completed: Bash = { id, ...owner, command, excludeFromContext, phase: 'completed', started, ended, result: bashResult(result) };
+        v.state.bash = v.state.bash.map(item => item === running ? completed : item);
+        v.publish();
+        await session.recordCommand({ id, role: 'bashExecution', command, ...result, excludeFromContext, timestamp: ended, ...owner });
+        if (chosen.type === 'job') await agent.host.jobs.commandDone(id);
+      } catch (error) {
+        if (agent.session !== session || stopping()) return;
+        v.state.bash = v.state.bash.filter(item => item.id !== id);
+        v.publish();
+        v.feed.notify(errorText(error), 'error', topic, owner.sendId);
+      } finally { commands.delete(id); attachedCommands.delete(id); finished.resolve(); }
+    };
+    const continueCommands = (agent: Agent) => {
+      if (agent.session) for (const command of agent.host.jobs.commands()) if (!commands.has(command.id)) background(runUserCommand(agent, command, true));
     };
     const changeQueue = (value: { topic?: TopicId; id?: string }, req: Req, operation: 'clear' | 'remove') => {
-      const { agent } = req, v = agent.view, owner = agent.session;
+      const { agent } = req, v = agent.view, owner = live(agent);
       return v.serial(async () => {
         owned(req, owner);
         const topic = parseTopicId(value.topic), id = operation === 'remove' ? value.id : undefined;
         if (operation === 'remove' && !id) throw new Error('A queue id is required');
         if (value.topic !== undefined && !topic || !agent.parent && id !== undefined && !topic) throw new Error('Invalid queue topic');
-
-        const restored = v.prompts.takeBack(queuedMessages(owner), { id, topic });
-        if (!restored) {
-          if (id) throw refuse('The queue changed', { kind: 'stale' });
-          return { steering: [], followUp: [] };
-        }
-        let discarded: QueuedPrompt[] = [];
-        try {
-          clearPrompts(owner, restored.taken);
-          const all = [...restored.steering.map(entry => ({ entry, behavior: 'steer' as const })), ...restored.followUp.map(entry => ({ entry, behavior: 'follow_up' as const }))];
-          const removed = (entry: QueuedPrompt) => id === undefined ? !topic || entry.topic === topic : entry.id === id;
-          const returned = all.filter(({ entry }) => removed(entry)), keep = all.filter(({ entry }) => !removed(entry));
-          restoreAttachments(v, all.map(({ entry }) => entry));
-          for (const [done, { entry, behavior }] of keep.entries()) {
-            try {
-              owned(req, owner);
-              const send = await preparePrompt(agent, owner, entry.text, behavior, await v.attached.prepare(entry.attachments.map(file => file.id)),
-                () => owned(req, owner), entry.topic, entry.id);
-              const disposition = await send();
-              if (disposition !== 'handled') v.attached.consume(entry.attachments.map(file => file.id), disposition === 'queued' ? 'queued' : 'used');
-            } catch (error) {
-              const unsent = all.filter(item => returned.includes(item) || keep.indexOf(item) >= done);
-              discarded = unsent.map(({ entry }) => entry);
-              throw refuse(errorText(error), { kind: 'unsent', steering: unsent.filter(item => item.behavior === 'steer').map(item => item.entry), followUp: unsent.filter(item => item.behavior === 'follow_up').map(item => item.entry) });
-            }
-          }
-          discarded = returned.map(({ entry }) => entry);
-          return { steering: returned.filter(item => item.behavior === 'steer').map(item => item.entry), followUp: returned.filter(item => item.behavior === 'follow_up').map(item => item.entry) };
-        } finally {
-          v.prompts.endClear();
-          for (const entry of discarded) if (entry.topic) v.dropEmptyTopic(entry.topic);
-          v.publish();
-        }
+        const { steering, followUp } = v.own().queue;
+        const chosen = [...steering, ...followUp].filter(prompt => id === undefined ? !topic || prompt.topic === topic : prompt.id === id);
+        const taken = new Set((await owner.withdraw(chosen.map(prompt => prompt.id))).map(input => input.id));
+        if (id && !taken.size) throw refuse('The queue changed', { kind: 'stale' });
+        const returned = { steering: steering.filter(prompt => taken.has(prompt.id)), followUp: followUp.filter(prompt => taken.has(prompt.id)) };
+        const prompts = [...returned.steering, ...returned.followUp];
+        v.attached.restore(prompts.flatMap(prompt => prompt.attachments));
+        for (const prompt of prompts) if (prompt.topic) await v.dropEmptyTopic(prompt.topic);
+        v.publish();
+        return returned;
       });
     };
     type Req = ResolvedView & { valid(): boolean };
-    type PickerReq = { type: 'picking'; pi: NonNullable<typeof pendingPi> } | { type: 'agent'; agent: Agent };
+    type PickerReq = { type: 'picking'; library: NonNullable<typeof pendingLibrary> } | { type: 'agent'; agent: Agent };
     const topicRoute = (req: Req, handle: (view: AgentView) => ReturnType<AgentView['nameTopic']>) => {
-      const { agent } = req, view = agent.view, owner = agent.session;
+      const { agent } = req, view = agent.view, owner = live(agent);
       return view.serial(async () => {
         owned(req, owner);
         if (agent.parent) throw new Error('Topics belong to the root view');
-        const result = handle(view);
+        const result = await handle(view);
         switch (result.type) {
           case 'changed': case 'unchanged': return {};
           case 'unknown': throw new Error('The topic does not exist');
           case 'refused': switch (result.reason) {
-            case 'running': throw new Error('The running topic cannot be archived');
             case 'same': throw new Error('A topic cannot merge into itself');
             case 'stale': throw refuse('The transcript changed', { kind: 'stale' });
             case 'row': throw new Error('The row has no turn');
@@ -627,16 +646,16 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       async detach(_req, { id }) { attached.remove(id); return {}; },
       async attachment(_req, { id }) { return attached.file(id); },
       async image({ agent }, _session, id, key) { return agent.view.feed.imageFile(id, key); },
-      async stepFile({ agent }, _session, seq, index) {
-        const path = Number.isSafeInteger(seq) && Number.isSafeInteger(index) && seq >= 0 && index >= 0 ? agent.view.feed.itemFile(seq, index) : undefined;
-
+      async stepFile({ agent, valid }, _session, seq, index) {
+        const path = Number.isSafeInteger(seq) && Number.isSafeInteger(index) && seq >= 0 && index >= 0 ? await agent.view.feed.itemFile(seq, index) : undefined;
+        if (!valid()) throw refuse('the session changed', { kind: 'stale' });
         const { cwd, home } = agent.view.state;
         return stepFileAt(path, cwd, home);
       },
       async pathPreview({ agent }, _session, token, signal) { return previews.file(token, agent.view.state.sessionId, agent, signal); },
       async jobLog(target) {
         if (target.type !== 'job') throw Error('no job is open');
-        return snapshotFile(await openFile(target.job.mode.log), basename(target.job.mode.log));
+        return snapshotFile(await openFile(target.job.log), basename(target.job.log));
       },
       async history({ agent }, { topic }) { return agent.view.feed.historyEntries(topic); },
       async rows({ agent }, request) {
@@ -652,7 +671,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           if (!scope || !Array.isArray(keys) || keys.some(key => typeof key !== 'string') || new Set(keys).size !== keys.length) return bad();
           if (agent.parent ? scope.type !== 'agent' : scope.type !== 'session' && scope.type !== 'inbox'
             && (scope.type !== 'topic' || !parseTopicId(scope.topic))) return bad();
-          const details = feed.workDetails(scope, keys);
+          const details = await feed.workDetails(scope, keys);
           if (!details || !valid() || epoch !== feed.epoch) return stale();
           return { type, epoch, ...details };
         }
@@ -682,7 +701,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         const context = { fold: FOLD, cwd: displayPath(state.cwd, state.home), topicName: (id: NonNullable<ReturnType<typeof parseTopicId>>) => topics.find(topic => topic.id === resolve(id))?.name ?? 'New topic' };
         const counts: number[] = [], groups: { seq: number; text: string }[][] = [], details: { ref: Ref; steps: Step[] }[] = [];
         const needle = type === 'find' ? lowered(value.query) : '';
-        const data = feed.iterateRuns(epoch, refs);
+        const data = await feed.iterateRuns(epoch, refs);
         if (data.type === 'invalid') return bad();
         if (data.type === 'stale') return stale();
         let visited = 0;
@@ -690,7 +709,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           if (!group.current()) return stale();
           let count = 0;
           const parts: { seq: number; text: string }[] = [], steps: Step[] = [];
-          for (const raw of group.items) {
+          for await (const raw of group.items) {
             if (visited++ % 64 === 63) {
               await new Promise<void>(resolve => setImmediate(resolve));
               if (signal.aborted || !valid() || !group.current()) return stale();
@@ -715,8 +734,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         const times = decodeSeenTimes(value.topics);
         if (!times) throw new Error('Invalid seen times');
         const view = agent.view;
-        if (value.sessionId !== view.state.sessionId || !view.running()) throw refuse('pi session changed', { kind: 'stale' });
-        view.acceptSeen(times);
+        if (value.sessionId !== view.state.sessionId || !view.running()) throw refuse('the session changed', { kind: 'stale' });
+        await view.acceptSeen(times);
         return {};
       },
       async jobEarlier(req, value, signal) {
@@ -728,7 +747,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       },
       async jobStop(req, value) {
         if (req.type !== 'job' || value.id !== req.job.id) throw new Error('that job is not open');
-        req.agent.host.jobs.stop(req.job);
+        await req.agent.host.jobs.stop(req.job);
         return {};
       },
       async complete({ agent, valid }, query, requestSignal) {
@@ -742,16 +761,20 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           return agentCompletionItems(rows, rows, token);
         }, commands: async () => {
           if (v.life.type !== 'ready') return [];
-          return [...completion, ...commandList(agent.session).filter(value => !catalog.some(builtin => builtin.name === value.name))];
-        } });
-        if (signal.aborted || owner !== agent.session || ownerSession !== v.state.sessionId || !valid()) throw refuse('pi session changed', { kind: 'stale' });
+          return [...completion, ...[
+            ...agent.commands.map(({ name, description }) => ({ name, description, source: 'extension' as const })),
+            ...agent.session?.prompts.map(({ name, description }) => ({ name, description, source: 'prompt' as const })) ?? [],
+            ...agent.session?.skills.map(({ name, description }) => ({ name: `skill:${name}`, description, source: 'skill' as const })) ?? [],
+          ].filter(value => !catalog.some(builtin => builtin.name === value.name))];
+        }, args: async (command, prefix) => catalog.some(builtin => builtin.name === command) ? [] : await agent.commands.find(({ name }) => name === command)?.complete?.(prefix) ?? [] });
+        if (signal.aborted || owner !== agent.session || ownerSession !== v.state.sessionId || !valid()) throw refuse('the session changed', { kind: 'stale' });
         return result;
       },
-      async models({ agent }) { return { models: agent.session.modelRuntime.getAvailableSnapshot().map(({ id, provider }) => ({ id, provider })) }; },
+      async models({ agent }) { return { models: live(agent).models.getAvailableSnapshot().map(({ id, provider }) => ({ id, provider })) }; },
       async prompt(req, value, signal) {
         const { agent } = req, v = agent.view, { text, sendId } = value;
-        const builtin = parseCommand(text, active().catalog);
-        const extension = !builtin && text.startsWith('/') && agent.session.extensionRunner.getCommand(text.slice(1).split(' ', 1)[0]);
+        const owner = live(agent), typed = slashCommand(text);
+        const builtin = parseCommand(text, active().catalog), extension = builtin ? undefined : agent.commands.find(({ name }) => name === typed?.[1]);
         const prompt = builtin || extension ? { ...value, attachments: [] } : value;
         if (prompt.attachments.length > ATTACHMENT_LIMITS.files || !text.trim() && !prompt.attachments.length) throw new Error('Text or attachments are required');
         if (sendId !== undefined && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(sendId)) throw new Error('Invalid send id');
@@ -763,26 +786,9 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           const refusal = prompt.attachments.length ? 'a command takes no attachments' : v.state.bash.some(item => item.phase !== 'completed') ? 'a command is already running' : v.state.bash.length >= MAX_PENDING_BASH ? 'too many commands wait for the turn to end' : !bash.command.trim() ? 'a command is required' : undefined;
           if (refusal) throw new Error(refusal);
           const { command: shellCommand, excludeFromContext } = bash;
-          if (topic) v.prepareCommand(topic, shellCommand);
-          const owner = agent.session, ownerSession = v.state.sessionId;
-          let running: (Bash & { phase: 'running' | 'cancelling' }) | undefined;
-          v.background((async () => {
-            try {
-              const id = v.nextBash();
-              running = { id, ...(prompt.sendId ? { sendId: prompt.sendId } : {}), ...(topic ? { topic } : {}), command: shellCommand, excludeFromContext, phase: 'running', started: Date.now(), output: { text: '', cut: 0 } };
-              v.state.bash.push(running); v.publish();
-              const result = await runBash(owner, shellCommand, excludeFromContext, id);
-              if (owner !== agent.session || ownerSession !== v.state.sessionId || !running || !v.state.bash.includes(running)) return;
-              v.completeCommand(topic, prompt.sendId, running.started);
-              const completed: Bash = { id: running.id, ...(prompt.sendId ? { sendId: prompt.sendId } : {}), ...(topic ? { topic } : {}), command: shellCommand, excludeFromContext, phase: 'completed', started: running.started, ended: Date.now(), result: bashResult(result) };
-              v.state.bash = v.state.bash.map(item => item === running ? completed : item);
-              v.clearBashTimer(); v.publish();
-              v.settleBash();
-            } catch (error) {
-              if (running && v.state.bash.includes(running)) { v.state.bash = v.state.bash.filter(item => item !== running); v.settleBash(); v.publish(); v.feed.notify(errorText(error), 'error', topic, prompt.sendId); }
-              else if (owner === agent.session && ownerSession === v.state.sessionId) throw error;
-            }
-          })());
+          if (topic) await v.prepareCommand(topic, shellCommand);
+          owned(req, owner);
+          background(runUserCommand(agent, { id: randomUUID(), command: shellCommand, data: { excludeFromContext, startedAt: Date.now(), ...(topic ? { topic } : {}), ...(sendId ? { sendId } : {}) } }, false));
           return { disposition: 'handled', action: { type: 'none' }, row: true };
         }
         if (builtin) {
@@ -790,46 +796,51 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
             return { disposition: 'handled', action: { type: 'none' }, row: true }; }
           let row = false;
           const action = await dispatchCommand(builtin, {
-            packageRoot: active().packageRoot, session: agent.session,
+            models: () => owner.models.getAvailableSnapshot(), findModel: active().kit.library.findExactModelReferenceMatch,
+            name: () => v.state.name, setName: name => owner.setName(name),
             lastAssistantText: () => v.feed.lastAssistantText(topic),
             notify: (text, level) => { row = true; v.feed.notify(text, level, topic, prompt.sendId); },
             outcome: result => { row = true; v.feed.command(result, topic, prompt.sendId); },
-            stats: () => { row = true; v.feed.command({ type: 'session', stats: v.sessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }, topic, prompt.sendId); },
+            stats: async () => ({ type: 'session', stats: await v.sessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }),
             thinking: async level => {
               const parsed = v.state.levels.find(available => available === level.toLowerCase());
               if (!parsed) { row = true; v.feed.notify(`Unknown thinking level: ${level}`, 'warning', topic, prompt.sendId); return; }
-              agent.session.setThinkingLevel(parsed); row = true; v.announce(topic, prompt.sendId);
+              await owner.setThinking(parsed); row = true; v.announce(topic, prompt.sendId);
             },
             setModel: async model => { await v.setModel(model); row = true; v.announce(topic, prompt.sendId); },
             compact: instructions => {
               if (v.compaction || v.compactRequest && !v.compactRequest.ended) return;
               row = true;
               const request = { ended: false, topic, sendId: prompt.sendId }; v.compactRequest = request;
-              v.background(agent.session.compact(instructions).catch(error => { if (!request.ended) v.finishCompaction({ type: 'failed', message: errorText(error) }); }).finally(() => { if (v.compactRequest === request) v.compactRequest = undefined; }));
+              v.background(owner.compact(instructions).catch(error => { if (!request.ended) v.finishCompaction({ type: 'failed', message: errorText(error) }); }).finally(() => { if (v.compactRequest === request) v.compactRequest = undefined; }));
             },
           });
           if (action.type === 'quit') return { disposition: 'handled', action, row, ...await api.quit(req, value, signal) };
-          if (action.type === 'reload') return reload(agent, topic, prompt.sendId);
-          if (action.type === 'restart') return restartKoa(agent, topic, prompt.sendId);
+          if (action.type === 'reload' || action.type === 'restart') {
+            background(moveTree(action.type, (text, level) => v.feed.notify(text, level, topic, prompt.sendId)));
+            return { disposition: 'handled', action: { type: 'none' }, row: false };
+          }
           return { disposition: 'handled', action, row };
         }
-        const owner = agent.session;
-        const files = await v.attached.prepare(prompt.attachments);
-        let accepted: 'started' | 'queued' | 'handled' | undefined;
-        const decision = await v.serial(async () => {
-          if (topic) v.ensureTopic(topic);
-          const submit = await preparePrompt(agent, owner, prompt.text, prompt.mode, files, () => owned(req, owner), topic, prompt.sendId);
-          return { accepted: submit().then(value => { accepted = value; }) };
+        if (extension) {
+          background(extension.run(typed?.[2] ?? '', v.hooks.ui).catch(error => v.feed.notify(`/${extension.name}: ${errorText(error)}`, 'error', topic, sendId)));
+          return { disposition: 'handled', action: { type: 'none' }, row: false };
+        }
+        const files = await v.attached.prepare(prompt.attachments), warning = await unknownAgents(agent, text);
+        const id = sendId ?? randomUUID(), message = [text, ...files.paths].filter(Boolean).join('\n');
+        return v.serial(async () => {
+          owned(req, owner);
+          const disposition = await submitPrompt({ session: owner, view: v, topic, sent: () => { if (warning) v.feed.notify(warning, 'warning', topic); }, input: {
+            type: 'user', id, sendId: id, mode: prompt.mode === 'follow_up' ? 'followUp' : 'steer', text, images: files.images, ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
+            ...(files.files.length ? { attachments: JSON.parse(JSON.stringify(files.files)) } : {}),
+          } });
+          if (disposition === 'handled') return { disposition, action: { type: 'none' }, row: false };
+          v.attached.consume(prompt.attachments, disposition === 'queued' ? 'queued' : 'used');
+          return { disposition };
         });
-        await decision.accepted;
-        const disposition = accepted;
-        if (!disposition) throw new Error('The prompt was not sent');
-        if (disposition === 'handled') return { disposition: 'handled', action: { type: 'none' }, row: false };
-        v.attached.consume(prompt.attachments, disposition === "queued" ? "queued" : "used");
-        return { disposition };
       },
       async abort(req, value) {
-        owned(req, req.agent.session);
+        owned(req, live(req.agent));
         if (await req.agent.view.abort(value.target) !== 'done') throw new Error('No command is running');
         return {};
       },
@@ -847,15 +858,14 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       queueClear(req, value) { return changeQueue(value, req, 'clear'); },
       async queueRemove(req, value) { await changeQueue(value, req, 'remove'); return {}; },
       async model({ agent }, { provider, modelId }) {
-        const found = agent.session.modelRuntime.getAvailableSnapshot().find(entry => entry.provider === provider && entry.id === modelId);
+        const found = live(agent).models.getAvailableSnapshot().find(entry => entry.provider === provider && entry.id === modelId);
         if (!found) throw new Error(`Model not found: ${provider}/${modelId}`);
         await agent.view.setModel(found);
         return { id: found.id, provider: found.provider };
       },
       async thinking({ agent }, value) {
         if (!agent.view.state.levels.includes(value.level)) throw new Error('An available thinking level is required');
-
-        agent.session.setThinkingLevel(value.level);
+        await live(agent).setThinking(value.level);
         return {};
       },
       async dialog({ agent }, value) {
@@ -870,7 +880,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         let input: string | { path: string };
         if (value.type === "attachment") {
           const ref = value.attachment;
-          const path = Number.isSafeInteger(ref.seq) && Number.isSafeInteger(ref.index) && ref.seq >= 0 && ref.index >= 0 ? agent.view.feed.attachmentPath(ref.seq, ref.index) : undefined;
+          const path = Number.isSafeInteger(ref.seq) && Number.isSafeInteger(ref.index) && ref.seq >= 0 && ref.index >= 0 ? await agent.view.feed.attachmentPath(ref.seq, ref.index) : undefined;
+          if (!valid()) throw refuse('the session changed', { kind: 'stale' });
           if (path === undefined) throw new Error("An attached file is required");
           input = wholePath(path);
         } else if (value.type === "text" && typeof value.text === "string") input = value.text;
@@ -923,23 +934,25 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       if (target.type === 'picking') {
         if (file !== undefined && !await stat(file).then(value => value.isFile(), () => false)) throw Error('That session file is gone');
         signal.throwIfAborted();
-        if (stopping() || rootView.life.type !== 'picking' || pendingPi !== target.pi) throw refuse('pi session changed', { kind: 'stale' });
+        if (stopping() || rootView.life.type !== 'picking' || pendingLibrary !== target.library) throw refuse('the session changed', { kind: 'stale' });
         selection = file !== undefined ? { type: 'session', file } : { type: 'new', id: undefined };
         await startRoot();
         return { cancelled: false };
       }
       const { tree } = active();
-      if (rootView.state.bash.some(item => item.phase !== 'completed')) target.agent.session.abortBash();
-      return file ? tree.switchSession(file) : tree.newSession();
+      await rootView.abort('command');
+      const result = await (file ? tree.switchSession(file) : tree.newSession());
+      for (const agent of tree.all()) continueCommands(agent);
+      return result;
     };
     function enter(session: Partial<Session>, scope: Scope): Req;
     function enter(session: Session, scope: PickerScope): PickerReq;
     function enter(session: Partial<Session>, scope: Scope | PickerScope): Req | PickerReq {
       if (scope.scope === 'picker') {
-        if (!stopping() && rootView.life.type === 'picking' && pendingPi) {
+        if (!stopping() && rootView.life.type === 'picking' && pendingLibrary) {
           if (session.view) throw refuse('that view is gone', { kind: 'view_gone', view: session.view });
           checkSession(rootView, session.sessionId);
-          return { type: 'picking', pi: pendingPi };
+          return { type: 'picking', library: pendingLibrary };
         }
         const { agent } = enter(session, { scope: 'agent', access: scope.access });
         if (!isRoot(agent)) throw new Error(`Session selection: only in @${rootName()}'s view`);
@@ -950,9 +963,9 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       const id = session.view ?? tree.root.id, target = tree.resolveView(id);
       if (!target || target.agent.stopping) throw refuse('that view is gone', { kind: 'view_gone', view: id });
       const { agent } = target, entrySession = agent.view.state.sessionId;
-      const valid = () => agent.view.state.sessionId === entrySession && !agent.stopping && tree.all().includes(agent) && (target.type !== 'job' || target.job.state.type === 'running');
+      const valid = () => agent.view.state.sessionId === entrySession && !agent.stopping && tree.all().includes(agent) && (target.type !== 'job' || target.job.end === undefined);
       if (target.type === 'job' && scope.scope === 'agent') throw new Error('a job view takes no agent action');
-      if (!valid()) throw refuse('pi session changed', { kind: 'stale' });
+      if (!valid()) throw refuse('the session changed', { kind: 'stale' });
       access(agent, scope.access, session.sessionId);
       return { ...target, valid };
     }
@@ -961,10 +974,9 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       picker: {
         async sessionsList(target, request, signal) {
           const scan = AbortSignal.any([signal, lifetime.signal]);
-          const { sdk, sessionDirectory } = target.type === 'picking' ? await target.pi.settings : active();
+          const { kit, agentDir, sessionDirectory } = target.type === 'picking' ? await target.library : active();
           scan.throwIfAborted();
-          const targetCwd = target.type === 'picking' ? cwd : target.agent.session.sessionManager.getCwd();
-          return { rows: await listSessions(sdk, targetCwd, sessionDirectory, request.scope, scan) };
+          return { rows: await sessionRows(kit, { agentDir, cwd: target.type === 'picking' ? cwd : target.agent.cwd, sessionDirectory }, request.scope, scan) };
         },
         sessionsSwitch(target, { path }, signal) {
           if (typeof path !== 'string' || !path) throw new Error('A session path is required');
@@ -979,7 +991,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           await startRoot();
         } else {
           const { agent } = enter(session, { scope: 'agent', access: 'failed' });
-          if (isRoot(agent)) await startRoot(); else await loaded.tree.retry(agent);
+          if (isRoot(agent)) await startRoot(); else { await loaded.tree.retry(agent); continueCommands(agent); }
         }
         return {};
       },
@@ -1021,7 +1033,14 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       if (tty && facts.pane && facts.ko) { try { apiCallSync(facts, "PATCH", `/panes/${facts.pane}`, { close: "keep" }, 2000, facts.ko); } catch {} }
     }, restart: () => ({
       args: restartArgs(rootView.state.sessionFile),
-      env: { KOA_RELOAD: String(loaded?.tree.all().filter(member => member.parent).length ?? 0),
+      env: { KOA_RELOAD: moving && !moving.cut ? 'reload' : 'restart', KOA_UPLOADS: uploadLifetime,
         ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) },
     }) };
+}, async (args, { cwd }) => {
+  const { pi } = await loadSdk(), agentDir = pi.getAgentDir();
+  const trusted = await resolveTrust({ agentDir, cwd, ui: { select: async () => undefined } });
+  const plugins = await loadPlugins({ agentDir, cwd, trusted }), mcp = await loadMcp({ agentDir, cwd, trusted, plugins });
+  const problems = [...plugins.problems, ...mcp.problems];
+  await mcp.close();
+  return args.session === undefined ? problems : [...problems, ...await checkFile(args.session)];
 });

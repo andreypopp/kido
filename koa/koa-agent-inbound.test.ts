@@ -1,119 +1,122 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { makeFixture, selfPane, startSession, customMessages, entriesOf, createChannel, stubAgent, idleTurn, notices, at, get } from "./koa-agent-fixture.ts";
-import type { Extension } from "./koa-agents.ts";
+import { existsSync } from "node:fs";
+import { agentFixture, at, get, hold, pollUntil, text } from "./koa-agent-fixture.ts";
+import { call } from "./koa-tree-fixture.ts";
+import { contentText } from "./text.ts";
 
 const parent = { name: "boss", session: "boss-session", pane: "pane_2" };
 const peer = { name: "peer", session: "peer-session", pane: "pane_3" };
+const returnTo = { session: "peer-session", pane: "pane_3" };
 
-const extensionOf = (s: Awaited<ReturnType<typeof startSession>>): Extension => {
-  const found = s.channel.host.extension;
-  assert.ok(found);
-  return found;
-};
+test("each kind arrives as its own kind of message", async t => {
+  const s = await agentFixture(t), extension = s.root.extension;
+  assert.ok(extension);
+  let ids = 0;
+  const receive = (message: Parameters<typeof extension.receive>[0]) => extension.receive(message, `m${++ids}`);
+  const users = async () => (await s.entries(s.root)).flatMap(entry => entry.type === "message" && entry.message.role === "user" ? [contentText(entry.message.content)] : []);
 
-test("each kind reaches pi as its own kind of message", async () => {
-  const fx = makeFixture();
-  try {
-    fx.setPanes([selfPane()]);
-    const s = await startSession(fx);
-    const receive = extensionOf(s).receive;
+  await receive({ kind: "user", text: "typed by a person" });
+  await receive({ kind: "message", text: "when you can", relation: "parent", agent: parent });
+  await receive({ kind: "message", text: "fyi", relation: "sibling", agent: peer });
+  await receive({ kind: "message", text: "ping", relation: "sibling", agent: peer, returnTo });
+  await receive({ kind: "message", text: "from a terminal", relation: undefined, agent: { name: "the user" } });
+  await receive({ kind: "steer", text: "do X instead", relation: "parent", agent: parent });
+  await receive({ kind: "steer", text: "now", relation: "sibling", agent: peer, returnTo, runtime: "dev" });
+  await receive({ kind: "notice", text: "heads up", agent: peer });
+  await receive({ kind: "system", text: "the user stopped subagent @x" });
+  await s.idle(s.root);
 
-    await receive({ kind: "user", text: "typed by a person" });
-    assert.deepEqual(s.delivered, [{ text: "typed by a person", opts: { deliverAs: "followUp" } }]);
-
-    await receive({ kind: "message", text: "when you can", relation: "parent", agent: parent });
-    const message = at(customMessages(s, "ko-message"), 0);
-    assert.equal(message.message.content, "message from @boss (your parent, who spawned you):\nwhen you can");
-    assert.deepEqual(message.opts, { deliverAs: "followUp", triggerTurn: true });
-    assert.equal(get(message.message.details, "work"), true, "work from the parent is marked");
-    assert.deepEqual(get(message.message.details, "agent"), parent);
-
-    await receive({ kind: "message", text: "fyi", relation: "sibling", agent: peer });
-    const second = at(customMessages(s, "ko-message"), 1);
-    assert.equal(second.message.content, "message from @peer (another agent in this session, not the user):\nfyi");
-    assert.equal(get(second.message.details, "work"), false);
-
-    await receive({ kind: "message", text: "ping", relation: "sibling", agent: peer, returnTo: { session: "peer-session", pane: "pane_3" } });
-    assert.equal(at(customMessages(s, "ko-message"), 2).message.content, "message from @peer (session peer-session in pane_3; another agent in this session, not the user):\nping");
-
-    await receive({ kind: "steer", text: "do X instead", relation: "parent", agent: parent });
-    const steer = at(customMessages(s, "ko-steer"), 0);
-    assert.equal(steer.message.content, "boss is redirecting this work: do X instead");
-    assert.deepEqual(steer.opts, { deliverAs: "steer", triggerTurn: true }, "a steer joins the running turn");
-    assert.equal(get(steer.message.details, "work"), true);
-
-    await receive({ kind: "steer", text: "now", relation: "sibling", agent: peer, returnTo: { session: "peer-session", pane: "pane_3" }, runtime: "dev" });
-    assert.equal(at(customMessages(s, "ko-steer"), 1).message.content, "peer (session peer-session in pane_3) (in runtime dev) is redirecting this work: now");
-
-    await receive({ kind: "notice", text: "heads up", agent: peer });
-    assert.deepEqual(notices(s), ["notice from peer (a subagent or background job's report, not the user):\nheads up"]);
-    assert.equal(get(at(customMessages(s, "ko-notice"), 0).message.details, "inbound", "form"), "notice");
-
-    await receive({ kind: "system", text: "the user stopped subagent @x" });
-    const system = at(customMessages(s, "ko-notice"), 1).message;
-    assert.equal(system.content, "the user stopped subagent @x", "a notice with no sender has no header");
-    assert.deepEqual(system.details, {}, "its details name no agent, so the page shows a plain notice");
-
-    await receive({ kind: "message", text: "from a terminal", relation: undefined, agent: { name: "the user" } });
-    assert.equal(at(s.delivered, -1).text, "from a terminal", "a message with no relation is plain text");
-  } finally {
-    await fx.restore();
-  }
+  assert.deepEqual(await users(), ["typed by a person", "from a terminal"], "a message with no relation is plain text");
+  const messages = await s.custom(s.root, "ko-message");
+  assert.deepEqual(messages.map(({ text }) => text), [
+    "message from @boss (your parent, who spawned you):\nwhen you can",
+    "message from @peer (another agent in this session, not the user):\nfyi",
+    "message from @peer (session peer-session in pane_3; another agent in this session, not the user):\nping",
+  ]);
+  assert.deepEqual(messages.map(({ details }) => get(details, "work")), [true, false, false], "work from the parent is marked");
+  assert.deepEqual(get(at(messages, 0).details, "agent"), parent);
+  const steers = await s.custom(s.root, "ko-steer");
+  assert.deepEqual(steers.map(({ text }) => text), ["boss is redirecting this work: do X instead", "peer (session peer-session in pane_3) (in runtime dev) is redirecting this work: now"]);
+  assert.equal(get(at(steers, 0).details, "work"), true);
+  const notices = await s.custom(s.root, "ko-notice");
+  assert.deepEqual(notices.map(({ text }) => text), ["notice from peer (a subagent or background job's report, not the user):\nheads up", "the user stopped subagent @x"], "a notice with no sender has no header");
+  assert.equal(get(at(notices, 0).details, "inbound", "form"), "notice");
+  assert.deepEqual(at(notices, 1).details, {}, "its details name no agent, so the page shows a plain notice");
 });
 
-test("a child marks its work in its parent's registry at message_start: a message of the parent and the user's own text", async () => {
-  const fx = makeFixture();
-  try {
-    fx.setPanes([selfPane()]);
-    const marked: string[] = [];
-    const channel = createChannel();
-    Object.assign(channel.host.self, { parent: stubAgent({ id: "boss-session", children: [], extension: { markWork: (child: string) => { marked.push(child); } } }) });
-    const s = await startSession(fx, { channel });
-    await s.emit("message_start", { message: { role: "custom", customType: "ko-message", details: { work: true } } });
-    await s.emit("message_start", { message: { role: "custom", customType: "ko-message", details: { work: false } } });
-    await s.emit("message_start", { message: { role: "user", content: "typed in the child's view" } });
-    assert.deepEqual(marked, ["self-session", "self-session"]);
-    assert.deepEqual(entriesOf(s, "koa.work"), [], "the child writes no work entry of its own");
-  } finally {
-    await fx.restore();
-  }
+test("a steer joins the running turn, a message waits for its end", async t => {
+  const s = await agentFixture(t), tool = s.gate("tool"), after = hold("the answer");
+  s.on("start", call("bash", { command: `touch '${s.dir}/up'; ${tool.wait}` }));
+  s.on("redirecting this work: now", after.step);
+  await s.say(s.root, "start");
+  await pollUntil(() => existsSync(`${s.dir}/up`));
+  await s.root.extension?.receive({ kind: "message", text: "later", relation: "sibling", agent: peer }, "m1");
+  await s.root.extension?.receive({ kind: "steer", text: "now", relation: "sibling", agent: peer }, "m2");
+  await tool.open();
+  await after.entered;
+  const kinds = async () => (await s.entries(s.root)).flatMap(entry => entry.type === "custom_message" ? [entry.customType] : []);
+  assert.deepEqual(await kinds(), ["ko-steer"]);
+  after.open();
+  await s.idle(s.root);
+  assert.deepEqual(await kinds(), ["ko-steer", "ko-message"]);
 });
 
-test("an interrupt aborts at once and delivers its text when the turn settles; idle, it delivers at once", async () => {
-  const fx = makeFixture();
-  try {
-    fx.setPanes([selfPane()]);
-    const s = await startSession(fx);
-    const receive = extensionOf(s).receive;
-    await s.emit("agent_start");
-    await s.emit("turn_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] }, toolResults: [] });
-    await receive({ kind: "interrupt", text: "new work", relation: "parent", agent: parent });
-    assert.equal(s.aborts(), 1);
-    assert.equal(customMessages(s, "ko-message").length, 0, "held while the turn still runs");
-    await s.emit("agent_settled", { aborted: true }, { isIdle: () => true });
-    assert.equal(customMessages(s, "ko-message").length, 1);
-    assert.match(at(customMessages(s, "ko-message"), 0).message.content, /new work$/);
-
-    await receive({ kind: "interrupt", text: "more", relation: "parent", agent: parent });
-    assert.equal(s.aborts(), 2);
-    assert.equal(customMessages(s, "ko-message").length, 2, "idle: nothing to wait for");
-  } finally {
-    await fx.restore();
-  }
+test("a child marks its work in its parent's document: a message of the parent and the user's own text", async t => {
+  const s = await agentFixture(t), kid = await s.spawn("kid", "the task"), work = () => s.root.extension?.childState(kid.id)?.work ?? 0;
+  await pollUntil(async () => (await s.data(s.root, "koa.report")).length === 1);
+  const before = work();
+  await kid.extension?.receive({ kind: "message", text: "fyi", relation: "sibling", agent: peer }, "m1");
+  await s.idle(kid);
+  assert.equal(work(), before);
+  await kid.extension?.receive({ kind: "message", text: "more", relation: "parent", agent: parent }, "m2");
+  await pollUntil(() => work() === before + 1);
+  await s.idle(kid);
+  await s.say(kid, "typed in the child's view");
+  await pollUntil(() => work() === before + 2);
 });
 
-test("a child with no work owed reports nothing at an idle turn", async () => {
-  const fx = makeFixture();
-  try {
-    fx.setPanes([selfPane()]);
-    const reports: string[] = [];
-    const channel = createChannel();
-    Object.assign(channel.host.self, { parent: stubAgent({ id: "boss-session", children: [], extension: { childState: () => ({ reported: true }), receiveReport: (_child: unknown, text: string) => { reports.push(text); }, receive: async () => {} } }) });
-    const s = await startSession(fx, { channel });
-    await idleTurn(s, "nothing was asked");
-    assert.deepEqual(reports, []);
-  } finally {
-    await fx.restore();
-  }
+test("an interrupt aborts at once and delivers its text when the turn settles; idle, it delivers at once", async t => {
+  const s = await agentFixture(t), turn = hold("never said");
+  s.on("start", turn.step);
+  await s.say(s.root, "start");
+  await turn.entered;
+  await s.root.extension?.receive({ kind: "interrupt", text: "new work", relation: "parent", agent: parent }, "m1");
+  await s.idle(s.root);
+  await s.root.extension?.receive({ kind: "interrupt", text: "more", relation: "parent", agent: parent }, "m2");
+  await s.idle(s.root);
+  const rows = (await s.entries(s.root)).flatMap(entry => entry.type === "custom_message" ? [contentText(entry.content).split("\n").at(-1)] : entry.type === "message" && entry.message.role === "assistant" ? [entry.message.stopReason] : []);
+  assert.deepEqual(rows, ["aborted", "new work", "stop", "more", "stop"]);
+});
+
+test("a child that resumes with no task reports nothing at an idle turn", async t => {
+  const s = await agentFixture(t, { selection: { type: "new", id: "saved-session" } });
+  s.on("old question", "old answer");
+  await s.say(s.root, "old question");
+  await s.idle(s.root);
+  await s.open({ type: "new", id: "self-session" });
+  assert.match(text(await s.run(s.root, "spawn_agent", { topic: "work", name: "kid", task: "", resume_from: "saved-session" })), /^spawned kid/);
+  const kid = s.agent("kid");
+  s.on("fyi", "nothing was asked");
+  await kid.extension?.receive({ kind: "notice", text: "fyi", agent: peer }, "m1");
+  await s.idle(kid);
+  assert.deepEqual(await s.data(s.root, "koa.report"), []);
+  s.on("real work", "new answer");
+  await s.run(s.root, "message_agent", { to: "kid", message: "real work" });
+  await pollUntil(async () => (await s.data(s.root, "koa.report")).length > 0);
+  await s.idle(kid);
+  assert.deepEqual((await s.data(s.root, "koa.report")).map(({ text }) => text), ["new answer"]);
+});
+
+test("resume_from of a saved session with a task reports only the answer of the task", async t => {
+  const s = await agentFixture(t, { selection: { type: "new", id: "saved-session" } });
+  s.on("old question", "old answer");
+  await s.say(s.root, "old question");
+  await s.idle(s.root);
+  await s.open({ type: "new", id: "self-session" });
+  s.on("real work", "new answer");
+  await s.run(s.root, "spawn_agent", { topic: "work", name: "kid", task: "real work", resume_from: "saved-session" });
+  await pollUntil(async () => (await s.data(s.root, "koa.report")).length > 0);
+  await s.idle(s.agent("kid"));
+  assert.deepEqual((await s.data(s.root, "koa.report")).map(({ text }) => text), ["new answer"]);
 });

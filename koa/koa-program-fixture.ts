@@ -16,15 +16,19 @@ import type { components } from "../webview/ko-api.d.ts";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, writeFile, appendFile, rm, stat, symlink } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, writeFile, appendFile, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { once } from "node:events";
 import { scheduler } from "node:timers/promises";
 import { createServer, request } from "node:http";
 import { Readable } from "node:stream";
-import { fileURLToPath } from "node:url";
-import { assistant, sse, ofType, selfPane } from "./koa-agent-fixture.ts";
+import { pollUntil, assistant, sse, ofType, selfPane } from "./koa-agent-fixture.ts";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { programName } from "./koa-sdk.ts";
+import { importSession } from "./koa-import.ts";
+import { copyFile, openStore } from "./koa-store.ts";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { startProvider, writeAgentDir, type Model, type Reply } from "./koa-fake-provider.ts";
 export function bytesUrl(base: string, name: string, ...args: unknown[]): string {
   return rpcUrl(base, 'koa-files/' + name, args);
@@ -105,7 +109,7 @@ export async function serveChild(t: After, dir: string, args: string[], options:
   });
   return { child, base, close, stdout: () => stdout, stderr: () => stderr, urls };
 }
-async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv, pi: string, args: string[], program: string | string[], page = false) {
+async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv, args: string[], program: string | string[], page = false) {
   const ready = page ? async (signal: AbortSignal) => {
     let socketPath = "";
     while (!socketPath) {
@@ -131,54 +135,65 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
     assert.ok(address && typeof address !== "string");
     return `http://127.0.0.1:${address.port}/`;
   } : undefined;
-  const { child, base, close, stdout, stderr, urls } = await serveChild(t, dir, [...(typeof program === 'string' ? [program] : program), ...(page ? [] : ["--ko-browser"]), "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
-  const controller = new AbortController();
-  t.after(() => controller.abort());
-  const activeBuild = async (signal = AbortSignal.timeout(2000)) => {
-    if (typeof program === 'string') return buildId();
-    const text = await fetch(base, { signal }).then(response => response.text()).catch(cause => {
-      throw new Error(`koa fixture: could not read the page at ${base}\n${stderr()}`, { cause });
-    });
-    return (await import('../webview/app/app-fixture.ts')).buildId(text);
-  };
-  const response = await fetch(feedUrl(base, null, null, await activeBuild(AbortSignal.timeout(SERVE_TIMEOUT_MS))), { signal: controller.signal });
-  assert.ok(response.body);
-  const { state: stream, until, readRows, untilRows } = rowFeed(Readable.from(response.body));
-  const mintedTopic = newTopicId();
-
-  const withTopic = (path: string, body: object, records: readonly RowFeedRecord[]): object => {
-    if (Array.isArray(body) || 'topic' in body || !['prompt', 'queueClear', 'queueRemove'].includes(path)) return body;
-    const latest = records.filter(record => record.type === 'state').at(-1);
-    if (!latest || !('topics' in latest) || 'view' in body && body.view !== latest.view.id) return body;
-    return { topic: newestTopic(latest.topics) ?? mintedTopic, ...body };
-  };
-  const post = (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-
-  const callUnacknowledged = async (name: string, body: object = {}, signal?: AbortSignal) => rpcCall(base, 'koa-api/' + name, await activeBuild(signal), [{
-    sessionId: stream.records.findLast(record => record.type === 'state')?.sessionId, ...withTopic(name, body, stream.records),
-  }], signal);
-  const call = async (name: string, body: object = {}, signal?: AbortSignal) => {
-    const reply = await callUnacknowledged(name, body, signal);
-    if (reply.ok && (name === 'quit' || name === 'prompt' || name === 'dialog')) {
-      const { token } = await reply.clone().json();
-      if (token) assert.equal((await callUnacknowledged('leave', { token })).status, 200);
-    }
-    return reply;
-  };
-  const subscribe = async (view: string, url: string) => {
-    const viewer = new AbortController();
-    t.after(() => viewer.abort());
-    const named = await fetch(url, { signal: viewer.signal });
-    const opened = rowFeed(Readable.from(named.ok && named.body ? named.body : []));
-    const own = () => opened.state.records.filter(record => record.type === 'state').at(-1)?.sessionId;
-    return {
-      status: named.status, error: named.ok ? undefined : await named.json(), until: opened.until, readRows: opened.readRows, untilRows: opened.untilRows, records: () => opened.state.records, ended: () => opened.state.ended, close: () => viewer.abort(),
-      call: (name: string, body: object = {}) => rpc(base, 'koa-api/' + name, { sessionId: own(), view, ...withTopic(name, body, opened.state.records) }),
+  const { child, base, close, stdout, stderr, urls } = await serveChild(t, dir, [...(typeof program === 'string' ? [program] : program), ...(page ? [] : ["--ko-browser"]), ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
+  const connect = async (base: string, build?: string) => {
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const activeBuild = async (signal = AbortSignal.timeout(2000)) => {
+      if (build !== undefined || typeof program === 'string') return build ?? buildId();
+      const text = await fetch(base, { signal }).then(response => response.text()).catch(cause => {
+        throw new Error(`koa fixture: could not read the page at ${base}\n${stderr()}`, { cause });
+      });
+      return (await import('../webview/app/app-fixture.ts')).buildId(text);
     };
+    const response = await fetch(feedUrl(base, null, null, await activeBuild(AbortSignal.timeout(SERVE_TIMEOUT_MS))), { signal: controller.signal });
+    assert.ok(response.body);
+    const { state: stream, until, readRows, untilRows } = rowFeed(Readable.from(response.body));
+    const mintedTopic = newTopicId();
+
+    const withTopic = (path: string, body: object, records: readonly RowFeedRecord[]): object => {
+      if (Array.isArray(body) || 'topic' in body || !['prompt', 'queueClear', 'queueRemove'].includes(path)) return body;
+      const latest = records.filter(record => record.type === 'state').at(-1);
+      if (!latest || !('topics' in latest) || 'view' in body && body.view !== latest.view.id) return body;
+      return { topic: newestTopic(latest.topics) ?? mintedTopic, ...body };
+    };
+    const post = (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+    const callUnacknowledged = async (name: string, body: object = {}, signal?: AbortSignal) => rpcCall(base, 'koa-api/' + name, await activeBuild(signal), [{
+      sessionId: stream.records.findLast(record => record.type === 'state')?.sessionId, ...withTopic(name, body, stream.records),
+    }], signal);
+    const call = async (name: string, body: object = {}, signal?: AbortSignal) => {
+      const reply = await callUnacknowledged(name, body, signal);
+      if (reply.ok && (name === 'quit' || name === 'prompt' || name === 'dialog')) {
+        const { token } = await reply.clone().json();
+        if (token) assert.equal((await callUnacknowledged('leave', { token })).status, 200);
+      }
+      return reply;
+    };
+    const subscribe = async (view: string, url: string) => {
+      const viewer = new AbortController();
+      t.after(() => viewer.abort());
+      const named = await fetch(url, { signal: viewer.signal });
+      const opened = rowFeed(Readable.from(named.ok && named.body ? named.body : []));
+      const own = () => opened.state.records.filter(record => record.type === 'state').at(-1)?.sessionId;
+      return {
+        status: named.status, error: named.ok ? undefined : await named.json(), until: opened.until, readRows: opened.readRows, untilRows: opened.untilRows, records: () => opened.state.records, ended: () => opened.state.ended, close: () => viewer.abort(),
+        call: (name: string, body: object = {}) => rpc(base, 'koa-api/' + name, { sessionId: own(), view, ...withTopic(name, body, opened.state.records) }),
+      };
+    };
+    return { post, call, callUnacknowledged,
+      subscribe: (view: string, cursor?: RowCursor | null) => subscribe(view, feedUrl(base, view, cursor)),
+      subscribeJob: (view: string, cursor?: JobCursor | null) => subscribe(view, eventsUrl(base, view, cursor)), until, readRows, untilRows, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), ended: () => stream.ended, base };
   };
-  return { signal: (signal: 'SIGTERM' | 'SIGHUP' | 'SIGINT') => child.kill(signal), pid: child.pid, writeStdin: (text: string) => child.stdin.write(text), endStdin: () => child.stdin.end(), post, call, callUnacknowledged,
-    subscribe: (view: string, cursor?: RowCursor | null) => subscribe(view, feedUrl(base, view, cursor)),
-    subscribeJob: (view: string, cursor?: JobCursor | null) => subscribe(view, eventsUrl(base, view, cursor)), until, readRows, untilRows, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, urls, base };
+  let hosts = 1;
+  // The host after a /reload or /restart, which has another URL in browser mode.
+  const next = async (build?: string) => {
+    hosts++;
+    await pollUntil(() => urls().length >= hosts, 20000, `host ${hosts}`).catch(error => { throw Error(`${error.message}; stderr=${stderr()}`); });
+    const address = urls()[hosts - 1]; assert.ok(address);
+    return connect(address, build);
+  };
+  return { ...await connect(base), next, signal: (signal: 'SIGTERM' | 'SIGHUP' | 'SIGINT' | 'SIGKILL') => child.kill(signal), pid: child.pid, writeStdin: (text: string) => child.stdin.write(text), endStdin: () => child.stdin.end(), close, stdout, stderr, urls };
 }
 export function rowFeed(input: NodeJS.ReadableStream) {
   const stream = sse(input), model = createRowModel();
@@ -220,8 +235,17 @@ export async function apiCalls(path: string) {
 export const postTool = (topic: string, message: string) => ({ name: 'post_message', args: { topic, message } });
 export const posted = (topic: string, message: string, gate?: string): Reply[] => [{ tools: [postTool(topic, message)], gate }, { text: '' }];
 
-export const realPi = fileURLToPath(new URL("./node_modules/.bin/pi", import.meta.url));
-export type Real = { surfacePath?: () => string; page?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string | string[]; pi?: string; ko?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
+// The packages are beside the share tree, so a copy needs them too.
+export async function copiedBuild(t: After, name = programName): Promise<string> {
+  const dir = await mkdtemp('/tmp/koa-build-'), copy = join(dir, 'share', name);
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await cp(share, copy, { recursive: true });
+  await cp(resolve(share, '../../bin'), join(dir, 'bin'), { recursive: true });
+  await symlink(resolve(share, '../../node_modules'), join(dir, 'node_modules'));
+  return copy;
+}
+
+export type Real = { surfacePath?: () => string; page?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string | string[]; ko?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
 export async function realFixture(t: After, options: Real) {
   const hooks: (() => unknown)[] = [];
   t.after(async () => {
@@ -257,7 +281,8 @@ export async function realFixture(t: After, options: Real) {
   }
   if (options.page) await writeFile(join(dir, "serve.jsonl"), JSON.stringify({ type: "surface", surface: { type: "page", serving: true, page: { path: options.surfacePath?.() ?? "/" } } }) + "\n" + JSON.stringify({ type: "supported", supported: true }) + "\n");
   const ko = options.panes || options.page ? { KO_FAKE_LOG: join(dir, "ko-log"), KO_FAKE_SERVE: join(dir, "serve.jsonl"), KO_PANE: "pane_1", KO_SOCKET: "/tmp/koa-agent-test/socket", KO_PANE_TOKEN: "", KO_FAKE_PANES: join(dir, "panes.json"), KO_FAKE_API_LOG: join(dir, "api-log"), KO_FAKE_FEED: join(dir, "feed.jsonl"), KO_FAKE_ACKS: join(dir, "acks.jsonl"), KO_FAKE_STATUS_REVISIONS: join(dir, "status-revisions.jsonl") } : {};
-  const app = await launch(scope, dir, cwd, { PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: sessions, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...ko, ...options.env }, options.pi ?? realPi, [...extra, ...options.args ?? []], options.program ?? join(share, "server.js"), options.page);
+  const again = (args: string[], env: NodeJS.ProcessEnv = {}) => launch(scope, dir, cwd, { PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: sessions, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...ko, ...options.env, ...env }, args, options.program ?? join(share, "server.js"), options.page);
+  const app = await again([...extra, ...options.args ?? []]);
   if (options.start !== false) await app.until(ofType("state", record => record.life?.type === "ready"));
   let seq = 0;
   const feed = (message: { id: string; kind: string; text?: string; record?: string; topic?: string; data?: unknown; from?: object; relation?: string }) => {
@@ -266,16 +291,37 @@ export async function realFixture(t: After, options: Real) {
   };
   const acks = async () => (await readFile(join(dir, "acks.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line): { type: string; id: string } => JSON.parse(line));
   const statusRevisions = async () => (await readFile(join(dir, "status-revisions.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line): { pane: string; status: components["schemas"]["ProgramStatus"] } => JSON.parse(line));
-  return { ...app, provider, dir, cwd, sessions, agentDir, feed, acks, statusRevisions, apiCalls: () => apiCalls(join(dir, "api-log")) };
+  return { ...app, again, provider, dir, cwd, sessions, agentDir, feed, acks, statusRevisions, apiCalls: () => apiCalls(join(dir, "api-log")) };
 }
 
-export async function writeSession(cwd: string, sessions: string, turns: number, name: string) {
-  const { SessionManager } = await import("@earendil-works/pi-coding-agent");
-  const manager = SessionManager.create(cwd, sessions);
+// koa has the lock of the file, so this reads a copy.
+export async function savedEntries(file: string) {
+  const dir = await mkdtemp(join(tmpdir(), 'koa-read-')), copy = join(dir, 'session.sqlite');
+  try {
+    await copyFile(file, copy);
+    const store = await openStore(copy);
+    assert.ok(!('type' in store));
+    try { return await store.since(0); } finally { await store.storage.close(BACKGROUND_CONTEXT); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+export async function savedSession(cwd: string, sessions: string, write: (manager: SessionManager) => void): Promise<string> {
+  const source = await mkdtemp(join(tmpdir(), 'koa-saved-'));
+  try {
+    const manager = SessionManager.create(cwd, source), id = randomUUID(), target = join(sessions, `${id}.sqlite`);
+    write(manager);
+    const file = manager.getSessionFile();
+    assert.ok(file);
+    await importSession({ source: file, target, id });
+    return target;
+  } finally { await rm(source, { recursive: true, force: true }); }
+}
+
+export const writeSession = (cwd: string, sessions: string, turns: number, name: string, more?: (manager: SessionManager) => void) => savedSession(cwd, sessions, manager => {
   for (let i = 0; i < turns; i++) {
     manager.appendMessage({ role: "user", content: `${name} ${i}`, timestamp: 2 * i + 1 });
     manager.appendMessage({ role: "assistant", content: [{ type: "text", text: `${name} answer ${i}` }], api: "openai-completions", provider: "fake", model: "fake-model", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: 2 * i + 2 });
   }
   manager.appendSessionInfo(name);
-  return manager.getSessionFile() ?? "";
-}
+  more?.(manager);
+});

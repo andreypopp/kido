@@ -1,0 +1,100 @@
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { createFauxCore, fauxAssistantMessage, fauxToolCall, type AssistantMessage, type Context } from '@earendil-works/pi-ai';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { CodemodeSandbox } from '@earendil-works/pi-codemode';
+import { createTree, hostFacts, type Agent, type Kit, type RootStart, type Tree, type TreeOptions } from './koa-agents.ts';
+import { idleCompactionDue, loadContext, resolveTrust } from './koa-context.ts';
+import type { Input, Session, SessionEvent } from './koa-contract.ts';
+import { createHostEnv, openEnv, runtimePrompt, shellRun } from './koa-env.ts';
+import { forkSession } from './koa-fork.ts';
+import { attachRun, runDir, startRun } from './koa-job-run.ts';
+import { loadSdk } from './koa-sdk.ts';
+import { noPlugins } from './koa-session-fixture.ts';
+import { openSession } from './koa-session.ts';
+import { importSession } from './koa-import.ts';
+import { listSessions, openStore } from './koa-store.ts';
+import { attachments } from './koa-attach.ts';
+import { createView, type AgentView, type TopicModels } from './koa-view.ts';
+import { contentText } from './text.ts';
+
+export type Asked = { text: string; role: string; context: Context };
+export type Answer = (asked: Asked) => AssistantMessage | string | Promise<AssistantMessage | string>;
+export type TreeFixture = { answer: Answer; dir?: string; kit?: Partial<Kit>; options?: Partial<TreeOptions>; env?: NodeJS.ProcessEnv; deaf?: boolean; settings?: object; tokensPerSecond?: number };   // deaf: the provider does not hear an abort
+
+export const call = (name: string, args: Parameters<typeof fauxToolCall>[1], id: string = randomUUID()): AssistantMessage => fauxAssistantMessage(fauxToolCall(name, args, { id }), { stopReason: 'toolUse' });
+export const prompt = (id: string, text = id): Input => ({ type: 'user', id, mode: 'prompt', text, images: [] });
+
+// The root spawns one child on 'go'. The child answers when `work` does.
+export const spawning = (work: () => Promise<string>, reported: () => void = () => {}): Answer => async ({ role, text }) => {
+  if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' });
+  if (text.includes('do the work')) return work();
+  if (role === 'user' && text.includes('notice from kid') && text.includes('the result')) { reported(); return 'thanks'; }
+  return 'waiting';
+};
+
+export async function eventually(holds: () => unknown, what: string, ms = 5000): Promise<void> {
+  for (const end = Date.now() + ms; !await holds();) {
+    if (Date.now() > end) throw Error(`${what} did not happen in ${ms} ms`);
+    await new Promise(resolve => { setTimeout(resolve, 5); });
+  }
+}
+
+export function settled(session: Session): Promise<void> {
+  return new Promise(resolve => { const stop = session.subscribe((event: SessionEvent) => { if (event.type === 'agent_settled') { stop(); resolve(); } }); });
+}
+
+export const open = (agent: Agent): Session => { if (!agent.session) throw Error(`${agent.name} is not open`); return agent.session; };
+
+function treeView(name: string, cwd: string, dir: string, said: string[], models?: () => TopicModels | undefined): AgentView {
+  const view = createView({
+    ...(models ? { root: models } : {}), dir: join(dir, 'views', randomUUID()), metrics: false, attached: attachments(() => dir), name, cwd, home: dir,
+    compose: own => ({ ...own, jobs: [], agents: [], pathEditor: false, topics: [], merged: [], children: [], view: { type: 'root', id: '', path: [] } }),
+    status() {}, title() {}, closed: () => false, abortCommand() {}, cancelEditor() {}, shutdown() {}, changed() {},
+  });
+  const { notify } = view.hooks;
+  view.hooks.ui.notify = (message, level = 'info') => { said.push(message); notify(message, level); };
+  view.hooks.notify = (message, level) => { said.push(message); notify(message, level); };
+  return view;
+}
+
+export async function treeFixture(t: { after(hook: () => unknown): void }, { answer, dir: given, kit: parts, options, env = {}, deaf = false, settings, tokensPerSecond }: TreeFixture) {
+  const dir = given ?? await realpath(await mkdtemp('/tmp/koa-tree-')), agentDir = join(dir, 'agent');
+  const trees: Tree[] = [];
+  t.after(async () => { await Promise.all(trees.map(tree => tree.close('quit'))); await rm(dir, { recursive: true, force: true }); });
+  await mkdir(agentDir, { recursive: true });
+  await writeFile(join(agentDir, 'settings.json'), JSON.stringify({ retry: { baseDelayMs: 1 }, koa: { topics: { model: 'off' } }, ...settings }));
+  const faux = createFauxCore(tokensPerSecond ? { tokensPerSecond } : {}), library = await loadSdk(), said: string[] = [];
+  faux.setResponses(Array.from({ length: 200 }, () => async (context: Context, call?: { signal?: AbortSignal }) => {
+    const cut = new Promise<string>(resolve => { if (!deaf) call?.signal?.addEventListener('abort', () => { resolve('cut'); }, { once: true }); });
+    const last = context.messages.findLast(({ role }) => role !== 'system'), reply = await Promise.race([answer({ text: last ? contentText(last.content, '') : '', role: last?.role ?? '', context }), cut]);
+    return typeof reply === 'string' ? fauxAssistantMessage(reply) : reply;
+  }));
+  const models = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: null, refreshOnCreate: false });
+  models.registerProvider(faux.provider, { api: faux.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'faux', streamSimple: faux.streamSimple, models: faux.models.map(({ id, name, reasoning, input, cost, contextWindow, maxTokens }) => ({ id, name, reasoning, input, cost, contextWindow, maxTokens })) });
+  await models.getAvailable();
+  const plugins = noPlugins(models);
+  const kit: Kit = {
+    library, sandbox: new CodemodeSandbox(), openStore, listSessions, forkSession, importSession, resolveTrust, openEnv, createHostEnv, shellRun, runtimePrompt, startRun, attachRun, runDir,
+    openSession: plan => openSession(plan, { sdk: library, loadContext, idleCompactionDue }),
+    loadPlugins: async () => ({ ...plugins, bind: plan => ({ ...plugins.bind(plan), input: async () => ({ action: 'continue' }), userBash: async () => undefined }) }),
+    loadMcp: async () => ({ extensions: [], onExtension: () => () => {}, command: { name: 'mcp', description: '', run: async () => {} }, problems: [], close: async () => {} }),
+    ...parts,
+  };
+  const start = async (selection: RootStart = { type: 'continue' }, { KOA_RELOAD: reload, ...more }: NodeJS.ProcessEnv = {}, cwd = dir) => {
+    let built: Tree | undefined;
+    const tree: Tree = built = createTree({
+      kit, agentDir, sessionDirectory: undefined, name: undefined, model: `${faux.models[0].provider}/${faux.models[0].id}`, runtime: undefined, browser: false, pathEditor: false, skillPath: '', reloaded: reload !== undefined,
+      facts: hostFacts({ PATH: process.env.PATH, HOME: dir, ...env, ...more }, cwd), rootView: treeView('', dir, dir, said, () => built?.topicModels), makeView: (_agent, name, cwd) => treeView(name, cwd, dir, said),
+      jobOutput() {}, jobChanged() {}, editors: () => [], commands: { holds: () => [], settled: async () => {}, cancel: async () => {} }, beforeStop() {}, changed() {}, shutdown() {}, closeRoot: () => 'ack', ...options,
+    });
+    trees.push(tree);
+    return { tree, ...await tree.start(selection) };
+  };
+  return { dir, agentDir, said, kit, start };
+}
+
+export const children = (tree: Tree): Agent[] => tree.all().filter(agent => agent.parent);
+export const entriesOf = async (agent: Agent) => open(agent).store.since(0);
+export const shownReports = (agent: Agent): number => agent.view.feed.items().filter(({ kind, peer }) => kind === 'agent' && peer?.name === 'kid').length;

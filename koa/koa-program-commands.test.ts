@@ -3,19 +3,16 @@ import { fakeBrowserPath } from '../webview/app/app-fixture.ts';
 import assert from "node:assert/strict";
 import { connect } from 'node:net';
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, readdir, writeFile, rm, cp, symlink } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { once } from "node:events";
 import { ofType, pollUntil } from "./koa-agent-fixture.ts";
-import { posted, realFixture, realPi, bytesUrl, rpc, upload, uploadOpen } from "./koa-program-fixture.ts";
+import { copiedBuild, posted, realFixture, bytesUrl, rpc, upload, uploadOpen } from "./koa-program-fixture.ts";
 import { share } from './koa-build-fixture.ts';
 import { userParts } from "./koa-fake-provider.ts";
 test('a standalone installed bundle serves its own document', async t => {
-  const dir = await mkdtemp('/tmp/koa-page-install-');
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  await cp(share, dir, { recursive: true });
-  assert.equal((await readdir(dir)).includes('node_modules'), false);
+  const dir = await copiedBuild(t);
   const marker = '<title>STANDALONE</title>', path = join(dir, 'index.html');
   await writeFile(path, (await readFile(path, 'utf8')).replace('<title>koa</title>', marker));
   const app = await realFixture(t, { replies: [], program: join(dir, 'server.js') });
@@ -29,7 +26,7 @@ test('a listener startup failure cleans up its socket', async t => {
   const dir = await mkdtemp('/tmp/koa-listen-failure-'); t.after(() => rm(dir, { recursive: true, force: true }));
   const marker = join(dir, 'socket'), hook = join(dir, 'listen.mjs');
   await writeFile(hook, `import {Server} from 'node:net'; import {writeFileSync} from 'node:fs'; const listen=Server.prototype.listen; Server.prototype.listen=function(path,...args){if(typeof path==='string'){writeFileSync(${JSON.stringify(marker)},path);writeFileSync(path,'occupied')}return listen.call(this,path,...args)};`);
-  const child = spawn(process.execPath, ['--import', hook, join(share, 'server.js'), '--ko-browser', '--pi', realPi], { env: { ...process.env }, stdio: 'pipe' });
+  const child = spawn(process.execPath, ['--import', hook, join(share, 'server.js'), '--ko-browser'], { env: { ...process.env }, stdio: 'pipe' });
   t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
   let stderr = ''; child.stderr.on('data', bytes => { stderr += bytes; });
   const [code] = await once(child, 'close'); assert.equal(code, 1); assert.match(stderr, /EADDRINUSE/);
@@ -40,7 +37,7 @@ test('the installed server maps an exception to its koa source', async t => {
   const dir = await mkdtemp('/tmp/koa-source-map-'); t.after(() => rm(dir, { recursive: true, force: true }));
   const hook = join(dir, 'throw.mjs'), metrics = join(dir, 'metrics');
   await writeFile(hook, `import fs from 'node:fs/promises'; import {syncBuiltinESMExports} from 'node:module'; const write=fs.writeFile; fs.writeFile=function(path,...args){if(path===${JSON.stringify(metrics)}){const error=Error('source-map probe');queueMicrotask(()=>{throw error})}return write(path,...args)};syncBuiltinESMExports();`);
-  const child = spawn(process.execPath, ['--enable-source-maps', '--import', hook, join(share, 'server.js'), '--pi', realPi, '--ko-browser', '--metrics', metrics], { env: { PATH: fakeBrowserPath(dir, '') } });
+  const child = spawn(process.execPath, ['--enable-source-maps', '--import', hook, join(share, 'server.js'), '--ko-browser', '--metrics', metrics], { env: { PATH: fakeBrowserPath(dir, '') } });
   t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
   let stderr = ''; child.stderr.on('data', bytes => { stderr += bytes; });
   assert.equal((await once(child, 'close'))[0], 1);
@@ -140,5 +137,6 @@ test("attachments stream into prompts through RPC", async t => {
   assert.equal(download.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(download.headers.get('content-security-policy'), "sandbox; default-src 'none'");
   assert.equal((await app.call('quit')).status, 200); await app.close;
-  await assert.rejects(readFile(lines.at(-1) ?? ""), { code: 'ENOENT' });
+  assert.equal(await readFile(lines.at(-1) ?? '', 'utf8'), 'copy');
+  await assert.rejects(readFile(unsafe.path), { code: 'ENOENT' });
 });

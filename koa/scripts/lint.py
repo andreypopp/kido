@@ -26,7 +26,7 @@ ts_sources = glob.glob('webview/ui/*.tsx') + glob.glob('webview/*.ts') + glob.gl
 for directory, children, files in os.walk('webview/app'):
     children[:] = [name for name in children if name not in {'node_modules', 'build'}]
     ts_sources.extend(os.path.join(directory, name) for name in files if name.endswith('.ts'))
-signal_sites = {'koa/koa-agent.ts': {'function': 'signalJob', 'count': 0}, 'koa/koa-child.ts': {'function': 'signalChild', 'count': 0}, 'koa/koa-supervise.ts': {'function': 'signalGroup', 'count': 0}}
+signal_sites = {'koa/koa-child.ts': {'function': 'signalChild', 'count': 0}, 'koa/koa-supervise.ts': {'function': 'signalGroup', 'count': 0}}
 for path in ts_sources:
     text = pathlib.Path(path).read_text()
     code, _ = lexical(text)
@@ -44,7 +44,7 @@ for path in ts_sources:
         if start <= match.start() < end:
             allowed['count'] += 1
         else:
-            report(path, text, match.start(), 'process.kill must occur only in signalJob, signalChild or signalGroup')
+            report(path, text, match.start(), 'process.kill must occur only in signalChild or signalGroup')
 for path, site in signal_sites.items():
     if site['count'] != 1:
         report(path, '', 0, 'expected exactly one process.kill call in ' + site['function'])

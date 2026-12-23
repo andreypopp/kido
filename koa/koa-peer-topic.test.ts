@@ -1,15 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
-import type { AssistantMessage, ToolResultMessage } from '@earendil-works/pi-ai';
-import { captureFeed } from './koa-feed-fixture.ts';
-import type { RowFeedRecord, RunsReply } from './koa-records.ts';
-import { postTool, realFixture } from './koa-program-fixture.ts';
-import { agentPane, makeFixture, mountTopicView, ofType, pollUntil, selfPane, startSession } from './koa-agent-fixture.ts';
+import type { RunsReply } from './koa-records.ts';
+import { postTool, realFixture, savedSession } from './koa-program-fixture.ts';
+import { agentFixture, agentPane, hold, ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
 import { MESSAGE, TOPIC, messageTopic } from './koa-topics.ts';
 import { parseTopicId } from './records.ts';
 import { isRecord } from './text.ts';
-import { A, B, branch, finished, state } from './testdata/topic-program.ts';
+import { call } from './koa-tree-fixture.ts';
+import { A, B, branch, finished, topicsOf, reopen, state } from './testdata/topic-program.ts';
 
 const from = { type: 'pane' as const, pane: 'pane_2', session: 'peer-session', name: 'Reporter' };
 const models = [{ provider: 'fake', id: 'fake-model' }, { provider: 'fake', id: 'small' }];
@@ -26,19 +24,17 @@ test('a peer reply takes the topic of the outbound call and can restore it', asy
       { when: 'Details received', text: '' },
       { when: 'Details received again', text: '' },
       { when: 'Update after reopen', text: '' },
-    ], setup: async ({ cwd, sessions }) => {
-      const manager = SessionManager.create(cwd, sessions);
+    ], setup: async ({ cwd, sessions }) => ['--session', await savedSession(cwd, sessions, manager => {
       for (const [topic, name, at] of [[A, 'Alpha', 1], [B, 'Beta', 2]] as const) {
         manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
         manager.appendCustomEntry(TOPIC, { topic, change: { type: 'name', name, by: 'user' } });
         manager.appendCustomEntry(MESSAGE, { type: 'user', topic, at, index: 0 });
         manager.appendMessage({ role: 'user', timestamp: at, content: `Start ${name}` });
       }
-      const file = manager.getSessionFile(); assert.ok(file); return ['--session', file];
-    },
+    })],
   });
   await finished(app, 'Ask Reporter', A);
-  assert.ok(branch(app).some(entry => {
+  assert.ok((await branch(app)).some(entry => {
     if (entry.type !== 'message' || entry.message.role !== 'toolResult' || entry.message.toolName !== 'message_agent') return false;
     const details = entry.message.details;
     return isRecord(details) && isRecord(details.outcome) && details.outcome.ok === true;
@@ -78,16 +74,13 @@ test('a peer reply takes the topic of the outbound call and can restore it', asy
     await app.feed({ id: `details-${index}`, kind: 'message', from, text });
     await app.until(ofType('state', row => !row.turn && app.provider.requests.length > calls), cursor);
     assert.deepEqual(app.provider.requests.slice(calls).map(call => call.body.model), ['fake-model']);
-    const assigned = branch(app).findLast(entry => entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data) && entry.data.type === 'delivery');
-    assert.ok(assigned?.type === 'custom' && isRecord(assigned.data));
-    assert.equal(assigned.data.topic, B);
+    assert.equal((await topicsOf(app, text)).at(-1), B);
     const current = state(app); assert.ok('topics' in current);
     assert.equal(current.topics.find(row => row.id === B)?.archived, false);
     await checkRows(texts.slice(0, index + 1));
   }
-  const cursor = app.count(), calls = app.provider.requests.length;
-  assert.equal((await app.call('sessionsSwitch', { path: root.sessionFile })).status, 200);
-  await app.until(ofType('state', row => row.life.type === 'ready'), cursor);
+  const calls = app.provider.requests.length;
+  await reopen(app);
   await checkRows(texts);
   assert.equal(app.provider.requests.length, calls);
   const reopened = app.count(), update = 'Update after reopen';
@@ -98,63 +91,48 @@ test('a peer reply takes the topic of the outbound call and can restore it', asy
   assert.deepEqual(app.provider.violations, []);
 });
 
-test('a saved result preserves its revision and an open post segment identifies its peer by pane', async t => {
-  const fx = makeFixture(); t.after(() => fx.restore());
-  const { channel } = await startSession(fx);
-  let saved: SessionManager | undefined, calls = 0;
-  const view = mountTopicView(channel.host.self, fx.dir, {
-    small: { async complete() { calls++; return 'new: Independent reply'; } },
-    warning(error) { throw error; }, namingDeadlineMs: 1000,
-  }, manager => {
-    saved = manager;
-    for (const [topic, at] of [[A, 1], [B, 2], [A, 3]] as const) {
-      if (at < 3) manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
-      manager.appendCustomEntry(MESSAGE, { type: 'user', topic, at, index: 0 });
-      manager.appendMessage({ role: 'user', timestamp: at, content: `Input ${at}` });
-    }
+test('an open post segment identifies its peer by pane, and a saved result keeps the revision of its row', async t => {
+  const s = await agentFixture(t, { panes: [selfPane(), agentPane({ pane: from.pane, session: from.session, name: from.name })] }), { view } = s.root, held = hold('done');
+  let calls = 0;
+  s.models.small = { async complete() { calls++; return 'new: Independent reply'; } };
+  const inA = await view.workTopic('Alpha'), inB = await view.workTopic('Beta');
+  s.on('Start', call('post_message', { topic: inB, message: 'Work in B' }), call('message_agent', { to: 'Reporter', message: 'Please reply' }, 'send'), held.step);
+  // The rows with their revisions at an event: the feed refuses a wrong revision, and a row that is not the head of its run.
+  const revisions: { at: 'live' | 'saved'; current: Promise<object[]> }[] = [];
+  const revision = async () => {
+    const refs = view.feed.items().flatMap((_, seq) => Array.from({ length: 20 }, (_, revision) => ({ seq, revision })));
+    const answers = await Promise.all(refs.map(ref => view.feed.iterateRuns(view.feed.epoch, [ref])));
+    return refs.filter((_, at) => answers[at]?.type === 'details');
+  };
+  s.root.session?.subscribe(event => {
+    if (event.type === 'message_end' && event.message.role === 'toolResult' && event.message.toolCallId === 'send') revisions.push({ at: 'live', current: revision() });
+    if (event.type === 'entry' && event.entry.type === 'message' && event.entry.message.role === 'toolResult' && event.entry.message.toolCallId === 'send') revisions.push({ at: 'saved', current: revision() });
   });
-  t.after(() => view.close());
-  const manager = saved; assert.ok(manager);
-  const rows = captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(rows.close);
-  view.post('post', B, 'Work in B');
-  const outgoing: AssistantMessage = {
-    role: 'assistant', api: 'openai-completions', provider: 'test', model: 'test', timestamp: Date.now(), stopReason: 'toolUse',
-    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-    content: [{ type: 'toolCall', id: 'send', name: 'message_agent', arguments: { to: 'Reporter', message: 'Please reply' } }],
+  await s.say(s.root, 'Start', { topic: inA });
+  await held.entered;
+  assert.deepEqual(revisions.map(({ at }) => at), ['live', 'saved']);
+  const [live, saved] = await Promise.all(revisions.map(({ current }) => current));
+  assert.ok(live?.length);
+  assert.deepEqual(saved, live);
+  const steer = async (pane: string, text: string) => {
+    await s.root.extension?.receive({ kind: 'steer', text, relation: 'sibling', agent: { name: from.name, pane } }, text);
+    return async () => { const entry = (await s.entries(s.root)).find(entry => entry.type === 'custom_message' && JSON.stringify(entry.details).includes(text)); return entry && messageTopic(view.topics, Number(entry.id)); };
   };
-  view.hooks.onEvent({ type: 'message_start', message: outgoing });
-  view.hooks.onEvent({ type: 'message_end', message: outgoing });
-  manager.appendMessage(outgoing);
-  const result: ToolResultMessage = { role: 'toolResult', toolCallId: 'send', toolName: 'message_agent', content: [], isError: false, timestamp: Date.now(),
-    details: { agent: { name: from.name, pane: from.pane, session: from.session }, outcome: { ok: true } } };
-  view.hooks.onEvent({ type: 'message_end', message: result });
-  const toolRow = () => view.feed.items().find(row => row.kind === 'assistant' && row.blocks.some(block => block.type === 'tool' && block.id === 'send'));
-  const row = toolRow(); assert.ok(row);
-  const revision = row.revision;
-  manager.appendMessage(result);
-  view.refresh();
-  assert.equal(toolRow()?.revision, revision);
-
-  const steer = (pane: string, text: string) => {
-    manager.appendCustomMessageEntry('ko-message', text, true, { agent: { name: from.name, pane }, body: text, inbound: { form: 'steer', relation: 'sibling' } });
-    view.refresh();
-    const row = view.feed.items().find(item => item.kind === 'agent' && item.text.text === text);
-    assert.ok(row?.kind === 'agent');
-    return () => messageTopic(view.topics, { type: 'delivery', at: row.at, index: row.index });
-  };
-  assert.equal(steer(from.pane, 'Reply inside the open segment')(), B);
-  assert.equal(calls, 0);
-  const other = steer('pane_3', 'Reply from a different pane');
-  await pollUntil(() => other() !== undefined, 5000, 'classifier placement');
+  const inside = await steer(from.pane, 'Reply inside the open segment');
+  held.open();
+  await pollUntil(async () => await inside() !== undefined, 5000, 'the topic of the reply');
+  assert.deepEqual([await inside(), calls], [inB, 0]);
+  await s.idle(s.root);
+  const other = await steer('pane_3', 'Reply from a different pane');
+  await pollUntil(async () => await other() !== undefined, 5000, 'classifier placement');
   assert.equal(calls, 1);
-  assert.notEqual(other(), B);
+  assert.notEqual(await other(), inB);
 });
 
 test('a peer without an outbound call uses bounded recent message and sender context', async t => {
   const app = await realFixture(t, { panes: [selfPane()], models, settings,
     replies: [{ model: 'small', when: 'Unsolicited update', gate: 'classifier', text: '1' }, { when: 'Unsolicited update', gate: 'work', text: '' }],
-    setup: async ({ cwd, sessions }) => {
-      const manager = SessionManager.create(cwd, sessions);
+    setup: async ({ cwd, sessions }) => ['--session', await savedSession(cwd, sessions, manager => {
       for (let index = 0; index < 30; index++) {
         const topic = (index + 16).toString(16).padStart(8, '0');
         manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
@@ -168,8 +146,7 @@ test('a peer without an outbound call uses bounded recent message and sender con
           manager.appendMessage({ role: 'user', timestamp: at, content: `Sample ${index}/${msg} ${'🙂'.repeat(320)}` });
         }
       }
-      const file = manager.getSessionFile(); assert.ok(file); return ['--session', file];
-    },
+    })],
   });
   const cursor = app.count();
   await app.feed({ id: 'unsolicited', kind: 'message', from, text: 'Unsolicited update' });
@@ -187,7 +164,7 @@ test('a peer without an outbound call uses bounded recent message and sender con
     assert.match(user.content, /Earlier messages from Reporter:\n\d+\. Topic 29: Earlier update continued/);
     assert.match(user.content, /Earlier messages to Reporter:/);
     app.provider.release('classifier');
-    await pollUntil(() => branch(app).some(entry => entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data) && entry.data.type === 'delivery'), 5000, 'saved classifier choice');
+    await pollUntil(async () => (await topicsOf(app, 'Unsolicited update')).at(-1) !== undefined, 5000, 'saved classifier choice');
   } finally { app.provider.release('classifier'); app.provider.release('work'); }
   await app.until(ofType('state', row => !row.turn), cursor);
   assert.deepEqual(app.provider.violations, []);

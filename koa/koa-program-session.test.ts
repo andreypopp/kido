@@ -1,14 +1,13 @@
 import { test } from "node:test";
-import { SessionManager } from '@earendil-works/pi-coding-agent';
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile, readFile, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile, readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { pollUntil, ofType, selfPane } from "./koa-agent-fixture.ts";
 import type { NoticeData } from './koa-records.ts';
 import type { RowModel } from './row-client.ts';
 import { allNotices, sessionWithTopic, visibleRows, waitNotice } from './testdata/row-assertions.ts';
-import { fresh, posted, realFixture, writeSession } from "./koa-program-fixture.ts";
+import { fresh, posted, realFixture, savedEntries, writeSession } from "./koa-program-fixture.ts";
+import { programName } from './koa-sdk.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 const send = (app: App, text: string, mode = "prompt") => app.call("prompt", { text, mode, attachments: [] });
@@ -19,7 +18,7 @@ const state = (app: App) => {
   return found;
 };
 
-test("koa offers its bundled ko skill from a directory removed on exit", { timeout: 10000 }, async t => {
+test("koa offers its bundled ko skill from a directory that stays for the next koa", { timeout: 10000 }, async t => {
   const app = await realFixture(t, {
     panes: [selfPane()], replies: [],
     extensions: { "skill-path.ts": `import { writeFileSync } from 'node:fs';
@@ -32,23 +31,19 @@ export default function(pi) {
   });
   assert.equal((await send(app, '/skill-path')).status, 200);
   const path = await readFile(join(app.cwd, 'skill-path'), 'utf8');
-  assert.match(path, new RegExp(`/koa-${app.pid}-[^/]+/skills/ko/SKILL\\.md$`));
+  assert.equal(path, join(app.agentDir, programName, 'skills/ko/SKILL.md'));
   assert.equal(await readFile(path, 'utf8'), await readFile(new URL('./skills/ko/SKILL.md', import.meta.url), 'utf8'));
   assert.equal((await app.call('quit')).status, 200);
   assert.deepEqual(await app.close, [0, null]);
-  await assert.rejects(stat(dirname(dirname(dirname(path)))), { code: 'ENOENT' });
+  assert.ok((await stat(path)).isFile());
 });
 
-test("a cancelled switch leaves the old session; a switch and a new session refresh the state; a stale body is refused", async t => {
+test("a switch to the open session does nothing; a new session refreshes the state; a stale body is refused", async t => {
   const app = await realFixture(t, {
     replies: [],
-    extensions: { "cancel.ts": `export default function (pi) { pi.on("session_before_switch", (event) => event.reason === "resume" ? { cancel: true } : undefined); }\n` },
-    setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, "other"); },
   });
   const before = state(app);
-  const rows = await (await app.call("sessionsList", { scope: "current" })).json();
-  assert.equal(rows.rows.length, 1);
-  assert.deepEqual(await (await app.call("sessionsSwitch", { path: rows.rows[0].path })).json(), { cancelled: true });
+  assert.deepEqual(await (await app.call("sessionsSwitch", { path: before.sessionFile })).json(), { cancelled: true });
   assert.equal(state(app).sessionId, before.sessionId);
   assert.equal(state(app).life.type, "ready");
   const stale = before.sessionId;
@@ -95,7 +90,7 @@ test("each queued prompt carries its own unknown-mention warning, and a removed 
   assert.deepEqual(await warnings(), ["@ghost matches no agent", "@ghost matches no agent"]);
 });
 
-test("reply annotations reach rows live and on a rebuild", async t => {
+test("reply annotations reach rows live and in a new page", async t => {
   const app = await realFixture(t, {
     replies: [
       { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: 'Questions', name: 'kid', task: 'ask a question', model: 'fake/fake-model' } }] },
@@ -107,7 +102,6 @@ test("reply annotations reach rows live and on a rebuild", async t => {
       const extensions = join(dir, 'agent', 'extensions'); await mkdir(extensions, { recursive: true });
       await writeFile(join(extensions, 'annotations.ts'), `export default function(pi) {
       pi.on('turn_end', event => { if(event.message.content.some(block => block.type === 'text' && block.text === 'Should I proceed?')) pi.appendEntry('reply-annotations', { reply: { at: event.message.timestamp, block: 0, length: 17 }, annotations: [{ type: 'question', kind: 'yes_no', range: [0, 17], options: [] }] }); });
-      pi.registerCommand('back', { description: 'rebuild annotated reply', handler: async (_args, ctx) => { const entry = ctx.sessionManager.getBranch().findLast(entry => entry.type === 'custom' && entry.customType === 'reply-annotations'); pi.appendEntry('test-after-annotation', {}); await ctx.navigateTree(entry.id, { summarize: false }); } });
     }`);
     },
   });
@@ -120,14 +114,9 @@ test("reply annotations reach rows live and on a rebuild", async t => {
   const annotated = (model: RowModel) => visibleRows(model).flatMap(row => row.kind === 'text' && row.annotations.length ? [{ key: row.key, annotations: row.annotations }] : []);
   const live = await view.untilRows(model => annotated(model).find(row => row.annotations.length === 1));
   await view.until(ofType('state', record => !record.turn), cursor);
-  const before = view.records().length;
-  assert.equal((await view.call('prompt', { text: '/back', mode: 'prompt', attachments: [] })).status, 200);
-  await view.until(ofType('reset'), before);
-  const annotations = annotated(view.readRows());
-  assert.deepEqual(annotations, [live]);
   const replay = await app.subscribe(child.target.id);
   await replay.until(ofType('reset'));
-  assert.deepEqual(annotated(replay.readRows()), annotations);
+  assert.deepEqual(annotated(replay.readRows()), [live]);
 });
 
 test("an extension command runs while a turn is busy and a template expands before the provider", async t => {
@@ -196,36 +185,30 @@ test("a turn that an extension starts at session_start survives /new", async t =
   const active = await app.until(ofType('state', record => !!record.turn && record.life.type === 'ready'), cursor);
   const settled = await app.until(ofType('state', record => !record.turn), app.records().indexOf(active) + 1);
   assert.ok(settled.sessionFile);
-  const saved = SessionManager.open(settled.sessionFile).getBranch();
+  const saved = await savedEntries(settled.sessionFile);
   assert.ok(saved.some(entry => entry.type === 'message' && entry.message.role === 'assistant'
     && entry.message.content.some(block => block.type === 'text' && block.text === 'started reply')));
 });
 
-test("a held switch shows the switching phase, then the old session answers ready again", async t => {
-  const gate = join(await mkdtemp(join(tmpdir(), "koa-switch-gate-")), "gate");
-  t.after(() => rm(dirname(gate), { recursive: true, force: true }));
+test("a switch shows the switching phase before the rows of the new session", async t => {
   const app = await realFixture(t, {
-    replies: [], env: { KOA_GATE: gate },
-    extensions: { "hold.ts": `import { existsSync } from "node:fs";\nexport default function (pi) { pi.on("session_before_switch", async event => { if (event.reason !== "resume") return; while (!existsSync(process.env.KOA_GATE)) await new Promise(resolve => setTimeout(resolve, 5)); }); }\n`, "cmd.ts": `export default function (pi) { pi.registerCommand("newsess", { description: "new", handler: async (_a, ctx) => { await ctx.newSession(); } }); }\n` },
+    replies: [],
     setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, "other"); },
   });
   const before = state(app).sessionId;
   const rows = (await (await app.call("sessionsList", { scope: "current" })).json()).rows;
   const cursor = app.count();
-  const switched = app.call("sessionsSwitch", { path: rows[0].path });
-  await app.until(ofType("state", record => record.life.type === "switching"), cursor);
-  assert.equal(state(app).sessionId, before);
-  await writeFile(gate, "");
-  assert.equal((await switched).status, 200);
+  const { path } = rows.find((row: { name?: string }) => row.name === 'other');
+  assert.equal((await app.call("sessionsSwitch", { path })).status, 200);
   await app.until(ofType('state', record => record.sessionId !== before && record.life.type === 'ready'), cursor);
-  const records = app.records().slice(cursor), reset = records.findIndex(ofType('reset'));
+  const records = app.records().slice(cursor), reset = records.findLastIndex(ofType('reset'));
   assert.ok(reset >= 0);
   const preceding = records.slice(0, reset).filter(ofType('state')).at(-1);
   const sequence = records.filter(record => record.type === 'state' || record.type === 'reset').map(record => record.type === 'state' ? [record.type, record.sessionId === before ? 'old' : 'new', record.life.type] : [record.type]);
   assert.deepEqual([preceding?.sessionId === state(app).sessionId, preceding?.life.type], [true, 'switching'], JSON.stringify(sequence));
   const resumed = state(app);
   assert.ok(resumed.sessionFile);
-  await send(app, "/newsess");
+  assert.equal((await app.call("sessionsNew")).status, 200);
   await pollUntil(() => state(app).sessionId !== resumed.sessionId && state(app).life.type === "ready", 10000, "the new session");
   assert.notEqual(state(app).sessionFile, resumed.sessionFile);
   const replay = await fresh(app, t);

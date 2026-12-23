@@ -11,13 +11,11 @@ type Api = components["schemas"];
 export type Inbox = { close(): void };
 
 type Dispatch = {
-  user(record: string, text: string, topic: string | undefined): Promise<"ack" | "refuse">;
-  message(target: string | undefined, message: InProcessMessage): Promise<"ack" | "refuse">;
+  user(record: string, text: string, topic: string | undefined, id: string): Promise<"ack" | "refuse">;
+  message(target: string | undefined, message: InProcessMessage, id: string): Promise<"ack" | "refuse">;
   close(record: string): "ack" | "refuse";
   stop(): void;
 };
-
-const RECEIVED_RING = 4096;
 
 function isSender(value: unknown): value is Api["Sender"] {
   return isRecord(value) && (value.type === "user" || (value.type === "pane" && isString(value.pane)));
@@ -55,16 +53,16 @@ function senderOf(m: Api["Message"], data: Data): { agent: AgentRef; returnTo?: 
 }
 
 export async function handleMessage(m: Api["Message"], dispatch: Dispatch): Promise<"ack" | "refuse"> {
-  if (m.kind === "user") return typeof m.record === "string" ? dispatch.user(m.record, m.text, m.topic) : "refuse";
+  if (m.kind === "user") return typeof m.record === "string" ? dispatch.user(m.record, m.text, m.topic, m.id) : "refuse";
   const data = decodeData(m.data);
   if (!data) return "refuse";
   switch (m.kind) {
     case "message": case "steer": case "interrupt": {
       const sender = senderOf(m, data);
       const runtime = data.runtime;
-      return dispatch.message(data.to, { kind: m.kind, text: m.text, agent: sender.agent, relation: m.relation, ...(runtime ? { runtime } : {}), ...(sender.returnTo && m.from.type === "pane" ? { returnTo: sender.returnTo } : {}) });
+      return dispatch.message(data.to, { kind: m.kind, text: m.text, agent: sender.agent, relation: m.relation, ...(runtime ? { runtime } : {}), ...(sender.returnTo && m.from.type === "pane" ? { returnTo: sender.returnTo } : {}) }, m.id);
     }
-    case "notice": return m.text ? dispatch.message(data.to, m.from.type === "pane" ? { kind: "notice", text: m.text, agent: senderOf(m, data).agent } : { kind: "system", text: m.text }) : "ack";
+    case "notice": return m.text ? dispatch.message(data.to, m.from.type === "pane" ? { kind: "notice", text: m.text, agent: senderOf(m, data).agent } : { kind: "system", text: m.text }, m.id) : "ack";
     case "stop":
       if (data.to !== undefined) return "refuse";
       dispatch.stop();
@@ -76,7 +74,6 @@ export async function handleMessage(m: Api["Message"], dispatch: Dispatch): Prom
 }
 
 export function openInbox(ko: string, pane: string, env: NodeJS.ProcessEnv, dispatch: Dispatch, gate: () => Promise<void>): Inbox {
-  const ring: string[] = [];
   let child: ChildProcess | undefined;
   let timer: NodeJS.Timeout | undefined;
   let backoff = 0;
@@ -94,13 +91,8 @@ export function openInbox(ko: string, pane: string, env: NodeJS.ProcessEnv, disp
     }
     const message = decoded;
     queue = queue.then(async () => {
-      if (ring.includes(message.id)) { answer(message.id, "ack"); return; }
       let verdict: "ack" | "refuse";
       try { await gate(); verdict = await handleMessage(message, dispatch); } catch { verdict = "refuse"; }
-      if (verdict === "ack") {
-        ring.push(message.id);
-        if (ring.length > RECEIVED_RING) ring.splice(0, ring.length - RECEIVED_RING);
-      }
       answer(message.id, verdict);
     });
   };

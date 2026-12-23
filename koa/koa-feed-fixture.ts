@@ -1,8 +1,8 @@
 import { queueFeed, type Subscriber } from './koa-feed.ts';
-export function captureFeed<T, Cursor = never>(view: { open(subscriber: Subscriber, view: string, cursor?: Cursor): void }, decode: (json: string) => T, cursor?: Cursor, id = '') {
+export async function captureFeed<T, Cursor = never>(view: { open(subscriber: Subscriber, view: string, cursor?: Cursor): void | Promise<void> }, decode: (json: string) => T, cursor?: Cursor, id = '') {
   const { subscriber, take, close } = queueFeed(new AbortController().signal);
   const records: T[] = [];
-  view.open(subscriber, id, cursor);
+  await view.open(subscriber, id, cursor);
   let consumed = 0;
   const read = () => {
     for (let json = take(); json !== undefined; json = take()) records.push(decode(json));

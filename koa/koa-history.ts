@@ -1,6 +1,7 @@
+import type { Fact } from './koa-item.ts';
 import type { Item } from './koa-records.ts';
 import type { TopicId } from './records.ts';
-import { allOwner, countedMessage, fileStep, filingRole, isFilingMessage, firstRunPart, nextWork, segmentContext, segmentTopics, startFiling, topicMembership, type Filing, type Placed, type Role, type Segment } from './runs.ts';
+import { allOwner, fileStep, isFilingMessage, nextWork, segmentContext, segmentTopics, startFiling, topicMembership, type Filing, type Role, type Segment } from './runs.ts';
 import { adjustWeight, buildOrder, countBefore, keys, lowerBound, seek, setKey, type Order } from './seq-index.ts';
 import { firstTopic, topicListing, type TopicChange, type Topics } from './koa-topics.ts';
 
@@ -356,17 +357,11 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
     }
     return retained.sort((a, b) => a - b);
   };
-  const foldChanged = (changes: readonly TopicChange[], lookup: (key: Extract<TopicChange, { type: 'message' }>['key']) => number | undefined, classify: (seq: number) => Facts, before: Map<TopicId, number | undefined>) => {
+  const foldChanged = (changes: readonly TopicChange[], classify: (seq: number) => Facts, before: Map<TopicId, number | undefined>) => {
     const affected = new Set<number>(), owners = new Set<TopicId>();
     for (const change of changes) switch (change.type) {
-      case 'message': {
-        const seq = lookup(change.key);
-        if (seq !== undefined && seq < entries.length) affected.add(seq);
-        break;
-      }
       case 'merge': for (const seq of byTopic.get(change.source) ?? []) affected.add(seq); break;
       case 'listing': case 'archive': owners.add(change.topic); break;
-      case 'bash': break;
     }
     update(affected, classify, entries.length, before);
     for (const id of owners) archive(id);
@@ -435,12 +430,8 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
     maxima: activityMaxima, build, update, foldChanged, coverage, inbox };
 }
 
-export function historyFacts(item: Item, topic: TopicId | undefined, transient: boolean): Facts {
-  const final = item.final, starts = 'starts' in item ? item.starts : undefined;
-  const place: Placed = { kind: item.kind, topic, starts, ...(item.kind === 'assistant' ? { stop: item.stop, final, blocks: item.blocks } : item.kind === 'agent' ? { inbound: item.inbound } : {}) };
-  const counted = !!countedMessage(item);
-  const first = firstRunPart(item, final);
-  return { kind: item.kind, topic, role: filingRole(place), counted, startsRun: !!first && first.kind !== 'boundary', reply: item.kind === 'annotations' ? item.reply.seq : undefined,
-    postAt: item.kind === 'assistant' && item.post && counted && !transient ? item.at : undefined,
-    activity: topic && (item.kind === 'notify' || item.kind === 'command' || transient && counted && !final) ? item.at : undefined };
+export function historyFacts(fact: Fact, topic: TopicId | undefined): Facts {
+  const { kind, at, role, counted, reply } = fact, post = fact.call !== undefined && counted;
+  return { kind, topic, role, counted, startsRun: fact.first === 'part', reply, postAt: post && fact.stored ? at : undefined,
+    activity: topic && (kind === 'notify' || kind === 'command' || post && !fact.stored && !fact.final) ? at : undefined };
 }

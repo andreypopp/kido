@@ -1,8 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { contentText, isRecord } from "./text.ts";
-import { appendFile, readdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
@@ -11,8 +10,10 @@ import { ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./
 import type { RowFeedRecord, RowsPage, RunsReply, Step, WireRow } from "./koa-records.ts";
 import type { RowModel } from "./row-client.ts";
 import { buildId } from './koa-build-fixture.ts';
-import { rpc, fresh, postTool, realFixture, writeSession } from "./koa-program-fixture.ts";
+import { rpc, fresh, postTool, realFixture, savedEntries, writeSession } from "./koa-program-fixture.ts";
 import { parseTopicId } from './records.ts';
+import { forkSession } from './koa-fork.ts';
+import { sessionFile } from './koa-store.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 type Listing = { agents: { name: string; target: { type: string; id?: string } }[] };
@@ -221,10 +222,7 @@ test("an ordinary spawn is an agent of koa's own process: no pane, a view of its
   const kid = viewOf(await app.until(listed("kid")), "kid");
   assert.deepEqual(await posted(app), []);
   const rootId = state(app).view.id;
-  const [directory] = await readdir(join(app.agentDir, "ko-subagents"));
-  const file = (await readdir(join(app.agentDir, "ko-subagents", directory ?? ""))).find(name => name.endsWith(`${kid}.jsonl`));
-  assert.ok(file, "the child's session lives outside pi's own tree");
-  const edges = (await readFile(join(app.agentDir, "ko-subagents", directory ?? "", file ?? ""), "utf8")).split("\n").filter(line => line.includes('"koa.edge"')).map(line => JSON.parse(line).data);
+  const edges = (await savedEntries(sessionFile(app.agentDir, 'subagent', app.cwd, kid))).flatMap(entry => entry.type === 'custom' && entry.customType === 'koa.edge' && isRecord(entry.data) ? [entry.data] : []);
   assert.deepEqual(edges.map(edge => [edge.owner, edge.parent]), [[kid, rootId]]);
   assert.deepEqual(state(app).view.path.map(node => node.id), [rootId]);
   await waitForReport(app);
@@ -480,10 +478,8 @@ test('a child can answer a startup dialog before it selects a deferred model', a
   const id = 'c93aef54-114c-4b1f-bcc9-5beec36b2c21';
   const app = await realFixture(t, {
     setup: async ({ cwd, sessions }) => {
-      const source = await writeSession(cwd, sessions, 1, 'source');
-      const child = SessionManager.forkFrom(source, cwd, sessions, { id });
-      child.appendModelChange('deferred', 'late-model');
-      child.appendThinkingLevelChange('high');
+      const source = await writeSession(cwd, sessions, 1, 'source', manager => { manager.appendModelChange('deferred', 'late-model'); manager.appendThinkingLevelChange('high'); });
+      await forkSession({ source, target: join(sessions, `${id}.sqlite`), facts: { id, cwd } });
     },
     extensions: { 'deferred.ts': `export default pi => pi.on('session_start', async (_event, ctx) => {
       if (ctx.sessionManager.getSessionId() !== ${JSON.stringify(id)} || !await ctx.ui.confirm('Model', 'Register the child model?')) return;
@@ -623,9 +619,9 @@ test('two jobs and a child arriving together each arrive once with their explici
     app.provider.release('notice3');
     const { sessionFile: file } = await app.until(ofType('state', record => !record.turn), cursor);
     assert.ok(file);
-    const markers = SessionManager.open(file).getBranch().filter(entry => entry.type === 'custom' && entry.customType === 'koa.message' && isRecord(entry.data) && entry.data.type === 'user');
-    assert.deepEqual(markers.length, 3);
-    const deliveries = SessionManager.open(file).getBranch().flatMap(entry => entry.type === 'custom_message' && isRecord(entry.details) && typeof entry.content === 'string' && /^notice from (kid|job-[AB])/.test(entry.content) ? [[entry.content.match(/^notice from (kid|job-[AB])/u)?.[1], entry.details.topic]] : []);
+    const entries = await savedEntries(file);
+    assert.equal(entries.filter(entry => entry.type === 'message' && entry.message.role === 'user' && entry.input?.topic).length, 3);
+    const deliveries = entries.flatMap(entry => entry.type === 'custom_message' && typeof entry.content === 'string' && /^notice from (kid|job-[AB])/.test(entry.content) ? [[entry.content.match(/^notice from (kid|job-[AB])/u)?.[1], entry.input?.topic]] : []);
     assert.deepEqual(deliveries.sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]]);
     const notices = (await Promise.all(ids.map(async topic => (await stepsIn(app, parseTopicId(topic))).flatMap(step =>
       step.kind === 'agent' && step.agent?.direction === 'in' && step.label.startsWith('report from @') ? [[step.agent.ref.name, topic]]

@@ -1,11 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { upload, realFixture, posted } from './koa-program-fixture.ts';
-import { makeFixture, mountTopicView, ofType, pollUntil, selfPane, startSession } from './koa-agent-fixture.ts';
-import { MESSAGE, TOPIC, allTopics } from './koa-topics.ts';
+import { upload, realFixture, posted, savedSession } from './koa-program-fixture.ts';
+import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
+import { MESSAGE, TOPIC } from './koa-topics.ts';
 import { isRecord } from './text.ts';
-import { state, branch, finished, type App } from './testdata/topic-program.ts';
+import { state, branch, finished, topicsOf, reopen, type App } from './testdata/topic-program.ts';
 import type { RowsPage, RunsReply, Step, WireRow } from './koa-records.ts';
 import type { RowModel } from './row-client.ts';
 import { parseTopicId } from './records.ts';
@@ -36,24 +35,17 @@ const A = 'aaaaaaaa', B = 'bbbbbbbb';
 type InputMode = 'number' | 'new' | 'bad' | 'off-prompt' | 'off-peer';
 const inputText = (mode: InputMode, n: number) => `unbound ${mode} ${n}`;
 for (const modes of [['number', 'new', 'bad'], ['off-prompt'], ['off-peer']] satisfies InputMode[][]) test(`unbound inputs are filed live and on reopen (${modes.join(', ')})`, async t => {
-  const off = modes[0].startsWith('off'), clock = modes[0] === 'off-peer';
+  const off = modes[0].startsWith('off'), again = modes[0] === 'off-peer';
   const app = await realFixture(t, { panes: [selfPane()], models: [{ provider: 'fake', id: 'fake-model' }, { provider: 'fake', id: 'small' }],
     settings: { koa: { topics: { model: off ? 'off' : 'fake/small' } } },
-    ...(clock && { extensions: { 'delivery-clock.ts': `export default function(pi) {
-      pi.on('message_start', event => {
-        if (event.message.role === 'custom' && event.message.customType === 'ko-message') event.message.timestamp = 1;
-      });
-      pi.on('context', event => ({ messages: event.messages.flatMap(message => message.role === 'custom' && message.customType === 'ko-message' && message.details?.body === 'unbound off-peer 1'
-        ? [{ role: 'custom', customType: 'fixture.delivery-clock', content: 'Delivery stamp ' + message.timestamp, display: false, timestamp: message.timestamp }, message] : [message]) }));
-    }` } }),
     replies: modes.flatMap(mode => [
       { when: inputText(mode, 1), gate: 'work-' + mode, tools: [{ name: 'bash', args: { command: 'printf unbound-work' } }] },
       { when: inputText(mode, 1), text: 'Finished' }, { when: inputText(mode, 2), text: 'Finished again' },
       ...off ? [] : [{ model: 'small', when: inputText(mode, 1), gate: mode === 'bad' ? undefined : 'classifier-' + mode, text: mode === 'number' ? '2' : mode === 'new' ? 'new: Build fixes' : '99' },
         { model: 'small', when: inputText(mode, 2), text: '99' }],
-      ...clock ? [{ when: inputText(mode, 3), text: 'After reopening' }] : [],
+      ...again ? [{ when: inputText(mode, 3), text: 'After reopening' }] : [],
     ]), setup: async ({ cwd, sessions }) => {
-      const manager = SessionManager.create(cwd, sessions);
+      return ['--session', await savedSession(cwd, sessions, manager => {
       for (const [at, id, name] of [[1, A, 'Alpha'], [2, B, 'Beta'], [3, 'cccccccc', 'Secret archived']] as const) {
         manager.appendCustomEntry(TOPIC, { topic: id, change: { type: 'made' } });
         manager.appendCustomEntry(TOPIC, { topic: id, change: { type: 'name', name, by: 'user' } });
@@ -61,7 +53,7 @@ for (const modes of [['number', 'new', 'bad'], ['off-prompt'], ['off-peer']] sat
         manager.appendMessage({ role: 'user', timestamp: at, content: name + ' latest context' });
         if (at === 3) manager.appendCustomEntry(TOPIC, { topic: id, change: { type: 'archive', archived: true } });
       }
-      const file = manager.getSessionFile(); assert.ok(file); return ['--session', file];
+      })];
     },
   });
   const send = (mode: InputMode, n: number) => {
@@ -74,7 +66,6 @@ for (const modes of [['number', 'new', 'bad'], ['off-prompt'], ['off-peer']] sat
     ...values.steps.filter(step => step.agent?.direction === 'in' && step.parts.some(part => part.kind === 'agent' && part.text.startsWith('unbound '))).map(() => topic),
   ];
   const checks = new Map<InputMode, { topic: string; owners: (string | undefined)[]; label: string }>();
-  const contextStamp = (messages: unknown) => Number(/Delivery stamp (\d+)/.exec(JSON.stringify(messages))?.[1]);
   const mainCalls = () => app.provider.requests.filter(request => request.body.model === 'fake-model').length;
   for (const mode of modes) {
     const prompt = mode === 'number' || mode === 'off-prompt', gated = mode === 'number' || mode === 'new';
@@ -95,53 +86,42 @@ for (const modes of [['number', 'new', 'bad'], ['off-prompt'], ['off-peer']] sat
         const user = early.flatMap(page => users(page.rows)).find(row => row.text === inputText(mode, 1));
         if (prompt) assert.ok(user && user.topic === undefined);
         else assert.ok(early.flatMap(page => page.steps).filter(step => inbound(step, inputText(mode, 1))).every(step => step.move?.topic === undefined));
-        assert.ok(!branch(app).some(entry => entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data)
-          && typeof entry.data.at === 'number' && entry.data.at > 3 && entry.data.type === (prompt ? 'user' : 'delivery') && entry.data.topic));
+        assert.deepEqual(await topicsOf(app, inputText(mode, 1)), [undefined]);
         app.provider.release('classifier-' + mode);
       }
-      await pollUntil(() => {
+      await pollUntil(async () => {
         const topic = target();
-        return !!topic && (off || branch(app).some(entry => entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data)
-          && typeof entry.data.at === 'number' && entry.data.at > 3 && entry.data.topic === topic && entry.data.type === (prompt ? 'user' : 'delivery')));
+        return !!topic && (await topicsOf(app, inputText(mode, 1)))[0] === topic;
       }, 5000, `input placed in ${name}`);
     } finally { app.provider.release('classifier-' + mode); app.provider.release(gate); }
     await app.until(ofType('state', record => !record.turn && mainCalls() === main + 2), count);
     const topic = target(); assert.ok(topic);
-    const entries = () => branch(app).flatMap(entry => entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data) && entry.data.topic === topic && typeof entry.data.at === 'number' && entry.data.at > 3 ? [entry.data] : []);
+    const filed = () => topicsOf(app, `unbound ${mode} `);
     if (!gated) {
       const next = app.count();
       await send(mode, 2);
       await app.until(ofType('state', record => !record.turn && mainCalls() === main + 3), next);
-      await pollUntil(() => entries().length === 2, 5000, 'second topic assignment');
+      await pollUntil(async () => (await filed()).filter(Boolean).length === 2, 5000, 'second topic assignment');
       const root = state(app); assert.ok('topics' in root);
       assert.deepEqual(root.topics.filter(row => row.name === name).map(row => row.id), [topic]);
     }
-    assert.deepEqual(entries().map(row => row.type), gated ? [prompt ? 'user' : 'delivery'] : Array(2).fill(prompt ? 'user' : 'delivery'));
+    assert.deepEqual(await filed(), Array(gated ? 1 : 2).fill(topic));
     const live = await projection(app, topic), owners = inputOwners(live, topic), label = `[topic ${topic}: ${name}]`;
     assert.deepEqual(owners, Array(gated ? 1 : 2).fill(topic));
     assert.ok(live.steps.some(step => step.kind === 'output' && step.body?.text === 'Finished'));
     const context = app.provider.requests.filter(request => request.body.model === 'fake-model')[main + (off ? 0 : 1)];
     assert.ok(JSON.stringify(context.body.messages).includes(label));
-    if (clock) {
-      const saved = branch(app).find(entry => entry.type === 'custom_message' && entry.customType === 'ko-message'); assert.ok(saved);
-      assert.notEqual(Date.parse(saved.timestamp), 1);
-      assert.equal(contextStamp(context.body.messages), Date.parse(saved.timestamp));
-    }
     checks.set(mode, { topic, owners, label });
   }
-  const before = app.provider.requests.length, file = state(app).sessionFile; assert.ok(file);
-  const reopen = app.count();
-  assert.equal((await app.call('sessionsSwitch', { path: file })).status, 200);
-  await app.until(ofType('state', record => record.life.type === 'ready'), reopen);
+  const before = app.provider.requests.length;
+  await reopen(app);
   for (const { topic, owners } of checks.values()) assert.deepEqual(inputOwners(await projection(app, topic), topic), owners);
   assert.equal(app.provider.requests.length, before);
   const peer = checks.get('off-peer');
   if (peer) {
-    const saved = branch(app).find(entry => entry.type === 'custom_message' && entry.customType === 'ko-message'); assert.ok(saved);
     const next = app.count(); await send('off-peer', 3);
     await app.until(ofType('state', record => !record.turn && app.provider.requests.length === before + 1), next);
     const request = app.provider.requests.at(-1); assert.ok(request);
-    assert.equal(contextStamp(request.body.messages), Date.parse(saved.timestamp));
     assert.ok(JSON.stringify(request.body.messages).includes(peer.label));
   }
   assert.deepEqual(app.provider.violations, []);
@@ -167,30 +147,23 @@ for (const mode of ['first-prompt', 'first-peer', 'composer-first'] as const) te
   const cursor = app.count(), calls = app.provider.requests.length;
   await app.feed({ id: `unbound-${mode}`, kind: mode === 'first-peer' ? 'message' : 'user', text: 'Input without a topic',
     ...(mode === 'first-peer' ? { from: { type: 'pane', pane: 'pane_2', session: 'peer-session', name: 'Reporter' } } : { record: '' }) });
-  const inputType = mode === 'first-peer' ? 'delivery' : 'user';
-  const assignment = () => branch(app).findLast(entry => entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data) && entry.data.type === inputType);
   await app.until(ofType('state', row => !row.turn && app.provider.requests.length > calls), cursor);
-  await pollUntil(() => {
-    const entry = assignment();
-    return entry?.type === 'custom' && isRecord(entry.data) && (mode !== 'composer-first' || branch(app).filter(e => e.type === 'custom' && e.customType === MESSAGE && isRecord(e.data) && e.data.type === 'user').length === 2);
-  }, 5000, 'saved input assignment');
+  await pollUntil(async () => (await topicsOf(app, 'Input without a topic')).some(Boolean), 5000, 'saved input assignment');
   assert.deepEqual(app.provider.requests.slice(calls).filter(call => call.body.model === 'small').map(call => call.body.model), mode === 'composer-first' ? ['small'] : []);
   const root = state(app); assert.ok('topics' in root);
   assert.equal(root.topics.length, 1);
-  const topic = root.topics[0].id, owned = assignment();
+  const topic = root.topics[0].id;
   if (mode === 'composer-first') assert.equal(topic, A);
-  if (mode === 'first-peer') assert.equal(topic, branch(app)[0].id);
-  assert.ok(owned?.type === 'custom' && isRecord(owned.data));
-  assert.equal(owned.data.topic, topic);
+  assert.equal(root.first, topic);
+  assert.deepEqual(await topicsOf(app, 'Input without a topic'), [topic]);
   const checkInput = async () => {
     const page = await projection(app, topic);
     if (mode === 'first-peer') assert.ok(page.steps.some(step => inbound(step, 'Input without a topic')));
     else assert.equal(users(page.rows).find(row => row.text === 'Input without a topic')?.topic, topic);
   };
   await checkInput();
-  const before = app.provider.requests.length, reopen = app.count(); assert.ok(root.sessionFile);
-  assert.equal((await app.call('sessionsSwitch', { path: root.sessionFile })).status, 200);
-  const rebuilt = await app.until(ofType('state', row => row.life.type === 'ready'), reopen);
+  const before = app.provider.requests.length;
+  const { ready: rebuilt } = await reopen(app);
   assert.ok('topics' in rebuilt);
   assert.deepEqual(rebuilt.topics.map(row => row.id), [topic]);
   await checkInput();
@@ -208,8 +181,7 @@ for (const mode of ['existing', 'new'] as const) test(`a peer after the first pa
   const calls = app.provider.requests.length, cursor = app.count();
   await app.feed({ id: `shell-peer-${mode}`, kind: 'message', text: 'Peer after shell', from: { type: 'pane', pane: 'pane_2', session: 'peer-session', name: 'Reporter' } });
   await app.until(ofType('state', row => !row.turn && app.provider.requests.length > calls), cursor);
-  const assignment = () => branch(app).find(entry => entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data) && entry.data.type === 'delivery');
-  await pollUntil(() => !!assignment());
+  await pollUntil(async () => (await topicsOf(app, 'Peer after shell')).some(Boolean));
   const root = state(app); assert.ok('topics' in root);
   const small = app.provider.requests.slice(calls).filter(call => call.body.model === 'small');
   assert.equal(small.length, 1, 'peer classifier calls');
@@ -218,63 +190,18 @@ for (const mode of ['existing', 'new'] as const) test(`a peer after the first pa
   assert.deepEqual(root.topics.map(row => row.name).sort(), answer === '1' ? ['printf first'] : ['Build fixes', 'printf first']);
   assert.equal(root.first, A);
   const owner = root.topics.find(row => row.name === (answer === '1' ? 'printf first' : 'Build fixes')); assert.ok(owner);
-  const saved = assignment(); assert.ok(saved?.type === 'custom' && isRecord(saved.data));
-  assert.equal(saved.data.topic, owner.id);
+  assert.deepEqual(await topicsOf(app, 'Peer after shell'), [owner.id]);
   const checkRow = async () => {
     const page = await projection(app, owner.id);
     assert.ok(page.steps.some(step => inbound(step, 'Peer after shell')));
   };
   await checkRow();
-  assert.ok(root.sessionFile);
-  const reopen = app.count(), before = app.provider.requests.length;
-  assert.equal((await app.call('sessionsSwitch', { path: root.sessionFile })).status, 200);
-  const rebuilt = await app.until(ofType('state', row => row.life.type === 'ready'), reopen);
+  const before = app.provider.requests.length;
+  const { ready: rebuilt } = await reopen(app);
   assert.ok('topics' in rebuilt);
   assert.deepEqual(rebuilt.topics.map(({ id, name }) => [id, name]), root.topics.map(({ id, name }) => [id, name]));
   await checkRow();
   assert.equal(app.provider.requests.length, before);
-});
-
-test('the input classifier includes a queued-only topic in page activity order', async t => {
-  const fx = makeFixture(); t.after(() => fx.restore());
-  const { channel } = await startSession(fx);
-  const queued = parseTopicId(B); assert.ok(queued);
-  const prompts: string[] = [], message = { role: 'user' as const, content: 'An external message', timestamp: 3 };
-  let save = () => {};
-  const view = mountTopicView(channel.host.self, fx.dir, { small: { complete: async context => { prompts.push(JSON.stringify(context)); return '1'; } }, warning(error) { throw error; }, namingDeadlineMs: 200 }, manager => {
-    save = () => { manager.appendMessage(message); };
-    for (const [topic, name] of [[A, 'Older'], [B, 'Queued only']]) {
-      manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
-      manager.appendCustomEntry(TOPIC, { topic, change: { type: 'name', name, by: 'user' } });
-    }
-    manager.appendCustomEntry(MESSAGE, { type: 'user', topic: A, at: 1, index: 0 });
-    manager.appendMessage({ role: 'user', content: 'Older line', timestamp: 1 });
-  });
-  t.after(() => view.close());
-  view.prompts.queued(view.prompts.add('Waiting', [], undefined, queued), 'steer', { role: 'user', content: 'Waiting', timestamp: 2 });
-  view.hooks.onEvent({ type: 'message_start', message }); view.hooks.onEvent({ type: 'message_end', message });
-  save(); view.refresh();
-  await pollUntil(() => prompts.length > 0);
-  assert.match(prompts[0], /1\. Queued only.*2\. Older/);
-});
-
-test('a message classifier deadline falls back to the ko prompt topic', async t => {
-  const fx = makeFixture(); t.after(() => fx.restore());
-  const { channel } = await startSession(fx);
-  const warnings: unknown[] = [], message = { role: 'user' as const, content: 'Waiting for topic', timestamp: 2 };
-  let save = () => {};
-  const view = mountTopicView(channel.host.self, fx.dir, { small: { complete: async () => new Promise(() => {}) }, warning: error => warnings.push(error), namingDeadlineMs: 5 }, manager => {
-    manager.appendCustomEntry(TOPIC, { topic: A, change: { type: 'made' } });
-    manager.appendCustomEntry(MESSAGE, { type: 'user', topic: A, at: 1, index: 0 });
-    manager.appendMessage({ role: 'user', timestamp: 1, content: 'An owned message' });
-    save = () => { manager.appendMessage(message); };
-  });
-  t.after(() => view.close());
-  view.hooks.onEvent({ type: 'message_start', message });
-  view.hooks.onEvent({ type: 'message_end', message });
-  save(); view.refresh();
-  await pollUntil(() => allTopics(view.topics).some(row => row.name === 'from ko prompt'), 100, 'timeout fallback topic');
-  assert.equal(warnings.length, 1);
 });
 
 test('another chat steers the same run and each user message owns its topic', async t => {
@@ -307,10 +234,7 @@ test('another chat steers the same run and each user message owns its topic', as
     }
   }
   for (const record of frames) if (record.type === 'state' && 'topics' in record) assert.equal(record.topics.some(row => row.id === B), true);
-  assert.ok(idle.sessionFile);
-  const branch = SessionManager.open(idle.sessionFile).getBranch();
-  const entries = branch.filter(entry => entry.type === 'custom' && entry.customType === 'koa.message');
-  assert.equal(entries.length, 2);
+  assert.deepEqual([await topicsOf(app, 'alpha question'), await topicsOf(app, 'beta question')], [[A], [B]]);
   assert.match(JSON.stringify(app.provider.requests[1].body.messages), /\[topic bbbbbbbb: New topic\]/);
   const page = await projection(app, B);
   assert.ok(users(page.rows).some(row => row.text === 'beta question' && row.topic === B));
@@ -416,7 +340,7 @@ test('a ko prompt with a topic files its message in that topic like the composer
     replies: [{ when: 'busy turn', gate: 'busy', text: 'Busy done' },
       ...Array.from({ length: 16 }, () => ({ text: 'Done' }))],
     setup: async ({ cwd, sessions }) => {
-      const manager = SessionManager.create(cwd, sessions);
+      return ['--session', await savedSession(cwd, sessions, manager => {
       for (const [at, id, name] of [[1, A, 'Alpha'], [2, B, 'Beta'], [3, 'cccccccc', 'Secret archived'], [4, T1, 'Twin'], [5, T2, 'Twin']] as const) {
         manager.appendCustomEntry(TOPIC, { topic: id, change: { type: 'made' } });
         manager.appendCustomEntry(TOPIC, { topic: id, change: { type: 'name', name, by: 'user' } });
@@ -424,38 +348,32 @@ test('a ko prompt with a topic files its message in that topic like the composer
         manager.appendMessage({ role: 'user', timestamp: at, content: name + ' context' });
         if (at === 3) manager.appendCustomEntry(TOPIC, { topic: id, change: { type: 'archive', archived: true } });
       }
-      const file = manager.getSessionFile(); assert.ok(file); return ['--session', file];
+      })];
     },
   });
-  const edits = (topic: unknown) => branch(app).flatMap(entry => entry.type === 'custom' && entry.customType === TOPIC && isRecord(entry.data) && entry.data.topic === topic && isRecord(entry.data.change) ? [entry.data.change] : []);
-  const filed = (text: string) => branch(app).flatMap(entry => {
-    if (entry.type !== 'message' || entry.message.role !== 'user' || !JSON.stringify(entry.message.content).includes(text)) return [];
-    const at = entry.message.timestamp;
-    return branch(app).flatMap(saved => saved.type === 'custom' && saved.customType === MESSAGE && isRecord(saved.data) && saved.data.type === 'user' && saved.data.at === at ? [saved.data.topic] : []);
-  });
+  const edits = async (topic: unknown) => (await branch(app)).flatMap(entry => entry.type === 'custom' && entry.customType === TOPIC && isRecord(entry.data) && entry.data.topic === topic && isRecord(entry.data.change) ? [entry.data.change] : []);
+  const filed = (text: string) => topicsOf(app, text);
   const prompt = async (id: string, text: string, topic: string) => {
     const count = app.count();
     await app.feed({ id, kind: 'user', record: '', text, topic });
     await app.until(ofType('state', record => !record.turn && app.provider.requests.some(request => JSON.stringify(request.body.messages).includes(text))), count);
-    await pollUntil(() => filed(text).length > 0, 5000, `${text} filed`);
+    await pollUntil(async () => (await filed(text)).length > 0, 5000, `${text} filed`);
     return filed(text);
   };
-  await app.feed({ id: 'handled-archived', kind: 'user', record: '', text: 'swallowed', topic: 'Secret archived' });
-  await app.feed({ id: 'handled-new', kind: 'user', record: '', text: 'swallowed', topic: 'Never used' });
-  const unused = () => branch(app).flatMap(entry => entry.type === 'custom' && entry.customType === TOPIC && isRecord(entry.data) && isRecord(entry.data.change) && entry.data.change.name === 'Never used' ? [entry.data.topic] : [])[0];
-  await pollUntil(() => edits(unused()).at(-1)?.type === 'dropped', 5000, 'the unused topic dropped');
-  assert.equal(branch(app).filter(entry => entry.type === 'custom' && entry.customType === 'fixture.swallowed').length, 2);
-  assert.deepEqual(edits('cccccccc').at(-1), { type: 'archive', archived: true });
+  for (const topic of ['cccccccc', 'dddddddd']) assert.deepEqual(await (await app.call('prompt', { topic, text: 'swallowed', mode: 'prompt', attachments: [] })).json(), { disposition: 'handled', action: { type: 'none' }, row: false });
+  await pollUntil(async () => (await edits('dddddddd')).at(-1)?.type === 'dropped', 5000, 'the unused topic dropped');
+  assert.equal((await branch(app)).filter(entry => entry.type === 'custom' && entry.customType === 'fixture.swallowed').length, 2);
+  assert.deepEqual((await edits('cccccccc')).at(-1), { type: 'archive', archived: true });
   assert.deepEqual(await prompt('topic-name', 'by name', 'alpha'), [A]);
   assert.deepEqual(await prompt('topic-id', 'by id', B), [B]);
   assert.deepEqual(await prompt('topic-archived', 'restore me', 'Secret archived'), ['cccccccc']);
-  assert.deepEqual(edits('cccccccc').at(-1), { type: 'archive', archived: false });
+  assert.deepEqual((await edits('cccccccc')).at(-1), { type: 'archive', archived: false });
   assert.deepEqual(await prompt('topic-twin', 'ambiguous', 'Twin'), [T2]);
   const [fresh] = await prompt('topic-new', 'fresh', '  Release   notes ');
-  assert.deepEqual(edits(fresh), [{ type: 'made' }, { type: 'name', name: 'Release notes', by: 'user' }]);
-  const [unknown] = await prompt('topic-unknown', 'unknown id', 'dddddddd');
-  assert.ok(unknown && unknown !== 'dddddddd');
-  assert.deepEqual(edits(unknown), [{ type: 'made' }, { type: 'name', name: 'dddddddd', by: 'user' }]);
+  assert.deepEqual(await edits(fresh), [{ type: 'made' }, { type: 'name', name: 'Release notes', by: 'user' }]);
+  const [unknown] = await prompt('topic-unknown', 'unknown id', 'eeeeeeef');
+  assert.ok(unknown && unknown !== 'eeeeeeef');
+  assert.deepEqual(await edits(unknown), [{ type: 'made' }, { type: 'name', name: 'eeeeeeef', by: 'user' }]);
   const count = app.count();
   await app.feed({ id: 'busy-0001', kind: 'user', record: '', text: 'busy turn', topic: 'Alpha' });
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('busy turn')), 5000, 'busy turn started');
@@ -463,9 +381,9 @@ test('a ko prompt with a topic files its message in that topic like the composer
   await app.until(ofType('state', record => record.queue.followUp.some(entry => entry.text === 'queued while busy' && entry.topic === B)), count);
   app.provider.release('busy');
   await app.until(ofType('state', record => !record.turn && app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('queued while busy'))), count);
-  await pollUntil(() => filed('queued while busy').length > 0, 5000, 'queued prompt filed');
-  assert.deepEqual(filed('queued while busy'), [B]);
-  assert.deepEqual(filed('busy turn'), [A]);
+  await pollUntil(async () => (await filed('queued while busy')).length > 0, 5000, 'queued prompt filed');
+  assert.deepEqual(await filed('queued while busy'), [B]);
+  assert.deepEqual(await filed('busy turn'), [A]);
   const rows = await projection(app, B);
   assert.ok(users(rows.rows).some(row => row.text === 'queued while busy' && row.topic === B));
 });

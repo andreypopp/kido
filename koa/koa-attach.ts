@@ -1,15 +1,15 @@
-import { createWriteStream, mkdirSync, rmSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { mintId } from './text.ts';
 import { fileBlob, openFile, FileError } from './koa-file.ts';
 import { ATTACHMENT_LIMITS, type Attachment } from './koa-records.ts';
 import type { Upload } from '../webview/app/types.ts';
-import type { PromptOptions } from '@earendil-works/pi-coding-agent';
+import type { ImageContent } from '@earendil-works/pi-ai';
 
 type Entry = { type: 'uploading'; path: string; size: number } | { type: 'ready' | 'queued' | 'used'; info: Attachment };
 
-export function attachments(dir: string) {
+export function attachments(dir: () => string) {
   const entries = new Map<string, Entry>(), lifetime = new AbortController();
   const data = (entry: Entry) => entry.type === 'uploading' ? entry : entry.info;
   const discard = (id: string) => {
@@ -31,7 +31,7 @@ export function attachments(dir: string) {
       if (pending.reduce((total, item) => total + data(item).size, upload.size) > ATTACHMENT_LIMITS.pendingBytes) throw Error('over ' + ATTACHMENT_LIMITS.pendingBytes / 1048576 + ' MB pending');
       const id = mintId(), given = upload.name?.replace(/[\/\\\p{Cc}]/gu, '_');
       const name = !given || given === '.' || given === '..' ? 'attachment' : given;
-      const path = join(dir, id, name);
+      const path = join(dir(), id, name);
       entries.set(id, { type: 'uploading', path, size: upload.size });
       try {
         mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -75,7 +75,7 @@ export function attachments(dir: string) {
     },
     async prepare(ids: readonly string[]) {
       if (ids.length > ATTACHMENT_LIMITS.files || new Set(ids).size !== ids.length) throw Error('too many or duplicate attachments');
-      const images: NonNullable<PromptOptions['images']> = [], paths: string[] = [], files: Attachment[] = [];
+      const images: ImageContent[] = [], paths: string[] = [], files: Attachment[] = [];
       for (const id of ids) {
         const entry = entries.get(id);
         if (!entry || entry.type === 'uploading') throw Error('Attachment is not ready');
@@ -94,8 +94,14 @@ export function attachments(dir: string) {
       return { images, paths, files };
     },
     consume(ids: readonly string[], type: 'queued' | 'used') { for (const id of ids) { const entry = entries.get(id); if (entry && entry.type !== 'uploading' && entry.type !== 'used') entries.set(id, { type, info: entry.info }); } },
-    restore(ids: readonly string[]) { for (const id of ids) { const entry = entries.get(id); if (entry?.type === 'queued') entries.set(id, { type: 'ready', info: entry.info }); } },
-    reset() { for (const [id, entry] of entries) if (entry.type === 'queued') discard(id); },
-    close() { lifetime.abort(); },
+    restore(files: readonly Attachment[]) { for (const file of files) { const entry = entries.get(file.id); if (entry ? entry.type === 'queued' : existsSync(file.path)) entries.set(file.id, { type: 'ready', info: file }); } },
+    reset() { for (const [id, entry] of entries) if (entry.type === 'queued') entries.delete(id); },
+    // Gives the files that the next host keeps for the composer.
+    close(keep = false): Attachment[] {
+      lifetime.abort();
+      const unsent = [...entries.values()].flatMap(entry => entry.type === 'ready' ? [entry.info] : []);
+      if (!keep) for (const { id } of unsent) discard(id);
+      return unsent;
+    },
   };
 }

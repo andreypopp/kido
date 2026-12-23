@@ -8,10 +8,10 @@ import type { LoopSample } from '../koa-loop.ts';
 import type { MetricsSample, Observation } from '../koa-records.ts';
 import { sharedFixture } from '../koa-shared-fixture.ts';
 import { newTopicId } from '../records.ts';
-import { SessionManager, sessionEntryToContextMessages } from '@earendil-works/pi-coding-agent';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { transcript } from '../koa-transcript.ts';
-import { foldTopics, topicSnapshot } from '../koa-topics.ts';
-import { foldSeen, seenAt } from '../koa-seen.ts';
+import { openStore } from '../koa-store.ts';
+import { loadTopics, seenAt, topicSnapshot } from '../koa-topics.ts';
 import { captureFeed } from '../koa-feed-fixture.ts';
 import type { RowFeedRecord, RunsReply } from '../koa-records.ts';
 import { stateIdle } from '../testdata/scenario-parts.ts';
@@ -186,15 +186,17 @@ assert.ok(path);
 const out = resolve(path);
 if (process.env.KOA_MEASURE_SESSION) {
   const file = resolve(process.env.KOA_MEASURE_SESSION);
-  const entries = SessionManager.open(file).getBranch();
-  const dir = await mkdtemp('/tmp/koa-measure-session-'), topics = foldTopics(entries), seen = foldSeen(entries);
-  const host = transcript({ dir, flushMs: 1, sessionEntryToContextMessages, topics: () => topics, topicSeenAt: topic => seenAt(seen, topics, topic) });
+  const store = await openStore(file);
+  if ('type' in store) throw Error(`${file} is open in another koa`);
+  const { id, name, first } = store.facts(), items = await store.items(), topics = loadTopics(items, await store.topics(), { name, first });
+  const dir = await mkdtemp('/tmp/koa-measure-session-');
+  const host = transcript({ dir, flushMs: 1, topics: () => topics, topicSeenAt: topic => seenAt(topics, topic) });
   try {
     const state = { ...stateIdle(dir), ...topicSnapshot(topics) };
     host.state(state);
-    host.rebuild(entries, file);
+    await host.load(store, items, id);
     host.state(state);
-    const feed = captureFeed({ open: host.openRows }, String);
+    const feed = await captureFeed({ open: host.openRows }, String);
     try {
       const reset = feed.drain().find(raw => {
         const record: RowFeedRecord = JSON.parse(raw);
@@ -203,7 +205,7 @@ if (process.env.KOA_MEASURE_SESSION) {
       if (reset === undefined) throw Error(`No row reset for ${file}`);
       process.stdout.write(`${file}: row reset ${Buffer.byteLength(reset)} B\n`);
     } finally { feed.close(); }
-  } finally { host.close(); await rm(dir, { recursive: true, force: true }); }
+  } finally { host.close(); await store.storage.close(BACKGROUND_CONTEXT); await rm(dir, { recursive: true, force: true }); }
 } else if (process.env.KOA_MEASURE_CASE === 'S') {
   await mkdir(out, { recursive: true });
   const one = await sharedLoop(out, 1), seven = await sharedLoop(out, 7);

@@ -25,6 +25,11 @@ export function slashToken(text: string, pos: number): string | undefined {
   return !before.includes("\n") && /^\s*\/[^\s]*$/.test(before) ? before.trimStart() : undefined;
 }
 
+export function argumentToken(text: string, pos: number): { command: string; prefix: string } | undefined {
+  const match = /^\s*\/([^\s/]+)[^\S\n]+(\S.*)?$/.exec(text.slice(0, pos));
+  return match ? { command: match[1], prefix: match[2] ?? '' } : undefined;
+}
+
 export function unknownMentions(text: string, known: readonly string[], exists: (path: string) => boolean): string[] {
   const tokens = [...text.matchAll(/(^|[^\w@])@(?:"([^"]*)"|([^\s"'=,;!?()[\]{}<>`@]+))/gu)];
   const unknown = tokens.flatMap(match => match[2] !== undefined ? [] : [(match[3] ?? "").replace(/[.:]+$/, "")]);

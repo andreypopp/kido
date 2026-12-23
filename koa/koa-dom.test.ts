@@ -192,8 +192,8 @@ test('a chat mark owns keys until the composer or another topic takes focus', as
   assert.equal(key('x'), true); assert.equal(key('Enter'), true);
   assert.equal(app.text(), ''); assert.deepEqual(requests.filter(path => ['/history', '/prompt', '/abort'].includes(path)), []);
   key('Escape'); assert.equal(evaluate('bottomEditor.hasFocus()'), true); assert.equal(requests.includes('/abort'), false);
-  enter(); key('c', true); assert.equal(requests.filter(path => path === '/abort').length, 1);
-  await settle();
+  enter(); key('c', true); await settle();
+  assert.equal(requests.filter(path => path === '/abort').length, 1);
   key('Home');
   evaluate("renderDirty(); markedRow().append(node('p','Marked message')); window.__koQuoteSelection()");
   assert.equal(app.text(), '> Marked message\n\n'); assert.equal(evaluate('bottomEditor.hasFocus()'), true);
@@ -3110,7 +3110,7 @@ test('Control-C stops a concurrent command before the turn', async () => {
   assert.deepEqual(requests, ['/abort:command']);
   cancelling();
   stop(); await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, ['/abort:command', '/abort:turn', '/queueClear']);
+  assert.deepEqual(requests, ['/abort:command', '/queueClear', '/abort:turn']);
 });
 
 test('two Escapes keep the draft before and after Control-C stops a turn', async () => {
@@ -3132,7 +3132,28 @@ test('two Escapes keep the draft before and after Control-C stops a turn', async
   press('c', true); await new Promise<void>(resolve => setImmediate(resolve));
   press('Escape'); press('Escape');
   assert.equal(app.text(), 'draft');
-  assert.deepEqual(requests, ['/abort:turn', '/queueClear']);
+  assert.deepEqual(requests, ['/queueClear', '/abort:turn']);
+});
+
+test('Stop takes back the prompts of its topic before the abort, and sends no abort when the turn ended meanwhile', async () => {
+  for (const ended of [false, true]) {
+    const app = await page(), evaluate = app.repl(), requests: string[] = [];
+    app.context.rpc = async (path?: string) => {
+      requests.push(path ?? '');
+      if (path === '/queueClear' && ended) evaluate('state={...state,turn:undefined}');
+      return path === '/queueClear' ? { steering: [{ id: 'taken', topic: fixtureTopic, text: 'queued prompt', attachments: [] }], followUp: [] } : {};
+    };
+    const draft = await evaluate("state={...state,life:{type:'ready'},turn:{since:0,from:0,topics:[]}};editor.setText('');stop().then(()=>editor.text())");
+    assert.deepEqual(requests, ended ? ['/queueClear'] : ['/queueClear', '/abort']);
+    assert.equal(draft, 'queued prompt');
+  }
+});
+
+test('Stop still aborts the turn when the take-back fails', async () => {
+  const app = await page(), requests: string[] = [];
+  app.context.rpc = async (path?: string) => { requests.push(path ?? ''); if (path === '/queueClear') throw new Error('no answer'); return {}; };
+  await app.run("state={...state,life:{type:'ready'},turn:{since:0,from:0,topics:[]}};stop()");
+  assert.deepEqual(requests, ['/queueClear', '/abort']);
 });
 
 test('prompt history restores the draft selection and exits after an edit', async () => {
@@ -3323,7 +3344,7 @@ test('Stop aborts compaction after the slash command has returned', async () => 
     callApi=async path=>{requests.push(path);return path==='/prompt'?{disposition:'handled',action:{type:'none'}}:path==='/queueClear'?{steering:[],followUp:[]}:{}};
     send(activeBinding()).then(async()=>{state={...state,turn:{since:0,from:0,topics:[]},compaction:'running'};await stop();return requests.join(',')});
   `);
-  assert.equal(result, '/prompt,/abort,/queueClear');
+  assert.equal(result, '/prompt,/queueClear,/abort');
 });
 
 test('cancelled compaction is a muted notice', async () => {
@@ -5082,7 +5103,7 @@ test('Control-C stops a turn or bash command outside the job view and keeps an i
       app.listeners.get('keydown')?.({ key: 'c', ctrlKey: true, preventDefault() { prevented = true; } });
       await new Promise<void>(resolve => setImmediate(resolve));
       assert.equal(prevented, true);
-      assert.deepEqual(requests.splice(0), view.includes("type:'job'") ? [] : bash ? ['/abort'] : ['/abort', '/queueClear']);
+      assert.deepEqual(requests.splice(0), view.includes("type:'job'") ? [] : bash ? ['/abort'] : ['/queueClear', '/abort']);
       app.run("state={...state,turn:undefined,bash:[]}");
       for (let press = 0; press < 2; press++) {
         prevented = false;
@@ -7687,14 +7708,14 @@ test('stop keeps its original topic through a same-view topic switch', async () 
   const calls: { topic?: string }[] = [];
   Object.assign(app.context, { rpc: async (path: string, options: { body: string }) => {
     calls.push(JSON.parse(options.body));
-    if (path === '/abort') return new Promise(resolve => { release = resolve; });
-    return { steering: [{ topic: A, text: 'Restored A', attachments: [] }], followUp: [] };
+    return path === '/abort' ? {} : new Promise(resolve => { release = resolve; });
   } });
   const pending = evaluate('stop()');
   assert.ok(release);
   evaluate('window.topicsShown.onShow("bbbbbbbb")');
-  release({}); await pending;
-  assert.equal(calls[1].topic, A);
+  release({ steering: [{ topic: A, text: 'Restored A', attachments: [] }], followUp: [] }); await pending;
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].topic, A);
   assert.equal(evaluate('editor.text()'), '');
   assert.equal(evaluate("draftText(draftKey({type:'topic',topic:'aaaaaaaa'}))"), 'Restored A');
 });
@@ -7755,7 +7776,7 @@ for (const topic of [A,B]) test(`command precedence and queue take-back use the 
   const requests: { path: string; topic?: string; target?: string }[] = [];
   Object.assign(app.context, { rpc: async (path: string, options: { body: string }) => { requests.push({ path, ...JSON.parse(options.body), sessionId: undefined });return path==='/queueClear'?{steering:[],followUp:[]}:{}; } });
   await evaluate('stop()');
-  assert.deepEqual(requests.map(({path,target,topic})=>({path,...(target?{target}:{}),...(topic?{topic}:{})})), topic===B ? [{path:'/abort',target:'command'}] : [{path:'/abort',target:'turn'},{path:'/queueClear',topic:A}]);
+  assert.deepEqual(requests.map(({path,target,topic})=>({path,...(target?{target}:{}),...(topic?{topic}:{})})), topic===B ? [{path:'/abort',target:'command'}] : [{path:'/queueClear',topic:A},{path:'/abort',target:'turn'}]);
 });
 
 for (const topic of [A,B]) test(`session-wide provider errors remain red in chat ${topic}`, async () => {
@@ -7786,7 +7807,7 @@ test('a stop finishing take-back after a view change does not touch the new view
     const stopping=stop();await started;show(root);editor.setText('New view draft');release();await stopping;
     return JSON.stringify({calls:calls.map(call=>call[0]),draft:editor.text()});
   })()`));
-  assert.deepEqual(result,{calls:['/abort','/queueClear'],draft:'New view draft'});
+  assert.deepEqual(result,{calls:['/queueClear','/abort'],draft:'New view draft'});
 });
 
 for (const post of [false, true]) for (const focused of [true, false]) test(`a short topic acknowledges visible unread rows only while focused (${focused}, post ${post})`, async () => {

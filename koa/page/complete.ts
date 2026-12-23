@@ -3,7 +3,7 @@ import { bashCommand } from '../prompt.ts';
 import { autocompletion, acceptCompletion, closeCompletion, completionStatus, currentCompletions, moveCompletionSelection, pickedCompletion, selectedCompletion, startCompletion, type Completion, type CompletionContext } from '@codemirror/autocomplete';
 import { Decoration, showTooltip, tooltips, ViewPlugin, EditorView, WidgetType, type Command } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
-import { fileToken, slashToken } from '../token.ts';
+import { argumentToken, fileToken, slashToken } from '../token.ts';
 
 import { callSignal } from './call.ts';
 import { calls } from '../koa-calls.ts';
@@ -89,7 +89,7 @@ export function completion(send: () => void, mode: StateField<ReturnType<typeof 
       if (node.name === 'InlineCode' || node.name === 'FencedCode' || node.name === 'CodeBlock') return false;
     }
     const line = state.doc.lineAt(pos);
-    return fileToken(line.text.slice(0, pos - line.from)) !== undefined || slashToken(state.doc.toString(), pos) !== undefined;
+    return fileToken(line.text.slice(0, pos - line.from)) !== undefined || slashToken(state.doc.toString(), pos) !== undefined || argumentToken(state.doc.toString(), pos) !== undefined;
   };
   const source = async (context: CompletionContext) => {
     if (!enabled()) return null;

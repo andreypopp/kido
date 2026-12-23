@@ -2,37 +2,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ofType } from "./koa-agent-fixture.ts";
-import { realFixture, realPi, writeSession } from "./koa-program-fixture.ts";
+import { realFixture, writeSession } from "./koa-program-fixture.ts";
 
 import { share } from './koa-build-fixture.ts';
 
 const koa = join(share, 'server.js');
 
-async function gatePi(t: { after(hook: () => unknown): void }, probe = '') {
-  const dir = await mkdtemp(join(tmpdir(), 'koa-start-gate-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const pi = join(dir, 'pi'), hook = join(dir, 'hook.mjs');
-  await symlink(realPi, pi);
-  await writeFile(hook, `import fs from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
-const realpath = fs.realpath;
-fs.realpath = async (path, ...args) => {
-  if (path === ${JSON.stringify(pi)}) {
-    await new Promise(resolve => process.stdin.once('data', () => { process.stdin.pause(); resolve(); }));
-    ${probe}
-  }
-  return realpath(path, ...args);
-};
-syncBuiltinESMExports();\n`);
-  return { pi, env: { NODE_OPTIONS: `--import=${hook}` } };
-}
-
-test("--help prints usage without starting pi or a webview", async () => {
-  const child = spawn(process.execPath, [koa, "--help", "--pi", "/does-not-exist"], { env: { PATH: "" }, stdio: "pipe" });
+test("--help prints usage without starting an agent or a webview", async () => {
+  const child = spawn(process.execPath, [koa, "--help"], { env: { PATH: "" }, stdio: "pipe" });
   let stdout = "", stderr = "";
   child.stdout.on("data", bytes => { stdout += bytes; });
   child.stderr.on("data", bytes => { stderr += bytes; });
@@ -53,34 +34,30 @@ test('a usage error exits 124 without opening a page', { timeout: 5000 }, async 
   assert.equal(stdout, '');
 });
 
-test('the page feed answers before pi loads', { timeout: 6000 }, async t => {
-  const gate = await gatePi(t);
-  const app = await realFixture(t, { replies: [], start: false, ...gate });
+test('the page feed answers while the plugins load', { timeout: 6000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'koa-start-gate-')), gate = join(dir, 'open');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const app = await realFixture(t, { replies: [], start: false, extensions: { 'gate.ts': `import { existsSync, watch } from 'node:fs';
+await new Promise(resolve => {
+  const watcher = watch(${JSON.stringify(dir)}, done);
+  function done() { if (existsSync(${JSON.stringify(gate)})) { watcher.close(); resolve(); } }
+  done();
+});
+export default () => {};` } });
   assert.equal((await fetch(app.base)).status, 200);
   await app.until(ofType('state', record => record.life.type === 'starting'));
   assert.equal(app.records().some(ofType('state', record => record.life.type === 'ready')), false);
-  app.writeStdin('load pi');
+  await writeFile(gate, '');
   await app.until(ofType('state', record => record.life.type === 'ready'));
 });
 
-test('resume publishes the picker before loading pi and starts only the chosen file', { timeout: 10000 }, async t => {
+test('resume publishes the picker before it loads a plugin and starts only the chosen file', { timeout: 10000 }, async t => {
   const dir = await mkdtemp('/tmp/koa-resume-');
   t.after(() => rm(dir, { recursive: true, force: true }));
   const log = join(dir, 'session');
-  const sdk = new URL('./node_modules/@earendil-works/pi-coding-agent/dist/index.js', import.meta.url).href;
-  const gate = await gatePi(t, `
-    const { appendFileSync } = await import('node:fs');
-    const { SessionManager } = await import(${JSON.stringify(sdk)});
-    for (const method of ['create', 'open']) {
-      const original = SessionManager[method];
-      SessionManager[method] = function(...args) {
-        appendFileSync(${JSON.stringify(log)}, method + '\\n');
-        return original.apply(this, args);
-      };
-    }`);
   let saved = '', vanished = '';
   const app = await realFixture(t, {
-    args: ['--resume'], replies: [], start: false, ...gate,
+    args: ['--resume'], replies: [], start: false,
     setup: async ({ cwd, sessions }) => {
       saved = await writeSession(cwd, sessions, 1, 'saved');
       vanished = await writeSession(cwd, sessions, 1, 'vanished');
@@ -88,7 +65,6 @@ test('resume publishes the picker before loading pi and starts only the chosen f
     extensions: { 'probe.ts': `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(log)}, 'loaded\\n'); export default () => {};` },
   });
   assert.equal((await app.until(ofType('state'))).life.type, 'picking');
-  app.writeStdin('load pi');
   const list = await app.call('sessionsList', { scope: 'current' });
   assert.equal(list.status, 200);
   assert.deepEqual(new Set((await list.json()).rows.map((row: { path: string }) => row.path)), new Set([saved, vanished]));
@@ -106,7 +82,7 @@ test('resume publishes the picker before loading pi and starts only the chosen f
   await assert.rejects(readFile(log), { code: 'ENOENT' });
   assert.equal((await app.call('sessionsSwitch', { path: saved })).status, 200);
   assert.equal((await app.until(ofType('state', record => record.life.type === 'ready'))).sessionFile, saved);
-  assert.equal(await readFile(log, 'utf8'), 'open\nloaded\n');
+  assert.equal(await readFile(log, 'utf8'), 'loaded\n');
 });
 
 test('cancelling startup resume starts a new session', async t => {
@@ -123,17 +99,17 @@ test('cancelling startup resume starts a new session', async t => {
   assert.notEqual(started.sessionFile, saved);
 });
 
-test('a missing pi leaves a failed page and Start again retries the load', { timeout: 6000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'koa-start-retry-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const pi = join(dir, 'pi');
-  const app = await realFixture(t, { replies: [], start: false, pi });
-  const failed = await app.until(ofType('state', record => record.life.type === 'failed'));
-  assert.equal(failed.life.type, 'failed');
-  assert.match(app.stderr(), /cannot find pi/);
-  await symlink(realPi, pi);
+test('a missing session file leaves a failed page and Start again retries it', { timeout: 6000 }, async t => {
+  let saved = '', named = '';
+  const app = await realFixture(t, { replies: [], start: false, setup: async ({ cwd, sessions }) => {
+    saved = await writeSession(cwd, sessions, 1, 'saved'); named = join(sessions, 'named.sqlite');
+    return [`--session=${named}`];
+  } });
+  await app.until(ofType('state', record => record.life.type === 'failed'));
+  await rename(saved, named);
+  const cursor = app.count();
   assert.equal((await app.call('agentStart')).status, 200);
-  await app.until(ofType('state', record => record.life.type === 'ready'));
+  assert.equal((await app.until(ofType('state', record => record.life.type === 'ready'), cursor)).sessionFile, named);
 });
 
 test("quit emits the session shutdown once and exits 0", async t => {

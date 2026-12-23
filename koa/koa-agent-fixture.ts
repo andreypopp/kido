@@ -1,34 +1,26 @@
 import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
-
 import { EventEmitter, once } from "node:events";
-import type { TestContext } from "node:test";
-import { hostFacts, type Agent, type AgentHost, type Delivery } from "./koa-agents.ts";
-import { noTopics, topicSnapshot, setWorkTopics, foldTopics, resolveTopicRef, stepTopics, TOPIC, allTopics, topicLabel } from './koa-topics.ts';
-import { parseTopicId } from './records.ts';
-import type { AgentSession, AgentSessionRuntime } from '@earendil-works/pi-coding-agent';
-import { createView, type TopicModels } from './koa-view.ts';
-import { attachments } from './koa-attach.ts';
-import type { CompletionContext } from "./completion-context.ts";
-import { createPublisher, deriveRecords, jobRecord, workTopics } from "./koa-status.ts";
-import type { RowFeedRecord } from "./koa-records.ts";
-
-import assert from "node:assert/strict";
-
+import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, existsSync, symlinkSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-
-import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from "node:fs";
-
 import { join, delimiter } from "node:path";
-
-
-
-import { agentExtension, createJobs, isBackgroundJob, type BackgroundJob, type Job, type JobRegistry, type Jobs } from "./koa-agent.ts";
+import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { fauxAssistantMessage, type AssistantMessage } from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { defineDoc, type Extension } from "@earendil-works/pi-durable";
+import { conversationOf } from "./koa-agent.ts";
+import { attachments } from "./koa-attach.ts";
+import type { Agent, RootStart, Tree } from "./koa-agents.ts";
+import type { Input, Plugins, StoredEntry } from "./koa-contract.ts";
+import { createView, type AgentView, type TopicModels } from "./koa-view.ts";
+import type { RowFeedRecord } from "./koa-records.ts";
+import { openStore, sessionFile } from "./koa-store.ts";
+import { noTopics, topicSnapshot } from "./koa-topics.ts";
+import { call, open, treeFixture, type Answer, type Asked, type TreeFixture } from "./koa-tree-fixture.ts";
 import type { components } from "../webview/ko-api.d.ts";
-import { isRecord } from "./text.ts";
-
-const piSdk = await import("@earendil-works/pi-coding-agent");
-piSdk.initTheme("dark");
+import { contentText, isRecord } from "./text.ts";
 
 export function at<T>(items: readonly T[], index: number): T {
   const item = items.at(index);
@@ -81,26 +73,6 @@ export function rowWhere(rows: Array<Record<string, unknown>>, key: string, valu
 }
 
 export type ToolResult = { content: Array<{ type: string; text?: string }>; isError?: boolean; details?: unknown; structuredContent?: unknown };
-type CallContext = { cwd?: string; sessionManager?: Partial<ReturnType<typeof fakeCtx>["sessionManager"]> };
-type Tool = { name: string; execute(id: string, params: Record<string, unknown>, signal?: AbortSignal, update?: (result: ToolResult) => void, ctx?: CallContext): Promise<ToolResult> };
-type Handler = (...args: unknown[]) => unknown;
-type FakeMessage = { customType: string; content: string; details?: unknown };
-
-// The fake pi implements only what the extension calls, so the extension's
-// parameter type, which is pi's own, cannot take it. A method signature is
-// bivariant in its parameter, which lets the extension stand in for a loader
-// of any host.
-type Extension = (pi: object) => void;
-
-const hosts = new Map<object, AgentHost>();
-const liveHosts: AgentHost[] = [];
-export const liveJobs = (): Jobs => { const host = liveHosts.at(-1); assert.ok(host); return host.jobs; };
-let shared: ReturnType<typeof createChannel> | undefined;
-export const koaExtension: Extension = pi => { Reflect.apply(agentExtension(hosts.get(pi) ?? (() => { throw new Error("no host for this pi"); })(), piSdk), undefined, [pi]); };
-
-export const jobId = (result: ToolResult): string => getStr(result.details, "job", "id");
-export const jobLog = (result: ToolResult): string => getStr(result.details, "job", "log");
-
 const statusRecords: string[] = [];
 const stdoutWrite = process.stdout.write.bind(process.stdout);
 process.stdout.write = (chunk: string | Uint8Array, encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void), callback?: (error?: Error | null) => void): boolean => {
@@ -263,7 +235,6 @@ syncBuiltinESMExports();
 let cachedFakeKo: string | null = null;
 
 export function makeFixture(): Fixture {
-  shared = undefined;
   statusRecords.length = 0;
   cachedFakeKo ??= process.env.KO_FAKE_KO ?? null;
   if (!cachedFakeKo || !existsSync(cachedFakeKo)) {
@@ -414,8 +385,6 @@ export function makeFixture(): Fixture {
         } catch (error) { first ??= error; } finally { clearTimeout(timer); }
       }
       try {
-        liveHosts.splice(0);
-        shared = undefined;
         await pollUntil(() => work.size === 0, 15000, "all fake commands to close");
       } catch (error) { first ??= error; } finally {
         commandWork.delete(command);
@@ -434,8 +403,6 @@ export function makeFixture(): Fixture {
   };
 }
 
-type Entry = { type: "custom"; customType: string; data: Record<string, unknown> } | { type: 'message'; id: string; message: import('@earendil-works/pi-agent-core').AgentMessage };
-
 // A tree member that has only the fields a test names; the extension reads no others.
 export const stubAgent = (fields: object): Agent => {
   const agent: Agent = Object.assign(Object.create(null), { id: randomUUID() }, fields);
@@ -448,155 +415,6 @@ export const stubAgent = (fields: object): Agent => {
   }
   return agent;
 };
-
-export function mountTopicView(root: Agent, dir: string, models: TopicModels, prepare: (manager: ReturnType<typeof piSdk.SessionManager.inMemory>) => void) {
-  const manager = piSdk.SessionManager.inMemory(dir);
-  prepare(manager);
-  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [], async sendCustomMessage(message: Parameters<AgentSession['sendCustomMessage']>[0]) { manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details); } });
-  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages: piSdk.sessionEntryToContextMessages, root: () => models, dir: mkdtempSync(join(dir, 'topic-view-')),
-    metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }),
-    compose: own => ({ ...own, jobs: [], topics: [], merged: [], agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' } }),
-    status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() { root.host.records.changed(); } });
-  Object.assign(root, { view }); view.refresh();
-  return view;
-}
-
-export function createChannel(active = true) {
-  const unused = (): never => { throw new Error("this fixture has no agent tree"); };
-  const facts = hostFacts(process.env, process.cwd());
-  const topics = foldTopics(['00000000', 'aaaaaaaa', 'bbbbbbbb', 'cccccccc'].map(topic => ({ type: 'custom', id: topic, parentId: null, timestamp: new Date().toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
-  const deliveries: { delivery: Delivery }[] = [];
-  const self = stubAgent({ id: "self-session", parent: undefined, children: [], name: "Self", runtime: undefined, extension: undefined, stopping: false, view: { topics, jobTopic: () => undefined, workStarted() {}, fileJob() {}, workTopic(text: string) {
-    const ref = resolveTopicRef(topics, text);
-    if (ref.type === 'known') return ref.topic;
-    if (ref.type !== 'new') throw Error((ref.type === 'ambiguous' ? 'Ambiguous' : 'Unknown') + ' topic: ' + text + '\n' + allTopics(topics).map(row => topicLabel(topics, row.id)).join('\n'));
-    const topic = parseTopicId(randomUUID());
-    if (!topic) throw Error('Invalid minted topic id');
-    stepTopics(topics, { type: 'custom', id: '00000000', parentId: null, timestamp: new Date().toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } });
-    stepTopics(topics, { type: 'custom', id: '00000000', parentId: null, timestamp: new Date().toISOString(), customType: TOPIC, data: { topic, change: { type: 'name', name: ref.name, by: 'model' } } });
-    return topic;
-  }, feed: {}, state: { name: "Self", cwd: process.cwd(), dialogs: [] }, root: { value: "idle" } } });
-  const records = createPublisher({ env: process.env, cwd: process.cwd(), active: active && !!facts.pane && facts.insideKo, pane: facts.pane ?? "", changed: () => setWorkTopics(self.view.topics, workTopics(self)), derive: (budget, bytes) => deriveRecords(self, budget, bytes) });
-  const host: AgentHost = {
-    self, get facts() { return hostFacts(process.env, process.cwd()); }, browser: false, pathEditor: true, skillPath: join(import.meta.dirname, "skills"), trusted: undefined, records, jobs: createJobs(piSdk, { env: process.env, changed: () => records.changed(), path: job => jobRecord(self, job), sink: () => host.extension, place: { type: "machine" }, view: { output() {}, changed() {} } }), extension: undefined, exit: undefined,
-    deliver: unused,
-    panesChanged() {}, notify() {}, scope: () => [], find: () => undefined, spawn: unused, stop: unused, stopDescendants: async () => {},
-  };
-  Object.assign(self, { host });
-  records.changed(true);
-  liveHosts.push(host);
-  return {
-    host, deliveries,
-    ask: async (query: { type: "completion_context" }): Promise<{ type: "completion_context"; context: CompletionContext }> => {
-      if (!host.extension) throw new Error("the extension is not registered");
-      return { type: query.type, context: await host.extension.completionContext(new AbortController().signal) };
-    },
-    receivers: () => host.extension ? 1 : 0,
-  };
-}
-
-export function createFakePi(sessionDir = "/tmp/koa-agent-no-sessions/caller", entries: Entry[] = [], channel = shared ??= createChannel()) {
-  const tools = new Map<string, Tool & { sourceInfo: { path: string } }>();
-  const toolSources = [{ name: "bash", sourceInfo: { path: "builtin:bash" } }];
-  const handlers = new Map<string, Handler[]>();
-  const delivered: Array<{ text: string; opts: unknown }> = [];
-  const messages: Array<{ message: FakeMessage; opts: unknown }> = [];
-  const failAppends = new Set<string>();
-  const flags = new Map<string, boolean | string>();
-  const host: { sessionName?: string; settings: { shellPath?: string; shellCommandPrefix?: string } } = { settings: {} };
-  const pi = {
-    ...host,
-    registerFlag(_name: string, _options: unknown) {},
-    registerCommand(_name: string, _options: unknown) {},
-    getFlag: (name: string) => flags.get(name),
-    getSessionName: (): string | undefined => pi.sessionName,
-    getSettings: () => pi.settings,
-    getThinkingLevel: () => "high",
-    getAllTools: () => [...toolSources.filter((tool) => !tools.has(tool.name)), ...tools.values()],
-    registerTool(tool: { name: string; execute(id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, update: ((result: ToolResult) => void) | undefined, ctx: CallContext): Promise<ToolResult> }) {
-      const execute = tool.execute;
-      tools.set(tool.name, { ...tool, sourceInfo: { path: "extension:test" }, execute: (id, params, signal, update, ctx) => execute(id, params, signal, update, ctx ?? fakeCtx("self-session", undefined, () => true, sessionDir, () => entries)) });
-    },
-    on(event: string, handler: Handler) {
-      const list = handlers.get(event) ?? [];
-      handlers.set(event, list);
-      list.push(handler);
-    },
-    sendUserMessage(text: string, opts: unknown) {
-      delivered.push({ text, opts });
-    },
-    sendMessage(message: FakeMessage, opts: unknown) {
-      messages.push({ message, opts });
-    },
-    appendEntry(customType: string, data: Record<string, unknown>) {
-      if (failAppends.has(customType)) throw new Error(`cannot append ${customType}`);
-      entries.push({ type: "custom", customType, data });
-    },
-    registerMessageRenderer() {
-      throw new Error("koa renders in its page: registerMessageRenderer");
-    },
-  };
-  async function emit(event: string, ...args: unknown[]): Promise<unknown[]> {
-    const results: unknown[] = [];
-    for (const h of handlers.get(event) ?? []) results.push(await h(...args));
-    return results;
-  }
-  const notifications: Array<{ message: string; type?: string }> = [];
-  const ui = {
-    onTerminalInput() {
-      throw new Error("koa renders in its page: onTerminalInput");
-    },
-    setWidget() {
-      throw new Error("koa renders in its page: setWidget");
-    },
-    notify(message: string, type?: string) {
-      notifications.push({ message, type });
-    },
-    addAutocompleteProvider() {
-      throw new Error("koa renders in its page: addAutocompleteProvider");
-    },
-  };
-  const tool = (name: string) => {
-    const found = tools.get(name);
-    if (!found) throw new Error(`no tool ${name}`);
-    return found;
-  };
-  channel.host.deliver = (delivery, sent, outcome) => {
-    channel.deliveries.push({ delivery });
-    sent();
-    if (delivery.type === 'user') pi.sendUserMessage(delivery.text, { deliverAs: 'followUp' });
-    else { assert.ok(typeof delivery.message.content === 'string'); pi.sendMessage({ ...delivery.message, content: delivery.message.content }, { deliverAs: delivery.mode, triggerTurn: true }); }
-    outcome?.("accepted");
-  };
-  hosts.set(pi, channel.host);
-  return {
-    pi,
-    channel,
-    tools,
-    tool,
-    toolSources,
-    handlers,
-    delivered,
-    messages,
-    notifications,
-    ui,
-    emit,
-    entries,
-    failAppends,
-    flags,
-  };
-}
-
-export function savedSession(dir: string, cwd: string, id: string, name?: string): string {
-  mkdirSync(dir, { recursive: true });
-  const session = piSdk.SessionManager.create(cwd, dir, { id });
-  const path = session.getSessionFile();
-  assert.ok(path);
-  if (name) session.appendSessionInfo(name);
-  writeFileSync(path, [session.getHeader(), ...session.getEntries()].map((line) => JSON.stringify(line)).join("\n") + "\n");
-  return path;
-}
 
 type Of<T extends RowFeedRecord["type"]> = Extract<RowFeedRecord, { type: T }>;
 
@@ -648,112 +466,6 @@ export function assistant(stopReason: string, text?: string, errorMessage?: stri
   return { role: "assistant", stopReason, errorMessage, content: text === undefined ? [] : [{ type: "text", text }] };
 }
 
-export async function idleTurn(
-  s: { emit: (event: string, ...args: unknown[]) => Promise<unknown[]> },
-  text?: string,
-  settle: { aborted?: boolean } = {},
-): Promise<void> {
-  await s.emit("agent_start");
-  await s.emit("agent_end", { messages: [assistant("stop", text)] });
-  await s.emit("agent_settled", settle, { isIdle: () => true });
-}
-
-function fakeCtx(
-  sessionId: string | undefined = "self-session",
-  ui?: unknown,
-  idle: () => boolean = () => true,
-  sessionDir = "/tmp/koa-agent-no-sessions/caller",
-  branch: () => Entry[] = () => [],
-) {
-  const ids = new WeakMap<Entry, string>();
-  let nextId = 0;
-  const idOf = (entry?: Entry) => {
-    if (!entry) return null;
-    let id = ids.get(entry);
-    if (!id) { id = String(++nextId); ids.set(entry, id); }
-    return id;
-  };
-  const reads = { branch: 0, entry: 0 };
-  return {
-    hasUI: true,
-    mode: "print",
-    modelRegistry: { hasConfiguredAuth: () => true, find: () => undefined, getAvailable: () => [{ provider: "acme", id: "caller" }, { provider: "acme", id: "m" }] },
-    sessionManager: {
-      getSessionId: () => sessionId,
-      getSessionName: () => undefined,
-      getSessionDir: () => sessionDir,
-      getCwd: () => process.cwd(),
-      getSessionFile: () => (sessionId ? "/tmp/" + sessionId + ".json" : undefined),
-      reads,
-      getBranch: () => { const entries = branch(); reads.branch += entries.length; return entries; },
-      getLeafId: () => idOf(branch().at(-1)),
-      getEntry: (id: string) => {
-        reads.entry++;
-        const entries = branch(), index = entries.findIndex(entry => idOf(entry) === id);
-        return index < 0 ? undefined : { ...entries[index], id, parentId: idOf(entries[index - 1]) };
-      },
-    },
-    cwd: process.cwd(),
-    model: { provider: "acme", id: "caller" },
-    isProjectTrusted: () => false,
-    isIdle: idle,
-    hasPendingMessages: () => false,
-    abort: () => {},
-    shutdown: () => {},
-    ui,
-  };
-}
-
-type FakeChannel = ReturnType<typeof createChannel>;
-
-type FakePi = ReturnType<typeof createFakePi>["pi"];
-
-export type Started = ReturnType<typeof createFakePi> & { registryReads: ReturnType<typeof fakeCtx>['sessionManager']['reads']; aborts(): number; shutdowns(): number };
-
-export async function startSession(
-  fx: Fixture,
-  opts: { mode?: "tui" | "print" | "rpc" | "json"; factory?: (pi: FakePi) => void; sessionId?: string; name?: string; idle?: () => boolean; entries?: Entry[]; channel?: FakeChannel; ctx?: Record<string, unknown>; record?: boolean; startup?: boolean; flags?: Record<string, string | boolean>; bashSource?: string } = {},
-): Promise<Started> {
-  const { factory = koaExtension, sessionId = "self-session", name, idle, entries = [], ctx, record = true, flags = {} } = opts;
-  const created = createFakePi(join(fx.dir, "sessions", "caller"), entries, opts.channel ?? (shared ??= createChannel(ctx?.hasUI !== false)));
-  if (opts.bashSource) at(created.toolSources, 0).sourceInfo.path = opts.bashSource;
-  for (const [flag, value] of Object.entries(flags)) created.flags.set(flag, value);
-  Object.assign(created.channel.host, { browser: !!flags["koa-browser"] });
-  if (name) created.pi.sessionName = name;
-  factory(created.pi);
-  let aborts = 0;
-  let shutdowns = 0;
-  const base = fakeCtx(sessionId, created.ui, idle, join(fx.dir, "sessions", "caller"), () => created.entries);
-  const context = {
-    ...base,
-    mode: opts.mode ?? "print",
-    abort: () => {
-      aborts++;
-    },
-    shutdown: () => {
-      shutdowns++;
-    },
-    ...ctx,
-  };
-  if (record) fx.sessions.push(() => created.emit("session_shutdown", { reason: "new" }));
-  await created.emit("session_start", {}, context);
-  if (opts.startup !== false) {
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await pollUntil(() => [...(commandWork.get(join(fx.binDir, "ko")) ?? [])].every((child) => child.spawnargs.includes("--stream") || child.spawnargs.includes("webview")), 2000, "startup API calls to close");
-  }
-  return { ...created, registryReads: base.sessionManager.reads, aborts: () => aborts, shutdowns: () => shutdowns };
-}
-
-// Reimports the extension under a cache-busting specifier: a /reload is a fresh
-// module instance in the same process and must be played as one.
-let freshImportCounter = 0;
-
-export async function freshExtension(): Promise<Extension> {
-  const fresh = `?fresh=${process.pid}-${freshImportCounter++}`;
-  void fresh;
-  return koaExtension;
-}
-
 export async function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
   const saved: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(vars)) {
@@ -786,46 +498,6 @@ export function gatedCommand(gate: string, before = "", after = "", code = 0): s
   return `exec /bin/sh -c ${quote(body)}`;
 }
 
-export function jobRegistry(): JobRegistry | undefined {
-  return liveHosts.at(-1)?.jobs.registry;
-}
-
-export function liveRegistry(): JobRegistry {
-  const held = jobRegistry();
-  assert.ok(held);
-  return held;
-}
-
-export function jobOf(id: string): Job {
-  const job = liveRegistry().jobs.get(id);
-  assert.ok(job);
-  return job;
-}
-
-export function endedState(job: Job): Extract<Job["state"], { type: "ended" }> {
-  assert.ok(job.state.type === "ended");
-  return job.state;
-}
-
-export function timerFire(timer: NodeJS.Timeout | null): () => void {
-  assert.ok(timer);
-  const fire: unknown = Reflect.get(timer, "_onTimeout");
-  assert.ok(typeof fire === "function");
-  return () => Reflect.apply(fire, undefined, []);
-}
-
-export function timerDelay(timer: NodeJS.Timeout | null): number {
-  assert.ok(timer);
-  const delay: unknown = Reflect.get(timer, "_idleTimeout");
-  assert.ok(typeof delay === "number");
-  return delay;
-}
-
-export function backgroundJob(id: string): BackgroundJob {
-  const job = jobOf(id);
-  assert.ok(isBackgroundJob(job));
-  return job;
-}
 export const processGone = (marker: string): Promise<boolean> => new Promise((resolve) => {
   childProcess.execFile("/usr/bin/pgrep", ["-f", marker], (error) => resolve(error !== null));
 });
@@ -839,20 +511,131 @@ export function movedId(result: Parameters<typeof text>[0] & { isError?: boolean
 
 export const logHas = (path: string, value: string): boolean => existsSync(path) && readFileSync(path, "utf8").includes(value);
 
-export function customMessages(s: Pick<ReturnType<typeof createFakePi>, "messages">, customType: string) {
-  return s.messages.filter((m) => m.message.customType === customType);
-}
-
-export function notices(s: Pick<ReturnType<typeof createFakePi>, "messages">): string[] {
-  return customMessages(s, "ko-notice").map((m) => String(m.message.content));
-}
-
-export function entriesOf(s: Pick<ReturnType<typeof createFakePi>, "entries">, customType: string): Array<Record<string, unknown>> {
-  return s.entries.flatMap(entry => entry.type === 'custom' && entry.customType === customType ? [entry.data] : []);
-}
-
 export function text(result: ToolResult): string {
   const block = at(result.content, 0);
   if (block.text === undefined) throw new Error(`a ${block.type} block has no text`);
   return block.text;
+}
+
+type Reply = AssistantMessage | string;
+export type Step = Reply | ((asked: Asked) => Reply | Promise<Reply>);
+type Script = { on: string; steps: Step[] };
+
+// A reply that waits until the test opens it.
+export function hold(reply: Reply) {
+  const entered = Promise.withResolvers<void>(), opened = Promise.withResolvers<void>();
+  return { step: async () => { entered.resolve(); await opened.promise; return reply; }, entered: entered.promise, open: () => opened.resolve() };
+}
+
+export const failing = (errorMessage: string): AssistantMessage => fauxAssistantMessage([], { stopReason: "error", errorMessage });
+
+export type AgentFixture = Awaited<ReturnType<typeof agentFixture>>;
+
+const Agents = defineDoc<{ peers: Record<string, { name: string; cwd: string; runtime?: string }> }>({ kind: "koa.agents", version: 1, scope: "conversation", history: "latest", fork: "initial", initial: () => ({ peers: {} }), checkpointWhen: () => true });
+
+// The extensions that a user's plugins give to an agent.
+export type Bind = (plan: Parameters<Plugins["bind"]>[0]) => Extension[];
+
+// A real tree in a fake ko. Each script gives the replies that follow the newest user text that contains its `on`; every other reply is "ok".
+export async function agentFixture(t: TestContext, { panes = [selfPane()], runtimes, selection = { type: "new", id: "self-session" }, env, plugins, ...plan }: Omit<TreeFixture, "answer" | "dir"> & { panes?: PaneRow[]; runtimes?: Parameters<Fixture["setRuntimes"]>[0]; selection?: RootStart; plugins?: Bind } = {}) {
+  const fx = makeFixture(), scripts: Script[] = [], dir = realpathSync(fx.dir);
+  t.after(() => fx.restore());
+  fx.setPanes(panes);
+  if (runtimes) fx.setRuntimes(runtimes);
+  let tree: Tree | undefined, serial = 0;
+  const current = (): Tree => { assert.ok(tree); return tree; };
+  const answer: Answer = asked => {
+    const { messages } = asked.context, last = messages.findLastIndex(message => message.role === "user"), user = messages[last];
+    const said = user ? contentText(user.content, "") : "", script = scripts.findLast(({ on }) => said.includes(on));
+    const step = script?.steps[messages.slice(last).filter(message => message.role === "assistant").length] ?? "ok";
+    return typeof step === "function" ? step(asked) : step;
+  };
+  const koEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("KO_")));
+  const warnings: unknown[] = [], models: { -readonly [K in keyof TopicModels]: TopicModels[K] } = { small: undefined, namingDeadlineMs: 5000, warning: error => { warnings.push(error); } };
+  const realView = (own: () => Agent | undefined, root: boolean, name: string, cwd: string): AgentView => {
+    const view = createView({
+      root: root ? () => models : undefined, dir: join(dir, `view-${randomUUID()}`), metrics: false, attached: attachments(() => dir), name, cwd, home: dir,
+      compose: state => ({ ...state, jobs: [], topics: [], merged: [], agents: [], children: [], pathEditor: false, view: { id: "root", path: [], type: "root" } }),
+      status() {}, title() {}, closed: () => false, abortCommand() {}, cancelEditor() {}, shutdown() {}, changed() { own()?.host.records.changed(); },
+    });
+    t.after(() => view.close());
+    return view;
+  };
+  const base = await treeFixture(t, { ...plan, answer, dir, env: { ...koEnv, ...env }, options: {
+    get rootView() { return realView(() => tree?.root, true, "Self", dir); },
+    makeView: (own, name, cwd) => realView(own, false, name, cwd), ...plan.options,
+  } }), { start, ...rest } = base;
+  if (plugins) {
+    const { loadPlugins } = base.kit;
+    base.kit.loadPlugins = async from => {
+      const loaded = await loadPlugins(from);
+      return { ...loaded, bind: own => { const bound = loaded.bind(own); return { ...bound, extensions: [...bound.extensions, ...plugins(own)] }; } };
+    };
+  }
+  const begin = async (from: RootStart, more?: NodeJS.ProcessEnv) => {
+    const made = await start(from, more);
+    fx.sessions.push(() => made.tree.close("quit"));
+    return made.tree;
+  };
+  tree = await begin(selection);
+
+  const on = (text: string, ...steps: Step[]): void => { scripts.push({ on: text, steps }); };
+  const say = (agent: Agent, text: string, { mode = "prompt", topic }: { mode?: Input["mode"]; topic?: string } = {}) => open(agent).submit({ type: "user", id: `say-${++serial}`, mode, text, images: [], ...(topic ? { topic } : {}) });
+  const entries = (agent: Agent): Promise<StoredEntry[]> => open(agent).store.since(0);
+  const run = async (agent: Agent, name: string, params: Parameters<typeof call>[1]): Promise<ToolResult> => {
+    const id = `call-${++serial}-${name}`;
+    let found: ToolResult | undefined;
+    on(id, call(name, params, id));
+    await say(agent, id);
+    await pollUntil(async () => {
+      for (const entry of await entries(agent)) if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolCallId === id) found = entry.message;
+      return found !== undefined;
+    }, 5000, `the result of ${name}`);
+    assert.ok(found);
+    return found;
+  };
+  const agent = (name: string): Agent => {
+    const found = current().all().find(member => member.parent && member.name === name);
+    if (!found) throw new Error(`no subagent ${name}`);
+    return found;
+  };
+  return {
+    ...rest, fx, dir, on, say, run, entries, agent,
+    get tree() { return current(); }, get root() { return current().root; }, warnings, models,
+    async spawn(name: string, task: string, ...steps: Step[]): Promise<Agent> {
+      on(task, ...steps);
+      const result = await run(current().root, "spawn_agent", { topic: "work", name, task });
+      assert.match(text(result), /^spawned /);
+      return agent(name);
+    },
+    // The commit that ends a run comes before its hooks.
+    idle: (agent: Agent) => pollUntil(() => { const session = open(agent); return !session.working && session.queued.length === 0; }, 5000, `${agent.name || "the root"} to be idle`),
+    async custom(agent: Agent, customType: string) { return (await entries(agent)).flatMap(entry => entry.type === "custom_message" && entry.customType === customType ? [{ text: contentText(entry.content), details: entry.details }] : []); },
+    async data(agent: Agent, customType: string) { return (await entries(agent)).flatMap(entry => entry.type === "custom" && entry.customType === customType && isRecord(entry.data) ? [entry.data] : []); },
+    // A session of another koa that ended.
+    async saved(id: string, name?: string): Promise<string> {
+      const file = sessionFile(base.agentDir, "root", dir, id), store = await openStore(file, { id, cwd: dir, ...(name ? { name } : {}) });
+      assert.ok(!("type" in store));
+      await store.storage.close(BACKGROUND_CONTEXT);
+      return file;
+    },
+    async peers(): Promise<Record<string, unknown>[]> {
+      const session = open(current().root), { peers } = await session.harness.snapshot(Agents, (await conversationOf(session)).id, BACKGROUND_CONTEXT) ?? { peers: {} };
+      return Object.entries(peers).map(([id, peer]) => ({ session: id, ...peer }));
+    },
+    gate(name: string) {
+      const path = join(dir, name);
+      childProcess.execFileSync("mkfifo", [path]);
+      return { wait: `cat '${path}'`, open: (text = "") => writeFile(path, text) };
+    },
+    async open(from: RootStart) {
+      await current().close("quit");
+      tree = await begin(from);
+    },
+    async reopen(reason: "reload" | "quit" | "lost" = "reload", more: NodeJS.ProcessEnv = {}) {
+      const { root } = current();
+      await current().close(reason);
+      tree = await begin({ type: "session", file: String(root.file) }, { ...(reason === "reload" ? { KOA_RELOAD: "1" } : {}), ...more });
+    },
+  };
 }

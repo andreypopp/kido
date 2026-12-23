@@ -27,7 +27,7 @@ test('a live log preview keeps its checked size while the job appends', async t 
 
 test('aborting a pending upload releases its reserved bytes', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'koa-upload-cleanup-')); t.after(() => rm(dir, { recursive: true, force: true }));
-  const store = attachments(dir), stop = new AbortController();
+  const store = attachments(() => dir), stop = new AbortController();
   const pending = { size: ATTACHMENT_LIMITS.fileBytes, type: '', stream: () => new ReadableStream<Uint8Array>() };
   const running = Array.from({ length: 4 }, () => store.add(pending, stop.signal));
   const settled = Promise.allSettled(running);
@@ -42,10 +42,35 @@ test('aborting a pending upload releases its reserved bytes', async t => {
 
 test('completed uploads count toward the attachment limit until detached', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'koa-upload-count-')); t.after(() => rm(dir, { recursive: true, force: true }));
-  const store = attachments(dir), signal = new AbortController().signal, input = new File([], 'empty');
+  const store = attachments(() => dir), signal = new AbortController().signal, input = new File([], 'empty');
   const files = await Promise.all(Array.from({ length: ATTACHMENT_LIMITS.files }, () => store.add(input, signal)));
   await assert.rejects(store.add(input, signal), /too many/);
   const [first] = files; assert.ok(first); store.remove(first.id);
   await store.add(input, signal);
   await assert.rejects(store.add(input, signal), /too many/);
+});
+
+test('a reset and a close keep the files of queued prompts, and a new store restores one for the composer', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'koa-upload-restore-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const signal = new AbortController().signal, first = attachments(() => dir);
+  const [sent, unsent] = await Promise.all(['sent', 'unsent'].map(name => first.add(new File([name], name), signal)));
+  first.consume([sent.id], 'queued');
+  first.reset();
+  first.close();
+  assert.deepEqual(await readdir(dir), [sent.id]);
+  const next = attachments(() => dir);
+  next.restore([sent, unsent]);
+  assert.deepEqual((await next.prepare([sent.id])).paths, [sent.path]);
+  await assert.rejects(next.prepare([unsent.id]), /not ready/);
+});
+
+test('a close for a reload gives the unsent files to the next store', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'koa-upload-keep-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = attachments(() => dir), file = await first.add(new File(['kept'], 'kept'), new AbortController().signal);
+  const unsent = first.close(true), next = attachments(() => dir);
+  assert.deepEqual(unsent, [file]);
+  next.restore(unsent);
+  assert.deepEqual((await next.prepare([file.id])).paths, [file.path]);
+  next.remove(file.id);
+  assert.deepEqual(await readdir(dir), []);
 });

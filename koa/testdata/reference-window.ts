@@ -1,22 +1,10 @@
 import type { Item, FullItem as WireItem } from '../koa-records.ts';
-import { firstTopic, topicList, messageTopic, postMessage, resolveTopic, type Topics } from './reference-topics.ts';
+import { firstTopic, topicList, resolveTopic, type Topics } from '../koa-topics.ts';
 import type { RootSelection, TopicId } from '../records.ts';
 import { projectRows, segmentTopics, countedMessage, runParts, runs, sourceKey, placeInTopic, fileSegments, segmentContext, isWork, type Placed } from './reference-runs.ts';
 
-export function referenceWindow(items: readonly Item[], topics: Topics, before: number, selection: RootSelection) {
-    const tools = new Map(items.flatMap(item => item.kind === 'assistant' ? item.blocks.flatMap(block => block.type === 'tool' ? [[block.id, block] as const] : []) : []));
-    const itemTopic = (item: Item): TopicId | undefined => {
-      switch (item.kind) {
-        case 'user': return messageTopic(topics, item.at, item.index);
-        case 'assistant': {
-          if (!item.post) return;
-          const post = tools.get(item.post.call)?.post;
-          return postMessage(topics, item.post.call)?.topic ?? (post?.type === 'topic' ? resolveTopic(topics, post.topic) : undefined);
-        }
-        case 'job': case 'agent': case 'notice': case 'bash': case 'notify': case 'command': return item.topic ? resolveTopic(topics, item.topic) : undefined;
-        default: return;
-      }
-    };
+export function referenceWindow(items: readonly Item[], topicAt: (seq: number) => TopicId | undefined, topics: Topics, before: number, selection: RootSelection) {
+    const itemTopic = (item: Item): TopicId | undefined => { const topic = topicAt(item.seq); return topic && resolveTopic(topics, topic); };
     const wireItem = (item: Item): WireItem => {
       const topic = itemTopic(item), owner = topic ? { topic } : {};
       switch (item.kind) {

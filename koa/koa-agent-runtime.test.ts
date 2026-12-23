@@ -1,736 +1,232 @@
-import { test } from "node:test";
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { SystemMessage } from '@earendil-works/pi-ai';
+import { senderHeader } from './koa-agent.ts';
+import { agentFixture, agentPane, at, get, getList, getRows, jsonRows, pollUntil, selfPane, text, type AgentFixture } from './koa-agent-fixture.ts';
+import { call } from './koa-tree-fixture.ts';
+import { contentText } from './text.ts';
 
-import assert from "node:assert/strict";
+// koa-env.test.ts has the tests of the tools in a runtime. These are of the agents in one.
 
-import { spawn, spawnSync } from "node:child_process";
-
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-
-import { delimiter, dirname, join } from "node:path";
-
-import { fileURLToPath } from "node:url";
-
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
-
-import { makeFixture, agentPane, selfPane, startSession, text, customMessages, notices, gatedCommand, pollUntil, withEnv, freshExtension, movedId, logHas, captureStatusRecords, type Fixture, type Started, at, jobId, jobLog, jsonRows, type ToolResult, getStr, getList, getRows, get, createChannel } from "./koa-agent-fixture.ts";
-
-import { isRecord } from "./text.ts";
-import { mapHostPath, senderHeader } from "./koa-agent.ts";
-
-type PromptEvent = { systemPromptOptions: { cwd?: string; promptGuidelines: string[]; sections: Record<string, string>; contextFiles: Array<{ path: string; content: string }> } };
-
-type Operations = { exec(command: string, cwd: string, options: { onData(data: Buffer): void; timeout?: number }): Promise<{ exitCode: number | null }> };
-
-const isShell = (value: unknown): value is { operations: Operations } => isRecord(value) && isRecord(value.operations) && typeof value.operations.exec === "function";
-
-async function userBash(s: Started, cwd: string): Promise<Operations> {
-  const [shell] = await s.emit("user_bash", { command: "x", cwd, excludeFromContext: false });
-  assert.ok(isShell(shell));
-  return shell.operations;
+function place(t: TestContext) {
+  const dir = realpathSync(mkdtempSync('/tmp/koa-rt-')), cwd = join(dir, 'proj');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(cwd);
+  writeFileSync(join(dir, 'CLAUDE.md'), 'outer claude');
+  writeFileSync(join(cwd, 'AGENTS.md'), 'inner agents');
+  const dev = { cwd, paths: [], koa: 'host', source: { type: 'session', id: 'session_3' } };
+  return { dir, cwd, dev };
 }
+const routed = (t: TestContext, runtimes: Record<string, Record<string, unknown>>, plan: Parameters<typeof agentFixture>[1] = {}) => agentFixture(t, { runtimes, ...plan, options: { runtime: 'dev', ...plan.options } });
 
-const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
-
-function tree(fx: Fixture) {
-  const root = realpathSync(mkdtempSync(join(fx.dir, "tree-")));
-  const rt = join(root, "rt");
-  const host = join(root, "host");
-  mkdirSync(join(rt, "proj", "sub"), { recursive: true });
-  mkdirSync(join(rt, "fallback"));
-  writeFileSync(join(rt, "CLAUDE.md"), "outer claude");
-  writeFileSync(join(rt, "proj", "AGENTS.md"), "inner agents");
-  writeFileSync(join(rt, "proj", "CLAUDE.md"), "shadowed");
-  return { root, rt, host, hostCwd: join(host, "proj") };
+async function request(s: AgentFixture): Promise<{ prompt: string; tools: string[] }> {
+  let system: SystemMessage[] = [];
+  s.on('show', ({ context }) => { system = context.messages.filter(message => message.role === 'system'); return 'ok'; });
+  await s.say(s.root, 'show');
+  await s.idle(s.root);
+  return {
+    prompt: system.flatMap(message => [contentText(message.content), ...Object.values(message.sections ?? {})]).join('\n'),
+    tools: system.flatMap(message => (message.toolsAdded ?? []).map(({ name }) => name)),
+  };
 }
+const ROUTED = ['bash', 'read', 'write', 'edit', 'ls', 'find', 'grep', 'async_bash'];
+const SEARCH = ['ls', 'find', 'grep'];
+const vars = (s: AgentFixture) => ['koa.runtime', 'ko.runtime', 'koa.session'].map(name => s.fx.row('pane_1')?.vars?.[name]);
+const context = (s: AgentFixture) => s.root.extension?.completionContext(new AbortController().signal);
 
-function dev(t: ReturnType<typeof tree>, extra: Record<string, unknown> = {}) {
-  return { cwd: join(t.rt, "fallback"), paths: [{ host: t.host, runtime: t.rt }], koa: "host", source: { type: "session", id: "session_3" }, ...extra };
-}
-
-async function routed(fx: Fixture, t: ReturnType<typeof tree>, opts: { runtimes?: Record<string, Record<string, unknown>>; cwd?: string } = {}): Promise<Started> {
-  fx.setRuntimes(opts.runtimes ?? { dev: dev(t) });
-  return startSession(fx, { flags: { runtime: "dev" }, ctx: { cwd: opts.cwd ?? t.hostCwd } });
-}
-
-
-const run = (s: Started, tool: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> => s.tool(tool).execute("c", params, signal, () => {});
-
-test('completion context follows current routed session, host switch and runtime refusal', async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx); fx.setRuntimes({ dev: dev(t) });
-    const channel = createChannel();
-    const request = async () => {
-      assert.equal(channel.receivers(), 1);
-      return get(await channel.ask({ type: 'completion_context' }), 'context');
-    };
-    const first = await startSession(fx, { flags: { runtime: 'dev' }, ctx: { cwd: t.hostCwd }, channel });
-    assert.deepEqual(await request(), { type: 'runtime', name: 'dev', cwd: join(t.rt, 'proj') });
-    await first.emit('session_shutdown', { reason: 'new' });
-    const second = await startSession(fx, { sessionId: 'other', flags: {}, ctx: { cwd: '/new-host' }, channel });
-    assert.deepEqual(await request(), { type: 'host', cwd: '/new-host' });
-    await second.emit('session_shutdown', { reason: 'new' });
-    await startSession(fx, { sessionId: 'refused', flags: { runtime: 'missing' }, ctx: { cwd: '/never-host' }, channel });
-    assert.deepEqual(await request(), { type: 'unavailable' });
-  } finally { await fx.restore(); }
+test('a routed root has the runtime in its prompt, its pane variables and its completion context', async t => {
+  const { cwd, dev } = place(t), s = await routed(t, { dev });
+  const { prompt, tools } = await request(s), section = /The tools bash, read, write, edit, async_bash and the user's ! commands run in runtime dev, at (\S+)\. Every other tool \((.*)\) runs on the host, at (\S+), not in the runtime\./.exec(prompt);
+  assert.ok(section, prompt);
+  assert.deepEqual([section[1], section[3]], [cwd, s.root.cwd]);
+  assert.match(section[2] ?? '', /spawn_agent/);
+  assert.doesNotMatch(section[2] ?? '', /\bbash\b|\basync_bash\b/);
+  assert.deepEqual(ROUTED.filter(name => !tools.includes(name)), SEARCH, 'the default tools have no search tools');
+  assert.ok(prompt.indexOf('outer claude') > 0 && prompt.indexOf('outer claude') < prompt.indexOf('inner agents'), 'the context files of the runtime, outermost first');
+  assert.doesNotMatch(prompt, /read the ko skill first/);
+  await pollUntil(() => vars(s)[1] !== undefined, 5000, 'the pane variables');
+  assert.deepEqual(vars(s), [{ name: 'dev', cwd }, 'dev', 'self-session']);
+  assert.deepEqual(await context(s), { type: 'runtime', name: 'dev', cwd });
+  await s.tree.close('quit');
+  assert.deepEqual(vars(s), [undefined, undefined, undefined]);
 });
 
-test("a host path maps by its longest prefix of whole components", () => {
-  const paths = [
-    { host: "/h", runtime: "/r" },
-    { host: "/h/deep", runtime: "/other" },
-    { host: "/", runtime: "/everything" },
-  ];
-  assert.equal(mapHostPath(paths, "/h/a/b"), "/r/a/b");
-  assert.equal(mapHostPath(paths, "/h"), "/r");
-  assert.equal(mapHostPath(paths, "/h/deep/x"), "/other/x");
-  assert.equal(mapHostPath(paths, "/hx/a"), "/everything/hx/a");
-  assert.equal(mapHostPath(paths.slice(0, 2), "/hx/a"), undefined);
+test('a session on the host has no ls, find or grep, and its completion has the cwd of the host', async t => {
+  const s = await agentFixture(t), { tools } = await request(s);
+  assert.deepEqual(ROUTED.filter(name => !tools.includes(name)), SEARCH);
+  assert.deepEqual(await context(s), { type: 'host', cwd: s.root.cwd });
 });
 
-test("the runtime cwd is the longest paths match, else the configured cwd, else the pwd of an exec", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const bare = { paths: [{ host: t.host, runtime: t.rt }], koa: "host" };
-    const cases: Array<[Record<string, Record<string, unknown>>, string, string]> = [
-      [{ dev: dev(t) }, t.hostCwd, join(t.rt, "proj")],
-      [{ dev: dev(t) }, "/elsewhere", join(t.rt, "fallback")],
-      [{ dev: bare }, "/elsewhere", realpathSync(process.cwd())],
-    ];
-    for (const [runtimes, cwd, want] of cases) {
-      const s = await routed(fx, t, { runtimes, cwd });
-      assert.equal(text(await run(s, "bash", { command: "pwd" })).trim(), want);
-    }
-  } finally {
-    await fx.restore();
+test('the settings give a routed agent ls, find and grep, which run in the runtime', async t => {
+  const { cwd, dev } = place(t), s = await routed(t, { dev }, { settings: { defaultTools: SEARCH.map(name => `+${name}`) } }), { prompt, tools } = await request(s);
+  assert.match(prompt, /The tools bash, read, write, edit, ls, find, grep, async_bash and the user's ! commands run in runtime dev/);
+  assert.deepEqual(ROUTED.filter(name => tools.filter(tool => tool === name).length !== 1), [], 'each routed tool is there once');
+  writeFileSync(join(cwd, 'only-there.txt'), 'a needle');
+  writeFileSync(join(s.root.cwd, 'only-here.txt'), 'a needle');
+  for (const [tool, params] of [['ls', {}], ['find', { pattern: 'only-*' }], ['grep', { pattern: 'needle' }]] as const) {
+    const said = text(await s.run(s.root, tool, params));
+    assert.match(said, /only-there\.txt/, tool);
+    assert.doesNotMatch(said, /only-here/, tool);
   }
 });
 
-test("the prompt gets the runtime cwd, the runtime's context files after the global one, a runtime section, and the user gets the same notice", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const s = await routed(fx, t);
-    const event: PromptEvent = {
-      systemPromptOptions: {
-        cwd: t.hostCwd,
-        promptGuidelines: [],
-        sections: {},
-        contextFiles: [
-          { path: join(getAgentDir(), "AGENTS.md"), content: "global" },
-          { path: join(t.hostCwd, "AGENTS.md"), content: "host project" },
-        ],
-      },
-    };
-    await s.emit("before_agent_start", event);
-    assert.deepEqual(await s.emit("resources_discover"), [undefined]);
-    assert.ok(!event.systemPromptOptions.promptGuidelines.some((rule) => rule.includes("read the ko skill first")));
-    assert.equal(event.systemPromptOptions.cwd, join(t.rt, "proj"));
-    assert.deepEqual(event.systemPromptOptions.contextFiles, [
-      { path: join(getAgentDir(), "AGENTS.md"), content: "global" },
-      { path: join(t.rt, "CLAUDE.md"), content: "outer claude" },
-      { path: join(t.rt, "proj", "AGENTS.md"), content: "inner agents" },
-    ]);
-    const section = event.systemPromptOptions.sections.runtime;
-    assert.ok(section);
-    assert.match(section, new RegExp(`^The tools bash, read, write, edit, ls, find, grep, async_bash and the user's ! commands run in runtime dev, at ${join(t.rt, "proj")}\\.`));
-    assert.match(section, new RegExp(`Every other tool \\(post_message, list_topics, list_agents, read_report, .*spawn_agent.*\\) runs on the host, at ${t.hostCwd}, not in the runtime\\.$`));
-    assert.doesNotMatch(section, /\(.*\b(?:bash|async_bash)\b.*\)/);
-    assert.deepEqual(s.notifications, [{ message: section, type: "info" }]);
-  } finally {
-    await fx.restore();
+for (const [name, runtimes, refusal] of [
+  ['is missing', () => ({}), /no runtime dev in the fake/],
+  ['has an error from the server', () => ({ dev: { not_found: 'no runtime dev in session_3 or in /config.yaml' } }), /no runtime dev in session_3 or in \/config.yaml/],
+  ['runs koa itself', (dev: Record<string, unknown>) => ({ dev: { ...dev, koa: 'runtime' } }), /runtime dev.*runs koa inside it/],
+] as const) test(`a runtime that ${name} refuses every routed tool and !, and keeps koa running`, async t => {
+  const s = await routed(t, runtimes(place(t).dev));
+  for (const [tool, params] of [['bash', { command: 'pwd' }], ['read', { path: 'x' }], ['write', { path: 'x', content: 'y' }], ['edit', { path: 'x', edits: [{ oldText: 'a', newText: 'b' }] }], ['async_bash', { topic: 'work', command: 'true', name: 'x' }]] as const) {
+    assert.match(text(await s.run(s.root, tool, params)), refusal, tool);
+  }
+  await assert.rejects(s.root.host.jobs.command({ id: 'c1', command: 'pwd', data: {}, signal: new AbortController().signal, onData() {} }), refusal);
+  assert.match(text(await s.run(s.root, 'spawn_agent', { topic: 'work', name: 'kid', task: 'x' })), refusal);
+  const { prompt, tools } = await request(s);
+  assert.equal(tools.includes('bash'), true);
+  assert.doesNotMatch(prompt, /read the ko skill first|run in runtime dev/);
+  assert.deepEqual(vars(s), [undefined, undefined, 'self-session']);
+  assert.deepEqual(await context(s), { type: 'unavailable' });
+  assert.deepEqual([s.fx.execLog(), s.tree.all().length], [[], 1]);
+});
+
+test('a runtime that failed is no refusal: a tool reaches it and gets the error of its start', async t => {
+  const s = await routed(t, { dev: { ...place(t).dev, state: { type: 'failed', message: 'the image is gone' } } });
+  const result = await s.run(s.root, 'bash', { command: 'pwd' });
+  assert.deepEqual([result.isError, /the image is gone/.test(text(result))], [true, true]);
+  s.fx.setRuntimes({ dev: place(t).dev });
+  assert.match(text(await s.run(s.root, 'bash', { command: 'echo back' })), /back/, 'the next call tries again');
+});
+
+test('the start does not wait for the runtime; the first request has its context files', async t => {
+  const { dir, dev } = place(t), gate = join(dir, 'exec-gate');
+  let started = false;
+  const start = routed(t, { dev }, { env: { KO_FAKE_EXEC_GATE: gate } }).then(s => { started = true; return s; });
+  try { await pollUntil(() => started, 3000, 'the start while the runtime is held'); }
+  finally { writeFileSync(gate, ''); await start; }
+  const s = await start;
+  rmSync(gate);
+  await s.reopen('quit');
+  let asked = false;
+  s.on('first', ({ context }) => { asked = true; return JSON.stringify(context.messages).includes('inner agents') ? 'with the files' : 'without the files'; });
+  await s.say(s.root, 'first');
+  await pollUntil(() => s.fx.execLog().length > 0, 5000, 'the read of the context files');
+  assert.equal(asked, false, 'the first request waits for them');
+  writeFileSync(gate, '');
+  await s.idle(s.root);
+  assert.match(JSON.stringify(await s.entries(s.root)), /with the files/);
+});
+
+test('context files that a runtime could not give at first are in a later request', async t => {
+  const { dev } = place(t), s = await routed(t, { dev: { ...dev, state: { type: 'failed', message: 'the image is gone' } } });
+  assert.doesNotMatch((await request(s)).prompt, /inner agents/);
+  s.fx.setRuntimes({ dev });
+  const { prompt } = await request(s);
+  assert.ok(prompt.indexOf('outer claude') > 0 && prompt.indexOf('outer claude') < prompt.indexOf('inner agents'));
+});
+
+test('a job and a ! command run in the runtime, with a log on the host and no host environment', async t => {
+  const { cwd, dev } = place(t), s = await routed(t, { dev }, { env: { HOST_SECRET: 'leak' } }), end = s.gate('end');
+  const records = () => getRows(s.fx.posts('/panes/pane_1/status').at(-1) ?? { records: [] }, 'records').filter(record => record.title === 'build');
+  await s.run(s.root, 'async_bash', { topic: 'work', name: 'build', command: `env; pwd; ${end.wait}; exit 3` });
+  const [row] = jsonRows(await s.run(s.root, 'list_async_bash', {}));
+  assert.deepEqual([row?.runtime, row?.state], ['dev', 'running']);
+  await pollUntil(() => records()[0]?.state === 'working');
+  const exec = at(s.fx.execLog().filter(({ request }) => getList(request, 'argv').some(part => String(part).startsWith('env; pwd'))), 0);
+  assert.deepEqual([exec.runtime, exec.request.cwd, exec.request.env], ['dev', cwd, undefined]);
+  await end.open('after\n');
+  await pollUntil(async () => (await s.custom(s.root, 'ko-notice')).length === 1);
+  assert.match(at(await s.custom(s.root, 'ko-notice'), 0).text, /exit 3[^]*after/);
+  await pollUntil(() => records().length === 0, 5000, 'the record of the ended job to go');
+  const log = readFileSync(String(row?.log), 'utf8');
+  assert.match(log, /KO_RUNTIME=dev/);
+  assert.ok(log.includes(cwd));
+  assert.doesNotMatch(log, /HOST_SECRET|KO_PANE|KO_SOCKET/);
+  const done = await s.root.host.jobs.command({ id: 'c1', command: 'pwd; exit 4', data: {}, signal: new AbortController().signal, onData() {} });
+  assert.deepEqual([done?.output.trim(), done?.exitCode], [cwd, 4]);
+});
+
+test('a bash in the runtime moves to one job, and a stop ends its exec', async t => {
+  const s = await routed(t, { dev: place(t).dev }, { env: { KO_JOB_MOVE_MS: '50', KO_JOB_KILL_MS: '2000' } }), end = s.gate('end'), execs = () => s.fx.execLog().filter(({ request }) => JSON.stringify(request).includes(end.wait)).length;
+  assert.match(text(await s.run(s.root, 'bash', { command: end.wait })), /continues as job/);
+  await pollUntil(() => execs() === 1, 5000, 'the exec to start');
+  const [row] = jsonRows(await s.run(s.root, 'list_async_bash', {}));
+  assert.deepEqual([row?.runtime, row?.state], ['dev', 'running']);
+  assert.match(text(await s.run(s.root, 'stop_async_bash', { job: String(row?.job) })), /^stopped job/);
+  assert.deepEqual([(await s.custom(s.root, 'ko-notice')).length, execs()], [0, 1]);
+});
+
+for (const reason of ['quit', 'reload'] as const) test(`a ${reason} while a job waits for its runtime starts it ${reason === 'quit' ? 'never' : 'once'}`, async t => {
+  const { dir, dev } = place(t), gate = join(dir, 'exec-gate'), ran = join(dir, 'ran');
+  writeFileSync(gate, '');
+  const s = await routed(t, { dev }, { env: { KO_FAKE_EXEC_GATE: gate } }), before = s.fx.execLog().length;
+  rmSync(gate);
+  s.on('start it', call('async_bash', { topic: 'work', name: 'late', command: `echo ran >> '${ran}'` }));
+  await s.say(s.root, 'start it');
+  await pollUntil(() => s.fx.execLog().length > before, 5000, 'the start to reach the runtime');
+  if (reason === 'quit') {
+    await s.tree.close('quit');
+    writeFileSync(gate, '');
+    await s.open({ type: 'session', file: String(s.root.file) });
+    await s.idle(s.root);
+    assert.throws(() => readFileSync(ran), /ENOENT/);
+  } else {
+    const reopened = s.reopen('reload');
+    writeFileSync(gate, '');
+    await reopened;
+    await pollUntil(async () => (await s.custom(s.root, 'ko-notice')).length === 1, 5000, 'the end of the job');
+    assert.equal(readFileSync(ran, 'utf8'), 'ran\n');
   }
 });
 
-test("bash runs in the runtime with no host environment, reports a failure's status and a signal as 128 plus its number", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const s = await routed(fx, t);
-    const reply = await withEnv({ HOST_SECRET: "leak" }, async () => run(s, "bash", { command: "env; echo err >&2" }));
-    const output = text(reply);
-    assert.match(output, /KO_RUNTIME=dev/);
-    assert.match(output, /err/);
-    assert.doesNotMatch(output, /HOST_SECRET|KO_PANE|KO_SOCKET/);
-    const exec = at(fx.execLog(), -1);
-    assert.equal(exec.runtime, "dev");
-    assert.equal(exec.request.env, undefined);
-    assert.equal(exec.request.cwd, join(t.rt, "proj"));
-
-    assert.match(text(await run(s, "bash", { command: "echo out; exit 3" })), /out[\s\S]*exited with code 3/);
-    assert.match(text(await run(s, "bash", { command: "kill -9 $$" })), /exited with code 137/);
-  } finally {
-    await fx.restore();
+test('a subagent has the runtime of its parent or the one that it asks for, also after a resume', async t => {
+  const { dev } = place(t), other = place(t), s = await routed(t, { dev, other: other.dev });
+  const where = async (name: string) => { const agent = s.agent(name); return [agent.host.runtime?.name, text(await s.run(agent, 'bash', { command: 'pwd' })).trim()]; };
+  const spawn = async (params: { name: string; runtime?: string; resume_from?: string }) => text(await s.run(s.root, 'spawn_agent', { topic: 'work', task: 'the task', ...params }));
+  assert.match(await spawn({ name: 'same' }), /, in runtime dev\)/);
+  assert.match(await spawn({ name: 'else', runtime: 'other' }), /, in runtime other\)/);
+  assert.deepEqual([await where('same'), await where('else')], [['dev', dev.cwd], ['other', other.cwd]]);
+  const { id } = s.agent('else');
+  for (const runtime of [undefined, 'dev']) {
+    await s.run(s.root, 'stop_agent', { agent: 'else' });
+    if (runtime) assert.match(await spawn({ name: 'else', resume_from: id, runtime }), /in runtime dev\)/);
+    else assert.match(text(await s.run(s.root, 'message_agent', { to: 'else', message: 'more' })), /^restarted else/);
+    assert.deepEqual(await where('else'), runtime ? ['dev', dev.cwd] : ['other', other.cwd]);
   }
+  await s.reopen();
+  assert.deepEqual([await where('same'), await where('else')], [['dev', dev.cwd], ['dev', dev.cwd]]);
 });
 
-test("a cancelled bash ends its exec process, and a timeout ends it with pi's timeout error", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const s = await routed(fx, t);
-    const shell = await userBash(s, t.hostCwd);
-    await pollUntil(() => fx.running() === 0, 5000, "the runtime context exec process to end");
-    const before = fx.running();
-    await run(s, "bash", { command: "true" });
-    await pollUntil(() => fx.running() === before, 5000, "the initial exec process to end");
-    const baseline = fx.running();
-    const controller = new AbortController();
-    const running = run(s, "bash", { command: "echo started; exec sleep 30" }, controller.signal);
-    const rejected = assert.rejects(running, /aborted/);
-    await pollUntil(() => fx.execLog().some((exec) => JSON.stringify(exec.request.argv).includes("sleep 30")), 5000, "the command to reach the runtime");
-    await pollUntil(() => fx.running() === baseline + 1, 5000, "the exec process to start");
-    controller.abort();
-    await rejected;
-    await pollUntil(() => fx.running() === baseline, 5000, "the exec process to end");
-
-    await assert.rejects(shell.exec("exec sleep 30", t.hostCwd, { onData: () => {}, timeout: 0.05 }), /timeout:0.05/);
-    await pollUntil(() => fx.running() === baseline, 5000, "the timed out exec process to end");
-  } finally {
-    await fx.restore();
-  }
+test('a runtime that a subagent cannot have is refused', async t => {
+  const { dev } = place(t), s = await agentFixture(t, { runtimes: { inside: { ...dev, koa: 'runtime' } } });
+  const spawn = async (params: { runtime: string; toplevel?: boolean; fork?: boolean }) => text(await s.run(s.root, 'spawn_agent', { topic: 'work', name: 'kid', task: 'x', ...params }));
+  assert.match(await spawn({ runtime: 'nowhere' }), /^could not spawn agent: no runtime nowhere/);
+  assert.match(await spawn({ runtime: 'inside' }), /runtime inside runs koa inside it: a subagent of this agent cannot go there; use toplevel: true/);
+  assert.match(await spawn({ runtime: 'inside', toplevel: true, fork: true }), /resume_from and fork need a runtime whose koa runs on the host/);
+  assert.deepEqual([s.tree.all().length, s.fx.posts('/panes')], [1, []]);
 });
 
-test("! commands run in the runtime at its cwd through user_bash", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const s = await routed(fx, t);
-    const shell = await userBash(s, t.hostCwd);
-    let output = "";
-    const done = await shell.exec("pwd; exit 4", t.hostCwd, { onData: (data: Buffer) => (output += data.toString()) });
-    assert.deepEqual([output.trim(), done.exitCode], [join(t.rt, "proj"), 4]);
-  } finally {
-    await fx.restore();
-  }
+test('a koa inside a runtime starts its subagents there and in no other', async t => {
+  const s = await agentFixture(t, { env: { KO_RUNTIME: 'dev' } });
+  assert.match(text(await s.run(s.root, 'spawn_agent', { topic: 'work', name: 'kid', task: 'x', runtime: 'other' })), /this agent runs inside runtime dev; its children run there too/);
+  assert.match(text(await s.run(s.root, 'spawn_agent', { topic: 'work', name: 'kid', task: 'x' })), /^spawned kid \(session \S+, in runtime dev\)/);
 });
 
-test("read, write, edit, ls and find keep bytes and names intact, and map an absolute host path under paths", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const s = await routed(fx, t);
-    const awkward = `it's "a" file $x.txt`;
-    writeFileSync(join(t.rt, "proj", awkward), Buffer.from([0x68, 0x69, 0xff, 0xfe, 0x0a, 0x74, 0x61, 0x69, 0x6c]));
-    writeFileSync(join(t.rt, "proj", "pic.png"), PNG);
-    const outside = join(t.root, "outside");
-    mkdirSync(outside);
-    writeFileSync(join(outside, "o.txt"), "outside runtime path");
-
-    const read = (path: string) => run(s, "read", { path });
-    const bytes = text(await read(awkward));
-    assert.ok(bytes.startsWith("hi") && bytes.endsWith("\ntail"), bytes);
-    assert.equal(text(await read(join(t.hostCwd, "AGENTS.md"))), "inner agents", "a host path under a paths prefix maps");
-    assert.equal(text(await read(join(outside, "o.txt"))), "outside runtime path", "any other absolute path is a runtime path");
-    assert.ok((await read("pic.png")).content.some((block) => block.type === "image"), "an image file reaches the model as an image");
-    await assert.rejects(read("missing.txt"), /No such file/);
-
-    const big = Array.from({ length: 5000 }, (_, line) => `line ${line} é ${"x".repeat(40)}`).join("\n");
-    assert.ok(Buffer.byteLength(big) > 3 * 64 * 1024);
-    await run(s, "write", { path: `new dir/${awkward}`, content: big });
-    assert.equal(readFileSync(join(t.rt, "proj", "new dir", awkward), "utf8"), big, "a file of several chunks arrives whole in a new directory");
-    await run(s, "write", { path: "empty.txt", content: "" });
-    assert.equal(readFileSync(join(t.rt, "proj", "empty.txt"), "utf8"), "");
-
-    await run(s, "edit", { path: `new dir/${awkward}`, edits: [{ oldText: "line 7 é", newText: "line seven é" }] });
-    assert.equal(readFileSync(join(t.rt, "proj", "new dir", awkward), "utf8"), big.replace("line 7 é", "line seven é"));
-
-    mkdirSync(join(t.rt, "proj", "node_modules"));
-    writeFileSync(join(t.rt, "proj", "node_modules", "skipped.txt"), "x");
-    const listing = text(await run(s, "ls", {})).split("\n");
-    assert.deepEqual(listing.filter((entry) => ["new dir/", "sub/", "node_modules/", awkward].includes(entry)).sort(), ["new dir/", "node_modules/", "sub/", awkward].sort());
-    await assert.rejects(run(s, "ls", { path: awkward }), /Not a directory/);
-    await assert.rejects(run(s, "ls", { path: "nope" }), /Path not found/);
-
-    const found = text(await run(s, "find", { pattern: "*.txt" })).split("\n");
-    assert.ok(found.includes(awkward) && found.includes(`new dir/${awkward}`), found.join("|"));
-    assert.ok(!found.some((path) => path.includes("node_modules")));
-    assert.deepEqual(text(await run(s, "find", { pattern: "new dir/*.txt" })).split("\n"), [`new dir/${awkward}`]);
-    assert.equal(text(await run(s, "find", { pattern: "*.nothing" })), "No files found matching pattern");
-  } finally {
-    await fx.restore();
-  }
-});
-
-test("grep finds lines with context, treats no match as a result and skips binary files", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const s = await routed(fx, t);
-    const grep = (params: Record<string, unknown>) => s.tool("grep").execute("c", params, undefined, () => {}).then(text);
-    writeFileSync(join(t.rt, "proj", "a b.txt"), "alpha\nneedle one\nomega\n");
-    writeFileSync(join(t.rt, "proj", "sub", "c.log"), "NEEDLE two\n");
-    writeFileSync(join(t.rt, "proj", "blob.bin"), Buffer.from([0x6e, 0x65, 0x65, 0x64, 0x6c, 0x65, 0x00, 0x01, 0x0a]));
-
-    assert.equal(await grep({ pattern: "needle", ignoreCase: true, glob: "*.txt" }), "a b.txt:2: needle one");
-    assert.deepEqual((await grep({ pattern: "needle", ignoreCase: true })).split("\n").sort(), ["a b.txt:2: needle one", "sub/c.log:1: NEEDLE two"], "blob.bin is a binary file and is not searched");
-    assert.equal(await grep({ pattern: "needle", path: "a b.txt", context: 1 }), "a b.txt-1- alpha\na b.txt:2: needle one\na b.txt-3- omega");
-    assert.equal(await grep({ pattern: "n.edle", literal: true }), "No matches found");
-    assert.equal(await grep({ pattern: "absent-from-everything" }), "No matches found");
-    assert.match(await grep({ pattern: "needle", ignoreCase: true, limit: 1 }), /matches limit reached/);
-    await assert.rejects(grep({ pattern: "x", path: "nowhere" }), /No such file/);
-    await assert.rejects(grep({ pattern: "(" }), /./);
-  } finally {
-    await fx.restore();
-  }
-});
-
-test("grep names a file unambiguously when its name looks like a line number", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const s = await routed(fx, t);
-    writeFileSync(join(t.rt, "proj", "part:12:name.txt"), "x\nneedle\ny\n");
-    writeFileSync(join(t.rt, "proj", "a-3-b.txt"), "a\nneedle\nb\n");
-    const grep = async (params: Record<string, unknown>) => text(await run(s, "grep", params)).split("\n").sort();
-    assert.deepEqual(await grep({ pattern: "needle" }), ["a-3-b.txt:2: needle", "part:12:name.txt:2: needle"]);
-    assert.deepEqual(await grep({ pattern: "needle", context: 1 }), ["a-3-b.txt-1- a", "a-3-b.txt-3- b", "a-3-b.txt:2: needle", "part:12:name.txt-1- x", "part:12:name.txt-3- y", "part:12:name.txt:2: needle"]);
-  } finally {
-    await fx.restore();
-  }
-});
-
-test("a path that starts with ~ is the runtime's home, not the host's", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const home = join(t.rt, "home");
-    mkdirSync(home);
-    writeFileSync(join(home, "n.txt"), "needle at home");
-    const s = await routed(fx, t, { runtimes: { dev: dev(t, { env: { HOME: home } }) } });
-    assert.equal(text(await run(s, "read", { path: "~/n.txt" })), "needle at home");
-    assert.equal(text(await run(s, "ls", { path: "~" })), "n.txt");
-    assert.equal(text(await run(s, "grep", { pattern: "needle", path: "~" })), "n.txt:1: needle at home");
-    assert.equal(text(await run(s, "find", { pattern: "*.txt", path: "~/" })), "n.txt");
-    await run(s, "write", { path: "~/w.txt", content: "written" });
-    assert.equal(readFileSync(join(home, "w.txt"), "utf8"), "written");
-  } finally {
-    await fx.restore();
-  }
-});
-
-test("an abort while the runtime starts ends the call and the command never runs", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const gate = join(fx.dir, "gate");
-    process.env.KO_FAKE_EXEC_GATE = gate;
-    const s = await routed(fx, t);
-    const controller = new AbortController();
-    const running = run(s, "bash", { command: "echo ran" }, controller.signal);
-    await pollUntil(() => fx.execLog().length === 1, 5000, "the context read to reach the runtime");
-    controller.abort();
-    await assert.rejects(running, /aborted/);
-    writeFileSync(gate, "");
-    assert.equal(text(await run(s, "bash", { command: "echo after" })).trim(), "after");
-    assert.ok(!JSON.stringify(fx.execLog()).includes("echo ran"), "the aborted command reached the runtime");
-  } finally {
-    await fx.restore();
-  }
-});
-
-test("a context read that fails with no known cwd is retried by the next call and the next prompt", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    fx.setPanes([selfPane()]);
-    const failed = { paths: [], koa: "host", state: { type: "failed", message: "the image is gone" } };
-    const s = await routed(fx, t, { runtimes: { dev: failed }, cwd: "/elsewhere" });
-    await pollUntil(() => s.notifications.length === 1, 5000, "the failure notice");
-    assert.equal(at(s.notifications, 0).type, "error");
-    await assert.rejects(run(s, "bash", { command: "pwd" }), /the image is gone/);
-    const event: PromptEvent = { systemPromptOptions: { cwd: "/host", promptGuidelines: [], sections: {}, contextFiles: [] } };
-    await s.emit("before_agent_start", event);
-    assert.equal(event.systemPromptOptions.cwd, "/host", "no runtime cwd is known yet");
-    assert.equal(fx.row("pane_1")?.vars?.["koa.runtime"], undefined);
-
-    fx.setRuntimes({ dev: { paths: [], koa: "host" } });
-    await s.emit("before_agent_start", event);
-    assert.equal(event.systemPromptOptions.cwd, realpathSync(process.cwd()));
-    assert.equal(text(await run(s, "bash", { command: "pwd" })).trim(), realpathSync(process.cwd()));
-    assert.deepEqual(fx.row("pane_1")?.vars?.["koa.runtime"], { name: "dev", cwd: realpathSync(process.cwd()) });
-  } finally {
-    await fx.restore();
-  }
-});
-
-test("a host session wraps bash alone, and a routed one registers all seven tools even when it refuses", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const seven = ["bash", "read", "write", "edit", "ls", "find", "grep"];
-    const host = await startSession(fx);
-    assert.deepEqual(seven.filter((name) => host.tools.has(name)), ["bash"]);
-    const refusing = await routed(fx, t, { runtimes: {} });
-    assert.deepEqual(seven.filter((name) => refusing.tools.has(name)), seven);
-    const live = await routed(fx, t);
-    assert.deepEqual(seven.filter((name) => live.tools.has(name)), seven);
-  } finally {
-    await fx.restore();
-  }
-});
-
-test("find and grep use fd and rg when the runtime has them, and read rg's JSON including bytes", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const bin = join(t.root, "bin");
-    mkdirSync(bin);
-    const record = join(t.root, "argv.txt");
-    const script = (body: string) => `#!/bin/sh\nprintf '%s\\n' "$*" >> ${record}\n${body}\n`;
-    const rgJson = [
-      { type: "match", data: { path: { text: join(t.rt, "proj", "x.ts") }, lines: { text: "const a = 1;\n" }, line_number: 3 } },
-      { type: "context", data: { path: { bytes: Buffer.from(join(t.rt, "proj", "sub", "y.ts")).toString("base64") }, lines: { bytes: Buffer.from("next line\n").toString("base64") }, line_number: 4 } },
-    ];
-    writeFileSync(join(bin, "rg"), script(`cat <<'EOF'\n${rgJson.map((event) => JSON.stringify(event)).join("\n")}\nEOF`));
-    writeFileSync(join(bin, "fd"), script(`echo ${join(t.rt, "proj", "found.ts")}`));
-    chmodSync(join(bin, "rg"), 0o755);
-    chmodSync(join(bin, "fd"), 0o755);
-    const s = await routed(fx, t, { runtimes: { dev: dev(t, { env: { PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin` } }) } });
-
-    assert.equal(text(await run(s, "grep", { pattern: "a", glob: "*.ts", ignoreCase: true, context: 1 })), "x.ts:3: const a = 1;\nsub/y.ts-4- next line");
-    assert.equal(text(await run(s, "find", { pattern: "*.ts" })), "found.ts");
-    const seen = readFileSync(record, "utf8");
-    assert.match(seen, /--no-config --json --hidden --color=never --ignore-case --glob \*\.ts --context 1 -- a /);
-    assert.match(seen, /--glob --color=never --hidden --no-require-git --exclude \.git --exclude node_modules --max-results 1001 -- \*\.ts /);
-  } finally {
-    await fx.restore();
-  }
-});
-
-test("a runtime that is missing or runs pi itself refuses every routed tool and ! with a notice, and keeps pi running", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    fx.setPanes([selfPane()]);
-    const cases: Array<[Record<string, Record<string, unknown>>, RegExp]> = [
-      [{}, /no runtime dev in the fake$/],
-      [{ dev: { not_found: "no runtime dev in session_3 or in /config.yaml" } }, /no runtime dev in session_3 or in \/config.yaml$/],
-      [{ dev: dev(t, { koa: "runtime" }) }, /runtime dev runs koa inside it/],
-    ];
-    for (const [runtimes, refusal] of cases) {
-      const s = await routed(fx, t, { runtimes });
-      assert.deepEqual(await s.emit("resources_discover"), [undefined]);
-      assert.equal(s.notifications.length, 1);
-      assert.match(at(s.notifications, 0).message, refusal);
-      assert.equal(at(s.notifications, 0).type, "error");
-      for (const [tool, params] of [["bash", { command: "pwd" }], ["read", { path: "x" }], ["write", { path: "x", content: "y" }], ["edit", { path: "x", edits: [] }], ["ls", {}], ["find", { pattern: "*" }], ["grep", { pattern: "x" }]] as const) {
-        await assert.rejects(run(s, tool, params), refusal, tool);
-      }
-      await assert.rejects(async () => at(s.handlers.get("user_bash") ?? [], 0)({ command: "pwd", cwd: t.hostCwd, excludeFromContext: false }), refusal);
-      assert.match(text(await run(s, "async_bash", { topic: '00000000', command: "true", name: "x" })), refusal);
-      assert.equal(fx.row("pane_1")?.vars?.["koa.runtime"], undefined);
-      assert.equal(fx.execLog().length, 0, "nothing reached the runtime");
-      const event: PromptEvent = { systemPromptOptions: { promptGuidelines: [], sections: {}, contextFiles: [], cwd: "/host" } };
-      await s.emit("before_agent_start", event);
-      assert.ok(!event.systemPromptOptions.promptGuidelines.some((rule) => rule.includes("read the ko skill first")));
-      const { promptGuidelines: _guidelines, sections, ...options } = event.systemPromptOptions;
-      assert.equal(sections.runtime, undefined);
-      assert.deepEqual(options, { contextFiles: [], cwd: "/host" });
-    }
-    assert.equal(fx.apiCalls().filter((call) => call.path.endsWith("/exec")).length, 0);
-  } finally {
-    await fx.restore();
-  }
-});
-
-test("session_start does not wait for the runtime; the first prompt waits for the context read", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    fx.setPanes([selfPane()]);
-    const gate = join(fx.dir, "gate");
-    process.env.KO_FAKE_EXEC_GATE = gate;
-    const s = await routed(fx, t);
-    assert.deepEqual(fx.row("pane_1")?.vars?.["koa.runtime"], { name: "dev", cwd: join(t.rt, "proj") }, "the cwd came from paths: the pane is marked at once");
-    assert.equal(s.notifications.length, 1);
-    const event: PromptEvent = { systemPromptOptions: { cwd: t.hostCwd, promptGuidelines: [], sections: {}, contextFiles: [] } };
-    let prompted = false;
-    const prompt = s.emit("before_agent_start", event).then(() => (prompted = true));
-    await pollUntil(() => fx.execLog().length === 1, 5000, "the context read to reach the runtime");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(prompted, false);
-    writeFileSync(gate, "");
-    await prompt;
-    assert.deepEqual(event.systemPromptOptions.contextFiles.map((file) => file.content), ["outer claude", "inner agents"]);
-  } finally {
-    await fx.restore();
-  }
-});
-
-test("a failed runtime is no refusal: a tool reaches it and gets the start's error", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const s = await routed(fx, t, { runtimes: { dev: dev(t, { state: { type: "failed", message: "the image is gone" } }) } });
-    await assert.rejects(run(s, "bash", { command: "pwd" }), /the image is gone/);
-    assert.deepEqual(s.notifications.map((note) => note.type), ["info", "warning"]);
-    assert.match(at(s.notifications, 1).message, /the image is gone; its context files are not read$/);
-  } finally {
-    await fx.restore();
-  }
-});
-
-test("a routed async_bash is an exec session with a host log, a notice, and cancellation by closing its ko child", async (ctx) => {
-  const output = captureStatusRecords(ctx);
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    fx.setPanes([selfPane()]);
-    const s = await routed(fx, t);
-    assert.deepEqual(fx.row("pane_1")?.vars?.["koa.runtime"], { name: "dev", cwd: join(t.rt, "proj") });
-    assert.equal(fx.row("pane_1")?.vars?.["ko.runtime"], "dev");
-    await run(s, "bash", { command: "true" });
-    const baseline = fx.running();
-    const gate = join(t.rt, "gate");
-    const command = `env; printf 'before\\n'; ${gatedCommand(gate, "", "after\n", 3)}`;
-    const result = await withEnv({ HOST_SECRET: "host-only" }, () => run(s, "async_bash", { topic: '00000000', command, name: "build", stream: true }));
-    const records = () => getRows(fx.posts(`/panes/${process.env.KO_PANE}/status`).at(-1), "records").filter(record => typeof record.id === "string" && record.id.endsWith(`/j/${jobId(result)}`));
-    await pollUntil(() => records()[0]?.state === "working");
-    await pollUntil(() => fx.running() === baseline + 1);
-    await pollUntil(() => getList(at(fx.execLog(), -1).request, "argv")[2] === command);
-    const exec = at(fx.execLog(), -1);
-    assert.equal(exec.runtime, "dev");
-    assert.match(getStr(exec.request, "argv", "0"), /\/(bash|sh)$/);
-    assert.deepEqual(getList(exec.request, "argv").slice(1), ["-lc", command]);
-    assert.equal(exec.request.cwd, join(t.rt, "proj"));
-    assert.equal(exec.request.env, undefined);
-    assert.equal(exec.request.stdin, false);
-    await pollUntil(() => logHas(jobLog(result), "before"));
-    assert.match(readFileSync(jobLog(result), "utf8"), /KO_RUNTIME=dev/);
-    assert.doesNotMatch(readFileSync(jobLog(result), "utf8"), /HOST_SECRET|KO_PANE|KO_SOCKET/);
-    const rows = jsonRows(await run(s, "list_async_bash", {}));
-    assert.equal(rows[0].runtime, "dev");
-    assert.equal(rows[0].log, jobLog(result));
-    writeFileSync(gate, "");
-    await pollUntil(() => notices(s).length === 1);
-    assert.match(at(notices(s), 0), /exit 3/);
-    await pollUntil(() => records().length === 0, 5000, "the newest status report removes the ended job");
-    assert.deepEqual(output, []);
-    assert.match(at(notices(s), 0), /before\nafter/);
-    await pollUntil(() => fx.running() === baseline);
-    const service = await run(s, "async_bash", { topic: '00000000', command: `printf 'ready\\n'; ${gatedCommand(join(t.rt, "service"))}`, name: "service" });
-    await pollUntil(() => logHas(jobLog(service), "ready"));
-    await run(s, "stop_async_bash", { job: jobId(service) });
-    await pollUntil(() => fx.running() === baseline);
-    assert.equal(notices(s).length, 1, "a stopped job sends no notice");
-    await s.emit("session_shutdown", { reason: "quit" });
-    assert.equal(fx.row("pane_1")?.vars?.["koa.runtime"], undefined);
-    assert.equal(fx.row("pane_1")?.vars?.["ko.runtime"], undefined);
-    assert.equal(fx.row("pane_1")?.vars?.["koa.session"], undefined);
-  } finally { await fx.restore(); }
-});
-
-test("a routed bash moves to one exec-session job by timer and stop closes that exec child", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    const s = await routed(fx, t);
-    await run(s, "bash", { command: "true" });
-    const baseline = fx.running();
-    for (const move of ["timeout"]) {
-      process.env.KO_JOB_MOVE_MS = "50";
-      const ready = join(t.rt, `ready-${move}`);
-      const command = `printf ready > '${ready}'; ${gatedCommand(join(t.rt, `gate-${move}`))}`;
-      const count = fx.execLog().length;
-      const work = run(s, "bash", { command });
-      await pollUntil(() => existsSync(ready));
-      const result = await work;
-      assert.notEqual(result.isError, true);
-      const id = movedId(result);
-      const row = at(jsonRows(await run(s, "list_async_bash", {})), 0);
-      assert.equal(row.job, id);
-      assert.equal(row.runtime, "dev");
-      assert.equal(row.state, "running");
-      assert.equal(fx.execLog().length, count + 1);
-      assert.equal(getList(at(fx.execLog(), -1).request, "argv")[2], command);
-      await run(s, "stop_async_bash", { job: id });
-      await pollUntil(() => fx.running() === baseline);
-    }
-    assert.deepEqual(notices(s), []);
-  } finally { await fx.restore(); }
-});
-
-test("reload during a routed startup moves the eventual child without restoring old hooks", async () => {
-  const fx = makeFixture();
-  try {
-    process.env.KO_JOB_MOVE_MS = "10000";
-    const t = tree(fx);
-    const first = await routed(fx, t);
-    await first.emit("before_agent_start", { systemPromptOptions: { promptGuidelines: [], contextFiles: [], sections: {} } });
-    const startupGate = join(fx.dir, "startup-gate");
-    const jobGate = join(t.rt, "job-gate");
-    process.env.KO_FAKE_EXEC_GATE = startupGate;
-    const count = fx.execLog().length;
-    const abort = new AbortController();
-    const work = run(first, "bash", { command: gatedCommand(jobGate, "running\n", "finished\n") }, abort.signal);
-    await pollUntil(() => fx.execLog().length > count);
-    await first.emit("session_shutdown", { reason: "reload" });
-    abort.abort();
-    delete process.env.KO_FAKE_EXEC_GATE;
-    const second = await startSession(fx, { factory: await freshExtension(), flags: { runtime: "dev" }, ctx: { cwd: t.hostCwd } });
-    writeFileSync(startupGate, "");
-    const id = movedId(await work);
-    const [row] = jsonRows(await run(second, "list_async_bash", {}));
-    assert.equal(row.job, id);
-    assert.equal(row.runtime, "dev");
-    await pollUntil(() => logHas(getStr(row, "log"), "running"));
-    writeFileSync(jobGate, "");
-    await pollUntil(() => notices(second).length === 1);
-    assert.match(at(notices(second), 0), /running\nfinished/);
-    assert.deepEqual(first.messages, []);
-  } finally { await fx.restore(); }
-});
-
-test("new cancels a routed call still probing its shell before it can start a job", { timeout: 5000 }, async () => {
-  const fx = makeFixture();
-  const startupGate = join(fx.dir, "startup-gate");
-  const jobGate = join(fx.dir, "job-gate");
-  try {
-    const t = tree(fx);
-    const first = await routed(fx, t);
-    await first.emit("before_agent_start", { systemPromptOptions: { promptGuidelines: [], contextFiles: [], sections: {} } });
-    process.env.KO_FAKE_EXEC_GATE = startupGate;
-    const count = fx.execLog().length;
-    const work = run(first, "bash", { command: gatedCommand(jobGate, "should-not-start") });
-    const rejected = assert.rejects(work, /aborted/);
-    await pollUntil(() => fx.execLog().length > count);
-    await first.emit("session_shutdown", { reason: "new" });
-    await rejected;
-    writeFileSync(startupGate, "");
-    await pollUntil(() => fx.running() === 0);
-    assert.ok(fx.execLog().every((entry) => !JSON.stringify(entry.request.argv).includes("should-not-start")));
-    assert.deepEqual(jsonRows(await run(first, "list_async_bash", {})), []);
-  } finally {
-    writeFileSync(startupGate, "");
-    writeFileSync(jobGate, "");
-    await fx.restore();
-  }
-});
-
-for (const reason of ["quit", "new", "resume", "fork", "reload"]) {
-  test(`${reason} refuses a routed async_bash start held at its shell probe`, { timeout: 5000 }, async () => {
-    const fx = makeFixture();
-    const factsGate = join(fx.dir, "facts-gate");
-    const jobGate = join(fx.dir, "job-gate");
-    try {
-      const t = tree(fx);
-      const first = await routed(fx, t);
-      await first.emit("before_agent_start", { systemPromptOptions: { promptGuidelines: [], contextFiles: [], sections: {} } });
-      process.env.KO_FAKE_EXEC_GATE = factsGate;
-      const count = fx.execLog().length;
-      const command = gatedCommand(jobGate, `must-not-run-${reason}`);
-      let settled = false;
-      const work = run(first, "async_bash", { topic: '00000000', command, name: "monitor" }).then((result) => { settled = true; return result; });
-      await pollUntil(() => fx.execLog().length > count);
-      await first.emit("session_shutdown", { reason });
-      delete process.env.KO_FAKE_EXEC_GATE;
-      const second = reason === "reload" ? await startSession(fx, { factory: await freshExtension(), flags: { runtime: "dev" }, ctx: { cwd: t.hostCwd } }) : undefined;
-      if (second) {
-        const result = await run(second, "async_bash", { topic: '00000000', command: gatedCommand(jobGate), name: "monitor" });
-        assert.match(text(result), /started job/);
-      }
-      await pollUntil(() => settled, 2000, "the pending start to return its refusal before its probe is released");
-      const result = await work;
-      writeFileSync(factsGate, "");
-      if (second) {
-        const rows = jsonRows(await run(second, "list_async_bash", {}));
-        assert.equal(rows.filter((row) => row.name === "monitor").length, 1, "the old start must not create a second job with the same name");
-        await second.emit("session_shutdown", { reason: "new" });
-      }
-      await pollUntil(() => fx.running() === 0);
-      assert.equal(result.isError, true, "shutdown must refuse a start that has no job yet");
-      assert.match(text(result), new RegExp(`start cancelled.*${reason}`));
-      assert.ok(fx.execLog().every((entry) => !JSON.stringify(entry.request.argv).includes(`must-not-run-${reason}`)));
-    } finally {
-      writeFileSync(factsGate, "");
-      writeFileSync(jobGate, "");
-      await fx.restore();
-    }
-  });
-}
-
-test("list_agents shows the runtime of a row or of a routed agent's koa.runtime, and its runtime cwd; messages name the sender's runtime", async () => {
-  const fx = makeFixture();
-  try {
-    const t = tree(fx);
-    fx.setPanes([
-      selfPane(),
-      agentPane({ pane: "pane_2", session: "s-routed", name: "Routed", cwd: "/host/proj", vars: { "koa.runtime": { name: "dev", cwd: "/work/proj" } } }),
-      { ...agentPane({ pane: "pane_3", session: "s-inside", name: "Inside", cwd: "/work" }), runtime: "inner" },
-      agentPane({ pane: "pane_4", session: "s-host", name: "Host", cwd: "/host" }),
-    ]);
-    const s = await routed(fx, t);
-    const rows = jsonRows(await s.tool("list_agents").execute("c", {}));
-    const by = Object.fromEntries(rows.map((row) => [row.name, row]));
-    assert.deepEqual([by.Routed.runtime, by.Routed.cwd], ["dev", "/work/proj"]);
-    assert.deepEqual([by.Inside.runtime, by.Inside.cwd], ["inner", "/work"]);
-    assert.deepEqual([by.Host.runtime, by.Host.cwd], [undefined, "/host"]);
-
-    await s.tool("message_agent").execute("c", { to: "Host", message: "hello" });
-    assert.deepEqual(at(fx.posts("/panes/pane_4/messages"), 0).data, { runtime: "dev" });
-
-    await s.channel.host.extension?.receive({ kind: "message", text: "hi", relation: "sibling", agent: { name: "Routed", session: "s-routed", pane: "pane_2" }, runtime: "dev" });
-    assert.equal(at(customMessages(s, "ko-message"), 0).message.content, `${senderHeader("Routed", "sibling", "dev")}\nhi`);
-    assert.equal(senderHeader("Routed", "sibling", "dev"), "message from @Routed (another agent in this session, not the user, in runtime dev):");
-  } finally {
-    await fx.restore();
-  }
-});
-
-test("the exec client drives a real ko server with a command-kind runtime the way it drives the fake", async (context) => {
-  const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
-  const bin = join(repo, "build", "ko", "bin");
-  if (!existsSync(join(bin, "ko"))) {
-    if (process.env.KO_TS_TEST_REQUIRED === "1") assert.fail("build/ko/bin/ko is missing: run make build");
-    context.skip("build/ko/bin/ko is missing");
-    return;
-  }
-  const fx = makeFixture();
-  const t = tree(fx);
-  const state = realpathSync(mkdtempSync("/tmp/koa-agent-real-"));
-  writeFileSync(join(state, "config.yaml"), `runtimes:
-  dev:
-    command: {}
-    env:
-      HOME: /var/empty
-    cwd: ${join(t.rt, "fallback")}
-    paths:
-      - host: ${t.host}
-        runtime: ${t.rt}
-`);
-  const server = spawn(join(bin, "ko"), ["server", "--server", state, "--config", join(state, "config.yaml")], {
-    env: { PATH: "/usr/bin:/bin", HOME: state, SHELL: "/bin/sh", KO_RUNTIME_COMMAND_KIND: "1" },
-    stdio: "ignore",
-  });
-  try {
-    await pollUntil(() => spawnSync(join(bin, "ko"), ["api", "/runtimes"], { env: { PATH: "/usr/bin:/bin", KO_STATE_DIR: state } }).status === 0, 10000, "the server to answer a request");
-    const real = { PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`, KO_STATE_DIR: state, KO_SOCKET: join(state, "socket"), KO_PANE: undefined };
-    await withEnv(real, async () => {
-      const s = await startSession(fx, { flags: { runtime: "dev" }, ctx: { cwd: t.hostCwd } });
-      assert.equal(s.notifications.length, 1);
-      assert.equal(text(await run(s, "bash", { command: "pwd; echo \"$KO_RUNTIME\"" })).trim(), `${join(t.rt, "proj")}\ndev`);
-      assert.match(text(await run(s, "bash", { command: "exit 5" })), /exited with code 5/);
-      const job = await run(s, "async_bash", { topic: '00000000', command: "printf real-runtime-job; exit 3", name: "real-job" });
-      assert.match(text(job), /^started job j[a-z0-9]{7}/);
-      await pollUntil(() => notices(s).length === 1, 5000, "the real runtime job notice");
-      assert.match(at(notices(s), 0), /exit 3/);
-      assert.match(at(notices(s), 0), /real-runtime-job/);
-      assert.equal(readFileSync(jobLog(job), "utf8"), "real-runtime-job");
-      assert.match(text(await run(s, "bash", { command: "kill -9 $$" })), /exited with code 137/);
-      const awkward = `it's "a" file.txt`;
-      const big = Array.from({ length: 4000 }, (_, line) => `line ${line} é ${"y".repeat(60)}`).join("\n");
-      await run(s, "write", { path: `a b/${awkward}`, content: big });
-      assert.equal(readFileSync(join(t.rt, "proj", "a b", awkward), "utf8"), big);
-      assert.match(text(await run(s, "read", { path: `${t.hostCwd}/a b/${awkward}`, limit: 2 })), /^line 0 é/);
-      assert.ok(text(await run(s, "ls", { path: "a b" })).includes(awkward));
-      await assert.rejects(run(s, "read", { path: "missing" }), /No such file/);
-    });
-  } finally {
-    spawnSync(join(bin, "ko"), ["kill-server", "--server", state]);
-    await pollUntil(() => server.exitCode !== null || server.signalCode !== null, 5000, "the test server to exit");
-    rmSync(state, { recursive: true, force: true });
-    await fx.restore();
-  }
+test('list_agents names the runtime of a row, and a message names that of its sender', async t => {
+  const s = await routed(t, { dev: place(t).dev }, { panes: [
+    selfPane(),
+    agentPane({ pane: 'pane_2', session: 's-routed', name: 'Routed', cwd: '/host/proj', vars: { 'koa.runtime': { name: 'dev', cwd: '/work/proj' } } }),
+    { ...agentPane({ pane: 'pane_3', session: 's-inside', name: 'Inside', cwd: '/work' }), runtime: 'inner' },
+    agentPane({ pane: 'pane_4', session: 's-host', name: 'Host', cwd: '/host' }),
+  ] });
+  assert.deepEqual(jsonRows(await s.run(s.root, 'list_agents', {})).map(row => [row.name, row.runtime, row.cwd]).sort(), [['Host', undefined, '/host'], ['Inside', 'inner', '/work'], ['Routed', 'dev', '/work/proj']]);
+  await s.run(s.root, 'message_agent', { to: 'Host', message: 'hello' });
+  assert.deepEqual(at(s.fx.posts('/panes/pane_4/messages'), 0).data, { runtime: 'dev' });
+  await s.root.extension?.receive({ kind: 'message', text: 'hi', relation: 'sibling', agent: { name: 'Routed', session: 's-routed', pane: 'pane_2' }, runtime: 'dev' }, 'm1');
+  await s.idle(s.root);
+  const [message] = await s.custom(s.root, 'ko-message');
+  assert.equal(message?.text, `${senderHeader('Routed', 'sibling', 'dev')}\nhi`);
+  assert.equal(get(message?.details, 'inbound', 'runtime'), 'dev');
+  assert.equal(senderHeader('Routed', 'sibling', 'dev'), 'message from @Routed (another agent in this session, not the user, in runtime dev):');
 });

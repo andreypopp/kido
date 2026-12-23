@@ -2,17 +2,27 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPublisher, deriveRecords, agentPath, liveRecords } from "./koa-status.ts";
 import type { Agent } from "./koa-agents.ts";
-import type { BackgroundJob } from "./koa-agent.ts";
+import type { BackgroundJob } from "./koa-jobs.ts";
 import type { Reply } from "./runtime-exec.ts";
 import { stubAgent, at } from "./koa-agent-fixture.ts";
-import { noTopics, stepTopics, TOPIC, topicSnapshot, setWorkTopics } from './koa-topics.ts';
+import { applyTopics, noTopics, topicSnapshot, setWorkTopics, type Topics } from './koa-topics.ts';
+import type { TopicRow } from './koa-contract.ts';
 import { parseTopicId, type TopicId } from './records.ts';
+
+const rows = new WeakMap<Topics, Map<string, TopicRow>>();
+function edit(topics: Topics, id: TopicId, change: Partial<TopicRow>): void {
+  const known = rows.get(topics) ?? new Map<string, TopicRow>();
+  rows.set(topics, known);
+  const row = { ...known.get(id) ?? { id, entry: known.size + 1, archived: false, dropped: false }, ...change };
+  known.set(id, row);
+  applyTopics(topics, { items: [], topics: [row] });
+}
 
 test('only visible topics get sidebar records', () => {
   const topics = noTopics(), root = member(''), child = member('kid', root);
   const empty = parseTopicId('00000000'), held = parseTopicId('00000001'), parent = parseTopicId('00000002');
   assert.ok(empty && held && parent);
-  for (const topic of [empty, held, parent]) stepTopics(topics, { type: 'custom', id: topic, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
+  for (const topic of [empty, held, parent]) edit(topics, topic, {});
   Object.assign(root.view, { topics, topicsState: () => topicSnapshot(topics, new Map([[held, 100]])) });
   Object.assign(root, { extension: { childTopic: () => parent } });
   const topicIds = () => deriveRecords(root, 20).records.filter(record => !record.id.includes('/a/')).map(record => record.id);
@@ -27,7 +37,7 @@ test('the total unread label counts only listed topics and caps their sum', () =
   const topics = noTopics(), root = member('');
   const first = parseTopicId('00000000'), second = parseTopicId('00000001'), unlisted = parseTopicId('00000002');
   assert.ok(first && second && unlisted);
-  for (const topic of [first, second, unlisted]) stepTopics(topics, { type: 'custom', id: topic, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
+  for (const topic of [first, second, unlisted]) edit(topics, topic, {});
   const counts = new Map([[first, 6], [second, 5], [unlisted, 99]]);
   Object.assign(root.view, { topics, unreadCounts: () => counts, topicsState: () => topicSnapshot(topics, new Map([[first, 100], [second, 200]])) });
   assert.equal(liveRecords(root).totalLabel, '11');
@@ -41,7 +51,7 @@ test('the total unread label counts only listed topics and caps their sum', () =
 test('topic records are offered, retain unread labels and have stable child addresses', () => {
   const topics = noTopics(), first = parseTopicId('11111111-1111-4111-8111-111111111111'), second = parseTopicId('22222222-2222-4222-8222-222222222222');
   assert.ok(first && second);
-  for (const [index, topic] of [first, second].entries()) stepTopics(topics, { type: 'custom', id: `entry${index}`, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
+  for (const topic of [first, second]) edit(topics, topic, {});
   const root = member(''), child = member('kid', root);
   Object.assign(root.view, { topics, unreadCounts: () => new Map([[first, 100], [second, 3]]), topicsState: () => topicSnapshot(topics, new Map([[first, 100], [second, 100]])) });
   Object.assign(root, { extension: { childTopic: () => first } });
@@ -66,14 +76,14 @@ test('topic records are offered, retain unread labels and have stable child addr
   assert.ok(longest.length <= 128); assert.equal(longest.split('/').length, 8); assert.ok(longest.split('/').every(segment => segment.length <= 32));
   assert.equal(deriveRecords(root, 2).records.length, 1, 'an oversized whole subtree is skipped before admitting a childless topic');
   assert.deepEqual(deriveRecords(root, 200, 0).records, []);
-  const edit = (change: object) => stepTopics(topics, { type: 'custom', id: 'edit', parentId: null, timestamp: '', customType: TOPIC, data: { topic: first, change } });
-  edit({ type: 'archive', archived: true });
+  const change = (next: Partial<TopicRow>) => edit(topics, first, next);
+  change({ archived: true });
   assert.ok(agentPath(child).startsWith('z/a/')); assert.ok(agentPath(grandchild).startsWith(agentPath(child) + '/a/'));
-  edit({ type: 'archive', archived: false }); assert.ok(agentPath(child).startsWith(prefix + '/a/'));
-  edit({ type: 'merge', into: second }); assert.ok(agentPath(child).startsWith('topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg/a/'));
+  change({ archived: false }); assert.ok(agentPath(child).startsWith(prefix + '/a/'));
+  change({ into: second }); assert.ok(agentPath(child).startsWith('topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg/a/'));
   assert.ok(!deriveRecords(root, 200).records.some(record => record.id === prefix));
   const unsupported = parseTopicId('cccccccccccccccccccccccc'); assert.ok(unsupported);
-  stepTopics(topics, { type: 'custom', id: 'unsupported', parentId: null, timestamp: '', customType: TOPIC, data: { topic: unsupported, change: { type: 'made' } } });
+  edit(topics, unsupported, {});
   Object.assign(root, { extension: { childTopic: () => unsupported } });
   assert.ok(agentPath(child).startsWith('z/a/'));
   assert.ok(!deriveRecords(root, 200).records.some(record => record.id.includes(unsupported)));
@@ -82,7 +92,7 @@ test('topic records are offered, retain unread labels and have stable child addr
 test('topic records follow settled activity while child addresses stay fixed', () => {
   const topics = noTopics(), first = parseTopicId('11111111-1111-4111-8111-111111111111'), second = parseTopicId('22222222-2222-4222-8222-222222222222');
   assert.ok(first && second);
-  for (const [index, topic] of [first, second].entries()) stepTopics(topics, { type: 'custom', id: `entry${index}`, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
+  for (const topic of [first, second]) edit(topics, topic, {});
   const root = member(''), child = member('kid', root);
   let firstAt = 10;
   Object.assign(root.view, { topics, topicsState: () => topicSnapshot(topics, new Map([[first, firstAt], [second, 20]])) });
@@ -93,7 +103,7 @@ test('topic records follow settled activity while child addresses stay fixed', (
   assert.deepEqual(records.map(record => record.id), [secondAddress, agentPath(child), firstAddress, 'z/j/unfiled']);
   firstAt = 30;
   assert.deepEqual(deriveRecords(root, 200).records.map(record => record.id), [firstAddress, secondAddress, agentPath(child), 'z/j/unfiled']);
-  stepTopics(topics, { type: 'custom', id: 'archive', parentId: null, timestamp: '', customType: TOPIC, data: { topic: first, change: { type: 'archive', archived: true } } });
+  edit(topics, first, { archived: true });
   assert.deepEqual(deriveRecords(root, 200).records.map(record => record.id), [secondAddress, agentPath(child), 'z/j/unfiled']);
 });
 
@@ -102,7 +112,7 @@ test('more than64 topics keep their child subtree and obey the byte allowance', 
   const activity = new Map<TopicId, number>();
   for (let index = 0; index < 100; index++) {
     const topic = parseTopicId(index.toString(16).padStart(8, '0')); assert.ok(topic);
-    stepTopics(topics, { type: 'custom', id: `entry${index}`, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
+    edit(topics, topic, {});
     activity.set(topic, 100);
   }
   Object.assign(root.view, { topics, topicsState: () => topicSnapshot(topics, activity) });
@@ -223,13 +233,13 @@ test("capacity refusal refreshes preserved records and inactive mode makes no ca
 });
 
 function member(name: string, parent?: Agent): Agent {
-  const agent = stubAgent({ name, parent, children: [], stopping: false, view: { life: { type: "ready" }, state: { dialogs: [] }, root: { value: "done", message: name } }, host: { browser: false, jobs: { selectable: true, registry: { jobs: new Map<string, BackgroundJob>() } } } });
+  const agent = stubAgent({ name, parent, children: [], stopping: false, view: { life: { type: "ready" }, state: { dialogs: [] }, root: { value: "done", message: name } }, host: { browser: false, jobs: { selectable: true, jobs: new Map<string, BackgroundJob>() } } });
   parent?.children.push(agent);
   return agent;
 }
 
 function job(agent: Agent, id: string, at?: number): void {
-  agent.host.jobs.registry.jobs.set(id, Object.assign(Object.create(null), { id, command: id, state: at === undefined ? { type: "running" } : { type: "ended", at, end: { type: "exit", code: 0 } }, mode: { type: "job", name: id, origin: { type: "async_bash", service: false } } }));
+  Reflect.apply(Map.prototype.set, agent.host.jobs.jobs, [id, Object.assign(Object.create(null), { id, name: id, command: id, service: false, origin: 'async_bash', ...(at === undefined ? {} : { endedAt: at, end: { type: 'exit', code: 0 } }) })]);
 }
 
 function closedTree(ids: string[]): void {

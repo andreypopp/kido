@@ -1,431 +1,521 @@
 import assert from 'node:assert/strict';
-
-
-import { captureFeed } from './koa-feed-fixture.ts';
 import { mkdtempSync } from 'node:fs';
-import { test } from 'node:test';
-import { sessionEntryToContextMessages, SessionManager, type AgentSession, type AgentSessionRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
+import { test, type Mock, type TestContext } from 'node:test';
+import type { JsonValue } from '@earendil-works/chord/json';
+import { fauxAssistantMessage, fauxToolCall, type AssistantMessage } from '@earendil-works/pi-ai';
+import { defineExtension, defineTool, type EntryDraft } from '@earendil-works/pi-durable';
+import { obj } from '@earendil-works/pi-schema';
 import { attachments } from './koa-attach.ts';
-import { createView, type Own } from './koa-view.ts';
-import { allTopics, foldTopics, topicSnapshot, MESSAGE, TOPIC } from './koa-topics.ts';
+import type { BashResultMessage, Input, Session, SessionEvent, Store, StoredEntry, Usage } from './koa-contract.ts';
+import { captureFeed } from './koa-feed-fixture.ts';
 import type { RowFeedRecord } from './koa-records.ts';
+import { gate, prompt, sessionFixture, type FixtureReply } from './koa-session-fixture.ts';
+import { bashDraft, customDraft, messageDraft } from './koa-store.ts';
+import { allTopics, loadTopics, messageTopic, seenAt, topicSnapshot, MESSAGE, TOPIC, type Small } from './koa-topics.ts';
+import { compactionDraft, piDraft, storeFixture } from './koa-transcript-fixture.ts';
+import { createView, type Own, type ViewOptions } from './koa-view.ts';
 import { parseTopicId, parseTopicName } from './records.ts';
 
+const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc');
+assert.ok(A && B && C);
+const edit = (topic: string, change: JsonValue) => customDraft(TOPIC, { topic, change }, 1);
+const made = (topic: string) => edit(topic, { type: 'made' });
+const user = (content: string, timestamp: number, input: Parameters<typeof piDraft>[1] = {}) => piDraft({ role: 'user', content, timestamp }, input);
+const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+const answer = (content: string | AssistantMessage['content'], timestamp: number, stopReason: AssistantMessage['stopReason'] = 'stop'): AssistantMessage =>
+  ({ role: 'assistant', content: typeof content === 'string' ? [{ type: 'text', text: content }] : content, stopReason, api: 'openai-completions', provider: 'test', model: 'test', timestamp, usage });
+const report = (body: string, at: number) => messageDraft({ customType: 'ko-message', content: body, display: true, details: { agent: { name: 'peer', session: 'peer' }, body, inbound: { form: 'steer' } } }, at);
+const joins = (body: string, at: number) => messageDraft({ customType: 'ko-notice', content: body, display: true, details: { topic: B, agent: { name: 'kid' }, body, inbound: { form: 'report', relation: 'child' } } }, at);
+const command = (sendId?: string): BashResultMessage & { id: string } => ({ id: sendId ?? 'command', role: 'bashExecution', command: 'pwd', output: '/work', exitCode: 0, cancelled: false, truncated: false, timestamp: 5, ...(sendId && { sendId }) });
+const settled: SessionEvent = { type: 'agent_settled', aborted: false };
+const cancelled: SessionEvent = { type: 'compaction_end', reason: 'manual', result: undefined, aborted: true, willRetry: false };
+
+// The order of koa-session.ts: an entry comes after the change of its commit, and commit() resolves after both.
+async function fakeSession(t: TestContext, ...drafts: EntryDraft[]) {
+  let writes: Promise<unknown> = Promise.resolve();
+  t.after(() => writes);
+  const store = await storeFixture(t, ...drafts), listeners = new Set<(event: SessionEvent) => void>(), written: StoredEntry[] = [];
+  const emit = (...events: SessionEvent[]) => { for (const event of events) for (const listener of [...listeners]) listener(event); };
+  const deliver = async (...drafts: EntryDraft[]) => {
+    const entries = await store.append(...drafts);
+    for (const entry of entries) emit({ type: 'entry', entry });
+    return entries.map(entry => Number(entry.id));
+  };
+  const write = (...drafts: EntryDraft[]): Promise<number[]> => {
+    const added = store.append(...drafts).then(entries => {
+      written.push(...entries);
+      for (const entry of entries) emit({ type: 'entry', entry });
+      return entries.map(entry => Number(entry.id));
+    });
+    writes = Promise.allSettled([writes, added]);
+    return added;
+  };
+  const live: { working: boolean; queued: Input[]; usage: Mock<Session['usage']> } = { working: false, queued: [], usage: t.mock.fn(async (): Promise<Usage> => ({ tokens: 1, window: 100, cost: 0, total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } })) };
+  const session: Session = Object.assign(Object.create(null), {
+    store, thinking: 'off', levels: ['off'], usage: live.usage,
+    commit: (edits: Parameters<Session['commit']>[0]) => write(...edits.map(({ type, data }) => customDraft(type, data, Date.now()))),
+    append: async (...[customType, data, text = '', display]: Parameters<Session['append']>) => (await write({ kind: 'koa.custom', data: { at: Date.now(), customType, display: display ?? true, details: data }, model: [{ role: 'user', content: text, timestamp: Date.now() }] }))[0],
+    recordCommand: async ({ id: _, topic, sendId, ...message }: Parameters<Session['recordCommand']>[0]) => (await write(bashDraft(message, { topic, sendId })))[0],
+    subscribe(listener: (event: SessionEvent) => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  });
+  Object.defineProperties(session, { working: { get: () => live.working }, queued: { get: () => live.queued } });
+  const end = async (message: AssistantMessage) => {
+    emit({ type: 'message_end', message });
+    const [entry] = await store.append(piDraft(message));
+    emit({ type: 'entry', entry, live: message });
+    return Number(entry.id);
+  };
+  const notices = async () => { await writes; return written.flatMap(entry => entry.type === 'custom_message' ? [{ type: entry.customType, display: entry.display, content: entry.content }] : []); };
+  return { session, store, emit, deliver, end, live, written, notices };
+}
+type Fake = Pick<Awaited<ReturnType<typeof fakeSession>>, 'session'> & { store: Store };
 
 const compose = (own: Own) => ({ ...own, jobs: [], topics: [], merged: [], agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' as const, selection: { type: 'all' as const } } });
-const entriesManager = (entries: SessionEntry[]) => ({ getEntries: () => entries, getBranch: () => entries, getLeafEntry: () => entries.at(-1), getEntry: (id: string) => entries.find(entry => entry.id === id), getEntryCount: () => entries.length });
+function createTestView(t: TestContext, options: Partial<ViewOptions> & { small?: Small } = {}) {
+  const dir = mkdtempSync('/tmp/koa-view-'), warnings: unknown[] = [], statuses: [string, string][] = [];
+  const { small, ...rest } = options;
+  const view = createView({ root: () => ({ small, warning(error) { warnings.push(error); }, namingDeadlineMs: 60000 }), dir, metrics: false, attached: attachments(() => dir), name: 'test', cwd: dir, home: dir, compose: own => ({ ...compose(own), ...view.topicsState() }),
+    status(value, text) { statuses.push([value, text]); }, title() {}, closed: () => false, abortCommand() {}, cancelEditor() {}, shutdown() {}, changed() {}, ...rest });
+  t.after(() => view.close());
+  return { view, warnings, statuses, line: () => statuses.at(-1)?.[1] };
+}
+async function attached(t: TestContext, fake: Fake, options?: Parameters<typeof createTestView>[1]) {
+  const made = createTestView(t, options);
+  await made.view.attach(fake.session);
+  return made;
+}
+type View = ReturnType<typeof createView>;
+const drained = (view: View) => view.ensureTopic(allTopics(view.topics)[0]?.id ?? A);
+const small = () => {
+  const asked: { text: string; signal: AbortSignal; answer(reply: string): void }[] = [], waiting: (() => void)[] = [];
+  const model: Small = { complete: (context, signal) => new Promise(answer => { asked.push({ text: JSON.stringify(context.messages), signal, answer }); waiting.splice(0).forEach(done => { done(); }); }) };
+  return { model, asked, next: async (count: number) => { while (asked.length < count) await new Promise<void>(done => { waiting.push(done); }); return asked[count - 1]; } };
+};
+const unread = (view: View, topic: string) => view.feed.unreadTopics().find(row => row.topic === topic)?.count ?? 0;
+const kinds = (view: View) => view.feed.items().flatMap(item => item.kind === 'retopic' ? [] : [item.kind]);
+async function sameAsNewLoad(view: View, { store }: Fake): Promise<void> {
+  const topics = loadTopics(await store.items(), await store.topics(), store.facts()), read = (of: typeof topics) => ({ snapshot: topicSnapshot(of), all: allTopics(of), seen: allTopics(of).map(row => seenAt(of, row.id)) });
+  assert.deepEqual(read(view.topics), read(topics));
+}
 
-test('posts make named topics, restore archives, move alone and set the root sidebar', t => {
-  const dir = mkdtempSync('/tmp/koa-view-post-'), manager = SessionManager.inMemory(dir);
-  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [], async sendCustomMessage(message: Parameters<AgentSession['sendCustomMessage']>[0]) { manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details); } });
-  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  let line = '', publications = 0;
-  const view = createView({ sessionEntryToContextMessages, root: () => ({ small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }), dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status(_value, text) { line = text; }, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() { publications++; } });
-  t.after(() => view.close()); view.refresh();
-  const result = view.post('first', 'Work', 'Posted first\nMore');
-  assert.match(result, /Posted to new topic .*: Work\./);
+test('posts make named topics, restore archives, move alone and set the root sidebar', async t => {
+  const fake = await fakeSession(t), { view, line } = await attached(t, fake);
+  assert.match(await view.post('first', 'Work', 'Posted first\nMore'), /^Posted to new topic .*: Work\.$/);
   const topic = view.topicsState().topics[0].id;
-  assert.equal(line, 'Posted first');
-  assert.equal(view.feed.items().filter(item => item.kind === 'assistant').length, 1);
-  const output = { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Not a sidebar message' }], stopReason: 'stop' as const, api: 'openai-completions' as const, provider: 'test', model: 'test', timestamp: 3, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
-  view.hooks.onEvent({ type: 'message_end', message: output });
-  assert.equal(line, 'Posted first');
-  assert.match(view.post('second', 'work', 'Posted second'), /Posted to topic/);
-  assert.equal(view.topicsState().topics.length, 1);
-  view.archiveTopic(topic, true);
-  const notices = manager.getBranch().filter(entry => entry.type === 'custom_message');
-  assert.equal(notices.length, 1);
-  assert.ok(notices[0].type === 'custom_message');
-  assert.equal(notices[0].customType, 'koa.topic-notice');
-  assert.equal(notices[0].display, false);
-  assert.equal(notices[0].content, `[topic ${topic}: Work] The user archived this topic. Post into it only when it has new input.`);
-  assert.match(view.post('third', topic, 'Restored'), /restored from the archive/);
+  assert.equal(line(), 'Posted first');
+  await fake.end(answer('Not a sidebar message', 3));
+  assert.equal(line(), 'Posted first');
+  assert.match(await view.post('second', 'work', 'Posted second'), /^Posted to topic/);
+  assert.deepEqual([view.topicsState().topics.length, line()], [1, 'Posted second']);
+  await view.archiveTopic(topic, true);
+  const archive = { type: 'koa.topic-notice', display: false, content: `[topic ${topic}: Work] The user archived this topic. Post into it only when it has new input.` };
+  assert.deepEqual(await fake.notices(), [archive]);
+  assert.match(await view.post('third', topic, 'Restored'), /restored from the archive/);
   assert.equal(view.topicsState().topics[0].archived, false);
-  assert.deepEqual(manager.getBranch().filter(entry => entry.type === 'custom_message'), notices);
-  const before = manager.getBranch().length;
-  assert.throws(() => view.post('bad', 'dddddddd', 'bad'), /Unknown topic/);
-  assert.throws(() => view.post('empty', 'New name', '  '), /empty/i);
-  assert.equal(manager.getBranch().length, before);
-  const other = view.workTopic('Other');
-  const commandTopic = parseTopicId('cccccccc'); assert.ok(commandTopic);
-  view.prepareCommand(commandTopic, 'echo hello');
-  assert.equal(allTopics(view.topics).find(row => row.id === commandTopic)?.name, 'echo hello');
-  assert.deepEqual(manager.getBranch().filter(entry => entry.type === 'custom_message'), notices);
-  const name = parseTopicName('Work'); assert.ok(name);
-  assert.deepEqual(view.nameTopic(other, name), { type: 'changed' });
-  const renamed = manager.getBranch().filter(entry => entry.type === 'custom_message');
-  assert.equal(renamed.length, 2);
-  assert.deepEqual(renamed[1].type === 'custom_message' && { customType: renamed[1].customType, display: renamed[1].display, content: renamed[1].content, details: renamed[1].details }, {
-    customType: 'koa.topic-notice', display: false, content: `[topic ${other}: Work] The user renamed this topic from "Other" to "Work".`, details: undefined,
-  });
-  assert.deepEqual(view.nameTopic(other, name), { type: 'unchanged' });
-  assert.deepEqual(manager.getBranch().filter(entry => entry.type === 'custom_message'), renamed);
-  const unchanged = manager.getBranch().length;
-  assert.throws(() => view.post('ambiguous', 'work', 'No'), error => error instanceof Error && /Ambiguous/.test(error.message) && error.message.includes(topic) && error.message.includes(other));
-  assert.equal(manager.getBranch().length, unchanged);
-  assert.deepEqual(view.moveMessage(view.feed.epoch, 0, other), { type: 'changed' });
-  const moved = manager.getBranch().at(-1);
-  assert.ok(moved?.type === 'custom');
-  assert.deepEqual(moved.data, { type: 'post', call: 'first', at: view.feed.items()[0].at, message: 'Posted first\nMore', topic: other });
-  let clock = Date.now() + 1000; t.mock.method(Date, 'now', () => clock);
-  const started = clock;
-  const streamed = { ...output, timestamp: started, content: [{ type: 'toolCall' as const, id: 'streamed', name: 'post_message', arguments: { message: 'First words', topic } }] };
-  view.feed.message(streamed, 'start');
-  assert.equal(view.feed.items().some(item => item.kind === 'assistant' && item.post?.call === 'streamed'), false);
-  view.hooks.onEvent({ type: 'message_update', message: streamed, assistantMessageEvent: { type: 'toolcall_end', contentIndex: 0, toolCall: streamed.content[0], partial: streamed } });
-  assert.deepEqual(view.feed.items().flatMap(item => item.kind === 'assistant' && item.post?.call === 'streamed' ? [item.blocks] : []), [[{ type: 'text', text: 'First words' }]]);
-  const streamedCall = view.feed.items().flatMap(item => item.kind === 'assistant' ? item.blocks.filter(block => block.type === 'tool' && block.id === 'streamed') : []);
-  assert.equal(streamedCall.length, 1);
-  assert.ok(streamedCall[0].type === 'tool');
-  assert.deepEqual(streamedCall[0].post, { type: 'topic', topic });
-  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
-  streamed.content[0].arguments.message = 'First words and more'; view.feed.message(streamed, 'update');
-  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
-  view.post('streamed', topic, 'First words and more');
-  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
-  clock = started + 1000;
-  view.feed.notify('Owned warning', 'warning', topic);
-  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock);
-  clock += 1000; view.feed.notify('Session warning', 'warning');
-  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock - 1000);
-  const records = captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(records.close);
-  const published = publications;
-  for (const before of [view.feed.items().length, view.feed.items().length - 1]) {
-    const page = view.feed.rowsPage({ type: 'topic', topic }, before);
-    assert.ok(page.change.rows.some(row => row.kind === 'notice'
-      && row.notice.content.type === 'text' && row.notice.content.text === 'Owned warning'));
+  const before = fake.written.length;
+  await assert.rejects(view.post('bad', 'dddddddd', 'bad'), /Unknown topic/);
+  await assert.rejects(view.post('empty', 'New name', '  '), /empty/i);
+  assert.equal(fake.written.length, before);
+  const other = await view.workTopic('Other'), name = parseTopicName('Work'); assert.ok(name);
+  await view.prepareCommand(C, 'echo hello');
+  assert.equal(allTopics(view.topics).find(row => row.id === C)?.name, 'echo hello');
+  const rows = view.feed.items().length;
+  assert.deepEqual(await view.nameTopic(other, name), { type: 'changed' });
+  const rename = { ...archive, content: `[topic ${other}: Work] The user renamed this topic from "Other" to "Work".` };
+  assert.deepEqual(await fake.notices(), [archive, rename]);
+  assert.equal(view.feed.items().length, rows, 'a notice for the agent is not a row');
+  assert.deepEqual(await view.nameTopic(other, name), { type: 'unchanged' });
+  const unchanged = fake.written.length;
+  await assert.rejects(view.post('ambiguous', 'work', 'No'), error => error instanceof Error && /Ambiguous/.test(error.message) && error.message.includes(topic) && error.message.includes(other));
+  assert.equal(fake.written.length, unchanged);
+  assert.deepEqual(await view.moveMessage(view.feed.epoch, 0, other), { type: 'changed' });
+  await sameAsNewLoad(view, fake);
+  assert.deepEqual(await view.mergeTopic(other, topic), { type: 'changed' });
+  assert.deepEqual(await fake.notices(), [archive, rename, { ...archive, content: `[topic ${topic}: Work] The user merged topic "Work" (${other}) into this topic; use this topic for it.` }]);
+  assert.deepEqual(await view.mergeTopic(topic, topic), { type: 'refused', reason: 'same' });
+  assert.deepEqual(await view.moveMessage('old', 0, topic), { type: 'refused', reason: 'stale' });
+  await sameAsNewLoad(view, fake);
+});
+test('two parallel posts to one new name make one topic', async t => {
+  const fake = await fakeSession(t), { view } = await attached(t, fake);
+  const [one, two] = await Promise.all([view.post('one', 'Work', 'First'), view.post('two', ' work', 'Second')]);
+  const [topic, ...others] = view.topicsState().topics;
+  assert.deepEqual(others, []);
+  assert.deepEqual([one, two], [`Posted to new topic ${topic.id}: Work.`, `Posted to topic ${topic.id}: Work.`]);
+  await sameAsNewLoad(view, fake);
+});
+test('a streamed post is a row when its call is complete, and the post keeps its time', async t => {
+  let now = 1000; t.mock.method(Date, 'now', () => now);
+  const fake = await fakeSession(t, made(A), user('Input', 500, { topic: A })), { view } = await attached(t, fake);
+  const call = { type: 'toolCall' as const, id: 'streamed', name: 'post_message', arguments: { message: 'First words', topic: A } }, message = answer([call], 1000, 'toolUse');
+  const posts = () => view.feed.items().filter(item => item.kind === 'assistant' && item.call === 'streamed').length;
+  fake.emit({ type: 'message_start', message });
+  assert.equal(posts(), 0);
+  fake.emit({ type: 'message_update', message, assistantMessageEvent: { type: 'toolcall_end', contentIndex: 0, toolCall: call, partial: message } });
+  assert.equal(posts(), 1);
+  await fake.end(message);
+  now = 2000;
+  await view.post('streamed', A, 'First words');
+  assert.deepEqual([posts(), view.topicsState().topics.map(row => row.at)], [1, [1000]]);
+  await view.annotatePost('streamed', Promise.resolve([{ from: 0, to: 5 }]));
+  await view.annotatePost('unknown', Promise.resolve([{ from: 0, to: 5 }]));
+  await view.annotatePost('streamed', Promise.resolve([]));
+  assert.equal((await fake.store.items()).filter(row => row.kind === 'annotations').length, 1);
+});
+test('a post to a new topic gives the page a list that is not stale', async t => {
+  const before = Array.from({ length: 250 }, (_, index) => user(`Before ${index}`, 1, { topic: A }));
+  const fake = await fakeSession(t, made(A), ...before), { view } = await attached(t, fake);
+  const records = await captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(records.close);
+  fake.emit({ type: 'agent_start' });
+  await fake.deliver(user('Work', 2, { topic: A }));
+  await fake.end(answer([{ type: 'thinking', thinking: 'Some work' }, { type: 'toolCall', id: 'call', name: 'post_message', arguments: { topic: 'New work', message: 'Posted' } }], 3, 'toolUse'));
+  records.drain();
+  await view.post('call', 'New work', 'Posted');
+  const topic = allTopics(view.topics).find(row => row.name === 'New work')?.id;
+  const histories = records.drain().flatMap(record => record.type === 'rows' ? record.scopes.flatMap(({ scope, history }) => scope.type === 'topic' && scope.topic === topic ? [history.type] : []) : []);
+  assert.ok(histories.includes('own'));
+  assert.ok(!histories.includes('stale'));
+});
+test('an old post without text lists its topic at its time, without a row or an unread post', async t => {
+  const fake = await fakeSession(t, customDraft('koa.seen', { type: 'floor', at: 0 }, 1), made(A), customDraft(MESSAGE, { type: 'post', call: 'old', topic: A, at: 10 }, 10));
+  assert.deepEqual((await fake.store.items()).map(({ kind, shown, text }) => ({ kind, shown, text })), [{ kind: 'post', shown: false, text: undefined }]);
+  const { view } = await attached(t, fake);
+  assert.deepEqual(view.topicsState().topics.map(({ id, at }) => [id, at]), [[A, 10]]);
+  assert.deepEqual([kinds(view), unread(view, A)], [[], 0]);
+});
+test('a job of a turn with two topics gets the first at once and the choice of the model later', async t => {
+  const model = small(), fake = await fakeSession(t, made(A), made(B)), { view } = await attached(t, fake, { small: model.model }), assigned = Promise.withResolvers<string>();
+  fake.emit({ type: 'agent_start' });
+  await fake.deliver(user('In A', 1, { topic: A }), joins('In B', 2));
+  const asked = async () => { for (let count = 1; ; count++) { const question = await model.next(count); if (/<command>/.test(question.text)) return question; } };
+  assert.equal(await view.jobTopic('make', topic => { assigned.resolve(topic); }), A);
+  (await asked()).answer('2');
+  assert.equal(await assigned.promise, B);
+});
+test('merge and move keep an unread post unread and a read post read', async t => {
+  const posted = (call: string, topic: string, at: number) => customDraft(MESSAGE, { type: 'post', call, topic, at, message: call }, at);
+  const seen = (topic: string, at: number) => customDraft('koa.seen', { type: 'topics', times: [{ topic, at }] }, 1), floor = customDraft('koa.seen', { type: 'floor', at: 0 }, 1);
+  const load = async (...drafts: EntryDraft[]) => (await attached(t, await fakeSession(t, made(A), made(B), floor, ...drafts))).view;
+  const partly = await load(posted('a', A, 10), posted('b', B, 20), seen(B, 20));
+  await partly.mergeTopic(A, B);
+  assert.equal(seenAt(partly.topics, B), 9);
+  const read = await load(posted('a', A, 30), posted('b', B, 20), seen(A, 30), seen(B, 20));
+  await read.mergeTopic(A, B);
+  assert.equal(seenAt(read.topics, B), 30);
+  const moved = await load(posted('a', A, 30), posted('b', B, 20), seen(A, 30), seen(B, 20));
+  await moved.moveMessage(moved.feed.epoch, 0, B);
+  assert.deepEqual([seenAt(moved.topics, B), unread(moved, B)], [30, 0]);
+});
+test('a page report does not pass the newest post and does not go back', async t => {
+  const fake = await fakeSession(t), { view } = await attached(t, fake);
+  t.mock.method(Date, 'now', () => 100);
+  await view.post('one', 'Work', 'First');
+  const topic = view.topicsState().topics[0].id;
+  assert.equal(unread(view, topic), 1);
+  await view.acceptSeen([{ topic, at: 5000 }]);
+  assert.deepEqual([seenAt(view.topics, topic), unread(view, topic)], [100, 0]);
+  const count = fake.written.length;
+  await view.acceptSeen([{ topic, at: 50 }, { topic: B, at: 50 }]);
+  assert.equal(fake.written.length, count);
+});
+
+for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) test(`first-topic claim ${mode} is equal live and in a new load`, async t => {
+  const fake = await fakeSession(t), { view } = await attached(t, fake);
+  if (mode !== 'no-chat') await view.ensureTopic(A);
+  const owned = mode === 'composer' || mode === 'after-owned';
+  await fake.deliver(user('First message', 1, owned ? { topic: A } : {}));
+  if (mode === 'after-owned') await fake.deliver(user('No chat later', 2));
+  await fake.end(answer('Reply', 3));
+  await drained(view);
+  await sameAsNewLoad(view, fake);
+  const { first, topics } = view.topicsState();
+  assert.equal(topics.some(row => row.name === 'from ko prompt'), mode === 'after-owned');
+  assert.equal(first, owned ? A : topics[0]?.id);
+  if (mode === 'old-made') assert.notEqual(first, A);
+  assert.equal(topics.length, mode === 'after-owned' ? 2 : 1);
+});
+test('a message without a topic goes to the topic that the small model chooses, and to the fallback when it fails', async t => {
+  const model = small(), fake = await fakeSession(t, edit(A, { type: 'made', claimed: 1 }), user('First', 1, { topic: A }), made(B), edit(B, { type: 'name', name: 'Other work', by: 'user' }), user('Second', 2, { topic: B })), { view, warnings } = await attached(t, fake, { small: model.model });
+  const [chosen] = await fake.deliver(user('For the other work', 3)), first = await model.next(1);
+  assert.match(first.text, /For the other work/);
+  first.answer('1');
+  const [failed] = await fake.deliver(user('Unclear', 4)), second = await model.next(2);
+  assert.equal(messageTopic(view.topics, chosen), B, 'the newest topic is the first candidate');
+  const done = Promise.withResolvers<void>(), stop = fake.store.follow(() => { done.resolve(); });
+  second.answer('99');
+  await done.promise; stop(); await drained(view);
+  assert.equal(warnings.length, 1);
+  assert.equal(allTopics(view.topics).find(row => row.id === messageTopic(view.topics, failed))?.name, 'from ko prompt');
+  await sameAsNewLoad(view, fake);
+});
+test('a detach during a classification ends it without a write, and the next session has no part of it', async t => {
+  const model = small(), first = await fakeSession(t, edit(A, { type: 'made', claimed: 1 }), user('First', 1, { topic: A })), { view, warnings } = await attached(t, first, { small: model.model });
+  await first.deliver(report('From a peer', 3));
+  const question = await model.next(1);
+  view.detach();
+  assert.equal(question.signal.aborted, true);
+  assert.deepEqual([view.feed.items().length, view.topicsState().topics, view.state.sessionId], [0, [], 'session']);
+  const second = await fakeSession(t);
+  await view.attach(second.session);
+  question.answer('1');
+  await view.post('post', 'New', 'In the second');
+  await assert.rejects(Promise.all([view.workTopic('Lost'), Promise.resolve(view.detach())]), /session changed/);
+  assert.deepEqual([first.written, warnings], [[], []]);
+});
+test('a detach or a second attach during a load ends the first silently', async t => {
+  const first = await fakeSession(t, user('In the first', 1)), second = await fakeSession(t, user('In the second', 1)), { view, line } = createTestView(t);
+  const release = first.store.hold(), loading = view.attach(first.session);
+  await view.attach(second.session);
+  release(); await loading;
+  assert.deepEqual([line(), view.life.type], ['In the second', 'ready']);
+  first.emit({ type: 'agent_start' });
+  assert.equal(view.state.turn, undefined);
+  const again = view.attach(first.session);
+  view.detach(); await again;
+  assert.deepEqual([line(), view.feed.items().length], ['', 0]);
+});
+test('entries that arrive during a load are in the view once', async t => {
+  const fake = await fakeSession(t, user('Before', 1)), { view, line } = createTestView(t);
+  const release = fake.store.hold(), loading = view.attach(fake.session);
+  await fake.deliver(user('During', 2));
+  release(); await loading;
+  assert.deepEqual([kinds(view), line()], [['user', 'user'], 'During']);
+  await fake.deliver(user('After', 3));
+  assert.deepEqual([kinds(view), line()], [['user', 'user', 'user'], 'After']);
+});
+test('a change before or after message_end, and one change with two entries, give the rows of a new load', async t => {
+  const fake = await fakeSession(t), { view } = await attached(t, fake), partial = (message: AssistantMessage) => ({ ...message, content: [] });
+  fake.emit({ type: 'agent_start' });
+  const early = answer('Change first', 1), late = answer('Change last', 2);
+  fake.emit({ type: 'message_start', message: partial(early) });
+  const [entry] = await fake.store.append(piDraft(early));
+  assert.deepEqual(kinds(view), ['assistant']);
+  fake.emit({ type: 'message_end', message: early }, { type: 'entry', entry, live: early });
+  fake.emit({ type: 'message_start', message: partial(late) });
+  await fake.end(late);
+  await fake.deliver(user('One', 3), user('Two', 4));
+  assert.deepEqual(kinds(view), ['assistant', 'assistant', 'user', 'user']);
+  assert.equal(view.feed.items().every(item => item.final), true);
+});
+test('a rebuilt index loads again and keeps the turn, also during the first load', async t => {
+  const fake = await fakeSession(t, user('Before', 1)), { view } = createTestView(t), message = answer('Streamed', 2);
+  const release = fake.store.hold(), loading = view.attach(fake.session);
+  fake.emit({ type: 'agent_start' }, { type: 'message_start', message });
+  fake.store.rebuilt();
+  release(); await loading; await drained(view);
+  assert.deepEqual([kinds(view), !!view.state.turn, view.root.value], [['user', 'assistant'], true, 'working']);
+  const { epoch } = view.feed;
+  fake.store.rebuilt(); await drained(view);
+  assert.notEqual(view.feed.epoch, epoch);
+  assert.deepEqual([kinds(view), !!view.state.turn], [['user', 'assistant'], true]);
+  await fake.end(message);
+  assert.deepEqual(kinds(view), ['user', 'assistant']);
+});
+test('only a run that works at the attach has a turn from its last input', async t => {
+  for (const working of [true, false]) {
+    const fake = await fakeSession(t, user('Old', 100), piDraft(answer('Done', 200)), user('Without an answer', 300));
+    fake.live.working = working;
+    const { view } = await attached(t, fake);
+    fake.emit({ type: 'agent_start' });
+    assert.deepEqual([view.state.turn?.from, view.state.turn?.since === 300], working ? [2, true] : [3, false]);
+    fake.emit(settled, { type: 'agent_start' });
+    assert.notEqual(view.state.turn?.since, 300);
   }
-  assert.equal(publications, published);
-  view.feed.rebuild(manager.getBranch(), 'session');
-  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock - 1000);
-  view.feed.rebuild(manager.getBranch(), 'other-session');
-  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
-  assert.deepEqual(view.mergeTopic(other, topic), { type: 'changed' });
-  const merged = manager.getBranch().filter(entry => entry.type === 'custom_message');
-  assert.equal(merged.length, 3);
-  assert.deepEqual(merged[2].type === 'custom_message' && { customType: merged[2].customType, display: merged[2].display, content: merged[2].content, details: merged[2].details }, {
-    customType: 'koa.topic-notice', display: false, content: `[topic ${topic}: Work] The user merged topic "Work" (${other}) into this topic; use this topic for it.`, details: undefined,
-  });
-  assert.deepEqual(view.mergeTopic(topic, topic), { type: 'refused', reason: 'same' });
-  assert.deepEqual(manager.getBranch().filter(entry => entry.type === 'custom_message'), merged);
-  view.prepareCommand(other, 'echo merged source');
-  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.name, 'echo merged source');
+});
+test('a reopen in an answer keeps its turn after a reload and has none after a stop', async t => {
+  for (const reason of ['reload', 'stop'] as const) {
+    const cut = gate(fauxAssistantMessage('Cut')), last = gate(fauxAssistantMessage('Last')), first = await sessionFixture(t, { replies: [cut.reply, last.reply] }), { view } = createTestView(t);
+    await view.attach(first.session);
+    await first.session.submit(prompt('First')); await cut.entered;
+    const turn = view.state.turn; assert.ok(turn);
+    view.detach();
+    const next = await first.reopen(reason);
+    await view.attach(next.session);
+    assert.equal(view.state.turn?.from, reason === 'reload' ? turn.from : undefined);
+    if (reason === 'stop') await next.session.submit(prompt('Second'));
+    await last.entered;
+    const { from } = view.state.turn ?? {}, item = from === undefined ? undefined : view.feed.items().slice(from).find(({ kind }) => kind !== 'retopic');
+    assert.deepEqual([item?.kind, view.feed.items().slice(from).filter(({ kind }) => kind === 'user').length], ['user', 1]);
+    last.open(); await next.until(event => event.type === 'agent_settled');
+    assert.equal(view.state.turn, undefined);
+    await drained(view);
+  }
 });
 
-for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) test(`first-topic claim ${mode} is equal live and after rebuild`, t => {
-  const dir = mkdtempSync('/tmp/koa-view-first-'), manager = SessionManager.inMemory(dir);
-  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [] });
-  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages, root: () => ({ small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }), dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
-  t.after(() => view.close()); view.refresh();
-  const A = parseTopicId('aaaaaaaa'); assert.ok(A);
-  if (mode !== 'no-chat') view.ensureTopic(A);
-  const deliver = (text: string, owned: boolean, at: number) => {
-    const message = { role: 'user' as const, content: text, timestamp: at };
-    if (owned) view.prompts.started(view.prompts.add(text, [], undefined, A));
-    view.hooks.onEvent({ type: 'message_start', message });
-    view.hooks.onEvent({ type: 'message_end', message });
-    manager.appendMessage(message);
-    view.hooks.onEvent({ type: 'thinking_level_changed', level: 'off' });
-    if (!owned) assert.equal(view.topicsState().topics.some(row => row.name === 'from ko prompt'), mode === 'after-owned');
+test('the published turn retains its topics beyond the reset window of a new subscriber', async t => {
+  const fake = await fakeSession(t, made(A), made(B), made(C)), { view } = await attached(t, fake, { compose: own => ({ ...compose(own), first: A, topics: [A, B, C].map(id => ({ id, archived: false, colour: 0 })) }) });
+  const active = await captureFeed<RowFeedRecord>({ open: view.feed.openEvents }, JSON.parse); t.after(active.close);
+  const turn = () => { const state = active().findLast(row => row.type === 'state'); assert.ok(state && 'topics' in state); return state.turn?.topics; };
+  fake.emit({ type: 'agent_start' });
+  await fake.deliver(user('Start in A', 1, { topic: A }));
+  await fake.deliver(joins('Work in B', 2));
+  for (let index = 0; index < 101; index++) await view.post(`call-${index}`, C, `Posted ${index}`);
+  assert.deepEqual(turn(), [A, B, C]);
+  fake.emit(settled, { type: 'compaction_start', reason: 'manual' });
+  assert.deepEqual(turn(), []);
+  fake.emit(cancelled, { type: 'agent_start' });
+  await fake.deliver(user('Finish in A', 200, { topic: A }));
+  fake.emit(settled, { type: 'agent_start' });
+  assert.deepEqual(turn(), [], 'a new run does not publish the topic of the previous turn');
+});
+async function pageRows(view: View) {
+  const records = await captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse), reset = records().find(record => record.type === 'reset');
+  records.close();
+  assert.ok(reset); assert.ok(reset.lists.some(({ rows }) => rows.length));
+  return reset.lists.map(({ scope, rows }) => ({ scope, rows: rows.map(row => row.kind) }));
+}
+async function realSession(t: TestContext) {
+  const entered = Promise.withResolvers<void>();
+  const hold = defineExtension({ name: 'test.hold', tools: [defineTool({ name: 'hold', description: 'hold', parameters: obj({}), execute: async (_args, _api, { abortSignal }) => {
+    await new Promise(done => { abortSignal?.addEventListener('abort', done, { once: true }); entered.resolve(); });
+    return { output: [] };
+  } })] });
+  const fake = await sessionFixture(t, { extensions: [hold], settings: { compaction: { keepRecentTokens: 1 } }, replies: [fauxAssistantMessage('One'), fauxAssistantMessage('Two')] }), { session, events, faux } = fake;
+  const made = createTestView(t), { view } = made;
+  await view.attach(session);
+  const run = async (text: string) => { const from = events.length; await session.submit(prompt(text)); return () => fake.until(event => event.type === 'agent_settled', from); };
+  await (await run('First'))(); await (await run('Second'))();
+  const compact = async (reply: FixtureReply, answer = fauxAssistantMessage('the summary')) => {
+    const summary = gate(answer);
+    faux.setResponses([summary.reply, reply]);
+    const done = session.compact();
+    await summary.entered;
+    return { done, open: summary.open };
   };
-  deliver('First message', mode === 'composer' || mode === 'after-owned', 1);
-  if (mode === 'after-owned') deliver('No chat later', false, 2);
-  const reply = { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Reply' }], stopReason: 'stop' as const, api: 'openai-completions' as const, provider: 'test', model: 'test', timestamp: 3, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
-  view.hooks.onEvent({ type: 'message_end', message: reply }); manager.appendMessage(reply);
-  view.hooks.onEvent({ type: 'thinking_level_changed', level: 'off' });
-  assert.deepEqual(view.topicsState(), topicSnapshot(foldTopics(manager.getBranch())));
-  const snapshot = view.topicsState();
-  assert.equal(snapshot.first, mode === 'no-chat' || mode === 'old-made' ? snapshot.topics[0]?.id : A);
-  if (mode === 'old-made') assert.notEqual(snapshot.first, A);
-  assert.equal(snapshot.topics.length, mode === 'after-owned' ? 2 : 1);
+  const equal = async () => {
+    await drained(view);
+    const { view: fresh } = await attached(t, fake), facts = (of: View) => of.feed.items().flatMap(({ stored, kind, topic, final, error, role }) => stored ? [{ kind, topic, final, error, role }] : []);
+    assert.deepEqual(facts(view), facts(fresh));
+    assert.deepEqual(await pageRows(view), await pageRows(fresh));
+    await sameAsNewLoad(view, fake);
+    fresh.detach();
+  };
+  return { ...fake, ...made, run, compact, equal, entered: entered.promise };
+}
+test('a prompt that starts and ends in a manual compaction leaves it running', async t => {
+  const { view, statuses, run, compact, equal } = await realSession(t), compaction = await compact(fauxAssistantMessage('Three'));
+  const turn = view.state.turn; assert.ok(turn);
+  await (await run('Inside'))();
+  assert.deepEqual([view.state.turn, view.state.compaction, statuses.at(-1)], [turn, 'running', ['working', 'Inside']]);
+  compaction.open(); await compaction.done;
+  assert.deepEqual([view.state.turn, view.state.compaction, statuses.at(-1)], [undefined, 'idle', ['done', 'Inside']]);
+  await equal();
 });
-
-test('the append cursor consumes persisted entries without replaying live messages', async t => {
-  const dir = mkdtempSync('/tmp/koa-view-cursor-'), manager = SessionManager.inMemory(dir);
-  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [] });
-  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages, root: () => ({ small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }), dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
-  t.after(() => view.close()); view.refresh();
-  const epoch = view.feed.epoch, branch = t.mock.method(manager, 'getBranch'), entries = t.mock.method(manager, 'getEntries');
-  const message = { role: 'user' as const, content: 'Live', timestamp: 1 };
-  view.hooks.onEvent({ type: 'message_start', message }); view.hooks.onEvent({ type: 'message_end', message }); manager.appendMessage(message);
-  const custom = { role: 'custom' as const, customType: 'test', content: 'Live notice', display: true, timestamp: 2 };
-  manager.appendCustomMessageEntry('test', 'Silent notice', true);
-  manager.appendCustomMessageEntry(custom.customType, custom.content, custom.display);
-  view.hooks.onEvent({ type: 'message_start', message: custom }); view.hooks.onEvent({ type: 'message_end', message: custom });
-  const late = { ...custom, content: 'Late notice', timestamp: 3 };
-  view.hooks.onEvent({ type: 'message_start', message: late }); view.hooks.onEvent({ type: 'message_end', message: late });
-  const lateId = manager.appendCustomMessageEntry(late.customType, late.content, late.display);
-  await Promise.resolve();
-  const saved = manager.getEntry(lateId); assert.ok(saved);
-  assert.equal(view.feed.items().at(-1)?.at, Date.parse(saved.timestamp));
-  manager.appendSessionInfo('Renamed'); view.hooks.onEvent({ type: 'session_info_changed', name: 'Renamed' });
-  view.refresh();
-  const rows = () => view.feed.items().flatMap(item => item.kind === 'retopic' ? [] : [item.kind === 'user' || item.kind === 'notice' ? item.text : item.kind]);
-  assert.deepEqual(rows(), ['Live', 'Silent notice', 'Live notice', 'Late notice']);
-  assert.deepEqual([branch.mock.callCount(), entries.mock.callCount(), view.feed.epoch], [0, 0, epoch]);
-  const rebuilt = manager.getBranch();
-  assert.deepEqual(view.topicsState(), topicSnapshot(foldTopics(rebuilt)));
-  const live = rows(); view.feed.rebuild(rebuilt, 'session');
-  assert.deepEqual(rows(), live);
+test('a prompt that still runs when the compaction ends keeps its turn', async t => {
+  const reply = gate(fauxAssistantMessage('Three')), { view, statuses, run, compact } = await realSession(t), compaction = await compact(reply.reply, fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'bad request' })), end = await run('Inside');
+  await reply.entered;
+  const turn = view.state.turn; assert.ok(turn);
+  compaction.open(); await assert.rejects(compaction.done, /bad request/);
+  assert.deepEqual([view.state.turn, view.state.compaction, statuses.at(-1)?.[0]], [turn, 'idle', 'working']);
+  reply.open(); await end();
+  assert.deepEqual([view.state.turn, statuses.at(-1)?.[0]], [undefined, 'done']);
 });
-
-test('the published turn retains its topics beyond a new subscriber’s reset window', t => {
-  const dir = mkdtempSync('/tmp/koa-view-turn-'), manager = SessionManager.inMemory(dir);
-  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [] });
-  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
-  const view = createView({ sessionEntryToContextMessages, root: () => ({ small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }), dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }),
-    compose: own => ({ ...compose(own), first: A, topics: [A, B, C].map(id => ({ id, archived: false, colour: 0 })) }),
-    status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
-  t.after(() => view.close());
-  for (const topic of [A, B, C]) manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
-  view.refresh();
-  const active = captureFeed<RowFeedRecord>({ open: view.feed.openEvents }, JSON.parse); t.after(active.close);
-  view.hooks.onEvent({ type: 'agent_start' });
-  manager.appendCustomEntry(MESSAGE, { type: 'user', topic: A, at: 1, index: 0 });
-  manager.appendMessage({ role: 'user', content: 'Start in A', timestamp: 1 });
-  manager.appendCustomMessageEntry('ko-notice', 'Work in B', true, { topic: B, agent: { name: 'kid' }, body: 'Work in B', inbound: { form: 'report', relation: 'child' } });
-  view.refresh();
-  for (let index = 0; index < 101; index++) view.post(`call-${index}`, C, `Posted ${index}`);
-  const other = captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(other.close);
-  const late = other.drain(), reset = late.find(row => row.type === 'reset');
-  assert.ok(reset && reset.lists.some(list => list.more));
-  assert.equal(reset.lists.some(list => list.rows.some(row => row.kind === 'user'
-    || row.kind === 'run' && row.parts.some(part => (part.type === 'ref' ? part.ref.seq : part.step.source.seq) === 1))), false);
-  const state = late.find(row => row.type === 'state');
-  assert.ok(state && 'topics' in state);
-  assert.deepEqual(state.turn?.topics, [A, B, C]);
-  const live = active().flatMap(row => row.type === 'state' && 'topics' in row && row.turn ? [row.turn.topics] : []);
-  assert.deepEqual(live.at(-1), [A, B, C]);
-  assert.ok(live.some(topics => topics.length === 2));
-  view.hooks.onEvent({ type: 'agent_settled', aborted: false });
-  view.hooks.onEvent({ type: 'compaction_start', reason: 'manual' });
-  const compacting = active().findLast(row => row.type === 'state');
-  assert.ok(compacting && 'topics' in compacting);
-  assert.deepEqual(compacting.turn?.topics, []);
-  view.hooks.onEvent({ type: 'compaction_end', reason: 'manual', result: undefined, aborted: true, willRetry: false });
-  view.hooks.onEvent({ type: 'agent_start' });
-  const inA = { role: 'user' as const, content: 'Finish in A', timestamp: 200 };
-  view.prompts.started(view.prompts.add(inA.content, [], undefined, A));
-  view.hooks.onEvent({ type: 'message_start', message: inA }); view.hooks.onEvent({ type: 'message_end', message: inA }); manager.appendMessage(inA);
-  view.hooks.onEvent({ type: 'agent_settled', aborted: false });
-  const from = active().length;
-  view.hooks.onEvent({ type: 'agent_start' });
-  const starting = active().slice(from).find(row => row.type === 'state');
-  assert.ok(starting && 'topics' in starting);
-  assert.deepEqual(starting.turn?.topics, [], 'a new run does not publish the previous turn’s topic');
+test('an abort in a tool ends the turn, and a rename after it adds no row', async t => {
+  const { view, session, faux, statuses, run, equal, entered } = await realSession(t);
+  faux.setResponses([fauxAssistantMessage(fauxToolCall('hold', {}), { stopReason: 'toolUse' })]);
+  const end = await run('Work'); await entered;
+  assert.deepEqual(await view.abort('turn'), 'done'); await end();
+  assert.deepEqual([view.state.turn, view.state.aborted, statuses.at(-1)?.[0]], [undefined, true, 'idle']);
+  await equal();
+  const rows = view.feed.items().length, name = parseTopicName('Renamed'), topic = view.topicsState().first; assert.ok(name && topic);
+  const noticed = Promise.withResolvers<void>();
+  session.subscribe(event => { if (event.type === 'entry' && event.entry.type === 'custom_message' && !event.entry.display) noticed.resolve(); });
+  await view.nameTopic(topic, name); await noticed.promise;
+  assert.equal(view.feed.items().length, rows);
+  await equal();
 });
-
-test('settle waiters resolve together on settle and when the session stops', async t => {
-  const dir = mkdtempSync('/tmp/koa-view-');
-  const session: AgentSession = Object.assign(Object.create(null), { getSessionStats: () => ({ totalMessages: 0 }), sessionManager: entriesManager([]) });
-  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('a starting view does not publish'); }, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
-  t.after(() => view.close());
-  const first = view.waitForSettled(), second = view.waitForSettled();
-  view.hooks.onEvent({ type: 'agent_start' });
-  view.hooks.onEvent({ type: 'agent_settled', aborted: false });
-  assert.deepEqual(await Promise.all([first, second]), ['event', 'event']);
-  const stopped = [view.waitForSettled(), view.waitForSettled()];
-  view.newSessionScope();
-  assert.deepEqual(await Promise.all(stopped), ['stopped', 'stopped']);
-  const fresh = view.waitForSettled();
-  view.hooks.onEvent({ type: 'agent_settled', aborted: false });
-  assert.equal(await fresh, 'event');
+test('a saved compaction takes the place of its live row', async t => {
+  const fake = await fakeSession(t, user('Before', 1)), { view } = await attached(t, fake), { epoch } = view.feed;
+  fake.emit({ type: 'compaction_start', reason: 'manual' });
+  assert.deepEqual(kinds(view), ['user', 'command']);
+  await fake.deliver(compactionDraft('saved', 3));
+  fake.emit({ type: 'compaction_end', reason: 'manual', result: { summary: 'saved', tokensBefore: 100, firstKeptEntryId: '1' }, aborted: false, willRetry: false });
+  assert.deepEqual([kinds(view), view.feed.items()[1].at, view.feed.epoch], [['user', 'summary'], 3, epoch]);
 });
-test('unchanged turn and settle share one session stats sample', t => {
-  const dir = mkdtempSync('/tmp/koa-view-stats-'), manager = SessionManager.inMemory(dir);
-  const getSessionStats = t.mock.fn(() => ({ totalMessages: manager.getEntryCount(), contextUsage: { tokens: manager.getEntryCount(), contextWindow: 100, percent: manager.getEntryCount() } }));
-  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionName: 'test', sessionManager: manager, getSessionStats, getAvailableThinkingLevels: () => [] });
-  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
-  t.after(() => view.close());
-  view.refresh();
-  manager.appendMessage({ role: 'user', content: 'next', timestamp: 1 });
-  view.hooks.onEvent({ type: 'turn_end', message: { role: 'user', content: 'next', timestamp: 1 }, toolResults: [] });
-  view.hooks.onEvent({ type: 'agent_settled', aborted: false });
-  assert.equal(getSessionStats.mock.callCount(), 2);
+test('a stored command appends before the state that removes its card', async t => {
+  const fake = await fakeSession(t), { view } = await attached(t, fake);
+  const records = await captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(records.close);
+  const card = (id: string, sendId?: string) => ({ id, command: 'pwd', excludeFromContext: false, started: 4, phase: 'running' as const, output: { text: '', cut: 0 }, ...(sendId && { sendId }) });
+  view.state.bash.push(card('one'), card('two', 'send'), card('three'));
+  records.drain();
+  await fake.session.recordCommand(command('send'));
+  const published = records.drain(), row = published.findIndex(record => record.type === 'rows'), state = published.findIndex(record => record.type === 'state' && record.bash.length === 2);
+  assert.ok(row >= 0 && state > row);
+  assert.deepEqual(view.state.bash.map(card => card.id), ['one', 'three']);
+  await fake.session.recordCommand(command());
+  assert.deepEqual([view.state.bash.map(card => card.id), kinds(view)], [['three'], ['bash', 'bash']]);
+});
+test('the queue has the typed text, its topic and the time when it came', async t => {
+  let now = 100; t.mock.method(Date, 'now', () => now);
+  const fake = await fakeSession(t, made(A), made(B)), { view } = await attached(t, fake), input = (id: string, mode: Input['mode']): Input => ({ id, mode, type: 'user', text: 'Same', modelText: 'Same, for the model', images: [], topic: A, sendId: id });
+  const queue = (...inputs: Input[]) => { fake.live.queued = inputs; fake.emit({ type: 'queue', inputs }); };
+  queue(input('one', 'steer')); now = 200; queue(input('one', 'steer'), input('two', 'followUp'));
+  const row = { text: 'Same', attachments: [], topic: A };
+  assert.deepEqual(view.own().queue, { steering: [{ id: 'one', ...row }], followUp: [{ id: 'two', ...row }] });
+  assert.deepEqual(view.topicsState().topics.map(({ id, at }) => [id, at]), [[A, 200]]);
+  queue(input('one', 'steer'));
+  assert.deepEqual(view.topicsState().topics.map(({ id, at }) => [id, at]), [[A, 100]]);
+  await view.mergeTopic(A, B);
+  assert.equal(view.own().queue.steering[0].topic, B);
+  queue();
+  assert.deepEqual(view.topicsState().topics, []);
+});
+test('an input restores its archived topic and gets a name for a new one', async t => {
+  const model = small(), fake = await fakeSession(t, made(A), edit(A, { type: 'archive', archived: true }));
+  const { view } = await attached(t, fake, { small: model.model });
+  await fake.deliver(user('For the model', 1, { topic: A, text: 'As typed' }));
+  const question = await model.next(1), named = Promise.withResolvers<void>();
+  assert.match(question.text, /As typed/);
+  await drained(view);
+  assert.equal(allTopics(view.topics)[0].archived, false);
+  const stop = fake.store.follow(() => { named.resolve(); });
+  question.answer('A subject'); await named.promise; stop(); await drained(view);
+  assert.equal(allTopics(view.topics)[0].name, 'A subject');
+  await sameAsNewLoad(view, fake);
+});
+test('a session without a name has the default name and no entry for it', async t => {
+  const fake = await fakeSession(t), { view } = await attached(t, fake, { name: undefined });
+  await view.attach(fake.session);
+  assert.deepEqual([view.state.name, fake.written], ['koa', []]);
+  fake.emit({ type: 'session_info_changed', name: 'Renamed' });
+  assert.equal(view.state.name, 'Renamed');
+});
+test('an unchanged context sample does not publish again', async t => {
+  const fake = await fakeSession(t), { view } = await attached(t, fake), message = answer('', 1);
+  const count = fake.live.usage.mock.callCount();
+  fake.emit({ type: 'turn_end', message, toolResults: [] }, settled);
+  assert.equal(fake.live.usage.mock.callCount(), count + 2);
+  await drained(view);
   assert.deepEqual(view.state.context, { tokens: 1, window: 100, percent: 1 });
 });
-
-test('saved compaction adds one summary without resetting the live transcript', t => {
-  const dir = mkdtempSync('/tmp/koa-view-');
-  const entries: SessionEntry[] = [{ type: 'message', id: 'user', parentId: null, timestamp: new Date(1).toISOString(), message: { role: 'user', content: 'before', timestamp: 1 } }];
-  const session: AgentSession = Object.assign(Object.create(null), {
-    getSessionStats: () => ({ totalMessages: 1 }), getAvailableThinkingLevels: () => [], sessionId: 'session', sessionName: 'test',
-    sessionManager: entriesManager(entries),
-  });
-  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages,
-    dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir,
-    agent: () => ({ session, runtime }), compose,
-    status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {},
-  });
-  t.after(() => view.close());
-  view.refresh();
-  const branch = t.mock.method(session.sessionManager, 'getBranch');
-  const records = captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(records.close);
-  const initial = view.feed.items()[0]?.revision;
-  view.hooks.onEvent({ type: 'compaction_start', reason: 'manual' });
-  const running = view.feed.items().at(-1);
-  assert.ok(running?.kind === 'command');
-  const before = { seq: running.seq, revision: running.revision };
-  entries.push({ type: 'compaction', id: 'compact', parentId: 'user', timestamp: new Date(3).toISOString(), summary: 'saved', tokensBefore: 100, firstKeptEntryId: 'user' });
-  view.hooks.onEvent({ type: 'compaction_end', reason: 'manual', result: { summary: 'saved', tokensBefore: 100, firstKeptEntryId: 'user' }, aborted: false, willRetry: false });
-  assert.equal(records().filter(record => record.type === 'reset').length, 1);
-  const compacted = view.feed.items().at(-1);
-  assert.ok(compacted?.kind === 'summary' && compacted.source === 'compaction');
-  assert.equal(compacted.seq, before.seq);
-  assert.equal(compacted.revision, before.revision + 1);
-  assert.equal(compacted.at, 3);
-  assert.equal(view.feed.items()[0]?.revision, initial);
-  view.hooks.onEvent({ type: 'compaction_start', reason: 'manual' });
-  view.state.bash.push({ id: 'bash', command: 'pwd', excludeFromContext: false, started: 4, phase: 'completed', ended: 5, result: { output: { text: dir, cut: 0 }, exit: 0, cancelled: false, truncated: false } });
-  entries.push({ type: 'message', id: 'bash', parentId: 'compact', timestamp: new Date(5).toISOString(), message: { role: 'bashExecution', command: 'pwd', output: dir, exitCode: 0, cancelled: false, truncated: false, timestamp: 5 } });
-  view.hooks.onEvent({ type: 'compaction_end', reason: 'manual', result: undefined, aborted: true, willRetry: false });
-  assert.deepEqual(view.state.bash, []);
-  assert.equal(records().filter(record => record.type === 'reset').length, 1);
-  assert.equal(branch.mock.callCount(), 0);
+test('the session stats count the messages of the session and have its context', async t => {
+  const { view, session, store } = await realSession(t), { userMessages, assistantMessages, toolCalls, toolResults, totalMessages, tokens, contextUsage, sessionFile, sessionId } = await view.sessionStats(), usage = await session.usage();
+  assert.deepEqual([userMessages, assistantMessages, toolCalls, toolResults, totalMessages], [2, 2, 0, 0, 4]);
+  assert.deepEqual([sessionFile, sessionId, tokens], [store.facts().file, store.facts().id, usage.total]);
+  assert.deepEqual([contextUsage?.tokens, contextUsage?.contextWindow], [usage.tokens, usage.window]);
 });
-
-test('a persisted command appends before the state that removes its live card', t => {
-  const dir=mkdtempSync('/tmp/koa-view-'), entries: SessionEntry[]=[];
-  const session: AgentSession=Object.assign(Object.create(null),{sessionId:'session',sessionName:'test',getSessionStats:()=>({totalMessages:entries.length}),getAvailableThinkingLevels:()=>[],sessionManager:entriesManager(entries)});
-  const runtime: AgentSessionRuntime=Object.assign(Object.create(null),{cwd:dir});
-  const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),
-    compose: own => ({ ...own, jobs: [], agents: [], pathEditor: false, view: { type: 'subagent', id: 'child', path: [] } }),
-    status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},changed(){}});
-  t.after(()=>view.close());view.refresh();
-  const records = captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(records.close);
-  records().length = 0;
-  view.state.bash.push({id:'command',command:'pwd',excludeFromContext:false,started:4,phase:'completed',ended:5,result:{output:{text:dir,cut:0},exit:0,cancelled:false,truncated:false}});
-  const finished = view.state.bash[0];
-  view.state.bash[0] = { id: 'command', command: 'pwd', excludeFromContext: false, started: 4, phase: 'running', output: { text: dir, cut: 0 } };
-  entries.push({type:'message',id:'command',parentId:null,timestamp:new Date(5).toISOString(),message:{role:'bashExecution',command:'pwd',output:dir,exitCode:0,cancelled:false,truncated:false,timestamp:5}});
-  const message = { role: 'custom' as const, customType: 'test', content: 'Arrived after bash', display: true, timestamp: 6 };
-  entries.push({type:'custom_message',id:'notice',parentId:'command',timestamp:new Date(6).toISOString(),customType:message.customType,content:message.content,display:true});
-  view.hooks.onEvent({type:'message_start',message}); view.hooks.onEvent({type:'message_end',message});
-  assert.deepEqual(view.feed.items(), [], 'the notice waits behind the persisted command');
-  view.state.bash[0] = finished;
-  view.settleBash();
-  const published = records();
-  const bash = published.findIndex(record => record.type === 'rows' && record.changes.some(change => change.rows.some(row => row.kind === 'bash')));
-  assert.ok(bash >= 0);
-  assert.deepEqual(view.feed.items().map(item=>item.kind),['bash','notice']);
-  const state = published.findLast(record => record.type === 'state');
-  assert.ok(state && published.indexOf(state) > bash);
-  assert.deepEqual(state.bash, []);
-  view.hooks.onEvent({type:'agent_start'});
-  view.state.bash.push({id:'A',command:'pwd',excludeFromContext:false,started:6,phase:'completed',ended:7,result:{output:{text:dir,cut:0},exit:0,cancelled:false,truncated:false}},{id:'B',command:'make',excludeFromContext:false,started:8,phase:'running',output:{text:'running',cut:0}});
-  entries.push({type:'message',id:'A',parentId:'notice',timestamp:new Date(7).toISOString(),message:{role:'bashExecution',command:'pwd',output:dir,exitCode:0,cancelled:false,truncated:false,timestamp:7}});
-  records().length=0;view.hooks.onEvent({type:'agent_settled',aborted:false});
-  const append = records().findIndex(record => record.type === 'rows' && record.changes.some(change => change.rows.some(row => row.kind === 'bash' && row.item === 2)));
-  assert.ok(append>=0,'settling publishes a completed execution while another command runs');
-  assert.deepEqual(view.feed.items().map(item=>item.kind),['bash','notice','bash']);
-  assert.deepEqual(view.state.bash.map(card=>card.id),['B']);
-  assert.ok(records().slice(append + 1).some(record => record.type === 'state' && record.bash.length === 1));
-});
-
-test('root status keeps the latest visible message through work, errors and resume', t => {
-  const dir = mkdtempSync('/tmp/koa-view-');
-  const entries: SessionEntry[] = [];
-  const session: AgentSession = Object.assign(Object.create(null), {
-    getSessionStats: () => ({ totalMessages: entries.length }), getAvailableThinkingLevels: () => [],
-    sessionManager: entriesManager(entries),
-  });
-  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const statuses: [string, string][] = [];
-  const view = createView({ sessionEntryToContextMessages,
-    dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir,
-    agent: () => ({ session, runtime }),
-    compose,
-    status: (value, message) => { statuses.push([value, message]); },
-    title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {},
-  });
-  t.after(() => view.close());
-  const user = (content: string) => {
-    const message = { role: 'user' as const, content, timestamp: entries.length };
-    entries.push({ type: 'message', id: String(entries.length), parentId: entries.at(-1)?.id ?? null, timestamp: new Date().toISOString(), message });
-    view.hooks.onEvent({ type: 'message_end', message });
-  };
-  user('\n## **User** request\nDetails');
-  view.hooks.onEvent({ type: 'agent_start' });
+test('root status keeps the latest visible message through work, errors and a new load', async t => {
+  const fake = await fakeSession(t), { view, statuses } = await attached(t, fake, { root: undefined });
+  await fake.deliver(user('\n## **User** request\nDetails', 1));
+  fake.emit({ type: 'agent_start' }, { type: 'compaction_start', reason: 'manual' });
   assert.deepEqual(statuses.at(-1), ['working', 'User request']);
-  view.hooks.onEvent({ type: 'compaction_start', reason: 'manual' });
-  assert.deepEqual(statuses.at(-1), ['working', 'User request']);
-  view.finishCompaction({ type: 'done' });
-  for (const [stopReason, errorMessage, expected] of [
-    ['toolUse', undefined, ['done', 'User request']],
-    ['stop', undefined, ['done', 'Ready with code']],
-    ['error', '\n **Provider** `failed`\nDetails', ['error', 'Ready with code']],
+  fake.emit(cancelled, settled);
+  for (const [message, expected] of [
+    [answer([{ type: 'toolCall', id: 'call', name: 'read', arguments: {} }], 2, 'toolUse'), ['done', 'User request']],
+    [answer('\n \n## **Ready** with `code`\nMore', 3), ['done', 'Ready with code']],
+    [{ ...answer([], 4, 'error'), errorMessage: '**Provider** failed' }, ['error', 'Ready with code']],
   ] as const) {
-    view.hooks.onEvent({ type: 'agent_start' });
-    view.hooks.onEvent({ type: 'message_end', message: { role: 'assistant', content: stopReason === 'stop' ? [{ type: 'text', text: '\n \n## **Ready** with `code`\nMore' }] : [{ type: 'toolCall', id: 'call', name: 'read', arguments: {} }], stopReason, errorMessage, api: 'anthropic-messages', provider: 'test', model: 'test', timestamp: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } });
-    view.hooks.onEvent({ type: 'agent_settled', aborted: false });
+    fake.emit({ type: 'agent_start' }); await fake.end(message); fake.emit(settled);
     assert.deepEqual(statuses.at(-1), expected);
   }
-  view.hooks.onEvent({ type: 'agent_start' });
-  assert.deepEqual(statuses.at(-1), ['working', 'Ready with code']);
-  view.hooks.onEvent({ type: 'compaction_start', reason: 'manual' });
-  view.finishCompaction({ type: 'failed', message: '**Compaction** `failed`\nDetails' });
+  fake.emit({ type: 'agent_start' }, settled, { type: 'compaction_start', reason: 'manual' }, { type: 'compaction_end', reason: 'manual', result: undefined, aborted: false, willRetry: false, errorMessage: '**Compaction** failed' });
   assert.deepEqual(statuses.at(-1), ['error', 'Ready with code']);
-  user('Next **request**\nMore');
+  await fake.deliver(user('Next **request**\nMore', 5));
+  await fake.deliver(user('/command arguments', 6));
   assert.deepEqual(statuses.at(-1), ['error', 'Next request']);
-  user('/command arguments');
-  assert.deepEqual(statuses.at(-1), ['error', 'Next request']);
-  for (const text of ['/tmp/report.txt', ' \n/tmp/report.txt']) {
-    const message = { role: 'user' as const, content: text, timestamp: 0 };
-    view.prompts.started(view.prompts.add(text, [{ id: 'file', name: 'report.txt', size: 1, path: '/tmp/report.txt', kind: 'file' }]));
-    view.hooks.onEvent({ type: 'message_start', message });
-    view.hooks.onEvent({ type: 'message_end', message });
-    assert.deepEqual(statuses.at(-1), ['error', 'Next request']);
-  }
-  view.resetSession();
-  view.refresh();
+  await view.attach(fake.session);
   assert.deepEqual(statuses.at(-1), ['idle', 'Next request']);
-  const epoch = view.feed.epoch;
-  const items = view.feed.items().slice();
-  const branch = t.mock.method(session.sessionManager, 'getBranch');
-  const all = t.mock.method(session.sessionManager, 'getEntries');
-  view.refresh(); view.hooks.treeNavigated(undefined);
-  assert.deepEqual([branch.mock.callCount(), all.mock.callCount()], [0, 0]);
-  assert.equal(view.feed.epoch, epoch);
-  assert.deepEqual(view.feed.items(), items);
-  assert.deepEqual(statuses.at(-1), ['idle', 'Next request']);
-  const reply = { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'First block' }, { type: 'text' as const, text: 'Last block' }], stopReason: 'stop' as const, api: 'anthropic-messages' as const, provider: 'test', model: 'test', timestamp: 100, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
-  view.hooks.onEvent({type:'message_end', message:reply});
-  entries.push({type:'message', id:'reply', parentId:entries.at(-1)?.id ?? null, timestamp:new Date(100).toISOString(), message:reply});
+  await fake.end(answer([{ type: 'text', text: 'First block' }, { type: 'text', text: 'Last block' }], 7));
+  await view.attach(fake.session);
   assert.deepEqual(statuses.at(-1), ['idle', 'Last block']);
-  view.resetSession(); view.refresh();
-  assert.deepEqual(statuses.at(-1), ['idle', 'Last block']);
-  entries.splice(0, entries.length, { type: 'message', id: 'other', parentId: null, timestamp: new Date().toISOString(), message: { role: 'user', content: 'Other **branch**\nDetails', timestamp: 0 } });
-  view.hooks.treeNavigated(undefined);
-  assert.deepEqual(statuses.at(-1), ['idle', 'Other branch']);
-});
-
-test('sibling navigation matches a fresh load, and the same leaf does not replay', t => {
-  const dir = mkdtempSync('/tmp/koa-view-siblings-'), manager = SessionManager.inMemory(dir);
-  const message = (content: string, timestamp: number) => manager.appendMessage({ role: 'user', content, timestamp });
-  const root = message('Common', 1), left = message('Left', 2);
-  manager.branch(root); const right = message('Right', 3); manager.branch(left);
-  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionManager: manager, getSessionStats: () => ({ totalMessages: manager.getEntryCount() }), getAvailableThinkingLevels: () => [] });
-  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const make = (name: string) => {
-    const path = `${dir}/${name}`;
-    return createView({ sessionEntryToContextMessages, root: () => ({ small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }), dir: path, metrics: false, attached: attachments(path), name, cwd: dir, home: dir, agent: () => ({ session, runtime }), compose, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, changed() {} });
-  };
-  const live = make('live'), fresh = make('fresh');
-  t.after(() => { live.close(); fresh.close(); });
-  live.refresh(); const epoch = live.feed.epoch;
-  manager.branch(right); live.hooks.treeNavigated(undefined); fresh.refresh();
-  const text = (view: typeof live) => view.feed.items().flatMap(item => item.kind === 'user' ? [item.text] : []);
-  assert.notEqual(live.feed.epoch, epoch);
-  assert.deepEqual(text(live), ['Common', 'Right']);
-  assert.deepEqual(text(live), text(fresh));
-  assert.deepEqual(live.topicsState(), fresh.topicsState());
-  const branch = t.mock.method(manager, 'getBranch'), entries = t.mock.method(manager, 'getEntries');
-  const current = live.feed.epoch; live.hooks.treeNavigated(undefined);
-  assert.deepEqual([live.feed.epoch, branch.mock.callCount(), entries.mock.callCount()], [current, 0, 0]);
 });

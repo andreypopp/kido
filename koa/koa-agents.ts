@@ -1,301 +1,182 @@
-import { hostname } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import type { ImageContent } from "@earendil-works/pi-ai";
-import type { AgentSession, AgentSessionRuntime, ExtensionUIContext, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import type { Sdk } from "./koa-sdk.ts";
-import { agentExtension, createJobs, type BackgroundJob, type Jobs, type JobSink } from "./koa-agent.ts";
-import type { AgentView, TopicModels } from "./koa-view.ts";
-import { openInbox, type Inbox } from "./koa-inbox.ts";
-import type { SessionRow, SessionScope } from "./koa-records.ts";
-import type { AgentEnd, JobPlace, InProcessMessage, TopicId } from "./records.ts";
-import type { AgentRow } from "./agents.ts";
-import { errorText, isRecord, contentText } from "./text.ts";
-import { createPublisher, deriveRecords, jobRecord, liveRecords, workTopics } from "./koa-status.ts";
-import { which } from "./koa-child.ts";
+import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
+import { join, resolve } from 'node:path';
+import { scheduler } from 'node:timers/promises';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
+import type { SessionStartEvent } from '@earendil-works/pi-coding-agent';
+import { hook, section, ToolTask, type Extension } from '@earendil-works/pi-durable';
+import type { AttachRun, Bound, CloseReason, Command, Drain, ForkSession, ImportSession, Installed, ListSessions, LoadMcp, LoadPlugins, MovableTree, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, Session, SessionFacts, StartRun, Store } from './koa-contract.ts';
+import { programName, type Sdk } from './koa-sdk.ts';
+import { agentExtension, conversationOf, writeEdge, type AgentPart } from './koa-agent.ts';
+import { createJobs, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
+import { openInbox, type Inbox } from './koa-inbox.ts';
+import { sessionFile } from './koa-store.ts';
+import { activeTools } from './koa-tools.ts';
 import { setWorkTopics, type Small } from './koa-topics.ts';
-import type { CompletionContext } from "./completion-context.ts";
+import type { AgentView, TopicModels } from './koa-view.ts';
+import type { SessionRow, SessionScope } from './koa-records.ts';
+import type { AgentEnd, InProcessMessage, JobPlace, TopicId } from './records.ts';
+import type { AgentRow } from './agents.ts';
+import { createPublisher, deriveRecords, jobRecord, liveRecords, workTopics } from './koa-status.ts';
+import type { CompletionContext } from './completion-context.ts';
+import { which } from './koa-child.ts';
+import { contentText, errorText, isRecord } from './text.ts';
 
-export type Dialogs = Pick<ExtensionUIContext, "select" | "input" | "confirm" | "editor" | "notify" | "setStatus" | "setEditorText">;
-
-function uiContext(sdk: Sdk, dialogs: Dialogs): ExtensionUIContext {
-  const nothing = () => {};
-  return {
-    ...dialogs,
-    onTerminalInput: () => nothing,
-    setWorkingMessage: nothing, setWorkingVisible: nothing, setWorkingIndicator: nothing, setHiddenThinkingLabel: nothing,
-    setWidget: nothing, setFooter: nothing, setHeader: nothing, setTitle: nothing, addAutocompleteProvider: nothing, setEditorComponent: nothing,
-    setToolsExpanded: nothing,
-    pasteToEditor: text => dialogs.setEditorText(text),
-    custom: () => Promise.reject(new Error("custom components are not available in koa")),
-    getEditorText: () => "",
-    getEditorComponent: () => undefined,
-    theme: sdk.theme,
-    getAllThemes: () => [],
-    getTheme: () => undefined,
-    setTheme: () => ({ success: false, error: "Theme switching is not supported in koa" }),
-    getToolsExpanded: () => false,
-  };
-}
+const background = BACKGROUND_CONTEXT;
+type Environment = typeof import('./koa-env.ts');
+export type Kit = {
+  library: Sdk; sandbox: CodemodeSandbox;
+  openStore: OpenStore; listSessions: ListSessions; forkSession: ForkSession; importSession: ImportSession;
+  openSession: OpenSession; resolveTrust: ResolveTrust; loadPlugins: LoadPlugins; loadMcp: LoadMcp;
+  openEnv: Environment['openEnv']; createHostEnv: Environment['createHostEnv']; shellRun: Environment['shellRun']; runtimePrompt: Environment['runtimePrompt'];
+  startRun: StartRun; attachRun: AttachRun; runDir(root: string, session: string, id: string): string;
+};
 
 export type HostFacts = { env: NodeJS.ProcessEnv; cwd: string; pane: string | null; ko: string | null; insideKo: boolean; runtime: string | undefined; place: JobPlace };
 
 export function hostFacts(env: NodeJS.ProcessEnv, cwd: string): HostFacts {
-  const ko = which("ko", env.PATH ?? "", cwd) ?? null;
-  const name = env.SSH_CONNECTION ? hostname() : "";
-  return { env, cwd, pane: env.KO_PANE || null, ko, insideKo: !!env.KO_SOCKET && ko !== null, runtime: env.KO_RUNTIME || undefined, place: name ? { type: "remote", host: name } : process.platform === "darwin" ? { type: "mac" } : { type: "machine" } };
+  const ko = which('ko', env.PATH ?? '', cwd) ?? null;
+  const name = env.SSH_CONNECTION ? hostname() : '';
+  return { env, cwd, pane: env.KO_PANE || null, ko, insideKo: !!env.KO_SOCKET && ko !== null, runtime: env.KO_RUNTIME || undefined, place: name ? { type: 'remote', host: name } : process.platform === 'darwin' ? { type: 'mac' } : { type: 'machine' } };
 }
 
 const MAX_DEPTH = 2;
+const BUSY_MS = 5000, HANDOVER_BUSY_MS = 60_000, FORK_MS = 2000;
+const HANDOVER_STEP_MS = 2500, STOP_STEP_MS = 10_000;
+const CONTEXT_MS = 60_000;
+
+const within = async (ms: number, work: Promise<unknown>): Promise<void> => {
+  const cut = new AbortController();
+  try { await Promise.race([work, scheduler.wait(ms, { signal: cut.signal }).then(() => { throw Error('an agent did not close in time'); })]); }
+  finally { cut.abort(); }
+};
+const goesOn = (reason: CloseReason): boolean => reason === 'reload' || reason === 'lost';
+const ROUTED_TOOLS = ['bash', 'read', 'write', 'edit', 'ls', 'find', 'grep', 'async_bash'];
 
 export type SpawnPlan = {
-  id: string;
-  name: string;
-  cwd: string;
-  model: string;
-  runtime: string | undefined;
-  trusted: string | undefined;
-  mode: { kind: "fresh" } | { kind: "continue"; file: string } | { kind: "copy"; file: string };
+  id: string; name: string; cwd: string; model: string | undefined; runtime: string | undefined; granted: string | undefined; topic: TopicId | undefined;
+  override: boolean;
+  mode: { kind: 'fresh' } | { kind: 'continue'; file: string } | { kind: 'copy'; file: string };
 };
 
-export type Extension = JobSink & {
+export type AgentExtension = JobSink & {
   completionContext(signal: AbortSignal): Promise<CompletionContext>;
-  receive(message: InProcessMessage): Promise<void>;
+  receive(message: InProcessMessage, id: string): Promise<void>;
   scope(maxAgeMs: number, ended?: boolean): Promise<{ ok: boolean; rows: AgentRow[] }>;
   paneScopeLive(): boolean;
-  chatMessage(text: string): void;
-  markWork(child: string): void;
-  childState(child: string): { reported: boolean; text?: string };
+  markWork(child: string): Promise<void>;
+  childState(child: string): { owes: boolean; report: number | undefined; work: number } | undefined;
   childTopic(child: string): TopicId | undefined;
-  receiveReport(child: { session: string; name: string }, text: string, interim: boolean): void;
-  markEnded(child: string, cause: AgentEnd): void;
+  receiveReport(child: { session: string; name: string }, text: string, facts: { interim: boolean; entry: number; work: number }): Promise<void>;
+  markEnded(child: string, cause: AgentEnd): Promise<void>;
 };
 
 export type Agent = {
-  readonly id: string;
-  readonly parent: Agent | undefined;
-  readonly children: Agent[];
-  readonly view: AgentView;
-  readonly host: AgentHost;
-  readonly torn: WeakSet<AgentSession>;
-  name: string;
-  runtime: AgentSessionRuntime | undefined;
-  readonly extension: Extension | undefined;
-  stopping: boolean;
-  unsubscribe: (() => void) | undefined;
-  readonly session: AgentSession;
+  readonly id: string; readonly cwd: string; readonly file: string | undefined; readonly started: number | undefined;
+  readonly parent: Agent | undefined; readonly children: Agent[];
+  readonly view: AgentView; readonly host: AgentHost;
+  readonly extension: AgentExtension | undefined;
+  readonly session: Session | undefined;
+  readonly commands: readonly Command[];
+  readonly userBash: Bound['userBash'] | undefined;
+  name: string; stopping: boolean;
 };
 
-type Relationship = "own" | "peer" | "parent" | "relative";
-type Scoped = { agent: Agent; relationship: Relationship };
-
-export type ResolvedView = { type: "agent"; agent: Agent } | { type: "job"; agent: Agent; job: BackgroundJob };
-
-export type JobsView = {
-  output(job: BackgroundJob): void;
-  changed(job: BackgroundJob): void;
-};
-
-type Records = Pick<ReturnType<typeof createPublisher>, "active" | "changed" | "drain">;
-
-export type Delivery = { type: 'user'; text: string; topic?: string } | { type: 'custom'; message: Parameters<AgentSession['sendCustomMessage']>[0]; mode: 'steer' | 'followUp' };
+export type Relationship = 'own' | 'peer' | 'parent' | 'relative';
+export type Scoped = { agent: Agent; relationship: Relationship };
+export type ResolvedView = { type: 'agent'; agent: Agent } | { type: 'job'; agent: Agent; job: BackgroundJob };
+export type JobsView = { output(job: BackgroundJob): void; changed(job: BackgroundJob): void };
+export type Records = Pick<ReturnType<typeof createPublisher>, 'active' | 'changed' | 'drain'>;
 
 export type AgentHost = {
-  readonly self: Agent;
-  readonly facts: HostFacts;
-  readonly browser: boolean;
-  readonly pathEditor: boolean;
-  readonly skillPath: string;
-  readonly trusted: string | undefined;
-  readonly records: Records;
-  readonly jobs: Jobs;
-  deliver(delivery: Delivery, sent: () => void, outcome?: (result: "accepted" | "refused") => void): void;
-  extension: Extension | undefined;
-  afterModelSelection?: (start: () => void) => void;
+  readonly self: Agent; readonly facts: HostFacts; readonly browser: boolean; readonly pathEditor: boolean;
+  readonly kit: Kit; readonly agentDir: string; readonly sessionDirectory: string | undefined;
+  readonly trusted: boolean;
+  readonly routed: boolean; readonly runtime: { name: string; cwd: string } | undefined; readonly refusal: string | undefined;
+  readonly records: Records; readonly jobs: Jobs;
   exit: (() => void) | undefined;
-  notify(message: string, level?: "info" | "warning" | "error"): void;
+  annotate(markdown: string): Promise<unknown[]> | undefined;
+  notify(message: string, level?: 'info' | 'warning' | 'error'): void;
   panesChanged(): void;
   scope(): Scoped[];
   find(id: string): Agent | undefined;
-  spawn(plan: SpawnPlan): Promise<Agent | { error: string }>;
+  spawn(plan: SpawnPlan, opened: (agent: Agent) => Promise<void>): Promise<Agent | { error: string }>;
   stop(agent: Agent): Promise<void>;
-  stopDescendants(): Promise<void>;
 };
 
-export type Tree = {
-  readonly root: Agent;
-  readonly topicModels: TopicModels;
-  readonly records: Records;
-  all(): Agent[];
-  find(id: string): Agent | undefined;
-  resolveView(id: string): ResolvedView | undefined;
-  changed(): void;
-  retry(agent: Agent): Promise<void>;
-  stop(agent: Agent, cause: AgentEnd): Promise<void>;
-  dispose(): Promise<void>;
-  exit(): void;
-  openInbox(): void;
-  freeze(): () => void;
-  reloadSettings(): void;
-  start(selection: RootStart): Promise<void>;
-  newSession(): Promise<{ cancelled: boolean }>;
-  switchSession(file: string): Promise<{ cancelled: boolean }>;
+export type Tree = MovableTree & {
+  readonly root: Agent; readonly topicModels: TopicModels; readonly records: Records;
+  all(): Agent[]; find(id: string): Agent | undefined; resolveView(id: string): ResolvedView | undefined;
+  problems(): readonly Problem[];
+  changed(): void; retry(agent: Agent): Promise<void>; stop(agent: Agent, cause: AgentEnd): Promise<void>;
+  start(selection: RootStart): Promise<{ continued: string[]; notices: string[] }>;
+  newSession(): Promise<{ cancelled: boolean }>; switchSession(file: string): Promise<{ cancelled: boolean }>;
+  openInbox(): void; exit(): void;
 };
 
-export type RootStart = { type: 'session'; file: string } | { type: 'fork'; file: string; id: string | undefined } | { type: 'continue' } | { type: 'new'; id: string | undefined };
+export type RootStart = { type: 'session'; file: string } | { type: 'fork'; file: string; id?: string } | { type: 'import'; file: string } | { type: 'continue' } | { type: 'new'; id?: string };
 
-type TreeOptions = {
-  sessionDirectory: string | undefined;
-  sdk: Sdk;
+export type TreeOptions = {
+  kit: Kit;
+  sessionDirectory: string | undefined; agentDir: string;
   namingDeadlineMs?: number;
-  name: string | undefined;
-  model: string | undefined;
-  runtime: string | undefined;
-  agentDir: string;
-  browser: boolean;
-  pathEditor: boolean;
-  skillPath: string;
-  jobOutput(job: BackgroundJob): void;
-  jobChanged(agent: Agent, job: BackgroundJob): void;
+  name: string | undefined; model: string | undefined; runtime: string | undefined;
+  browser: boolean; pathEditor: boolean; skillPath: string;
   facts: HostFacts;
+  reloaded: boolean;                                    // by /reload or /restart, not after a crash
   rootView: AgentView;
   makeView(agent: () => Agent, name: string, cwd: string): AgentView;
+  jobOutput(job: BackgroundJob): void;
+  jobChanged(agent: Agent, job: BackgroundJob): void;
+  editors(): string[];
+  commands: { holds(): string[]; settled(): Promise<void>; cancel(agent?: Agent): Promise<void> };
   beforeStop(agent: Agent): void;
   changed(): void;
   shutdown(): void;
-  closeRoot(): "ack" | "refuse";
+  closeRoot(): 'ack' | 'refuse';
 };
 
-async function sessionManagerFor(sdk: Sdk, selection: RootStart, cwd: string, dir: string | undefined): Promise<SessionManager> {
-  const { SessionManager } = sdk.pi;
-  const find = async (arg: string) => {
-    if (arg.includes("/") || arg.endsWith(".jsonl")) return resolve(cwd, arg);
-    const rows = await SessionManager.list(cwd, dir);
-    const row = rows.find(row => row.id === arg) ?? rows.find(row => row.id.startsWith(arg));
-    if (!row) throw Error(`No session found matching '${arg}'`);
-    return row.path;
-  };
-  switch (selection.type) {
-    case 'fork': return SessionManager.forkFrom(await find(selection.file), cwd, dir, selection.id !== undefined ? { id: selection.id } : undefined);
-    case 'session': return SessionManager.open(await find(selection.file), dir, cwd);
-    case 'continue': return SessionManager.continueRecent(cwd, dir);
-    case 'new': {
-      if (selection.id) {
-        const existing = (await SessionManager.list(cwd, dir)).find(row => row.id === selection.id);
-        if (existing) return SessionManager.open(existing.path, dir, cwd);
-      }
-      return SessionManager.create(cwd, dir, selection.id !== undefined ? { id: selection.id } : undefined);
-    }
-  }
+export type SessionDirectories = { agentDir: string; cwd: string; sessionDirectory: string | undefined };
+const allSessions = ({ agentDir, sessionDirectory }: Omit<SessionDirectories, 'cwd'>): string => sessionDirectory ?? join(agentDir, programName, 'sessions');
+
+export async function sessionRows(kit: Pick<Kit, 'listSessions'>, dirs: SessionDirectories, scope: SessionScope, signal: AbortSignal): Promise<SessionRow[]> {
+  const rows = await kit.listSessions(allSessions(dirs), signal);
+  return rows.filter(row => scope === 'all' || resolve(row.cwd) === resolve(dirs.cwd)).sort((a, b) => b.at - a.at)
+    .map(row => ({ path: row.file, id: row.id, cwd: row.cwd, ...(row.name ? { name: row.name } : {}), firstMessage: (row.first.split(/\r?\n/, 1)[0] ?? '').slice(0, 200) || '(no messages)', modified: row.at, messageCount: row.messages }));
 }
 
-export function alive(agent: Agent, owner: AgentSession): boolean {
-  return agent.runtime?.session === owner && !agent.torn.has(owner);
-}
+// `left` of importSession(): "kind: count".
+const notImported = (part: string): string => {
+  const at = part.lastIndexOf(': '), kind = part.slice(0, at), count = Number(part.slice(at + 2)), one = count === 1;
+  return kind === 'missing parent' ? 'the history before a gap in the file'
+    : kind === 'broken line' ? `${count} ${one ? 'line that is' : 'lines that are'} not valid JSON` : `${count} ${one ? 'entry' : 'entries'} of the type ${kind}`;
+};
 
-export function emittingSettled(session: AgentSession): boolean {
-  // pi 1.5.2 agent-session.js:1968 defers a custom message during settled emission and resolves at once.
-  const record: unknown = session;
-  if (!isRecord(record) || typeof record._isEmittingAgentSettled !== 'boolean') throw new Error('pi changed: _isEmittingAgentSettled is not a boolean');
-  return record._isEmittingAgentSettled;
-}
-
-type PiMessage = AgentSession['messages'][number];
-type QueueMode = 'steer' | 'followUp';
-const queueIdentity = Symbol();
-const queuedByPi = new WeakSet<PiMessage>();
-export const wasQueued = (message: PiMessage) => queuedByPi.has(message);
-type QueueOptions = { streamingBehavior?: QueueMode; [queueIdentity]?: (message: PiMessage) => void };
-
-function piQueue(session: AgentSession, mode: QueueMode): readonly PiMessage[] {
-  const agent: object = session.agent;
-  const key = mode === 'steer' ? 'steeringQueue' : 'followUpQueue';
-  const queue: unknown = Object.getOwnPropertyDescriptor(agent, key)?.value;
-  if (!isRecord(queue) || !Array.isArray(queue.messages)) throw new Error('pi changed: queue has no messages');
-  return queue.messages;
-}
-
-export function queuedMessages(session: AgentSession): PiMessage[] {
-  return [...piQueue(session, 'steer'), ...piQueue(session, 'followUp')];
-}
-
-export function clearPrompts(session: AgentSession, taken: ReadonlySet<PiMessage>) {
-  if (!taken.size) return;
-  const remaining = (['steer', 'followUp'] as const).map(mode => ({ mode, messages: piQueue(session, mode).filter(message => !taken.has(message)) }));
-  session.clearQueue();
-  for (const { mode, messages } of remaining) {
-    // pi tracks user queue text separately from the agent's message objects.
-    const key = mode === 'steer' ? '_steeringMessages' : '_followUpMessages';
-    const texts: unknown = Object.getOwnPropertyDescriptor(session, key)?.value;
-    if (!Array.isArray(texts)) throw new Error('pi changed: queue has no text list');
-    for (const message of messages) {
-      if (message.role === 'user') texts.push(contentText(message.content, ''));
-      session.agent[mode](message);
-      const restored = piQueue(session, mode).at(-1);
-      if (restored) queuedByPi.add(restored);
-    }
-  }
-}
-
-const patched = new WeakSet<object>();
-function patchQueue(AgentSession: typeof import("@earendil-works/pi-coding-agent").AgentSession) {
-  const prototype = AgentSession.prototype;
-  if (patched.has(prototype)) return;
-  // pi's public steer and followUp methods can queue without calling _queuePrompt.
-  for (const [mode, key] of [['steer', '_queueSteer'], ['followUp', '_queueFollowUp']] as const) {
-    const enqueue: unknown = Object.getOwnPropertyDescriptor(prototype, key)?.value;
-    if (typeof enqueue !== 'function') throw new Error('pi changed: AgentSession has no ' + key);
-    Object.defineProperty(prototype, key, { value(this: AgentSession, text: string, images?: ImageContent[]) {
-      const before = piQueue(this, mode).at(-1), result = enqueue.call(this, text, images);
-      const message = piQueue(this, mode).at(-1);
-      if (message && message !== before) queuedByPi.add(message);
-      return result;
-    } });
-  }
-  const queuePrompt: unknown = Object.getOwnPropertyDescriptor(prototype, '_queuePrompt')?.value;
-  if (typeof queuePrompt !== 'function') throw new Error('pi changed: AgentSession has no _queuePrompt');
-  // pi inserts the AgentMessage synchronously inside _queuePrompt, before its first await.
-  Object.defineProperty(prototype, '_queuePrompt', { value(this: AgentSession, text: string, images: ImageContent[] | undefined, options: QueueOptions) {
-    const mode = options.streamingBehavior, bind = options[queueIdentity];
-    const before = mode && bind ? piQueue(this, mode).at(-1) : undefined;
-    const result = queuePrompt.call(this, text, images, options);
-    if (mode && bind) {
-      const queued = piQueue(this, mode).at(-1);
-      if (queued && queued !== before) bind(queued);
-    }
-    return result;
-  } });
-  patched.add(prototype);
-}
-
-function childSessionDir(agentDir: string, cwd: string): string {
-  // Copies pi's unexported getDefaultSessionDirPath in core/session-manager.js.
-  return join(agentDir, "ko-subagents", `--${resolve(cwd).replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
-}
-
-export async function listSessions({ pi }: Sdk, cwd: string, dir: string | undefined, scope: SessionScope, signal: AbortSignal): Promise<SessionRow[]> {
-  const rows = await (scope === "current" ? pi.SessionManager.list(cwd, dir, undefined, signal) : pi.SessionManager.listAll(dir, undefined, signal));
-  return rows.map(row => ({ path: row.path, id: row.id, cwd: row.cwd, name: row.name, firstMessage: (row.firstMessage.split(/\r?\n/, 1)[0] ?? "").slice(0, 200), modified: row.modified.getTime(), messageCount: row.messageCount }));
-}
+type Routing = { type: 'host' } | { type: 'runtime'; env: { readonly name: string; readonly cwd: string } } | { type: 'refused'; message: string };
+type Member = Omit<{ -readonly [Key in keyof Agent]: Agent[Key] }, 'parent' | 'children' | 'extension' | 'commands' | 'userBash'> & Pick<Agent, 'extension' | 'commands' | 'userBash'> & {
+  parent: Member | undefined; children: Member[];
+  part: AgentPart; jobs: Jobs; routing: Routing; trusted: boolean; plugins: Plugins | undefined; bound: Bound | undefined; plan: SpawnPlan | undefined; ready: PromiseWithResolvers<void>;
+};
+type Opening = { reason: SessionStartEvent['reason']; model: string | undefined; override: boolean; runtime: string | undefined; granted: string | undefined };
 
 export function createTree(options: TreeOptions): Tree {
-  const { sdk, facts } = options;
-  const { pi } = sdk;
-  patchQueue(pi.AgentSession);
-  const { agentDir } = options;
-  const dir = options.sessionDirectory;
-  let records: ReturnType<typeof createPublisher>;
-  const trustStore = new pi.ProjectTrustStore(agentDir);
-  const trustByCwd = new Map<string, boolean>();
-  const startupSettings: SettingsManager = pi.SettingsManager.create(facts.cwd, agentDir, { projectTrusted: false });
-  const smallModel = (global: unknown): Small | undefined => {
-    const koa = isRecord(global) && isRecord(global.koa) ? global.koa : undefined;
-    const configured: unknown = koa && isRecord(koa.topics) ? koa.topics.model : undefined;
-    const modelName = configured === undefined ? 'openai-codex/gpt-6-luna' : configured;
+  const { kit, facts, agentDir, sessionDirectory } = options, { library } = kit;
+  const notices: string[] = [];
+  const settingsOf = (cwd: string, trusted: boolean) => {
+    const settings = library.settings({ agentDir, cwd, trusted });
+    for (const { scope, error } of settings.drainErrors()) { const line = `settings (${scope}): ${errorText(error)}`; if (!notices.includes(line)) notices.push(line); }
+    return settings;
+  };
+  const smallModel = (): Small | undefined => {
+    const global: unknown = settingsOf(facts.cwd, false).getGlobalSettings(), koa = isRecord(global) && isRecord(global.koa) ? global.koa : undefined;
+    const configured: unknown = koa && isRecord(koa.topics) ? koa.topics.model : undefined, modelName = configured === undefined ? 'openai-codex/gpt-6-luna' : configured;
     if (modelName === 'off') return undefined;
     const parts = typeof modelName === 'string' ? /^([^/]+)\/(.+)$/.exec(modelName) : null;
     return { async complete(context, signal) {
       if (!parts) throw Error(`invalid koa.topics.model: ${JSON.stringify(modelName)}`);
-      const runtime = await sdk.modelRuntime(), model = runtime.getModel(parts[1], parts[2]);
+      const runtime = await library.modelRuntime(), model = runtime.getModel(parts[1], parts[2]);
       if (!model) throw Error(`unknown topic model ${parts[1]}/${parts[2]}`);
       const reply = await runtime.completeSimple(model, context, { reasoning: 'low', maxRetries: 0, signal });
       signal.throwIfAborted();
@@ -304,488 +185,530 @@ export function createTree(options: TreeOptions): Tree {
       return contentText(reply.content);
     } };
   };
-  let small = smallModel(startupSettings.getGlobalSettings());
+  const small = smallModel();
   let topicWarned = false;
-  const reserved = new Map<string, Agent>();
-  const plans = new WeakMap<Agent, SpawnPlan>();
-  let ended = false;
-  let frozen: Promise<void> | undefined;
-  let inbox: Inbox | undefined;
-  let ready: () => void = () => {};
-  const started = new Promise<void>(resolveStarted => { ready = resolveStarted; });
-  const gate = async () => { await started; while (frozen) await frozen; };
+  let ended = false, closing: Promise<void> | undefined, inbox: Inbox | undefined;
+  const stopped = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+  const running = () => { if (ended) throw Error('koa is stopping'); };
+  const untilStopped = async <T>(work: Promise<T>): Promise<T> => { await Promise.race([work, stopped.promise]); running(); return work; };
+  const opening = new Map<string, { name: string; made: Promise<Member | { error: string }> }>(), opened = () => [...opening.values()].map(({ made }) => made);
+  let records: ReturnType<typeof createPublisher>;
 
-  const all = (): Agent[] => {
-    const walk = (agent: Agent): Agent[] => [agent, ...agent.children.flatMap(walk)];
-    return root ? walk(root) : [];
-  };
-  const find = (id: string): Agent | undefined => all().find(agent => agent.runtime !== undefined && !agent.stopping && agent.id === id);
-  const jobOwner = (record: string): Agent | undefined => all().find(agent => agent.host.jobs.owns(record));
-  const depth = (agent: Agent): number => agent.parent ? depth(agent.parent) + 1 : 0;
-  const scopeOf = (self: Agent): Scoped[] => {
+  // ---- the members ----
+
+  const walk = (agent: Member): Member[] => [agent, ...agent.children.flatMap(walk)];
+  const all = (): Member[] => walk(root);
+  const isLive = (agent: Member): boolean => agent.session !== undefined && !agent.stopping;
+  const find = (id: string): Member | undefined => all().find(agent => isLive(agent) && agent.id === id);
+  const depth = (agent: Member): number => agent.parent ? depth(agent.parent) + 1 : 0;
+  const scopeOf = (self: Member): Scoped[] => {
     const rows = new Map<Agent, Relationship>();
-    const live = (agents: Agent[]) => agents.filter(agent => agent.runtime !== undefined && !agent.stopping);
-    for (const child of live(self.children)) rows.set(child, "own");
-    if (self.parent) for (const sibling of live(self.parent.children)) if (sibling !== self) rows.set(sibling, "peer");
+    for (const child of self.children.filter(isLive)) rows.set(child, 'own');
+    if (self.parent) for (const sibling of self.parent.children.filter(isLive)) if (sibling !== self) rows.set(sibling, 'peer');
     let ancestor = self.parent;
     for (let first = true; ancestor; first = false, ancestor = ancestor.parent) {
-      rows.set(ancestor, first ? "parent" : "relative");
-      if (ancestor.parent) for (const sibling of live(ancestor.parent.children)) if (!rows.has(sibling) && sibling !== self) rows.set(sibling, "relative");
+      rows.set(ancestor, first ? 'parent' : 'relative');
+      if (ancestor.parent) for (const sibling of ancestor.parent.children.filter(isLive)) if (!rows.has(sibling) && sibling !== self) rows.set(sibling, 'relative');
     }
     return [...rows].map(([agent, relationship]) => ({ agent, relationship }));
   };
-
-  const byRecord = (id: string) => {
+  const byRecord = (id: string): Member | undefined => {
     const entry = liveRecords(root).children.find(entry => entry.kind === 'agent' && entry.record.id === id);
-    return entry?.kind === 'agent' ? entry.agent : undefined;
+    return entry?.kind === 'agent' ? all().find(agent => agent === entry.agent) : undefined;
   };
   const resolveView = (id: string): ResolvedView | undefined => {
-    if (id === "" || id === root.id) return { type: "agent", agent: root };
+    if (id === '' || id === root.id) return { type: 'agent', agent: root };
     const agent = find(id);
-    if (agent) return { type: "agent", agent };
-    const members = all(), owner = members.find(member => member.host.jobs.registry.jobs.has(id));
-    const canonical = owner?.host.jobs.job(id);
-    if (owner && canonical?.state.type === 'running') return { type: 'job', agent: owner, job: canonical };
-    for (const owner of members) {
-      const job = owner.host.jobs.job(id);
-      if (job?.state.type === 'running') return { type: 'job', agent: owner, job };
+    if (agent) return { type: 'agent', agent };
+    for (const owner of all()) {
+      const job = owner.jobs.job(id);
+      if (job && job.end === undefined) return { type: 'job', agent: owner, job };
     }
     const recorded = byRecord(id);
     if (recorded) return { type: 'agent', agent: recorded };
   };
 
-  class ModelSelectionError extends Error {}
-  const finishModelSelection = new WeakMap<AgentSession, () => Promise<void>>();
-  const create = (agent: Agent, role: { kind: "root" } | { kind: "child"; plan: SpawnPlan }): Parameters<typeof pi.createAgentSessionRuntime>[0] => async ({ cwd, agentDir, sessionManager, sessionStartEvent, projectTrustContext }) => {
-    const modelRuntime = await sdk.modelRuntime();
-    const diagnostics: { type: "info" | "warning" | "error"; message: string }[] = [];
-    const cached = trustByCwd.get(cwd);
-    const needsTrust = pi.hasTrustRequiringProjectResources(cwd);
-    const resolveTrust = cached === undefined && needsTrust;
-    const projectTrusted = resolveTrust ? false : cached ?? trustStore.get(cwd) ?? !needsTrust;
-    const route = role.kind === "root" ? options.runtime : role.plan.runtime;
-    const extensionFactory = { name: "koa", hidden: true, factory: agentExtension(agent.host, pi) };
-    const services = await pi.createAgentSessionServices({
-      cwd, agentDir, modelRuntime,
-      settingsManager: pi.SettingsManager.create(cwd, agentDir, { projectTrusted }),
-      extensionFlagValues: new Map(route ? [["runtime", route]] : []),
-      resourceLoaderReloadOptions: resolveTrust ? {
-        resolveProjectTrust: async ({ extensionsResult }: { extensionsResult: unknown }) => {
-          const trusted = await sdk.resolveProjectTrusted({
-            cwd, trustStore, defaultProjectTrust: startupSettings.getDefaultProjectTrust(), extensionsResult,
-            projectTrustContext: projectTrustContext ?? sdk.createProjectTrustContext({ cwd, mode: "rpc", settingsManager: startupSettings, hasUI: false }),
-            onExtensionError: (message: string) => diagnostics.push({ type: "warning", message }),
-          });
-          trustByCwd.set(cwd, trusted);
-          return trusted;
-        },
-      } : undefined,
-      resourceLoaderOptions: { extensionFactories: [...sdk.builtInExtensions, extensionFactory] },
-    });
-    const { settingsManager, resourceLoader } = services;
-    diagnostics.push(...services.diagnostics, ...resourceLoader.getExtensions().errors.map(({ path, error }) => ({ type: "error" as const, message: `Failed to load extension "${path}": ${error}` })));
-    const modelArg = role.kind === "root" ? options.model : role.plan.model;
-    const resolved = modelArg ? pi.resolveCliModel({ cliModel: modelArg, modelRuntime }) : undefined;
-    if (resolved?.warning) diagnostics.push({ type: "warning", message: resolved.warning });
-    const saved = !modelArg || resolved?.error ? sessionManager.buildSessionContext() : undefined;
-    const defaultThinking = settingsManager.getDefaultThinkingLevel() ?? "medium";
-    let resumeThinking: AgentSession['thinkingLevel'] | undefined;
-    if (saved?.messages.length) {
-      resumeThinking = defaultThinking;
-      if (sessionManager.getBranch().some(entry => entry.type === "thinking_level_change")) {
-        switch (saved.thinkingLevel) {
-          case "off": case "minimal": case "low": case "medium": case "high": case "xhigh": case "max":
-            resumeThinking = saved.thinkingLevel;
-        }
-      }
-    }
-    const patterns = role.kind === "root" ? settingsManager.getEnabledModels() : undefined;
-    const scoped = patterns && patterns.length > 0 ? (await pi.resolveModelScopeWithDiagnostics(patterns, modelRuntime, { signal: AbortSignal.timeout(15_000) })).scopedModels : [];
-    const created = await pi.createAgentSessionFromServices({
-      services, sessionManager, sessionStartEvent, model: resolved?.model, thinkingLevel: resolved?.thinkingLevel,
-      scopedModels: scoped.length > 0 ? scoped.map(entry => ({ model: entry.model, thinkingLevel: entry.thinkingLevel })) : undefined,
-    });
-    const { session } = created;
-    if (modelArg && resolved?.error) {
-      finishModelSelection.set(session, async () => {
-        const retry = pi.resolveCliModel({ cliModel: modelArg, modelRuntime });
-        if (!retry.model) throw Error(resolved.error);
-        if (retry.warning) agent.view.hooks.notify(retry.warning, "warning");
-        await session.setModel(retry.model);
-        session.setThinkingLevel(retry.thinkingLevel ?? resumeThinking ?? settingsManager.getModelThinkingLevel(retry.model.provider, retry.model.id) ?? defaultThinking);
-      });
-    } else if (role.kind === "root" && session.model && resolved?.thinkingLevel !== undefined) {
-      session.setThinkingLevel(session.thinkingLevel);
-    } else if (created.modelFallbackMessage && saved?.model) {
-      const { provider, modelId } = saved.model;
-      if (!modelRuntime.getModel(provider, modelId) && (session.model?.provider !== provider || session.model?.id !== modelId)) {
-        finishModelSelection.set(session, async () => {
-          const model = modelRuntime.getModel(provider, modelId);
-          if (!model || !modelRuntime.hasConfiguredAuth(provider)) return;
-          await session.setModel(model);
-          session.setThinkingLevel(resumeThinking ?? defaultThinking);
-        });
-      }
-    }
-    for (const diagnostic of diagnostics) agent.view.hooks.notify(diagnostic.message, diagnostic.type);
-    return { ...created, services, diagnostics };
-  };
+  const makeJobs = (agent: Member, shellRun: Parameters<typeof createJobs>[0]['shellRun'], prefix: () => string | undefined, bash: boolean): Jobs => createJobs({
+    library, root: !agent.parent, bash, env: facts.env, place: facts.place, runtime: agent.routing.type === 'runtime' ? agent.routing.env.name : undefined,
+    startRun: kit.startRun, attachRun: kit.attachRun, runDir: id => kit.runDir(join(agentDir, programName, 'runs'), agent.id, id), shellRun, commandPrefix: prefix, warning: error => agent.view.hooks.notify(errorText(error), 'warning'),
+    sink: () => { const { extension, ready } = agent; return extension && { ...extension, submit: async input => { await ready.promise; return extension.submit(input); } }; }, path: job => jobRecord(agent, job), changed: () => records?.changed(),
+    view: { output: job => options.jobOutput(job), changed: job => options.jobChanged(agent, job) },
+  });
+  const readiness = () => { const ready = Promise.withResolvers<void>(); ready.promise.catch(() => {}); return ready; };
+  const unprepared = () => Promise.reject(new Error('the agent is not started'));
 
-  const replace = async <T extends { cancelled: boolean }>(agent: Agent, kind: "new" | "resume" | "fork", run: () => Promise<T>): Promise<T> => {
-    const before = agent.session;
-    agent.view.hooks.replacing();
-    try {
-      const result = await run();
-      agent.view.hooks.replaced(result.cancelled ? undefined : kind);
-      return result;
-    } catch (error) { agent.view.hooks.replaceFailed(error, agent.torn.has(before)); throw error; }
-  };
-
-  const bind = async (agent: Agent, session: AgentSession) => {
-    const { view } = agent;
-    agent.unsubscribe?.();
-    view.hooks.rebind(session);
-    agent.unsubscribe = session.subscribe(view.hooks.onEvent);
-    const runtime = agent.runtime;
-    if (!runtime) throw new Error("the agent has no runtime");
-    const rootOnly = (what: string) => Promise.reject(new Error(`${what} is not available in a subagent`));
-    const selectModel = finishModelSelection.get(session);
-    finishModelSelection.delete(session);
-    let startTask: (() => void) | undefined;
-    if (selectModel) agent.host.afterModelSelection = start => { startTask = start; };
-    try {
-      await session.bindExtensions({
-        uiContext: uiContext(sdk, view.hooks.ui),
-        mode: "rpc",
-        commandContextActions: {
-          waitForIdle: () => session.agent.waitForIdle(),
-          newSession: opts => agent.parent ? rootOnly("new session") : replace(agent, "new", () => runtime.newSession(opts)),
-          fork: async (entryId, opts) => agent.parent ? rootOnly("fork") : { cancelled: (await replace(agent, "fork", () => runtime.fork(entryId, opts))).cancelled },
-          navigateTree: async (targetId, opts) => {
-            const result = await session.navigateTree(targetId, opts);
-            if (!result.cancelled) view.hooks.treeNavigated(result.editorText);
-            return { cancelled: result.cancelled };
-          },
-          switchSession: (file, opts) => agent.parent ? rootOnly("resume") : replace(agent, "resume", () => runtime.switchSession(file, opts)),
-          reload: async () => { await session.reload(); view.refresh(); tree.reloadSettings(); },
-        },
-        shutdownHandler: () => { setImmediate(() => { if (agent.parent) void stop(agent, "stopped"); else view.hooks.shutdown(); }); },
-        onError: error => view.hooks.notify(`extension ${error.extensionPath}: ${error.event}: ${error.error}`, "error"),
-      });
-      try { await selectModel?.(); }
-      catch (error) {
-        if (!agent.parent) {
-          agent.unsubscribe?.(); agent.unsubscribe = undefined;
-          await runtime.dispose().catch(() => {});
-          agent.runtime = undefined;
-        }
-        throw new ModelSelectionError(errorText(error));
-      }
-      if (!agent.stopping) startTask?.();
-    } finally { delete agent.host.afterModelSelection; }
-  };
-
-  const makeHost = (agent: () => Agent, trusted: string | undefined): AgentHost => {
+  const makeMember = (parent: Member | undefined, plan: SpawnPlan | undefined, view: (agent: () => Agent) => AgentView): Member => {
+    let agent: Member;
     const host: AgentHost = {
-      get self() { return agent(); },
-      facts, browser: options.browser, pathEditor: options.pathEditor, skillPath: options.skillPath, trusted, get records() { return records; }, jobs: createJobs(pi, { env: facts.env, changed: () => records?.changed(), path: job => jobRecord(agent(), job), sink: () => host.extension, place: facts.place, view: {
-        output: job => options.jobOutput(job),
-        changed: job => options.jobChanged(agent(), job),
-      } }), extension: undefined, exit: undefined,
-      deliver(delivery, sent, outcome) {
-        const target = agent();
-        if (!target.runtime) { outcome?.("refused"); return; }
-        const owner = target.session, view = target.view, signal = view.sessionStop;
-        const notify = (error: unknown) => view.hooks.notify(errorText(error), 'error');
-        const send = async (): Promise<'run' | 'none'> => {
-          if (!alive(target, owner) || signal.aborted) return 'none';
-          if (delivery.type === 'user') {
-            sent();
-            const topic = delivery.topic === undefined ? undefined : view.promptTopic(delivery.topic);
-            const entry = topic && view.prompts.add(delivery.text, [], undefined, topic);
-            let result: Awaited<ReturnType<typeof submitPrompt>>;
-            try {
-              result = await submitPrompt(view.hooks.notify, owner, delivery.text, { source: 'extension', expandPromptTemplates: false, ...(owner.isStreaming ? { streamingBehavior: 'followUp' } : {}),
-                ...(entry ? { accepted: disposition => { if (disposition === 'started') view.prompts.started(entry); }, queued: message => { view.prompts.queued(entry, 'followUp', message); view.publish(); } } : {}) });
-            } catch (error) {
-              if (topic) view.dropEmptyTopic(topic);
-              throw error;
-            }
-            if (result === 'handled' && topic) view.dropEmptyTopic(topic);
-            return result === 'handled' ? 'none' : 'run';
-          }
-          if (emittingSettled(owner) && await view.waitForSettled() === 'stopped') return 'none';
-          if (!alive(target, owner) || signal.aborted) return 'none';
-          return new Promise<'run' | 'none'>((resolve, reject) => {
-            let state: 'waiting' | 'accepted' | 'refused' = 'waiting';
-            let unsubscribe = () => {};
-            const finish = (result: 'run' | 'none'): void => {
-              if (state !== 'waiting') return;
-              state = result === 'run' ? 'accepted' : 'refused';
-              unsubscribe();
-              signal.removeEventListener('abort', stopped);
-              resolve(result);
-            };
-            const stopped = () => finish('none');
-            signal.addEventListener('abort', stopped, { once: true });
-            if (!owner.isStreaming) unsubscribe = owner.subscribe(event => {
-              if (event.type === 'message_start' && event.message.role === 'custom' && event.message.details === delivery.message.details && event.message.customType === delivery.message.customType && event.message.content === delivery.message.content) finish('run');
-            });
-            const failed = (error: unknown): void => {
-              if (state !== 'waiting') { if (state === 'accepted') notify(error); return; }
-              state = 'refused';
-              unsubscribe();
-              signal.removeEventListener('abort', stopped);
-              reject(error);
-            };
-            try {
-              sent();
-              void owner.sendCustomMessage(delivery.message, { deliverAs: delivery.mode, triggerTurn: true }).then(() => finish('run'), failed);
-            } catch (error) { failed(error); }
-          });
-        };
-        void send().then(
-          result => { outcome?.(result === 'run' ? 'accepted' : 'refused'); },
-          error => { notify(error); outcome?.('refused'); },
-        );
-      },
-      notify: (message, level = "info") => agent().view.hooks.notify(message, level),
-      panesChanged: () => options.changed(),
-      scope: () => scopeOf(agent()),
-      find,
-      spawn: plan => spawn(agent(), plan),
-      stop: target => stop(target, "stopped"),
-      stopDescendants: () => stopDescendants(agent()),
+      get self() { return agent; }, facts, browser: options.browser, pathEditor: options.pathEditor, kit, agentDir, sessionDirectory,
+      get trusted() { return agent.trusted; }, get routed() { return agent.routing.type !== 'host'; },
+      get runtime() { return agent.routing.type === 'runtime' ? { name: agent.routing.env.name, cwd: agent.routing.env.cwd } : undefined; },
+      get refusal() { return agent.routing.type === 'refused' ? agent.routing.message : undefined; },
+      get records() { return records; }, get jobs() { return agent.jobs; }, exit: undefined,
+      annotate: markdown => agent.bound?.annotate(markdown),
+      notify: (message, level = 'info') => agent.view.hooks.notify(message, level),
+      panesChanged: () => options.changed(), scope: () => scopeOf(agent), find,
+      spawn: (next, opened) => spawn(agent, next, opened), stop: target => stop(target, 'stopped'),
     };
-    return host;
-  };
-
-  const makeAgent = (parent: Agent | undefined, id: string | undefined, name: string, cwd: string, trusted: string | undefined): Agent => {
-    const agent: Agent = {
-      get id() { return agent.runtime?.session.sessionId ?? id ?? ""; },
-      get session() { if (!agent.runtime) throw new Error("the agent is not started"); return agent.runtime.session; },
-      parent, children: [], name, runtime: undefined, get extension() { return agent.host.extension; }, stopping: false, unsubscribe: undefined, torn: new WeakSet(),
-      view: parent ? options.makeView(() => agent, name, cwd) : options.rootView,
-      host: makeHost(() => agent, trusted),
+    const base = {
+      id: plan?.id ?? '', cwd: plan?.cwd ?? facts.cwd, file: undefined, started: undefined, parent, children: [], name: plan?.name ?? '', stopping: false, session: undefined, host,
+      get extension() { return agent.session && agent.part.sink; },
+      get commands() { return agent.session ? [...agent.session.commands, ...(mcp?.value ? [mcp.value.command] : [])] : []; },
+      get userBash() { return agent.session && agent.bound?.userBash; },
+      routing: { type: 'host' as const }, trusted: false, plugins: undefined, bound: undefined, plan, ready: readiness(),
     };
+    agent = Object.create(null, Object.getOwnPropertyDescriptors(base));
+    agent.view = view(() => agent);
+    agent.part = agentExtension(host);
+    agent.jobs = makeJobs(agent, unprepared, () => undefined, false);
     return agent;
   };
 
-  const instantiate = async (agent: Agent, sessionManager: SessionManager, role: Parameters<typeof create>[1]) => {
-    const runtime = await pi.createAgentSessionRuntime(create(agent, role), { cwd: sessionManager.getCwd(), agentDir, sessionManager });
-    if (ended) { await runtime.dispose(); throw Error('koa is stopping'); }
-    agent.runtime = runtime;
-    runtime.setRebindSession(session => bind(agent, session));
-    runtime.setBeforeSessionInvalidate(() => agent.torn.add(runtime.session));
-    return runtime;
+  // ---- one open agent ----
+
+  const trust = new Map<string, Promise<boolean>>(), plugins = new Map<string, Promise<Plugins>>(), loadedPlugins = new Set<Plugins>();
+  const once = <T>(map: Map<string, Promise<T>>, key: string, make: () => Promise<T>): Promise<T> => {
+    const found = map.get(key) ?? make();
+    map.set(key, found);
+    found.catch(() => { if (map.get(key) === found) map.delete(key); });
+    return found;
   };
 
-  const spawn = async (parent: Agent, plan: SpawnPlan): Promise<Agent | { error: string }> => {
-    if (ended || parent.stopping) return { error: "this agent is stopping" };
-    if (depth(parent) + 1 > MAX_DEPTH) return { error: `refusing to spawn at depth ${depth(parent) + 1}: maximum nesting is ${MAX_DEPTH} (root 0, subagent 1, subagent 2)` };
-    if (all().some(agent => agent.id === plan.id) || reserved.has(plan.id)) return { error: `session ${plan.id} is live in this process` };
-    const agent = makeAgent(parent, plan.id, plan.name, plan.cwd, plan.trusted);
-    reserved.set(plan.id, agent);
+  let mcp: { value?: Awaited<ReturnType<LoadMcp>>; loaded: Promise<void>; installed: Installed } | undefined;
+  const loadMcp = (cwd: string, trusted: boolean, own: Plugins): NonNullable<typeof mcp> => {
+    const listeners = new Set<(extension: Extension) => void>(), tell = (extension: Extension) => { for (const listener of [...listeners]) listener(extension); };
+    const server: NonNullable<typeof mcp> = {
+      loaded: kit.loadMcp({ agentDir, cwd, trusted, plugins: own }).then(async value => {
+        if (ended) return value.close();
+        server.value = value;
+        value.onExtension(tell);
+        for (const extension of value.extensions) tell(extension);
+      }).catch(error => { if (!ended) root.view.hooks.notify('MCP: ' + errorText(error), 'error'); }),
+      installed: { get extensions() { return server.value?.extensions ?? []; }, onExtension(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; } },
+    };
+    return server;
+  };
+
+  const openStore = async (file: string, create?: SessionFacts): Promise<Store> => {
+    const from = Date.now(), limit = !options.reloaded ? BUSY_MS : HANDOVER_BUSY_MS;
+    for (let told = false; ;) {
+      const store = await kit.openStore(file, create);
+      if (!('type' in store)) {
+        if (!ended) return store;
+        await store.storage.close(background);
+        throw Error('koa is stopping');
+      }
+      const waited = Date.now() - from;
+      if (ended || waited >= limit) throw Error('This session is open in another koa.');
+      if (!told && waited >= BUSY_MS) { told = true; root.view.hooks.notify('The koa before the reload still uses a session file. Waiting for it.', 'info'); }
+      await scheduler.wait(50);
+    }
+  };
+
+  const chooseModel = async (agent: Member, session: Session, wanted: string): Promise<void> => {
+    const found = library.pi.resolveCliModel({ cliModel: wanted, modelRuntime: session.models });
+    if (!found.model) throw Error(found.error ?? `unknown model ${wanted}`);
+    if (session.model?.provider === found.model.provider && session.model.id === found.model.id) return;
+    if (found.warning) agent.view.hooks.notify(found.warning, 'warning');
+    await session.setModel(found.model);
+    if (found.thinkingLevel) await session.setThinking(found.thinkingLevel);
+  };
+
+  const openAgent = async (agent: Member, store: Store, plan: Opening): Promise<Session> => {
+    const { view } = agent, own = store.facts(), { cwd } = own;
+    let session: Session | undefined;
     try {
-      const { SessionManager } = pi;
-      const sessionManager = plan.mode.kind === "continue" ? SessionManager.open(plan.mode.file, dirname(plan.mode.file))
-        : plan.mode.kind === "copy" ? SessionManager.forkFrom(plan.mode.file, plan.cwd, childSessionDir(agentDir, plan.cwd), { id: plan.id })
-        : SessionManager.create(plan.cwd, childSessionDir(agentDir, plan.cwd), { id: plan.id });
-      sessionManager.appendCustomEntry("koa.edge", { owner: plan.id, at: Date.now(), parent: parent.id });
-      await instantiate(agent, sessionManager, { kind: "child", plan });
+      Object.assign(agent, { id: own.id, cwd, file: own.file, routing: { type: 'host' }, ready: readiness() });
+      const trusted = plan.granted === undefined ? await untilStopped(once(trust, cwd, () => kit.resolveTrust({ agentDir, cwd, ui: view.hooks.ui }))) : await kit.resolveTrust({ agentDir, cwd, granted: plan.granted, ui: view.hooks.ui });
+      const loaded = await untilStopped(once(plugins, JSON.stringify([cwd, trusted]), () => kit.loadPlugins({ agentDir, cwd, trusted })));
+      for (const { path, message } of loaded.problems) { const line = path ? `${path}: ${message}` : message; if (!notices.includes(line)) notices.push(line); }
+      const settings = settingsOf(cwd, trusted);
+      loadedPlugins.add(loaded);
+      Object.assign(agent, { trusted, plugins: loaded });
+      mcp ??= loadMcp(cwd, trusted, loaded);
+      const host = kit.createHostEnv({ cwd, agentDir, env: facts.env, shell: library.pi.getShellConfig(settings.getShellPath()), session: () => ({
+        PI_SESSION_ID: own.id, PI_SESSION_FILE: own.file, PI_PROVIDER: agent.session?.model?.provider, PI_MODEL: agent.session?.model?.id, PI_REASONING_LEVEL: agent.session?.thinking,
+      }) });
+      let place: Parameters<Environment['shellRun']>[0] = host, routed: Extension[] = [], prompt: Partial<Parameters<OpenSession>[0]['prompt']> = {}, readContext: (() => Promise<unknown>) | undefined;
+      const wanted = facts.runtime ? undefined : plan.runtime;
+      if (wanted) try {
+        if (!facts.ko) throw Error(`runtime ${wanted}: ko is not on PATH`);
+        const opened = await untilStopped(kit.openEnv({ ko: facts.ko, runtime: wanted, cwd, env: facts.env })), runtime = opened.env;
+        const text = (tools: string[]) => runtime.cwd ? kit.runtimePrompt(runtime, runtime.cwd, cwd, { runtime: ROUTED_TOOLS.filter(name => tools.includes(name)), host: tools.filter(name => !ROUTED_TOOLS.includes(name)) }) : undefined;
+        agent.routing = { type: 'runtime', env: runtime };
+        place = runtime;
+        const told = new Set<string>();
+        const tell = (line: string, level: 'info' | 'warning' | 'error') => { if (!ended && !told.has(line)) { told.add(line); view.hooks.notify(line, level); } };
+        const announce = () => { const line = text([...activeTools(settings).filter(name => ROUTED_TOOLS.includes(name)), 'async_bash']); if (line) tell(line, 'info'); };
+        const read = async (signal?: AbortSignal) => {
+          const limit = signal && AbortSignal.timeout(CONTEXT_MS);
+          try {
+            const { problem, ...found } = await runtime.context(signal && limit ? AbortSignal.any([signal, limit]) : undefined);
+            if (problem) { tell(problem, 'warning'); return undefined; }
+            announce();
+            await agent.part.placed();
+            return found;
+          } catch (error) {
+            if (!signal?.aborted) tell(limit?.aborted ? `runtime ${wanted}: its context files did not come in ${CONTEXT_MS / 1000} s; the next request asks again` : errorText(error), 'error');
+            return undefined;
+          }
+        };
+        routed = [...opened.extensions, { name: 'koa.runtime-prompt', sections: [section('runtime', async ({ agent: { tools, callable } }, { abortSignal }) => {
+          if (!runtime.cwd) await read(abortSignal ?? new AbortController().signal);
+          return text([...new Set([...tools, ...callable].map(({ name }) => name))]);
+        })] }];
+        prompt = { context: read };
+        announce();
+        readContext = read;
+      } catch (error) {
+        running();
+        const message = errorText(error);
+        agent.routing = { type: 'refused', message };
+        routed = [{ name: 'koa.refusal', hooks: [hook(ToolTask, { beforeTool: call => ROUTED_TOOLS.includes(call.name) ? { block: message } : undefined })] }];
+        view.hooks.notify(message, 'error');
+      }
+      agent.part = agentExtension(agent.host);
+      void readContext?.();
+      agent.jobs = makeJobs(agent, async command => { if (agent.routing.type === 'refused') throw Error(agent.routing.message); return kit.shellRun(place, command); }, () => settings.getShellCommandPrefix(), activeTools(settings).includes('bash'));
+      session = await kit.openSession({
+        store, models: loaded.models, plugins: { ...loaded, bind: plan => agent.bound = loaded.bind(plan) }, extensions: [agent.part.extension, agent.jobs.extension], installed: [mcp.installed], ...(plan.model ? { model: plan.model } : {}), root: !agent.parent,
+        agentDir, trusted, ui: view.hooks.ui, reason: plan.reason, skillPaths: facts.insideKo && agent.routing.type === 'host' ? [options.skillPath] : [], sandbox: kit.sandbox,
+        env: place, routed, prompt: { guidelines: agent.part.guidelines, ...prompt },
+      });
+      if (plan.override && plan.model) await chooseModel(agent, session, plan.model);
+      running();
+      const conversation = await conversationOf(session);
+      if (agent.parent) await writeEdge(session, conversation, { owner: own.id, parent: agent.parent.id, ...(plan.runtime ? { runtime: plan.runtime } : {}) });
+      const [first] = (await conversation.entries({ order: 'ascending' }, 1, undefined, background)).items;
+      agent.started = first && isRecord(first.data) && typeof first.data.at === 'number' ? first.data.at : first?.model?.[0]?.timestamp ?? Date.now();
+      agent.session = session;
+      await agent.part.attach(session);
+      await view.attach(session);
+      await agent.jobs.attach(session);
+      running();
+      for (const drain of drains) drain.cover();
+      return session;
     } catch (error) {
-      reserved.delete(plan.id);
+      agent.session = undefined;
+      view.detach();
+      if (session) await session.close('lost').catch(() => {}); else await store.storage.close(background).catch(() => {});
+      throw error;
+    }
+  };
+
+  const resume = async (agent: Member): Promise<void> => {
+    agent.session?.resume();
+    agent.ready.resolve();
+    await agent.part.resumed();
+  };
+
+  const closeAgent = async (agent: Member, reason: CloseReason): Promise<void> => {
+    const { session, view } = agent, limit = goesOn(reason) ? HANDOVER_STEP_MS : STOP_STEP_MS;
+    const attempt = async (work: () => Promise<unknown>): Promise<boolean> => {
+      try { await within(limit, work()); return true; } catch (error) { process.stderr.write(`koa: ${errorText(error)}\n`); return false; }
+    };
+    view.cancelDialogs();
+    if (session) void session.drain().safe.catch(() => {});
+    await attempt(async () => {
+      const closing = [options.commands.cancel(agent), agent.jobs.close(reason), agent.part.close(reason)];
+      agent.ready.reject(Error('the agent is stopping'));
+      const failed = (await Promise.allSettled(closing)).find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
+    });
+    await attempt(async () => { view.detach(); });
+    if (session && !await attempt(() => session.close(reason))) await attempt(() => session.store.storage.close(background));
+    agent.session = undefined;
+  };
+
+  // ---- children ----
+
+  const childStore = async ({ id, cwd, mode }: SpawnPlan, parent: Member): Promise<Store> => {
+    if (mode.kind === 'continue') return openStore(mode.file);
+    const file = sessionFile(agentDir, 'subagent', cwd, id), own = { id, cwd, parent: parent.id };
+    if (existsSync(file)) return openStore(file);
+    if (mode.kind === 'fresh') return openStore(file, own);
+    // The koa before a reload can still give this file its name.
+    for (const deadline = Date.now() + FORK_MS; !existsSync(file);) {
+      running();
+      try { await kit.forkSession({ source: mode.file, target: file, facts: own }); }
+      catch (error) { if (existsSync(file)) break; if (ended || Date.now() >= deadline) throw error; await scheduler.wait(50); }
+    }
+    return openStore(file);
+  };
+
+  const launch = async (parent: Member, plan: SpawnPlan, opened?: (agent: Agent) => Promise<void>): Promise<Member | { error: string }> => {
+    if (ended || parent.stopping) return { error: 'this agent is stopping' };
+    if (depth(parent) + 1 > MAX_DEPTH) return { error: `refusing to spawn at depth ${depth(parent) + 1}: maximum nesting is ${MAX_DEPTH} (root 0, subagent 1, subagent 2)` };
+    const agent = makeMember(parent, plan, self => options.makeView(self, plan.name, plan.cwd));
+    try {
+      await openAgent(agent, await childStore(plan, parent), { reason: opened ? 'startup' : 'reload', model: plan.model, override: plan.override, runtime: plan.runtime, granted: plan.granted });
+      if (parent.stopping) throw Error('this agent is stopping');
+      await opened?.(agent);
+    } catch (error) {
+      agent.stopping = true;
+      if (agent.session) await closeAgent(agent, ended ? 'lost' : 'stop');
       agent.view.close();
       return { error: errorText(error) };
     }
-    reserved.delete(plan.id);
-    if (ended || parent.stopping) {
-      await agent.runtime?.dispose().catch(() => {});
-      agent.view.close();
-      return { error: "this agent is stopping" };
-    }
-    plans.set(agent, plan);
     parent.children.push(agent);
     records.changed();
     options.changed();
-    try {
-      await bind(agent, agent.session);
-      if (agent.stopping) return { error: "this agent is stopping" };
-      agent.view.refresh();
-    } catch (error) {
-      if (error instanceof ModelSelectionError) {
-        agent.stopping = true;
-        await stopOne(agent, undefined);
-        options.changed();
-        return { error: error.message };
-      }
-      agent.view.fail(error);
-    }
     return agent;
   };
+  const place = (parent: Member, plan: SpawnPlan, opened?: (agent: Agent) => Promise<void>): Promise<Member | { error: string }> => {
+    const join = async (made: Member | { error: string }): Promise<Member | { error: string }> => {
+      if ('error' in made) return made;
+      try { await opened?.(made); return made; } catch (error) { return { error: errorText(error) }; }
+    };
+    const before = opening.get(plan.id);
+    if (before) return before.made.then(join);
+    const live = all().find(agent => agent.id === plan.id);
+    if (live) return join(live.parent === parent && isLive(live) ? live : { error: `session ${plan.id} is live in this process` });
+    const made = launch(parent, plan, opened).finally(() => { opening.delete(plan.id); });
+    opening.set(plan.id, { name: plan.name, made });
+    return made;
+  };
+  const spawn = async (parent: Member, plan: SpawnPlan, opened: (agent: Agent) => Promise<void>): Promise<Agent | { error: string }> => {
+    const made = await place(parent, plan, opened);
+    if ('error' in made) return made;
+    await resume(made);
+    return made;
+  };
 
-  const retry = async (agent: Agent): Promise<void> => {
-    const plan = plans.get(agent);
-    if (!plan || !agent.parent || agent.stopping) throw new Error("this agent cannot start again");
-    const { view } = agent;
-    const file = agent.runtime?.session.sessionFile;
-    const old = agent.runtime;
-    agent.runtime = undefined;
-    options.changed();
-    agent.unsubscribe?.(); agent.unsubscribe = undefined;
-    await old?.dispose().catch(() => {});
-    const gone = () => agent.stopping || !agent.parent?.children.includes(agent);
-    if (gone()) return;
-    view.life = { type: "starting" }; view.resetSession(); view.newSessionScope(); view.publish(true);
-    try {
-      const sessionManager = file ? pi.SessionManager.open(file, dirname(file)) : pi.SessionManager.create(plan.cwd, childSessionDir(agentDir, plan.cwd), { id: plan.id });
-      const made = await instantiate(agent, sessionManager, { kind: "child", plan });
-      if (gone()) {
-        agent.runtime = undefined;
-        await made.dispose().catch(() => {});
-        return;
+  type Reopened = { agents: Member[]; continued: string[]; after: (() => Promise<void>)[] };
+  const reopenChildren = async (parent: Member): Promise<Reopened> => {
+    const rows = Object.entries(parent.part.doc().children).filter(([, row]) => !row.ended);
+    const reopened = await Promise.all(rows.map(async ([id, row]): Promise<Reopened> => {
+      const agent = await place(parent, { id, name: row.name, cwd: row.cwd, model: row.model || undefined, override: false, runtime: row.runtime, granted: row.trusted, topic: undefined, mode: { kind: 'continue', file: row.file } });
+      if ('error' in agent) {
+        if (ended) return { agents: [], continued: [], after: [] };
+        const text = `subagent @${row.name} could not start again: ${agent.error}`;
+        notices.push(text);
+        await parent.part.sink.markEnded(id, 'its session ended on an error');
+        return { agents: [], continued: [], after: [() => parent.part.sink.receive({ kind: 'system', child: id, text }, `lost:${id}:${randomUUID()}`)] };
       }
-      await bind(agent, agent.session);
-      view.refresh();
-      options.changed();
-    } catch (error) { view.fail(error); }
+      const below = await reopenChildren(agent), works = row.owes || agent.session?.working || !!agent.session?.queued.length;
+      return { agents: [...below.agents, agent], continued: [...(works ? [row.name] : []), ...below.continued], after: below.after };
+    }));
+    const own = rows.flatMap(([id, row]) => row.owes && find(id) ? [row.name] : []), after = reopened.flatMap(one => one.after);
+    if (own.length && !options.reloaded) after.push(async () => {
+      await parent.session?.append('koa.continued', { agents: own }, `koa stopped and started again. These subagents continue their work: ${own.map(name => `@${name}`).join(', ')}. Their reports arrive as notices.`, false);
+    });
+    return { agents: reopened.flatMap(one => one.agents), continued: reopened.flatMap(one => one.continued), after };
   };
 
-  const stops = new WeakMap<Agent, Promise<void>>();
-  const finishOne = async (agent: Agent, cause: AgentEnd | undefined): Promise<void> => {
-    agent.view.cancelDialogs();
-    const runtime = agent.runtime;
-    try { await runtime?.dispose(); } catch (error) { process.stderr.write(`koa: ${errorText(error)}\n`); }
-    agent.unsubscribe?.(); agent.unsubscribe = undefined;
-    if (agent.parent) {
-      const at = agent.parent.children.indexOf(agent);
-      if (at >= 0) agent.parent.children.splice(at, 1);
-      records.changed();
-      if (cause !== undefined) agent.parent.extension?.markEnded(agent.id, cause);
-    }
-    agent.view.close();
+  const stops = new WeakMap<Member, Promise<void>>();
+  const stopOne = (agent: Member, cause: AgentEnd, reason: CloseReason): Promise<void> => {
+    const now = stops.get(agent) ?? (async () => {
+      await closeAgent(agent, reason);
+      const { parent } = agent;
+      if (parent) {
+        parent.children = parent.children.filter(child => child !== agent);
+        records.changed();
+        await parent.part.sink.markEnded(agent.id, cause).catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
+        agent.view.close();
+      }
+    })();
+    stops.set(agent, now);
+    return now;
   };
-  const stopOne = (agent: Agent, cause: AgentEnd | undefined): Promise<void> => {
-    const running = stops.get(agent) ?? finishOne(agent, cause);
-    stops.set(agent, running);
-    return running;
-  };
-  const marked = (agent: Agent): Agent[] => [...agent.children.flatMap(marked), agent];
-  const stop = async (agent: Agent, cause: AgentEnd): Promise<void> => {
+  const stop = async (target: Agent, cause: AgentEnd): Promise<void> => {
+    const agent = all().find(member => member === target);
+    if (!agent) return;
     if (!agent.parent) { agent.stopping = true; options.shutdown(); return; }
-    if (agent.stopping) return;
-    const subtree = marked(agent);
+    if (agent.stopping) return stops.get(agent);
+    const subtree = walk(agent).reverse();
     for (const member of subtree) member.stopping = true;
     records.changed();
     options.beforeStop(agent);
-    for (const member of subtree) await stopOne(member, cause);
-  };
-  const stopDescendants = async (agent: Agent): Promise<void> => {
-    for (const child of [...agent.children]) await stop(child, "stopped");
+    for (const member of subtree) await stopOne(member, cause, 'stop');
   };
 
-  const root: Agent = makeAgent(undefined, undefined, "", facts.cwd, undefined);
-  records = createPublisher({ env: facts.env, cwd: facts.cwd, active: !!facts.pane && facts.insideKo, pane: facts.pane ?? "", changed: () => setWorkTopics(root.view.topics, workTopics(root)), derive: (budget, bytes) => deriveRecords(ended ? undefined : root, budget, bytes) });
+  const retry = async (target: Agent): Promise<void> => {
+    const agent = all().find(member => member === target), plan = agent?.plan, file = agent?.file;
+    if (!agent?.parent || !plan || !file || agent.stopping) throw new Error('this agent cannot start again');
+    agent.view.life = { type: 'starting' };
+    await closeAgent(agent, 'lost');
+    if (agent.stopping) return;
+    options.changed();
+    try {
+      await openAgent(agent, await openStore(file), { reason: 'resume', model: undefined, override: false, runtime: plan.runtime, granted: plan.granted });
+      await resume(agent);
+      options.changed();
+    } catch (error) { agent.view.fail(error); }
+  };
+
+  // ---- the root's session ----
+
+  const root = makeMember(undefined, undefined, () => options.rootView);
+  records = createPublisher({ env: facts.env, cwd: facts.cwd, active: !!facts.pane && facts.insideKo, pane: facts.pane ?? '', changed: () => setWorkTopics(root.view.topics, workTopics(root)), derive: (budget, bytes) => deriveRecords(ended ? undefined : root, budget, bytes) });
   records.changed(true);
-  const tree: Tree = {
-    root, records, all, find, resolveView, changed: () => records?.changed(), retry, stop,
-    reloadSettings() { small = smallModel(pi.SettingsManager.create(facts.cwd, agentDir, { projectTrusted: false }).getGlobalSettings()); topicWarned = false; },
+
+  const newFile = (id: string): string => sessionDirectory ? join(sessionDirectory, `${id}.sqlite`) : sessionFile(agentDir, 'root', facts.cwd, id);
+  const newStore = (id: string = randomUUID()): Promise<Store> => openStore(newFile(id), { id, cwd: facts.cwd });
+  const saved = (scope: SessionScope) => sessionRows(kit, { agentDir, cwd: facts.cwd, sessionDirectory }, scope, AbortSignal.timeout(15000));
+  const locate = async (wanted: string): Promise<string> => {
+    if (wanted.includes('/') || wanted.endsWith('.sqlite') || wanted.endsWith('.jsonl')) return resolve(facts.cwd, wanted);
+    const rows = await saved('all'), row = rows.find(row => row.id === wanted) ?? rows.find(row => row.id.startsWith(wanted));
+    if (!row) throw Error(`No session found matching '${wanted}'`);
+    return row.path;
+  };
+  const selectStore = async (selection: RootStart): Promise<{ store: Store; reason: SessionStartEvent['reason'] }> => {
+    const again = !options.reloaded ? 'resume' : 'reload';
+    switch (selection.type) {
+      case 'session': return { store: await openStore(await locate(selection.file)), reason: again };
+      case 'continue': {
+        const [row] = await saved('current');
+        return row ? { store: await openStore(row.path), reason: again } : { store: await newStore(), reason: 'startup' };
+      }
+      case 'new': {
+        const row = selection.id === undefined ? undefined : (await saved('all')).find(row => row.id === selection.id);
+        return row ? { store: await openStore(row.path), reason: again } : { store: await newStore(selection.id), reason: 'startup' };
+      }
+      case 'fork': {
+        const id = selection.id ?? randomUUID(), target = newFile(id);
+        await kit.forkSession({ source: await locate(selection.file), target, facts: { id, cwd: facts.cwd } });
+        return { store: await openStore(target), reason: 'fork' };
+      }
+      case 'import': {
+        const id = randomUUID(), target = newFile(id), { left } = await kit.importSession({ source: resolve(facts.cwd, selection.file), target, id });
+        if (left.length) notices.push(`Some parts of the file were not imported: ${left.map(notImported).join(', ')}.`);
+        return { store: await openStore(target), reason: 'resume' };
+      }
+    }
+  };
+
+  const openRoot = async (store: Store, reason: SessionStartEvent['reason'], first: boolean): Promise<{ continued: string[] }> => {
+    const session = await openAgent(root, store, { reason, model: options.model, override: options.model !== undefined, runtime: options.runtime, granted: undefined });
+    if (first && options.name !== undefined) await session.setName(options.name.trim());
+    if (mcp) {
+      await untilStopped(mcp.loaded);
+      for (const { path, message } of mcp.value?.problems ?? []) notices.push(path ? `${path}: ${message}` : message);
+    }
+    const { agents, continued, after } = await reopenChildren(root);
+    running();
+    for (const agent of [...agents, root]) await resume(agent);
+    for (const step of after) void step().catch(error => { if (!ended) root.view.hooks.notify(errorText(error), 'error'); });
+    void root.part.started().catch(error => { if (!ended) root.view.hooks.notify(errorText(error), 'error'); });
+    return { continued };
+  };
+
+  let turn: Promise<unknown> = Promise.resolve();
+  const exclusive = <T>(run: () => Promise<T>): Promise<T> => {
+    const next = turn.then(run, run);
+    turn = next.catch(() => undefined);
+    return next;
+  };
+  const replace = (kind: 'new' | 'resume', select: () => Promise<Store>): Promise<{ cancelled: boolean }> => exclusive(async () => {
+    running();
+    if (!root.session) throw Error('the agent is not started');
+    const { view } = root, before = view.life;
+    view.cancelDialogs();
+    view.life = { type: 'switching' };
+    let store: Store;
+    try { store = await select(); } catch (error) { view.life = before; throw error; }
+    try {
+      for (const child of [...root.children]) await stop(child, 'stopped');
+      await closeAgent(root, 'switch');
+      await openRoot(store, kind, false);
+    } catch (error) { if (!ended) view.fail(error); throw error; }
+    const messages = store.facts().messages;
+    view.hooks.notify(kind === 'new' ? 'new session' : `session: ${view.state.name} · ${messages} messages`, 'info');
+    options.changed();
+    return { cancelled: false };
+  });
+
+  // ---- a move to another process ----
+
+  const drains = new Set<{ cover(): void }>();
+  const dialogs = (): string[] => [...all().filter(agent => agent.view.state.dialogs.length).map(agent => agent.parent ? agent.name : agent.view.state.name), ...options.editors()];
+  const drain = (): Drain => {
+    const covered = new Map<Session, { agent: Member; drain: Drain }>();
+    const one = { cover() { for (const agent of all()) if (agent.session && !covered.has(agent.session)) covered.set(agent.session, { agent, drain: agent.session.drain() }); } };
+    drains.add(one);
+    one.cover();
+    const safe = (async () => {
+      for (let seen = -1; seen !== covered.size || opening.size;) {
+        seen = covered.size;
+        await Promise.all([...opened(), ...[...covered.values()].map(({ drain }) => drain.safe), options.commands.settled()]);
+        one.cover();
+      }
+    })();
+    return {
+      safe,
+      holds: () => [...dialogs(), ...options.commands.holds(), ...[...opening.values()].map(({ name }) => `@${name} is starting`), ...[...covered.values()].filter(({ agent }) => agent.session).flatMap(({ agent, drain }) => drain.holds().map(what => agent.parent ? `${agent.name}: ${what}` : what))],
+      release() { drains.delete(one); for (const { drain } of covered.values()) drain.release(); },
+    };
+  };
+
+  const close = (reason: CloseReason): Promise<void> => closing ??= (async () => {
+    ended = true;
+    stopped.resolve();
+    started.resolve();
+    inbox?.close();
+    const handover = goesOn(reason);
+    for (const agent of all()) {
+      agent.view.cancelDialogs();
+      if (handover) { agent.view.life = { type: 'reloading' }; agent.view.publish(); } else agent.stopping = true;
+    }
+    records.changed(true);
+    await within(handover ? HANDOVER_STEP_MS : STOP_STEP_MS, Promise.allSettled([turn, options.commands.cancel(), ...opened()])).catch(() => {});
+    const end = async (agent: Member): Promise<void> => {
+      await Promise.allSettled(agent.children.map(end));
+      await (agent.parent ? stopOne(agent, 'koa restarted', reason) : closeAgent(agent, reason));
+    };
+    await (handover ? Promise.allSettled(all().map(agent => closeAgent(agent, reason))) : end(root));
+    if (mcp) await Promise.race([mcp.loaded, scheduler.wait(1000)]);
+    await mcp?.value?.close().catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
+    await records.drain();
+    records.close();
+  })();
+
+  return {
+    root, records, all, find, resolveView, problems: () => [...[...loadedPlugins].flatMap(one => one.problems), ...mcp?.value?.problems ?? []], changed: () => records.changed(), retry, stop, dialogs, drain, close,
     topicModels: { get small() { return small; }, namingDeadlineMs: options.namingDeadlineMs ?? 15000, warning(error) { if (topicWarned) return; topicWarned = true; root.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } },
-    openInbox: () => {
-      if (!facts.pane || !facts.ko || !facts.insideKo) { ready(); return; }
-      const deliver = async (agent: Agent | undefined, message: InProcessMessage): Promise<"ack" | "refuse"> => {
-        if (!agent || agent.stopping || !agent.extension) return "refuse";
-        await agent.extension.receive(message);
-        return "ack";
+    start: selection => exclusive(async () => {
+      running();
+      if (options.name !== undefined && !options.name.trim()) throw Error('--name requires a non-empty value');
+      if (root.session) await closeAgent(root, 'lost');
+      void removeOldRuns(join(agentDir, programName, 'runs'), kit.attachRun).catch(() => {});
+      const { store, reason } = await selectStore(selection), launched: Store = Object.create(store, { facts: { value: () => ({ ...store.facts(), cwd: facts.cwd }) } });
+      const { continued } = await openRoot(launched, reason, true);
+      return { continued, notices: notices.splice(0) };
+    }),
+    newSession: () => replace('new', () => newStore()),
+    switchSession: async file => resolve(file) === root.file ? { cancelled: true } : replace('resume', () => openStore(resolve(file))),
+    openInbox() {
+      started.resolve();
+      if (!facts.pane || !facts.ko || !facts.insideKo) return;
+      const deliver = async (agent: Member | undefined, message: InProcessMessage, id: string): Promise<'ack' | 'refuse'> => {
+        if (!agent || agent.stopping || !agent.extension) return 'refuse';
+        await agent.extension.receive(message, id);
+        return 'ack';
       };
       inbox = openInbox(facts.ko, facts.pane, facts.env, {
-        user: async (record, text, topic) => {
+        async user(record, text, topic, id) {
           const agent = record === '' ? root : byRecord(record);
-          if (!agent) return 'refuse';
-          return agent.view.serial(() => deliver(agent, { kind: 'user', text, ...(agent === root && topic !== undefined ? { topic } : {}) }));
+          return agent ? agent.view.serial(() => deliver(agent, { kind: 'user', text, ...(agent === root && topic !== undefined ? { topic } : {}) }, id)) : 'refuse';
         },
-        message: (target, message) => deliver(target === undefined ? root : find(target), message),
-        close: record => {
-          if (record === "") return options.closeRoot();
-          const agent = byRecord(record);
-          const parent = agent?.parent;
+        message: (target, message, id) => deliver(target === undefined ? root : find(target), message, id),
+        close(record) {
+          if (record === '') return options.closeRoot();
+          const agent = byRecord(record), parent = agent?.parent;
           if (!agent) {
-            const owner = jobOwner(record);
-            if (owner) owner.host.jobs.close(record);
-            else records.changed(true);
-            return "ack";
+            if (!all().some(member => member.jobs.closeRecord(record))) records.changed(true);
+            return 'ack';
           }
-          if (!parent || agent.stopping) return "ack";
-          const child = agent.id;
-          void stop(agent, "stopped").then(() => parent.extension?.receive({ kind: "system", child, text: `the user stopped subagent @${agent.name}` })).catch(() => {});
-          return "ack";
+          if (!parent || agent.stopping) return 'ack';
+          void stop(agent, 'stopped').then(() => parent.extension?.receive({ kind: 'system', child: agent.id, text: `the user stopped subagent @${agent.name}` }, `stopped:${agent.id}:${randomUUID()}`)).catch(() => {});
+          return 'ack';
         },
         stop: () => { setImmediate(options.shutdown); },
-      }, gate);
-      ready();
+      }, () => started.promise);
     },
-    freeze: () => {
-      let release: () => void = () => {};
-      const mine = new Promise<void>(resolveFrozen => { release = resolveFrozen; });
-      const previous = frozen;
-      frozen = previous ? previous.then(() => mine) : mine;
-      return () => { release(); if (frozen === mine) frozen = undefined; };
-    },
-    async start(selection) {
-      if (root.runtime) { const old = root.runtime; root.runtime = undefined; await old.dispose().catch(() => {}); }
-      await instantiateRoot(selection);
-      await bind(root, root.session);
-    },
-    newSession: () => replace(root, "new", () => root.runtime?.newSession() ?? Promise.reject(new Error("the agent is not started"))),
-    switchSession: file => replace(root, "resume", () => root.runtime?.switchSession(file) ?? Promise.reject(new Error("the agent is not started"))),
     exit() {
-      for (const agent of all()) agent.host.jobs.registry.exit();
       if (facts.ko) records.exit(facts.ko);
       root.host.exit?.();
     },
-    async dispose() {
-      ended = true;
-      inbox?.close();
-      for (const agent of all()) agent.stopping = true;
-      records.changed(true);
-      for (const agent of all().reverse()) {
-        agent.view.cancelDialogs();
-        try { await agent.runtime?.dispose(); } catch (error) { process.stderr.write(`koa: ${errorText(error)}\n`); }
-      }
-      await records.drain();
-      records.close();
-    },
   };
-  const instantiateRoot = async (selection: RootStart) => {
-    const sessionManager = await sessionManagerFor(sdk, selection, facts.cwd, dir);
-    if (options.name !== undefined) {
-      const name = options.name.trim();
-      if (!name) throw Error("--name requires a non-empty value");
-      sessionManager.appendSessionInfo(name);
-    }
-    await instantiate(root, sessionManager, { kind: "root" });
-  };
-  return tree;
-}
-
-export function submitPrompt(notify: (message: string, level: "info" | "warning" | "error") => void, session: AgentSession, message: string, options: { images?: ImageContent[]; streamingBehavior?: "steer" | "followUp"; source?: "extension"; expandPromptTemplates?: false; accepted?(disposition: 'started' | 'queued' | 'handled'): void; queued?(message: PiMessage): void }): Promise<"started" | "queued" | "handled"> {
-  return new Promise((resolve, reject) => {
-    let accepted = false;
-    session.prompt(message, { ...options, ...{ [queueIdentity]: options.queued }, source: options.source ?? "rpc", preflightResult: disposition => { accepted = true; options.accepted?.(disposition); resolve(disposition); } })
-      .catch(error => { if (accepted) notify(errorText(error), "error"); else reject(error); });
-  });
-}
-
-export async function runBash(session: AgentSession, command: string, excludeFromContext: boolean, id: string): ReturnType<AgentSession['executeBash']> {
-  const event = await session.extensionRunner.emitUserBash({ type: "user_bash", command, excludeFromContext, cwd: session.sessionManager.getCwd() });
-  if (event?.result) { session.recordBashResult(command, event.result, { excludeFromContext }); return event.result; }
-  return session.executeBash(command, undefined, { excludeFromContext, id, operations: event?.operations });
-}
-
-export function commandList(session: AgentSession) {
-  return [
-    ...session.extensionRunner.getRegisteredCommands().map(entry => ({ name: entry.invocationName, description: entry.description, source: "extension" as const })),
-    ...session.promptTemplates.map(template => ({ name: template.name, description: template.description, source: "prompt" as const })),
-    ...session.resourceLoader.getSkills().skills.map(skill => ({ name: `skill:${skill.name}`, description: skill.description, source: "skill" as const })),
-  ];
 }

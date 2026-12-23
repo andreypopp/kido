@@ -1,6 +1,6 @@
 import type { Block, FullItem, Item, Ref, Summary, WireAssistant, WireItem, Work } from './koa-records.ts';
 import { sourceKey } from './row-wire.ts';
-import type { TopicId } from './records.ts';
+import type { JobEnd, TopicId } from './records.ts';
 
 export type Placed = { topic?: TopicId; starts?: boolean; stop?: string; error?: string; final?: boolean; blocks?: readonly Block[]; inbound?: { form: string }; filed?: readonly TopicId[] }
   & ({ kind: 'work'; role: Work['role'] } | { kind: Exclude<WireItem['kind'], 'work'> });
@@ -310,10 +310,8 @@ export function runs(list: readonly WireItem[], breaks: ReadonlySet<number>, fil
 }
 export const failedBlock = (block: Block | undefined) => block?.type === 'tool' && (block.state.type === 'done' && block.state.error
   || block.agent?.outcome?.ok === false || !!block.post && block.state.type === 'not_run');
-export const failedJob = (item: Extract<WireItem, { kind: 'job' }>) => {
-  const end = item.event.type === 'ended' ? item.event.end : undefined;
-  return !!end && (end.type === 'exit' ? end.code !== 0 : end.type !== 'stopped');
-};
+export const jobFailed = (end: JobEnd): boolean => end.type === 'exit' ? end.code !== 0 : end.type !== 'stopped';
+export const failedJob = (item: Extract<WireItem, { kind: 'job' }>) => item.event.type === 'ended' && jobFailed(item.event.end);
 const failedPart = (item: WireItem, source: Source): boolean => {
   if (item.kind === 'job') return failedJob(item);
   if (item.kind === 'assistant') return source.kind === 'item' ? item.stop === 'error' && !!item.error : failedBlock(item.blocks[source.index]);

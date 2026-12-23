@@ -47,7 +47,7 @@ test('run reads bind to the named view, session, epoch and revision', async t =>
     [{ refs: [{ ...ref, part: 0 }] }, 'Invalid run address'],
     [{ refs: [{ ...ref, revision: ref.revision + 1 }] }, 'The transcript changed', { kind: 'stale' }],
     [{ epoch: 'expired' }, 'The transcript changed', { kind: 'stale' }],
-    [{ sessionId: 'expired' }, 'pi session changed', { kind: 'stale' }],
+    [{ sessionId: 'expired' }, 'the session changed', { kind: 'stale' }],
     [{ view: 'missing' }, 'that view is gone', { kind: 'view_gone', view: 'missing' }],
   ] as const) {
     const refused = await app.call('runs', { ...request, type: 'details', ...body });
@@ -61,7 +61,7 @@ test('RPC refusals distinguish a stale session from a gone view', async t => {
   const state = await app.until(ofType('state', record => record.life.type === 'ready'));
   const stale = await app.call('abort', { sessionId: 'stale', target: 'turn' });
   assert.equal(stale.status, 500);
-  assert.deepEqual(await stale.json(), { message: 'pi session changed', data: { kind: 'stale' } });
+  assert.deepEqual(await stale.json(), { message: 'the session changed', data: { kind: 'stale' } });
   const gone = await app.call('abort', { sessionId: state.sessionId, view: 'missing', target: 'turn' });
   assert.equal(gone.status, 500);
   assert.deepEqual(await gone.json(), { message: 'that view is gone', data: { kind: 'view_gone', view: 'missing' } });

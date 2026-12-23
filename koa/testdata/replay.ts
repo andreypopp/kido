@@ -49,7 +49,7 @@ if (module !== 'topics') {
 }
 const page = html.replace('<head>', `<head><script>history.replaceState({scroll:{positions:[]},...history.state,topics:history.state?.topics??${JSON.stringify(selection)}},'')</script>`);
 const store = mkdtempSync(join(tmpdir(), `koa-replay-${process.pid}-`));
-const attached = attachments(store);
+const attached = attachments(() => store);
 
 let index = 0, mismatches = 0, last: string | undefined;
 const waiting = new Set<() => void>();
@@ -213,7 +213,7 @@ async function call(fn: string, value: unknown, signal: AbortSignal, request?: R
         const json = typeof reply.json === "function" ? reply.json(input) : reply.json;
         const disposition = 'disposition' in json ? json.disposition : undefined;
         if (fn === "prompt" && (disposition === "started" || disposition === "queued")) attached.consume(ids, disposition === "queued" ? "queued" : "used");
-        else if (fn === "queueClear" || fn === "queueRemove") attached.restore(uploads.map(file => file.id));
+        else if (fn === "queueClear" || fn === "queueRemove") attached.restore(uploads);
         if (request?.type === 'page' && view && 'window' in json) {
           const answer = view.harness.rows(request, json.window);
           view.harness.history(json.window, request.scope);

@@ -1,21 +1,20 @@
-import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { MESSAGE, TOPIC } from '../koa-topics.ts';
 import { newTopicId } from '../records.ts';
 import type { NoticeData, RowFeedRecord, RunsReply, Step, WireRow } from '../koa-records.ts';
 import type { RowModel } from '../row-client.ts';
+import { savedSession } from '../koa-program-fixture.ts';
 import type { App } from './topic-program.ts';
 import { refKey } from '../row-wire.ts';
 import { RpcError } from '../../webview/app/types.ts';
 import { isRecord } from '../text.ts';
 
 export async function sessionWithTopic({ cwd, sessions }: { cwd: string; sessions: string }): Promise<string[]> {
-  const manager = SessionManager.create(cwd, sessions), topic = newTopicId();
-  manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
-  manager.appendCustomEntry(MESSAGE, { type: 'user', topic, at: 1, index: 0 });
-  manager.appendMessage({ role: 'user', content: 'Start', timestamp: 1 });
-  const file = manager.getSessionFile();
-  if (!file) throw Error('No saved session for the topic fixture');
-  return ['--session', file];
+  const topic = newTopicId();
+  return ['--session', await savedSession(cwd, sessions, manager => {
+    manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
+    manager.appendCustomEntry(MESSAGE, { type: 'user', topic, at: 1, index: 0 });
+    manager.appendMessage({ role: 'user', content: 'Start', timestamp: 1 });
+  })];
 }
 
 export function visibleRows(model: RowModel): WireRow[] {
