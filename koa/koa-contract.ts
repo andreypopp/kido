@@ -86,7 +86,7 @@ export type Session = {
   withdraw(ids: readonly string[]): Promise<Input[]>;   // those that were still in the queue
   commit(edits: readonly Edit[]): Promise<number[]>;    // one commit, one IndexChange
   append(customType: string, data: JsonValue, model?: string, display?: boolean): Promise<number>;   // model: also text for the model, starts no run; display false: koa does not show it
-  recordCommand(message: BashResultMessage): Promise<number>;   // a ! command
+  recordCommand(message: BashResultMessage & { id: string }): Promise<number>;   // a "!" command; id: of the command, a repeat gives the same entry
   subscribe(listener: (event: SessionEvent) => void): () => void;
   setModel(model: Model<Api>): Promise<void>; setThinking(level: string): Promise<void>; setName(name: string): Promise<void>;
   abort(): Promise<void>;                               // ends the run and withdraws nothing; a run for the queue follows
