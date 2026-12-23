@@ -4,14 +4,14 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { dirname, join } from 'node:path';
 import timers from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type AssistantMessage } from '@earendil-works/pi-ai';
+import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type AssistantMessage, type Message } from '@earendil-works/pi-ai';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { AssistantEntry, defineExtension, hook, ToolTask } from '@earendil-works/pi-durable';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { contentText, isRecord } from './text.ts';
 import type { StreamSimple } from './koa-bridge.ts';
-import type { Dialogs, Installed, SessionEvent } from './koa-contract.ts';
-import type { LoadedPlugins, PromptedTool } from './koa-extensions.ts';
+import type { Dialogs, Installed, Plugins, SessionEvent } from './koa-contract.ts';
+import type { PromptedTool } from './koa-extensions.ts';
 
 const root = mkdtempSync('/tmp/koa-extensions-');
 // pi writes its model store in the background, also after the last test.
@@ -46,8 +46,8 @@ function agentDir(files: Record<string, string | object>): string {
   return dir;
 }
 const load = (dir: string) => loadPlugins({ agentDir: dir, cwd: dir, trusted: false });
-const open = (plugins: LoadedPlugins, id: string, plan: Partial<Parameters<typeof openTestSession>[0]> = {}) => openTestSession({ id, cwd: root, plugins, model, ...plan });
-const messages = (plugins: LoadedPlugins) => plugins.problems.map(({ message }) => message);
+const open = (plugins: Plugins, id: string, plan: Partial<Parameters<typeof openTestSession>[0]> = {}) => openTestSession({ id, cwd: root, plugins, model, ...plan });
+const messages = (plugins: Plugins) => plugins.problems.map(({ message }) => message);
 const none = async () => undefined;
 const quiet: Dialogs = { select: none, input: none, editor: none, confirm: async () => false, notify() {}, setStatus() {}, setEditorText() {} };
 async function until(done: () => boolean | Promise<boolean>) {
@@ -337,17 +337,95 @@ test('what koa does not have gives one notice for each name', async () => {
   const plugins = await load(agentDir({ 'extensions/odd.ts': `export default pi => {
     pi.on('session_tree', () => {});
     pi.registerShortcut('ctrl+x', { handler() {} });
-    pi.on('before_agent_start', event => { if (event.prompt.includes('x')) return; });
-    pi.on('session_start', () => { pi.on('session_before_fork', () => {}); });
-    pi.on('resources_discover', () => {});
-    pi.on('session_start', (event, ctx) => { for (let i = 0; i < 2; i++) { ctx.sessionManager.getTree; ctx.shutdown; pi.setActiveTools([]); } });
+    pi.on('session_start', () => { pi.on('late_event', () => {}); });
+    pi.on('new_event', () => {});
+    pi.on('session_start', (event, ctx) => { for (let i = 0; i < 2; i++) { ctx.sessionManager.getTree; ctx.newField; ctx.shutdown(); } });
   };`, 'extensions/broken.ts': 'throw new Error("no start");' }));
-  assert.deepEqual(messages(plugins).sort(), ['broken: Failed to load extension: no start', 'odd registers a keyboard shortcut, which koa does not support.', 'odd uses the event resources_discover, which koa does not support.']);
+  assert.deepEqual(messages(plugins).sort(), ['broken: Failed to load extension: no start', 'odd registers a keyboard shortcut, which koa does not support.', 'odd uses the event new_event, which koa does not support.']);
   const agent = await open(plugins, 'odd');
   assert.deepEqual(agent.notices, [
-    ...['ctx.sessionManager.getTree', 'ctx.shutdown', 'pi.setActiveTools'].map(name => `odd uses ${name}, which koa does not support.`),
-    'An extension reads prompt in before_agent_start. koa sends this event at the open of a session, before a prompt.', 'odd uses the event session_before_fork, which koa does not support.',
+    ...['ctx.sessionManager.getTree', 'ctx.newField'].map(name => `odd uses ${name}, which koa does not support.`),
+    'odd uses ctx.shutdown, but this program has no session host, so koa cannot do it.', 'odd uses the event late_event, which koa does not support.',
   ]);
+  await agent.close('quit');
+});
+
+test('a tool changes how the tools are presented and explains a call of a missing tool', async () => {
+  const plugins = await load(agentDir({ 'extensions/loadout.ts': `export default pi => {
+    const tool = (name, more) => pi.registerTool({ name, label: name, description: 'First ' + name, promptGuidelines: ['Of ' + name], parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }), ...more });
+    tool('secret');
+    tool('script', { exposure: 'codemode', namespace: { name: 'group' } });
+    tool('lead', { exposure: 'model-only',
+      prepareLoadout(loadout) {
+        koaTest.seen.push(['secret', 'script', 'lead', 'bash'].map(name => name + ':' + loadout.getExposure(name) + ':' + loadout.declared.some(tool => tool.name === name) + ':' + loadout.callable.some(tool => tool.name === name)).join(), loadout.getNamespace('script').name, loadout.getPromptGuidelines('secret')[0], loadout.registered.some(({ name }) => name === 'script'));
+        return { descriptions: { lead: 'Leads to ' + loadout.callable.length }, hiddenDeclarations: ['secret'] };
+      },
+      directCallError(name, loadout) { if (name === 'bad') throw new Error('odd'); return name === 'script' ? 'Call script from ' + loadout.declared.find(({ name }) => name === 'lead').name : undefined; } });
+  };` })), seen: unknown[] = [], added: object[][] = [];
+  Object.assign(shared, { seen });
+  const agent = await open(plugins, 'loadout');
+  const errors: string[] = [];
+  for (const name of ['script', 'absent', 'bad']) {
+    const answer = (message: AssistantMessage) => (context: { messages: readonly Message[] }) => { added.push(context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded ?? [] : [])); return message; };
+    faux.setResponses([answer(fauxAssistantMessage(fauxToolCall(name, {}), { stopReason: 'toolUse' })), answer(fauxAssistantMessage('done'))]);
+    await agent.prompt('go');
+    errors.push(JSON.stringify((await agent.entries()).findLast(({ kind }) => kind === 'pi.tool-result')?.model));
+  }
+  assert.equal(seen.length, 4);
+  assert.deepEqual(seen, ['secret:direct:true:true,script:codemode:false:true,lead:model-only:true:false,bash:direct:true:true', 'group', 'Of secret', true]);
+  for (const tools of added) {
+    const text = JSON.stringify(tools);
+    assert.match(text, /Leads to \d+/);
+    assert.doesNotMatch(text, /First lead|"secret"/);
+    assert.deepEqual(tools, added[0]);
+  }
+  assert.match(errors[0] ?? '', /Call script from lead/);
+  assert.doesNotMatch(errors[0] ?? '', /not available/);
+  for (const error of errors.slice(1)) assert.match(error, /is not available/);
+  assert.deepEqual(agent.notices, ['loadout: directCallError: odd']);
+  await agent.close('quit');
+});
+
+test('what durable cannot take from a tool gives a notice, and the plugins share the pending namespaces', async () => {
+  const plugins = await load(agentDir({ 'extensions/first.ts': `export default pi => {
+    pi.registerPendingNamespace({ name: 'slow' }, new Promise((resolve, reject) => { koaTest.fail = reject; }));
+    pi.registerTool({ name: 'group__odd', label: 'Odd', description: 'Odd', namespace: { name: 'group', aliases: ['g'] }, annotations: { readOnlyHint: true }, parameters: { type: 'object', properties: {} }, async execute(id, args, signal, update) {
+      for (const text of ['1%', '1% 2%', '3%', '4%']) update({ content: [{ type: 'text', text }] });
+      return { content: [{ type: 'text', text: 'ok' }], structuredContent: 1 };
+    } });
+  };`, 'extensions/second.ts': `export default pi => pi.on('session_start', (event, ctx) => {
+    koaTest.seen.push(pi.getPendingNamespaces().map(({ namespace }) => namespace.name), pi.getAllTools().filter(({ name }) => name === 'group__odd').map(({ namespace, annotations }) => [namespace.name, annotations.readOnlyHint]));
+    ctx.ui.setTitle('x'); ctx.ui.setWidget('w', ['x']); ctx.ui.setWidget('w', undefined); ctx.ui.setFooter(undefined);
+  });` })), seen: unknown[] = [];
+  Object.assign(shared, { seen });
+  const agent = await open(plugins, 'odd-tool');
+  assert.deepEqual(seen, [['slow'], [['group', true]]]);
+  faux.setResponses([fauxAssistantMessage(fauxToolCall('group__odd', {}), { stopReason: 'toolUse' }), fauxAssistantMessage('done')]);
+  await agent.prompt('go');
+  Reflect.apply(Reflect.get(shared, 'fail'), undefined, [new Error('no server')]);
+  await until(() => agent.notices.length === 6);
+  assert.deepEqual(agent.notices, [
+    'first: the namespace of group__odd has aliases. koa cannot use them: a namespace of durable has one name.',
+    'second uses ctx.ui.setTitle, which koa does not support.', 'second uses ctx.ui.setWidget, which koa does not support.',
+    'first: group__odd replaces its partial output or sends an image in it. koa shows only text that grows: durable can only add to the output of a call that runs.',
+    'first: group__odd returns structuredContent without an outputSchema. koa cannot use it: durable takes structured output only with its schema.',
+    'The tools of slow do not come: no server',
+  ]);
+  assert.deepEqual(agent.bound.extensions[0]?.namespaces, []);
+  await agent.close('quit');
+});
+
+test('a tool that is off at first says so and is not deferred', async () => {
+  const plugins = await load(agentDir({ 'extensions/off.ts': `export default pi => {
+    const tool = (name, more) => pi.registerTool({ name, label: name, description: name, parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }), ...more });
+    tool('off', { defaultActive: false });
+    tool('later', { exposure: 'deferred' });
+    tool('both', { exposure: 'deferred', defaultActive: false });
+    tool('model', { exposure: 'model-only', defaultActive: false });
+    tool('on', { defaultActive: true });
+  };` }));
+  const agent = await open(plugins, 'off'), tools: readonly PromptedTool[] = agent.bound.extensions.flatMap(({ tools }) => tools ?? []);
+  assert.deepEqual(tools.map(({ name, deferred, defaultActive }) => [name, deferred, defaultActive]), [['off', undefined, false], ['later', true, undefined], ['both', true, undefined], ['model', undefined, false], ['on', undefined, undefined]]);
   await agent.close('quit');
 });
 
@@ -516,6 +594,109 @@ test('a script waits for a tool of a namespace that an extension connects', asyn
   await agent.prompt('go');
   assert.match(JSON.stringify((await agent.entries()).find(({ kind }) => kind === 'pi.tool-result')?.model), /hi there/);
   await until(() => agent.bound.extensions[0]?.namespaces?.length === 0);
+});
+
+test('before_agent_start has the prompt, adds messages and changes the system prompt of one run', async () => {
+  const plugins = await load(agentDir({ 'extensions/before.ts': `export default pi => {
+    pi.on('before_agent_start', ({ prompt, images, systemPrompt, systemPromptOptions }, ctx) => {
+      koaTest.seen.push([prompt, images.length, systemPrompt, ctx.getSystemPrompt() === systemPrompt].join('|'));
+      systemPromptOptions.promptGuidelines.push('Be kind.');
+      if (prompt === 'one') return { systemPrompt: 'Only this.', message: { customType: 'fact', content: [{ type: 'text', text: 'a fact' }, { type: 'image', data: 'aGk=', mimeType: 'image/png' }], display: true } };
+      if (prompt === 'bad') throw new Error('no');
+    });
+    pi.on('before_agent_start', ({ prompt, systemPrompt }) => { if (prompt === 'one') koaTest.seen.push(systemPrompt); });
+  };` })), seen: string[] = [], contexts: { system: string; rest: string }[] = [];
+  Object.assign(shared, { seen });
+  const agent = await open(plugins, 'before');
+  const answer = (context: { messages: { role: string }[] }) => {
+    const system = context.messages.filter(({ role }) => role === 'system');
+    contexts.push({ system: JSON.stringify(system), rest: JSON.stringify(context.messages.filter(({ role }) => role !== 'system')) });
+    return fauxAssistantMessage('done');
+  };
+  for (const prompt of ['one', 'two', 'bad']) { faux.setResponses([answer]); await agent.prompt(prompt); }
+  const [one, two, bad] = contexts;
+  assert.match(one?.system ?? '', /"content":"Only this\."/);
+  assert.doesNotMatch(one?.system ?? '', /Be kind/);
+  assert.match(one?.system ?? '', /"name":"bash"/);
+  assert.match(one?.rest ?? '', /a fact.*aGk=.*"one"/);
+  for (const later of [two, bad]) { assert.doesNotMatch(later?.system ?? '', /Only this/); assert.match(later?.system ?? '', /- Be kind\./); }
+  assert.deepEqual(seen, ['one|0|The base prompt.|true', 'Only this.', ...['two', 'bad'].map(prompt => `${prompt}|0|The base prompt.\n\n<extensions>\nGuidelines:\n- Be kind.\n</extensions>|true`)]);
+  assert.deepEqual(agent.notices, ['before: before_agent_start: no']);
+  await agent.close('quit');
+  // The task of a child is no prompt of the user.
+  const child = await open(plugins, 'child-before');
+  faux.setResponses([answer]);
+  await child.session.submit({ id: 't', type: 'user', mode: 'prompt', text: 'one', images: [], literal: true });
+  await until(() => contexts.length === 4);
+  assert.match(contexts[3]?.system ?? '', /Only this/);
+  assert.deepEqual(child.notices, ['A plugin gives a message in before_agent_start, but no prompt of the user started this run. koa cannot store the message.']);
+  await child.close('quit');
+});
+
+test('an extension gives skills and templates, reads and sets the tools, and sends an image', async () => {
+  const dir = agentDir({ 'settings.json': { enabledModels: ['faux/faux-1'] }, 'more/skills/lamp/SKILL.md': '---\nname: lamp\ndescription: A lamp.\n---\nText.', 'more/fix.md': 'Fix it.', 'extensions/tools.ts': `export default pi => {
+    pi.registerTool({ name: 'own', label: 'Own', description: 'Own', parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) });
+    pi.on('resources_discover', ({ reason }) => { koaTest.seen.push(reason); return { skillPaths: ['more/skills'], promptPaths: ['more/fix.md'], themePaths: ['x'] }; });
+    pi.registerCommand('tools', { async handler(args, ctx) {
+      koaTest.all = pi.getAllTools().map(({ name, sourceInfo }) => name + ':' + sourceInfo.source);
+      pi.setActiveTools(['bash', 'own']);
+      koaTest.active = pi.getActiveTools();
+      koaTest.scoped = ctx.scopedModels.map(({ model }) => model.id);
+      koaTest.options = ctx.getSystemPromptOptions().cwd;
+      pi.sendMessage({ customType: 'picture', content: [{ type: 'image', data: 'aGk=', mimeType: 'image/png' }], display: true });
+    } });
+  };` }), plugins = await load(dir), seen: string[] = [];
+  Object.assign(shared, { seen });
+  const agent = await open(plugins, 'tools', { cwd: dir }), found = await agent.bound.resources('startup');
+  assert.deepEqual([seen, found], [['startup'], { skillPaths: [join(dir, 'more/skills')], promptPaths: [join(dir, 'more/fix.md')] }]);
+  const { skills, templates } = await loadContext({ agentDir: dir, cwd: dir, trusted: false, ...found });
+  assert.ok(skills.some(({ name }) => name === 'lamp'));
+  assert.ok(templates.some(({ name }) => name === 'fix'));
+  await agent.bound.commands.find(({ name }) => name === 'tools')?.run('', quiet);
+  const all: unknown = Reflect.get(shared, 'all');
+  assert.ok(Array.isArray(all) && all.includes('bash:builtin') && all.some(name => String(name).startsWith('own:')) && all.length === new Set(all).size);
+  assert.deepEqual(['active', 'scoped', 'options'].map(name => Reflect.get(shared, name)), [['bash', 'own'], ['faux-1'], dir]);
+  await until(async () => JSON.stringify((await agent.entries()).at(-1)?.model ?? '').includes('aGk='));
+  assert.deepEqual(agent.notices, []);
+  await agent.close('quit');
+});
+
+test('a command controls the sessions through the host, and withSession gets the plugin of the new session', async () => {
+  const plugins = await load(agentDir({ 'extensions/host.ts': `export default pi => {
+    let own = '';
+    pi.on('session_start', (event, ctx) => { own = ctx.sessionManager.getSessionId(); });
+    pi.on('session_before_switch', ({ reason }) => ({ cancel: reason === 'new' }));
+    pi.on('session_before_fork', ({ entryId }) => { if (entryId === '7') throw new Error('odd'); return { cancel: entryId === '8' }; });
+    pi.registerCommand('host', { async handler(args, ctx) {
+      const withSession = async next => { koaTest.seen.push('opened ' + next.sessionManager.getSessionId()); await next.sendMessage({ customType: 'hello', content: 'from ' + own, display: true }); };
+      await ctx.waitForIdle();
+      koaTest.seen.push((await ctx.newSession({ setup: async () => {}, withSession })).cancelled, (await ctx.fork('7', { position: 'at', withSession })).cancelled, (await ctx.switchSession('/x')).cancelled, (await ctx.navigateTree('1')).cancelled);
+      await ctx.reload();
+      ctx.shutdown();
+      await ctx.fork('abc');
+    } });
+  };` })), seen: unknown[] = [], calls: unknown[] = [], said: string[] = [];
+  Object.assign(shared, { seen });
+  const next = await open(plugins, 'next');
+  const agent = await open(plugins, 'old', { host: {
+    shutdown() { calls.push('shutdown'); }, async reload() { calls.push('reload'); },
+    async newSession(opened) { await opened?.(next.bound); return { cancelled: false }; },
+    async fork(entry, { position }, opened) { calls.push(entry, position); await opened?.(next.bound); return { cancelled: false }; },
+    async switchSession(file, opened) { calls.push(file, opened); return { cancelled: true }; },
+  } });
+  const command = (from: typeof agent) => from.bound.commands.find(({ name }) => name === 'host')?.run('', { ...quiet, notify(text) { said.push(text); } });
+  await command(agent);
+  assert.deepEqual(seen.splice(0), ['opened next', 'opened next', false, false, true, true]);
+  assert.deepEqual(calls, [7, 'at', '/x', undefined, 'reload', 'shutdown']);
+  assert.deepEqual(said, ['host: /host: abc is not the id of an entry.']);
+  assert.match(JSON.stringify((await next.entries()).map(({ model }) => model)), /from old.*from old/);
+  assert.deepEqual(agent.notices, ["host gives setup() to ctx.newSession. koa cannot call it: it needs pi's session manager, which a durable session does not have.", 'host uses ctx.navigateTree. koa cannot do it: a session has no branches.']);
+  assert.deepEqual([await agent.bound.beforeSwitch({ reason: 'new' }), await agent.bound.beforeSwitch({ reason: 'resume' }), await agent.bound.beforeFork({ entryId: '8', position: 'at' }), await agent.bound.beforeFork({ entryId: '7', position: 'at' })], [false, true, false, true]);
+  await command(next);
+  assert.deepEqual(seen, [true, true, true, true]);
+  assert.deepEqual(next.notices.filter(text => text.includes('no session host')).map(text => text.split(' ')[2]), ['ctx.newSession,', 'ctx.fork,', 'ctx.switchSession,', 'ctx.reload,', 'ctx.shutdown,']);
+  await agent.close('quit');
+  await next.close('quit');
 });
 
 test('an extension starts turns, adds text without a turn and compacts', async () => {

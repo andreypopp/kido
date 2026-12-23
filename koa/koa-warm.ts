@@ -9,9 +9,11 @@ import { isRecord } from './text.ts';
 export type CacheWarmerClass = typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.js').CacheWarmer;
 const context = BACKGROUND_CONTEXT;
 
-// pi's cache warming for one conversation. The harness gets `models`; everything else uses the runtime itself.
-export function cacheWarming({ CacheWarmer, models, settings, decide }: {
-  CacheWarmer: CacheWarmerClass; models: ModelRuntime; settings: Pick<SettingsManager, 'getCacheWarmingMode'>;
+const VIRTUAL: typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/virtual-models.js').VIRTUAL_MODEL_API = 'pi-virtual';
+
+// pi's cache warming for one conversation. The harness gets the returned `models`; a warm request goes through `plain`.
+export function cacheWarming({ CacheWarmer, models, plain, settings, decide }: {
+  CacheWarmer: CacheWarmerClass; models: ModelRuntime; plain: ModelRuntime; settings: Pick<SettingsManager, 'getCacheWarmingMode'>;
   decide?: ConstructorParameters<CacheWarmerClass>[3];  // none: pi's own decision
 }): {
   readonly models: ModelRuntime;
@@ -20,7 +22,7 @@ export function cacheWarming({ CacheWarmer, models, settings, decide }: {
 } {
   let view: ConversationView | undefined, record: (key: string, usage: Parameters<typeof recordUsage>[4]) => Promise<void> = async () => {};
   let answer: StoredEntry | undefined, last = 0, rewrites = 0, writing = Promise.resolve(), closed = false;
-  const warmer = new CacheWarmer(models, {
+  const warmer = new CacheWarmer(plain, {
     getBranch: () => answer ? [answer] : [],
     appendUsage(kind, provider, model, usage) {
       // A failed write reaches the harness's own report.
@@ -46,6 +48,8 @@ export function cacheWarming({ CacheWarmer, models, settings, decide }: {
 
   const streamSimple: ModelRuntime['streamSimple'] = (model, request, options = {}) => {
     if (closed || options.sessionId === undefined || options.sessionId !== doc('pi.provider')?.sessionId) return models.streamSimple(model, request, options);
+    // The next request of a virtual model can go to another one.
+    if (model.api === VIRTUAL) { warmer.cancel(); return models.streamSimple(model, request, options); }
     const before = rewrites;
     // The payload hooks of durable throw after the request, so a warm request gets the changes that they made in it.
     let change = (payload: unknown) => payload;

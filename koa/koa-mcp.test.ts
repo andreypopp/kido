@@ -33,7 +33,7 @@ async function fixture(t: TestContext) {
   await mkdir(join(cwd, '.pi'), { recursive: true });
   const demo = (env: Record<string, string> = {}) => ({ command: process.execPath, args: [program], env: { STARTS: starts, ...env } });
   const configure = (servers: object, options: object = {}) => writeFile(join(agentDir, 'mcp.json'), JSON.stringify({ ...options, mcpServers: servers }));
-  async function tree(options: Parameters<typeof loadMcp>[1] = {}, mcpServers: Plugins['mcpServers'] & { onCall?(start: (tool: string, signal?: AbortSignal) => Promise<void>): () => void } = { list: () => [], onChange: () => () => {} }, trusted = true) {
+  async function tree(options: Parameters<typeof loadMcp>[1] = {}, mcpServers: Plugins['mcpServers'] = { list: () => [], onChange: () => () => {}, onCall: () => () => {} }, trusted = true) {
     const models = await pi.ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: join(agentDir, 'models.json') });
     const plugins: Plugins = { models, mcpServers, problems: [], memory: undefined, bind() { throw Error('unused'); } };
     const mcp = await loadMcp({ agentDir, cwd, trusted, plugins }, options);
@@ -225,7 +225,7 @@ test('two servers whose names start the name of a tool both start', async t => {
 test('a close waits for the process of a server that an extension removed', async t => {
   const { demo, tree, agent, lines, pids } = await fixture(t);
   let registered = [{ name: 'extra', config: demo({ LINGER: '300' }), extensionPath: '/ext.ts' }], changed = () => {};
-  const mcp = await tree({}, { list: () => registered, onChange(listener) { changed = listener; return () => {}; } });
+  const mcp = await tree({}, { list: () => registered, onChange(listener) { changed = listener; return () => {}; }, onCall: () => () => {} });
   await (await agent(mcp)).script('await tools.mcp__extra__pid({})');
   registered = [];
   changed();
@@ -254,7 +254,7 @@ test('exposures, project overrides, resources and registered servers', async t =
   });
   await writeFile(join(cwd, '.pi/mcp.json'), JSON.stringify({ mcpServers: { off: { enabled: false } } }));
   let registered = [{ name: 'extra', config: demo({ EXTRA: '1' }), extensionPath: '/ext.ts' }, { name: 'direct', config: demo(), extensionPath: '/ext.ts' }], changed = () => {};
-  const mcp = await tree({}, { list: () => registered, onChange(listener) { changed = listener; return () => {}; } });
+  const mcp = await tree({}, { list: () => registered, onChange(listener) { changed = listener; return () => {}; }, onCall: () => () => {} });
   assert.deepEqual(mcp.problems.map(({ message }) => message), ['server "bad" needs either "command" (stdio) or "url" (streamable HTTP)']);
   const { call, script, registry } = await agent(mcp);
   assert.match(await call('mcp__direct__title', { id: 2 }), /title-22/);

@@ -3,14 +3,14 @@ import { pathToFileURL } from 'node:url';
 import type { Message } from '@earendil-works/pi-ai';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { codemodeSection } from '@earendil-works/pi-codemode/discovery';
-import { createEditToolDefinition, createFindTool, createFindToolDefinition, createGrepTool, createGrepToolDefinition, createLsTool, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, DEFAULT_MAX_BYTES, getPackageDir, type ModelRuntime, type SettingsManager, type ToolDefinition } from '@earendil-works/pi-coding-agent';
-import { defineExtension, defineTool, GenerationTask, hook, section, type Extension, type PromptInput, type Registry, type ToolRegistration } from '@earendil-works/pi-durable';
+import { createEditToolDefinition, createFindTool, createFindToolDefinition, createGrepTool, createGrepToolDefinition, createLsTool, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, DEFAULT_MAX_BYTES, getPackageDir, type BuildSystemPromptOptions, type ModelRuntime, type SettingsManager, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { defineExtension, defineTool, GenerationTask, hook, section, type Agent, type Extension, type JsonObject, type PromptInput, type Registry, type ToolRegistration } from '@earendil-works/pi-durable';
 import { CODEMODE_TOOL_NAME, createCodemodeExtension, discoveryCatalog } from '@earendil-works/pi-durable/codemode';
 import { createFitImagesExtension } from '@earendil-works/pi-durable/images/fit';
 import { createEditTool, createReadTool, createWriteTool, type ImageProcessor } from '@earendil-works/pi-durable/tools';
-import type { LoadContext, OpenSession } from './koa-contract.ts';
+import type { LoadContext, OpenSession, Session, SessionTool } from './koa-contract.ts';
 
-export type PromptedTool = ToolRegistration & { promptSnippet?: string; promptGuidelines?: string[]; scriptsOnly?: true };
+export type PromptedTool = ToolRegistration & { promptSnippet?: string; promptGuidelines?: string[]; scriptsOnly?: true; defaultActive?: false };   // defaultActive false: closed until setActive() names it
 type Definition = Pick<ToolDefinition, 'name' | 'promptSnippet' | 'promptGuidelines' | 'constrainedSampling'>;
 
 export const fromPi = <T>(file: string): Promise<T> => import(pathToFileURL(join(getPackageDir(), 'dist', file)).href);
@@ -19,6 +19,8 @@ type CodemodeModule = typeof import('./node_modules/@earendil-works/pi-coding-ag
 
 // The tools that a session has without a tool of an extension. pi also hides the others from scripts.
 export const activeTools = (settings: SettingsManager): string[] => settings.getDefaultTools() ?? ['read', 'bash', 'edit', 'write'];
+
+const jsonObject = (value: object): JsonObject => JSON.parse(JSON.stringify(value));
 
 const prompted = (tool: ToolRegistration, { promptSnippet, promptGuidelines, constrainedSampling }: Omit<Definition, 'name'>): PromptedTool => ({
   ...tool, ...(promptSnippet ? { promptSnippet } : {}), ...(promptGuidelines ? { promptGuidelines } : {}), ...(constrainedSampling ? { constrainedSampling } : {}),
@@ -78,37 +80,86 @@ export function agentTools({ cwd, settings, images, routed = [] }: {
 
 // Installs each extension of an agent. offer() adds codemode when the settings or a server need it, and codemode stays.
 // The setting codemode.mode "only": the model then gets codemode, and scripts call the other tools.
-export async function codemodeInstaller({ registry, settings, sandbox }: { registry: Registry; settings: SettingsManager; sandbox: CodemodeSandbox }): Promise<{ install(extension: Extension): void; offer(needed: boolean): void }> {
+// setActive() is for this process. It closes a tool to the model and to scripts, as pi does; the tools that only scripts
+// or tool_search reach stay. It returns the loaded names that modelTools.add keeps, so that a search finds the others again.
+export async function codemodeInstaller({ registry, settings, sandbox, loaded }: {
+  registry: Registry; settings: SettingsManager; sandbox: CodemodeSandbox;
+  loaded(): readonly string[];                          // the deferred tools that the conversation has loaded: modelTools.add
+}): Promise<{ install(extension: Extension): void; offer(needed: boolean): void; tools(): SessionTool[]; setActive(names: readonly string[], added?: readonly string[]): string[]; offered(): Pick<Agent, 'tools' | 'callable'> }> {
   const { codemodeToolSystemPromptContribution: { snippet, guidelines } } = await fromPi<CodemodeModule>('extensions/codemode/tool.js');
   const { inlineBudget = 0, mode } = settings.getSettings().codemode ?? {}, only = mode === 'only';
   const scripts = createCodemodeExtension({ sandbox, inlineBudget }), installed = new Map<string, Extension>();
+  const known = new Set<string>(), inactive = new Set<string>(), woken = new Set<string>();   // woken: deferred tools that setActive() named
+  const forModel = ({ callers }: ToolRegistration) => !callers || callers.includes('model'), forTools = ({ callers }: ToolRegistration) => !callers || callers.includes('tools');
   let offered = false;
-  const hidden = (tool: ToolRegistration): PromptedTool => tool.deferred || tool.callers && !(tool.callers.includes('model') && tool.callers.includes('tools')) ? tool : { ...tool, callers: ['tools'], scriptsOnly: true };
-  const install = (extension: Extension) => {
-    if (only) installed.set(extension.name, extension);
-    registry.install(only && offered && extension.tools ? { ...extension, tools: extension.tools.map(hidden) } : extension);
+  const hidden = (tool: ToolRegistration): PromptedTool => tool.deferred || !forModel(tool) || !forTools(tool) ? tool : { ...tool, callers: ['tools'], scriptsOnly: true };
+  const isHidden = (tool: PromptedTool) => tool.scriptsOnly === true;
+  const chosen = (raw: ToolRegistration, extension: Extension): ToolRegistration => {
+    const tool = only && offered && extension.name !== scripts.name ? hidden(raw) : raw;
+    if (inactive.has(tool.name) && forModel(raw)) return { ...tool, callers: [] };
+    if (!woken.has(tool.name)) return tool;
+    const { deferred: _deferred, ...direct } = tool;
+    return direct;
   };
+  const install = (extension: Extension) => {
+    const added: readonly PromptedTool[] = extension.tools ?? [];
+    for (const tool of added) if (tool.defaultActive === false && !tool.deferred && !known.has(tool.name) && !activeTools(settings).includes(tool.name)) inactive.add(tool.name);
+    for (const { name } of added) known.add(name);
+    installed.set(extension.name, extension);
+    registry.install(extension.tools ? { ...extension, tools: extension.tools.map(tool => chosen(tool, extension)) } : extension);
+  };
+  // As durable composes an agent: a later tool takes the place of an earlier one with its name.
+  const present = () => new Map(registry.snapshot().installed().flatMap(extension => (extension.tools ?? []).map(tool => [tool.name, tool] as const)));
+  const given = (tool: ToolRegistration, added = loaded()) => forModel(tool) && (!tool.deferred || added.includes(tool.name));
   return {
     install,
     offer(needed) {
       if (offered || !needed && !activeTools(settings).includes(CODEMODE_TOOL_NAME)) return;
       offered = true;
-      registry.install({
-        ...scripts, ...(only ? { sections: [section('codemode', input => scriptsSection(input, inlineBudget))] } : {}),
+      const others = [...installed.values()];
+      install({
+        ...scripts,
+        sections: (only ? [section('codemode', input => scriptsSection(input, inlineBudget))] : scripts.sections ?? []).map(part => ({
+          ...part, render: (input, context) => input.agent.tools.some(({ name }) => name === CODEMODE_TOOL_NAME) ? part.render(input, context) : undefined,
+        })),
         tools: (scripts.tools ?? []).map(tool => tool.name === CODEMODE_TOOL_NAME ? prompted(tool, { ...tool, promptSnippet: snippet, promptGuidelines: [...guidelines] }) : tool),
       });
-      for (const extension of [...installed.values()]) install(extension);
+      if (only) for (const extension of others) install(extension);
+    },
+    tools() {
+      const added = loaded(), internal = new Set(scripts.tools?.flatMap(({ name }) => name === CODEMODE_TOOL_NAME ? [] : [name]));
+      return [...present().values()].flatMap(tool => internal.has(tool.name) ? [] : [{
+        name: tool.name, description: tool.description, parameters: jsonObject(tool.parameters), active: given(tool, added) || isHidden(tool) && forTools(tool), ...(tool.deferred ? { deferred: true } : {}),
+      }]);
+    },
+    setActive(names, added = loaded()) {
+      const before = new Set([...inactive, ...woken]);
+      for (const { name, deferred } of [...installed.values()].flatMap(({ tools = [] }) => tools.filter(forModel))) {
+        // Without codemode the model would have no tool in the mode "only".
+        const active = names.includes(name) || only && name === CODEMODE_TOOL_NAME;
+        inactive.delete(name); woken.delete(name);
+        if (!deferred && !active) inactive.add(name);
+        else if (deferred && active && !added.includes(name)) woken.add(name);
+      }
+      const after = new Set([...inactive, ...woken]);
+      for (const extension of [...installed.values()]) if (extension.tools?.some(({ name }) => before.has(name) !== after.has(name))) install(extension);
+      return added.filter(name => names.includes(name));
+    },
+    offered() {
+      const tools = [...present().values()], added = loaded();
+      return { tools: tools.filter(tool => given(tool, added)), callable: tools.filter(forTools) };
     },
   };
 }
 
 type Prompt = Parameters<OpenSession>[0]['prompt'];
+export type PromptAgent = Pick<Agent, 'tools' | 'callable' | 'model'>;
 type RemoteContext = Awaited<ReturnType<NonNullable<Prompt['context']>>>;
 
 // Asks at the first request, one call at a time, and keeps the first result: the prompt must not change between turns.
-function remoteContext(load: NonNullable<Prompt['context']>) {
+function remoteContext(load: NonNullable<Prompt['context']>): { ask(signal: AbortSignal): Promise<RemoteContext>; known(): RemoteContext } {
   let kept: RemoteContext, asking: Promise<void> | undefined;
-  return async (signal: AbortSignal): Promise<RemoteContext> => {
+  return { known: () => kept, async ask(signal) {
     signal.throwIfAborted();
     const aborted = Promise.withResolvers<never>(), abort = () => aborted.reject(signal.reason);
     signal.addEventListener('abort', abort, { once: true });
@@ -120,41 +171,49 @@ function remoteContext(load: NonNullable<Prompt['context']>) {
       await Promise.race([asking, aborted.promise]);
       return kept;
     } finally { signal.removeEventListener('abort', abort); }
-  };
+  } };
 }
 
 // pi's sections. Install it before the extensions with other sections, which pi puts after these.
+// systemPrompt() gives their text for the present agent, with what is known of a runtime now.
 export async function promptExtension({ settings, agentDir, cwd, prompt, context, models }: {
   settings: SettingsManager; agentDir: string; cwd: string; prompt: Prompt;
-  context: Pick<Awaited<ReturnType<LoadContext>>, 'files' | 'skills' | 'system' | 'append'>; models: Pick<ModelRuntime, 'getModel'>;
-}): Promise<Extension> {
+  context(): Pick<Awaited<ReturnType<LoadContext>>, 'files' | 'skills' | 'system' | 'append'>; models: Pick<ModelRuntime, 'getModel'>;
+}): Promise<{ extension: Extension; systemPrompt(agent: PromptAgent): ReturnType<Session['systemPrompt']> }> {
   const { buildSystemPromptSections } = await fromPi<PromptModule>('core/system-prompt.js');
-  const global = context.files.filter(({ path }) => resolve(dirname(path)) === resolve(agentDir));
   const remote = prompt.context && remoteContext(signal => prompt.context?.(signal) ?? Promise.resolve(undefined));
   const order = activeTools(settings);
-  let last: { input: PromptInput; sections: Promise<Record<string, string>> } | undefined;
-  const render = async (input: PromptInput, signal: AbortSignal) => {
-    const found = await remote?.(signal);
-    const offered: readonly PromptedTool[] = input.agent.tools, ref = input.agent.model;
+  const keys = ['preamble', 'tools', 'rules', 'docs', 'addendum', 'project_context', 'skills', 'model', 'cwd', ...Object.keys(prompt.sections ?? {})];
+  const build = (agent: PromptAgent): { options: BuildSystemPromptOptions; sections: Record<string, string> } => {
+    const { files, skills, system, append } = context(), found = remote?.known();
+    const offered: readonly PromptedTool[] = agent.tools, ref = agent.model;
     const tools = [...order.flatMap(name => offered.filter(tool => tool.name === name)), ...offered.filter(({ name }) => !order.includes(name))];
     // Not listed, but skills name a reader that only scripts reach.
-    const hidden = input.agent.callable.flatMap(({ name }) => offered.some(tool => tool.name === name) ? [] : [name]);
+    const hidden = offered.some(({ name }) => name === CODEMODE_TOOL_NAME) ? agent.callable.flatMap(({ name }) => offered.some(tool => tool.name === name) ? [] : [name]) : [];
     const model = ref && models.getModel(ref.provider, ref.modelId);
-    const { cwd: place, ...built } = buildSystemPromptSections({
-      cwd: found?.cwd ?? cwd, contextFiles: remote ? [...global, ...found?.contextFiles ?? []] : context.files, skills: context.skills, sections: prompt.sections, promptGuidelines: prompt.guidelines,
-      customPrompt: context.system, appendSystemPrompt: context.append, selectedTools: [...tools.map(({ name }) => name), ...hidden], hiddenTools: hidden,
+    const options: BuildSystemPromptOptions = {
+      cwd: found?.cwd ?? cwd, contextFiles: remote ? [...files.filter(({ path }) => resolve(dirname(path)) === resolve(agentDir)), ...found?.contextFiles ?? []] : files,
+      skills, promptGuidelines: prompt.guidelines, selectedTools: [...tools.map(({ name }) => name), ...hidden], hiddenTools: hidden,
+      ...(prompt.sections ? { sections: prompt.sections } : {}), ...(system === undefined ? {} : { customPrompt: system }), ...(append === undefined ? {} : { appendSystemPrompt: append }),
       toolSnippets: Object.fromEntries(tools.flatMap(({ name, promptSnippet }) => promptSnippet ? [[name, promptSnippet.replace(/\s+/g, ' ').trim()]] : [])),
       toolGuidelines: Object.fromEntries(tools.map(({ name, promptGuidelines = [] }) => [name, promptGuidelines])),
       ...(model ? { model: { id: model.id, name: model.name, provider: model.provider } } : {}),
-    });
+    };
+    const { cwd: place, ...others } = buildSystemPromptSections(options);
     // The cwd of the host is wrong for tools that run in a runtime.
-    return remote && !found ? built : { ...built, cwd: place };
+    return { options, sections: remote && !found ? others : { ...others, cwd: place } };
   };
+  let last: { input: PromptInput; sections: Promise<Record<string, string>> } | undefined;
   // All sections of one request have the same input, so they use one result.
   const sections = (input: PromptInput, signal = new AbortController().signal) => {
-    if (last?.input !== input) last = { input, sections: render(input, signal) };
+    if (last?.input !== input) last = { input, sections: (async () => { await remote?.ask(signal); return build(input.agent).sections; })() };
     return last.sections;
   };
-  const keys = ['preamble', 'tools', 'rules', 'docs', 'addendum', 'project_context', 'skills', 'model', 'cwd', ...Object.keys(prompt.sections ?? {})];
-  return defineExtension({ name: 'koa.prompt', sections: keys.map(key => section(key, async (input, { abortSignal }) => (await sections(input, abortSignal))[key], { tag: false })) });
+  return {
+    extension: defineExtension({ name: 'koa.prompt', sections: keys.map(key => section(key, async (input, { abortSignal }) => (await sections(input, abortSignal))[key], { tag: false })) }),
+    systemPrompt(agent) {
+      const { options, sections } = build(agent);
+      return { options, text: keys.flatMap(key => sections[key] || []).join('\n\n') };
+    },
+  };
 }

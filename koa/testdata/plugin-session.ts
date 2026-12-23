@@ -4,13 +4,12 @@ import * as durable from '@earendil-works/pi-durable';
 import { AssistantEntry, createRegistry, Harness, LiveDoc, MemoryStorage, type Conversation, type ConversationView, type EntryDraft, type EntryRecord, type Extension, type HarnessSettings } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
-import type { CloseReason, Dialogs, Installed, Session, SessionEvent, SessionFacts, Store } from '../koa-contract.ts';
-import type { AgentPlugins, LoadedPlugins } from '../koa-extensions.ts';
+import type { Bound, CloseReason, Dialogs, HostActions, Installed, PluginMessage, Plugins, Session, SessionEvent, SessionFacts, SessionTool, Store } from '../koa-contract.ts';
 import { customDraft, inputEntry, messageDraft, openStore, sessionEntry } from '../koa-store.ts';
 import { contentText, isRecord } from '../text.ts';
 
 export type TestSession = {
-  readonly session: Session; readonly bound: AgentPlugins; readonly conversation: Conversation; readonly notices: string[];
+  readonly session: Session; readonly bound: Bound; readonly conversation: Conversation; readonly notices: string[];
   prompt(text: string): Promise<string>;
   entries(): Promise<EntryRecord[]>;
   close(reason: CloseReason): Promise<void>;
@@ -25,14 +24,14 @@ export async function openTestStore(file: string, facts: SessionFacts): Promise<
 }
 
 export async function openTestSession(plan: {
-  id: string; cwd: string; parent?: string; store?: Store; plugins: LoadedPlugins; model: { provider: string; modelId: string };
-  extensions?: readonly Extension[]; installed?: readonly Installed[]; settings?: HarnessSettings; reason?: 'startup' | 'resume'; ui?: Partial<Dialogs>; memory?: true; prompts?: Session['prompts']; skills?: Session['skills'];
+  id: string; cwd: string; parent?: string; store?: Store; plugins: Plugins; model: { provider: string; modelId: string };
+  extensions?: readonly Extension[]; installed?: readonly Installed[]; settings?: HarnessSettings; reason?: 'startup' | 'resume'; ui?: Partial<Dialogs>; memory?: true; prompts?: Session['prompts']; skills?: Session['skills']; host?: HostActions;
 }): Promise<TestSession> {
   const notices: string[] = [], listeners = new Set<(event: SessionEvent) => void>();
   const none = async () => undefined;
   const ui: Dialogs = { select: none, input: none, editor: none, confirm: async () => false, setStatus() {}, setEditorText() {}, notify(text) { notices.push(text); }, ...plan.ui };
   let session: Session, view: ConversationView, closing: Promise<void> | undefined;
-  const bound = plan.plugins.bind({ id: plan.id, cwd: plan.cwd, ...(plan.parent ? { parent: plan.parent } : {}), ui, session: () => session });
+  const bound = plan.plugins.bind({ id: plan.id, cwd: plan.cwd, ...(plan.parent ? { parent: plan.parent } : {}), ui, session: () => session, ...(plan.host ? { host: plan.host } : {}) });
   const storage = plan.store?.storage ?? new MemoryStorage();
   const facts = { id: plan.id, cwd: plan.cwd, file: '', first: '', at: 0, messages: 0 };
   const missing = (): never => { throw new Error('The test session does not have this.'); };
@@ -82,19 +81,28 @@ export async function openTestSession(plan: {
     end() {},
   }, context);
   view = observation.value;
+  const inactive = new Set<string>();
+  // messageDraft() takes text; an image needs the blocks in the message for the model.
+  const draft = ({ content, ...message }: PluginMessage): EntryDraft => {
+    const made = messageDraft({ ...message, content: typeof content === 'string' ? content : '' }, Date.now());
+    return typeof content === 'string' ? made : { ...made, model: [{ role: 'user', content, timestamp: Date.now() }] };
+  };
   const write = async (entry: EntryDraft) => Number((await (await conversation.submit({ type: 'write', entry }, context)).wait(context)).entry);
   session = {
     store,
     harness, models: plan.plugins.models, levels: [], commands: [...bound.commands, ...memory?.commands ?? []], prompts: plan.prompts ?? [], skills: plan.skills ?? [], queued: [], thinking: 'off',
+    get tools(): SessionTool[] { return [CodingTools, ...bound.extensions].flatMap(({ tools }) => tools ?? []).map(({ name, description, parameters }) => ({ name, description, parameters: isRecord(parameters) ? JSON.parse(JSON.stringify(parameters)) : {}, active: !inactive.has(name) })); },
+    async setActiveTools(names) { inactive.clear(); for (const { name } of session.tools) if (!names.includes(name)) inactive.add(name); },
+    systemPrompt: () => ({ text: 'The base prompt.', options: { cwd: plan.cwd, promptGuidelines: ['Of the host.'] } }),
     get working() { return this.running; },
     get running() { const live: unknown = view.docs[LiveDoc.definition.kind]; return isRecord(live) && live.run !== undefined; },
     get model() { return plan.plugins.models.getModel(plan.model.provider, plan.model.modelId); },
     async submit(input) {
-      const text = input.type === 'user' ? input.text : input.content;
-      await conversation.submit({ type: 'input', content: text, entry: inputEntry(input, text, Date.now()), whenBusy: input.mode === 'steer' ? 'steer' : 'followUp' }, context);
+      const content = input.type === 'user' ? input.text : input.content, text = contentText(content);
+      await conversation.submit({ type: 'input', content: typeof content === 'string' ? content : [...content], entry: inputEntry(input.type === 'user' ? input : { ...input, content: text }, text, Date.now()), whenBusy: input.mode === 'steer' ? 'steer' : 'followUp' }, context);
       return 'accepted';
     },
-    append: (customType, data, text, display) => write(text === undefined ? customDraft(customType, data, Date.now()) : messageDraft({ customType, content: text, display: display !== false, details: data }, Date.now())),
+    append: (customType, data, text, display) => write(text === undefined ? customDraft(customType, data, Date.now()) : draft({ customType, content: text, display: display !== false, details: data })),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async compact(instructions) { await harness.waitForTask(await conversation.compact(instructions, context), context); },
     async usage() { return { tokens: 1000, window: 10_000, cost: 0, total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, messages: { user: 0, assistant: 0, toolCalls: 0, toolResults: 0, total: 0 } }; },
@@ -114,6 +122,7 @@ export async function openTestSession(plan: {
   return {
     session, bound, conversation, notices, entries: all, close: reason => session.close(reason),
     async prompt(text) {
+      for (const message of await bound.beforePrompt({ prompt: text, images: [] })) await write(draft(message));
       await (await conversation.submit({ type: 'input', content: text, whenBusy: 'followUp' }, context)).wait(context);
       await conversation.waitForIdle(context);
       const last = (await all()).findLast(AssistantEntry.is)?.model?.[0];

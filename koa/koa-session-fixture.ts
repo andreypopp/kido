@@ -14,7 +14,7 @@ import { openStore } from './koa-store.ts';
 
 export type FixtureReply = AssistantMessage | FauxResponseFactory;
 export type FixtureOptions = {
-  replies?: FixtureReply[]; dir?: string; file?: string; extensions?: Extension[]; plugins?: Partial<Plugins>; root?: boolean; settings?: object; models?: FauxModelDefinition[]; tokensPerSecond?: number; promptCache?: { short: number }; waits?: boolean; plan?: Partial<Parameters<OpenSession>[0]>; parts?: Partial<SessionParts>;
+  replies?: FixtureReply[]; dir?: string; file?: string; extensions?: Extension[]; plugins?: Partial<Omit<Plugins, 'bind'>> & { bind?(plan: Parameters<Plugins['bind']>[0]): Bare }; root?: boolean; settings?: object; models?: FauxModelDefinition[]; tokensPerSecond?: number; promptCache?: { short: number }; waits?: boolean; plan?: Partial<Parameters<OpenSession>[0]>; parts?: Partial<SessionParts>;
 };
 
 // A reply that waits until the test opens it. An abort ends the wait.
@@ -29,13 +29,24 @@ export function gate(reply: AssistantMessage) {
   return { reply: step, entered: entered.promise, open: () => opened.resolve() };
 }
 
-export const bare = (): Bound => ({
+// A runtime with some members replaced, as Bound.models.
+export const viewOf = (models: ModelRuntime, over: Partial<ModelRuntime>): ModelRuntime => new Proxy(models, {
+  get(target, key) {
+    const value: unknown = Reflect.get(key in over ? over : target, key, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  },
+});
+
+// The fixture adds `models`.
+export type Bare = Omit<Bound, 'models'> & Partial<Pick<Bound, 'models'>>;
+export const bare = (): Bare => ({
   extensions: [], commands: [], onExtension: () => () => {}, start: async () => {}, shutdown: async () => {}, input: async () => ({ action: 'continue' }), userBash: async () => undefined, cacheWarming: async ({ action }) => action, annotate: () => undefined,
+  resources: async () => ({ skillPaths: [], promptPaths: [] }), beforePrompt: async () => [], beforeSwitch: async () => true, beforeFork: async () => true,
 });
 
 export const noPlugins = (models: ModelRuntime): Plugins => ({
-  models, problems: [], memory: undefined, mcpServers: { list: () => [], onChange: () => () => {} },
-  bind: bare,
+  models, problems: [], memory: undefined, mcpServers: { list: () => [], onChange: () => () => {}, onCall: () => () => {} },
+  bind: () => ({ models, ...bare() }),
 });
 
 export async function sessionFixture(t: { after(hook: () => unknown): void }, options: FixtureOptions = {}) {
@@ -56,7 +67,7 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
     const store = await openStore(file, existsSync(file) ? undefined : { id: 'session-1', cwd: dir });
     if ('type' in store) throw Error(`The file ${file} is in use`);
     const session = await openSession({
-      store, models, plugins: { ...noPlugins(models), ...options.plugins }, extensions: options.extensions ?? [], root: options.root ?? true, agentDir, trusted: false, reason, sandbox, env: new NodeExecutionEnv({ cwd: dir }), skillPaths: [], prompt: { guidelines: [] },
+      store, models, plugins: { ...noPlugins(models), ...options.plugins, bind: plan => ({ models: options.plan?.models ?? models, ...(options.plugins?.bind ?? bare)(plan) }) }, extensions: options.extensions ?? [], root: options.root ?? true, agentDir, trusted: false, reason, sandbox, env: new NodeExecutionEnv({ cwd: dir }), skillPaths: [], prompt: { guidelines: [] },
       ui: { select: async () => undefined, input: async () => undefined, confirm: async () => false, editor: async () => undefined, notify: (message, level = 'info') => { notices.push({ message, level }); }, setStatus() {}, setEditorText() {} },
       ...options.plan,
     }, {

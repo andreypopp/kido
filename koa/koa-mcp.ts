@@ -14,7 +14,6 @@ type Entry = Connection['entry'];
 type Exposure = ReturnType<McpLibrary['getMcpToolExposure']>;
 type Listing = { tools: Tool[]; hasResources: boolean; instructions?: string };
 type StartServers = (tool: string, signal?: AbortSignal) => Promise<void>;
-type McpServers = Parameters<LoadMcp>[0]['plugins']['mcpServers'] & { onCall?(start: StartServers): () => void };
 type Server = {
   entry: Entry; namespace: string; file: string; connection: Connection; uses: number;
   listing?: Listing; attempt?: Promise<void>; failure?: { at: number; message: string }; idle?: NodeJS.Timeout; closing?: Promise<void>;
@@ -266,7 +265,7 @@ export async function loadMcp({ agentDir, cwd, trusted, plugins }: Parameters<Lo
 
   register();
   const unsubscribe = plugins.mcpServers.onChange(() => { void start(register()); });
-  const mcpServers: McpServers = plugins.mcpServers, offCall = mcpServers.onCall?.(startServers);
+  const offCall = plugins.mcpServers.onCall(startServers);
   await start(servers);
 
   function stateOf(server: Server): string {
@@ -390,7 +389,7 @@ export async function loadMcp({ agentDir, cwd, trusted, plugins }: Parameters<Lo
       const open = servers;
       servers = [];
       unsubscribe();
-      offCall?.();
+      offCall();
       lifetime.abort();
       open.forEach(end);
       await Promise.all(closes);

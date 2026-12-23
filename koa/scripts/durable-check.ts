@@ -229,16 +229,25 @@ const checks: Record<string, () => Promise<void>> = {
   },
   async questions() {
     const annotations = async (agent: TestSession) => (await agent.entries()).map(sessionEntry).flatMap(entry => entry.type === 'custom' && entry.customType === 'reply-annotations' && isRecord(entry.data) && isRecord(entry.data.reply) ? [entry.data.reply] : []);
-    const agent = await open();
+    const rows = async (agent: TestSession, blocks: number[]) => {
+      const reply = (await agent.session.store.items()).filter(item => item.kind === 'assistant').at(-1), found = (await agent.session.store.items()).filter(item => item.kind === 'annotations');
+      console.log('  rows', JSON.stringify(found), 'reply', reply?.entry);
+      check(found.length === blocks.length && found.every(row => row.reply?.entry === reply?.entry), 'the index has other rows');
+      const kept = (await agent.session.store.custom()).filter(entry => entry.type === 'custom' && entry.customType === 'reply-annotations');
+      check(kept.length === blocks.length && kept.every(entry => entry.type === 'custom' && isRecord(entry.data) && isRecord(entry.data.reply)), 'the own entries of the plugin changed');
+    };
+    const agent = await open({ file: join(root, 'q1.sqlite'), id: 'q1' });
     await agent.prompt('Ask me one question: should the lamp be red or blue? Reply only with that question.');
     await until('the annotation of the reply', async () => (await annotations(agent)).length === 1, 15_000);
     check((await annotations(agent))[0]?.at === (await assistants(agent)).at(-1)?.timestamp, 'the annotation has another time than the reply');
+    await rows(agent, [0]);
     await finish(agent);
-    const two = await open({ model: FAUX });
+    const two = await open({ model: FAUX, file: join(root, 'q2.sqlite'), id: 'q2' });
     await scripted(two, [], [fauxText('Should I use the red lamp or the blue lamp?'), fauxText('Do you want me to start now?')]);
     await until('two annotations', async () => (await annotations(two)).length === 2, 15_000);
     check((await annotations(two)).map(({ block }) => block).sort().join() === '0,1', 'the blocks are wrong');
     check((await two.bound.annotate('Should I start now?'))?.length === 1, 'a post gets no annotation');
+    await rows(two, [0, 1]);
     await finish(two);
   },
   async compaction() {

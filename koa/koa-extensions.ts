@@ -1,21 +1,21 @@
 import { mkdtempSync, readFileSync, existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, dirname, extname, join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import timers from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
-import type { ImageContent, Message, TextContent } from '@earendil-works/pi-ai';
-import type { AgentBeforeSettleEventResult, BuildSystemPromptOptions, CacheWarmingDecisionEventResult, ContextUsage, ExtensionCommandContext, ExtensionContext, ExtensionEvent, ExtensionFactory, ExtensionRuntime, ExtensionToolContext, ExtensionUIContext, InputEventResult, RegisteredCommand, SessionBeforeCompactResult, SessionEntry, SessionBoundaryDraft, ToolCallEventResult, ToolResultEventResult, ToolDefinition, ToolExposure, UserBashEventResult } from '@earendil-works/pi-coding-agent';
+import { getCurrentSystemMessage, type ImageContent, type Message } from '@earendil-works/pi-ai';
+import type { AgentBeforeSettleEventResult, BeforeAgentStartEventResult, BuildSystemPromptOptions, CacheWarmingDecisionEventResult, ContextUsage, ExtensionCommandContext, ExtensionContext, ExtensionEvent, ExtensionFactory, ExtensionRuntime, ExtensionToolContext, ExtensionUIContext, InputEventResult, RegisteredCommand, ResourcesDiscoverResult, SessionBeforeCompactResult, SessionEntry, SessionBoundaryDraft, ToolCallEventResult, ToolResultEventResult, ToolDefinition, ToolExposure, UserBashEventResult } from '@earendil-works/pi-coding-agent';
 import { CompactionEntry, CompactionTask, defineExtension, ConversationBusy, GenerationTask, hook, InboxDoc, LiveDoc, ProviderDoc, recordUsage, section, ToolTask, type CompactionReason, type ConversationId, type EntryId, type EntryRecord, type Extension, type HookApi, type JsonObject, type RunEndApi, type TaskId, type ToolExecutionApi, type ToolExecutionResult, type ToolHookCall, type ToolRegistration } from '@earendil-works/pi-durable';
 import { createRuns } from './koa-bridge.ts';
-import type { Bound, CloseReason, Command, Dialogs, LoadPlugins, Memory, Plugins, Problem, Session, SessionEvent } from './koa-contract.ts';
+import type { Bound, CloseReason, Command, Dialogs, HostActions, LoadPlugins, Memory, PluginMessage, Plugins, Problem, Session, SessionEvent } from './koa-contract.ts';
 import { agentRequests, registerRouter, routerKey } from './koa-requests.ts';
 import { loadSdk, type Sdk } from './koa-sdk.ts';
 import { isKoaType, sessionEntry } from './koa-store.ts';
 import { contentText, errorText, isRecord, mintId } from './text.ts';
 
-export type PromptedTool = ToolRegistration & { promptSnippet?: string; promptGuidelines?: string[] };
+export type PromptedTool = ToolRegistration & { promptSnippet?: string; promptGuidelines?: string[]; defaultActive?: false };   // defaultActive: closed until setActiveTools() names it
 
 type PiExtension = Awaited<ReturnType<Sdk['loader']['loadExtensionFromFactory']>>;
 type PiCompactionEntry = Extract<SessionEntry, { type: 'compaction' }>;
@@ -28,9 +28,13 @@ type Source = {
   readonly problems: readonly Problem[]; readonly providers: Set<string>;
   readonly virtual: Set<string>;   // virtual models, by routerKey()
 };
-export type AgentPlugins = Bound & { readonly models: Plugins['models'] };   // for Harness.open(), from bind() on
-type StartServers = (tool: string, signal?: AbortSignal) => Promise<void>;
-export type LoadedPlugins = Omit<Plugins, 'bind' | 'mcpServers'> & { readonly mcpServers: Plugins['mcpServers'] & { onCall(start: StartServers): () => void }; bind(plan: Parameters<Plugins['bind']>[0]): AgentPlugins };
+// pi does not export this type.
+type ReplacedSessionContext = Parameters<NonNullable<NonNullable<Parameters<ExtensionCommandContext['newSession']>[0]>['withSession']>>[0];
+type Opened = Parameters<HostActions['newSession']>[0];
+type Content = PluginMessage['content'];
+type StartServers = Parameters<Plugins['mcpServers']['onCall']>[0];
+type BindPlan = Parameters<Plugins['bind']>[0];
+type CommandActions = Partial<Omit<ReplacedSessionContext, keyof ExtensionContext>>;
 type Plugin = { readonly source: Source; readonly extension: PiExtension };
 
 const EVENTS: Record<EventName, 'sent' | 'silent' | 'unsupported'> = {
@@ -40,9 +44,8 @@ const EVENTS: Record<EventName, 'sent' | 'silent' | 'unsupported'> = {
   context: 'sent', context_with_system: 'sent', before_provider_request: 'sent', thinking_level_select: 'sent',
   input: 'sent', user_bash: 'sent', model_select: 'sent', cache_warming_decision: 'sent',
   before_provider_headers: 'sent', after_provider_response: 'sent', provider_stream_event: 'sent', ui_prompt_start: 'sent', ui_prompt_end: 'sent', mcp_servers_change: 'sent', agent_before_settle: 'sent',
+  resources_discover: 'sent', session_before_switch: 'sent', session_before_fork: 'sent',
   session_tree: 'silent', session_before_tree: 'silent', project_trust: 'silent',
-  // koa cannot give their result or their data.
-  resources_discover: 'unsupported', session_before_switch: 'unsupported', session_before_fork: 'unsupported',
 };
 
 const support = new Map<string, string>(Object.entries(EVENTS));
@@ -60,7 +63,7 @@ const json = (value: unknown): JsonValue | undefined => {
 type ThinkingLevel = ReturnType<ExtensionRuntime['getThinkingLevel']>;
 const THINKING: readonly ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const HISTORY = 200;
-const SHUTDOWN_MS = 5000;
+const SHUTDOWN_MS = 5000, SCOPE_MS = 15_000;
 const SHUTDOWN: Record<CloseReason, 'quit' | 'resume' | 'reload'> = { stop: 'quit', quit: 'quit', switch: 'resume', reload: 'reload', lost: 'reload' };
 const OWN = new Set(['pi-idle-compact', 'pi-minimalist']);
 // Store.custom() gives back the entries of these types.
@@ -71,6 +74,8 @@ const runs = createRuns();
 const sources = new Map<string, Promise<Source | Problem>>();
 const imports = new Map<string, Promise<unknown>>();
 const streaming = new Set<string>();
+// The context that withSession() of a plugin gets, by the agent that opened.
+const replaced = new WeakMap<Bound, (path: string) => ReplacedSessionContext>();
 // durable gives afterTool also the calls that did not run.
 const REFUSED = new Set(['blocked', 'tool_unavailable', 'invalid_arguments']);
 const GUARDED = 'koa.tool_call';
@@ -185,15 +190,15 @@ async function loadSources(sdk: Sdk, plan: Parameters<LoadPlugins>[0]): Promise<
   // pi does not ask about a local path, or about any package with PI_OFFLINE.
   const absent = manager.listConfiguredPackages().filter(({ installedPath }) => !installedPath).map(({ source }) => source);
   for (const source of absent) problems.push({ path: source, message: `The package ${source} that the settings name is not installed. koa does not load it.` });
+  const { extensions } = await manager.resolve(async source => {
+    if (!absent.includes(source)) problems.push({ path: source, message: `The version of ${source} that the settings name is not installed. koa does not load it.` });
+    return 'skip';
+  });
   // With PI_OFFLINE, pi loads another version than the one that the settings name, and does not say so.
   if (sdk.offline()) for (const { source, installedPath } of manager.listConfiguredPackages()) {
     const wanted = /^npm:@?[^@]+@(\d[\w.+-]*)$/.exec(source)?.[1], version = installedPath && manifest(installedPath)?.version;
     if (wanted && version && version !== wanted) problems.push({ path: source, message: `The settings name ${source}, but version ${version} is installed. koa loads that version, because PI_OFFLINE is set.` });
   }
-  const { extensions } = await manager.resolve(async source => {
-    if (!absent.includes(source)) problems.push({ path: source, message: `The version of ${source} that the settings name is not installed. koa does not load it.` });
-    return 'skip';
-  });
   for (const { path, enabled, metadata: { packageRoot } } of extensions) {
     const name = nameOf(path), koa = packageRoot ? manifest(packageRoot)?.koa : undefined;
     if (!enabled || OWN.has(name)) continue;
@@ -221,7 +226,8 @@ function uiContext(sdk: Sdk, dialogs: Dialogs, missing: (name: string) => void):
     ...dialogs,
     onTerminalInput: () => nothing,
     setWorkingMessage: nothing, setWorkingVisible: nothing, setWorkingIndicator: nothing, setHiddenThinkingLabel: nothing,
-    setWidget: nothing, setFooter: nothing, setHeader: nothing, setTitle: nothing, addAutocompleteProvider: nothing, setEditorComponent: nothing,
+    // The other members do nothing in pi's RPC mode too.
+    setWidget(_key: string, content: unknown) { if (Array.isArray(content)) missing('setWidget'); }, setTitle: () => missing('setTitle'), setFooter: nothing, setHeader: nothing, addAutocompleteProvider: nothing, setEditorComponent: nothing,
     setToolsExpanded: nothing,
     pasteToEditor: text => dialogs.setEditorText(text),
     custom: () => Promise.reject(new Error('custom components are not available in koa')),
@@ -236,7 +242,7 @@ function uiContext(sdk: Sdk, dialogs: Dialogs, missing: (name: string) => void):
   return guarded(ui, missing);
 }
 
-export async function loadPlugins(plan: Parameters<LoadPlugins>[0]): Promise<LoadedPlugins> {
+export async function loadPlugins(plan: Parameters<LoadPlugins>[0]): Promise<Plugins> {
   const sdk = await loadSdk(), models = await sdk.modelRuntime(), modelRegistry = new sdk.pi.ModelRegistry(models), settings = sdk.settings(plan);
   const { loaded, durable, problems } = await loadSources(sdk, plan);
   let memory: Memory | undefined;
@@ -269,21 +275,21 @@ export async function loadPlugins(plan: Parameters<LoadPlugins>[0]): Promise<Loa
   };
 }
 
-function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
+function bind(sdk: Sdk, plan: BindPlan & {
   models: Plugins['models']; modelRegistry: ExtensionContext['modelRegistry']; settings: ReturnType<Sdk['settings']>; trusted: boolean; loaded: readonly Source[];
   agentServers: Set<ExtensionRuntime['mcpServers']>; serversChanged(): void; startServers: StartServers;
-}): AgentPlugins {
+}): Bound {
   const { ui } = plan, bus = sdk.pi.createEventBus();
   let plugins: readonly Plugin[] = plan.loaded.map(source => ({ source, extension: source.template }));
   let state: { type: 'new' } | { type: 'live'; session: Session } | { type: 'closed' } = { type: 'new' };
-  let providerSessionId = '', running = false, greeted = false, guidelines: string[] = [], settling = Promise.resolve();
+  let providerSessionId = '', running = false, greeted = false, guidelines: string[] | undefined, forced: string | undefined, scoped: ExtensionContext['scopedModels'] = [], settling = Promise.resolve();
   let model: ExtensionContext['model'], usage: ContextUsage | undefined, compacted: PiCompactionEntry | undefined, unsubscribe = () => {};
   let compaction: { taskId: TaskId; reason: CompactionReason; after: EntryId; fromExtension: boolean; tokensBefore: number } | undefined;
   const servers: ExtensionRuntime['mcpServers'] = sdk.loader.createExtensionRuntime().mcpServers;
   const history = new Map<string, SessionEntry>(), listeners = new Set<(extension: Extension) => void>(), noticed = new Set<string>();
   // By the task of the tool that calls, then by the task of the nested call: durable does not give the output for the model to the caller.
   const nested = new Map<TaskId, Map<TaskId, ToolExecutionResult>>();
-  const pending = new Set<ExtensionRuntime['pendingNamespaces']>(), injected = new Set<number>();   // injected: the times of the messages that plugins sent
+  const injected = new Set<number>();   // injected: the times of the messages that plugins sent
   let conversationId: ConversationId | undefined, prompts = 0, again = false, outcome: 'completed' | 'error' | 'aborted' = 'completed';
   const edge: SessionEntry[] = plan.parent === undefined ? [] : [custom('koa.edge', { owner: plan.id, at: Date.now(), parent: plan.parent }, 'koa.edge')];
 
@@ -338,7 +344,47 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
     };
   };
 
-  const contextFor = <C extends ExtensionContext>(source: Source, signal: AbortSignal | undefined, dialogs: Dialogs = ui, own: Partial<ExtensionToolContext> = {}): C => {
+  const ownSection = () => guidelines?.length ? `Guidelines:\n${guidelines.map(rule => `- ${rule}`).join('\n')}` : undefined;
+  const systemPrompt = (session: Session): string => { const own = ownSection(); return [session.systemPrompt().text, ...(own ? [`<extensions>\n${own}\n</extensions>`] : [])].join('\n\n'); };
+  const noHost = (source: Source, name: string) => once(`${source.name} uses ${name}, but this program has no session host, so koa cannot do it.`);
+  const commandActions = (source: Source): CommandActions => {
+    const { host } = plan, refused = { cancelled: true };
+    const opened = (use: ((ctx: ReplacedSessionContext) => Promise<void>) | undefined): Opened | undefined => use && (async bound => {
+      const context = replaced.get(bound);
+      if (!context) throw new Error('The new session has no plugins.');
+      await use(context(source.path));
+    });
+    return {
+      getSystemPromptOptions: () => live<BuildSystemPromptOptions>(source, 'ctx.getSystemPromptOptions', { cwd: plan.cwd }, session => session.systemPrompt().options),
+      waitForIdle: () => live(source, 'ctx.waitForIdle', Promise.resolve(), async session => (await conversationOf(session)).waitForIdle(BACKGROUND_CONTEXT)),
+      async newSession(options) {
+        if (options?.setup) once(`${source.name} gives setup() to ctx.newSession. koa cannot call it: it needs pi's session manager, which a durable session does not have.`);
+        if (options?.parentSession) once(`${source.name} gives parentSession to ctx.newSession. koa does not store it.`);
+        if (host) return host.newSession(opened(options?.withSession));
+        noHost(source, 'ctx.newSession');
+        return refused;
+      },
+      async fork(id, options) {
+        const entry = Number(id);
+        if (!Number.isSafeInteger(entry)) throw new Error(`${id} is not the id of an entry.`);
+        if (host) return host.fork(entry, { position: options?.position ?? 'before' }, opened(options?.withSession));
+        noHost(source, 'ctx.fork');
+        return refused;
+      },
+      async switchSession(file, options) {
+        if (host) return host.switchSession(file, opened(options?.withSession));
+        noHost(source, 'ctx.switchSession');
+        return refused;
+      },
+      async navigateTree() {
+        once(`${source.name} uses ctx.navigateTree. koa cannot do it: a session has no branches.`);
+        return refused;
+      },
+      async reload() { if (host) await host.reload(); else noHost(source, 'ctx.reload'); },
+    };
+  };
+
+  const contextFor = <C extends ExtensionContext>(source: Source, signal: AbortSignal | undefined, dialogs: Dialogs = ui, own: Partial<ExtensionToolContext> | CommandActions = {}): C => {
     const missing = (prefix: string) => (name: string) => unsupported(source, `${prefix}.${name}`);
     const facts = () => state.type === 'live' ? state.session.store.facts() : undefined;
     const sessionManager: Partial<ExtensionContext['sessionManager']> = {
@@ -360,6 +406,9 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
       get thinkingLevel() { return level(source, 'ctx.thinkingLevel'); },
       modelRegistry: plan.modelRegistry, cwd: plan.cwd, hasUI: true, mode: 'rpc', signal,
       ui: uiContext(sdk, prompting(dialogs), missing('ctx.ui')),
+      scopedModels: scoped,
+      getSystemPrompt: () => forced ?? live(source, 'ctx.getSystemPrompt', '', systemPrompt),
+      shutdown() { if (plan.host) plan.host.shutdown(); else noHost(source, 'ctx.shutdown'); },
       isIdle: () => state.type !== 'live' || !state.session.working,
       isProjectTrusted: () => plan.trusted,
       hasPendingMessages: () => state.type === 'live' && state.session.queued.length > 0,
@@ -435,7 +484,7 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
     });
     for (const draft of event.entries) {
       if (draft.type === 'custom') await save(draft.customType, draft.data);
-      else if (draft.type === 'custom_message') await session.append(draft.customType, json(draft.details) ?? null, contentText(draft.content, '\n'), draft.display);
+      else if (draft.type === 'custom_message') await session.append(draft.customType, json(draft.details) ?? null, draft.content, draft.display);
     }
     return event.continue;
   };
@@ -553,6 +602,44 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
     }
   };
 
+  // The result is for the caller to store: the messages of the handlers, in order.
+  const beforeRun = async (prompt: string, images: ImageContent[]): Promise<PluginMessage[]> => {
+    if (state.type !== 'live') return [];
+    forced = undefined;
+    const { session } = state, options = structuredClone(session.systemPrompt().options), given = new Set(options.promptGuidelines), messages: PluginMessage[] = [];
+    const systemPromptOptions = Object.assign(options, {
+      selectedTools: options.selectedTools ?? [], hiddenTools: options.hiddenTools ?? [], toolSnippets: options.toolSnippets ?? {}, toolGuidelines: options.toolGuidelines ?? {}, promptGuidelines: options.promptGuidelines ?? [],
+      appendSystemPrompt: options.appendSystemPrompt ?? '', sections: options.sections ?? {}, contextFiles: options.contextFiles ?? [], skills: options.skills ?? [],
+    });
+    const others = () => structuredClone({ ...systemPromptOptions, promptGuidelines: [], forceSystemPrompt: undefined }), before = others();
+    await emit<BeforeAgentStartEventResult>({ type: 'before_agent_start', messageType: 'user', prompt, images, get systemPrompt() { return forced ?? systemPrompt(session); }, systemPromptOptions }, undefined, ({ message, systemPrompt }) => {
+      if (message) { const details = json(message.details); messages.push({ customType: message.customType, content: message.content ?? '', display: message.display, ...(details === undefined ? {} : { details }) }); }
+      forced = systemPrompt ?? forced;
+    });
+    forced ??= systemPromptOptions.forceSystemPrompt;
+    guidelines = [...new Set(systemPromptOptions.promptGuidelines.filter(rule => !given.has(rule)).map(rule => rule.trim()).filter(Boolean))];
+    if (!isDeepStrictEqual(others(), before)) once('A plugin changes systemPromptOptions in before_agent_start. koa takes only promptGuidelines and forceSystemPrompt from it.');
+    return messages;
+  };
+  // A run without a user's prompt can be the first one, for example the task of a child.
+  const renderSection = async (): Promise<string | undefined> => {
+    if (!guidelines && state.type === 'live' && plugins.some(({ extension }) => extension.handlers.has('before_agent_start'))) {
+      const { messages } = await (await conversationOf(state.session)).context(BACKGROUND_CONTEXT), asked = messages.findLast(({ role }) => role === 'user');
+      if ((await beforeRun(asked ? contentText(asked.content) : '', [])).length) once('A plugin gives a message in before_agent_start, but no prompt of the user started this run. koa cannot store the message.');
+    }
+    return ownSection();
+  };
+
+  // As in pi, the plugins of an agent share them.
+  const namespaces = new class extends Map<string, NonNullable<ReturnType<ExtensionRuntime['pendingNamespaces']['get']>>> {
+    override set(...[name, entry]: Parameters<ExtensionRuntime['pendingNamespaces']['set']>) {
+      entry.ready.catch(error => ui.notify(`The tools of ${name} do not come: ${errorText(error)}`, 'warning'));
+      super.set(name, entry);
+      changed();
+      return this;
+    }
+    override delete(name: string) { const found = super.delete(name); changed(); return found; }
+  }();
   const definitions = () => {
     const byName = new Map<string, { source: Source; definition: ToolDefinition }>();
     for (const { source, extension } of plugins) for (const [name, { definition }] of extension.tools) if (!byName.has(name)) byName.set(name, { source, definition });
@@ -609,9 +696,53 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
     }));
     return { tools, executeTool };
   };
+  type HookAgent = Awaited<ReturnType<HookApi['agent']>>;
+  const loadoutOf = ({ tools, callable }: HookAgent): Parameters<NonNullable<ToolDefinition['prepareLoadout']>>[0] => {
+    const own = definitions(), host = state.type === 'live' ? state.session.tools : [];
+    const shown = ({ name, description, parameters }: Pick<ToolRegistration, 'name' | 'description' | 'parameters'>) => ({
+      name, label: own.get(name)?.definition.label ?? name, description, parameters, execute: () => Promise.reject(new Error('Only ctx.executeTool() of a running tool can run a tool.')),
+    });
+    const offered = new Set(tools.map(({ name }) => name)), reached = new Set(callable.map(({ name }) => name));
+    return {
+      declared: tools.map(shown), callable: callable.map(shown), registered: [...new Map([...host, ...callable, ...tools].map(tool => [tool.name, shown(tool)])).values()],
+      getExposure: name => own.get(name)?.definition.exposure ?? (host.find(tool => tool.name === name)?.deferred ? 'deferred' : !offered.has(name) ? 'codemode' : reached.has(name) ? 'direct' : 'model-only'),
+      getNamespace: name => own.get(name)?.definition.namespace, getPromptGuidelines: name => own.get(name)?.definition.promptGuidelines ?? [],
+    };
+  };
+  // The hook runs again only for other tools, so equal requests stay equal for the prompt cache.
+  let prepared: { key: unknown; descriptions: Map<string, string>; hidden: Set<string> } | undefined;
+  const presented = (messages: readonly Message[], agent: HookAgent): readonly Message[] => {
+    const hooks = agent.tools.flatMap(({ name }) => { const found = definitions().get(name); return found?.definition.prepareLoadout ? [found] : []; });
+    if (!hooks.length) return messages;
+    const key = json([agent.tools, agent.callable].map(tools => tools.map(({ name, description, parameters }) => [name, description, parameters])));
+    if (!prepared || !isDeepStrictEqual(prepared.key, key)) {
+      const next = prepared = { key, descriptions: new Map<string, string>(), hidden: new Set<string>() }, loadout = loadoutOf(agent);
+      for (const { source, definition } of hooks) try {
+        const { descriptions = {}, hiddenDeclarations = [] } = definition.prepareLoadout?.(loadout) ?? {};
+        for (const [name, text] of Object.entries(descriptions)) next.descriptions.set(name, text);
+        for (const name of hiddenDeclarations) next.hidden.add(name);
+      } catch (error) { failed(source, 'prepareLoadout', error); }
+    }
+    const { descriptions, hidden } = prepared;
+    return messages.map(message => message.role !== 'system' ? message : {
+      ...message,
+      ...(message.toolsAdded ? { toolsAdded: message.toolsAdded.filter(({ name }) => !hidden.has(name)).map(tool => ({ ...tool, description: descriptions.get(tool.name) ?? tool.description })) } : {}),
+      ...(message.toolsRemoved ? { toolsRemoved: message.toolsRemoved.filter(({ name }) => !hidden.has(name)) } : {}),
+    });
+  };
+  const directCallError = (name: string, agent: HookAgent): string | undefined => {
+    for (const tool of agent.tools) {
+      const found = definitions().get(tool.name);
+      try {
+        const text = found?.definition.directCallError?.(name, loadoutOf(agent));
+        if (text !== undefined) return text;
+      } catch (error) { if (found) failed(found.source, 'directCallError', error); }
+    }
+  };
   const durableTool = ({ name, description, parameters, prepareArguments, outputSchema, executionMode, constrainedSampling, namespace, defaultActive, promptSnippet, promptGuidelines }: ToolDefinition, exposure: Exclude<ToolExposure, 'hidden'>): PromptedTool => ({
     name, description, parameters: jsonObject(parameters),
-    ...EXPOSURE[exposure], ...(defaultActive === false ? { deferred: true as const } : {}),
+    // As in pi, the other exposures are never active, and scripts and tool_search reach them.
+    ...EXPOSURE[exposure], ...(defaultActive === false && (exposure === 'direct' || exposure === 'model-only') ? { defaultActive } : {}),
     ...(promptSnippet ? { promptSnippet } : {}), ...(promptGuidelines ? { promptGuidelines } : {}),
     ...(executionMode ? { executionMode } : {}), ...(constrainedSampling ? { constrainedSampling } : {}),
     ...(outputSchema ? { structuredOutputSchema: jsonObject(outputSchema) } : {}),
@@ -625,11 +756,13 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
         const result = await found.definition.execute(api.callId, args, context.abortSignal, partial => {
           if (!active) return;
           const text = contentText(partial.content);
+          if (!text.startsWith(shown) || partial.content.some(({ type }) => type === 'image')) once(`${found.source.name}: ${name} replaces its partial output or sends an image in it. koa shows only text that grows: durable can only add to the output of a call that runs.`);
           if (text.startsWith(shown) && text !== shown) { api.output(text.slice(shown.length)); shown = text; }
           const details = json(partial.details);
           if (details !== undefined) api.details(details, context).catch(() => {});
         }, contextFor<ExtensionToolContext>(found.source, context.abortSignal, ui, await toolCalls(api, context)));
         const details = json(result.details);
+        if (result.structuredContent !== undefined && !outputSchema) once(`${found.source.name}: ${name} returns structuredContent without an outputSchema. koa cannot use it: durable takes structured output only with its schema.`);
         return {
           output: result.content, ...(details === undefined ? {} : { details }), ...(result.isError ? { isError: true } : {}), ...(result.usage ? { usage: result.usage } : {}),
           ...(outputSchema && result.structuredContent !== undefined ? { structuredOutput: json(result.structuredContent) } : {}), ...(result.terminate ? { control: { terminate: true } } : {}),
@@ -652,14 +785,14 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
     return refusal ?? (isDeepStrictEqual(input, call.arguments) ? {} : { arguments: jsonObject(input) });
   };
 
-  const connecting = () => [...pending].flatMap(namespaces => [...namespaces.values()]).map(({ namespace: { name, description = '', instructions } }) => ({ name, description, ...(instructions ? { instructions } : {}), pending: true }));
+  const connecting = () => [...namespaces.values()].map(({ namespace: { name, description = '', instructions } }) => ({ name, description, ...(instructions ? { instructions } : {}), pending: true }));
   const build = (): Extension => defineExtension({
     name: 'pi-extensions', namespaces: connecting(),
     tools: [...definitions().values()].flatMap(({ definition }) => {
       const exposure = definition.exposure ?? 'direct';
       return exposure === 'hidden' ? [] : [durableTool(definition, exposure)];
     }),
-    sections: [section('extensions', () => guidelines.length ? `Guidelines:\n${guidelines.map(rule => `- ${rule}`).join('\n')}` : undefined)],
+    sections: [section('extensions', renderSection)],
     hooks: [
       hook(ToolTask, {
         // durable calls this again after each wait of the call, for example for an MCP server that connects.
@@ -669,6 +802,8 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
         },
         async afterTool(call, result, api, context) {
           if (result.isError && result.diagnostics?.some(({ code }) => code !== undefined && REFUSED.has(code))) {
+            const missing = !call.parent && result.diagnostics.some(({ code }) => code === 'tool_unavailable') ? directCallError(call.name, await api.agent(context)) : undefined;
+            if (missing !== undefined) return { ...result, diagnostics: result.diagnostics.map(diagnostic => diagnostic.code === 'tool_unavailable' ? { ...diagnostic, message: missing } : diagnostic) };
             if (!(await api.memo<Decision>(GUARDED, context))?.terminate) return undefined;
             const ending = { ...result, control: { terminate: true } };
             if (call.parent) nested.get(call.parent.taskId)?.set(api.taskId, ending);
@@ -702,7 +837,10 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
             running = true;
             await emit({ type: 'agent_start' }, context.abortSignal);
           }
-          return contextMessages(request.messages, context.abortSignal);
+          const changed = await contextMessages(request.messages, context.abortSignal), messages = presented(changed?.messages ?? request.messages, await api.agent(context));
+          if (forced === undefined) return { messages };
+          const tools = getCurrentSystemMessage([...messages])?.toolsAdded;
+          return { messages: [{ role: 'system', content: forced, ...(tools ? { toolsAdded: tools } : {}), timestamp: Date.now() }, ...messages.filter(({ role }) => role !== 'system')] };
         },
         async beforeProviderRequest(request, _api, context) {
           const event = { type: 'before_provider_request' as const, payload: request.payload };
@@ -712,6 +850,7 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
         },
         async onRunEnd(_end, api, context) {
           running = false;
+          forced = undefined;
           requests.runEnded();
           runs.end(providerSessionId);
           await settleCompaction(api, context);
@@ -741,6 +880,7 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
   const shape = () => json([connecting(), [...definitions().values()].map(({ definition: { name, label, description, parameters, exposure, promptSnippet, promptGuidelines, namespace, defaultActive } }) => ({ name, label, description, parameters, exposure, promptSnippet, promptGuidelines, namespace, defaultActive }))]);
   let extension = build(), declared = shape();
   const changed = () => {
+    if (state.type === 'live') for (const { source, definition: { name, namespace } } of definitions().values()) if (namespace?.aliases?.length) once(`${source.name}: the namespace of ${name} has aliases. koa cannot use them: a namespace of durable has one name.`);
     const next = shape();
     if (isDeepStrictEqual(next, declared)) return;
     declared = next;
@@ -757,23 +897,24 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
     });
   };
 
+  const sendUserMessage = async (session: Session, content: Content, options: Parameters<ReplacedSessionContext['sendUserMessage']>[1]): Promise<void> => {
+    const images = typeof content === 'string' ? [] : content.filter(block => block.type === 'image');
+    await session.submit({ id: mintId(), type: 'user', mode: options?.deliverAs ?? 'prompt', text: contentText(content, '\n'), images, ...(options?.expandPromptTemplates ? {} : { literal: true as const }) });
+  };
+  const sendMessage = async (session: Session, { customType, content = '', display, details }: Parameters<ReplacedSessionContext['sendMessage']>[0], options: Parameters<ReplacedSessionContext['sendMessage']>[1]): Promise<void> => {
+    const value = json(details), deliverAs = options?.deliverAs ?? 'steer';
+    if (deliverAs === 'nextTurn' || (session.working ? options?.triggerTurn === false : !options?.triggerTurn)) await session.append(customType, value ?? null, content, display);
+    else await session.submit({ id: mintId(), type: 'custom', mode: session.working ? deliverAs : 'prompt', customType, content, display, ...(value === undefined ? {} : { details: value }) });
+  };
+
   const actions = (source: Source): Partial<ExtensionRuntime> => {
-    const refuse = (name: string) => () => unsupported(source, `pi.${name}`);
-    const textOf = (content: string | (TextContent | ImageContent)[] | undefined) => contentText(content ?? '', '\n');
     const tools = () => plugins.flatMap(({ extension }) => [...extension.tools.values()]);
+    const hostTools = () => state.type !== 'live' ? [] : state.session.tools.filter(({ name }) => !definitions().has(name)).map(({ name, description, parameters, deferred }) => ({
+      name, description, parameters, exposure: deferred ? 'deferred' as const : 'direct' as const, sourceInfo: sdk.pi.createSyntheticSourceInfo(`builtin:${name}`, { source: 'builtin' }),
+    }));
     return {
-      sendUserMessage(content, options) {
-        const images = typeof content === 'string' ? [] : content.filter(block => block.type === 'image');
-        act(source, 'pi.sendUserMessage', session => session.submit({ id: mintId(), type: 'user', mode: options?.deliverAs ?? 'prompt', text: textOf(content), images, ...(options?.expandPromptTemplates ? {} : { literal: true as const }) }));
-      },
-      sendMessage({ customType, content, display, details }, options) {
-        if (typeof content !== 'string' && content?.some(block => block.type === 'image')) unsupported(source, 'an image of pi.sendMessage');
-        act(source, 'pi.sendMessage', async session => {
-          const value = json(details), text = textOf(content), deliverAs = options?.deliverAs ?? 'steer';
-          if (deliverAs === 'nextTurn' || (session.working ? options?.triggerTurn === false : !options?.triggerTurn)) await session.append(customType, value ?? null, text, display);
-          else await session.submit({ id: mintId(), type: 'custom', mode: session.working ? deliverAs : 'prompt', customType, content: text, display, ...(value === undefined ? {} : { details: value }) });
-        });
-      },
+      sendUserMessage: (content, options) => act(source, 'pi.sendUserMessage', session => sendUserMessage(session, content, options)),
+      sendMessage: (message, options) => act(source, 'pi.sendMessage', session => sendMessage(session, message, options)),
       appendEntry(customType, data) {
         act(source, 'pi.appendEntry', () => save(customType, data));
       },
@@ -796,8 +937,9 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
       setSessionName: name => act(source, 'pi.setSessionName', session => session.setName(name)),
       getSessionName: () => state.type === 'live' ? state.session.store.facts().name : undefined,
       getSettings: () => plan.settings.getSettings(),
-      getAllTools: () => tools().map(({ definition: { name, description, parameters, outputSchema, promptGuidelines, reachesTools, exposure = 'direct' }, sourceInfo }) => ({ name, description, parameters, outputSchema, promptGuidelines, reachesTools, exposure, sourceInfo })),
-      getActiveTools: () => tools().map(({ definition }) => definition.name),
+      getAllTools: () => [...hostTools(), ...tools().map(({ definition: { name, description, parameters, outputSchema, promptGuidelines, reachesTools, namespace, annotations, exposure = 'direct' }, sourceInfo }) => ({ ...(namespace ? { namespace } : {}), ...(annotations ? { annotations } : {}), name, description, parameters, outputSchema, promptGuidelines, reachesTools, exposure, sourceInfo }))],
+      getActiveTools: () => state.type === 'live' ? state.session.tools.flatMap(({ name, active }) => active ? [name] : []) : [],
+      setActiveTools: names => act(source, 'pi.setActiveTools', session => session.setActiveTools(names)),
       getCommands() {
         const { prompts, skills }: Pick<Session, 'prompts' | 'skills'> = state.type === 'live' ? state.session : { prompts: [], skills: [] };
         return [
@@ -806,7 +948,6 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
           ...skills.map(({ name, description, sourceInfo }) => ({ name: `skill:${name}`, description, source: 'skill' as const, sourceInfo })),
         ];
       },
-      setActiveTools: refuse('setActiveTools'),
       refreshTools: changed,
       // pi names an event of the bus events:<channel>.
       reportError: ({ event, error }) => failed(source, event.replace(/^events:/, 'the event '), error),
@@ -818,11 +959,6 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
     for (const source of plan.loaded) {
       const runtime = sdk.loader.createExtensionRuntime(), register = await providerActions(sdk, source.providers);
       const fresh = (id: string) => !source.providers.has(id);
-      const namespaces = new class extends Map<string, NonNullable<ReturnType<ExtensionRuntime['pendingNamespaces']['get']>>> {
-        override set(...args: Parameters<ExtensionRuntime['pendingNamespaces']['set']>) { super.set(...args); changed(); return this; }
-        override delete(name: string) { const found = super.delete(name); changed(); return found; }
-      }();
-      pending.add(namespaces);
       Object.assign(runtime, register, {
         mcpServers: servers, pendingNamespaces: namespaces,
         createContext: () => contextFor(source, undefined),
@@ -865,7 +1001,13 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
     return harness.commit(async tx => (await tx.doc(ProviderDoc, conversation)).sessionId, BACKGROUND_CONTEXT);
   };
 
-  return {
+  const cancelled = async (event: { type: 'session_before_switch' | 'session_before_fork'; [key: string]: unknown }): Promise<boolean> => {
+    let cancel = false;
+    await emit<{ cancel?: boolean }>(event, undefined, result => cancel = result.cancel === true);
+    return cancel;
+  };
+
+  const bound: Bound = {
     models: requests.models,
     get extensions() { return [extension]; },
     onExtension(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -878,7 +1020,7 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
             return (await current()?.getArgumentCompletions?.(prefix) ?? []).map(({ value, label, description }) => ({ value, label, ...(description ? { description } : {}) }));
           },
           async run(args, dialogs) {
-            try { await current()?.handler(args, contextFor<ExtensionCommandContext>(source, undefined, dialogs)); }
+            try { await current()?.handler(args, contextFor<ExtensionCommandContext>(source, undefined, dialogs, commandActions(source))); }
             catch (error) { dialogs.notify(`${source.name}: /${name}: ${errorText(error)}`, 'error'); }
           },
         };
@@ -908,19 +1050,27 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
       const stored = [...history.values()].flatMap(entry => entry.type === 'custom' && entry.customType === ROUTER && isRecord(entry.data) ? [entry.data] : []);
       const answer = [...history.values()].findLast(entry => entry.type === 'message' && entry.message.role === 'assistant' && Boolean(entry.message.model));
       requests.restore(stored.map(({ provider, modelId, state }) => ({ provider: String(provider), modelId: String(modelId), state })), answer?.type === 'message' && answer.message.role === 'assistant' ? answer.message : undefined);
+      const patterns = plan.settings.getEnabledModels();
+      if (patterns?.length) scoped = (await sdk.pi.resolveModelScopeWithDiagnostics(patterns, plan.models, { signal: AbortSignal.timeout(SCOPE_MS) })).scopedModels;
       plugins = await instantiate();
       greeted = true;
       await emit({ type: 'session_start', reason }, undefined);
-      const systemPromptOptions: BuildSystemPromptOptions & { promptGuidelines: string[] } = { cwd: plan.cwd, selectedTools: [], hiddenTools: [], toolSnippets: {}, toolGuidelines: {}, promptGuidelines: [], appendSystemPrompt: '', sections: {}, contextFiles: [], skills: [] };
-      const others = structuredClone(systemPromptOptions);
-      const absent = (field: string) => { once(`An extension reads ${field} in before_agent_start. koa sends this event at the open of a session, before a prompt.`); return ''; };
-      await emit({ type: 'before_agent_start', messageType: 'user', get prompt() { return absent('prompt'); }, get systemPrompt() { return absent('systemPrompt'); }, systemPromptOptions }, undefined, (_result, source) => unsupported(source, 'the result of before_agent_start'));
-      guidelines = [...new Set(systemPromptOptions.promptGuidelines.map(rule => rule.trim()).filter(Boolean))];
-      if (!isDeepStrictEqual({ ...systemPromptOptions, promptGuidelines: [] }, others)) once('An extension changes the system prompt in before_agent_start. koa takes only its promptGuidelines.');
       changed();
       for (const { source, extension } of plugins) if (extension !== source.template) for (const text of refusedEvents(source.name, extension)) if (!source.problems.some(({ message }) => message === text)) once(text);
       started();
     },
+    async resources(reason) {
+      const skillPaths: string[] = [], promptPaths: string[] = [];
+      await emit<ResourcesDiscoverResult>({ type: 'resources_discover', cwd: plan.cwd, reason }, undefined, result => {
+        const absolute = (paths: string[] = []) => paths.map(name => resolve(plan.cwd, name.replace(/^~(?=\/|$)/, homedir())));
+        skillPaths.push(...absolute(result.skillPaths));
+        promptPaths.push(...absolute(result.promptPaths));
+      });
+      return { skillPaths, promptPaths };
+    },
+    beforePrompt: ({ prompt, images }) => beforeRun(prompt, images),
+    beforeSwitch: async event => !await cancelled({ type: 'session_before_switch', ...event }),
+    beforeFork: async event => !await cancelled({ type: 'session_before_fork', ...event }),
     async input(event) {
       let { text, images } = event, handled = false;
       const next = { type: 'input' as const, ...event };
@@ -965,6 +1115,17 @@ function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
       }
     },
   };
+  replaced.set(bound, path => {
+    const source = plugins.find(({ source }) => source.path === path)?.source;
+    if (!source) throw new Error('The new session does not have this plugin.');
+    const closed = () => Promise.reject(new Error('The session is closed.'));
+    return contextFor<ReplacedSessionContext>(source, undefined, ui, {
+      ...commandActions(source),
+      sendMessage: (message, options) => live(source, 'ctx.sendMessage', closed, session => () => sendMessage(session, message, options))(),
+      sendUserMessage: (content, options) => live(source, 'ctx.sendUserMessage', closed, session => () => sendUserMessage(session, content, options))(),
+    });
+  });
+  return bound;
 }
 
 function custom(customType: string, data: JsonValue, id: string): SessionEntry {

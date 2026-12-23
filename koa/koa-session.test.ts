@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { fauxAssistantMessage, fauxToolCall, type AssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type AssistantMessage, type FauxResponseFactory } from '@earendil-works/pi-ai';
 import { AgentDoc, CompactionEntry, defineExtension, defineTool, hook, ToolTask, type Extension } from '@earendil-works/pi-durable';
-import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
+import { createSyntheticSourceInfo, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { MemoryHost, Session, SessionEvent, Store } from './koa-contract.ts';
-import { bare, gate, notice, prompt, sessionFixture, type FixtureOptions } from './koa-session-fixture.ts';
+import { bare, gate, notice, prompt, sessionFixture, viewOf, type FixtureOptions } from './koa-session-fixture.ts';
 import { isClosing, ownSettingsPath } from './koa-session.ts';
-import { copyFile } from './koa-store.ts';
+import { copyFile, Self } from './koa-store.ts';
 import { contentText } from './text.ts';
 
 const tool = (name: string, execute: (text: string, signal: AbortSignal | undefined) => Promise<string> | string, replay: 'safe' | 'unsafe' = 'unsafe') => defineExtension({ name: `test.${name}`, tools: [defineTool({
@@ -290,19 +291,44 @@ test('counts reads only what is new at each call', async t => {
   assert.equal((await session.counts()).total, 6);
 });
 
-test('the model and thinking level are stored in the session and as the default', async t => {
-  const models = [{ id: 'one' }, { id: 'two', reasoning: true }];
-  const { session, models: runtime, events, reopen, faux } = await sessionFixture(t, { models });
+test('the model and thinking level are stored in the session only', async t => {
+  const models = [{ id: 'one' }, { id: 'two', reasoning: true }], settings = { defaultProvider: 'faux', defaultModel: 'one', defaultThinkingLevel: 'medium' };
+  const { session, models: runtime, events, reopen, faux, agentDir } = await sessionFixture(t, { models, settings });
+  const own = ownSettingsPath(agentDir), files = () => Promise.all([join(agentDir, 'settings.json'), own].map(file => readFile(file, 'utf8')));
+  await mkdir(dirname(own), { recursive: true });
+  await writeFile(own, '{}');
+  const before = await files();
   assert.equal(session.model?.id, 'one');
   const two = runtime.getModel(faux.provider ?? '', 'two');
   assert.ok(two);
   await session.setModel(two);
+  assert.equal(session.thinking, 'medium');
   await session.setThinking('high');
   assert.deepEqual(events.flatMap(event => event.type === 'model_changed' ? [[event.previous?.id, event.model.id]] : []), [['one', 'two']]);
   assert.deepEqual([session.model?.id, session.thinking], ['two', 'high']);
   assert.ok(events.some(event => event.type === 'thinking_level_changed' && event.level === 'high'));
   const next = await reopen('stop');
   assert.deepEqual([next.session.model?.id, next.session.thinking, next.notices], ['two', 'high', []]);
+  assert.deepEqual(await files(), before);
+});
+
+test('a model change takes the level of the model, then the default, then the present one', async t => {
+  const models = [{ id: 'one', reasoning: true }, { id: 'two', reasoning: true }, { id: 'plain' }];
+  for (const [settings, expected] of [
+    [{ defaultThinkingLevel: 'low', modelThinkingLevels: { 'faux/two': 'medium' } }, ['medium', 'low', 'off']],
+    [{ defaultThinkingLevel: 'low' }, ['low', 'low', 'off']],
+    [{}, ['high', 'high', 'off']],
+  ] as const) {
+    const { session, models: runtime } = await sessionFixture(t, { models, settings }), levels: string[] = [];
+    await session.setThinking('high');
+    for (const id of ['two', 'one', 'plain']) {
+      const next = runtime.getModel('faux', id);
+      assert.ok(next);
+      await session.setModel(next);
+      levels.push(session.thinking);
+    }
+    assert.deepEqual(levels, expected);
+  }
 });
 
 test('a model that is missing gives a notice with the reason and the model in use', async t => {
@@ -928,4 +954,235 @@ test('a crash is recovered when a submit before resume() starts the scheduler', 
   await next.until(event => settled(event) && !next.session.working);
   assert.deepEqual((await rows(next.store)).filter(row => row !== 'assistant: '), ['user: p', 'assistant: done', 'user: q', 'assistant: done']);
   assert.deepEqual(next.notices, []);
+});
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const image = (data = png) => ({ type: 'image' as const, data, mimeType: 'image/png' });
+
+test('the model and its requests go by the view of the plugins, and Session.models is the plain runtime', async t => {
+  const asked: string[] = [], models = await ModelRuntime.create({ authPath: '/tmp/koa-session-none/auth.json', modelsPath: null, refreshOnCreate: false });
+  lateModels(models);
+  const view = viewOf(models, {
+    getModel(provider, id) { const model = models.getModel(provider, id); return model && { ...model, contextWindow: 77 }; },
+    streamSimple(model) {
+      asked.push(model.id);
+      const out = createAssistantMessageEventStream();
+      out.push({ type: 'done', reason: 'stop', message: { ...fauxAssistantMessage('routed'), stopReason: 'stop' } }); out.end();
+      return out;
+    },
+  });
+  const { session, store, until } = await sessionFixture(t, { plan: { models, model: 'late/agent-3' }, plugins: { bind: () => ({ ...bare(), models: view }) } });
+  assert.equal(session.models, models);
+  assert.deepEqual([session.model?.contextWindow, (await session.usage()).window], [77, 77]);
+  await session.submit(prompt('p'));
+  await until(settled);
+  assert.deepEqual([asked, (await rows(store)).at(-1)], [['agent-3'], 'assistant: routed']);
+});
+
+test('a plugin adds messages to a prompt that starts a run', async t => {
+  const asked: unknown[] = [], held = gate(fauxAssistantMessage('one')), requests: string[][] = [];
+  const { session, store, until, faux, reopen } = await sessionFixture(t, {
+    replies: [held.reply, fauxAssistantMessage('two'), seen(requests, fauxAssistantMessage('three'))], parts: { loadContext: async () => ({ files: [], skills: [], templates: [], problems: [], expand: text => text.replace('/t', 'template') }) },
+    plugins: { bind: () => ({ ...bare(), beforePrompt: async event => { asked.push(event); return [{ customType: 'hint', content: `for ${event.prompt}`, display: false, details: { a: 1 } }]; } }) },
+  });
+  await session.submit(prompt('p', '/t'));
+  await held.entered;
+  await session.submit(prompt('q'));
+  held.open();
+  await until(event => settled(event) && !session.working);
+  assert.equal(await session.submit(prompt('p', '/t')), 'duplicate');
+  await session.submit(prompt('l', 'l', { literal: true }));
+  await until(event => settled(event) && !session.working && faux.state.callCount === 3);
+  await session.submit(prompt('l', 'l', { literal: true }));
+  assert.deepEqual(asked, [{ prompt: 'template', images: [] }, { prompt: 'l', images: [] }]);
+  assert.deepEqual(await rows(store), ['user: template', 'custom: for template', 'assistant: one', 'user: q', 'assistant: two', 'user: l', 'custom: for l', 'assistant: three']);
+  const next = await reopen();
+  assert.equal(await next.session.submit(prompt('p', '/t')), 'duplicate');
+  assert.equal(asked.length, 2);
+});
+
+test('the messages of a plugin are dropped when a run starts first, and only user prompts wait for it', async t => {
+  const asked = signalled(), answer = signalled(), held = gate(fauxAssistantMessage('one'));
+  let hangs = false;
+  const { session, store, until } = await sessionFixture(t, { replies: [held.reply, fauxAssistantMessage('two')], plugins: { bind: () => ({ ...bare(), beforePrompt: async () => {
+    asked.resolve();
+    if (hangs) return new Promise(() => {});
+    await answer.promise;
+    return [{ customType: 'hint', content: 'hint', display: true }];
+  } }) } });
+  const sent = session.submit(prompt('p'));
+  await asked.promise;
+  assert.equal(await session.submit(notice('n')), 'accepted');
+  await held.entered;
+  answer.resolve();
+  assert.equal(await sent, 'accepted');
+  held.open();
+  await until(event => settled(event) && !session.working);
+  assert.deepEqual(await rows(store), ['custom: n', 'assistant: one', 'user: p', 'assistant: two']);
+  hangs = true;
+  const waits = assert.rejects(session.submit(prompt('q')), /closed/);
+  await session.close('stop');
+  await waits;
+});
+
+test('the resources of the plugins come into the context before the open ends', async t => {
+  const loads: unknown[] = [], reasons: string[] = [], requests: string[] = [];
+  const skill = (name: string) => ({ name, description: `About ${name}`, filePath: `/skills/${name}/SKILL.md`, baseDir: `/skills/${name}`, disableModelInvocation: false, sourceInfo: createSyntheticSourceInfo(`/skills/${name}`, { source: 'test' }) });
+  const { session, notices, until, reopen } = await sessionFixture(t, {
+    replies: [context => { requests.push(JSON.stringify(context.messages)); return fauxAssistantMessage('done'); }], plan: { skillPaths: ['/own'] },
+    parts: { loadContext: async ({ skillPaths, promptPaths = [] }) => {
+      loads.push([skillPaths, promptPaths]);
+      return { files: [], skills: skillPaths.map(path => skill(path.slice(1))), templates: promptPaths.map(path => ({ name: path.slice(1), description: '', content: '', filePath: path, sourceInfo: createSyntheticSourceInfo(path, { source: 'test' }) })), problems: skillPaths.map(path => ({ path, message: 'bad' })), expand: text => `${promptPaths.length} ${text}` };
+    } },
+    plugins: { bind: () => ({ ...bare(), start: async () => { reasons.push('start'); }, resources: async reason => { reasons.push(reason); return { skillPaths: ['/more'], promptPaths: ['/t'] }; } }) },
+  });
+  assert.deepEqual([loads, reasons], [[[['/own'], []], [['/own', '/more'], ['/t']]], ['start', 'startup']]);
+  assert.deepEqual([session.skills.map(({ name }) => name), session.prompts.map(({ name }) => name), notices.map(({ message }) => message)], [['own', 'more'], ['t'], ['/own: bad', '/more: bad']]);
+  assert.match(session.systemPrompt().text, /About more/);
+  await session.submit(prompt('p'));
+  await until(settled);
+  assert.match(requests[0] ?? '', /About more.*1 p/);
+  await reopen('reload');
+  assert.deepEqual(reasons.slice(2), ['start', 'reload']);
+});
+
+test('the actions of the host reach the plugins', async t => {
+  const refuse = async () => { throw Error('no'); }, host = { shutdown() {}, newSession: refuse, fork: refuse, switchSession: refuse, reload: refuse };
+  let given: unknown;
+  await sessionFixture(t, { plan: { host }, plugins: { bind: plan => { given = plan.host; return bare(); } } });
+  assert.equal(given, host);
+});
+
+test('images of a plugin reach the model by the rules of a user\'s image, and the queue gives them back', async t => {
+  const held = gate(fauxAssistantMessage('one')), requests: string[][] = [], blocks = [{ type: 'text' as const, text: 'look' }, image(), image('bm8gaW1hZ2U='), { type: 'text' as const, text: 'end' }];
+  const kinds: FauxResponseFactory = context => { requests.push(context.messages.flatMap(({ role, content }) => role === 'user' && typeof content !== 'string' ? content.map(block => block.type === 'text' ? block.text : block.type) : [])); return fauxAssistantMessage('two'); };
+  const { session, store, until, faux } = await sessionFixture(t, { replies: [kinds, held.reply, kinds], models: [{ id: 'one', input: ['text', 'image'] }] });
+  await session.append('koa.shot', { a: 1 }, blocks);
+  const [shot] = await store.since(0);
+  assert.ok(shot?.type === 'custom_message' && typeof shot.content !== 'string');
+  assert.deepEqual([shot.content.map(({ type }) => type), shot.details], [['text', 'image', 'text', 'text'], { a: 1 }]);
+  await session.submit({ ...notice('n'), content: blocks });
+  await until(settled);
+  const [request = []] = requests;
+  assert.deepEqual(request.map(text => ['look', 'image', 'end'].includes(text) ? text : 'hint'), ['look', 'image', 'hint', 'end', 'look', 'image', 'hint', 'end']);
+  await session.submit(prompt('p'));
+  await held.entered;
+  await session.submit({ ...notice('w'), content: blocks });
+  const [queued] = session.queued, [withdrawn] = await session.withdraw(['w']);
+  assert.ok(queued?.type === 'custom' && typeof queued.content !== 'string');
+  assert.deepEqual(queued.content.map(({ type }) => type), ['text', 'image', 'text', 'text']);
+  assert.deepEqual(withdrawn, queued);
+  held.open();
+  await until(event => settled(event) && faux.state.callCount === 2);
+});
+
+test('a run that a plugin continues starts and settles', async t => {
+  const { session, store, events, until } = await sessionFixture(t, { replies: [fauxAssistantMessage('one'), fauxAssistantMessage('two')] });
+  await session.submit(prompt('p'));
+  await until(settled);
+  const root = await session.harness.root(BACKGROUND_CONTEXT), from = events.length, states: boolean[][] = [];
+  session.subscribe(event => { if (event.type === 'agent_start' || settled(event)) states.push([session.running, session.working]); });
+  await session.append('koa.note', null, 'more');
+  await root.submit({ type: 'continue' }, BACKGROUND_CONTEXT);
+  await until(settled, from);
+  assert.deepEqual(events.slice(from).flatMap(({ type }) => type === 'agent_start' || type === 'agent_settled' ? [type] : []), ['agent_start', 'agent_settled']);
+  assert.deepEqual([states, (await rows(store)).at(-1)], [[[true, true], [false, false]], 'assistant: two']);
+});
+
+test('the active tools are of this process, and the prompt text is the one of the request', async t => {
+  const requests: { tools: string[]; prompt: string }[] = [];
+  const look: FauxResponseFactory = context => {
+    const tools = new Set<string>(), sections = new Map<string, string>();
+    for (const message of context.messages) if (message.role === 'system') {
+      for (const { name } of message.toolsAdded ?? []) tools.add(name);
+      for (const { name } of message.toolsRemoved ?? []) tools.delete(name);
+      for (const [key, text] of Object.entries(message.sections ?? {})) if (text === null) sections.delete(key); else sections.set(key, text);
+    }
+    requests.push({ tools: [...tools].toSorted(), prompt: [...sections.values()].join('\n\n') });
+    return fauxAssistantMessage('done');
+  };
+  const { session, until, events, reopen } = await sessionFixture(t, { extensions: [echo], replies: [look, look], settings: { defaultTools: ['read'] } });
+  assert.deepEqual(session.tools.map(({ name, active }) => [name, active]), [['read', true], ['echo', true]]);
+  await session.setActiveTools(['read', 'nothing']);
+  assert.deepEqual(session.tools.map(({ name, active }) => [name, active]), [['read', true], ['echo', false]]);
+  const text = session.systemPrompt().text;
+  await session.submit(prompt('p'));
+  await until(settled);
+  assert.deepEqual(requests[0]?.tools, ['read']);
+  assert.ok(text && requests[0]?.prompt.includes(text));
+  assert.equal(events.filter(settled).length, 1);
+  const next = await reopen();
+  assert.deepEqual(next.session.tools.map(({ active }) => active), [true, true]);
+  await next.session.submit(prompt('q'));
+  await next.until(settled);
+  assert.deepEqual(requests[1]?.tools, ['echo', 'read']);
+});
+
+test('setActiveTools forgets a loaded tool that it leaves out, and keeps the others', async t => {
+  const waits = (name: string) => defineTool({ name, description: name, parameters: obj({ text: str() }), deferred: true, execute: async () => ({}) });
+  const { session, reopen } = await sessionFixture(t, { extensions: [defineExtension({ name: 'later', tools: [waits('one'), waits('two')] })] }), root = await session.harness.root(BACKGROUND_CONTEXT);
+  await root.commit(async tx => { (await tx.doc(AgentDoc, root.id)).modelTools = { remove: ['x'], add: ['one', 'two'] }; }, BACKGROUND_CONTEXT);
+  await session.setActiveTools(['two']);
+  assert.deepEqual((await session.harness.snapshot(AgentDoc, root.id, BACKGROUND_CONTEXT))?.modelTools, { remove: ['x'], add: ['two'] });
+  assert.deepEqual(session.tools.flatMap(({ name, active, deferred }) => deferred ? [[name, active]] : []), [['one', false], ['two', true]]);
+  assert.deepEqual((await reopen()).session.tools.flatMap(({ name, active, deferred }) => deferred ? [[name, active]] : []), [['one', false], ['two', true]]);
+});
+
+test('a real plugin routes a virtual model, adds a message to a prompt and switches a tool off', async t => {
+  const dir = await mkdtemp('/tmp/koa-session-'), agentDir = join(dir, 'agent'), before = process.env.PI_CODING_AGENT_DIR;
+  t.after(() => { if (before === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = before; });
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  await mkdir(join(agentDir, 'extensions'), { recursive: true });
+  await writeFile(join(agentDir, 'extensions/plan.ts'), `export default pi => {
+    pi.registerVirtualModel({ provider: 'auto', id: 'pick', name: 'Pick', thinkingLevels: ['off'], route: (_request, ctx) => ({ model: ctx.modelRegistry.find('faux', 'faux-1'), thinkingLevel: 'off' }) });
+    pi.on('before_agent_start', ({ prompt }) => ({ message: { customType: 'fact', content: 'about ' + prompt, display: true } }));
+    pi.registerCommand('plan', { handler: async () => { pi.setActiveTools(pi.getActiveTools().filter(name => name !== 'write')); } });
+  };`);
+  const { loadPlugins } = await import('./koa-extensions.ts'), { loadSdk } = await import('./koa-sdk.ts');
+  const faux = fauxProvider(), offered: string[][] = [];
+  (await (await loadSdk()).modelRuntime()).registerNativeProvider(faux.provider);
+  const plugins = await loadPlugins({ agentDir, cwd: dir, trusted: false });
+  assert.deepEqual(plugins.problems, []);
+  const { session, store, until, notices, events } = await sessionFixture(t, { dir, plan: { plugins, models: plugins.models, model: 'auto/pick' } });
+  assert.equal(session.model?.id, 'pick');
+  const look: FauxResponseFactory = context => {
+    const tools = new Set<string>();
+    for (const message of context.messages) if (message.role === 'system') {
+      for (const { name } of message.toolsAdded ?? []) tools.add(name);
+      for (const { name } of message.toolsRemoved ?? []) tools.delete(name);
+    }
+    offered.push([...tools]);
+    return fauxAssistantMessage('done');
+  };
+  faux.setResponses([look, look]);
+  await session.submit(prompt('p'));
+  await until(settled);
+  await session.commands.find(({ name }) => name === 'plan')?.run('', { select: async () => undefined, input: async () => undefined, confirm: async () => false, editor: async () => undefined, notify() {}, setStatus() {}, setEditorText() {} });
+  const from = events.length;
+  await session.submit(prompt('task', 'task', { literal: true }));
+  await until(settled, from);
+  assert.deepEqual(offered.map(tools => tools.includes('write')), [true, false]);
+  assert.deepEqual(await rows(store), ['user: p', 'custom: about p', 'assistant: done', 'user: task', 'custom: about task', 'assistant: done']);
+  assert.deepEqual(notices, []);
+});
+
+test('a child\'s task before resume() asks the plugins and does not wait for resume()', async t => {
+  const asked: string[] = [];
+  const { session, store, until, faux } = await sessionFixture(t, { waits: true, replies: [fauxAssistantMessage('done')], plugins: { bind: () => ({ ...bare(), beforePrompt: async ({ prompt }) => { asked.push(prompt); return [{ customType: 'hint', content: 'hint', display: true }]; } }) } });
+  assert.equal(await session.submit(prompt('t', 'task', { literal: true })), 'accepted');
+  assert.deepEqual([asked, faux.state.callCount], [['task'], 0]);
+  session.resume();
+  await until(settled);
+  assert.deepEqual(await rows(store), ['user: task', 'custom: hint', 'assistant: done']);
+});
+
+test('a session finds its conversation among more than a thousand', async t => {
+  const { session, reopen } = await sessionFixture(t), { harness } = session, last = await harness.commit(async tx => {
+    for (let made = 0; made < 1001; made++) await tx.createConversation({ ownership: { kind: 'ownerless' } });
+  }, BACKGROUND_CONTEXT).then(() => harness.createConversation({ ownership: { kind: 'ownerless' } }, BACKGROUND_CONTEXT));
+  await last.commit(async tx => { (await tx.doc(Self)).conversation = last.id; }, BACKGROUND_CONTEXT);
+  const next = await reopen();
+  await next.session.append('koa.note', null, 'mine');
+  const own = await next.session.harness.conversation(last.id, BACKGROUND_CONTEXT);
+  assert.deepEqual((await own?.entries({ order: 'ascending' }, 9, undefined, BACKGROUND_CONTEXT))?.items.map(({ kind }) => kind), ['koa.custom']);
 });

@@ -146,7 +146,10 @@ test('a root session that resumes as a subagent is refused a git write by the re
   } });
   await cp(new URL('../.pi/extensions/no-git-writes', import.meta.url), join(dir, '.pi/extensions/no-git-writes'), { recursive: true });
   const faux = kit.loadPlugins;
-  kit.loadPlugins = async plan => ({ ...await loadPlugins(plan), models: (await faux(plan)).models });
+  kit.loadPlugins = async plan => {
+    const loaded = await loadPlugins(plan), { models } = await faux(plan);
+    return { ...loaded, models, bind: agent => Object.assign(loaded.bind(agent), { models }) };
+  };
   const first = (await start({ type: 'new' })).tree;
   ({ id } = first.root);
   await first.close('quit');

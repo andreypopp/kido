@@ -17,14 +17,14 @@ export async function resolveTrust({ agentDir, cwd, granted, ui }: Parameters<Re
   });
 }
 
-export async function loadContext({ agentDir, cwd, trusted, skillPaths }: Parameters<LoadContext>[0]): ReturnType<LoadContext> {
+export async function loadContext({ agentDir, cwd, trusted, skillPaths, promptPaths = [] }: Parameters<LoadContext>[0]): ReturnType<LoadContext> {
   const sdk = await loadSdk(), { pi } = sdk, settings = sdk.settings({ agentDir, cwd, trusted }), problems: Problem[] = [];
   // DefaultResourceLoader installs missing packages. It gets settings without packages, and the paths of the installed ones.
   const found = await new pi.DefaultPackageManager({ cwd, agentDir, settingsManager: settings }).resolve(async () => 'skip');
   const paths = (resources: { path: string; enabled: boolean }[]) => resources.flatMap(({ path, enabled }) => enabled ? [path] : []);
   const loader = new pi.DefaultResourceLoader({
     cwd, agentDir, settingsManager: pi.SettingsManager.inMemory({}, { projectTrusted: trusted }), noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
-    additionalSkillPaths: [...paths(found.skills), ...skillPaths], additionalPromptTemplatePaths: paths(found.prompts),
+    additionalSkillPaths: [...paths(found.skills), ...skillPaths], additionalPromptTemplatePaths: [...paths(found.prompts), ...promptPaths],
   });
   await loader.reload();
   const { skills, diagnostics } = loader.getSkills(), { prompts: templates, diagnostics: promptDiagnostics } = loader.getPrompts();

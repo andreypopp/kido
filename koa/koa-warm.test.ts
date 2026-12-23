@@ -7,6 +7,7 @@ import type { AssistantMessage, SimpleStreamOptions } from '@earendil-works/pi-a
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { createRegistry, defineExtension, GenerationTask, Harness, hook, MemoryStorage } from '@earendil-works/pi-durable';
 import { CacheWarmer } from './node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.js';
+import { viewOf } from './koa-session-fixture.ts';
 import { cacheWarming } from './koa-warm.ts';
 import { isRecord } from './text.ts';
 
@@ -14,7 +15,7 @@ const ctx = BACKGROUND_CONTEXT, DELAY = 270_000;
 const usage = { input: 0, output: 1, cacheRead: 10_000, cacheWrite: 0, totalTokens: 10_001, cost: { input: 0, output: 0, cacheRead: 1, cacheWrite: 0, total: 1 } };
 type Request = { model: string; messages: string; options: SimpleStreamOptions };
 
-async function fixture(t: TestContext, { mode = 'idle', promptCache = true, free = false, decide }: { decide?: Parameters<typeof cacheWarming>[0]['decide']; mode?: 'off' | 'streaming' | 'idle'; promptCache?: boolean; free?: boolean } = {}) {
+async function fixture(t: TestContext, { mode = 'idle', promptCache = true, free = false, virtual = false, decide }: { virtual?: boolean; decide?: Parameters<typeof cacheWarming>[0]['decide']; mode?: 'off' | 'streaming' | 'idle'; promptCache?: boolean; free?: boolean } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
   const requests: Request[] = [], payloads: unknown[] = [], dir = await mkdtemp('/tmp/koa-warm-');
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -31,7 +32,11 @@ async function fixture(t: TestContext, { mode = 'idle', promptCache = true, free
     return out;
   } });
   await models.getAvailable();
-  const warm = cacheWarming({ CacheWarmer, models, settings: SettingsManager.inMemory({ cacheWarming: mode }), ...(decide ? { decide } : {}) }), registry = createRegistry(), reports: unknown[] = [];
+  const viewed: string[] = [], view = viewOf(models, {
+    getModel(provider, id) { const model = models.getModel(provider, id); return model && virtual ? { ...model, api: 'pi-virtual' } : model; },
+    streamSimple(model, ...rest) { viewed.push(model.api); return models.streamSimple(models.getModel(model.provider, model.id) ?? model, ...rest); },
+  });
+  const warm = cacheWarming({ CacheWarmer, models: view, plain: models, settings: SettingsManager.inMemory({ cacheWarming: mode }), ...(decide ? { decide } : {}) }), registry = createRegistry(), reports: unknown[] = [];
   registry.install(defineExtension({ name: 'payload', hooks: [hook(GenerationTask, { beforeProviderRequest: ({ payload }) => isRecord(payload) ? { payload: { max: payload.max, messages: 'changed' } } : undefined })] }));
   const harness = await Harness.open(new MemoryStorage(), { models: warm.models, registry, onReport: ({ error }) => reports.push(error), settings: { compaction: { keepRecentTokens: 1 } } }, ctx);
   const root = await harness.root(ctx, { agent: { model: { provider: 'warm', modelId: 'one' } } }), detach = await warm.follow(harness, root.id);
@@ -39,7 +44,7 @@ async function fixture(t: TestContext, { mode = 'idle', promptCache = true, free
   const observation = await harness.observeConversation(root.id, { advance: call => { if (call.kind === 'value') entries = call.value.entries.length; }, end() {} }, ctx);
   t.after(async () => { observation.detach(); detach(); await warm.close(); await harness.close(ctx); assert.deepEqual(reports, []); });
   return {
-    warm, harness, root, requests, payloads, entries: () => entries,
+    warm, harness, root, requests, payloads, viewed, entries: () => entries,
     ask: async (content: string) => { await (await root.submit({ type: 'input', content }, ctx)).wait(ctx); await root.waitForIdle(ctx); },
     cost: async () => Object.values((await harness.usage(ctx)).models).reduce((sum, { cost }) => sum + cost.total, 0),
     // Lets the timers of `ms` run, and then all work that they started.
@@ -48,7 +53,7 @@ async function fixture(t: TestContext, { mode = 'idle', promptCache = true, free
 }
 
 test('an idle agent sends its last request again before the cache ends, and the cost counts it', async t => {
-  const { ask, pass, requests, payloads, cost, entries } = await fixture(t);
+  const { ask, pass, requests, payloads, viewed, cost, entries } = await fixture(t);
   await ask('Go');
   const before = entries();
   await pass(DELAY - 1);
@@ -58,6 +63,7 @@ test('an idle agent sends its last request again before the cache ends, and the 
   assert.equal(requests[1]?.messages, requests[0]?.messages);
   assert.deepEqual([requests[1]?.options.maxTokens, requests[1]?.options.maxRetries, requests[1]?.options.sessionId], [1, 0, requests[0]?.options.sessionId]);
   assert.deepEqual(payloads, [{ max: undefined, messages: 'changed' }, { max: 1, messages: 'changed' }]);
+  assert.deepEqual(viewed, ['warm']);
   assert.equal(await cost(), 2);
   assert.equal(entries(), before);
   // pi's limit for an idle agent is 30 minutes.
@@ -112,4 +118,11 @@ for (const [name, options] of [
   await ask('Go');
   await pass(DELAY);
   assert.equal(requests.length, 1);
+});
+
+test('a virtual model asks for no warm request', async t => {
+  const asked: string[] = [], { ask, pass, requests } = await fixture(t, { virtual: true, decide: async ({ action }) => { asked.push(action); return 'warm'; } });
+  await ask('Go');
+  await pass(DELAY);
+  assert.deepEqual([requests.length, asked], [1, []]);
 });

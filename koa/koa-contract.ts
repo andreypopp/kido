@@ -1,8 +1,8 @@
-import type { SessionEntry, AgentSessionEvent, CacheWarmingDecisionEvent, ExtensionUIContext, InputEvent, InputEventResult, McpServerConfig, ModelRuntime, PromptTemplate, SessionStartEvent, Skill, UserBashEvent, UserBashEventResult } from '@earendil-works/pi-coding-agent';
+import type { SessionEntry, BuildSystemPromptOptions, SessionBeforeForkEvent, SessionBeforeSwitchEvent, AgentSessionEvent, CacheWarmingDecisionEvent, ExtensionUIContext, InputEvent, InputEventResult, McpServerConfig, ModelRuntime, PromptTemplate, SessionStartEvent, Skill, UserBashEvent, UserBashEventResult } from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
-import type { ImageContent, Model, Api } from '@earendil-works/pi-ai';
-import type { EntryRecord, Extension, Harness, Storage } from '@earendil-works/pi-durable';
+import type { ImageContent, TextContent, Model, Api } from '@earendil-works/pi-ai';
+import type { EntryRecord, Extension, Harness, JsonObject, Storage } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { AgentEnd, AgentRef, JobEnd } from './records.ts';
@@ -65,7 +65,7 @@ export type AttachRun = (dir: string) => Promise<Run | undefined>;
 
 // One agent: koa/koa-session.ts
 export type Input = { id: string; mode: 'prompt' | 'steer' | 'followUp'; topic?: string; sendId?: string }   // with a sendId, id is the same
-  & ({ type: 'user'; text: string; images: ImageContent[]; attachments?: JsonValue; modelText?: string; literal?: true } | { type: 'custom'; customType: string; content: string; display: boolean; details?: JsonValue });   // text: as typed. modelText: for the model, when it differs. literal: no template, no skill
+  & ({ type: 'user'; text: string; images: ImageContent[]; attachments?: JsonValue; modelText?: string; literal?: true } | { type: 'custom' } & PluginMessage);   // text: as typed. modelText: for the model, when it differs. literal: no template, no skill
 export type Edit = { type: string; data: JsonValue };
 export type SessionEvent = { type: 'entry'; entry: StoredEntry; live?: AgentMessage }   // live: the object that its message_end had
   | { type: 'queue'; inputs: readonly Input[] } | { type: 'failed'; message: string }
@@ -78,18 +78,23 @@ export type Usage = {
   total: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
 };
 export type BashResultMessage = Extract<AgentMessage, { role: 'bashExecution' }> & { topic?: string; sendId?: string };
+export type PluginMessage = { customType: string; content: string | (TextContent | ImageContent)[]; display: boolean; details?: JsonValue };
+export type SessionTool = { name: string; description: string; parameters: JsonObject; active: boolean; deferred?: boolean };   // active: on for the model, or with codemode.mode "only" for its scripts
 export type Session = {
-  readonly store: Store; readonly harness: Harness; readonly models: ModelRuntime;
+  readonly store: Store; readonly harness: Harness; readonly models: ModelRuntime;   // models: the plain runtime; Harness.open() gets Bound.models
   readonly working: boolean; readonly running: boolean;   // running: a run is open or goes on; without the queue and without arriving inputs
   readonly queued: readonly Input[]; readonly model: Model<Api> | undefined; readonly thinking: string; readonly levels: string[];
   readonly commands: readonly Command[]; readonly prompts: readonly PromptTemplate[]; readonly skills: readonly Skill[];
   submit(input: Input): Promise<'accepted' | 'duplicate' | 'handled'>;   // compacts first when the session was idle for long; handled: a plugin took it, no entry comes
   withdraw(ids: readonly string[]): Promise<Input[]>;   // those that were still in the queue
   commit(edits: readonly Edit[]): Promise<number[]>;    // one commit, one IndexChange
-  append(customType: string, data: JsonValue, model?: string, display?: boolean): Promise<number>;   // model: also text for the model, starts no run; display false: koa does not show it
+  append(customType: string, data: JsonValue, model?: string | (TextContent | ImageContent)[], display?: boolean): Promise<number>;   // model: also text for the model, starts no run; display false: koa does not show it
   recordCommand(message: BashResultMessage & { id: string }): Promise<number>;   // a "!" command; id: of the command, a repeat gives the same entry
   subscribe(listener: (event: SessionEvent) => void): () => void;
   setModel(model: Model<Api>): Promise<void>; setThinking(level: string): Promise<void>; setName(name: string): Promise<void>;
+  readonly tools: readonly SessionTool[];
+  setActiveTools(names: readonly string[]): Promise<void>;   // for this process; tools of scripts and tool_search stay reachable; a later new tool becomes active by itself, unless its defaultActive is false
+  systemPrompt(): { text: string; options: BuildSystemPromptOptions };   // built at the call
   abort(): Promise<void>;                               // ends the run and withdraws nothing; a run for the queue follows
   compact(instructions?: string): Promise<void>;
   usage(): Promise<Usage>;
@@ -102,6 +107,7 @@ export type OpenSession = (plan: {
   store: Store; models: ModelRuntime; plugins: Plugins; extensions: Extension[]; installed?: Installed[]; model?: string; root: boolean;
   agentDir: string; trusted: boolean; ui: Dialogs; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
   env: ExecutionEnv; routed?: Extension[];             // of OpenEnv
+  host?: HostActions;                                   // for bind()
   prompt: {
     guidelines: string[]; sections?: Record<string, string>;
     context?(signal: AbortSignal): Promise<{ contextFiles: { path: string; content: string }[]; cwd: string } | undefined>;   // of a runtime: asked before the first model request, not at the open; a result is kept, undefined or a throw is asked again at the next request
@@ -109,7 +115,7 @@ export type OpenSession = (plan: {
 }) => Promise<Session>;                                 // then subscribe(), then session.resume(), when all agents of the tree are open; never harness.resume()
 
 // Context files, skills, templates, trust: koa/koa-context.ts
-export type LoadContext = (plan: { agentDir: string; cwd: string; trusted: boolean; skillPaths: string[] }) => Promise<{
+export type LoadContext = (plan: { agentDir: string; cwd: string; trusted: boolean; skillPaths: string[]; promptPaths?: string[] }) => Promise<{
   files: { path: string; content: string }[]; skills: Skill[]; templates: PromptTemplate[]; problems: Problem[];
   system?: string; append?: string;                     // the texts of SYSTEM.md and APPEND_SYSTEM.md
   expand(text: string): string;                         // a /template or /skill:name at the start
@@ -128,13 +134,28 @@ export type Installed = {
 export type Plugins = {
   readonly models: ModelRuntime; readonly problems: readonly Problem[];
   readonly memory: Memory | undefined;                  // the default export that a package names in "koa": { "extensions": [...] }
-  readonly mcpServers: { list(): readonly { name: string; config: McpServerConfig; extensionPath: string }[]; onChange(listener: () => void): () => void };
-  bind(plan: { id: string; cwd: string; parent?: string; ui: Dialogs; session(): Session }): Bound;   // before Harness.open(); session() is called from start() on
+  readonly mcpServers: { list(): readonly { name: string; config: McpServerConfig; extensionPath: string }[]; onChange(listener: () => void): () => void;
+    onCall(start: (tool: string, signal?: AbortSignal) => Promise<void>): () => void };   // LoadMcp gives start; a plugin's executeTool() awaits it, so that a server which was never listed connects first
+  bind(plan: { id: string; cwd: string; parent?: string; ui: Dialogs; session(): Session; host?: HostActions }): Bound;   // before Harness.open(); session() is called from start() on
+};
+// ctx.shutdown() and the command context of a plugin. newSession, fork and switchSession throw for a child. ctx.navigateTree() is refused with its reason: a session has no branches.
+// opened: after the new agent's start() and resume(); when it rejects, the new session stays and the user gets a notice.
+export type HostActions = {
+  shutdown(): void;                                     // the root ends koa; a child stops with no report, after the current call
+  newSession(opened?: (bound: Bound) => Promise<void>): Promise<{ cancelled: boolean }>;
+  fork(entry: number, options: { position: 'before' | 'at' }, opened?: (bound: Bound) => Promise<void>): Promise<{ cancelled: boolean }>;   // before: the text of the user's message goes into the editor
+  switchSession(file: string, opened?: (bound: Bound) => Promise<void>): Promise<{ cancelled: boolean }>;
+  reload(): Promise<void>;                              // moves the whole tree; resolves when the move is accepted, and then this process ends; rejects when the new host cannot start
 };
 export type Bound = Installed & {
+  readonly models: ModelRuntime;                        // the view of this agent for Harness.open(), from bind() on: routes virtual models, sends the provider events
   readonly commands: readonly Command[];
   start(reason: SessionStartEvent['reason']): Promise<void>;   // after Harness.open(), before resume()
   shutdown(reason: CloseReason): Promise<void>;         // after Harness.close()
+  resources(reason: 'startup' | 'reload'): Promise<{ skillPaths: string[]; promptPaths: string[] }>;   // after start(), before resume(): paths for LoadContext
+  beforePrompt(event: { prompt: string; images: ImageContent[] }): Promise<PluginMessage[]>;   // a user's input, also a literal one, when idle, after the templates; commit them after the prompt's message; not again for a duplicate
+  beforeSwitch(event: Omit<SessionBeforeSwitchEvent, 'type'>): Promise<boolean>;   // on the old agent, before anything closes; false: a plugin cancelled it
+  beforeFork(event: Omit<SessionBeforeForkEvent, 'type'>): Promise<boolean>;
   input(event: Omit<InputEvent, 'type'>): Promise<InputEventResult>;   // submit() of a user's input, before templates; handled: nothing is sent
   userBash(event: Omit<UserBashEvent, 'type'>): Promise<UserBashEventResult | undefined>;   // before a "!" command
   cacheWarming(event: CacheWarmingDecisionEvent): Promise<'warm' | 'stop'>;   // decide() of pi's CacheWarmer; event.action when no plugin answers
