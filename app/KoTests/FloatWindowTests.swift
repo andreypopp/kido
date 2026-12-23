@@ -1245,8 +1245,8 @@ import XCTest
         await waitAsync("the receiving window is selected") { receiver.testModel?.selection.pane == PaneID(number: 2) }
         owner.window.orderFront(nil)
         receiver.window.orderFront(nil)
-        owner.window.setFrameOrigin(CGPoint(x: 40, y: 100))
-        receiver.window.setFrameOrigin(CGPoint(x: 650, y: 100))
+        owner.window.setFrameOrigin(CGPoint(x: -160, y: 100))
+        receiver.window.setFrameOrigin(CGPoint(x: 450, y: 100))
         let session = try XCTUnwrap(owner.testSession)
         let terminal = try XCTUnwrap(session.windows[WindowID(number: 1)])
         let destination = try XCTUnwrap(receiver.testSession?.windows[WindowID(number: 2)])
