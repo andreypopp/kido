@@ -10,7 +10,7 @@ import { createTree } from "./tree.ts";
 import { totals } from "./files.ts";
 import { markdown } from "../markdown.ts";
 import { label, type Agents, type AgentRow, type Failure, type State } from "../records.ts";
-import { RpcError, TransportError, url } from "ko:app";
+import { keepControlD, RpcError, TransportError, url } from "ko:app";
 import { agents, editorAck, editorOpen, editorStatus, events, fileOpen, filePreview, patch, quit, review, send, state } from "../kodiff.ts";
 import "./page.css";
 import { add, closeDecision, edit, remove, restore, markViewed, type Review, type Comment, type Place } from "../review.ts";
@@ -799,6 +799,7 @@ else {
         default: { const unreachable: never = action; return unreachable; }
       }
     }
+    keepControlD();
     window.addEventListener("keydown", event => {
       if (event.repeat && event.key === "q") return;
       if (event.isComposing || event.keyCode === 229) return;
