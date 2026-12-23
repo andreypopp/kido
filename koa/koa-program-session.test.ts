@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -107,6 +108,24 @@ test("a held switch shows the switching phase, then the old session answers read
   const replay = await fresh(app, t);
   await replay.until(ofType('reset'));
   assert.equal(visibleRows(replay.readRows()).filter(row => row.kind === 'user' || row.kind === 'text' || row.kind === 'run').length, 0);
+});
+
+test("a prompt that left the queue is refused under its id, and runs once under a new one", async t => {
+  const app = await realFixture(t, { replies: [{ gate: "turn", text: "first answer" }, { text: "second" }, { text: "" }, { text: "" }] });
+  await send(app, "start");
+  await app.until(ofType("state", record => !!record.turn));
+  const prompt = { text: "mulberry", mode: "prompt", attachments: [], sendId: randomUUID() };
+  assert.equal((await app.call("prompt", prompt)).status, 200);
+  const { queue } = await app.until(ofType("state", record => record.queue.steering.length === 1));
+  assert.equal((await app.call("prompt", prompt)).status, 200);
+  assert.equal((await app.call("queueRemove", { id: queue.steering[0].id })).status, 200);
+  const refused = await app.call("prompt", prompt);
+  assert.notEqual(refused.status, 200);
+  assert.match(await refused.text(), /"kind":"stale"/);
+  assert.equal((await app.call("prompt", { ...prompt, sendId: randomUUID() })).status, 200);
+  app.provider.release("turn");
+  await pollUntil(() => app.provider.requests.length > 1, 5000, "the request with the prompt");
+  assert.equal(app.provider.requests[1].body.messages.filter(({ role, content }: { role: string; content: unknown }) => role === "user" && JSON.stringify(content).includes("mulberry")).length, 1);
 });
 
 test("each queued prompt carries its own unknown-mention warning, and a removed one posts none", async t => {

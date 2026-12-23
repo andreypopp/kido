@@ -1,15 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fauxAssistantMessage } from '@earendil-works/pi-ai';
+import { RpcError } from '../webview/app/types.ts';
 import type { Input, SessionEvent } from './koa-contract.ts';
 import { parseTopicId } from './records.ts';
 import { noTopics } from './koa-topics.ts';
-import { dropTopics, submitPrompt } from './koa-submit.ts';
+import { gate, prompt, sessionFixture } from './koa-session-fixture.ts';
+import { dropTopics, submitPrompt, takenBack } from './koa-submit.ts';
 
 const input: Input = { type: 'user', id: 'send', sendId: 'send', mode: 'steer', text: 'hello', images: [] };
 
 function parts(answer: 'accepted' | 'duplicate' | 'handled' | Error, queued: Input[] = []) {
   const calls: string[] = [], topic = parseTopicId('aaaaaaaa'), listeners = new Set<(event: SessionEvent) => void>();
-  return { calls, listeners, emit: (event: SessionEvent) => { for (const listener of [...listeners]) listener(event); }, plan: { input, topic, sent: () => { calls.push('sent'); },
+  return { calls, listeners, emit: (event: SessionEvent) => { for (const listener of [...listeners]) listener(event); }, plan: { input, topic, sent: () => { calls.push('sent'); }, taken: async () => false,
     view: { topics: noTopics(), ensureTopic: async (id: string) => { calls.push('ensure ' + id); }, dropEmptyTopic: async (id: string) => { calls.push('drop ' + id); } },
     session: { queued, subscribe: (listener: (event: SessionEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, submit: async () => { calls.push('submit'); if (answer instanceof Error) throw answer; return answer; } } } };
 }
@@ -26,6 +29,37 @@ test('an accepted or repeated prompt is queued or started and keeps its topic', 
     assert.deepEqual([await submitPrompt(started.plan), await submitPrompt(waiting.plan)], ['started', 'queued']);
     assert.deepEqual(started.calls, ['ensure aaaaaaaa', 'submit']);
   }
+});
+
+const again = ({ session }: Pick<Awaited<ReturnType<typeof sessionFixture>>, 'session'>, id: string) =>
+  submitPrompt({ ...parts('accepted').plan, session, input: prompt(id), topic: undefined, taken: value => takenBack(session, value) });
+const stale = (error: unknown) => error instanceof RpcError && JSON.stringify(error.data) === '{"kind":"stale"}';
+
+test('a prompt that was taken back is refused under its old id, also in the next koa, and one that waits is queued', { timeout: 20_000 }, async t => {
+  const held = gate(fauxAssistantMessage('first answer')), app = await sessionFixture(t, { replies: [held.reply, ...Array.from({ length: 6 }, () => fauxAssistantMessage('more'))] });
+  assert.equal(await again(app, 'first'), 'started');
+  await held.entered;
+  for (const id of ['mine', 'waits']) assert.equal(await again(app, id), 'queued');
+  await app.session.withdraw(['mine']);
+  await assert.rejects(again(app, 'mine'), stale);
+  assert.deepEqual([await again(app, 'first'), await again(app, 'waits')], ['started', 'queued']);
+  held.open();
+  let next = app;
+  for (const reason of ['reload', 'quit'] as const) {
+    next = await next.reopen(reason);
+    await assert.rejects(again(next, 'mine'), stale);
+    for (const id of ['first', 'waits']) assert.notEqual(await again(next, id), 'handled');
+  }
+  assert.equal(await again(next, 'mine again'), next.session.queued.length ? 'queued' : 'started');
+});
+
+for (const end of ['an abort', 'an error'] as const) test(`a prompt whose run ended with ${end} was sent`, { timeout: 20_000 }, async t => {
+  const held = gate(fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'bad request' })), app = await sessionFixture(t, { replies: [held.reply] });
+  await again(app, 'first');
+  await held.entered;
+  if (end === 'an abort') await app.session.abort(); else held.open();
+  await app.until(event => event.type === 'agent_settled');
+  assert.equal(await again(app, 'first'), 'started');
 });
 
 test('a refused prompt drops its empty topic and shows the error', async () => {

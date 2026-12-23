@@ -2513,6 +2513,43 @@ for (const said of ['nothing', 'that it waits', 'that it waits, and /restart end
   line(ids[0], '/reload: too late');
   assert.equal(evaluate('alertText'), folded ? '/reload has a message in the work of this chat' : '/reload: too late');
 });
+for (const way of ['the queue row', 'Option-Up', 'the refusal of koa'] as const) test(`a prompt without an answer that ${way} took back gets a new id and keeps its text`, async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl(), sent: string[] = [];
+  let failure: Error | undefined = new TransportError('RPC request failed');
+  const waiting = () => ({ id: sent[0], text: 'go on', topic: B, attachments: [] });
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: async (path: string, options?: { body?: string }) => {
+    if (path === '/queueClear') return { steering: [waiting()], followUp: [] };
+    if (path !== '/prompt') return {};
+    sent.push(JSON.parse(options?.body ?? '{}').sendId);
+    if (failure) throw failure;
+    return { disposition: 'started' };
+  } });
+  evaluate(`for(const record of rootRecords)apply(record);editor.setText('go on')`);
+  await evaluate('send(activeBinding())');
+  if (way === 'the queue row') await evaluate(`unqueue('${sent[0]}','${B}')`);
+  else if (way === 'Option-Up') await evaluate('takeBack()');
+  else { failure = rpcFailure({ message: 'This prompt was taken out of the queue. Send it again.', data: { kind: 'stale' } }); await evaluate('send(activeBinding())'); assert.equal(sent[1], sent[0]); }
+  assert.match(String(evaluate('editor.text()')), /^go on/);
+  failure = undefined;
+  await evaluate('send(activeBinding())');
+  assert.notEqual(sent.at(-1), sent[0]);
+  assert.equal(evaluate('editor.text()'), '');
+});
+test('a draft written after a /new that ended in a failed start stays with its session', async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }], ['next-session', { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: async (path: string) => {
+    if (path !== '/sessionsNew') return { disposition: 'handled', action: { type: 'session', kind: 'new' }, row: false };
+    evaluate(`apply({...state,life:{type:'failed',at:1,message:'no disk'}})`);
+    return rpcFailure({ message: 'no disk' });
+  } });
+  evaluate(`for(const record of rootRecords)apply(record);editor.setText('/new')`);
+  await evaluate('send(activeBinding())');
+  evaluate(`apply({...state,life:{type:'ready'}});editor.setText('for later')`);
+  evaluate(nextSession);
+  assert.equal(evaluate('editor.text()'), '');
+  evaluate(`for(const record of rootRecords)receive(rootStream,record)`);
+  assert.equal(evaluate('editor.text()'), 'for later');
+});
 for (const command of ['/reload', '/new']) test(`a draft written after ${command === '/new' ? 'a refused /new' : command} stays with its session when the session changes later`, async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }], ['next-session', { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: async (path: string) => path === '/sessionsNew' ? rpcFailure({ message: 'koa is not ready' }) : { disposition: 'handled', action: command === '/new' ? { type: 'session', kind: 'new' } : { type: 'none' }, row: false } });

@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { scheduler, setImmediate } from 'node:timers/promises';
 import type { Agent, Tree } from './koa-agents.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { LiveDoc } from '@earendil-works/pi-durable';
+import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { loadPlugins } from './koa-extensions.ts';
 import { forkSession } from './koa-fork.ts';
 import { conversationOf, openStore } from './koa-store.ts';
@@ -861,4 +863,108 @@ test('an import names what it left out in one notice', async t => {
   await writeFile(join(dir, 'old.jsonl'), `${JSON.stringify({ type: 'session', version: 3, id: 'old', cwd: dir })}\n`);
   const { notices } = await start({ type: 'import', file: 'old.jsonl' });
   assert.deepEqual(notices, ['Some parts of the file were not imported: the history before a gap in the file, 2 lines that are not valid JSON, 1 entry of the type note, 3 entries of the type x: y.']);
+});
+
+// Each request after a long answer is above the limit, and no summary comes.
+const lostCompactions = async (t: TestContext, reply: Answer) => {
+  const texts: string[] = [], fixture = await treeFixture(t, { settings: { compaction: { enabled: true, reserveTokens: 127_900, keepRecentTokens: 1 }, retry: { enabled: false } }, answer: request => {
+    if (request.text.includes('<conversation>')) return fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'no summary' });
+    texts.push(`${request.role}:${request.text}`);
+    return request.text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' }) : reply(request);
+  } });
+  return { ...fixture, texts };
+};
+const long = 'word '.repeat(400);
+const more = (tree: Tree) => kidOf(tree).extension?.receive({ kind: 'message', text: 'more work', relation: 'parent', agent: { name: tree.root.name, session: tree.root.id } }, 'more');
+const noticesOf = async (agent: Agent, part: string): Promise<number> => (await entriesOf(agent)).filter(entry => entry.type === 'custom_message' && JSON.stringify(entry.content).includes(part)).length;
+const LOST = 'The session was not compacted: ';
+
+for (const end of ['answers', 'fails', 'answers after an exit'] as const) test(`a subagent that lost its compaction ${end}: ${end === 'fails' ? 'one error notice' : 'one report and no error notice'}`, async t => {
+  const f = await lostCompactions(t, ({ text }) => text.includes('do the work') ? `first ${long}`
+    : text.includes('more work') ? end === 'fails' ? fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'no answer' }) : 'second answer' : 'ok');
+  const { openSession } = f.kit, held = Promise.withResolvers<void>();
+  let lost = false;
+  // The exit comes at the commit that starts the next run.
+  if (end === 'answers after an exit') f.kit.openSession = async plan => {
+    const session = await openSession(plan), { harness } = session, commit = harness.commit.bind(harness);
+    if (!plan.root) harness.commit = async (...args) => {
+      const live = await harness.snapshot(LiveDoc, (await conversationOf(session)).id, BACKGROUND_CONTEXT);
+      if (live?.runFailure && live.compactionFailure && !live.run) { lost = true; await held.promise; throw Error('koa ends here'); }
+      return commit(...args);
+    };
+    return session;
+  };
+  let { tree } = await f.start({ type: 'new' });
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => noticesOf(tree.root, 'first word'), 'the first report');
+  await more(tree);
+  if (end === 'answers after an exit') {
+    await eventually(() => lost, 'the failure');
+    const { file = '' } = tree.root;
+    f.kit.openSession = openSession;
+    const closed = tree.close('lost');
+    held.resolve();
+    await closed;
+    ({ tree } = await f.start({ type: 'session', file }));
+  }
+  await eventually(() => noticesOf(tree.root, end === 'fails' ? 'no answer' : 'second answer'), 'the end of the work');
+  await eventually(() => !open(tree.root).working && !open(tree.root).queued.length, 'the answer of the parent');
+  assert.ok(f.said.some(line => line.startsWith(LOST)), 'the compaction failed');
+  assert.deepEqual([await noticesOf(tree.root, 'stopped on an error'), await noticesOf(tree.root, 'second answer')], end === 'fails' ? [1, 0] : [0, 1]);
+});
+
+for (const end of ['goes on', 'is aborted'] as const) test(`a question whose next run lost its compaction and ${end} is reminded of ${end === 'goes on' ? 'once' : 'never'}`, async t => {
+  const asked = Promise.withResolvers<void>(), first = Promise.withResolvers<string>(), REMINDER = 'You ended your turn without post_message';
+  const f = await lostCompactions(t, ({ text }) => { if (text.includes('the question')) { asked.resolve(); return first.promise; } return 'plain text'; }), { openSession } = f.kit;
+  let aborted: Promise<void> | undefined;
+  // The abort comes at the commit that starts the next run.
+  if (end === 'is aborted') f.kit.openSession = async plan => {
+    const session = await openSession(plan), { harness } = session, commit = harness.commit.bind(harness);
+    harness.commit = async (...args) => {
+      const live = aborted ? undefined : await harness.snapshot(LiveDoc, (await conversationOf(session)).id, BACKGROUND_CONTEXT);
+      if (live?.runFailure && live.compactionFailure && !live.run) aborted ??= session.abort();
+      return commit(...args);
+    };
+    return session;
+  };
+  const { tree } = await f.start({ type: 'new' }), idle = () => !open(tree.root).working && !open(tree.root).queued.length;
+  await open(tree.root).submit({ ...prompt('the question'), topic: await tree.root.view.workTopic('Alpha') });
+  await asked.promise;
+  await tree.root.extension?.receive({ kind: 'system', text: 'for your information' }, 'information');
+  first.resolve(long);
+  if (end === 'is aborted') {
+    await eventually(() => aborted !== undefined, 'the abort');
+    await aborted;
+    await eventually(idle, 'the end of the abort');
+    await tree.root.extension?.receive({ kind: 'system', text: 'one more' }, 'more');
+    await eventually(() => f.texts.some(text => text.includes('one more')), 'the next run');
+  } else {
+    await eventually(() => f.said.some(line => line.startsWith(LOST)), 'the failed compaction');
+    await eventually(() => noticesOf(tree.root, REMINDER), 'the reminder');
+  }
+  await eventually(idle, 'the end');
+  assert.equal(await noticesOf(tree.root, REMINDER), end === 'goes on' ? 1 : 0);
+});
+
+test('a subagent that the user stopped does not come back when koa ends before its close', async t => {
+  const hang = Promise.withResolvers<void>();
+  t.after(() => hang.resolve());
+  const { start, kit } = await treeFixture(t, { answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' })
+    : text.includes('do the work') ? call('spawn_agent', { name: 'below', task: 'wait' }) : 'waiting' });
+  const { loadPlugins } = kit;
+  kit.loadPlugins = async plan => {
+    const loaded = await loadPlugins(plan);
+    return { ...loaded, bind: agent => ({ ...loaded.bind(agent), shutdown: reason => agent.parent && reason === 'stop' ? hang.promise : Promise.resolve() }) };
+  };
+  const { tree } = await start(), { root } = tree, { file = '' } = root;
+  await open(root).submit(prompt('go'));
+  await eventually(() => children(tree).length === 2 && !children(tree).some(agent => open(agent).working) && !open(root).working, 'both subagents');
+  const kid = kidOf(tree), stopped = tree.stop(kid, 'stopped');
+  const row = async () => (await open(root).harness.snapshot(Agents, (await conversationOf(open(root))).id, BACKGROUND_CONTEXT))?.children[kid.id];
+  await eventually(async () => (await row())?.ended === 'stopped', 'the stored end', 2000);
+  await tree.close('reload');
+  hang.resolve();
+  await stopped;
+  const { tree: next } = await start({ type: 'session', file }, reload);
+  assert.deepEqual([children(next).length, await noticesOf(next.root, 'continue their work')], [0, 0]);
 });

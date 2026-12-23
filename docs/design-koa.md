@@ -158,9 +158,13 @@ option when the root has a file; the runtime adds its own `--ko-`
 options again. After `/reload` and `/restart` the session keeps its own
 name and model, so `--name` and `--model` do not apply again.
 
-At command-line
-startup the launch directory is authoritative, including when opening
-a saved root session. Resource paths resolve from that directory.
+At the first start from the command line the launch directory is
+authoritative, including when the arguments open a saved root session.
+Resource paths resolve from that directory. `startRoot()` in
+`koa/koa-main.ts` gives `start()` of the tree its directory: Start again
+uses the one of the session that failed, and a session of the `--resume`
+picker its stored one. The picker refuses a session whose directory is
+gone and stays open.
 A later session switch in the page uses the selected
 session's directory. koa does not change the process working directory.
 A child uses its own directory and resources; the root's

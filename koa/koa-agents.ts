@@ -122,7 +122,7 @@ export type Tree = MovableTree & {
   all(): Agent[]; find(id: string): Agent | undefined; resolveView(id: string): ResolvedView | undefined;
   problems(): readonly Problem[];
   changed(): void; retry(agent: Agent): Promise<void>; stop(agent: Agent, cause: AgentEnd): Promise<string>;
-  start(selection: RootStart): Promise<{ continued: string[]; notices: string[] }>;
+  start(selection: RootStart, cwd: string | undefined): Promise<{ continued: string[]; notices: string[] }>;
   newSession(): Promise<{ cancelled: boolean }>; switchSession(file: string): Promise<{ cancelled: boolean }>;
   openInbox(): void; exit(): void;
 };
@@ -623,6 +623,10 @@ export function createTree(options: TreeOptions): Tree {
     return { agents: reopened.flatMap(one => one.agents), continued: reopened.flatMap(one => one.continued), after };
   };
 
+  // The parent stores it before a close waits, so a koa that starts in this time does not open the agent again.
+  const markEnded = async ({ id, parent }: Member, cause: AgentEnd): Promise<void> => {
+    await parent?.part.sink.markEnded(id, cause).catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
+  };
   const stops = new WeakMap<Member, Promise<string>>();
   // Gives the text about the work of a failed subagent that can still run.
   const stopOne = (agent: Member, cause: AgentEnd, reason: CloseReason): Promise<string> => {
@@ -633,6 +637,7 @@ export function createTree(options: TreeOptions): Tree {
         await within(STOP_STEP_MS, starting.made).catch(() => {});
       }
       const failed = !agent.session, still: string[] = [];
+      await markEnded(agent, cause);
       await closeAgent(agent, reason);
       if (failed) {
         const left = await endSessionRuns(join(agentDir, programName, 'runs'), agent.id, kit.attachRun);
@@ -643,7 +648,6 @@ export function createTree(options: TreeOptions): Tree {
       if (parent) {
         parent.children = parent.children.filter(child => child !== agent);
         records.changed();
-        await parent.part.sink.markEnded(agent.id, cause).catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
         agent.view.close();
       }
       return still.filter(Boolean).join('\n');
@@ -661,6 +665,7 @@ export function createTree(options: TreeOptions): Tree {
     records.changed();
     options.beforeStop(agent);
     halt(subtree, 'stop');
+    await markEnded(agent, cause);
     const still: string[] = [];
     for (const member of subtree) still.push(await stopOne(member, cause, 'stop'));
     const text = still.filter(Boolean).join('\n');
@@ -904,14 +909,18 @@ export function createTree(options: TreeOptions): Tree {
   return {
     root, records, all, find, resolveView, problems: () => [...[...loadedPlugins].flatMap(one => one.problems), ...mcp?.value?.problems ?? []], changed: () => records.changed(), retry, stop, dialogs, drain, close,
     topicModels: { get small() { return small; }, namingDeadlineMs: options.namingDeadlineMs ?? 15000, warning(error) { if (topicWarned) return; topicWarned = true; root.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } },
-    start: selection => exclusive(async () => {
+    // Without `given` the session works in its stored directory.
+    start: (selection, given) => exclusive(async () => {
       running();
-      if (!existsSync(facts.cwd)) throw Error(selection.type !== 'session' ? `The working directory of koa does not exist: ${facts.cwd}`
-        : `${missingDirectory(facts.cwd, selection.file)}\nTo open it in another directory, run this there: ${programName} --session '${selection.file.replaceAll("'", "'\\''")}'`);
+      const check = (cwd: string) => { if (!existsSync(cwd)) throw Error(selection.type !== 'session' ? `The working directory of koa does not exist: ${cwd}`
+        : `${missingDirectory(cwd, selection.file)}\nTo open it in another directory, run this there: ${programName} --session '${selection.file.replaceAll("'", "'\\''")}'`); };
+      if (given !== undefined) check(given);
       if (options.name !== undefined && !options.name.trim()) throw Error('--name requires a non-empty value');
       if (root.session) await closeAgent(root, 'lost');
       void removeOldRuns(join(agentDir, programName, 'runs'), kit.attachRun).catch(() => {});
-      const store = await selectStore(selection), launched: Store = Object.create(store, { facts: { value: () => ({ ...store.facts(), cwd: facts.cwd }) } });
+      const store = await selectStore(selection), { cwd } = { ...store.facts(), ...(given === undefined ? {} : { cwd: given }) };
+      try { check(cwd); } catch (error) { await store.storage.close(background); throw error; }
+      const launched: Store = Object.create(store, { facts: { value: () => ({ ...store.facts(), cwd }) } });
       const { continued } = await openRoot(launched, options.reloaded ? 'reload' : 'startup', true);
       return { continued, notices: notices.splice(0) };
     }),

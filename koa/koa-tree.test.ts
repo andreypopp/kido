@@ -125,10 +125,10 @@ test('an open that fails, and then fails to clear its view, lets go of the sessi
   const { tree } = await f.start({ type: 'new' }), { view, file = '' } = tree.root, { detach } = view;
   f.kit.openSession = async () => { throw Error('no session'); };
   view.detach = () => { throw Error('no space left'); };
-  await assert.rejects(tree.start({ type: 'session', file }));
+  await assert.rejects(tree.start({ type: 'session', file }, f.dir));
   f.kit.openSession = openSession;
   view.detach = detach;
-  await tree.start({ type: 'session', file });
+  await tree.start({ type: 'session', file }, f.dir);
   assert.equal(view.life.type, 'ready');
 });
 

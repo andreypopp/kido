@@ -16,7 +16,7 @@ import { readPlace } from './koa-place.ts';
 import type { AgentsDoc, CloseReason, Input, Session, StoredEntry } from './koa-contract.ts';
 import { agentDetails } from './koa-delivery.ts';
 import { envelope } from './koa-index.ts';
-import { failureText, settledEvent } from './koa-live.ts';
+import { failureText, lostToCompaction, settledEvent } from './koa-live.ts';
 import { isThinkingLevel, THINKING_LEVELS } from './koa-records.ts';
 import { programName } from './koa-sdk.ts';
 import { conversationOf, customDraft, listedSession } from './koa-store.ts';
@@ -802,17 +802,22 @@ export function agentExtension(host: AgentHost): AgentPart {
     reason === 'aborted' || reason === 'reset' || reason === 'nothing_to_answer' ? { type: 'aborted' }
       : { type: 'error', id: taskId, text: live?.runFailure?.taskId === taskId && settledEvent(live, false).failure?.text || failureText({ reason, detail }) };
 
+  // The next run does the work of a run that lost its compaction, so that one has no end of its own.
+  const goesOn = (end: RunEnd, live: LiveState | undefined): boolean => end.kind === 'unanswered' && lostToCompaction({ runFailure: end, compactionFailure: live?.compactionFailure }) !== undefined;
+
   const remind = async (end: RunEnd): Promise<void> => {
     if (!session || !conversation) return;
     const { id } = conversation, { running, queued } = await progress(), answered = end.kind === 'answered' && end.cut !== 'aborted' && !host.self.stopping;
     const first = await session.harness.commit(async tx => {
       const unsettled = await tx.doc(Unsettled, id), from = unsettled.first ?? end.first;
-      if (answered && (running || queued.length)) { unsettled.first = from; return undefined; }
+      if (goesOn(end, await tx.doc(LiveDoc, id)) || answered && (running || queued.length)) { unsettled.first = from; return undefined; }
       delete unsettled.first;
       return from;
     }, background);
     if (!answered || first === undefined) return;
-    const run = (await session.store.since(first - 1)).filter(entry => Number(entry.id) <= end.last);
+    const entries = (await session.store.since(first - 1)).filter(entry => Number(entry.id) <= end.last);
+    // Only the mark of an abort has no api. What came before it needs no post.
+    const run = entries.slice(entries.findLastIndex(entry => entry.type === 'message' && entry.message.role === 'assistant' && entry.message.stopReason === 'aborted' && !entry.message.api) + 1);
     let reply: 'none' | 'needed' | 'posted' = 'none';
     for (const entry of run) {
       if (isUserEntry(entry) && entry.input?.topic !== undefined && entry.type === 'message' && entry.message.role === 'user') {
@@ -828,6 +833,8 @@ export function agentExtension(host: AgentHost): AgentPart {
     const { running, queued } = await progress();
     if (running || queued.length) return;
     const live = await session.harness.snapshot(LiveDoc, conversation.id, background);
+    // Without its compaction the run goes on, or an abort ended it.
+    if (live?.run || live && lostToCompaction(live) !== undefined) return;
     if (live?.runFailure) setEnding(failureEnding(live.runFailure, live));
     else {
       let cursor;
@@ -1334,7 +1341,9 @@ export function agentExtension(host: AgentHost): AgentPart {
         try {
           if (isRoot()) { await remind(end); return; }
           const work = host.self.parent?.extension?.childState(ownSessionId)?.work ?? 0;
-          const value: Ending = end.kind === 'answered' ? { type: 'answer', entry: end.answer, text: answerText(await api.entry(end.answer, context)) } : failureEnding(end, session && conversation && await session.harness.snapshot(LiveDoc, conversation.id, background));
+          const live = session && conversation && await session.harness.snapshot(LiveDoc, conversation.id, background);
+          if (goesOn(end, live)) { ending = undefined; return; }
+          const value: Ending = end.kind === 'answered' ? { type: 'answer', entry: end.answer, text: answerText(await api.entry(end.answer, context)) } : failureEnding(end, live);
           ending = { value, work };
           await reportIfPending();
         } catch (error) { failed(error); }

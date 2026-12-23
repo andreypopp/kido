@@ -443,3 +443,31 @@ test('after a new prompt in the new place, only the old prompts wait: a crash th
   assert.deepEqual([queued(tree.root), said.filter(line => line.includes('does not go on') || line.includes('did not start'))], [['old'], []]);
   assert.ok((await entriesOf(tree.root)).some(entry => entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message.content).includes('new from the shell')));
 });
+
+for (const where of ['host', 'box'] as const) test(`Start again after a failed switch opens the session in its own directory, and its turn goes on, ${where}`, async t => {
+  const options: Partial<TreeOptions> = where === 'box' ? { runtime: 'box' } : {}, outputs: string[] = [];
+  let command = '';
+  const { dir, said, start, kit } = await treeFixture(t, { options, answer: ({ text, role }) => { if (role === 'toolResult') outputs.push(text); return text === 'go' && role === 'user' ? call('bash', { command }) : 'done'; } });
+  const gate = join(dir, 'gate'), runs = join(dir, 'runs'), other = join(dir, 'other'), env = await box(dir), { openSession } = kit;
+  command = `echo run >> '${runs}'; cat '${gate}'; pwd -P`;
+  execFileSync('mkfifo', [gate]);
+  await mkdir(other);
+  const { tree: first } = await start({ type: 'new' }, env, other), { file } = first.root;
+  assert.ok(file);
+  await open(first.root).submit(prompt('go'));
+  await eventually(async () => await cuts(first.root) && (where === 'box' || existsSync(runs)), 'the command');
+  await first.close('lost');
+  const { tree } = await start({ type: 'new' }, env);
+  kit.openSession = () => Promise.reject(Error('the disk is away'));
+  await assert.rejects(tree.switchSession(file), /the disk is away/);
+  kit.openSession = openSession;
+  const { sessionFile, cwd } = tree.root.view.state;
+  assert.deepEqual([sessionFile, cwd], [file, other]);
+  await tree.start({ type: 'session', file }, cwd);
+  assert.deepEqual([tree.root.cwd, open(tree.root).working, said.filter(line => line.startsWith('This session was in '))], [other, true, []]);
+  if (where === 'box') return;
+  const done = settled(open(tree.root));
+  await writeFile(gate, '');
+  await done;
+  assert.deepEqual([await readFile(runs, 'utf8'), outputs.map(text => text.trim())], ['run\n', [other]]);
+});

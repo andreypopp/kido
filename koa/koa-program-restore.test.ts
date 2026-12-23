@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { postTool, realFixture, savedEntries, writeSession } from './koa-program-fixture.ts';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { isRecord } from './text.ts';
@@ -167,6 +167,49 @@ test('a page that ko restores refuses a directory that is gone, and Start again 
   assert.equal((await app.call('agentStart')).status, 200);
   const ready = await app.until(ofType('state', record => record.life.type === 'ready'), from);
   assert.deepEqual([ready.sessionFile, ready.cwd], [saved.file, saved.other]);
+});
+
+test('Start again reads the place of a session again when its file could not be read', async t => {
+  const saved = { file: '', other: '' }, place = inOther(saved);
+  const app = await realFixture(t, { ...place, replies: [], start: false, setup: async paths => { await place.setup(paths); await rename(saved.file, `${saved.file}.away`); await writeFile(saved.file, 'not a session'); } });
+  await app.until(ofType('state', record => record.life.type === 'failed'));
+  await rename(`${saved.file}.away`, saved.file);
+  const from = app.count();
+  assert.equal((await app.call('agentStart')).status, 200);
+  const ready = await app.until(ofType('state', record => record.life.type === 'ready'), from);
+  assert.deepEqual([ready.sessionFile, ready.cwd], [saved.file, saved.other]);
+});
+
+for (const fails of [false, true]) test(`a session of the picker works in its own directory${fails ? ', also by Start again' : ', and a gone one is refused in the picker'}`, async t => {
+  const saved = { file: '', other: '' }, { setup } = inOther(saved), out = await mkdtemp('/tmp/koa-place-');
+  t.after(() => rm(out, { recursive: true, force: true }));
+  const app = await realFixture(t, { setup, args: ['--resume', '--model=fake/fake-model'], replies: [{ tools: [{ name: 'bash', args: { command: `pwd -P > '${join(out, 'tool')}'` } }] }, { text: 'done' }], start: false });
+  assert.equal((await app.until(ofType('state'))).life.type, 'picking');
+  const from = app.count(), models = join(app.agentDir, 'models.json'), pick = () => app.call('sessionsSwitch', { path: saved.file });
+  if (fails) {
+    await rename(models, `${models}.away`);
+    await pick();
+    const failed = await app.until(ofType('state', record => record.life.type === 'failed'), from);
+    assert.deepEqual([failed.sessionFile, failed.cwd], [saved.file, saved.other]);
+    await rename(`${models}.away`, models);
+    assert.equal((await app.call('agentStart')).status, 200);
+  } else {
+    await rm(saved.other, { recursive: true });
+    const refused = await pick();
+    assert.equal(refused.ok, false);
+    assert.ok((await refused.text()).includes(`Stored session working directory does not exist: ${saved.other}`));
+    assert.equal(app.records().findLast(ofType('state'))?.life.type, 'picking');
+    await mkdir(saved.other);
+    assert.equal((await pick()).status, 200);
+  }
+  const ready = await app.until(ofType('state', record => record.life.type === 'ready'), from);
+  assert.deepEqual([ready.sessionFile, ready.cwd], [saved.file, saved.other]);
+  assert.equal((await app.call('prompt', { topic: A, text: 'where', mode: 'prompt', attachments: [] })).status, 200);
+  await pollUntil(async () => await readFile(join(out, 'tool'), 'utf8').catch(() => '') === `${saved.other}\n`, 10000, 'the tool');
+  await app.until(ofType('state', record => record.life.type === 'ready' && record.turn === undefined), from);
+  assert.equal((await send(app, fails ? '/reload' : '/restart')).status, 200);
+  const next = await (await app.next()).until(ofType('state', record => record.life.type === 'ready'));
+  assert.deepEqual([next.sessionFile, next.cwd], [saved.file, saved.other]);
 });
 
 for (const [name, args] of [

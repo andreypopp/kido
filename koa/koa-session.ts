@@ -7,7 +7,7 @@ import { AgentDoc, type AgentState, AssistantEntry, CompactionTask, createRegist
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import type { CloseReason, Drain, Input, LoadContext, Memory, OpenSession, PluginMessage, Session, SessionEvent, Usage } from './koa-contract.ts';
 import { idleCompactionDue, loadContext } from './koa-context.ts';
-import { compactionOf, liveEvents, nothingToCompact, settledEvent } from './koa-live.ts';
+import { liveEvents, lostToCompaction, nothingToCompact, settledEvent } from './koa-live.ts';
 import { loadSdk, ownSettingsPath, type Sdk } from './koa-sdk.ts';
 import { isThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from './koa-records.ts';
 import { bashDraft, conversationOf, customDraft, inputEntry, messageDraft, sessionEntry } from './koa-store.ts';
@@ -111,10 +111,9 @@ function compactsIdle(view: ConversationView, { input, old }: Idle): boolean {
   if (live.compactions?.length || live.compactionFailure?.taskId !== old) return false;
   return later ? !later.some(entry => entry.head !== undefined || isAnswer(entry)) : inboxOf(view).some(item => inputOf(item)?.id === input);
 }
-// Durable ends the run at a failed compaction. pi sends the request without it.
-function lostToCompaction(view: ConversationView): string | undefined {
-  const live = liveOf(view), failed = compactionOf(live);
-  return !live.run && failed?.trigger === 'threshold' && unmarked(view) ? failed.error : undefined;
+function continues(view: ConversationView): string | undefined {
+  const live = liveOf(view);
+  return !live.run && unmarked(view) ? lostToCompaction(live) : undefined;
 }
 
 // Durable places the inputs of the modes that it knows, in commits of its own, and a steer and a follow-up at once. pi sends
@@ -491,7 +490,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     };
 
     // Durable ends a run past the inputs that are held, and a failed one past all: a run that it starts in the same commit would keep the failure.
-    const goesOn = () => !pause.quiet && !stopped && !halted && (lostToCompaction(current) !== undefined || !closing && resumed && !doc.live().run && canStart(doc.inbox(), pause).length > 0);
+    const goesOn = () => !pause.quiet && !stopped && !halted && (continues(current) !== undefined || !closing && resumed && !doc.live().run && canStart(doc.inbox(), pause).length > 0);
     // The model that the plugins know.
     let told: Model<Api> | undefined;
     const tellModel = (next: Model<Api>) => {
@@ -508,7 +507,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     const settle = async () => {
       for (let again = true; again;) {
         await settled();
-        const marks = (wasAborted(doc.live()) || stopped && lostToCompaction(current) !== undefined) && unmarked(current);
+        const marks = (wasAborted(doc.live()) || stopped && continues(current) !== undefined) && unmarked(current);
         if (doc.live().run || !marks && !doc.inbox().some(item => item.mode === 'write')) return;
         again = await harness.commit(async tx => {
           if (await tx.latestEntryId(root.id) !== current.entries.at(-1)?.id) return true;
@@ -542,7 +541,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     // The scheduler is paused at an open, so no task starts before all have the mark of the abort.
     const endStored = async () => {
       const { tasks } = await harness.inspect(context);
-      if (!tasks.length && lostToCompaction(current) === undefined) return;
+      if (!tasks.length && continues(current) === undefined) return;
       stopped = true;
       for (const { record } of tasks) await harness.abortTask(record.id, context);
       await root.abort(context, { background: true });
@@ -554,7 +553,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await settle();
       await harness.commit(async tx => {
         if (pause.quiet && !wakes) return;
-        const { items } = await tx.doc(InboxDoc, root.id), lost = goesOn() ? lostToCompaction(current) : undefined;
+        const { items } = await tx.doc(InboxDoc, root.id), lost = goesOn() ? continues(current) : undefined;
         const inputs = canStart(items, pause).map(item => ({ id: item.id, mode: modeOf(item) }));
         const first = lost === undefined ? inputs.find(({ mode }) => mode === 'steer') ?? inputs[0] : undefined;
         if (halted || closing || lost === undefined && !first || (await tx.doc(LiveDoc, root.id)).run) return;
@@ -818,7 +817,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         const found = await harness.commit(async tx => {
           await edit(tx, root.id);
           const { items } = await tx.doc(InboxDoc, root.id);
-          if (!tasks.length && lostToCompaction(current) === undefined && !items.some(item => item.mode !== 'write')) return false;
+          if (!tasks.length && continues(current) === undefined && !items.some(item => item.mode !== 'write')) return false;
           await setPause(tx, { quiet: true, kept: items.flatMap(item => inputOf(item)?.type === 'user' ? [item.id] : []) });
           holdBehindSteer(items, pause);
           const stored = await tx.doc(IdleDoc, root.id);

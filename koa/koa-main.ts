@@ -41,7 +41,7 @@ import { newProblems, reloadId, writeSkill } from "./koa-reload.ts";
 import type { CloseReason, Move } from "./koa-contract.ts";
 import type { UserCommand } from "./koa-jobs.ts";
 import { chooseUserBash } from "./koa-user-bash.ts";
-import { dropTopics, submitPrompt } from "./koa-submit.ts";
+import { dropTopics, submitPrompt, takenBack } from "./koa-submit.ts";
 import { shellComplete } from "./koa-shell.ts";
 import schema from "./openapi.json" with { type: "json" };
 import { attachments } from "./koa-attach.ts";
@@ -138,8 +138,10 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     const stored = await storedPlace(path).catch(error => { unread = error; });
     return stored && !await byArguments(path, stored) ? stored.cwd : launch;
   };
-  const cwd = taken.KOA_CWD ?? (file !== undefined && file === surfaceSession ? await placeOf(file) : launch);
-  const facts = hostFacts(env, cwd);
+  const firstPlace = async () => { unread = undefined; return taken.KOA_CWD ?? (file !== undefined && file === surfaceSession ? await placeOf(file) : launch); };
+  let cwd = await firstPlace(), facts = hostFacts(env, cwd);
+  // The directory of the selection. A session that the picker chose has its own.
+  let selected: string | undefined = cwd;
   let selection: RootStart | undefined = file !== undefined ? { type: 'session', file }
     : args.fork !== undefined ? { type: 'fork', file: args.fork, id }
     : args.import !== undefined ? { type: 'import', file: args.import }
@@ -544,7 +546,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       } catch (error) { if (!stopping()) tell(`/${kind}: ${errorText(error)}`, 'error'); }
       finally { moving = undefined; }
     };
-    let started = false;
+    let started = false, retries = false;
     const startRoot = async () => {
       const v = rootView, file = v.state.sessionFile;
       const start = file === undefined ? selection : { type: 'session', file } as const;
@@ -558,6 +560,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       }
       try {
         v.detach();
+        if (unread && retries) { selected = cwd = await firstPlace(); facts = hostFacts(env, cwd); }
+        retries = true;
         if (unread) throw unread;
         if (!loaded) {
           const library = await (pendingLibrary ?? loadLibrary());
@@ -567,7 +571,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           loaded = { ...library, tree: buildTree(library), fd };
         }
         const { tree } = loaded;
-        const { continued, notices } = await tree.start(start);
+        const { continued, notices } = await tree.start(start, file === undefined ? selected : v.state.cwd);
         if (stopping()) return;
         refreshRows(root());
         if (!started) {
@@ -890,7 +894,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         const id = sendId ?? randomUUID(), message = [text, ...files.paths].filter(Boolean).join('\n');
         return v.serial(async () => {
           owned(req, owner);
-          const disposition = await submitPrompt({ session: owner, view: v, topic, sent: () => { if (warning) v.feed.notify(warning, 'warning', topic); }, input: {
+          const disposition = await submitPrompt({ session: owner, view: v, topic, taken: id => takenBack(owner, id), sent: () => { if (warning) v.feed.notify(warning, 'warning', topic); }, input: {
             type: 'user', id, sendId: id, mode: prompt.mode === 'follow_up' ? 'followUp' : 'steer', text, images: files.images, ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
             ...(files.files.length ? { attachments: JSON.parse(JSON.stringify(files.files)) } : {}),
           } });
@@ -998,9 +1002,12 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     const switchSession = async (target: PickerReq, file: string | undefined, signal: AbortSignal) => {
       if (target.type === 'picking') {
         if (file !== undefined && !await stat(file).then(value => value.isFile(), () => false)) throw Error('That session file is gone');
+        const place = file === undefined ? undefined : (await storedPlace(file)).cwd;
+        if (place !== undefined && !existsSync(place)) throw Error(missingDirectory(place, file));
         signal.throwIfAborted();
         if (stopping() || rootView.life.type !== 'picking' || pendingLibrary !== target.library) throw refuse('the session changed', { kind: 'stale' });
         selection = file !== undefined ? { type: 'session', file } : { type: 'new', id: undefined };
+        selected = undefined;
         await startRoot();
         return { cancelled: false };
       }

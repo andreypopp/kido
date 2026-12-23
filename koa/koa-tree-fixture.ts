@@ -90,7 +90,7 @@ export async function treeFixture(t: { after(hook: () => unknown): void }, { ans
       jobOutput() {}, jobChanged() {}, editors: () => [], pageAsked: () => undefined, commands: { holds: () => [], settled: async () => {}, cancel: async () => {} }, beforeStop() {}, changed() {}, shutdown() {}, reload: async () => {}, resumed() {}, closeRoot: () => 'ack', ...options,
     });
     trees.push(tree);
-    return { tree, ...await tree.start(selection) };
+    return { tree, ...await tree.start(selection, cwd) };
   };
   return { dir, agentDir, said, kit, start, trees };
 }

@@ -632,9 +632,14 @@ function dialogs() {
   } : undefined);
   if (!request && previous) focusComposer();
 }
+// koa refuses the id of a prompt that left its queue.
+function forgetResend(id: string) {
+  for (const [key, value] of drafts) if (value.resend?.sendId === id) { delete value.resend; persistDrafts(value.scope.session, key); }
+}
 function unqueue(id: string, topic?: TopicId): Promise<boolean> {
   const origin = state.sessionId, view = state.view.id, owner = pendingSubmissions();
   return calls.queueRemove({ ...sessionOf(state), id, ...(topic ? { topic } : {}) }, callSignal()).then(() => {
+    forgetResend(id);
     if (submissions.get(view) === owner) transcript.takeBackSend({ view, sessionId: origin }, id);
     return true;
   }, error => {
@@ -657,6 +662,7 @@ function restoreQueued(entries: Pick<QueuedPrompt, 'text' | 'attachments'>[], ke
 function restoreUnsent(entries: QueuedPrompt[], view: string, session: string | undefined) {
   const grouped = new Map<string, QueuedPrompt[]>();
   for (const entry of entries) {
+    forgetResend(entry.id);
     if (commandTopicSend?.room.sendId === entry.id) cancelTopicSend();
     transcript.takeBackSend({ view, sessionId: session }, entry.id);
     const key = restoreKey(view, entry.topic, session);
@@ -1770,10 +1776,10 @@ async function chooseSession(choice: { type: 'switch'; path: string } | { type: 
   catch (error) {
     // The refusal can come before the record that ends 'switching'. After a cut answer the switch can still go through.
     const refused = state.life.type === life || state.life.type === 'switching' && !(error instanceof TransportError);
-    if (refused && state.sessionId === session.sessionId && sessionOf(state).view === session.view) {
-      reportError(error);
-      if (life === 'picking' || choice.type === 'switch' && life === 'ready') await openSessions(sessionScope); else commandDraft = undefined;
-    }
+    const shown = refused && state.sessionId === session.sessionId && sessionOf(state).view === session.view;
+    if (shown) reportError(error);
+    if (shown && (life === 'picking' || choice.type === 'switch' && life === 'ready')) await openSessions(sessionScope);
+    else if (shown || !(error instanceof TransportError)) commandDraft = undefined;
   }
   finally { if (sessionPicker === 'switching') closeSessions(); }
 }
