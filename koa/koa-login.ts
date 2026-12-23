@@ -1,4 +1,4 @@
-import type { Dialogs } from './koa-contract.ts';
+import type { Dialogs, Session } from './koa-contract.ts';
 import { errorText } from './text.ts';
 
 type ModelRuntime = import('@earendil-works/pi-coding-agent').ModelRuntime;
@@ -10,6 +10,7 @@ type Prompt = Parameters<Interaction['prompt']>[0];
 type Named = { id: string; name: string };
 type Page = { url: string; message?: string; code?: string };
 export type LoginDialogs = Pick<Dialogs, 'select' | 'input' | 'notify' | 'setStatus'> & {
+  model(): Session['model'];   // of the session that asked; none when it cannot answer a prompt
   search(title: string, labels: string[], options: { signal: AbortSignal }): Promise<string | undefined>;
   secret(title: string, placeholder: string | undefined, options: { signal: AbortSignal }): Promise<string | undefined>;
   browser(title: string, page: Page, options: { signal: AbortSignal }): Promise<void>;   // ends when the dialog closes
@@ -51,8 +52,8 @@ function createRedaction() {
   };
 }
 
-export function createLogins({ runtime, openUrl, deviceId, offline }: {
-  runtime(): Promise<Runtime>; openUrl(url: string): Promise<void>; deviceId(): string; offline(): boolean;
+export function createLogins({ runtime, openUrl, deviceId, offline, loggedIn }: {
+  runtime(): Promise<Runtime>; openUrl(url: string): Promise<void>; deviceId(): string; offline(): boolean; loggedIn(provider: string): Promise<void>;
 }) {
   let life = new AbortController();
 
@@ -185,9 +186,10 @@ export function createLogins({ runtime, openUrl, deviceId, offline }: {
         problem = await models.refresh({ providers: [id], allowNetwork: !offline(), signal: AbortSignal.any([outer, AbortSignal.timeout(REFRESH_MS)]) })
           .then(({ aborted, errors }) => aborted ? 'the provider did not answer in time' : errors.size ? errorText([...errors.values()][0]) : undefined, errorText);
       }
+      await loggedIn(id);
       if (outer.aborted) return;
-      const count = models.getAvailableSnapshot().filter(model => model.provider === id).length;
-      ui.notify(`${done} · ${count} ${count === 1 ? 'model' : 'models'} in /model`, 'info');
+      const used = ui.model(), count = models.getAvailableSnapshot().filter(model => model.provider === id).length;
+      ui.notify(`${done} · ${count} ${count === 1 ? 'model' : 'models'} in /model. ${used ? `This session uses ${used.provider}/${used.id}.` : 'This session has no model.'}`, 'info');
       if (problem !== undefined) ui.notify(`The model list of ${name} could not be refreshed: ${redaction.clean(problem)}`, 'warning');
     } finally {
       ended.abort();

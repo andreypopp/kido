@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
-import { copiedBuild, realFixture } from './koa-program-fixture.ts';
+import { copiedBuild, postTool, realFixture } from './koa-program-fixture.ts';
 import type { Dialog, NoticeData } from './koa-records.ts';
+import { newTopicId } from './records.ts';
 import { allNotices, sessionWithTopic, waitNotice } from './testdata/row-assertions.ts';
 
 type App = Pick<Awaited<ReturnType<typeof realFixture>>, 'call' | 'until' | 'count' | 'records' | 'readRows'>;
@@ -53,7 +54,7 @@ test('/login with a key offers the models at once, /logout takes them away, and 
   assert.equal((await app.call('dialog', { id: field.id, type: 'confirmed', confirmed: true })).status, 500);
   const answer = await app.call('dialog', { id: field.id, type: 'value', value: key });
   bodies.push(await answer.text());
-  const saved = await waitNotice(app, row => /^Saved API key for OpenAI · \d+ models in \/model$/.test(text(row)));
+  const saved = await waitNotice(app, row => /^Saved API key for OpenAI · \d+ models in \/model\. This session uses fake\/fake-model\.$/.test(text(row)));
   const count = await openai(app);
   assert.ok(count > 0 && text(saved).includes(`· ${count} models`));
   assert.deepEqual(await complete('/logout '), []);
@@ -84,6 +85,32 @@ test('/login with a key offers the models at once, /logout takes them away, and 
   await app.close;
   assert.deepEqual(await holders(key, typed), [join(app.dirs.config, 'auth.json')]);
   for (const output of [...bodies, app.stdout(), app.stderr()]) for (const secret of [key, typed]) assert.ok(!output.includes(secret));
+});
+
+test('a login in a first start gives the session a model, and a prompt gets its answer with no /reload', async t => {
+  const topic = newTopicId(), settings = JSON.stringify({ koa: { topics: { model: 'off' } } });
+  const app = await realFixture(t, { panes: [selfPane()], replies: [{ when: 'Work', tools: [postTool(topic, 'the answer')] }, { when: 'Work', text: '' }], setup: async paths => {
+    const file = join(paths.config, 'models.json'), models = JSON.parse(await readFile(file, 'utf8'));
+    delete models.providers.fake.apiKey;
+    await writeFile(file, JSON.stringify(models));
+    await writeFile(join(paths.config, 'settings.json'), settings);
+    return sessionWithTopic(paths);
+  } });
+  const work = () => app.call('prompt', { text: 'Work', mode: 'prompt', attachments: [], topic });
+  assert.match(await (await work()).text(), /No model selected/);
+  await waitNotice(app, row => text(row).startsWith('No model was available when this session opened. Use /login.'));
+  await send(app, '/login fake');
+  const { id } = await asked(app, 'secret');
+  assert.equal((await app.call('dialog', { id, type: 'value', value: 'koa-test-key' })).status, 200);
+  const done = await waitNotice(app, row => text(row).startsWith('Saved API key for fake · 1 model in /model'));
+  const sent = await work();
+  assert.equal(sent.status, 200, await sent.text());
+  await app.until(ofType('rows', record => record.changes.some(change => change.rows.some(row => row.kind === 'text' && row.post && row.text.includes('the answer')))));
+  assert.equal(text(done), 'Saved API key for fake · 1 model in /model. This session uses fake/fake-model.');
+  assert.equal(await readFile(join(app.dirs.config, 'settings.json'), 'utf8'), settings);
+  await send(app, '/logout fake');
+  await waitNotice(app, row => text(row) === 'Removed the stored API key for fake.');
+  assert.match(await (await work()).text(), /No API key found for fake/);
 });
 
 const ACME = `import { createServer } from 'node:http'; import { once } from 'node:events';

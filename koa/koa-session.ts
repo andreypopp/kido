@@ -20,6 +20,7 @@ import { ABORTED, CUSTOM, SESSION, USER } from './koa-topics.ts';
 import { contentText, errorText, isRecord, isString } from './text.ts';
 
 type Guidance = typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/auth-guidance.js');
+type Resolver = typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/model-resolver.js');
 type ModelRef = { provider: string; modelId: string };
 // Tests replace them.
 export type SessionParts = { loadContext: LoadContext; idleCompactionDue: typeof idleCompactionDue };
@@ -239,26 +240,37 @@ function createGates(compacts: (task: number, cancelled?: number) => void) {
   };
 }
 
-async function chooseModel({ sdk, models, settings, dirs, cliModel, stored }: {
-  sdk: Pick<Sdk, 'pi' | 'findInitialModel'>; models: ModelRuntime; settings: SettingsManager; dirs: Dirs; cliModel: string | undefined; stored: ModelRef | undefined;
+// Each open session of the host, also of another pane.
+const sessions = new Set<(provider: string) => Promise<void>>();
+export const loggedIn = async (provider: string): Promise<void> => { await Promise.all([...sessions].map(give => give(provider))); };
+
+async function chooseModel({ sdk, models, settings, dirs, cliModel, stored, login }: {
+  sdk: Pick<Sdk, 'pi' | 'findInitialModel'>; models: ModelRuntime; settings: SettingsManager; dirs: Dirs; cliModel: string | undefined; stored: ModelRef | undefined; login: string | undefined;
 }) {
   const chosen = cliModel ? sdk.pi.resolveCliModel({ cliModel, modelRuntime: models }) : undefined, named = chosen?.model;
   const [provider, modelId] = [settings.getDefaultProvider(), settings.getDefaultModel()], notices = chosen?.warning ? [chosen.warning] : [];
   const asked = named ? { provider: named.provider, modelId: named.id } : stored, preferred = provider && modelId ? { provider, modelId } : undefined;
-  const found = await sdk.findInitialModel({
+  const find = (asked: ModelRef | undefined, preferred: ModelRef | undefined) => sdk.findInitialModel({
     scopedModels: [], isContinuing: asked !== undefined, ...(asked ? { sessionModel: asked } : {}), ...(preferred ? { defaultProvider: preferred.provider, defaultModelId: preferred.modelId } : {}),
     defaultThinkingLevel: settings.getDefaultThinkingLevel(), modelThinkingLevels: settings.getAllModelThinkingLevels(), modelRuntime: models,
   });
-  const model = found.model, is = (ref: ModelRef) => model?.provider === ref.provider && model.id === ref.modelId;
+  let found = await find(asked, preferred);
+  const is = (ref: ModelRef) => found.model?.provider === ref.provider && found.model.id === ref.modelId;
+  if (login !== undefined && ![asked, preferred].some(ref => ref && is(ref))) {
+    const offered = models.getAvailableSnapshot().filter(({ provider }) => provider === login), { findProviderDefault } = await fromPi<Resolver>('core/model-resolver.js');
+    const own = findProviderDefault(models, login, offered) ?? offered[0];
+    if (own) found = await find(undefined, { provider: own.provider, modelId: own.id });
+  }
+  const { model } = found;
   const [, cliProvider, cliId = '', suffix] = /^([^/]+)\/(.+?)(?::([^:/]+))?$/.exec(cliModel ?? '') ?? [];
   const cliRef = cliProvider ? { provider: cliProvider, modelId: isThinkingLevel(suffix) || !suffix ? cliId : `${cliId}:${suffix}` } : undefined;
   const unnamed = cliModel && !named ? cliModel : undefined, wanted = unnamed ? cliRef : asked ?? preferred;
   const missing = unnamed !== undefined || !model || !!wanted && !is(wanted);
   if (missing && (unnamed || wanted)) {
-    const reason = wanted && !models.getProvider(wanted.provider) ? `its provider ${wanted.provider} is not registered. Check the packages in ${join(dirs.config, 'settings.json')}`
-      : wanted && models.getModel(wanted.provider, wanted.modelId) ? 'its provider has no credentials' : 'the model is unknown';
-    notices.push(`The model ${unnamed ?? `${wanted?.provider}/${wanted?.modelId}`} is not available: ${reason}. ${model ? `koa uses ${model.provider}/${model.id}.` : 'There is no other model.'}`);
-  } else if (!model) notices.push(`No model is available. Use /login. koa reads its settings from ${dirs.config}.`);
+    const reason = wanted && !models.getProvider(wanted.provider) ? `its provider ${wanted.provider} was not registered. Check the packages in ${join(dirs.config, 'settings.json')}`
+      : wanted && models.getModel(wanted.provider, wanted.modelId) ? 'its provider had no credentials' : 'the model was unknown';
+    notices.push(`The model ${unnamed ?? `${wanted?.provider}/${wanted?.modelId}`} was not available: ${reason}. ${model ? `The session opened with ${model.provider}/${model.id}.` : 'There was no other model.'}`);
+  } else if (!model) notices.push(`No model was available when this session opened. Use /login. koa reads its settings from ${dirs.config}.`);
   return {
     model, notices, defaultLevel: found.thinkingLevel, thinkingLevel: chosen?.thinkingLevel ?? (unnamed && isThinkingLevel(suffix) ? suffix : undefined), wanted: missing ? wanted : undefined,
     // An extension can still register the provider.
@@ -494,6 +506,8 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
 
     // Durable ends a run past the inputs that are held, and a failed one past all: a run that it starts in the same commit would keep the failure.
     const goesOn = () => !pause.quiet && !stopped && !halted && (continues(current) !== undefined || !closing && resumed && !doc.live().run && canStart(doc.inbox(), pause).length > 0);
+    // picks: the calls of setModel(). It waits for a choice that koa stores, so the user's comes last.
+    let picks = 0, giving = Promise.resolve();
     // The model that the plugins know.
     let told: Model<Api> | undefined;
     const tellModel = (next: Model<Api>) => {
@@ -840,6 +854,8 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       },
       setModel: next => untilClosed((async () => {
         if (!await view.checkAuth(next.provider)) throw Error(`No API key for ${next.provider}/${next.id}`);
+        picks++;
+        await giving.catch(() => {});
         await configure(next, settings.getModelThinkingLevel(next.provider, next.id) ?? settings.getDefaultThinkingLevel() ?? thinking());
         tellModel(next);
         await want(undefined);
@@ -916,17 +932,24 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       close: reason => closing ??= shut(reason, ABORTS[reason]),
     };
 
-    const choose = async (last: boolean): Promise<boolean> => {
+    // provider: of a login, after the open.
+    const choose = async (last: boolean, provider?: string): Promise<boolean> => {
+      const before = picks, at = model(), works = provider !== undefined && at !== undefined && view.hasConfiguredAuth(at.provider);
       const wanted = await harness.snapshot(WantedDoc, root.id, context), { model: ref, thinkingLevel } = doc.agent();
-      const choice = await chooseModel({ sdk, models: view, settings, dirs, cliModel: plan.model, stored: wanted?.model ?? ref }), next = choice.model;
+      if (works && !wanted?.model) return true;
+      const choice = await chooseModel({ sdk, models: view, settings, dirs, cliModel: provider !== undefined && picks ? undefined : plan.model, stored: wanted?.model ?? ref, login: provider }), next = choice.model;
       if (!last && !choice.settled) return false;
-      for (const notice of choice.notices) ui.notify(notice, 'warning');
+      if (provider === undefined) for (const notice of choice.notices) ui.notify(notice, 'warning');
+      else if (picks !== before || works && !choice.settled) return true;
       if (!next) return true;
       const kept = wanted?.model ? wanted.thinkingLevel : thinkingLevel, asked = choice.thinkingLevel ?? (isThinkingLevel(kept) ? kept : undefined), level = asked ?? choice.defaultLevel;
-      if (choice.wanted) await want(choice.wanted, asked);
-      if (ref?.provider !== next.provider || ref.modelId !== next.id || clampThinkingLevel(next, level) !== thinkingLevel) await configure(next, level);
-      if (!choice.wanted && wanted?.model) await want(undefined);
-      if (last) tellModel(next);
+      giving = (async () => {
+        if (choice.wanted) await want(choice.wanted, asked);
+        if (ref?.provider !== next.provider || ref.modelId !== next.id || clampThinkingLevel(next, level) !== thinkingLevel) await configure(next, level);
+        if (!choice.wanted && wanted?.model) await want(undefined);
+        if (last) tellModel(next);
+      })();
+      await giving;
       return true;
     };
     chosen = await choose(false);
@@ -934,6 +957,9 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     if (pause.quiet) await endStored();
     await plan.opened?.(session);
     await plugin.start(plan.reason);
+    const give = (provider: string) => untilClosed(choose(true, provider)).then(() => {}, error => { if (!closing) ui.notify(errorText(error), 'error'); });
+    sessions.add(give);
+    detach.push(() => { sessions.delete(give); });
     if (!chosen) chosen = await choose(true);
     const added = await plugin.resources(plan.reason === 'reload' ? 'reload' : 'startup');
     if (added.skillPaths.length || added.promptPaths.length) {

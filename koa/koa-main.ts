@@ -30,7 +30,7 @@ import { loadSdk, programName } from "./koa-sdk.ts";
 import { checkFile, listSessions, openStore, storedPlace, type StoredPlace } from "./koa-store.ts";
 import { forkSession } from "./koa-fork.ts";
 import { importSession, sourceSession } from "./koa-import.ts";
-import { openSession } from "./koa-session.ts";
+import { loggedIn, openSession } from "./koa-session.ts";
 import { createHostEnv, openEnv, runtimePrompt, shellRun } from "./koa-env.ts";
 import { attachRun, runDir, startRun } from "./koa-job-run.ts";
 import { loadPlugins } from "./koa-extensions.ts";
@@ -202,7 +202,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       openEnv, createHostEnv, shellRun, runtimePrompt, startRun, attachRun, runDir,
     };
     const logins = createLogins({
-      runtime: () => library.modelRuntime(), openUrl: async url => (await library.mcp()).openBrowser(url), offline: () => library.offline(),
+      runtime: () => library.modelRuntime(), openUrl: async url => (await library.mcp()).openBrowser(url), offline: () => library.offline(), loggedIn,
       deviceId: () => library.settings({ dirs, cwd, trusted: false }).getOrCreateDeviceId(),
     });
     return { kit, dirs, sessionDirectory, logins, ...commandCatalog(library.slashCommands) };

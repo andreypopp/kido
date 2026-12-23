@@ -43,7 +43,7 @@ function dialogs(answer: Answer, cancels: Waits) {
       });
     },
     paste: (title, page, { signal }) => show({ method: 'paste', title, ...page }, signal),
-    notify: text => { notes.push(text); }, setStatus: (_key, value) => { statuses.push(value); },
+    notify: text => { notes.push(text); }, model: () => undefined, setStatus: (_key, value) => { statuses.push(value); },
   };
   return { ui, asks, waits, notes, statuses, open };
 }
@@ -101,7 +101,7 @@ async function fixture(t: TestContext) {
   }));
   runtime.registerNativeProvider(createProvider({ id: 'ambient', name: 'Ambient', models: [model('ambient', 'one')], api, auth: { apiKey: { name: 'cloud profile', resolve: async () => undefined } } }));
   runtime.registerProvider('bridge', { name: 'Bridge', baseUrl: 'http://127.0.0.1:9', api: 'openai-completions', apiKey: 'not-used', models: [model('bridge', 'one')] });
-  const logins = createLogins({ runtime: async () => runtime, openUrl: async url => { opened.push(url); }, deviceId: () => 'the-device', offline: () => state.offline });
+  const logins = createLogins({ runtime: async () => runtime, openUrl: async url => { opened.push(url); }, deviceId: () => 'the-device', offline: () => state.offline, loggedIn: async () => {} });
   const never = new AbortController().signal;
   return {
     state, opened, runtime, logins, listening: () => [...servers].filter(server => server.listening).length,
@@ -128,7 +128,7 @@ test('an API key login offers its models at once and /logout takes them away', a
   const [{ options = [] }] = asks;
   assert.ok(options.includes('Fake Cloud · fake') && options.some(option => option.endsWith('· openai')), options.join());
   assert.ok(!options.some(option => /Ambient|Bridge/.test(option)));
-  assert.match(notes.join('\n'), /^Saved API key for Fake Cloud · \d models in \/model$/);
+  assert.match(notes.join('\n'), /^Saved API key for Fake Cloud · \d models in \/model\. This session has no model\.$/);
   assert.deepEqual(models().slice(0, 2), ['one', 'two']);
   assert.deepEqual(JSON.parse(await auth()), { fake: { type: 'api_key', key: KEY } });
   assert.deepEqual(await logins.complete('login', 'FA'), [{ value: 'fake', label: 'fake', description: 'Fake Cloud ✓' }]);
@@ -155,7 +155,7 @@ test('an account login ends with the callback, with a pasted code and with a dev
   const { run, opened, state, auth, listening } = await fixture(t);
   const callback = await run('login', 'fake', byAccount('Browser', ({ method }) => { if (method === 'paste') void fetch(opened[0]); return HOLD; }));
   assert.deepEqual(callback.asks.slice(2).map(({ method, url, message }) => [method, url, message]), [['browser', opened[0], 'Finish in the browser.'], ['paste', opened[0], 'Paste the code']]);
-  assert.match(callback.notes.join(), /^Logged in to Fake Cloud · \d models in \/model$/);
+  assert.match(callback.notes.join(), /^Logged in to Fake Cloud · \d models in \/model\. This session has no model\.$/);
   assert.deepEqual([callback.waits.at(0), callback.waits.at(-1)], ['Waiting for Fake Cloud…', 'Exchanging…']);
   assert.equal(JSON.parse(await auth()).fake.access, 'from-callback');
   await run('login', 'fake', byAccount('Browser', ({ method }) => method === 'paste' ? 'pasted-code' : HOLD));
@@ -240,7 +240,7 @@ test('a cancel during an exchange that hangs frees the provider and stores nothi
     if (typeof value !== 'function') return value;
     return name !== 'login' ? value.bind(target) : async (...args: Parameters<typeof target.login>) => { const [,, { signal }] = args; await target.login(...args); const aborted = once(signal ?? new AbortController().signal, 'abort'); saved.resolve(); await aborted; throw Error('aborted'); };
   } });
-  const by = createLogins({ runtime: async () => late, openUrl: async () => {}, deviceId: () => '', offline: () => true });
+  const by = createLogins({ runtime: async () => late, openUrl: async () => {}, deviceId: () => '', offline: () => true, loggedIn: async () => {} });
   const { notes } = await run('login', 'fake', byAccount('Browser', ({ method }) => method === 'paste' ? 'saved-code' : HOLD), undefined, message => message === 'Exchanging…' ? saved.promise : undefined, by);
   assert.deepEqual(notes, ['Logged in to Fake Cloud, but its models could not be updated: the cancel came after the save\n/reload reads them again.']);
   assert.equal(JSON.parse(await auth()).fake.access, 'saved-code');

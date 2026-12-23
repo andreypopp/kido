@@ -380,7 +380,8 @@ that kills koa does not do so for ever.
 **The model.** The session stores the model and the thinking level.
 When the stored or named model is missing, the session uses another one,
 gives a notice with the reason and keeps the wanted one in
-`koa.wanted-model`, so the next open takes it back. Two answers of the
+`koa.wanted-model`, so the next open or login takes it back ("`/login`
+and `/logout`"). Two answers of the
 model that end at the output limit in a tool call are asked again with
 an error for each call, as in pi; the third ends the run with a notice.
 
@@ -2684,6 +2685,16 @@ login and an API key, the user chooses.
   (`hooks.login` in `koa/koa-view.ts`), not an extension. A browser login
   always has one open dialog, so the user can cancel it also while the
   provider does not answer.
+- **The model after a login.** A login gives a model to each session of
+  the host, also of another pane and of a subagent, by the choice of an
+  open (`choose` in `koa/koa-session.ts`). A session whose model works
+  keeps it, unless that model only stands in for a wanted one, which the
+  login made usable. A session with no usable model takes the model that
+  it, its `--model` or the settings name, else pi's default of the new
+  provider, else that provider's first model. A choice of the user during
+  the login wins. The settings do not change. The notice names the model
+  that the session uses now. The notice of an open that found no model
+  tells of the start, so it stays true.
 - **The end.** A cancel, the end of the session or of koa, and an
   accepted `/reload` end the login through one signal. It closes the
   dialogs and pi's callback server and stores nothing. A provider has

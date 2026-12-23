@@ -17,7 +17,7 @@ import { saveDrafts, sentFiles } from './koa-drafts.ts';
 import { attachRun, startRun } from './koa-job-run.ts';
 import { endRuns } from './koa-run-fixture.ts';
 import { importSession } from './koa-import.ts';
-import { isClosing } from './koa-session.ts';
+import { isClosing, loggedIn } from './koa-session.ts';
 import { copyFile, openStore, Self } from './koa-store.ts';
 import { fromPi } from './koa-tools.ts';
 import { eventually } from './koa-tree-fixture.ts';
@@ -554,9 +554,9 @@ test('a model change takes the level of the model, then the default, then the pr
 
 test('a model that is missing gives a notice with the reason and the model in use', async t => {
   for (const [settings, plan, reason] of [
-    [{ defaultProvider: 'claude-bridge', defaultModel: 'opus' }, {}, /claude-bridge\/opus is not available: its provider claude-bridge is not registered.*uses faux\//],
-    [{ defaultProvider: 'faux', defaultModel: 'gone' }, {}, /faux\/gone is not available: the model is unknown.*uses faux\//],
-    [{}, { model: 'claude-bridge/opus' }, /claude-bridge\/opus is not available: its provider claude-bridge is not registered/],
+    [{ defaultProvider: 'claude-bridge', defaultModel: 'opus' }, {}, /claude-bridge\/opus was not available: its provider claude-bridge was not registered.*opened with faux\//],
+    [{ defaultProvider: 'faux', defaultModel: 'gone' }, {}, /faux\/gone was not available: the model was unknown.*opened with faux\//],
+    [{}, { model: 'claude-bridge/opus' }, /claude-bridge\/opus was not available: its provider claude-bridge was not registered/],
   ] as const) {
     const { notices, dirs } = await sessionFixture(t, { settings, plan });
     assert.equal(notices.length, 1);
@@ -1364,6 +1364,34 @@ test('a model that was missing comes back at the next open', async t => {
   assert.equal((await last.reopen()).session.model?.id, 'one');
 });
 
+test('a login gives a model to a session that has no usable one, takes a wanted one back and keeps every other', async t => {
+  const { session, faux, models, notices, reopen } = await sessionFixture(t, { models: [{ id: 'one' }, { id: 'two', reasoning: true }] }), { provider } = faux;
+  const offer = async (ids: string[]) => {
+    models.registerProvider(provider, { api: faux.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'faux', streamSimple: faux.streamSimple, models: faux.models.filter(({ id }) => ids.includes(id)).map(({ id, name, reasoning, input, cost, contextWindow, maxTokens }) => ({ id, name, reasoning, input, cost, contextWindow, maxTokens })) });
+    await models.getAvailable();
+  };
+  const [one, two] = ['one', 'two'].map(id => models.getModel(provider, id));
+  assert.ok(one && two);
+  await session.setModel(two);
+  await session.setThinking('high');
+  await offer(['one']);
+  const next = await reopen(), shown = () => [next.session.model?.provider, next.session.model?.id, next.session.thinking], noticed = notices.length;
+  lateModels(models); await models.getAvailable();
+  await loggedIn('late');
+  assert.deepEqual(shown(), [provider, 'one', 'off'], 'a working model stays while the wanted one is missing');
+  models.unregisterProvider(provider); await models.getAvailable();
+  await loggedIn('late');
+  assert.deepEqual(shown(), ['late', 'agent-3', 'high']);
+  await offer(['one', 'two']);
+  await loggedIn(provider);
+  assert.deepEqual(shown(), [provider, 'two', 'high']);
+  assert.deepEqual(next.events.flatMap(event => event.type === 'model_changed' ? [event.model.id] : []), ['agent-3', 'two']);
+  await next.session.setModel(one);
+  await loggedIn(provider);
+  assert.deepEqual(shown(), [provider, 'one', 'off'], 'the choice of the user stays');
+  assert.equal(notices.length, noticed);
+});
+
 test('a commit of many entries gives an event for each', async t => {
   const { session, events } = await sessionFixture(t);
   const ids = await session.commit(Array.from({ length: 120 }, (_, data) => ({ type: 'koa.note', data })));
@@ -1486,7 +1514,7 @@ for (const [name, stored, model, expected] of [
 test('a provider that never comes gives one notice after the start, and its model stays the wanted one', async t => {
   const { session, notices, reopen, models } = await sessionFixture(t, { plan: { model: 'late/agent-3:high' }, plugins: { bind: ({ ui }) => ({ ...bare(), start: async () => { ui.notify('started'); } }) } });
   assert.equal(session.model?.provider, 'faux');
-  assert.deepEqual(notices.map(({ message }) => message.replace(/ is not available.*/, '')), ['started', 'The model late/agent-3:high']);
+  assert.deepEqual(notices.map(({ message }) => message.replace(/ was not available.*/, '')), ['started', 'The model late/agent-3:high']);
   lateModels(models);
   const { session: next } = await reopen();
   assert.deepEqual([next.model?.id, next.thinking], ['agent-3', 'high']);

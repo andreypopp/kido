@@ -569,6 +569,7 @@ export function createView(options: ViewOptions) {
     const { select, input, notify, setStatus } = dialogApi(scope);
     return {
       select, input, notify, setStatus,
+      model: () => { const session = isBound(bound) ? bound.session : undefined, model = session?.model; return model && session?.models.hasConfiguredAuth(model.provider) ? model : undefined; },
       search: (title, options, opts) => dialog(scope, id => ({ id, title, method: "search", options }), opts, text),
       secret: (title, placeholder, opts) => dialog(scope, id => ({ id, title, method: "secret", placeholder }), opts, text),
       browser: (title, page, opts) => dialog(scope, id => ({ id, title, method: "browser", ...page }), opts, () => undefined),

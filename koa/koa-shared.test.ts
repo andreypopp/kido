@@ -3,7 +3,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ofType, pollUntil } from './koa-agent-fixture.ts';
-import { postTool, writeSession } from './koa-program-fixture.ts';
+import { postTool, savedSession, writeSession } from './koa-program-fixture.ts';
 import { newTopicId } from './records.ts';
 import { sharedFixture } from './koa-shared-fixture.ts';
 
@@ -141,6 +141,34 @@ test('each root can select a model from an extension that registers once per pro
       assert.equal(state.life.type, 'ready', state.life.type === 'failed' ? state.life.message : undefined);
       assert.deepEqual([state.model?.provider, state.model?.id, state.thinking], ['late', `agent-${pane}`, thinking]);
     });
+  }
+});
+
+test('a login in one pane gives a model to each session of the host that has none', { timeout: 15000 }, async t => {
+  const topics = [newTopicId(), newTopicId()];
+  const fx = await sharedFixture(t, ['first', 'second'].flatMap((when, i) => [{ when, tools: [postTool(topics[i], `answer to ${when}`)] }, { when, text: '' }]), 2, async (_dir, config) => {
+    const file = join(config, 'models.json'), models = JSON.parse(await readFile(file, 'utf8'));
+    delete models.providers.fake.apiKey;
+    await writeFile(file, JSON.stringify(models));
+    await writeFile(join(config, 'settings.json'), JSON.stringify({ koa: { topics: { model: 'off' } } }));
+    return {};
+  });
+  const attach = async (index: number) => {
+    const cwd = join(fx.dir, `cwd-${index}`), sessions = join(fx.dir, `sessions-${index}`);
+    for (const path of [cwd, sessions]) await mkdir(path);
+    const sessionFile = await savedSession(cwd, sessions, manager => { manager.appendMessage({ role: 'user', content: 'Start', timestamp: 1 }); });
+    return fx.attach(index, { topic: topics[index - 1], again: { cwd, sessions, sessionFile } });
+  };
+  const panes = [await attach(1), await attach(2)], [one] = panes;
+  for (const pane of panes) assert.equal(pane.state.records.findLast(record => record.type === 'state')?.model, undefined);
+  assert.equal((await one.call('prompt', prompt('/login fake'))).status, 200);
+  const { dialogs: [field] } = await one.until(ofType('state', record => record.dialogs[0]?.method === 'secret'));
+  assert.equal((await one.call('dialog', { id: field.id, type: 'value', value: 'koa-test-key' })).status, 200);
+  for (const [i, text] of ['first', 'second'].entries()) {
+    await panes[i].until(ofType('state', record => record.model?.id === 'fake-model' && record.thinking === 'medium'));
+    const sent = await panes[i].call('prompt', prompt(text));
+    assert.equal(sent.status, 200, sent.text);
+    await panes[i].until(ofType('rows', record => record.changes.some(change => change.rows.some(row => row.kind === 'text' && row.post && row.text.includes(`answer to ${text}`)))));
   }
 });
 
