@@ -149,6 +149,10 @@ export function mountAttachments(changed: () => void, refusal: () => 'command' |
     get busy() { return attachmentBusy(current); },
     get count() { return attachmentFiles(current).length; },
     get files() { return attachmentFiles(current); },
+    replace(files: readonly Attachment[], state: AttachmentState) {
+      state.chips = attachmentState(state.persist, files).chips.map(chip => ({ ...chip, owner: state })).concat(state.chips.filter(chip => chip.state.type !== 'ready'));
+      changed();
+    },
     sent(files: readonly Attachment[], state = current) {
       const ids = new Set(files.map(file => file.id));
       const count = state.chips.length;

@@ -4,13 +4,14 @@ import { readFileSync } from "node:fs";
 import { marked } from './page/session-match.ts';
 import { listKey } from '../webview/ui/list-key.ts';
 import { readFile } from "node:fs/promises";
-import { sessionOf, type JobCursor, type RowCursor, type WireItem } from './koa-records.ts';
+import { sessionOf, type Session, type JobCursor, type RowCursor, type WireItem } from './koa-records.ts';
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { calls } from './koa-calls.ts';
 import { attachment, image, stepFile, pathPreview, jobLog } from './koa-files.ts';
 import { bytesUrl } from './koa-program-fixture.ts';
-import type { Attachment } from './koa-records.ts';
+import type { Attachment, Drafts } from './koa-records.ts';
+import { clearDraft, editDrafts } from './koa-drafts.ts';
 import { RpcError, TransportError } from '../webview/app/client.ts';
 
 const rpcFailure = ({ error, message, data }: { error?: string; message?: string; data?: unknown }) => new RpcError(message ?? error ?? 'Request failed', data);
@@ -680,6 +681,7 @@ test('all topics routes inline attachments by the paste field and the drop row',
   const restored = await page(app.context.history.state, 'raw', true, storage), read = restored.repl();
   Object.assign(restored.context, { records });
   read('for(const record of records)apply(record);renderDirty()');
+  await settle(); read('renderDirty()');
   assert.equal(read(names(alpha)), 'alpha.txt');
   assert.equal(read(names(beta)), 'beta.txt');
   assert.equal(read(names('attachmentHost')), 'new.txt');
@@ -1019,7 +1021,37 @@ function pageSource(name: string): string {
   return source;
 }
 
-async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', fontsReady = true, storage = new Map<string, string>(), uploadLifetime: string | null = 'uploads', initialRecord?: string) {
+// What koa keeps, for all pages that share a storage.
+const draftsOfKoa = new WeakMap<object, ReturnType<typeof createKoaDrafts>>();
+function koaDrafts(storage: object) {
+  let koa = draftsOfKoa.get(storage);
+  if (!koa) draftsOfKoa.set(storage, koa = createKoaDrafts());
+  return koa;
+}
+function createKoaDrafts() {
+  type Save = Parameters<typeof calls.draftsSave>[0];
+  let reads = 0;
+  const sessions = new Map<string, Drafts>(), saves: Save[] = [];
+  let lost: 'before' | 'after' | undefined;
+  const gone = new Set<string>();
+  const of = (session = '') => { const found = sessions.get(session) ?? {}; sessions.set(session, found); return found; };
+  return {
+    saves, of, gone, lose(next: typeof lost) { lost = next; },
+    reads: () => reads,
+    drafts: async ({ sessionId }: Session) => { reads++; return structuredClone({ drafts: of(sessionId), missing: [] }); },
+    async save(body: Save) {
+      saves.push(structuredClone(body));
+      if (lost === 'before') throw new TransportError('the answer is lost');
+      const others = editDrafts(of(body.sessionId), body, Object.entries(body.drafts).map(([key, { draft, base }]) => ({ key, base, draft: draft && structuredClone({ ...draft, attachments: draft.attachments.filter(id => !gone.has(id)).map(id => ({ id, name: id, path: '/tmp/' + id, kind: 'file' as const, size: 1 })) }) })));
+      if (lost === 'after') throw new TransportError('the answer is lost');
+      return { others };
+    },
+    sent({ sessionId, draft }: Parameters<typeof calls.prompt>[0]) { if (draft) clearDraft(of(sessionId), draft); },
+  };
+}
+
+async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', fontsReady = true, storage = new Map<string, string>(), hostProcess: string | null = 'koa', initialRecord?: string) {
+  const koa = koaDrafts(storage);
   const localStorage = { get length() { return storage.size; }, key: (index: number) => [...storage.keys()][index] ?? null, getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) };
   const source = pageSource('page/page.ts').replace("const fieldHost = node('div', undefined, 'ko-draft')", "const fieldHost = element('field')").replace("const promptHost = node('div')", "const promptHost = element('prompt')").replace("const attachmentHost = node('div', undefined, 'chips')", "const attachmentHost = element('attachments')");
   class Node {
@@ -1167,12 +1199,13 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
     url: (fn: { name: string }, ...args: unknown[]) => bytesUrl('/', fn.name, ...args),
   });
   const feeds: { view: string | null; cursor: JobCursor | RowCursor | null; readonly closed: boolean; source: { take(record: object): boolean; end(): void } }[] = [];
-  const invoke = async (path: string, body: object, signal?: AbortSignal) => {
+  const invoke = async (path: string, body: Parameters<typeof calls.prompt>[0], signal?: AbortSignal) => {
     const result = await Reflect.apply(context.rpc, context, [path, { body: JSON.stringify(body), signal }]);
     if (result instanceof RpcError) throw result;
+    if (path === '/prompt' && result?.disposition !== 'handled') koa.sent(body);
     return result;
   };
-  Object.assign(context, { feeds, callNames: Object.keys(calls), Error, RpcError, TransportError, sessionOf, invoke, createRowHarness, itemAnswer, itemRequest, applyPage, applyRows, beginPage, cancelPage, createRowModel, threadRows, workOf, liveKey, rowScopeKey, rawPostTopic: postTopic, decoration, keyForSend, refKey, replyKey, runFold, runKey, sourceKey, userKey, sorted, assertFixtureRows: (shown: string, expected: string) => assert.equal(shown, expected) });
+  Object.assign(context, { feeds, koaDrafts: koa, callNames: Object.keys(calls), Error, RpcError, TransportError, sessionOf, invoke, createRowHarness, itemAnswer, itemRequest, applyPage, applyRows, beginPage, cancelPage, createRowModel, threadRows, workOf, liveKey, rowScopeKey, rawPostTopic: postTopic, decoration, keyForSend, refKey, replyKey, runFold, runKey, sourceKey, userKey, sorted, assertFixtureRows: (shown: string, expected: string) => assert.equal(shown, expected) });
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -1185,6 +1218,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const previewSource = pageSource('page/preview.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(previewSource + '\n({preview,previewKey,closeLightbox})', context));
   Object.assign(context, { ...runInNewContext(callSource + '\n({callSignal,refusal})', context), ...runInNewContext(attachSource + '\n({mountAttachments,attachmentState,attachmentFiles,attachmentBusy,isAttachmentFiles})', context) });
+  const draftSource = ['drafts.ts', 'page/drafts.ts'].map(name => pageSource(name).replace(/^import .*;\n/gm, '').replace(/^export /gm, '')).join('\n');
+  Object.assign(context, { beforeStop: (callback: () => Promise<void>) => { Reflect.set(context.window, 'beforeStop', callback); } }, runInNewContext('(() => {' + draftSource + '\nreturn {createDraftStore,isRecord,joinDrafts};})()', context));
   const jobSource = ['page/job-output.ts', 'page/job.ts'].map(name => pageSource(name).replace(/^import .*;\n/gm, '').replace(/^export /gm, '')).join('\n');
   Object.assign(context, runInNewContext(jobSource + '\n({createJobPage})', { ...context, atob, TextDecoder, Uint8Array }));
   const revealSource = pageSource('page/reveal.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
@@ -1320,6 +1355,7 @@ let callApi = (path, body, signal) => {
 };
 
 const calls = Object.fromEntries(callNames.map(name => [name, (body, signal) => callApi('/'+name, body, signal)]));
+  calls.drafts = koaDrafts.drafts; calls.draftsSave = koaDrafts.save;
   calls.rows = async ({view,sessionId,...request}, signal) => {
     const target = harnessFor(view??state.view.id,sessionId??state.sessionId);
     if (request.type === 'top') return target.rows(request);
@@ -1430,8 +1466,8 @@ transcript.ctx.details=ref=> cachedDetails(ref) ?? fixtureDetails(harness, activ
   const modules = ['page/transcript-history.ts', ...['view', 'dom', 'layout', 'scroll', 'mark', 'unread', 'row-text', 'row-run', 'row-plain', 'find', 'copy', 'engine'].map(name => 'page/transcript/' + name + '.ts')].map(name => pageSource(name).replace(/^import [^;]*;\n/gm, '').replace(/^export \{[^}]*\};?\n/gm, '').replace(/^export /gm, '')).join('\n')
     + '\n' + findSource + '\nconst WheelEvent = { DOM_DELTA_PIXEL: 0 };\n' + pageSource('page/topic-swipe.ts').replace(/^export /gm, '');
   const body = modules + source.replace(/^import [^;]*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction put(item) { item=fixtureRecord({type:'item',item}).item; const old=harness.store.items.get(item.seq); if(old && (item.revision===undefined || old.revision===item.revision)) item={...item,revision:old.revision+1}; accept(item); renderDirty(); return rowOf(item.seq); }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:(harness.store.items.get(seq)?.revision??-1)+1,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});renderDirty();const step=sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});openRun(transcript.ctx.openers.get(runFold(runKey(runOwnerOfKey(step)))).view);return transcript.ctx.openers.get(step).view;}";
-  const hello = uploadLifetime === null ? '' : "\nreceive(rootStream,{type:'hello',process:" + JSON.stringify(uploadLifetime) + "});\n";
-  return { upload, feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + hello + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, replyHandlers: () => replyHandlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + hello + "\n" + code + "\n}", context) };
+  const hello = hostProcess === null ? '' : "\nreceive(rootStream,{type:'hello',process:" + JSON.stringify(hostProcess) + "});\n";
+  return { koa, upload, feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + hello + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, replyHandlers: () => replyHandlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + hello + "\n" + code + "\n}", context) };
 }
 
 
@@ -2611,6 +2647,7 @@ test('only completed uploads survive a new document and can be read, detached an
     Object.assign(app.context, { records: idleTopicRecords() });
     const evaluate = app.repl();
     evaluate(`rendered=()=>Promise.resolve();for(const record of records)apply(record);window.topicsShown.onShow('${B}')`);
+    await settle();
     return { app, evaluate };
   };
   const first = await open();
@@ -2644,73 +2681,170 @@ test('only completed uploads survive a new document and can be read, detached an
   assert.deepEqual(requests, [['two.png']]);
   assert.equal(storage.has('koa.drafts.' + session), false);
 });
-test('hello restores only the saved attachments of its process and reloads for a replacement', async () => {
-  for (const process of ['same', 'other']) {
-    const id = JSON.stringify([session, session]) + '\nnew';
-    const key = 'koa.drafts.' + session;
-    const saved = { text: 'saved text', selection: { anchor: 0, head: 0 }, revision: 1, attachments: [{ id: 'file', name: 'file.txt', path: '/tmp/file', kind: 'file', size: 1 }] };
-    const storage = new Map([[key, JSON.stringify({ seen: 1700000012000, uploadLifetime: 'same', entries: [[id, saved]] })]]);
-    const app = await page(null, 'raw', true, storage, null), evaluate = app.repl();
-    let reloads = 0;
-    Object.assign(app.context.location, { reload() { reloads++; } });
-    Object.assign(app.context, { id, process });
-    assert.equal(evaluate('drafts.get(id)?.text'), 'saved text');
-    assert.equal(evaluate('attachmentFiles(drafts.get(id).attachments).length'), 0);
-    evaluate("receive(rootStream,{type:'hello',process})");
-    const count = process === 'same' ? 1 : 0;
-    assert.equal(evaluate('attachmentFiles(drafts.get(id).attachments).length'), count);
-    assert.equal(JSON.parse(storage.get(key) ?? '').entries[0][1].attachments.length, count);
-    evaluate("receive(rootStream,{type:'hello',process:'replacement'})");
-    assert.equal(reloads, 1);
-  }
+test('hello of another process loads the page again', async () => {
+  const app = await page(), evaluate = app.repl();
+  let reloads = 0;
+  Object.assign(app.context.location, { reload() { reloads++; } });
+  evaluate("receive(rootStream,{type:'hello',process:'koa'})"); assert.equal(reloads, 0);
+  evaluate("receive(rootStream,{type:'hello',process:'replacement'})"); assert.equal(reloads, 1);
 });
 
-test('a new upload lifetime keeps the draft text but drops old attachment references', async () => {
-  const storage = new Map<string, string>(), records = idleTopicRecords();
-  const open = async (uploadLifetime?: string) => {
-    const app = await page(null, 'raw', true, storage, uploadLifetime);
-    Object.assign(app.context, { records });
-    const evaluate = app.repl();
-    evaluate(`rendered=()=>Promise.resolve();for(const record of records)apply(record);window.topicsShown.onShow('${B}')`);
-    return evaluate;
-  };
-  const first = await open();
-  first(`draft.restore([{id:'file',name:'note.txt',path:'/tmp/note.txt',kind:'file',size:1}]);editor.setText('Beta draft',{anchor:2,head:5})`);
-  assert.equal((await open())('draft.files[0]?.id'), 'file');
-  const restarted = await open('new-uploads');
-  assert.equal(restarted('editor.text()'), 'Beta draft');
-  assert.equal(restarted('draft.count'), 0);
-  restarted(`window.original=state;apply({...state,sessionId:'other-session'})`);
-  assert.equal(restarted('editor.text()'), '');
-  restarted(`editor.setText('Other draft');apply(window.original);window.topicsShown.onShow('${B}')`);
-  assert.equal(restarted('editor.text()'), 'Beta draft');
-  await restarted(`rpc=async()=>({disposition:'started'});send(activeBinding())`);
-  assert.equal(storage.has('koa.drafts.' + session), false);
-  assert.equal((await open())('editor.text()'), '');
+type DraftPage = Awaited<ReturnType<typeof draftPage>>;
+async function draftPage(storage: Map<string, string>, koa = koaDrafts(storage), topic: string = B, state: object = {}) {
+  draftsOfKoa.set(storage, koa);
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic }]] }, 'raw', true, storage), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords().map(record => record.type === 'state' ? { ...record, ...state } : record) });
+  evaluate('rendered=()=>Promise.resolve();for(const record of records)apply(record)');
+  const settled = async () => { for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve)); };
+  await settled();
+  return { app, koa, evaluate, settled, storage, text: () => String(evaluate('editor.text()')), type: (text: string) => evaluate(`editor.setText(${JSON.stringify(text)})`), save: async () => { await evaluate('draftStore.flush()'); await settled(); } };
+}
+const outboxOf = ({ storage }: DraftPage) => storage.has('koa.drafts.' + session);
+
+test('a new pane gets the draft from koa, and Enter on it names the save of the page before', async () => {
+  const first = await draftPage(new Map()), koa = first.koa;
+  first.evaluate("draft.restore([{id:'file',name:'file',path:'/tmp/file',kind:'file',size:1}]);editor.setText('Beta draft',{anchor:2,head:5})");
+  assert.ok(outboxOf(first));
+  await first.save();
+  assert.equal(outboxOf(first), false, 'koa has it');
+  const second = await draftPage(new Map(), koa);
+  assert.deepEqual([second.text(), second.evaluate('JSON.stringify(editor.selection())'), second.evaluate('draft.files[0]?.id')], ['Beta draft', '{"anchor":2,"head":5}', 'file']);
+  const { page: writer, revision } = koa.of(session)[B], prompts: unknown[] = [];
+  Object.assign(second.app.context, { rpc: async (_path: string, options: { body: string }) => { prompts.push(JSON.parse(options.body).draft); return { disposition: 'started' }; } });
+  await second.evaluate('send(activeBinding())');
+  assert.deepEqual([prompts, koa.of(session)], [[{ key: B, page: writer, revision }], {}]);
+  await second.settled();
+  assert.equal(outboxOf(second), false);
+  assert.equal((await draftPage(new Map(), koa)).text(), '');
 });
-test('two pages preserve changes to each other’s draft keys', async () => {
-  const storage = new Map<string, string>();
-  const open = async (topic: string) => {
-    const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic }]] }, 'raw', true, storage);
-    Object.assign(app.context, { records: idleTopicRecords() });
-    const evaluate = app.repl();
-    evaluate('rendered=()=>Promise.resolve();for(const record of records)apply(record)');
-    return { app, evaluate };
-  };
-  const alpha = (await open(A)).evaluate;
-  alpha("editor.setText('Send Alpha')");
-  const beta = (await open(B)).evaluate;
-  beta("editor.setText('Keep Beta')");
-  await alpha("rpc=async()=>({disposition:'started'});send(activeBinding())");
-  assert.equal((await open(B)).evaluate('editor.text()'), 'Keep Beta');
-  beta("editor.setText('Keep editing Beta')");
-  assert.equal((await open(A)).evaluate('editor.text()'), '');
-  const reopened = await open(B);
-  assert.equal(reopened.evaluate('editor.text()'), 'Keep editing Beta');
-  reopened.app.context.localStorage.setItem = () => { throw Error('QuotaExceededError'); };
-  reopened.evaluate("editor.setText('Cannot save Beta')");
-  assert.equal((await open(B)).evaluate('editor.text()'), '');
+
+for (const lost of ['before', 'after'] as const) for (const end of ['', ' more', 'x'] as const) test(`a new document keeps its own text after a save whose answer was lost ${lost} koa stored it, ${end === '' ? 'with no more letters' : end === 'x' ? 'with fewer letters' : 'with more letters'}`, async () => {
+  const first = await draftPage(new Map()), text = end === 'x' ? 'one' : 'one two' + end;
+  first.type('one'); await first.save();
+  first.koa.lose(lost);
+  first.type('one two'); await first.save();
+  first.type(text);
+  const stored = first.koa.of(session)[B];
+  assert.equal(stored.text, lost === 'after' ? 'one two' : 'one');
+  first.koa.lose(undefined);
+  const again = await draftPage(first.storage, first.koa);
+  assert.equal(again.text(), text);
+  await again.save();
+  assert.deepEqual([first.koa.of(session)[B].text, outboxOf(again)], [text, false]);
 });
+
+for (const command of ['/quit', '/new', '/resume', '/reload', '/restart']) for (const topic of ['', B]) test(`${command} from ${topic ? 'a topic' : 'the field of a new topic'} goes out after the save of the emptied field`, async () => {
+  const app = await draftPage(new Map(), undefined, topic), stored: unknown[] = [];
+  app.type('half a prompt'); await app.save();
+  assert.equal(Object.keys(app.koa.of(session)).length, 1);
+  Object.assign(app.app.context, { rpc: async (path: string) => { if (path === '/prompt') stored.push(Object.keys(app.koa.of(session))); return { disposition: 'handled', action: { type: 'none' }, row: false }; } });
+  app.type(command); await app.evaluate('send(activeBinding())');
+  assert.deepEqual(stored, [[]]);
+});
+
+test('beforeStop waits for the answer of a prompt, so only the text after it stays', async () => {
+  const app = await draftPage(new Map()); let answer: (value: object) => void = () => {};
+  Object.assign(app.app.context, { rpc: async (path: string, options: { body: string }) => path === '/prompt' ? new Promise(resolve => { answer = value => { app.koa.sent(JSON.parse(options.body)); resolve(value); }; }) : {} });
+  app.type('Send me'); void app.evaluate('send(activeBinding())');
+  app.type('next');
+  const stop = app.evaluate('window.beforeStop()');
+  setTimeout(() => answer({ disposition: 'started' }), 50);
+  await stop;
+  assert.deepEqual(Object.values(app.koa.of(session)).map(({ text, resend }) => [text, resend]), [['next', undefined]]);
+});
+
+test('a save before a stop reads first when a feed just opened, and the feed of another view changes nothing', async () => {
+  const app = await draftPage(new Map());
+  app.type('typed'); app.evaluate('draftStore.reconnected()');
+  await app.evaluate('window.beforeStop()');
+  assert.equal(app.koa.of(session)[B]?.text, 'typed');
+  const reads = app.koa.reads();
+  app.evaluate("draftStore.reconnected('a job')"); app.type('typed more'); await app.save();
+  assert.deepEqual([app.koa.of(session)[B].text, app.koa.reads()], ['typed more', reads]);
+});
+
+test('a file of the outbox that koa does not have leaves the draft with a notice', async () => {
+  const first = await draftPage(new Map());
+  first.koa.lose('before');
+  first.evaluate("draft.restore([{id:'here',name:'here.txt',path:'/tmp/here',kind:'file',size:1},{id:'gone',name:'gone.txt',path:'/tmp/gone',kind:'file',size:1}]);editor.setText('two files')");
+  await first.save();
+  first.koa.lose(undefined); first.koa.gone.add('gone');
+  const again = await draftPage(first.storage, first.koa);
+  await again.save(); await again.settled();
+  assert.deepEqual([again.text(), again.evaluate("draft.files.map(file=>file.id).join()"), again.evaluate('alertText'), outboxOf(again)], ['two files', 'here', 'A file of a draft is gone: gone.txt', false]);
+});
+
+test('the drafts that an older koa kept in the page go away', async () => {
+  const app = await draftPage(new Map([['koa.drafts.old', '{"at":1,"drafts":{}}'], ['other', '{}']]));
+  assert.deepEqual([app.storage.has('koa.drafts.old'), app.storage.has('other')], [false, true]);
+});
+
+test('two prompts from the field of a new topic without an answer stay both, and each answer takes its own', async () => {
+  const app = await draftPage(new Map(), undefined, ''), answers: (() => void)[] = [];
+  Object.assign(app.app.context, { rpc: async (path: string, options: { body: string }) => path === '/prompt' ? new Promise(resolve => { answers.push(() => { app.koa.sent(JSON.parse(options.body)); resolve({ disposition: 'started' }); }); }) : {} });
+  for (const text of ['one', 'two']) { app.evaluate("showTopic('all')"); app.type(text); void app.evaluate('send(activeBinding())'); await app.settled(); }
+  assert.equal(answers.length, 2);
+  await app.save();
+  assert.equal(app.koa.of(session).new?.text, 'one\n\ntwo');
+  answers[1](); await app.settled(); await app.save();
+  assert.equal(app.koa.of(session).new?.text, 'one');
+  answers[0](); await app.settled(); await app.save();
+  assert.deepEqual(app.koa.of(session), {});
+});
+
+test('a text of another page waits for the end of a composition', async () => {
+  const one = await draftPage(new Map()), two = await draftPage(new Map(), one.koa);
+  one.type('from one'); await one.save();
+  two.evaluate("bottomEditor.composing=()=>true;draftStore.reconnected();apply({...state,type:'state'})"); await two.settled();
+  assert.equal(two.text(), '');
+  two.type('from two'); two.evaluate('bottomEditor.composing=()=>false');
+  await new Promise(resolve => setTimeout(resolve, 150)); await two.save(); await two.save();
+  assert.deepEqual([two.text(), one.koa.of(session)[B].text], ['from one\n\nfrom two', 'from one\n\nfrom two']);
+});
+
+test('two pages join different texts once, and a later state of the same text wins', async () => {
+  const one = await draftPage(new Map()), two = await draftPage(new Map(), one.koa);
+  one.type('from one'); await one.save();
+  two.type('from two'); await two.save(); await two.save();
+  assert.deepEqual([two.text(), one.koa.of(session)[B].text], ['from one\n\nfrom two', 'from one\n\nfrom two']);
+  one.type('from one\n\nfrom two!'); await one.save(); await one.save();
+  assert.equal(one.koa.of(session)[B].text, 'from one\n\nfrom two!');
+});
+
+test('a topic merge in two pages joins the drafts once', async () => {
+  const one = await draftPage(new Map());
+  one.type('Beta'); one.evaluate(`writeDraft(draftKey({type:'topic',topic:'${A}'}),'Alpha')`); await one.save();
+  const two = await draftPage(new Map(), one.koa);
+  const merge = `apply({...state,topics:state.topics.filter(row=>row.id!=='${A}'),merged:[['${A}','${B}']]})`;
+  for (const each of [one, two]) { each.evaluate(merge); await each.save(); await each.save(); }
+  assert.deepEqual([one.text(), two.text(), Object.keys(one.koa.of(session)), one.koa.of(session)[B].text], ['Beta\n\nAlpha', 'Beta\n\nAlpha', [B], 'Beta\n\nAlpha']);
+  one.koa.of(session)[A] = { ...one.koa.of(session)[B], text: 'Later' };
+  const three = await draftPage(new Map(), one.koa, B, { topics: idleTopicRecords().flatMap(record => record.type === 'state' && 'topics' in record ? record.topics.filter(row => row.id !== A) : []), merged: [[A, B]] });
+  assert.equal(three.text(), 'Beta\n\nAlpha\n\nLater', 'a merge that no page saw');
+});
+
+test('an empty field with the focus takes the text of koa at a reconnect', async () => {
+  const one = await draftPage(new Map()), two = await draftPage(new Map(), one.koa);
+  two.evaluate('editor.focus()');
+  one.type('from one'); await one.save();
+  two.evaluate("draftStore.reconnected();apply({...state,type:'state'})"); await two.settled();
+  assert.deepEqual([two.text(), two.evaluate('editor.hasFocus()')], ['from one', true]);
+});
+
+test('a prompt without an answer keeps its id in the draft over a stop and a new pane', async () => {
+  const first = await draftPage(new Map()), koa = first.koa, sent: { sendId: string; topic: string }[] = [];
+  first.type('Send me'); await first.save();
+  const rpc = (answer: () => Promise<object>) => async (path: string, options: { body: string }) => { if (path === '/prompt') sent.push(JSON.parse(options.body)); return answer(); };
+  Object.assign(first.app.context, { rpc: rpc(() => new Promise(() => {})) });
+  first.evaluate('void send(activeBinding())');
+  await first.evaluate('window.beforeStop()');
+  const second = await draftPage(new Map(), koa);
+  assert.equal(second.text(), 'Send me');
+  Object.assign(second.app.context, { rpc: rpc(async () => ({ disposition: 'started' })) });
+  await second.evaluate('send(activeBinding())'); await second.settled();
+  assert.deepEqual([sent.length, sent[1].sendId, sent[1].topic, koa.of(session)], [2, sent[0].sendId, sent[0].topic, {}]);
+});
+
 test('a topic merge leaves session search in place and restores the current draft on close', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
@@ -2719,15 +2853,6 @@ test('a topic merge leaves session search in place and restores the current draf
   assert.equal(evaluate('editor.text()'), 'search');
   evaluate('closeSessions()');
   assert.equal(evaluate('editor.text()'), 'Beta draft\n\nAlpha draft');
-});
-test('draft storage prunes old sessions and retains the 50 newest sessions', async () => {
-  const storage = new Map<string, string>([['unrelated', 'keep'], ['koa.drafts.expired', JSON.stringify({ seen: 1, entries: [] })]]);
-  for (let index = 0; index < 52; index++) {
-    const id = `session-${index}`;
-    storage.set('koa.drafts.' + id, JSON.stringify({ seen: 1700000012000 - index, entries: [[JSON.stringify([id, id]) + '\nnew', { text: id, selection: { anchor: 0, head: 0 }, revision: 1, attachments: [] }]] }));
-  }
-  (await page(null, 'raw', true, storage)).repl();
-  assert.deepEqual([...storage.keys()], ['unrelated', ...Array.from({ length: 50 }, (_, index) => `koa.drafts.session-${index}`)]);
 });
 test('reload keeps each target draft and restores the topic selection', async () => {
   const storage = new Map<string, string>();
@@ -2740,14 +2865,12 @@ test('reload keeps each target draft and restores the topic selection', async ()
   assert.deepEqual(again('editor.text()'), 'Beta draft'); assert.deepEqual(again("draftText(draftKey({type:'topic',topic:'aaaaaaaa'}))"), 'Alpha draft');
   assert.deepEqual(again("draftText(draftKey({type:'new'}))"), 'New draft');
 });
-test('a stored unknown topic draft joins the new draft on the first root state', async () => {
-  const records = idleTopicRecords(), root = records.find(record => record.type === 'state'); assert.ok(root);
-  const storage = new Map([['koa.drafts.' + session, JSON.stringify({ seen: 1700000012000, entries: [[JSON.stringify([session, root.view.id]) + '\ncccccccc', { text: 'Gamma\r\ndraft\r', selection: { anchor: 13, head: 13 }, revision: 0, attachments: [] }]] })]]);
-  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: 'cccccccc' }]] }, 'raw', true, storage), evaluate = app.repl();
-  Object.assign(app.context, { rootRecords: records, key: JSON.stringify([session, root.view.id]) + '\ncccccccc' });
-  assert.equal(evaluate('JSON.stringify(draftRecord(key).selection)'), '{"anchor":12,"head":12}');
-  evaluate(`for(const record of rootRecords)apply(record.type==='state'?{...record,topics:record.topics.filter(row=>row.id!=='cccccccc')}:record)`);
-  assert.deepEqual(evaluate("topics.shown().type===\u0027all\u0027"), true); assert.deepEqual(evaluate('editor.text()'), 'Gamma\ndraft\n');
+test('a stored draft of an unknown topic goes to the field of a new topic', async () => {
+  const koa = createKoaDrafts();
+  koa.of(session).dddddddd = { text: 'Gamma', selection: { anchor: 5, head: 5 }, attachments: [], page: 'before', revision: 1 };
+  const one = await draftPage(new Map(), koa);
+  one.evaluate('showTopic()'); assert.equal(one.evaluate("draftText(draftKey({type:'new'}))"), 'Gamma');
+  await one.save(); assert.deepEqual(Object.keys(koa.of(session)), ['new']);
 });
 test('an empty shown projection requests its older topic history before layout', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: 'cccccccc' }]] }, 'raw'), evaluate = app.repl();
@@ -3998,7 +4121,7 @@ test("composer completion handler sends the selected mode", async () => {
 
 async function connectSource(name: string) {
   const source = stripTypeScriptTypes(await readFile(new URL(name, import.meta.url), "utf8"));
-  return `let uploadLifetime; globalThis.feed ??= globalThis.events;\n` + source.slice(source.indexOf('const rootStream'), source.indexOf('let sessionAnswer'));
+  return `let hostProcess; const draftStore={reconnected(){}}; globalThis.feed ??= globalThis.events;\n` + source.slice(source.indexOf('const rootStream'), source.indexOf('let sessionAnswer'));
 }
 
 test("starting and switching show a placeholder over an inert field and no status cell", async () => {

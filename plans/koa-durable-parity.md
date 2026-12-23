@@ -255,6 +255,11 @@ decisions. They do not stop the trial.
     of a subagent that has several subagents. The stopped one does not come
     back, and they do not either. But when somebody resumes it, they open
     again and continue.
+34. **Unsent text and chosen files are in the session's file** and no longer
+    in the page's `localStorage`, so they are there again after an end of koa.
+    Reason: user decision (docs/design-koa.md, "Drafts live in the session").
+35. **Control-D ends koa from every screen**, also with unsent text. The key
+    belongs to `ko:app`. Reason: user decision.
 
 ## Gone, with the reason
 

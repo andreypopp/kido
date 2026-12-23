@@ -12,7 +12,7 @@ const input: Input = { type: 'user', id: 'send', sendId: 'send', mode: 'steer', 
 
 function parts(answer: 'accepted' | 'duplicate' | 'handled' | Error, queued: Input[] = []) {
   const calls: string[] = [], topic = parseTopicId('aaaaaaaa'), listeners = new Set<(event: SessionEvent) => void>();
-  return { calls, listeners, emit: (event: SessionEvent) => { for (const listener of [...listeners]) listener(event); }, plan: { input, topic, sent: () => { calls.push('sent'); }, taken: async () => false,
+  return { calls, listeners, emit: (event: SessionEvent) => { for (const listener of [...listeners]) listener(event); }, plan: { input, topic, sent: () => { calls.push('sent'); }, taken: async () => false, draft: { key: 'new', page: 'page', revision: 1 }, clear: async ({ key }: { key: string }) => { calls.push('clear ' + key); },
     view: { topics: noTopics(), ensureTopic: async (id: string) => { calls.push('ensure ' + id); }, dropEmptyTopic: async (id: string) => { calls.push('drop ' + id); } },
     session: { queued, subscribe: (listener: (event: SessionEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, submit: async () => { calls.push('submit'); if (answer instanceof Error) throw answer; return answer; } } } };
 }
@@ -27,7 +27,7 @@ test('an accepted or repeated prompt is queued or started and keeps its topic', 
   for (const answer of ['accepted', 'duplicate'] as const) {
     const started = parts(answer), waiting = parts(answer, [input]);
     assert.deepEqual([await submitPrompt(started.plan), await submitPrompt(waiting.plan)], ['started', 'queued']);
-    assert.deepEqual(started.calls, ['ensure aaaaaaaa', 'submit']);
+    assert.deepEqual(started.calls, ['ensure aaaaaaaa', 'submit', ...(answer === 'duplicate' ? ['clear new'] : [])]);
   }
 });
 

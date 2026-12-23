@@ -35,6 +35,17 @@ export type Text = { text: string; cut: number };
 export type NotifyLevel = "info" | "warning" | "error";
 export type Attachment = { id: string; name: string; size: number; path: string } & ({ kind: "image"; mimeType: string; width?: number; height?: number } | { kind: "file" });
 
+// The save of a draft: the page document that made it, and that page's own count.
+export type DraftSave = { page: string; revision: number };
+export type DraftText = {
+  text: string; selection: { anchor: number; head: number };
+  resend?: { sendId: string; topic?: TopicId };   // of a send without an answer: the same prompt goes again with this id
+  editor?: { opener: string; start: number; text: string; combined: boolean; pane?: string };
+};
+// By the topic id, "new" (the field of a new topic) or "agent" (a subagent's field).
+export type Drafts = Record<string, DraftText & DraftSave & { attachments: Attachment[] }>;
+export type DraftEdits = Record<string, { draft: DraftText & { attachments: string[] } | null; base?: DraftSave }>;   // base: the save that the page last had from koa
+
 export type QueuedPrompt = { id: string; text: string; attachments: Attachment[]; topic?: TopicId };
 
 export type ImageRef = { id: string; revision: number; mimeType: string; bytes: number; width?: number; height?: number };

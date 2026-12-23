@@ -433,7 +433,8 @@ const sessionRow = (row: SessionColumns | undefined, file: string): SessionRow |
 // A fork has all entries of its source, also koa.import, and the documents of the old conversation. Only a fork has koa.self.
 const LISTED = `SELECT json_object('id', id, 'cwd', cwd, 'parent', parent, 'name', name, 'first', first, 'at', at, 'messages', messages) AS row,
   messages = 0 AND name IS NULL AND imported IS NULL AND NOT EXISTS (SELECT 1 FROM koa_topic WHERE NOT record ->> 'dropped') AND NOT EXISTS (SELECT 1 FROM koa_item WHERE kind IN ('agent', 'job'))
-    AND NOT EXISTS (SELECT 1 FROM submissions WHERE status = 'queued') AND NOT EXISTS (SELECT 1 FROM documents WHERE kind = 'koa.jobs' AND owner_id = (SELECT max(id) FROM conversations)) AS empty,
+    AND NOT EXISTS (SELECT 1 FROM submissions WHERE status = 'queued') AND NOT EXISTS (SELECT 1 FROM documents WHERE kind = 'koa.jobs' AND owner_id = (SELECT max(id) FROM conversations))
+    AND coalesce((SELECT content FROM document_revisions WHERE document_id = (SELECT max(id) FROM documents WHERE kind = 'koa.drafts' AND owner_id = (SELECT max(id) FROM conversations)) ORDER BY seq DESC LIMIT 1), '{}') = '{}' AS empty,
   (SELECT json_object('session', record ->> '$.data.value.session', 'at', record ->> '$.data.at') FROM entries WHERE id = imported AND NOT EXISTS (SELECT 1 FROM documents WHERE kind = 'koa.self')) AS import
   FROM koa_session`;
 export function readSession(database: DatabaseSync, file: string): SessionRow | undefined {

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "page",
-    "version": "8c1ea00e19a2f5311caceb27a2c60d73f92c734538dd063b1235242b97d5d3ff"
+    "version": "269b1f97b0e108e38a8517c40e903ab67dccde0f1d6ae671e78d87e54b8b6b69"
   },
   "paths": {
     "/@rpc/koa-api/attach": {
@@ -227,6 +227,25 @@
                       },
                       "sendId": {
                         "type": "string"
+                      },
+                      "draft": {
+                        "type": "object",
+                        "properties": {
+                          "page": {
+                            "type": "string"
+                          },
+                          "revision": {
+                            "type": "number"
+                          },
+                          "key": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "page",
+                          "revision",
+                          "key"
+                        ]
                       }
                     },
                     "required": [
@@ -249,6 +268,137 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PromptResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/drafts": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "drafts": {
+                      "$ref": "#/components/schemas/Drafts"
+                    },
+                    "missing": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "drafts",
+                    "missing"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/draftsSave": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "page": {
+                        "type": "string"
+                      },
+                      "revision": {
+                        "type": "number"
+                      },
+                      "drafts": {
+                        "$ref": "#/components/schemas/DraftEdits"
+                      }
+                    },
+                    "required": [
+                      "page",
+                      "revision",
+                      "drafts"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "others": {
+                      "$ref": "#/components/schemas/Drafts"
+                    }
+                  },
+                  "required": [
+                    "others"
+                  ]
                 }
               }
             }
@@ -3422,6 +3572,201 @@
             ]
           }
         ]
+      },
+      "DraftEdits": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "draft": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "selection": {
+                      "type": "object",
+                      "properties": {
+                        "anchor": {
+                          "type": "number"
+                        },
+                        "head": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "anchor",
+                        "head"
+                      ]
+                    },
+                    "resend": {
+                      "type": "object",
+                      "properties": {
+                        "sendId": {
+                          "type": "string"
+                        },
+                        "topic": {
+                          "$ref": "#/components/schemas/TopicId"
+                        }
+                      },
+                      "required": [
+                        "sendId"
+                      ]
+                    },
+                    "editor": {
+                      "type": "object",
+                      "properties": {
+                        "opener": {
+                          "type": "string"
+                        },
+                        "start": {
+                          "type": "number"
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "combined": {
+                          "type": "boolean"
+                        },
+                        "pane": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "opener",
+                        "start",
+                        "text",
+                        "combined"
+                      ]
+                    },
+                    "attachments": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "text",
+                    "selection",
+                    "attachments"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "base": {
+              "$ref": "#/components/schemas/DraftSave"
+            }
+          },
+          "required": [
+            "draft"
+          ]
+        }
+      },
+      "DraftSave": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "page",
+          "revision"
+        ]
+      },
+      "Drafts": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "selection": {
+              "type": "object",
+              "properties": {
+                "anchor": {
+                  "type": "number"
+                },
+                "head": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "anchor",
+                "head"
+              ]
+            },
+            "resend": {
+              "type": "object",
+              "properties": {
+                "sendId": {
+                  "type": "string"
+                },
+                "topic": {
+                  "$ref": "#/components/schemas/TopicId"
+                }
+              },
+              "required": [
+                "sendId"
+              ]
+            },
+            "editor": {
+              "type": "object",
+              "properties": {
+                "opener": {
+                  "type": "string"
+                },
+                "start": {
+                  "type": "number"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "combined": {
+                  "type": "boolean"
+                },
+                "pane": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "opener",
+                "start",
+                "text",
+                "combined"
+              ]
+            },
+            "page": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "number"
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/Attachment"
+              }
+            }
+          },
+          "required": [
+            "text",
+            "selection",
+            "page",
+            "revision",
+            "attachments"
+          ]
+        }
       },
       "Empty": {
         "type": "object",

@@ -81,7 +81,8 @@ Both sides import the runtime under the one name `ko:app`. The build
 gives each side its own half:
 
 - In the page, `ko:app` is `client.ts`: `url`, `onProgress`,
-  `keepControlD`, `RpcError`, `TransportError` and the type `Upload`.
+  `keepControlD`, `beforeStop`, `RpcError`, `TransportError` and the
+  type `Upload`.
 - In a server module, `ko:app` is `app.ts`, which lists every name
   that server code can import.
 
@@ -500,7 +501,22 @@ import { keepControlD } from "ko:app";
 keepControlD();
 ```
 
-The app must then have another way to end. In a browser, Control-D
+The app must then have another way to end. A page that must store
+something before Control-D ends the app gives a callback to
+`beforeStop`:
+
+```ts
+// page
+import { beforeStop } from "ko:app";
+
+beforeStop(async () => { await save(text); });
+```
+
+The stop waits for the callback at most 1 s, and it also comes when the
+callback fails. A second call replaces the first. The callback runs only
+for Control-D, not when the app ends in another way.
+
+In a browser, Control-D
 ends the app too; the tab stays open, and its page has no server.
 
 ### Restart

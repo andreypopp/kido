@@ -3,10 +3,13 @@ import { RpcError } from "./types.ts";
 export { RpcError, type Upload } from "./types.ts";
 
 declare const __APP_BUILD__: string;
-declare global { interface Window { __koKeepsControlD?: boolean } }
+declare global { interface Window { __koKeepsControlD?: boolean; __koBeforeStop?: () => Promise<void> } }
 
 /** The page handles Control-D itself. Without this call the key ends the app. */
 export function keepControlD(): void { window.__koKeepsControlD = true; }
+
+/** Runs when Control-D ends the app, before the server gets the stop. The stop waits for it at most 1 s. A second call replaces the first. */
+export function beforeStop(callback: () => Promise<void>): void { window.__koBeforeStop = callback; }
 
 const MAX_STREAMS = 4;
 let active = 0;

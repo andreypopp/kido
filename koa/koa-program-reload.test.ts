@@ -46,10 +46,12 @@ for (const mode of ["saved", "job", "turn"] as const) test(`/reload serves a cha
   const files = mode === 'saved' ? await (async () => {
     const probe = await upload(app.base, new File(['x'], 'probe'));
     assert.equal(probe.status, 200);
+    const draft = { text: '', selection: { anchor: 0, head: 0 } };
     const file = await probe.json(), store = dirname(dirname(file.path)), entries = await readdir(store);
     const unfinished = await uploadOpen(app.base, { name: 'unfinished', size: 2, type: '' });
     assert.deepEqual(await unfinished.reply.json(), { next: 0 });
     assert.equal((await readdir(store)).length, entries.length + 1);
+    assert.equal((await app.call('draftsSave', { page: 'page', revision: 1, drafts: { new: { draft: { ...draft, attachments: [file.id] } } } })).status, 200);
     return { file, store, entries };
   })() : undefined;
   await updatePage(dir);
@@ -70,6 +72,7 @@ for (const mode of ["saved", "job", "turn"] as const) test(`/reload serves a cha
   if (mode === "turn") await waitRunStep(next, step => step.body?.text === 'done');
   if (files) {
     assert.deepEqual(await readdir(files.store), files.entries);
+    assert.deepEqual((await (await next.call('drafts')).json()).drafts.new.attachments, [files.file]);
     assert.equal((await next.call('prompt', { text: 'with the file', mode: 'prompt', attachments: [files.file.id] })).status, 200);
   }
 });

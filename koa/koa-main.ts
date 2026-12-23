@@ -1,13 +1,13 @@
 import { enableCompileCache } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 
 import { basename, join, resolve } from "node:path";
 import { unknownMentions } from "./token.ts";
 import { homedir, tmpdir } from "node:os";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { attachmentsOf, bashResult } from "./koa-item.ts";
+import { bashResult } from "./koa-item.ts";
 import { later } from "./koa-timer.ts";
 
 import { openFile, snapshotFile } from "./koa-file.ts";
@@ -58,6 +58,8 @@ import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./
 import { createTree, hostFacts, missingDirectory, sessionRows, type Agent, type Kit, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
 import { jobRecord, liveRecords } from "./koa-status.ts";
 import { createView, type AgentView, type Own } from "./koa-view.ts";
+import { parseDraftSave, parseDraftText } from './drafts.ts';
+import { dropDraft, readDrafts, saveDrafts, sentFiles } from './koa-drafts.ts';
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
 import { setTimeout } from 'node:timers/promises';
 import { ATTACHMENT_LIMITS, type PageRecord, type State, type StateDraft, type ThinkingLevel, type Dialog, type DialogAnswer, type TopicChild, type Session, type Bash, type View, type Ref } from "./koa-records.ts";
@@ -83,7 +85,6 @@ const MOVE_ANSWER_MS = 25_000;
 const PANE_CHECK_MS = 1500;
 const EDITOR_CLOSE_MS = 10_000;
 const uploadsOf = (sessionFile: string) => `${sessionFile}.files`;
-const unsentPath = (sessionFile: string) => join(uploadsOf(sessionFile), 'unsent.json');
 
 function signalOf(args: readonly unknown[]): AbortSignal {
   const signal = args.at(-1);
@@ -242,9 +243,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     if (reason === 'user') reportResume('clear=1');
     const tree = loaded?.tree;
     for (const agent of tree?.all() ?? []) agent.view.cancelDialogs();
-    const why = await closeReason(reason), file = rootView.state.sessionFile;
-    const unsent = attached.close(why === 'reload' && file !== undefined);
-    if (why === 'reload' && file !== undefined && unsent.length) await writeFile(unsentPath(file), JSON.stringify(unsent), { mode: 0o600 }).catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
+    const why = await closeReason(reason);
+    attached.close();
     await tree?.close(why).catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
     await Promise.allSettled(teardown.reverse().map(async close => close()));
   };
@@ -576,11 +576,6 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         refreshRows(root());
         if (!started) {
           started = true; tree.openInbox(); publishRoot();
-          const { sessionFile } = v.state;
-          if (reloaded !== undefined && sessionFile) {
-            const saved = await readFile(unsentPath(sessionFile), 'utf8').catch(() => undefined);
-            if (saved !== undefined) { attached.restore(attachmentsOf(JSON.parse(saved))); await rm(unsentPath(sessionFile), { force: true }); }
-          }
           if (reloaded !== undefined) v.feed.notify((reloaded === 'restart' ? 'restarted' : 'reloaded') + (continued.length ? ` · ${continued.length} ${continued.length === 1 ? 'agent continues' : 'agents continue'}` : ''), 'info', parseTopicId(surfaceQuery?.get('topic')));
         }
         for (const text of notices) v.feed.notify(text, 'warning');
@@ -830,6 +825,30 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         return result;
       },
       async models({ agent }) { return { models: live(agent).models.getAvailableSnapshot().map(({ id, provider }) => ({ id, provider })) }; },
+      async drafts(req) {
+        const owner = live(req.agent), { drafts, missing } = await readDrafts(owner, ({ path }) => existsSync(path));
+        owned(req, owner);
+        const files = Object.values(drafts).flatMap(({ attachments }) => attachments);
+        await attached.adopt(files, since => sentFiles(owner, since));
+        attached.drafted(files);
+        return { drafts, missing };
+      },
+      async draftsSave(req, value) {
+        const owner = live(req.agent), save = parseDraftSave(value);
+        if (!save) throw new Error('A save of a page is required');
+        await attached.adopt(await attached.find(Object.values(value.drafts).flatMap(({ draft }) => draft?.attachments ?? [])), since => sentFiles(owner, since));
+        owned(req, owner);
+        const edits = Object.entries(value.drafts).map(([key, { draft, base }]) => {
+          const text = draft === null ? null : parseDraftText(draft);
+          if (key !== (req.agent.parent ? 'agent' : 'new') && !(parseTopicId(key) && !req.agent.parent) || text === undefined) throw new Error('A valid draft is required');
+          return { key, draft: text && { ...text, attachments: attached.take(draft?.attachments ?? []) }, base };
+        });
+        // Before the commit: koa can end directly after it, and then deletes the uploads that no draft names.
+        const added = attached.drafted(edits.flatMap(({ draft }) => draft?.attachments ?? []));
+        const { others, kept, dropped } = await saveDrafts(owner, save, edits).catch(error => { attached.undrafted(added); throw error; });
+        attached.undrafted([...dropped, ...added.filter(({ id }) => !kept.some(file => file.id === id))]);
+        return { others };
+      },
       async prompt(req, value, signal) {
         const { agent } = req, v = agent.view, { text, sendId } = value;
         const owner = live(agent), typed = slashCommand(text);
@@ -894,7 +913,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         const id = sendId ?? randomUUID(), message = [text, ...files.paths].filter(Boolean).join('\n');
         return v.serial(async () => {
           owned(req, owner);
-          const disposition = await submitPrompt({ session: owner, view: v, topic, taken: id => takenBack(owner, id), sent: () => { if (warning) v.feed.notify(warning, 'warning', topic); }, input: {
+          const disposition = await submitPrompt({ session: owner, view: v, topic, draft: value.draft, taken: id => takenBack(owner, id), clear: draft => dropDraft(owner, draft), sent: () => { if (warning) v.feed.notify(warning, 'warning', topic); }, input: {
             type: 'user', id, sendId: id, mode: prompt.mode === 'follow_up' ? 'followUp' : 'steer', text, images: files.images, ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
             ...(files.files.length ? { attachments: JSON.parse(JSON.stringify(files.files)) } : {}),
           } });

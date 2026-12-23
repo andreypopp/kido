@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { DraftsDoc } from './koa-drafts.ts';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -560,6 +561,10 @@ test('the check of a file neither writes it nor needs its lock', async t => {
 test('the session list tells which sessions nobody used', async t => {
   const dir = directory(t), Jobs = defineDoc<{ jobs: JsonObject; commands: JsonObject }>({ kind: 'koa.jobs', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ jobs: {}, commands: {} }), checkpointWhen: () => true });
   type Agent = Awaited<ReturnType<typeof harness>>;
+  const save = (agent: Agent, text: string | undefined) => agent.root.commit(async tx => {
+    const doc = await tx.doc(DraftsDoc, agent.root.id);
+    if (text === undefined) delete doc.new; else doc.new = { text, selection: { anchor: 0, head: 0 }, attachments: [], page: 'page', revision: 1 };
+  }, context);
   const cases: Record<string, [empty: true | undefined, use: (agent: Agent) => Promise<unknown>]> = {
     unused: [true, async () => {}],
     unnamed: [true, agent => agent.add(customDraft('koa.session', { name: null }, 1))],
@@ -572,6 +577,8 @@ test('the session list tells which sessions nobody used', async t => {
     waiting: [undefined, async () => {}],
     topic: [undefined, agent => agent.add(topic(A, { type: 'made' }))],
     delivery: [undefined, agent => agent.add(custom({ agent: { name: 'Peer' }, body: 'x', inbound: { form: 'message', relation: 'sibling' } }, 1))],
+    draft: [undefined, agent => save(agent, 'half a prompt')],
+    'dropped draft': [true, async agent => { await save(agent, 'half a prompt'); await save(agent, undefined); }],
     job: [undefined, agent => agent.root.commit(async tx => { (await tx.doc(Jobs, agent.root.id)).commands.one = { command: 'sleep 9' }; }, context)],
   };
   for (const [id, [, use]] of Object.entries(cases)) {

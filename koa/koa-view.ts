@@ -498,7 +498,7 @@ export function createView(options: ViewOptions) {
     stopEvents(); bound = undefined;
     cancelTopicModels(); cancelDialogs(); sessionStop.abort(); sessionStop = new AbortController();
     options.cancelEditor(); attached.reset();
-    if (life.type === 'reloading') { status("idle", ""); return; }
+    if (life.type === 'reloading' || options.closed()) { status("idle", ""); return; }
     if (opening || life.type === 'switching') kept ??= { state: composed(), old: !opening };
     // The rows of a store that did not open stay, for fail().
     if (opening) { agentTurn = compaction = undefined; queue = []; status("idle", ""); return; }

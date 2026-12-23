@@ -89,7 +89,7 @@ export type Session = {
   readonly working: boolean; readonly running: boolean;   // running: a run is open or goes on; without the queue and without arriving inputs
   readonly queued: readonly Input[]; readonly model: Model<Api> | undefined; readonly thinking: string; readonly levels: string[];
   readonly commands: readonly Command[]; readonly prompts: readonly PromptTemplate[]; readonly skills: readonly Skill[];
-  submit(input: Input, options?: { aborts?: boolean }): Promise<'accepted' | 'duplicate' | 'handled'>;   // compacts first when the session was idle for long; handled: a plugin took it, no entry comes. aborts: the present run or manual compaction ends when the input is stored, and the queue goes on
+  submit(input: Input, options?: { aborts?: boolean; draft?: { key: string; page: string; revision: number } }): Promise<'accepted' | 'duplicate' | 'handled'>;   // compacts first when the session was idle for long; handled: a plugin took it, no entry comes. draft: the commit of the input also removes this saved draft, or an older save of its page. aborts: the present run or manual compaction ends when the input is stored, and the queue goes on
   withdraw(ids: readonly string[]): Promise<Input[]>;   // those that were still in the queue
   commit(edits: readonly Edit[]): Promise<number[]>;    // one commit, one IndexChange
   append(customType: string, data: JsonValue, model?: string | (TextContent | ImageContent)[], display?: boolean): Promise<number>;   // model: also text for the model, starts no run; display false: koa does not show it

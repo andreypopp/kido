@@ -13,6 +13,7 @@ import { obj, str } from '@earendil-works/pi-schema';
 import type { MemoryHost, Session, SessionEvent, Store } from './koa-contract.ts';
 import { bare, gate, notice, prompt, sessionFixture, viewOf, type Bare, type FixtureOptions } from './koa-session-fixture.ts';
 import { ownSettingsPath } from './koa-sdk.ts';
+import { saveDrafts, sentFiles } from './koa-drafts.ts';
 import { attachRun, startRun } from './koa-job-run.ts';
 import { endRuns } from './koa-run-fixture.ts';
 import { importSession } from './koa-import.ts';
@@ -2156,4 +2157,21 @@ test('an input that aborts starts an idle session, and a duplicate of it ends no
   assert.deepEqual(await stops(store), ['m', 'one stop', 'p', 'whole stop']);
   await session.halt();
   await assert.rejects(session.submit(later('n'), { aborts: true }), /The session is closed/);
+});
+
+test('the save of a second page gives back the draft of the first with its file, and stores nothing', async t => {
+  const { session } = await sessionFixture(t), file = { id: 'file', name: 'note.txt', path: '/tmp/file/note.txt', kind: 'file' as const, size: 1 };
+  const draft = (text: string, attachments: typeof file[] = []) => ({ text, selection: { anchor: 0, head: 0 }, attachments });
+  const save = (page: string, text: string, attachments?: typeof file[]) => saveDrafts(session, { page, revision: 1 }, [{ key: 'new', draft: draft(text, attachments), base: undefined }]);
+  assert.deepEqual((await save('one', 'from one', [file])).others, {});
+  assert.deepEqual(await save('two', 'from two'), { others: { new: { ...draft('from one', [file]), page: 'one', revision: 1 } }, kept: [file], dropped: [] });
+});
+
+test('the files of an entry and of a queued prompt count as sent', { timeout: 20_000 }, async t => {
+  const held = gate(fauxAssistantMessage('done')), { session, until } = await sessionFixture(t, { replies: [held.reply, fauxAssistantMessage('next')] });
+  const file = (id: string) => ({ id, name: id, path: `/tmp/${id}`, kind: 'file' as const, size: 1 }), started = Date.now();
+  await session.submit(prompt('one', 'one', { attachments: [file('entry')] })); await held.entered;
+  await session.submit(prompt('two', 'two', { mode: 'followUp', attachments: [file('waits')] }));
+  assert.deepEqual(await sentFiles(session, started), { queued: new Set(['waits']), used: new Set(['entry']) });
+  held.open(); await until(settled);
 });

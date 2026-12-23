@@ -234,7 +234,9 @@ also from a text field and while an input method composes. A held key
 counts once. `keepControlD()` in the page is the only way to keep the
 key. The runtime does not look at who handled the event, because an
 editor component can bind Control-D without the app's knowledge
-(CodeMirror does). kodiff keeps it for half a page down. A native
+(CodeMirror does). kodiff keeps it for half a page down. `beforeStop()`
+gives the page at most 1 s before the request, inside the 10 s of the
+repeats; koa saves its drafts there. A native
 field of Kido.app that has the focus, such as the find bar, gets the
 key before the page.
 

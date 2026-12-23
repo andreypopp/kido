@@ -64,13 +64,18 @@ test('a reset and a close keep the files of queued prompts, and a new store rest
   await assert.rejects(next.prepare([unsent.id]), /not ready/);
 });
 
-test('a close for a reload gives the unsent files to the next store', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'koa-upload-keep-')); t.after(() => rm(dir, { recursive: true, force: true }));
-  const first = attachments(() => dir), file = await first.add(new File(['kept'], 'kept'), new AbortController().signal);
-  const unsent = first.close(true), next = attachments(() => dir);
-  assert.deepEqual(unsent, [file]);
-  next.restore(unsent);
-  assert.deepEqual((await next.prepare([file.id])).paths, [file.path]);
-  next.remove(file.id);
-  assert.deepEqual(await readdir(dir), []);
+test('a close keeps the files of drafts, and a draft of another session takes its file along', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'koa-upload-draft-')); t.after(() => rm(root, { recursive: true, force: true }));
+  let dir = join(root, 'one');
+  const signal = new AbortController().signal, store = attachments(() => dir);
+  const [named, dropped, moved] = await Promise.all(['named', 'dropped', 'moved'].map(name => store.add(new File([name], name), signal)));
+  store.drafted([named, dropped]); store.undrafted([dropped]);
+  dir = join(root, 'two');
+  const [taken] = store.take([moved.id]);
+  assert.equal(taken.path, join(dir, moved.id, 'moved'));
+  const preparing = store.prepare([moved.id]);
+  store.drafted([taken]);
+  assert.deepEqual((await preparing).paths, [taken.path], 'a save while the prompt is on its way');
+  store.close();
+  assert.deepEqual([await readdir(join(root, 'one')), await readdir(dir)], [[named.id], [moved.id]]);
 });

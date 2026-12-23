@@ -8,6 +8,8 @@ export function controlD(build: string) {
     sending = true;
     // The document can load again before the next process has the key.
     try { sessionStorage.setItem(saved, String(until)); } catch {}
+    const ready = window.__koBeforeStop;
+    if (ready) await Promise.race([(async () => ready())().catch(() => {}), new Promise(resolve => setTimeout(resolve, 1000))]);
     while (Date.now() < until) {
       const ended = await fetch("/@rpc/@stop", { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": build }, signal: AbortSignal.timeout(3000) })
         .then(({ status }) => status === 204, () => false);

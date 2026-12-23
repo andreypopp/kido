@@ -8,7 +8,7 @@ import { browserChild, buildId } from "./app-fixture.ts";
 import { controlD } from "./control-d.ts";
 
 function page(answers: (number | Error)[], saved = new Map<string, string>()) {
-  const requests: { path: string; method: string; headers: object }[] = [], window: { __koKeepsControlD?: boolean } = {};
+  const requests: { path: string; method: string; headers: object }[] = [], window: { __koKeepsControlD?: boolean; __koBeforeStop?: () => Promise<void> } = {};
   let listen: ((event: object) => void) | undefined, now = 0;
   runInNewContext(`(${controlD.toString()})("a-build");`, {
     window, AbortSignal: { timeout() {} }, Date: { now: () => now },
@@ -46,6 +46,17 @@ test("Control-D belongs to the app's end, and every other key and an app that ke
   assert.deepEqual(app.press(), []);
   await app.settled();
   assert.deepEqual(app.requests, []);
+});
+
+for (const [ends, work] of Object.entries({
+  "ends first": async () => {}, "throws": () => { throw new Error("no"); }, "rejects": async () => { throw new Error("no"); }, "never ends": () => new Promise<void>(() => {}),
+})) test(`the stop goes out after work before the stop that ${ends}`, async () => {
+  const app = page([204]);
+  let calls = 0;
+  app.window.__koBeforeStop = () => { calls++; assert.equal(app.requests.length, 0); return work(); };
+  app.press(); app.press();
+  await app.settled();
+  assert.deepEqual([calls, app.requests.length], [1, 1]);
 });
 
 test("a key during a restart goes on until one process takes it, also in the next document, and ends after 10 s", async () => {

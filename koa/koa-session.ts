@@ -1,4 +1,5 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
+import { clearIn } from './koa-drafts.ts';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { clampThinkingLevel, getSupportedThinkingLevels, type Message, type Model, type Api, type ImageContent } from '@earendil-works/pi-ai';
@@ -87,6 +88,7 @@ const isEntry = (value: unknown): value is EntryRecord => isRecord(value) && typ
 const entriesOf = (values: readonly unknown[]): EntryRecord[] => values.filter(isEntry);
 const SwitchedDoc = defineDoc<Switched>({ kind: 'koa.switched-tools', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
 // input: it found the session idle for long, so a compaction comes before its answer; `old` is a failure from before. without: the task that goes on without the compaction that failed.
+type Submit = NonNullable<Parameters<Session['submit']>[1]>;
 const IdleDoc = defineDoc<Idle>({ kind: 'koa.idle', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
 // After interrupt(). quiet: nothing starts until an input wakes the session, and an open ends the stored work first. kept: the old prompts of the user, which only withdraw() takes from the queue.
 type Waiting = { quiet?: true; kept?: number[] };
@@ -701,7 +703,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await pump();
     };
     const known = (id: string) => harness.commit(async tx => await tx.submissionByRequest(root.id, id) !== undefined, context);
-    const admit = async (input: Input, aborts: boolean, sent?: { text: string; images: ImageContent[] }, messages: readonly PluginMessage[] = []) => {
+    const admit = async (input: Input, { aborts, draft }: Submit, sent?: { text: string; images: ImageContent[] }, messages: readonly PluginMessage[] = []) => {
       const arrival = { id: input.id }, at = Date.now();
       arriving.add(arrival);
       try {
@@ -732,6 +734,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
           if (!run && !(await tx.doc(InboxDoc, root.id)).items.some(item => item.id === id)) for (const draft of beside) await tx.appendEntry(root.id, draft);
           holdBehindSteer((await tx.doc(InboxDoc, root.id)).items, pause);
           await wake(tx);
+          if (draft) await clearIn(tx, root.id, draft);
           stopped = run !== undefined && ends.includes(run.taskId);
           return true;
         }, context);
@@ -752,12 +755,12 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       admitting = done.catch(() => {});
       return done;
     };
-    const typed = async (input: Extract<Input, { type: 'user' }>, aborts: boolean) => {
+    const typed = async (input: Extract<Input, { type: 'user' }>, options: Submit) => {
       if (await known(input.id)) return 'duplicate' as const;
       const sent = await modelContent(input);
       if (!sent) return 'handled' as const;
       if (chosen && !running()) await checkModel();
-      return admitNext(input, aborts, sent, running() ? [] : await plugin.beforePrompt({ prompt: sent.text, images: sent.images }));
+      return admitNext(input, options, sent, running() ? [] : await plugin.beforePrompt({ prompt: sent.text, images: sent.images }));
     };
 
     // Messages with images keep their order.
@@ -777,11 +780,11 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       get model() { return model(); },
       get thinking() { return thinking(); },
       get levels() { const at = model(); return at ? getSupportedThinkingLevels(at) : [...THINKING_LEVELS]; },
-      submit(input, { aborts = false } = {}) {
+      submit(input, options = {}) {
         if (halted) return Promise.reject(Error(CLOSED));
-        if (input.type === 'custom') return untilClosed(admitNext(input, aborts));
-        if (input.literal) return untilClosed(typed(input, aborts));
-        const done = typing.then(() => typed(input, aborts));
+        if (input.type === 'custom') return untilClosed(admitNext(input, options));
+        if (input.literal) return untilClosed(typed(input, options));
+        const done = typing.then(() => typed(input, options));
         typing = done.catch(() => {});
         return untilClosed(done);
       },

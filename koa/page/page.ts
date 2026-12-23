@@ -12,10 +12,12 @@ import { listKey } from '../../webview/ui/list-key.ts';
 import { update } from './annotations.ts';
 import { head } from './answers.ts';
 import { composer } from './composer.ts';
-import { mountAttachments, attachmentState, attachmentFiles, attachmentBusy, isAttachmentFiles, type AttachmentState, type EditorPlace } from './attach.ts';
+import { mountAttachments, attachmentState, attachmentFiles, attachmentBusy, type AttachmentState, type EditorPlace } from './attach.ts';
+import { createDraftStore, type DraftPlace } from './drafts.ts';
+import { isRecord, joinDrafts } from '../drafts.ts';
 import { closeLightbox, preview, previewKey } from './preview.ts';
 import { callSignal, refusal } from './call.ts';
-import { TransportError, url } from '../../webview/app/client.ts';
+import { beforeStop, TransportError, url } from '../../webview/app/client.ts';
 import { jobLog, pathPreview } from '../koa-files.ts';
 import { calls } from '../koa-calls.ts';
 
@@ -27,7 +29,7 @@ import { sourceKey } from '../row-wire.ts';
 import { createJobPage } from './job.ts';
 import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS } from '../koa-records.ts';
-import type { Attachment, State, RootState, MovedTurn, RowFeedRecord, RowRecord, QueuedPrompt, PageRecord, MetricsMode, MetricsSample, Stages, PromptMode, SessionRow, SessionScope } from '../koa-records.ts';
+import type { Attachment, DraftText, State, RootState, MovedTurn, RowFeedRecord, RowRecord, QueuedPrompt, PageRecord, MetricsMode, MetricsSample, Stages, PromptMode, SessionRow, SessionScope } from '../koa-records.ts';
 import { newTopicId, sameRootSelection, parseTopicId, parseRootSelection, type RootSelection, type TopicId } from '../records.ts';
 import { createTopicOrder, localDay, type TopicRow } from '../../webview/ui/topic-row.ts';
 import { createTopics, resolveSelection, topicKids } from './topics.ts';
@@ -68,13 +70,9 @@ declare global {
   }
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-type EditorTarget = { opener: string; key: string; start: number; text: string; combined: boolean; pane?: string };
-// A prompt whose send failed without an answer of koa, which can have it: the same text and files go again with the same id, so koa does not run it twice.
-type Resend = { sendId: string; topic?: TopicId; files: string[]; lifetime?: string };
-type DraftData = { text: string; selection: { anchor: number; head: number }; revision: number; attachments: Attachment[]; resend?: Resend };
+// resend: of a prompt whose send failed without an answer of koa, which can have it: the same text and files go again with the same id, so koa does not run it twice.
 type DraftScope = { session: string | undefined; view: string; target: DraftTarget };
-type DraftRecord = Omit<DraftData, 'attachments'> & { scope: DraftScope; attachments: AttachmentState };
+type DraftRecord = DraftText & { scope: DraftScope; revision: number; attachments: AttachmentState };
 type PageMemory = { scroll: ScrollMemory; topics: [sessionId: string, selection: RootSelection][] };
 const stored: unknown = history.state;
 function decodeDraftKey(key: string): DraftScope | undefined {
@@ -103,115 +101,65 @@ const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) &
 }) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && isRecord(entry[1]) && (entry[1].type === 'all' || entry[1].type === 'topic' && parseTopicId(entry[1].topic) !== undefined));
 const memory = pageMemory(stored) ? stored : undefined;
 if (memory?.scroll.again) try { history.replaceState({ ...memory, scroll: { positions: memory.scroll.positions } }, ''); } catch {}
-const draftPrefix = 'koa.drafts.', draftExpiry = 30 * 24 * 60 * 60 * 1000;
-let uploadLifetime: string | undefined;
-const drafts = new Map<string, DraftRecord>(), restoreStoredDrafts = new Set<string>();
-const pendingUploads = new Map<string, { lifetime: string | undefined; files: Map<string, readonly Attachment[]> }>();
-const isDraftData = (value: unknown): value is DraftData => isRecord(value) && typeof value.text === 'string' && Number.isSafeInteger(value.revision) && isRecord(value.selection) && Number.isSafeInteger(value.selection.anchor) && Number.isSafeInteger(value.selection.head) && isAttachmentFiles(value.attachments);
-function isEditorTarget(value: unknown): value is EditorTarget {
-  return isRecord(value) && typeof value.opener === 'string' && value.opener.length > 0 && typeof value.key === 'string'
-    && typeof value.start === 'number' && Number.isSafeInteger(value.start) && value.start >= 0 && typeof value.text === 'string'
-    && typeof value.combined === 'boolean' && (value.pane === undefined || typeof value.pane === 'string');
+let hostProcess: string | undefined;
+const drafts = new Map<string, DraftRecord>();
+const nameOf = (key: string) => key.slice(key.indexOf('\n') + 1);
+const shelfKey = ({ session, view }: DraftPlace, name: string) => JSON.stringify([session, view]) + '\n' + name;
+const viewOf = ({ session, view }: DraftPlace) => ({ sessionId: session, ...(view === state.view.path[0]?.id ? {} : { view }) });
+const draftStore = createDraftStore({
+  get(place, name) {
+    const draft = drafts.get(shelfKey(place, name));
+    if (!draft) return;
+    const { text, selection, resend, editor } = draft;
+    return { text, selection, ...(resend && { resend }), ...(editor && { editor }), attachments: attachmentFiles(draft.attachments) };
+  },
+  put(place, name, value) {
+    const key = shelfKey(place, name);
+    if (!decodeDraftKey(key)) return;
+    const record = draftRecord(key), { text, selection, resend, editor } = value ?? { text: '', selection: { anchor: 0, head: 0 } };
+    if (record.text !== text) record.revision++;
+    Object.assign(record, { text, selection, resend, editor });
+    draft.replace(value?.attachments ?? [], record.attachments);
+    showDraft(key);
+  },
+  move(place, name) {
+    const topic = parseTopicId(name), to = topic && topics.resolveTopic(place.session, topic);
+    if (!topic || to === topic || state.view.id !== place.view) return;
+    const target = to ?? 'new';
+    moveDraft(shelfKey(place, name), shelfKey(place, target));
+    showDraft(shelfKey(place, target));
+  },
+  ready: ({ session }) => commandDraft === undefined && (state.sessionId === session && state.life.type === 'ready' || widgetRoot?.sessionId === session && widgetRoot.life.type === 'ready'),
+  read: place => calls.drafts(viewOf(place), callSignal()),
+  save: (place, save) => calls.draftsSave({ ...viewOf(place), ...save }, callSignal()),
+  loaded({ view }, missing) {
+    if (missing.length) notice(`${missing.length === 1 ? 'A file' : 'Files'} of a draft ${missing.length === 1 ? 'is' : 'are'} gone: ${missing.join(', ')}`);
+    if (state.view.id === view) takeEditor();
+    refreshComposer();
+  },
+  async composed() { while (bottomEditor.composing() || inline.composing()) await new Promise(resolve => setTimeout(resolve, 100)); },
+});
+beforeStop(() => draftStore.stop());
+function draftChanged(key: string, delay?: number) {
+  const scope = drafts.get(key)?.scope ?? decodeDraftKey(key);
+  if (scope?.session !== undefined) draftStore.changed({ session: scope.session, view: scope.view }, nameOf(key), delay);
 }
-function parseResend(value: unknown): Resend | undefined {
-  if (!isRecord(value) || typeof value.sendId !== 'string' || !Array.isArray(value.files) || !value.files.every(file => typeof file === 'string')) return;
-  const topic = parseTopicId(value.topic);
-  return { sendId: value.sendId, files: value.files, ...(topic && { topic }), ...(typeof value.lifetime === 'string' && { lifetime: value.lifetime }) };
-}
-function readStoredDrafts(key: string) {
-  const entries = new Map<string, DraftData>();
-  let value: unknown;
-  try { value = JSON.parse(localStorage.getItem(key) ?? 'null'); } catch {}
-  if (!isRecord(value) || typeof value.seen !== 'number' || !Number.isFinite(value.seen) || !Array.isArray(value.entries)) return { seen: -Infinity, entries, editorTarget: undefined, dirty: true, lifetime: undefined };
-  const lifetime = typeof value.uploadLifetime === 'string' ? value.uploadLifetime : undefined;
-  const session = key.slice(draftPrefix.length), uploads = uploadLifetime === undefined || lifetime === uploadLifetime;
-  const editorTarget = isEditorTarget(value.editorTarget) && decodeDraftKey(value.editorTarget.key)?.session === session ? value.editorTarget : undefined;
-  let dirty = value.editorTarget !== editorTarget;
-  for (const entry of value.entries) {
-    if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string') { dirty = true; continue; }
-    const [key, data] = entry;
-    if (decodeDraftKey(key)?.session !== session || !isDraftData(data)) { dirty = true; continue; }
-    const text = data.text.replace(/\r\n?/g, '\n'), attachments = uploads ? data.attachments : [];
-    const clamp = (offset: number) => Math.max(0, Math.min(text.length, offset));
-    const anchor = clamp(data.selection.anchor), head = clamp(data.selection.head);
-    if (text !== data.text || anchor !== data.selection.anchor || head !== data.selection.head || attachments.length !== data.attachments.length) dirty = true;
-    const resend = parseResend(data.resend);
-    if (text || attachments.length) entries.set(key, { text, selection: { anchor, head }, revision: data.revision, attachments, ...(resend && { resend }) });
-    else dirty = true;
+function showDraft(key: string) {
+  const record = drafts.get(key);
+  if (!record || sessionSearching) return;
+  switchingInput = true;
+  for (const editor of [...(draftKey(bottomTarget()) === key ? [bottomEditor] : []), ...(focusedReply && draftKey({ type: 'topic', topic: focusedReply.topic }) === key ? [inline] : [])]) {
+    if (editor.text() !== record.text) editor.setText(record.text, record.selection);
   }
-  return { seen: value.seen, entries, editorTarget, dirty, lifetime };
-}
-function writeStoredDrafts(key: string, entries: Map<string, DraftData>, seen: number, editorTarget: EditorTarget | undefined, lifetime = uploadLifetime) {
-  if (entries.size || editorTarget) try {
-    localStorage.setItem(key, JSON.stringify({ seen, uploadLifetime: lifetime, entries: [...entries], editorTarget }));
-    return;
-  } catch {}
-  try { localStorage.removeItem(key); } catch {}
-}
-function persistDrafts(session: string | undefined, ...changed: string[]) {
-  if (session === undefined) return;
-  const key = draftPrefix + session, { entries, editorTarget, lifetime } = readStoredDrafts(key);
-  for (const id of changed) {
-    const draft = drafts.get(id), attachments = draft ? uploadLifetime === undefined ? entries.get(id)?.attachments ?? [] : attachmentFiles(draft.attachments) : [];
-    if (draft && (draft.text || attachments.length)) entries.set(id, { text: draft.text, selection: draft.selection, revision: draft.revision, attachments, ...(draft.resend && { resend: draft.resend }) });
-    else entries.delete(id);
-  }
-  writeStoredDrafts(key, entries, Date.now(), editorTarget, uploadLifetime ?? lifetime);
-}
-function storeEditorTarget(session: string | undefined, opener: string, target?: EditorTarget) {
-  if (session === undefined) return;
-  const key = draftPrefix + session, { entries, editorTarget, lifetime } = readStoredDrafts(key);
-  if (target || editorTarget?.opener === opener) writeStoredDrafts(key, entries, Date.now(), target, uploadLifetime ?? lifetime);
-}
-try {
-  const cutoff = Date.now() - draftExpiry, saved: ({ key: string } & ReturnType<typeof readStoredDrafts>)[] = [];
-  for (let index = 0; index < localStorage.length; index++) {
-    const key = localStorage.key(index);
-    if (key?.startsWith(draftPrefix)) saved.push({ key, ...readStoredDrafts(key) });
-  }
-  saved.sort((a, b) => b.seen - a.seen).forEach(({ key, seen, entries, editorTarget, dirty, lifetime }, index) => {
-    if (seen < cutoff || index >= 50) {
-      writeStoredDrafts(key, new Map(), seen, undefined, lifetime);
-      return;
-    }
-    const session = key.slice(draftPrefix.length), files = new Map<string, readonly Attachment[]>();
-    for (const [id, data] of entries) {
-      const scope = decodeDraftKey(id);
-      if (!scope) continue;
-      drafts.set(id, { ...data, scope, attachments: attachmentState(() => persistDrafts(session, id)) });
-      restoreStoredDrafts.add(session);
-      if (data.attachments.length) files.set(id, data.attachments);
-    }
-    if (files.size) pendingUploads.set(session, { lifetime, files });
-    if (editorTarget) { draftRecord(editorTarget.key); restoreStoredDrafts.add(session); }
-    if (dirty || !entries.size) writeStoredDrafts(key, entries, seen, editorTarget, lifetime);
-  });
-} catch {}
-function restoreUploads(lifetime: string) {
-  uploadLifetime = lifetime;
-  let restored = false;
-  for (const [session, pending] of pendingUploads) {
-    if (pending.lifetime === lifetime) {
-      for (const [id, files] of pending.files) {
-        const saved = drafts.get(id);
-        if (!saved) continue;
-        saved.attachments = attachmentState(() => persistDrafts(session, id), files);
-        restored = true;
-      }
-    } else {
-      const key = draftPrefix + session, { seen, entries, editorTarget, dirty } = readStoredDrafts(key);
-      if (dirty) writeStoredDrafts(key, entries, seen, editorTarget);
-    }
-  }
-  pendingUploads.clear();
-  if (restored) { draft.view(draftKey(inputTarget())); refreshComposer(); }
+  switchingInput = false;
+  schedule();
 }
 function draftRecord(key: string): DraftRecord {
   let value = drafts.get(key);
   if (!value) {
     const scope = decodeDraftKey(key);
     if (!scope) throw Error('Invalid draft key');
-    value = { scope, text: '', selection: { anchor: 0, head: 0 }, revision: 0, attachments: attachmentState(() => persistDrafts(scope.session, key)) }; drafts.set(key, value);
+    value = { scope, text: '', selection: { anchor: 0, head: 0 }, revision: 0, attachments: attachmentState(() => { delete draftRecord(key).resend; draftChanged(key, 0); }) }; drafts.set(key, value);
   }
   return value;
 }
@@ -220,7 +168,7 @@ function writeDraft(key: string, text: string, selection = { anchor: text.length
   if (value.text === text && value.selection.anchor === selection.anchor && value.selection.head === selection.head) return;
   if (value.text !== text) { value.revision++; delete value.resend; }
   value.text = text; value.selection = selection;
-  persistDrafts(value.scope.session, key);
+  draftChanged(key);
 }
 const draftText = (key: string) => drafts.get(key)?.text;
 
@@ -379,13 +327,11 @@ function rescope() {
 }
 let dockHeight = 0;
 let dialogId: string | undefined;
-const submissions = new Map<string, { sessionId: string | undefined; submitting: Set<string>; takingBack: Map<string, Promise<void>>; deferred: Map<string, TopicId | undefined>; editorId?: string; editorTarget?: EditorTarget }>();
+const submissions = new Map<string, { sessionId: string | undefined; submitting: Set<string>; takingBack: Map<string, Promise<void>>; deferred: Map<string, TopicId | undefined>; editorId?: string }>();
 function pendingSubmissions() {
   let owner = submissions.get(state.view.id);
   if (!owner || owner.sessionId !== state.sessionId) {
-    const editorTarget = state.sessionId === undefined ? undefined : readStoredDrafts(draftPrefix + state.sessionId).editorTarget;
-    owner = { sessionId: state.sessionId, submitting: new Set(), takingBack: new Map(), deferred: new Map(),
-      editorTarget: editorTarget && decodeDraftKey(editorTarget.key)?.view === state.view.id ? editorTarget : undefined };
+    owner = { sessionId: state.sessionId, submitting: new Set(), takingBack: new Map(), deferred: new Map() };
     submissions.set(state.view.id, owner);
   }
   return owner;
@@ -633,7 +579,7 @@ function dialogs() {
 }
 // koa refuses the id of a prompt that left its queue.
 function forgetResend(id: string) {
-  for (const [key, value] of drafts) if (value.resend?.sendId === id) { delete value.resend; persistDrafts(value.scope.session, key); }
+  for (const [key, value] of drafts) if (value.resend?.sendId === id) { delete value.resend; draftChanged(key); }
 }
 function unqueue(id: string, topic?: TopicId): Promise<boolean> {
   const origin = state.sessionId, view = state.view.id, owner = pendingSubmissions();
@@ -853,17 +799,16 @@ function apply(record: BufferedRecord) {
 }
 function moveDraft(source: string, target: string) {
   if (source === target) return;
-  const before = draftText(target) ?? '', moved = draftText(source) ?? '';
-  const view = drafts.get(source)?.scope.view, edit = view === undefined ? undefined : submissions.get(view)?.editorTarget;
-  if (edit?.key === source) {
-    edit.key = target; edit.start += before && moved ? before.length + 2 : before.length;
-    edit.combined ||= !!before;
-  } else if (edit?.key === target && moved) edit.combined = true;
-  writeDraft(target, [before, moved].filter(Boolean).join('\n\n'));
+  const from = drafts.get(source);
+  if (!from) return;
+  const to = draftRecord(target), before = to.text, { text: moved, resend } = from;
+  const text = joinDrafts({ text: before, attachments: [] }, { text: moved, attachments: [] }).text;
+  if (from.editor) to.editor = { ...from.editor, start: from.editor.start + text.length - moved.length, combined: from.editor.combined || !!before };
+  else if (to.editor && moved) to.editor.combined = true;
+  if (!before && moved) writeDraft(target, text, from.selection); else writeDraft(target, text);
+  if (!before && resend) to.resend = resend;
   draft.move(source, target); drafts.delete(source);
-  const session = draftRecord(target).scope.session;
-  persistDrafts(session, source, target);
-  if (edit?.key === target) storeEditorTarget(session, edit.opener, edit);
+  draftChanged(source); draftChanged(target);
 }
 function finishSubmission(view: string, key: string, owner: ReturnType<typeof pendingSubmissions>) {
   owner.submitting.delete(key);
@@ -1004,15 +949,7 @@ function applyState(record: State, requestedRoot?: RootSelection) {
   const change = restore ? undefined : topicState?.selection, aliases = topics.aliases(record.sessionId), merged = [...aliases], aliasesChanged = JSON.stringify([...previous]) !== JSON.stringify(merged);
   const landing = movedTurn && change && !scopeChanged && change.from.type === 'topic' && change.from.topic === movedTurn.from && change.to.type === 'topic' && change.to.topic === movedTurn.to ? movedTurn.seq : undefined;
   movedTurn = undefined;
-  if (record.view.type === 'root' && record.life.type === 'ready' && record.sessionId !== undefined && restoreStoredDrafts.delete(record.sessionId)) {
-    for (const [key, draft] of drafts) if (draft.scope.session === record.sessionId && draft.scope.view === record.view.id) {
-      const from = keyTopic(key);
-      if (from) { const to = topics.resolveTopic(record.sessionId, from); if (from !== to) moves.push({ from, to }); }
-    }
-  }
-  if (record.sessionId !== undefined && state.sessionId !== record.sessionId) {
-    persistDrafts(record.sessionId);
-  }
+  if (record.sessionId !== undefined && scopeChanged && record.view.type !== 'job') draftStore.shelve({ session: record.sessionId, view: record.view.id });
   const wasPicking = state.life.type === 'picking';
   state = record;
   if (wasPicking && record.life.type !== 'picking' && sessionsOpen()) closeSessions();
@@ -1037,7 +974,6 @@ function applyState(record: State, requestedRoot?: RootSelection) {
         moveDraft(key, target);
         draft.sent(files, draftRecord(target).attachments);
         draft.restore(files, key);
-        persistDrafts(session, key);
         commandDraft = undefined;
       }
     }
@@ -1067,10 +1003,19 @@ function applyState(record: State, requestedRoot?: RootSelection) {
   renderBar(); refreshComposer(); dialogs(); exited();
   if (!wasPicking && record.life.type === 'picking') void openSessions();
   if (viewChanged && record.view.type === 'root') bottomEditor.focus();
-  const owner = pendingSubmissions(), result = state.editor, target = owner.editorTarget;
+  takeEditor();
+  const [editedKey, edited] = editedDraft() ?? [];
+  if (state.life.type === 'ready' && !editorOpening && !state.edit && edited && editedKey && state.editor?.opener !== edited.editor?.opener) { delete edited.editor; draftChanged(editedKey); }
+  if (wasEditing && !state.edit) focusComposer();
+  if (state.life.type === 'ready' && state.sessionId !== undefined && state.view.type !== 'job') draftStore.open({ session: state.sessionId, view: state.view.id });
+  if (restoreChild) viewTo(restoreChild);
+}
+const editedDraft = () => [...drafts].find(([, { scope, editor }]) => editor && scope.session === state.sessionId && scope.view === state.view.id);
+function takeEditor() {
+  const owner = pendingSubmissions(), result = state.editor, [editedKey, edited] = editedDraft() ?? [], target = edited?.editor;
   if (state.life.type === 'ready' && result && owner.editorId !== result.id && (result.opener === undefined || result.opener === target?.opener)) {
     const external = result.opener === undefined ? undefined : target;
-    const key = external?.key ?? (result.topic ? restoreKey(state.view.id, result.topic) : draftKey(inputTarget()));
+    const key = external && editedKey || (result.topic ? restoreKey(state.view.id, result.topic) : draftKey(inputTarget()));
     const visible = key === draftKey(inputTarget());
     if (result.attachments) restoreQueued([{ text: result.text, attachments: result.attachments }], key);
     else {
@@ -1084,16 +1029,10 @@ function applyState(record: State, requestedRoot?: RootSelection) {
       }
       if (visible) activeBinding().editor.setText(text); else writeDraft(key, text);
     }
-    if (external) { delete owner.editorTarget; storeEditorTarget(owner.sessionId, external.opener); }
+    if (external && edited && editedKey) { delete edited.editor; draftChanged(editedKey); }
     owner.editorId = result.id;
     void calls.editorAck({ ...sessionOf(state), id: result.id }, callSignal()).catch(reportError);
   }
-  if (state.life.type === 'ready' && !editorOpening && !state.edit && target && result?.opener !== target.opener) {
-    delete owner.editorTarget;
-    storeEditorTarget(owner.sessionId, target.opener);
-  }
-  if (wasEditing && !state.edit) focusComposer();
-  if (restoreChild) viewTo(restoreChild);
 }
 function leaveView() {
   const replyFocused = !!focusedReply && inline.hasFocus();
@@ -1107,6 +1046,7 @@ function leaveView() {
     const editor = activeBinding().editor;
     writeDraft(draftKey(inputTarget()), editor.text(), editor.selection());
   }
+  if (state.view.type === 'subagent') void draftStore.flush();
 }
 
 let jobFoot: Dock['job'];
@@ -1508,12 +1448,12 @@ function bufferSwitch(pending: Switching, record: BufferedRecord) {
 }
 function receive(stream: Stream, record: RowFeedRecord) {
   if (record.type === 'flush') return;
-  if (record.type === 'reload' || record.type === 'hello' && uploadLifetime !== undefined && record.process !== uploadLifetime) {
+  if (record.type === 'reload' || record.type === 'hello' && hostProcess !== undefined && record.process !== hostProcess) {
     location.reload(); disconnect(rootStream); disconnect(childStream); return;
   }
   if (record.type === 'hello') {
-    if (uploadLifetime !== undefined) return;
-    restoreUploads(record.process);
+    if (hostProcess !== undefined) return;
+    hostProcess = record.process;
     if (record.metrics) metrics = startMetrics(record.metrics);
 
 
@@ -1536,7 +1476,7 @@ function receive(stream: Stream, record: RowFeedRecord) {
     const id = stream.view;
     returnToRoot();
     if (id !== undefined) submissions.delete(id);
-    for (const [key, draft] of drafts) if (draft.scope.view === id) { drafts.delete(key); persistDrafts(draft.scope.session, key); }
+    for (const [key, draft] of drafts) if (draft.scope.view === id) { drafts.delete(key); if (draft.scope.session !== undefined) draftStore.drop(draft.scope.session); }
     return;
   }
   if (stream === rootStream && state.view.type !== 'root') {
@@ -1566,7 +1506,7 @@ function connect(stream = rootStream, reset = false) {
   const cursor = !wantReset && target?.epoch ? { epoch: target.epoch, version: target.version } : null;
   const viewingJob = stream !== rootStream && state.view.type === 'job' && stream.view === state.view.id;
   const jobCursor = viewingJob && !wantReset ? job.cursor() : undefined;
-  const opened = () => { feedOpens++; feedOpen = true; stream.delay = 200; if (!reloading && stream.view === sessionOf(state).view) setAlert(''); schedule(); };
+  const opened = () => { feedOpens++; feedOpen = true; draftStore.reconnected(stream === rootStream ? undefined : stream.view); stream.delay = 200; if (!reloading && stream.view === sessionOf(state).view) setAlert(''); schedule(); };
   const lost = () => {
     feedOpen = false;
     if (!reloading && stream.view === sessionOf(state).view) setAlert('Connection lost. Reconnecting…');
@@ -1817,20 +1757,22 @@ async function openEditor() {
   if (state.edit) { if (state.edit.pane) window.ko?.focus?.(state.edit.pane); return; }
   editorOpening = true; refreshComposer();
   const origin = state.view.id, binding = sessionOf(state), owner = pendingSubmissions();
-  const prior = owner.editorTarget, text = activeBinding().editor.text(), key = draftKey(inputTarget());
-  const target: EditorTarget = prior ?? { opener: crypto.randomUUID(), key, start: 0, text, combined: false };
-  owner.editorTarget = target;
-  storeEditorTarget(owner.sessionId, target.opener, target);
+  const prior = editedDraft()?.[1].editor, text = activeBinding().editor.text(), key = draftKey(inputTarget());
+  const target = prior ?? { opener: crypto.randomUUID(), start: 0, text, combined: false };
+  if (!prior) { draftRecord(key).editor = target; draftChanged(key); }
   try {
     const { pane } = await calls.editorOpen({ ...binding, opener: target.opener, text }, callSignal());
-    if (owner.editorTarget === target) {
-      if (target.pane !== undefined && target.pane !== pane) Object.assign(target, { key, start: 0, text, combined: false });
-      target.pane = pane;
-      storeEditorTarget(owner.sessionId, target.opener, target);
+    const [editedKey, edited] = editedDraft() ?? [], held = edited?.editor;
+    if (submissions.get(origin) === owner && edited && held?.opener === target.opener && editedKey) {
+      const again = held.pane !== undefined && held.pane !== pane;
+      if (again) { delete edited.editor; draftChanged(editedKey); }
+      draftRecord(again ? key : editedKey).editor = { ...(again ? { opener: target.opener, start: 0, text, combined: false } : held), pane };
+      draftChanged(again ? key : editedKey);
     }
     if (state.view.id === origin && state.sessionId === binding.sessionId) window.ko?.focus?.(pane);
   } catch (error) {
-    if (!prior && owner.editorTarget === target) { delete owner.editorTarget; storeEditorTarget(owner.sessionId, target.opener); }
+    const [editedKey, edited] = editedDraft() ?? [];
+    if (!prior && editedKey && edited?.editor?.opener === target.opener) { delete edited.editor; draftChanged(editedKey); }
     notice(error instanceof Error ? error.message : String(error));
   }
   finally { editorOpening = false; refreshComposer(); }
@@ -1882,9 +1824,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const owner = pendingSubmissions();
   if (!canSend(binding)) return;
   const slash = /^\s*\//.test(text), probe = target.type === 'new' && slash;
-  // A new koa process has none of the files, so the prompt that it can have is known by its text.
-  const ids = files.map(file => file.id), held = submitted.resend;
-  const resend = held && (held.files.join() === ids.join() || !ids.length && held.lifetime !== uploadLifetime) ? held : undefined;
+  const ids = files.map(file => file.id), { resend } = submitted;
   delete submitted.resend;
   let minted = target.type === 'new' && !probe ? resend?.topic ?? mintTopic() : undefined;
   const sourceEditor = binding.editor, place = binding.place;
@@ -1898,7 +1838,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const bash = bashCommand(text), user = !slash && !bash;
   const working = state.turn || state.compaction === 'running';
   const room = { sendId: resend?.sendId ?? crypto.randomUUID(), after: transcript.model.through };
-  let cleared = false, submissionKey = key;
+  let cleared = false, accepted = false, submissionKey = key;
   const clearDraft = () => {
     if (cleared || submissions.get(origin) !== owner || submitted.revision !== revision) return false;
     cleared = true;
@@ -1939,26 +1879,31 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   };
   const bindingOnSend = sessionOf(state);
   const post = (topic: TopicId | undefined) => calls.prompt({
-    ...bindingOnSend, text, mode, attachments: files.map(file => file.id), sendId: room.sendId, ...(topic ? { topic } : {}),
+    ...bindingOnSend, text, mode, attachments: files.map(file => file.id), sendId: room.sendId, ...(topic ? { topic } : {}), ...(savedDraft ? { draft: { key: nameOf(key), ...savedDraft } } : {}),
   }, callSignal());
   const currentView = () => submissions.get(origin) === owner && state.view.id === origin && state.sessionId === sendingSession;
   const topic = target.type === 'topic' ? target.topic : minted;
+  const shelf = sendingSession === undefined ? undefined : { session: sendingSession, view: origin };
+  const savedDraft = shelf && draftStore.send(shelf, nameOf(key), user ? { text, selection: { anchor: text.length, head: text.length }, attachments: files, resend: { sendId: room.sendId, ...(topic && { topic }) } } : undefined);
   track(topic);
   commandDraft = undefined;
   const leaves = /^\s*\/(?:new|resume|reload|restart)(?:\s|$)/.test(text);
+  const quits = /^\s*\/quit(?:\s|$)/.test(text);
   const moves = /^\s*(\/(?:reload|restart))(?:\s|$)/.exec(text)?.[1];
   if (moves === '/reload') openMoves.clear();
   if (moves) openMoves.set(room.sendId, moves);
-  if (leaves) clearDraft();
+  if (leaves || quits) clearDraft();
   if (/^\s*\/(?:new|resume)(?:\s|$)/.test(text)) commandDraft = { key, files };
   const generation = transcript.scroll.generation;
-  const response = probe ? post(undefined).catch(error => {
+  const saved = leaves || quits ? Promise.race([draftStore.stop(), new Promise(resolve => setTimeout(resolve, 1000))]) : undefined;
+  const first = saved ? saved.then(() => post(probe ? undefined : topic)) : post(probe ? undefined : topic);
+  const response = probe ? first.catch(error => {
     if (refusal(error)?.kind !== 'topic_required' || !currentView()) throw error;
     transcript.sendResult(sendScope, 'failed', room);
     minted = mintTopic();
     track(minted);
     return post(minted);
-  }) : post(topic);
+  }) : first;
   let copied: Promise<{ characters: number } | { error: unknown }> | undefined;
   if (/^\/copy(?:\s|$)/.test(text.trim())) {
     let count = 0;
@@ -1974,6 +1919,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   }
   try {
     const result = await response;
+    accepted = result.disposition !== 'handled';
     if (result.disposition === 'handled') leave(result.token);
     if (submissions.get(origin) !== owner) { forgetSent(); return; }
     if (user || result.disposition !== 'handled') draft.sent(files, submitted.attachments);
@@ -2026,13 +1972,16 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     restoreQueued([{ text: !cleared && current === text || leaves && current ? '' : text, attachments: files }], restoreTarget);
     const restored = draftRecord(restoreTarget);
     if (user && !refusal(error) && restored.text === text && attachmentFiles(restored.attachments).map(file => file.id).join() === ids.join()) {
-      restored.resend = { sendId: room.sendId, files: ids, ...(topic && { topic }), ...(uploadLifetime && { lifetime: uploadLifetime }) };
-      persistDrafts(sendingSession, restoreTarget);
+      restored.resend = { sendId: room.sendId, ...(topic && { topic }) };
+      draftChanged(restoreTarget);
     }
     transcript.sendResult(sendScope, 'failed', room);
     if (draftKey(inputTarget()) === destination) reportError(error); else notice(error instanceof Error ? error.message : String(error));
   }
-  finally { finishSubmission(origin, submissionKey, owner); }
+  finally {
+    if (shelf) draftStore.sent(shelf, nameOf(key), room.sendId, accepted);
+    finishSubmission(origin, submissionKey, owner);
+  }
 }
 element('older').onclick = () => { void transcriptHistory.earlier(); };
 for (const type of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'beforeinput', 'drop', 'paste', 'dragenter', 'dragover', 'dragleave']) document.addEventListener(type, event => {

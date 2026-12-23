@@ -1,5 +1,6 @@
-import { createWriteStream, existsSync, mkdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { mintId } from './text.ts';
 import { fileBlob, openFile, FileError } from './koa-file.ts';
@@ -7,7 +8,7 @@ import { ATTACHMENT_LIMITS, type Attachment } from './koa-records.ts';
 import type { Upload } from '../webview/app/types.ts';
 import type { ImageContent } from '@earendil-works/pi-ai';
 
-type Entry = { type: 'uploading'; path: string; size: number } | { type: 'ready' | 'queued' | 'used'; info: Attachment };
+type Entry = { type: 'uploading'; path: string; size: number } | { type: 'ready' | 'drafted' | 'queued' | 'used'; info: Attachment };   // drafted: a stored draft names it
 
 export function attachments(dir: () => string) {
   const entries = new Map<string, Entry>(), lifetime = new AbortController();
@@ -21,12 +22,13 @@ export function attachments(dir: () => string) {
     const common = { id, name: base.name, path: base.path, size: file.stat.size };
     return file.image ? { ...common, kind: 'image', ...file.image } : { ...common, kind: 'file' };
   };
+  const here = (entry: Entry) => dirname(dirname(data(entry).path)) === dir();
   return {
     async add(upload: Upload, request: AbortSignal): Promise<Attachment> {
       const signal = AbortSignal.any([request, lifetime.signal]);
       signal.throwIfAborted();
       if (upload.size > ATTACHMENT_LIMITS.fileBytes) throw new FileError('too_large');
-      const pending = [...entries.values()].filter(entry => entry.type === 'uploading' || entry.type === 'ready');
+      const pending = [...entries.values()].filter(entry => entry.type === 'uploading' || entry.type === 'ready' || entry.type === 'drafted' && here(entry));
       if (pending.length >= ATTACHMENT_LIMITS.files) throw Error('too many');
       if (pending.reduce((total, item) => total + data(item).size, upload.size) > ATTACHMENT_LIMITS.pendingBytes) throw Error('over ' + ATTACHMENT_LIMITS.pendingBytes / 1048576 + ' MB pending');
       const id = mintId(), given = upload.name?.replace(/[\/\\\p{Cc}]/gu, '_');
@@ -96,12 +98,49 @@ export function attachments(dir: () => string) {
     consume(ids: readonly string[], type: 'queued' | 'used') { for (const id of ids) { const entry = entries.get(id); if (entry && entry.type !== 'uploading' && entry.type !== 'used') entries.set(id, { type, info: entry.info }); } },
     restore(files: readonly Attachment[]) { for (const file of files) { const entry = entries.get(file.id); if (entry ? entry.type === 'queued' : existsSync(file.path)) entries.set(file.id, { type: 'ready', info: file }); } },
     reset() { for (const [id, entry] of entries) if (entry.type === 'queued') entries.delete(id); },
-    // Gives the files that the next host keeps for the composer.
-    close(keep = false): Attachment[] {
+    // Uploads of a koa before this one, which the table does not have yet.
+    async find(ids: readonly string[]): Promise<Attachment[]> {
+      const found: Attachment[] = [];
+      for (const id of ids) {
+        if (entries.has(id) || !/^[\w-]{22}$/.test(id)) continue;
+        const [name, ...others] = await readdir(join(dir(), id)).catch(() => []);
+        if (name === undefined || others.length) continue;
+        const path = join(dir(), id, name), file = await openFile(path).catch(() => undefined);
+        if (!file) continue;
+        await file.file.close();
+        found.push(info(id, { name, path }, file));
+      }
+      return found;
+    },
+    // sent: what the session names, from the time of the oldest of these uploads on.
+    async adopt(files: readonly Attachment[], sent: (since: number) => Promise<{ queued: Set<string>; used: Set<string> }>) {
+      const added = files.filter(({ id }) => !entries.has(id));
+      if (!added.length) return;
+      const { queued, used } = await sent(Math.min(...added.map(({ path }) => statSync(dirname(path), { throwIfNoEntry: false })?.mtimeMs ?? 0)));
+      for (const file of added) if (!entries.has(file.id)) entries.set(file.id, { type: used.has(file.id) ? 'used' : queued.has(file.id) ? 'queued' : 'ready', info: file });
+    },
+    // A file that came during /new is in the directory of the session before.
+    take(ids: readonly string[]): Attachment[] {
+      return ids.flatMap(id => {
+        const entry = entries.get(id);
+        if (!entry || entry.type === 'uploading') return [];
+        if (!here(entry)) {
+          const path = join(dir(), id, basename(entry.info.path));
+          mkdirSync(dir(), { recursive: true, mode: 0o700 });
+          renameSync(dirname(entry.info.path), dirname(path));
+          entry.info = { ...entry.info, path };
+        }
+        return [entry.info];
+      });
+    },
+    // Gives the files that no draft named before. prepare() can hold an entry, so it stays the same object.
+    drafted(files: readonly Attachment[]): Attachment[] {
+      return files.filter(({ id }) => { const entry = entries.get(id); if (entry?.type !== 'ready') return false; entry.type = 'drafted'; return true; });
+    },
+    undrafted(files: readonly Attachment[]) { for (const { id } of files) { const entry = entries.get(id); if (entry?.type === 'drafted') entry.type = 'ready'; } },
+    close() {
       lifetime.abort();
-      const unsent = [...entries.values()].flatMap(entry => entry.type === 'ready' ? [entry.info] : []);
-      if (!keep) for (const { id } of unsent) discard(id);
-      return unsent;
+      for (const [id, entry] of entries) if (entry.type === 'ready') discard(id);
     },
   };
 }

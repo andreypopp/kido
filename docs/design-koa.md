@@ -665,8 +665,8 @@ in one host. When nothing changed, or when the files are too many to
 read, the id is random, because a host that already runs would keep its
 loaded modules. `/restart` always takes a random id.
 
-A move keeps the upload lifetime, so the page keeps its document, its
-drafts and its attachments when the page's build is the same. A page of
+A move keeps the id of the feed's `hello`, so the page keeps its
+document, its drafts and its files when the page's build is the same. A page of
 another build gets `reload` from the runtime. The old host keeps its
 status records, and the new one takes them over, so the sidebar does not
 flicker. A topic name or a file listing that was asked for is
@@ -749,7 +749,7 @@ where the host's login files do not apply.
 
 The `restart` of koa's `onInit` result gives the arguments and the
 environment that only the new process gets: `KOA_RELOAD`, which says
-that no crash was before this start, the upload lifetime and the resume
+that no crash was before this start, the id of `hello` and the resume
 token. The watcher's restart takes the same answer, so a server
 edit under `--ko-watch` keeps the root's session.
 
@@ -1091,8 +1091,7 @@ page is of the host's own build and ignores it. The page document
 carries the same hash as `__APP_SCHEMA__` (design-node-app.md,
 "The build"), so a client sees the mismatch before it connects,
 also for a koa whose feed it cannot open. The id
-is the lifetime of the uploads ("Drafts"), and it ties a page to
-one process: a later `hello` with another id, after a `/restart`,
+ties a page to one process, and a `/reload` keeps it: a later `hello` with another id, after a `/restart`,
 reloads the page. The build identity of the runtime ties a page to
 one build: a call or stream of another build gets `reload`. Both
 are reload boundaries, not support for old record formats.
@@ -1237,27 +1236,61 @@ to a reader position loads older content until its anchor is present;
 a missing anchor opens at the end. Selection is not persistent
 session state.
 
-Drafts live in the origin's `localStorage`, one key
-`koa.drafts.<session id>` for each koa session, written at each
-change of a draft's text, selection or ready attachments, so a
-teardown without `pagehide` loses nothing; an empty draft removes
-its entry, so a send clears it. A write changes only the changed
-drafts' keys in the stored entry, so two pages of one origin keep
-each other's drafts; a failed write removes the entry. The page reads them once at start
-and validates them as untrusted input; a draft without a session id
-stays in memory. Each entry has the time its session last showed or changed:
-at start the page removes entries older than 30 days and keeps the
-50 newest. Attachments are kept as references, with the upload
-lifetime of the koa process (the id of the feed's `hello`, which
-`/reload` keeps; the page applies the stored references on the
-first `hello`): a new process has removed the uploads, so
-the page drops the references and keeps the text. In Kido.app the
-origin's store lives as long as the pane on that client
-(design-app.md, "Sandbox"), so drafts survive the view's eviction,
-a reload, `/reload`, `/restart` and a session switch and return.
-In browser mode `/reload` and `/restart` keep the port, and so the
-origin and its drafts. Each other start of koa has a new port and so a
-new origin.
+**Drafts live in the session** (user decision), so unsent text and
+chosen files are there again when the session opens again: after
+Control-D, `/quit`, a closed pane or a crash. The document `koa.drafts`
+(`koa/koa-drafts.ts`) is in the file of the agent whose view has the
+draft. Its keys are a topic id, `new` and `agent`. A draft has the text,
+the selection, the files, the id of a send without an answer, and the
+target of an open external editor. A save writes a full copy, and
+durable keeps no old one, so 1,000 saves do not grow the file. A draft
+is no entry: the model, the transcript, the index, the unread state and
+the topic order do not see it. A fork and an import start with none. A
+session that holds only a draft counts as used, so the session list
+shows it.
+
+The page (`koa/page/drafts.ts`) reads the drafts when it opens a view of
+a session that is `ready`, and again after each reconnect. It saves
+300 ms after a change and at least each second, at once after a change
+of the files, and before Control-D (`beforeStop` of `ko:app`), `/quit`,
+`/new`, `/resume`, `/reload` and `/restart`. The commit that stores a
+prompt also removes its draft, if the stored draft is the one that the
+prompt names. So after a crash a prompt is in the queue or in the field,
+and not in both. Text that the user typed after Enter stays.
+
+`localStorage` (`koa.drafts.<session id>`) is only the page's outbox: it
+holds what koa has not confirmed, and koa's answer removes it. It covers
+a move to a new host, a lost link and a view that Kido.app drops. It is
+no second source: with an empty outbox the page knows only koa's drafts.
+
+A save has an identity, the id of the page and the page's own count.
+Each edit names the save that it started from. When another page saved
+the draft in between, koa does not overwrite it and returns it
+(`others`). The page then joins the two texts, with a blank line between
+them, and saves again. When one text begins with the other, the longer
+one stays. A page whose answer was lost knows its own save by the
+identity, also after a load of the document, and then its text counts.
+There is no live push between two pages.
+
+The files of a draft stay in the directory of the uploads beside the
+root's session file, also for a subagent's draft. `/new` with files
+moves them to the directory of the new session. At its end koa deletes
+the uploads that no draft and no prompt names. A file that is gone
+leaves its draft with a notice.
+
+Limits: a crash or a closed pane can lose the last 300 ms of typing, or
+1 s when the user types without a pause. After "!" and "/" commands the
+page's next save removes the text, so a crash in that time can show it
+in the field again; it does not run again. An end of koa before the
+session is ready leaves the text only in the outbox. A draft over the
+request limit of 1 MiB stays in the outbox. The user's end of koa ends
+the subagents, so a draft for one of them has no view until something
+starts it again. When two pages write one draft at the same time, or
+merge its topic in that moment, a joined draft can hold a text twice; no
+text is lost. Before an end the page waits 0.6 s for the answer to an
+open send. When none comes, text typed after that Enter is stored in one
+draft with the sent text, and koa cannot know that a part of it was
+sent.
 
 The page holds the root's stream for the life of the document and,
 while it shows a subagent or a job, one stream of that view (`Stream`
@@ -1333,8 +1366,9 @@ for the session that the query names; a document with
 unchanged. A query anchor that is not loaded loads as a saved
 position does. The drafts and the positions of the other topics and
 sessions are not in the location (user decision): it is too small
-for them, and it is not private enough for a draft. A restore loses
-them; koa keeps no file of its own for them.
+for them, and it is not private enough for a draft. The drafts come
+from the session ("Drafts live in the session"). A restore loses the
+positions; koa keeps no file of its own for them.
 
 The location also names the status record of the shown view
 (`record=`) for Kido.app ("Kido.app and browser embedding"): the
@@ -2000,9 +2034,8 @@ ran, the page forgets the id. A page that did not see this sends the old
 id, and koa refuses it: "This prompt was taken out of the queue. Send it
 again." (`takenBack` in `koa/koa-submit.ts`). Without this the answer
 would be "started" and nothing would run. A prompt that ran has an entry,
-so it still counts as sent, also after an abort. A new koa
-process does not have the files of the draft, so there the text alone
-finds the id.
+so it still counts as sent, also after an abort. The id is stored with
+the draft, so a new koa process has it too.
 
 No empty room stands in the chat for a waiting message (user
 decision). A waiting row that leaves (the "×", a take-back, a
