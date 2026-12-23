@@ -142,6 +142,7 @@ export type LoadMcp = (plan: { agentDir: string; cwd: string; trusted: boolean; 
 export type MemoryHost = {
   durable: typeof import('@earendil-works/pi-durable'); models: ModelRuntime; sessionId: string; cwd: string;
   model(): Model<Api> | undefined; notify(message: string, level: 'info' | 'warning' | 'error'): void;
+  working(): boolean;                                   // Session.working: memory never compacts then, because compact() aborts a live run
   ledger: Store['ledger']; since: Store['since']; entries: Store['entries'];
   append: Session['append']; compact: Session['compact']; usage: Session['usage'];
 };
