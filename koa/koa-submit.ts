@@ -18,7 +18,9 @@ export async function submitPrompt({ session, view, input, topic, sent }: {
     }
   });
   try {
-    if (await session.submit(topic ? { ...input, line: storedLine(view.topics, topic) } : input) !== 'handled') return session.queued.some(({ id }) => id === input.id) ? 'queued' : 'started';
+    const result = await session.submit(topic ? { ...input, line: storedLine(view.topics, topic) } : input);
+    if (result === 'duplicate') stop();
+    if (result !== 'handled') return session.queued.some(({ id }) => id === input.id) ? 'queued' : 'started';
   } catch (error) { stop(); if (topic) await view.dropEmptyTopic(topic); throw error; }
   stop();
   if (topic) await view.dropEmptyTopic(topic);
