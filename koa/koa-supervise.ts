@@ -12,13 +12,12 @@ export type Answer = { type: 'running' } | { type: 'exists' } | { type: 'failed'
 export type ServerMessage = Answer | { type: 'ended'; end: RunEnd };
 
 // Its source text is the program of the supervisor process, so it uses only its parameters and globals.
-export function supervise(net: typeof netModule, fs: typeof fsModule, childProcess: typeof childProcessModule, socketPath: string, logLimit: number): void {
+export function supervise(net: typeof netModule, fs: typeof fsModule, childProcess: typeof childProcessModule, socketPath: string): void {
   type Stop = { type: 'none' } | { type: 'grace'; until: number; timer: NodeJS.Timeout } | { type: 'killed' };
   type Command = { dir: string; log: number; signal(signal: NodeJS.Signals): void; clients: Set<Socket>; stop: Stop; leader?: RunEnd; cut?: RunEnd; timeout?: NodeJS.Timeout };
   const commands = new Map<string, Command>();
   const clients = new Set<Socket>();
   let hostLives = true;
-  let logTimer: NodeJS.Timeout | undefined;
 
   const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
   const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -58,7 +57,6 @@ export function supervise(net: typeof netModule, fs: typeof fsModule, childProce
     commands.delete(command.dir);
     clearTimeout(command.timeout);
     if (command.stop.type === 'grace') clearTimeout(command.stop.timer);
-    if (commands.size === 0) { clearInterval(logTimer); logTimer = undefined; }
     fs.closeSync(command.log);
     const file = `${command.dir}/exit`;
     const message: ServerMessage = { type: 'ended', end: command.cut ?? end };
@@ -89,12 +87,6 @@ export function supervise(net: typeof netModule, fs: typeof fsModule, childProce
     if (command.stop.type !== 'none') return;
     command.cut = end;
     stop(command, 5000);
-  }
-
-  function checkLogs(): void {
-    for (const command of commands.values()) {
-      if (fs.fstatSync(command.log).size > logLimit) cut(command, { type: 'failed', message: 'its log passed the limit, so the command was stopped' });
-    }
   }
 
   function runLocal(command: Command, plan: StartMessage): ChildProcess {
@@ -152,7 +144,6 @@ export function supervise(net: typeof netModule, fs: typeof fsModule, childProce
     }
     const command: Command = { dir: plan.dir, log, signal() {}, clients: new Set(), stop: { type: 'none' } };
     commands.set(plan.dir, command);
-    logTimer ??= setInterval(checkLogs, 1000);
     try {
       const child = plan.runtime ? runInRuntime(command, plan, plan.runtime) : runLocal(command, plan);
       child.on('error', error => { if (child.pid === undefined) finish(command, { type: 'failed', message: error.message }); });

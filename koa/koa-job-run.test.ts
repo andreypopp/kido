@@ -9,7 +9,7 @@ import timers from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import type { Run, RunEnd } from './koa-contract.ts';
-import { attachRun, runDir, runner, startRun } from './koa-job-run.ts';
+import { attachRun, runDir, startRun } from './koa-job-run.ts';
 import { isRecord } from './text.ts';
 
 const env = { PATH: '/usr/bin:/bin' };
@@ -268,23 +268,20 @@ test('a background process of a command does not hold its end', async t => {
   await until('output of the background process', () => text(run) === 'now\nlate\n');
 });
 
-test('the timeout and the bound of the log stop a command', async t => {
+test('the timeout stops a command', async t => {
   const root = scratch(t);
   const gate = gateIn(root);
   const timed = await startRun({ ...sh(join(root, 'timed'), `exec cat ${gate}`), timeoutMs: 50 });
   assert.deepEqual(await timed.ended, { type: 'timeout' });
-  const loud = await runner(1000)(sh(join(root, 'loud'), `head -c 2000 /dev/zero; exec cat ${gate}`));
-  assert.deepEqual(await loud.ended, { type: 'failed', message: 'its log passed the limit, so the command was stopped' });
 });
 
 test('a dead supervisor makes its run lost, and the next start has a new one', async t => {
   const root = scratch(t);
-  const start = runner(2 ** 31);
-  const dead = await start(sh(join(root, 'dead'), 'kill -9 $PPID'));
+  const dead = await startRun(sh(join(root, 'dead'), 'kill -9 $PPID'));
   assert.deepEqual(await dead.ended, { type: 'lost' });
   assert.deepEqual(await (await attachRun(dead.dir))?.ended, { type: 'lost' });
   rmSync(readFileSync(join(dead.dir, 'socket'), 'utf8'));
-  assert.deepEqual(await (await start(sh(join(root, 'next'), `echo x >> ${root}/count`))).ended, { type: 'exit', code: 0 });
+  assert.deepEqual(await (await startRun(sh(join(root, 'next'), `echo x >> ${root}/count`))).ended, { type: 'exit', code: 0 });
   assert.equal(readFileSync(join(root, 'count'), 'utf8'), 'x\n');
 });
 

@@ -4047,8 +4047,8 @@ a small Node process, the supervisor.
   directory's name is the session id and the task id (`runDir`),
   because a task id is unique only in its session.
 - **The log** is the stdout and stderr of a host command: no pipe and no
-  copy. For a runtime the supervisor writes the decoded output. A
-  command whose log passes the limit is stopped.
+  copy. For a runtime the supervisor writes the decoded output. It has
+  no size limit, so each reader of a log reads it in ranges.
 - **Signals.** koa sends `stop` over the socket and never a pid. The
   supervisor signals only the group of its own child: `SIGTERM`, then
   `SIGKILL` at the end of the grace. After the leader has ended it
@@ -4057,7 +4057,7 @@ a small Node process, the supervisor.
   start again at a reload.
 - **The end** is the end of the process that koa started. A background
   process that it leaves goes on and holds nothing, and then has no
-  stop, timeout or log limit, as with `&` in a shell.
+  stop and no timeout, as with `&` in a shell.
 - **A supervisor that dies** makes its runs `lost`. Its host commands
   can go on and nobody can stop them; its runtime commands end with
   their stream.

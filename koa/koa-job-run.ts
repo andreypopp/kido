@@ -143,7 +143,7 @@ export const attachRun: AttachRun = async path => {
 };
 
 // Resolves when the supervisor listens. The pipe on its descriptor 3 stays open for the life of this process.
-function launch(logLimit: number, searchPath: string | undefined, onExit: () => void): Promise<string> {
+function launch(searchPath: string | undefined, onExit: () => void): Promise<string> {
   const uid = process.getuid?.();
   const home = `/tmp/koa-${uid}`;
   mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -163,33 +163,30 @@ function launch(logLimit: number, searchPath: string | undefined, onExit: () => 
     child.stdin?.end(`import net from 'node:net';
 import fs from 'node:fs';
 import childProcess from 'node:child_process';
-(${supervise})(net, fs, childProcess, ${JSON.stringify(path)}, ${logLimit});
+(${supervise})(net, fs, childProcess, ${JSON.stringify(path)});
 `);
   });
 }
 
-export function runner(logLimit: number): StartRun {
-  let supervisor: Promise<string> | undefined;
-  const drop = (ended: Promise<string>): void => { if (supervisor === ended) supervisor = undefined; };
-  return async plan => {
-    if (plan.argv.length === 0) throw new Error('the command is empty');
-    if (plan.runtime && (!/^[a-z0-9-]{1,32}$/.test(plan.runtime.name) || plan.runtime.name === 'host')) throw new Error('invalid runtime name');
-    const dir = resolve(plan.dir);
-    const cwd = plan.runtime ? plan.cwd : resolve(plan.cwd);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const found = await attachRun(dir);
-      if (found) return found;
-      const current = supervisor ??= (async () => launch(logLimit, plan.env.PATH, () => drop(current)))();
-      current.catch(() => drop(current));
-      const connection = await connect(await current, { ...plan, type: 'start', dir, cwd });
-      if (connection.answer.type === 'running') return runOf(dir, connection);
-      if (connection.answer.type === 'failed') throw new Error(connection.answer.message);
-      if (connection.answer.type === 'closed') drop(current);
-    }
+let supervisor: Promise<string> | undefined;
+const drop = (ended: Promise<string>): void => { if (supervisor === ended) supervisor = undefined; };
+
+export const startRun: StartRun = async plan => {
+  if (plan.argv.length === 0) throw new Error('the command is empty');
+  if (plan.runtime && (!/^[a-z0-9-]{1,32}$/.test(plan.runtime.name) || plan.runtime.name === 'host')) throw new Error('invalid runtime name');
+  const dir = resolve(plan.dir);
+  const cwd = plan.runtime ? plan.cwd : resolve(plan.cwd);
+  for (let attempt = 0; attempt < 2; attempt++) {
     const found = await attachRun(dir);
     if (found) return found;
-    throw new Error('the command supervisor ended before the command started');
-  };
-}
-
-export const startRun: StartRun = runner(2 * 1024 ** 3);
+    const current = supervisor ??= (async () => launch(plan.env.PATH, () => drop(current)))();
+    current.catch(() => drop(current));
+    const connection = await connect(await current, { ...plan, type: 'start', dir, cwd });
+    if (connection.answer.type === 'running') return runOf(dir, connection);
+    if (connection.answer.type === 'failed') throw new Error(connection.answer.message);
+    if (connection.answer.type === 'closed') drop(current);
+  }
+  const found = await attachRun(dir);
+  if (found) return found;
+  throw new Error('the command supervisor ended before the command started');
+};
