@@ -4132,36 +4132,76 @@ reasons to signal unverified pids.
 ## Host and runtime execution
 
 Runtime placement and the exec security boundary belong to
-[design-runtimes.md](design-runtimes.md#agents-in-a-runtime). The
-extension implements the harness side in `koa/koa-agent.ts` and
+[design-runtimes.md](design-runtimes.md#agents-in-a-runtime).
+`koa/koa-env.ts` implements the harness side over
 `koa/runtime-exec.ts`.
 
-A routed koa remains on the host. Its pi session, credentials,
-extensions, skills and prompt templates remain there. The routed-tool
-set in `koa/koa-agent.ts`, user shell commands and background jobs
-execute in the runtime. Other extension tools, MCP and codemode stay
-on the host; the runtime prompt names that boundary instead of
-pretending all tools moved.
+A routed koa remains on the host. Its session, credentials,
+extensions, skills and prompt templates remain there. Its file tools
+(`read`, `write`, `edit`, `grep`, `find`, `ls`), `bash`, the user's
+`!` commands and the background jobs run in the runtime. Other
+extension tools, MCP and codemode stay on the host; the runtime prompt
+names that boundary instead of pretending all tools moved.
 
-Routed tools preserve pi's tool contracts over runtime operations.
-Grep has its own implementation because pi's implementation otherwise
-starts the host's search program. Paths are argv values and writes
-use stdin. Execs do not inherit host credentials or the host
-operations' environment. The runtime's login environment and request
-policy decide the command environment.
+**One environment for each place.** durable's file tools take an
+`ExecutionEnv`. An agent on the host gets `createHostEnv()`, an agent
+in a runtime gets the env of `openEnv()`, and the tools are the same
+code in both places. A host command gets the environment of its own
+pane and never that of the process, because one koa process serves
+several panes. durable has no `grep`, `find` and `ls`, so `openEnv()`
+also gives these three as an extension. Its grep is koa's own, because
+pi's starts the host's search program.
 
-The runtime cwd comes from the longest host path mapping, then the
-runtime's configured directory, then a runtime probe. Absolute paths
-under a mapped host prefix translate; other absolute paths belong to
-the runtime. Relative paths resolve from the runtime cwd. The mapping
-must agree with the server's path rule.
+**A command has a supervisor.** `bash`, `!` commands and jobs do not
+use the env's `exec`. `shellRun()` gives the start of a command in its
+place, and `startRun` (`koa/koa-job-run.ts`) starts it in a supervisor
+process on the host, which holds ko's exec stream for a command in a
+runtime. The env's `exec` serves durable's own tools and short
+helpers.
 
-Runtime context loading begins at session start and reload. The first
-prompt and routed operation wait for it. The context keeps global
-host instructions and reads the runtime's directory instructions in
-pi's order. An exec can start a down runtime; a runtime information
-read does not. A missing runtime or a runtime configured for inside
-koa leaves the session available but refuses routed operations. A
+**Files.** Each file operation is one or more short execs of `sh`
+scripts that need only POSIX tools and `stat`, `mktemp`, `sync` and
+`realpath` or `readlink`. Paths are argv values, content goes over
+stdin, and an exec gets nothing of the host's environment.
+
+- A write sends the content to a temporary file in the runtime, checks
+  its size and then copies it over the target. Thus an abort during
+  the transfer leaves the old file whole, and links, the mode and a
+  bind mount stay as they are. A rename would be atomic but would
+  replace them. A kill during that last copy can cut the target.
+- Large content goes in stages, one exec for each, because `ko api
+  --stream` ends when too much stdin waits. A link that is lost
+  between two stages can leave the temporary file.
+- A small file is read whole in one exec, and the reader answers from
+  memory. A larger one is read by position, and each read checks that
+  the path still names the same file.
+- When the output of the env's `exec` must stay whole, it goes to a
+  file in the runtime, where the agent's tools can read it. The log of
+  a supervised command is on the host.
+- ko limits the size of an exec request. A longer command is refused
+  with a sentence, and a directory is listed in pages.
+- The env does not watch files.
+
+**Paths.** The runtime cwd comes from the longest host path mapping,
+then the runtime's configured directory, then a runtime probe.
+Absolute paths under a mapped host prefix translate; other absolute
+paths belong to the runtime. Relative paths resolve from the runtime
+cwd, and `~` is the runtime's home. The mapping must agree with the
+server's path rule. The tools give a resolved path back to the env, so
+a runtime path that would translate a second time is written with two
+leading slashes (`//h/x`), which the env takes as the runtime's own.
+A record of such paths instead would make the meaning of a path depend
+on the calls before it.
+
+**Context.** The read of the runtime's directory instructions begins
+when the env opens, and the first prompt waits for it. The context
+keeps the global host instructions and reads the runtime's directory
+instructions in pi's order. A read that fails with a known cwd is a
+warning; with an unknown cwd the next use tries again. An exec can
+start a down runtime; a runtime information read does not.
+
+A missing runtime or a runtime configured for inside koa leaves the
+session available but refuses each routed tool, `!` command and job. A
 failed runtime can retry on the next exec. Refusal never falls back
 to executing a command on the host.
 
