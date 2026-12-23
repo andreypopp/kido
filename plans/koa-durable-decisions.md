@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 04:01.
+Last change: 2026-12-23, 04:22.
 
 ## Your decisions
 
@@ -197,6 +197,8 @@ With a limit:
 Small print, for who writes extensions:
 
 - A tool that `prepareLoadout` hides keeps its line in the prompt.
+- `session_shutdown` has no `targetSessionFile` for a new session and for
+  a fork.
 - These give one notice each: aliases of a tool namespace,
   `structuredContent` without an `outputSchema`, a partial output that
   replaces earlier text, `ctx.ui.setTitle`, and text in
@@ -300,6 +302,39 @@ For decision 31: you decide about a project in pi, which asks when you
 start it there. koa reads the same answer. A subagent in another
 worktree of a trusted project is trusted as today.
 
+## Decided, but not built yet
+
+### 46. Work does not go on by itself in another place
+
+koa stores the runtime and the directory of each session. You can open a
+session with unfinished work in another runtime, or in another directory
+with an option that you typed. Then:
+
+- no stored command runs again, and no request goes to the model;
+- the turn ends as interrupted, and a notice names both places;
+- waiting prompts go back to the field;
+- the session goes on in the new place when you write.
+
+- **Why:** a command that was meant for a runtime must never run on your
+  Mac by itself.
+- **Else:** go on at once, as after each other start (decision 3).
+- **Against today:** today's koa never goes on by itself, so it needs no
+  such rule.
+- **To change later:** easy.
+
+### 47. A topic change does not rewrite old messages for the model
+
+Each message for the model has a line with its topic. This line stays as
+it was first sent. When you rename, merge or archive a topic, the model
+gets one short notice.
+
+- **Why:** today each such change makes Claude read up to the whole talk
+  again, which costs time and tokens.
+- **Else:** change the old lines, as today.
+- **What it means:** the model sees an old name in old messages and must
+  use the notice to connect the two.
+- **To change later:** easy.
+
 ## Decisions of the session package
 
 Taken by its manager, `durable-session`.
@@ -340,6 +375,7 @@ used any more.
 | 42. The jobs of an agent go on when ko restarts. Today koa stops them. When you close the pane they stop, as today ("Open" has the exception) | A restart of ko must not end work | Stop them | Easy |
 | 43. When a subagent's session cannot open and you stop it, the commands of its own subagents can still run. The notice says so | Only the file that cannot open has their names | Keep the names in a second place | Medium |
 | 44. When koa starts again during a command and the small process that watches it (decision 17) does not answer for 10 seconds, the command can still run without a row in the job list. The agent is told to check. You may not be able to stop it from koa | koa cannot know if the command still runs | Wait longer, or start it again, which can run it twice | Medium |
+| 45. `bash` that an extension switched off stays off after a `/reload`. Today a `/reload` switches it on again | A reload continues the work as it was | Switch it on, as today | Easy |
 
 More on 36:
 

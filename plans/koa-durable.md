@@ -475,7 +475,9 @@ the row wire, `koa/row-client.ts`, the page and the phone.
   with `fork: "initial"`, so a copy owns no children. A report's text
   is an entry. `koa.edge` stays an entry in the child: without it
   `no-git-writes` lets a git write pass with no error [V].
-- **Topic labels** use the `beforeRequest` hook. **Rules for the model**
+- **Topic labels** use the `beforeRequest` hook. A label stays as it was
+  first sent, and a rename, merge or archive gives one notice, so the
+  prompt cache stays (decision 47, in work). **Rules for the model**
   are durable sections, with no time or other changing value.
 - **Status, inbox, address and ko's protocol** do not change. The
   program reports `app=koa`, which gives the pane its status [I].
@@ -518,6 +520,12 @@ The parent gets one notice with the names of the children that
 continue. `spawn_agent` is `replay: "safe"`, and its ids are the same
 after an exit [V]. Durable gives up after
 the fourth exit in one answer [V]; the notice then says so.
+
+**In another place** (decision 46, in work): each session stores its
+runtime and directory. When a session with unfinished work opens in
+another one, no command and no model request starts. The turn ends as
+interrupted with a notice, waiting prompts go back to the field, and the
+session goes on when the user writes.
 
 **Commands and jobs.** Each koa host starts one small supervisor process
 for the commands of `bash` and `async_bash`. One for each command would
