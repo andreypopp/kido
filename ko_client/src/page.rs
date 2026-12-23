@@ -1084,6 +1084,7 @@ mod tests {
         for stage in [working, Stage::Answered] {
             let (stream, mut other) = UnixStream::pair().unwrap();
             stream.set_nonblocking(true).unwrap();
+            other.set_nonblocking(true).unwrap();
             let mut poll = Poll::new();
             let mut peer = Peer {
                 token: poll.watch(stream.as_fd(), Interest::Read),
@@ -1096,7 +1097,9 @@ mod tests {
             let later = |seconds| now + Duration::from_secs(seconds);
             assert!(peer.flush(now));
             assert!(peer.flush(later(4)));
-            io::Read::read_exact(&mut other, &mut [0; 4096]).unwrap();
+            // Linux frees send space only when a whole socket buffer is read.
+            let drained = io::Read::read_to_end(&mut other, &mut Vec::new());
+            assert_eq!(drained.unwrap_err().kind(), io::ErrorKind::WouldBlock);
             assert!(peer.flush(later(6)), "it took output");
             assert!(peer.flush(later(10)));
             assert!(!peer.flush(later(11)));

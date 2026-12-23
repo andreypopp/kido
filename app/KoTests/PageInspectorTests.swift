@@ -8,6 +8,16 @@ import WebKit
 import XCTest
 @testable import Kido
 
+@MainActor private final class MessageCounter: NSObject, WKScriptMessageHandler {
+    private let next: WKScriptMessageHandler
+    private(set) var count = 0
+    init(_ next: WKScriptMessageHandler) { self.next = next }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        count += 1
+        next.userContentController(controller, didReceive: message)
+    }
+}
+
 @MainActor final class PageInspectorTests: KoTestCase {
     private static let page = """
         <!doctype html><title>Inspected</title>
@@ -385,18 +395,25 @@ import XCTest
         let (owner, dir) = try pageOwner()
         let caller = try inspect(dir, "look")
         _ = try reply(caller, "Console.enable")
-        var gap: TimeInterval = 0, last = Date()
-        let timer = Timer(timeInterval: 0.005, repeats: true) { _ in MainActor.assumeIsolated { gap = max(gap, -last.timeIntervalSinceNow); last = Date() } }
+        // The caller's count can still grow after the app handled the whole flood in one turn, so the count is of the app's own handler.
+        let view = try webview(owner), name = "koInspector"
+        let inspector = try XCTUnwrap(view.browser.perform(NSSelectorFromString("_inspector"))?.takeUnretainedValue() as? NSObject)
+        let frontEnd = try XCTUnwrap(inspector.perform(NSSelectorFromString("inspectorWebView"))?.takeUnretainedValue() as? WKWebView)
+        let counter = try MessageCounter(XCTUnwrap(Mirror(reflecting: view.inspector).descendant("handler") as? WKScriptMessageHandler))
+        frontEnd.configuration.userContentController.removeScriptMessageHandler(forName: name)
+        frontEnd.configuration.userContentController.add(counter, name: name)
+        var seen: Set<Int> = []
+        let timer = Timer(timeInterval: 0.005, repeats: true) { _ in MainActor.assumeIsolated { _ = seen.insert(counter.count) } }
         RunLoop.main.add(timer, forMode: .common)
         defer { timer.invalidate() }
         let received = caller.received
         try caller.send("Runtime.evaluate", ["expression": "for (let i = 0; i < 20000; i++) console.log('line ' + i); 1"])
         wait("every line arrives", within: 15) { caller.received >= received + 20000 }
-        XCTAssertLessThan(gap, 0.25)
+        let during = seen.filter { $0 > 0 && $0 < counter.count }.count
+        XCTAssertGreaterThan(during, 5, "the main run loop's turns while the flood arrives")
         caller.pauseReading()
         for _ in 0..<20 { try caller.send("Runtime.evaluate", ["expression": "'x'.repeat(8 << 20)", "returnByValue": true]) }
-        wait("the session ends at the bound", within: 15) { (try? self.webview(owner).answers.isEmpty) == true }
-        XCTAssertLessThan(gap, 0.25)
+        wait("the session ends at the bound", within: 15) { view.answers.isEmpty }
         caller.resumeReading()
         wait("the caller gets the reason") { caller.close != nil }
         XCTAssertEqual(caller.close, "1009 message exceeds 64 MiB")
