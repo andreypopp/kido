@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Floats with no top strip</title>
+<link rel="stylesheet" href="strip.css">
+<header><b>Floats with no top strip</b><label><input type="checkbox" id="dk"> Dark</label><span class="dim">The user chose B (the Move button) on 2026-12-23; A and C are a record. Rules: ../NOTES.md, section G.</span></header>
+<div id="root"></div>
+<script src="strip.js"></script>
+<script>
+const root = document.getElementById('root'), dk = document.getElementById('dk');
+const only = new URLSearchParams(location.search).get('only');
+const sec = n => !only || only.split(',').includes(n);
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+function section(title, text) { const s = el('section'); s.append(el('h2', '', title)); for (const t of [].concat(text || [])) s.append(el('p', '', t)); root.append(s); return s; }
+function row(s, ...cells) { const r = el('div', 'row'); r.append(...cells); s.append(r); }
+function draw() {
+  const th = dk.checked ? 'dark' : 'light';
+  document.body.className = th; root.innerHTML = '';
+  if (sec('today')) {
+    const s = section('Today: 22 pt of paper over the content', 'The strip is the only handle that moves a float. It has no cells and no page under it. With a page, the edge line stops where the page begins.');
+    row(s, cell(th, todayT(false), 'A terminal float, at rest.'), cell(th, todayT(true), 'The pointer on the strip: the pill, the open hand; the corner mark shows on any hover.'));
+    row(s, cell(th, todayK(th, false), 'A koa float, at rest. The page begins 22 pt under the edge, and the edge line ends there.'));
+    s.append(el('h3', '', 'From the app (visual snapshots)'));
+    row(s, real(`img/today-rest-${th}.png`, 320, 'runtime.' + th + '-float-chrome-rest'), real(`img/today-band-${th}.png`, 320, 'runtime.' + th + '-float-handles-band'), real(`img/today-paused-${th}.png`, 430, 'paused.5-float-' + th + ': a page float'));
+  }
+  if (sec('rest')) {
+    const s = section('No strip, at rest (the same for every alternative)', ['A terminal\'s grid has its normal margin on all four sides (8 pt at this font size, the margin of every pane), so the first row is as far from the top edge as the last row is from the bottom edge. A page begins at the edge. The edge line and the round corners are over the content on all sides.', 'The float keeps its size in cells. Its top edge stays where it is on the screen, and it is 14 pt lower: the 22 pt strip goes, the 8 pt margin comes.']);
+    row(s, cell(th, todayT(false), 'Today.'), cell(th, newT(), 'No strip. 46 x 12 cells, as today; 14 pt lower.'));
+    row(s, cell(th, todayK(th, false), 'Today.'));
+    row(s, cell(th, newK(th), 'No strip. The page\'s 40 pt head is at the top edge, and the edge line is over the page on all sides. The float is 14 pt lower, and the page 8 pt higher.'));
+    row(s, cell(th, kodiff(th), 'A kodiff page under the round corners (a capture of the page).'));
+  }
+  if (sec('move')) {
+    const s = section('How the float moves: three alternatives', 'At rest all three look the same. These are the hover states. The corner mark at the bottom right shows on any hover of the float; its two lines go from the lower left to the upper right, as the system\'s resize mark (the app draws them the other way today, which is a fault).');
+    s.append(el('h3', '', 'A. The top edge is the handle (not chosen)'));
+    s.append(el('p', '', 'A band on the top edge, the full width between the corners: 8 pt outside the edge and 8 pt inside. In a terminal the 8 pt inside are the grid\'s margin, so no cell loses a click. In a page they are the first 8 pt of the page. The pill shows while the pointer is anywhere over the float, as the corner mark does, so it shows where the handle is; the open hand shows on the band. The top edge then does not resize; the two top corners do.'));
+    row(s, cell(th, newT(pill(2) + mark + at(ARROW, 250, 90)), 'The pointer anywhere over the float: the pill and the corner mark.'), cell(th, newT(pill(2) + mark + at(HAND, T.w / 2 + 30, -6)), 'The pointer on the band: the open hand. The pill is in the margin, over no cell.'));
+    row(s, cell(th, newK(th, pill(2) + mark + at(HAND, K.w / 2 + 30, -6)), 'The same on a koa float. The pill is over the top 6 pt of the page\'s head.'));
+    s.append(el('h3', '', 'B. A Move button in the hover toolbar (the user\'s choice)'));
+    s.append(el('p', '', 'The toolbar gets the grip of a tiled pane\'s toolbar as its first button: Move, Dock, Close. (You removed this grip from a float on 2026-11-21; B brings it back.) A drag that starts on it moves the float. Nothing is on the top edge, which resizes as the other edges do. The toolbar shows only when the pointer is near the top right corner, as today.'));
+    row(s, cell(th, newT(toolbar(8, true, 'grip') + mark + at(HAND, T.w - 8 - 93 + 12, 22)), 'The toolbar is over the first rows while it shows.'));
+    row(s, cell(th, newK(th, toolbar(8, true, 'grip') + mark + at(HAND, K.w - 8 - 93 + 12, 22)), 'On a koa float the toolbar is over the right end of the page\'s head.'));
+    s.append(el('h3', '', 'C. The page\'s head is the handle (not chosen)'));
+    s.append(el('p', '', 'A drag that starts on an empty part of koa\'s head moves the float, as a title bar does. The page must tell the app where its head has no control. A terminal has no head, and kodiff\'s first row is a file\'s head with controls, so they use A\'s band.'));
+    row(s, cell(th, newK(th, mark + at(HAND, 420, 12)), 'The open hand over the empty part of the head. Nothing is drawn.'));
+  }
+  if (sec('parts')) {
+    const s = section('What was in the strip (drawn with B, the user\'s choice)', 'Everything that stood on the strip or was measured from it. The pill goes with the strip: it was the band\'s mark.');
+    row(s, cell(th, newT('', 3), '<b>The runtime stripe</b>: 3 pt at the top edge, under the round corners. In a terminal it is in the margin, and the grid does not move.'),
+           cell(th, newT(toolbar(8, true) + mark + at(ARROW, T.w - 60, 30), 3), 'The toolbar is over the stripe\'s row, 8 pt under the top edge.'));
+    row(s, cell(th, newK(th, '', '', 3), 'A page begins under the stripe, as in a tiled runtime pane.'));
+    row(s, cell(th, newT(toolbar(8, true) + mark + at(ARROW, T.w - 60, 30)), '<b>The toolbar</b>: Move, Dock, Close; 93 pt wide, 8 pt under the top edge, as on a tiled pane (the same place as today).'),
+           cell(th, newT(find(8) + toolbar(48, true) + mark), '<b>Find</b>: at a tiled pane\'s place, 8 pt under the top edge (was 30 pt); the toolbar under it, as on a tiled pane.'));
+    row(s, cell(th, newK(th, paused(8), '<i class="wash"></i>'), '<b>A paused page</b>: one wash over the whole float, the capsule 8 pt under the top edge (was 30 pt), as in a tiled pane.'));
+    row(s, cell(th, zones(), '<b>The zones</b>: <i class="key rs"></i>resize. The four corners and the four edges resize; the top edge is as the other edges. No zone moves the float; only the Move button does.'));
+  }
+}
+dk.checked = location.hash === '#dark'; dk.onchange = draw; draw();
+</script>

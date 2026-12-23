@@ -677,3 +677,137 @@ the Option drag, and the sidebar without the float's row.
   pane in that window at the old screen origin, a child too; Dock
   Pane on a child float whose parent is in another window docks it
   beside that window's last-focused tiled pane.
+
+## G · No top strip (2026-12-23; the user decided the strip's end and the Move button; the details are the designer's)
+
+The user: "I think floats are separate topic but what I want is to
+remove the top strip completely". The top strip is the 22 pt of
+padding over the content (`PaneLayout.floatTop`, section F, "No
+grip; a taller top padding"). This section replaces that decision.
+"Completely" is decided: no thinner strip, and no strip that comes
+back and moves the content. Nothing here is built.
+
+The drawings are in `no-strip/`: `index.html` (a Dark box; `#dark`;
+`?only=today|rest|move|parts`), `shots/` (each section, light and
+dark; `render.sh` makes them). The koa and kodiff pages and the
+row "From the app" are captures; the float's chrome is drawn to the
+app's numbers.
+
+**At rest** (the same for every alternative):
+
+- A terminal's grid has the grid's own margin on all four sides
+  (`PaneLayout.before` and `after`: 8 pt over and under the rows at
+  the default font, 4 pt at the sides). So the first row is as far
+  from the top edge as the last row is from the bottom edge, and no
+  cell is under a round corner (the 10 pt corner ends 2 pt under
+  the edge at the first column).
+- A page begins at the float's top edge and fills the float.
+- The edge line and the round corners are over the content on all
+  four sides. The line is drawn over the page, not under it; this
+  is the fix of the fault that the line stops where a page begins.
+  The cause (the top-level session, 2026-12-23): the line is the
+  border of the float's backing box, the lowest view, and the page
+  is a view over it that fills the full width. So the edge needs
+  its own layer over the content.
+- The float keeps its size in cells. Its top edge stays where it is
+  on the screen, and the float is 14 pt lower at the default font
+  (22 pt go, the 8 pt margin comes). A page is 8 pt higher inside.
+
+**How the float moves: the user chose B** (2026-12-23: "let's do
+B"), against the designer's recommendation of A. The rule:
+
+- The float's hover toolbar gets the tiled toolbar's grip as its
+  first button: Move, Dock, separator, Close, at the tiled
+  toolbar's spacing (Move at x 3, Dock at x 29, the separator at
+  x 59, Close at x 64), 93 x 32 pt, at (paneWidth - 8 - 93, 8).
+  This replaces "no grip" of section F.
+- A press on Move that becomes a drag moves the float, with
+  section F's rules for the move: it commits once, on the drop;
+  Escape cancels; Option over a tiled pane of the float's own
+  window docks. The button takes the first click, so a float that
+  is not key moves with no click before. The cursor is the open
+  hand over the button and the closed hand during the drag. The
+  tooltip: "Move pane".
+- No zone of the float moves it. The top edge resizes as the three
+  other edges (the 8 pt band, 4 in and 4 out), and the pill goes
+  with the strip.
+- A click in the grid's top margin does what a click in the other
+  margins does.
+- **The Move button stays on the screen.** Today a float can go
+  past a screen edge until 60 pt of its width or its strip is left
+  (`FloatWindow.reachable`). The Move button is 72 to 98 pt from
+  the float's right edge and 11 to 37 pt under its top edge, and it
+  is the only handle. So the clamp keeps it on the screen with 8 pt
+  around it: the float's right edge passes the screen's right edge
+  by at most 64 pt, at least 106 pt of the float's right part stay
+  right of the screen's left edge, the top edge is not over the
+  screen's top, and at least 45 pt of the float stay over the
+  screen's bottom. A float can then not be put mostly past the
+  right edge, as it can today.
+
+**The corner mark's direction** (the user, 2026-12-23: "make sure
+the resize handle is fixed ... it's oriented wrong"). The two lines
+of the bottom-right mark go from the lower left to the upper right,
+as the system's resize mark: the long one from (x - 8, y) to
+(x, y - 8) and the short one from (x - 4, y) to (x, y - 4), where
+(x, y) is the point 3 pt inside the corner and y grows downward.
+The app draws them from the upper left to the lower right
+(`FloatHandles.layout`, app/App/FloatWindow.swift): a fault.
+Section C did not give the direction.
+
+**The three alternatives, as a record.** At rest they look the
+same.
+
+- **A. The top edge is the handle (the designer's recommendation).**
+  A band on the top edge, between the two corner zones: 8 pt
+  outside the edge (the whole shadow margin of the float's window)
+  and the grid's top margin inside (8 pt at the default font); for
+  a page, 8 pt inside. The open hand shows on the band, the closed
+  hand during the drag. The pill (36 x 4 pt, as today) is 2 pt
+  under the top edge and shows while the pointer is anywhere over
+  the float, as the corner mark does: it shows a first-time user
+  where the handle is, and it is over no cell. Option docks during
+  the drag, as today. Costs: the top edge does not resize (the two
+  top corners and the three other edges do); a page loses the
+  clicks in its first 8 pt (koa's head has nothing there; the top
+  of kodiff's first file head has).
+- **B. A Move button in the hover toolbar.** The grip of the tiled
+  toolbar comes back as the first button: Move, Dock, separator,
+  Close (93 pt wide). Nothing is on the top edge, which resizes as
+  the other edges. Costs: the user removed this grip from a float
+  on 2026-11-21 (section F); the handle is found only by a hover
+  near the top right corner; the toolbar is over the first rows or
+  the page's head while it shows.
+- **C. The page's head is the handle.** A drag that starts on an
+  empty part of koa's head moves the float, as a title bar does.
+  Costs: the page must tell the app which part of its head has no
+  control (a new contract between a page and the app); a terminal
+  has no head and kodiff's first row is a file's head, so they need
+  A or B in addition. It can be added to A later.
+- Not drawn, rejected: a band only outside the edge (8 pt in the
+  shadow, with nothing to see); a drag with a modifier key as the
+  only way (a first-time user cannot find it, Option docks, and
+  Command opens links in a terminal).
+
+**What was in the strip** (section `parts`):
+
+- The runtime stripe: 3 pt at the top edge, under the round
+  corners. In a terminal it is in the margin, and the grid does not
+  move. A page begins under it, as in a tiled runtime pane.
+- The hover toolbar: 8 pt under the top edge, as on a tiled pane
+  (the same place as today, where its upper half was on the strip).
+- Find, the COPY and history pills, the runtime pill: the tiled
+  pane's places, measured from the float's top edge (find 8 pt
+  under it; it was 30 pt). The toolbar goes under find as on a
+  tiled pane.
+- A paused page: one wash over the whole float; the capsule 8 pt
+  under the top edge (it was 30 pt), as in a tiled pane.
+- The resize zones: the four corners and the four edges, as
+  today. The move band goes.
+- `--ko-inset-top` stays 0 in a float.
+
+**Not decided, for the build:**
+
+- The float's place on the screen when the strip goes: the top
+  edge stays, and the tests that pin a float's frame change by
+  22 pt less the margin.
