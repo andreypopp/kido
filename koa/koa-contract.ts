@@ -82,7 +82,7 @@ export type Session = {
   readonly store: Store; readonly harness: Harness; readonly models: ModelRuntime;
   readonly working: boolean; readonly queued: readonly Input[]; readonly model: Model<Api> | undefined; readonly thinking: string; readonly levels: string[];
   readonly commands: readonly Command[]; readonly prompts: readonly { name: string; description?: string }[]; readonly skills: readonly { name: string; description?: string }[];
-  submit(input: Input): Promise<'accepted' | 'duplicate'>;   // compacts first when the session was idle for long
+  submit(input: Input): Promise<'accepted' | 'duplicate' | 'handled'>;   // compacts first when the session was idle for long; handled: a plugin took it, no entry comes
   withdraw(ids: readonly string[]): Promise<Input[]>;   // those that were still in the queue
   commit(edits: readonly Edit[]): Promise<number[]>;    // one commit, one IndexChange
   append(customType: string, data: JsonValue, model?: string, display?: boolean): Promise<number>;   // model: also text for the model, starts no run; display false: koa does not show it
