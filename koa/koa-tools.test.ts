@@ -1,0 +1,203 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { AssistantMessage, Message, Model, SystemMessage, ToolCall } from '@earendil-works/pi-ai';
+import { createProvider } from '@earendil-works/pi-ai/models';
+import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript';
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
+import { CodemodeSandbox } from '@earendil-works/pi-codemode';
+import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { createRegistry, defineExtension, Harness, MemoryStorage, type Extension } from '@earendil-works/pi-durable';
+import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
+import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
+import { imageInfo } from './koa-image.ts';
+import { agentTools, codemodeInstaller, promptExtension, type PromptedTool } from './koa-tools.ts';
+import { contentText } from './text.ts';
+
+type Settings = Parameters<typeof SettingsManager.inMemory>[0];
+type Call = { name: string; arguments: ToolCall['arguments'] };
+const ctx = BACKGROUND_CONTEXT;
+const images = await createNodePhotonImages({ worker: false });
+const bash = { name: 'bash', description: 'Run a command', parameters: { type: 'object' as const, properties: { command: { type: 'string' } } }, promptSnippet: 'Execute\n bash commands', promptGuidelines: ['Never sleep.', 'Rule of a tool.'] };
+const extra = { name: 'extra', description: 'More', parameters: { type: 'object' as const, properties: {} }, promptSnippet: 'Do more', promptGuidelines: ['Rule of a tool.', 'Use extra.'] };
+const prompt = { guidelines: ['Never sleep.', 'Rule of koa.'], sections: { runtime: 'The runtime is a fake.' } };
+
+function scripted(calls: Call[]) {
+  const requests: Message[][] = [];
+  const stream = (model: Model<string>, { messages }: { messages: Message[] }) => {
+    const out = createAssistantMessageEventStream(), call = calls[requests.length];
+    requests.push(structuredClone(messages));
+    const message: AssistantMessage = {
+      role: 'assistant', api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), stopReason: call ? 'toolUse' : 'stop',
+      content: call ? [{ type: 'toolCall', id: `call-${requests.length}`, ...call }] : [{ type: 'text', text: 'Done' }],
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
+    out.push({ type: 'start', partial: message }); out.push({ type: 'done', reason: call ? 'toolUse' : 'stop', message }); out.end();
+    return out;
+  };
+  const model = (id: string, name: string) => ({ id, name, api: 'script', provider: 'script', baseUrl: 'http://localhost:0', reasoning: false, input: ['text' as const, 'image' as const], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200_000, maxTokens: 1000 });
+  return { requests, provider: createProvider({
+    id: 'script', auth: { apiKey: { name: 'script', resolve: async () => ({ auth: { apiKey: 'none' } }) } }, api: { stream, streamSimple: stream }, models: [model('one', 'Model One'), model('two', 'two')],
+  }) };
+}
+
+async function place(t: TestContext, files: Record<string, string | Buffer> = {}) {
+  const dir = await realpath(await mkdtemp('/tmp/koa-tools-')), agentDir = join(dir, 'agent'), cwd = join(dir, 'work');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await Promise.all([mkdir(agentDir), mkdir(cwd)]);
+  for (const [path, content] of Object.entries(files)) { await mkdir(dirname(join(dir, path)), { recursive: true }); await writeFile(join(dir, path), content); }
+  return { agentDir, cwd };
+}
+type Place = Awaited<ReturnType<typeof place>>;
+
+async function start({ agentDir, cwd }: Place, settings: Settings, calls: Call[]) {
+  const { requests, provider } = scripted(calls), models = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: join(agentDir, 'models.json') });
+  models.registerNativeProvider(provider);
+  const settingsManager = SettingsManager.inMemory(settings);
+  const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, extensionFactories: [createCodemodeExtension(), pi => {
+    for (const tool of [bash, extra]) pi.registerTool({ ...tool, label: tool.name, execute: async () => ({ content: [], details: undefined }) });
+    pi.on('before_agent_start', ({ systemPromptOptions }) => { systemPromptOptions.promptGuidelines.push(...prompt.guidelines); Object.assign(systemPromptOptions.sections, prompt.sections); });
+  }] });
+  await loader.reload();
+  return { requests, models, settingsManager, loader };
+}
+
+async function onPi(t: TestContext, at: Place, settings: Settings, calls: Call[] = []) {
+  const { requests, models, settingsManager, loader } = await start(at, settings, calls);
+  const { session } = await createAgentSession({ ...at, model: models.getModel('script', 'one'), modelRuntime: models, sessionManager: SessionManager.inMemory(at.cwd), settingsManager, resourceLoader: loader });
+  t.after(() => session.dispose());
+  await session.bindExtensions({ mode: 'rpc' });
+  await session.prompt('Go');
+  return requests;
+}
+
+async function onDurable(t: TestContext, at: Place, settings: Settings, calls: Call[] = [], { routed, codemode, models: names = ['one'] }: { routed?: Extension[]; codemode?: boolean | 'late'; models?: string[] } = {}) {
+  const { requests, models, settingsManager, loader } = await start(at, settings, calls), registry = createRegistry(), sandbox = new CodemodeSandbox(), reports: unknown[] = [];
+  const append = loader.getAppendSystemPrompt().join('\n\n'), system = loader.getSystemPrompt();
+  const { install, offer } = await codemodeInstaller({ registry, settings: settingsManager, sandbox });
+  install(await promptExtension({ ...at, settings: settingsManager, prompt, models, context: { files: loader.getAgentsFiles().agentsFiles, skills: loader.getSkills().skills, append, ...(system ? { system } : {}) } }));
+  const tools: PromptedTool[] = [bash, extra].map(tool => ({ ...tool, execute: async () => ({}) }));
+  for (const extension of [...agentTools({ cwd: at.cwd, settings: settingsManager, images, routed }), defineExtension({ name: 'test', tools })]) install(extension);
+  offer(codemode === true);
+  const harness = await Harness.open(new MemoryStorage(), { models, registry, env: () => new NodeExecutionEnv({ cwd: at.cwd }), onReport: ({ error }) => reports.push(error) }, ctx);
+  t.after(async () => { await harness.close(ctx); assert.deepEqual(reports, []); });
+  const root = await harness.root(ctx);
+  for (const [at, modelId] of names.entries()) {
+    if (at && codemode === 'late') { offer(true); install(defineExtension({ name: 'test', tools: [...tools, { ...tools[1], name: 'later' }] })); }
+    await root.configure({ model: { provider: 'script', modelId } }, ctx);
+    await (await root.submit({ type: 'input', content: 'Go' }, ctx)).wait(ctx);
+  }
+  return requests;
+}
+
+const systems = (messages: Message[] | undefined): SystemMessage[] => (messages ?? []).filter(message => message.role === 'system');
+const sections = (messages: Message[] | undefined) => systems(messages).flatMap(message => Object.entries(message.sections ?? {}));
+const offered = (messages: Message[] | undefined) => systems(messages).flatMap(message => message.toolsAdded ?? []);
+const results = (messages: Message[] | undefined) => (messages ?? []).filter(message => message.role === 'toolResult');
+
+const FILES = {
+  'agent/AGENTS.md': 'Global rules', 'work/AGENTS.md': 'Rules of the project',
+  'agent/skills/dive/SKILL.md': '---\nname: dive\ndescription: Dive deep\n---\nHold your breath.',
+};
+
+for (const [name, files, settings] of [
+  ['the default tools', FILES, {}],
+  ['SYSTEM.md and APPEND_SYSTEM.md', { ...FILES, 'agent/SYSTEM.md': 'You are a fish.', 'agent/APPEND_SYSTEM.md': 'Swim.' }, {}],
+  ['other default tools', FILES, { defaultTools: ['+ls', '+grep', '+find', '-write', '-read'] }],
+] satisfies [string, Record<string, string>, Settings][]) test(`the prompt and the tools are those of pi: ${name}`, async t => {
+  const at = await place(t, files), [pi] = await onPi(t, at, settings), [durable] = await onDurable(t, at, settings);
+  assert.ok(sections(pi).some(([key]) => key === 'skills'));
+  assert.deepEqual(sections(durable), sections(pi));
+  const shape = (messages: Message[] | undefined) => offered(messages).map(({ name, description }) => ({ name, description })).toSorted((a, b) => a.name.localeCompare(b.name));
+  assert.deepEqual(shape(durable), shape(pi));
+});
+
+for (const [name, defaultTools] of [['read', ['+codemode', '+ls']], ['no reader', ['+codemode', '-read', '-bash']]] satisfies [string, string[]][]) test(`codemode.mode "only" gives the prompt and the tools of pi: ${name}`, async t => {
+  const at = await place(t, FILES), settings = { defaultTools, codemode: { mode: 'only' as const } };
+  const script = [{ name: 'codemode', arguments: { code: 'return await tools.write({ path: "a.txt", content: "a" })' } }];
+  const pi = await onPi(t, at, settings, script), durable = await onDurable(t, at, settings, script);
+  const others = (messages: Message[] | undefined) => sections(messages).filter(([key]) => key !== 'codemode');
+  assert.deepEqual(others(durable[0]), others(pi[0]));
+  assert.deepEqual([offered(durable[0]), offered(pi[0])].map(tools => tools.map(({ name }) => name)), [['codemode'], ['codemode']]);
+  // read resolves to an image without a note in durable.
+  const listed = (messages: Message[] | undefined) => (sections(messages).find(([key]) => key === 'codemode')?.[1] ?? '').replace(/<\/?codemode>/g, '').split(/^(?=### )/m).map(part => part.replace(/; note: string|; "?note"?: string/, '').trim()).filter(Boolean).toSorted();
+  assert.deepEqual(listed(durable[0]), listed(pi[0]));
+  for (const requests of [pi, durable]) assert.match(contentText(results(requests[1])[0]?.content ?? '', '\n'), /Successfully wrote to a\.txt/);
+});
+
+test('codemode comes when a server needs it, and in the mode "only" it takes the other tools from the model', async t => {
+  const at = await place(t), names = (tools: { name: string }[]) => tools.map(({ name }) => name).toSorted().join();
+  for (const [mode, declared] of [['on', 'bash,codemode,edit,extra,later,read,write'], ['only', 'codemode']] as const) {
+    const requests = await onDurable(t, at, { codemode: { mode } }, [], { codemode: 'late', models: ['one', 'one'] });
+    assert.equal(names(getCurrentTools(requests[0] ?? [])), 'bash,edit,extra,read,write');
+    assert.equal(names(getCurrentTools(requests[1] ?? [])), declared);
+    assert.equal(/### `later`\nMore\n\n- Rule of a tool\.\n- Use extra\./.test(sections(requests[1]).findLast(([key]) => key === 'codemode')?.[1] ?? ''), mode === 'only');
+  }
+});
+
+test('another model changes only the model section', async t => {
+  const requests = await onDurable(t, await place(t, FILES), {}, [], { models: ['one', 'two'] });
+  assert.deepEqual(systems(requests[1]).slice(systems(requests[0]).length).map(({ sections, toolsAdded }) => ({ sections, toolsAdded })), [
+    { sections: { model: '<model>\nYou are powered by the model two (provider: script).\n</model>' }, toolsAdded: undefined },
+  ]);
+});
+
+test('the results of the tools are those of pi', async t => {
+  const files = { 'work/a.txt': 'one\ntwo\nthree\n', 'work/long.txt': 'line\n'.repeat(3000) }, settings = { defaultTools: ['+ls', '+grep', '+find'] };
+  const calls: Call[] = [
+    { name: 'read', arguments: { path: 'a.txt' } }, { name: 'read', arguments: { path: 'long.txt' } }, { name: 'edit', arguments: { path: 'a.txt', edits: [{ oldText: 'two', newText: 'zwei' }] } },
+    { name: 'write', arguments: { path: 'new/b.txt', content: 'b' } }, { name: 'ls', arguments: {} }, { name: 'ls', arguments: { path: 'none' } },
+    // Without rg and fd both sides give the same error.
+    { name: 'grep', arguments: { pattern: 'zwei' } }, { name: 'find', arguments: { pattern: '*.txt' } },
+  ];
+  const read = async (run: typeof onPi | typeof onDurable) => {
+    const at = await place(t, files);
+    return results((await run(t, at, settings, calls)).at(-1)).map(({ toolName, content, details, isError }) => ({
+      toolName, isError, details, text: contentText(content, '\n').replaceAll(at.cwd, 'CWD').replace(/\n*<harness>\n\[\w+\] ([^]*)\n<\/harness>$/, '\n$1').replace(/\n+\[?(Showing lines [^\]]*?)\]?$/, '\n$1').trim(),
+    }));
+  };
+  // pi keeps the cut text a second time in details.truncation.content, and gives an error empty details.
+  const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (key, value) => key === 'content' || key === 'details' && !Object.keys(value ?? {}).length ? undefined : value));
+  const pi = await read(onPi);
+  assert.equal(pi.length, calls.length);
+  assert.deepEqual(plain(await read(onDurable)), plain(pi));
+});
+
+function png(width: number): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length); body.copy(out, 4); out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const header = Buffer.from([0, 0, 0, 0, 0, 0, 0, 1, 8, 0, 0, 0, 0]);
+  header.writeUInt32BE(width);
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.alloc(width + 1))), chunk('IEND', Buffer.alloc(0))]);
+}
+
+for (const [name, images, width] of [['resized', {}, 2000], ['whole', { autoResize: false }, 3000], ['blocked', { blockImages: true }, undefined]] satisfies [string, NonNullable<Settings>['images'], number | undefined][])
+  test(`an image of read is ${name}`, async t => {
+    const requests = await onDurable(t, await place(t, { 'work/a.png': png(3000) }), { images }, [{ name: 'read', arguments: { path: 'a.png' } }]);
+    const [result] = results(requests[1]), image = result?.content.find(block => block.type === 'image');
+    assert.equal(image && imageInfo(Buffer.from(image.data, 'base64'))?.width, width);
+    assert.equal(contentText(result?.content ?? '', '\n').includes('Image reading is disabled.'), width === undefined);
+  });
+
+test('scripts reach the offered tools, and codemode is offered only for MCP servers or by the settings', async t => {
+  const script = [{ name: 'codemode', arguments: { code: 'return ALL_TOOLS.map(tool => tool.name).sort().join()' } }], at = await place(t);
+  assert.ok(!offered((await onDurable(t, at, {}))[0]).some(({ name }) => name === 'codemode'));
+  for (const [settings, codemode] of [[{}, true], [{ defaultTools: ['+codemode'] }, false]] as const) {
+    const requests = await onDurable(t, at, { ...settings, defaultTools: 'defaultTools' in settings ? [...settings.defaultTools] : undefined }, script, { codemode });
+    assert.match(contentText(results(requests[1])[0]?.content ?? '', '\n'), /bash,edit,extra,read,write/);
+    assert.match(sections(requests[0]).find(([key]) => key === 'tools')?.[1] ?? '', /- codemode: Run JavaScript/);
+  }
+});
+
+test('a runtime brings its own search tools, offered as on the host', async t => {
+  const routed = [defineExtension({ name: 'koa.runtime', tools: ['grep', 'ls'].map(name => ({ name, description: `Remote ${name}`, parameters: { type: 'object' }, execute: async () => ({}) })) })];
+  const [request] = await onDurable(t, await place(t), { defaultTools: ['+ls', '+find'] }, [], { routed });
+  assert.deepEqual(offered(request).flatMap(({ name, description }) => ['grep', 'find', 'ls'].includes(name) ? [description] : []), ['Remote ls']);
+  assert.match(sections(request).find(([key]) => key === 'tools')?.[1] ?? '', /- ls: List directory contents/);
+});
