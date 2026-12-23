@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::values::{Payload, ranged};
 
-const MENU_OWNED: [&str; 54] = [
+const MENU_OWNED: [&str; 57] = [
     "super+1",
     "super+2",
     "super+3",
@@ -42,6 +42,9 @@ const MENU_OWNED: [&str; 54] = [
     "super+alt+w",
     "super+shift+enter",
     "super+alt+f",
+    "super+alt+v",
+    "super+alt+m",
+    "super+alt+.",
     "super+alt+left",
     "super+alt+up",
     "super+alt+right",

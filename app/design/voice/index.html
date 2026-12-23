@@ -1,0 +1,104 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice chat: the card at the top right</title>
+<link rel="stylesheet" href="voice.css">
+<header><b>Voice chat: the card at the top right</b><label><input type="checkbox" id="dk"> Dark</label><span class="dim">The card: approved by the user. Dictation: a proposal, not approved. Rules: NOTES.md beside this file.</span></header>
+<main id="root"></main>
+<script src="voice.js"></script>
+<script>
+const DIRS = [
+  ['A', 'A. One bar over the screen', 'A capsule of Kido\'s family floats over every app, at one place (here: the top centre of the screen) and one size. The user moves it; it stays where it was put. It names the target in words.'],
+  ['B', 'B. The menu bar, and a mark on the pane', 'The time stands in the macOS menu bar; a click opens the rest. The pane that listens has a small level mark, so the place says the target.'],
+  ['C', 'C. On the pane that listens', 'The bar sits on the pane that takes the words, at the place of the paused mark, so it needs no target text. While another app is in front, it floats at the top right of the screen and names the target.'],
+];
+const only = new URLSearchParams(location.search).get('only');
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
+function fit(inner, natural) {
+  const w = el('div', 'fit'); w.append(inner); w.dataset.natural = natural; return w;
+}
+function refit() {
+  for (const f of document.querySelectorAll('.fit')) f.firstChild.style.zoom = Math.min(1, (document.documentElement.clientWidth - 36) / f.dataset.natural);
+}
+function build() {
+  const theme = document.body.classList.contains('dark') ? 'dark' : 'light';
+  root.textContent = '';
+  const OLD = ['scenes', 'states', 'all', 'rest', 'rec'];
+  const sec = id => only ? only === id : !OLD.includes(id);
+  if (sec('today')) {
+    root.append(el('h2', '', 'Today'));
+    const t = el('div', 'today');
+    t.append(el('div', '', `<img src="img/today-live-${theme}.png">`), el('div', '', `<p><b>Its faults</b></p><ul>
+      <li>It does not look like Kido: a box of text lines with stock buttons, where every other chrome of the app is a capsule with glyphs.</li>
+      <li>The open microphone, which is the fact that matters for privacy, is only the word "Listening". Nothing shows sound.</li>
+      <li>Every line has the same weight: the state, the target, the cost, what was said and the requests.</li>
+      <li>Its height follows the text, so it jumps while somebody speaks. A long request takes four lines.</li>
+      <li>"Stop Listening" stands beside every request, as big as the session's own controls. Four similar verbs: Mute, Silence, Stop, Stop Listening.</li>
+      <li>It shows the money that the session has spent. You decided: no money in this surface.</li>
+      <li>Its place is the top right of the screen: in a maximized Kido it covers the hover toolbar, find and the runtime pill of the top right pane.</li></ul>`));
+    root.append(t);
+  }
+  if (sec('card')) {
+    root.append(el('h2', '', 'The card at the top right (your choice; the form is the designer\'s)'));
+    root.append(el('p', '', 'You: "I think card at the top right was ok and I liked that we show both our speech and agent\'s speech", and "let\'s not show much money is spent". So the card keeps its place and both speeches, and it shows no money. New: Kido\'s card surface; two level meters in place of the state word (a click on a meter is Mute or Silence); a fixed height, two lines for you and three for the voice, so nothing jumps while somebody speaks; the newest speech has the full ink; requests are rows under a line, with "Stop listening" as text.'));
+    root.append(fit(scene('D', 'voice', theme), 1373));
+    const keys = Object.keys(STATES).filter(k => !STATES[k].dict);
+    for (let i = 0; i < keys.length; i += 3) {
+      const row = el('div', 'rowx');
+      for (const key of keys.slice(i, i + 3)) { const c = el('div', 'cell'); c.append(el('p', 'cap', STATES[key].name), crop('D', key, theme, 444, 330)); row.append(c); }
+      root.append(fit(row, 1372));
+    }
+  }
+  if (sec('heads')) {
+    root.append(el('h2', '', 'Every state of the head line'));
+    root.append(el('p', 'dim', 'The state cell has one width, so the target never moves. A word stands there only while the chat is not live.'));
+    root.append(fit(headStates(theme), 700));
+  }
+  if (sec('scenes')) {
+    root.append(el('h2', '', 'The three directions, on a maximized Kido window'));
+    root.append(el('p', 'dim', 'State: listening. The window is real: the sidebar and koa\'s page are captures of the app. Only the voice surface is drawn.'));
+    for (const [d, name, text] of DIRS) {
+      root.append(el('h3', '', name), el('p', '', text), fit(scene(d, 'listening', theme), 1373));
+    }
+  }
+  if (sec('states')) {
+    root.append(el('h2', '', 'The states, side by side'));
+    root.append(el('p', 'dim', 'Each picture is the part of the screen that holds the surface. In a narrow view the row is scaled; the last section has the true size.'));
+    for (const key of Object.keys(STATES).filter(k => !STATES[k].dict)) {
+      root.append(el('h3', '', STATES[key].name));
+      const row = el('div', 'rowx');
+      for (const [d, name] of DIRS) { const c = el('div', 'cell'); c.append(el('p', 'cap', name.slice(0, 2) + ' <span>' + name.slice(3) + '</span>'), crop(d, key, theme)); row.append(c); }
+      root.append(fit(row, 1540));
+    }
+  }
+  if (sec('all')) {
+    root.append(el('h2', '', 'Every state of the bar'));
+    root.append(el('p', 'dim', 'Left: the form that names the target (A, and C while another app is in front). Right: the form on the pane (C). The width changes only when the target changes or a problem starts or ends, never with speech.'));
+    root.append(fit(allStates(theme), 1230));
+  }
+  if (sec('dict')) {
+    root.append(el('h2', '', 'Dictation: the second reader of the microphone'));
+    root.append(el('p', '', 'You chose a glyph and click controls. A dictation has its own capsule at the same place: the microphone\'s meter, the keyboard glyph (the words are typed into a field), the field that gets the text, then Cancel and Done. A voice session has the microphone and the speaker, and its two speeches; so the two readers do not look alike. During a voice session the session\'s card says "Held", and the dictation stands under it: only one meter is live.'));
+    root.append(fit(dictStates(theme), 720));
+    for (const key of ['dict', 'dictOver']) root.append(el('h3', '', STATES[key].name), fit(scene('D', key, theme), 1373));
+  }
+  if (sec('rest')) {
+    root.append(el('h2', '', 'The resting form, at true size'));
+    for (const [d, name] of DIRS) { root.append(el('h3', '', name)); const w = el('div', ''); w.style.overflowX = 'auto'; w.append(crop(d, 'listening', theme, d === 'B' ? 590 : 500, 76)); root.append(w); }
+  }
+  if (sec('rec')) {
+    root.append(el('h2', '', 'Recommendation'));
+    root.append(el('div', 'rec', `<p><b>C, on the pane that listens.</b></p>
+      <p>The question that changes most while the user works is "who gets my words". C answers it with its place, with no text to read. It is one more capsule of the pane, with the rules that find, the hover toolbar and the paused mark already have, so it never covers another control of Kido. On a koa page it stands in the free middle of the head line.</p>
+      <p>A is the smallest change, and it has one form in every case. But no place on the screen is free in every layout: in the first picture it covers the end of the topic's name, and at the top right it would cover find and the hover toolbar. The user must move it.</p>
+      <p>B covers nothing. But macOS hides the menu bar in full screen, so the state and the time are not visible there without a move of the pointer.</p>
+      <p>The costs of C: it has two forms (on the pane, and floating while another app is in front), and on a terminal pane it covers the middle of the first two rows for the whole session.</p>`));
+  }
+  refit();
+}
+dk.onchange = () => { document.body.classList.toggle('dark', dk.checked); build(); };
+if (location.hash === '#dark') { dk.checked = true; document.body.classList.add('dark'); }
+addEventListener('hashchange', () => { dk.checked = location.hash === '#dark'; document.body.classList.toggle('dark', dk.checked); build(); });
+addEventListener('resize', refit);
+build();
+</script>

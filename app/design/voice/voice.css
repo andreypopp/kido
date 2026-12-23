@@ -1,0 +1,141 @@
+/* Voice chat surface: three directions. Kido.app chrome, drawn in HTML; 1 CSS px = 1 pt. */
+body { margin: 0; background: #d9d6cf; color: #222; font: 13px/18px system-ui, sans-serif; }
+body.dark { background: #2a2a2c; color: #e6e6e6; }
+header { padding: 12px 18px; background: #eee; color: #222; display: flex; gap: 16px; align-items: baseline; position: sticky; top: 0; z-index: 50; }
+body.dark header { background: #1c1c1e; color: #e6e6e6; }
+header b { font-size: 14px; }
+main { padding: 0 18px 60px; }
+h2 { margin: 30px 0 4px; font: 700 17px/22px system-ui; }
+h3 { margin: 18px 0 4px; font: 600 13px/18px system-ui; }
+p, li { max-width: 860px; margin: 4px 0; }
+ul { margin: 4px 0; padding-left: 20px; }
+.dim { opacity: .7; }
+.fit { margin: 8px 0 14px; }
+.rowx { display: flex; gap: 20px; align-items: flex-start; }
+.cell { flex: none; }
+.cell .cap { font: 600 12px/16px system-ui; margin: 0 0 5px; }
+.cell .cap span { font-weight: 400; opacity: .75; }
+.crop { position: relative; overflow: hidden; border-radius: 8px; box-shadow: 0 1px 6px rgba(0,0,0,.3); }
+.crop > .screen { position: absolute; }
+.today { display: flex; gap: 20px; align-items: flex-start; }
+.today img { display: block; width: 340px; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,.3); }
+.rec { border-left: 3px solid #007AFF; padding: 2px 0 2px 12px; }
+
+/* The scene: one screen. */
+.screen { --bg: #FFF9EC; --fg: #424242; --label: rgba(0,0,0,.85); --sec: rgba(0,0,0,.5); --acc: #007AFF; --err: #D70015; --edge: 16%; --sepk: 17%;
+  --sh: 0 1px 2px rgba(0,0,0,.08); --lift: 0 8px 24px rgba(0,0,0,.18); --wall: linear-gradient(160deg, #9fb3c8, #c9b8a8); --mb: rgba(246,246,246,.86); --mbfg: rgba(0,0,0,.85);
+  --win: #fff; --winbar: #ececec; --winline: rgba(0,0,0,.14); --wintext: rgba(0,0,0,.16);
+  position: relative; width: 1373px; height: 724px; overflow: hidden; background: var(--wall); color: var(--label); font: 13px/16px system-ui, sans-serif; }
+.screen.dark { --bg: #171717; --fg: #C9C9C9; --label: rgba(255,255,255,.85); --sec: rgba(255,255,255,.55); --acc: #0A84FF; --err: #FF453A; --edge: 14%; --sepk: 20%;
+  --sh: 0 1px 3px rgba(0,0,0,.30); --lift: 0 8px 24px rgba(0,0,0,.5); --wall: linear-gradient(160deg, #26303c, #3a302a); --mb: rgba(40,40,40,.86); --mbfg: rgba(255,255,255,.88);
+  --win: #1e1e1e; --winbar: #2c2c2e; --winline: rgba(255,255,255,.12); --wintext: rgba(255,255,255,.14); }
+.menubar { position: absolute; left: 0; top: 0; width: 100%; height: 24px; background: var(--mb); color: var(--mbfg); display: flex; align-items: center; font: 13px/24px system-ui; z-index: 30; }
+.menubar .l { display: flex; gap: 16px; padding-left: 16px; } .menubar .l b { font-weight: 700; }
+.menubar .r { margin-left: auto; display: flex; align-items: center; gap: 14px; padding-right: 14px; }
+.menubar .ico { width: 16px; height: 10px; border: 1.3px solid currentColor; border-radius: 3px; opacity: .8; box-sizing: border-box; }
+.kido { position: absolute; left: 0; top: 24px; width: 1373px; height: 700px; background: var(--bg); overflow: hidden; }
+.kido .side { position: absolute; left: 0; top: 0; width: 293px; height: 700px; background: var(--bg); }
+.kido .side i { position: absolute; left: 0; width: 293px; background-repeat: no-repeat; background-size: 300px 560px; }
+.kido .side .top { top: 0; height: 520px; background-position: 0 0; }
+.kido .side .foot { bottom: 0; height: 36px; background-position: 0 -524px; }
+.kido .side .mid { top: 520px; height: 144px; background-size: 300px 20160px; background-position: 0 -18360px; }
+.kido .lights { position: absolute; left: 13px; top: 14px; display: flex; gap: 11px; z-index: 2; } .kido .lights i { width: 12px; height: 12px; border-radius: 50%; }
+.kido .page { position: absolute; left: 293px; top: 0; width: 1080px; height: 700px; }
+.kido .page img { display: block; width: 1080px; height: 700px; }
+.other { position: absolute; left: 150px; top: 58px; width: 1010px; height: 610px; border-radius: 10px; background: var(--win); box-shadow: 0 18px 50px rgba(0,0,0,.45), 0 0 0 .5px rgba(0,0,0,.3); overflow: hidden; z-index: 10; }
+.other .bar { height: 52px; background: var(--winbar); border-bottom: .5px solid var(--winline); display: flex; align-items: center; gap: 8px; padding: 0 14px; }
+.other .bar i { width: 12px; height: 12px; border-radius: 50%; } .other .bar .url { flex: 1; margin: 0 120px 0 110px; height: 28px; border-radius: 8px; background: var(--wintext); }
+.other .doc { padding: 46px 0 0 150px; } .other .doc u { display: block; height: 12px; margin-bottom: 14px; border-radius: 3px; background: var(--wintext); } .other .doc u.h { height: 26px; width: 420px; margin-bottom: 28px; }
+
+/* The capsule family of app/design/pane/NOTES.md, "Capsule (shared)". */
+.c { position: absolute; z-index: 20; height: 32px; box-sizing: border-box; padding: 3px; border-radius: 12px; display: flex; align-items: center; white-space: nowrap;
+  background: color-mix(in srgb, var(--fg) 8%, var(--bg)); box-shadow: 0 0 0 .5px color-mix(in srgb, var(--fg) var(--edge), transparent), var(--sh); }
+.c.float { box-shadow: 0 0 0 .5px color-mix(in srgb, var(--fg) var(--edge), transparent), var(--lift); }
+.pill { position: absolute; z-index: 20; height: 22px; box-sizing: border-box; padding: 0 7px 0 4px; border-radius: 8px; display: flex; align-items: center;
+  background: color-mix(in srgb, var(--fg) 8%, var(--bg)); box-shadow: 0 0 0 .5px color-mix(in srgb, var(--fg) var(--edge), transparent), var(--sh); }
+svg.g { flex: none; width: 16px; height: 16px; display: block; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+svg.g .f { fill: currentColor; stroke: none; }
+/* A meter: the glyph in a 22 pt slot, then four level bars. */
+.mt { flex: none; display: flex; align-items: center; height: 26px; padding-right: 4px; border-radius: 8px; color: var(--label); }
+.mt .gs { width: 22px; height: 26px; display: flex; align-items: center; justify-content: center; }
+.mt .bars { width: 14px; height: 14px; display: flex; align-items: center; gap: 2px; }
+.mt .bars b { width: 2px; border-radius: 1px; background: currentColor; }
+.mt.voice { margin-left: 2px; } .mt.voice.on { color: var(--acc); }
+.c .mt.muted, .card .mt.muted { background: color-mix(in srgb, var(--label) 12%, transparent); }
+
+.mt.off, .mt.muted { color: var(--sec); } .mt.off .bars b, .mt.muted .bars b { opacity: .45; }
+.st { flex: none; width: 100px; display: flex; align-items: center; }
+.word { flex: none; display: flex; align-items: center; gap: 5px; padding: 0 0 0 7px; box-sizing: border-box; font-size: 11px; color: var(--sec); }
+.pill .word, .mbi .word { width: auto; }
+.word.err { color: var(--err); }
+.spin { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor; box-sizing: border-box; flex: none; }
+.tg { flex: 1; min-width: 0; padding: 0 8px; display: flex; align-items: baseline; gap: 4px; }
+.tg .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tg .nt { flex: none; }
+.tg .ag { color: var(--sec); } .tg .tp { font-weight: 500; } .tg.none, .tg .nt { color: var(--sec); font-size: 11px; } .tg.err { color: var(--err); }
+.screen.all { width: auto; height: auto; padding: 14px 18px; background: var(--bg); display: inline-block; border-radius: 8px; }
+.screen.all .ln { display: flex; align-items: center; gap: 24px; height: 44px; }
+.screen.all .nm { width: 190px; font-size: 12px; color: var(--sec); }
+.screen.all .c.in { position: static; }
+.screen.all .na { font-size: 11px; color: var(--sec); }
+.cost { flex: none; padding: 0 4px 0 8px; font-size: 11px; color: var(--sec); font-variant-numeric: tabular-nums; }
+.sp { flex: none; width: .5px; height: 14px; margin: 0 4px; background: color-mix(in srgb, var(--fg) var(--sepk), transparent); }
+.ib { flex: none; width: 26px; height: 26px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--sec); }
+.ib.on { background: color-mix(in srgb, var(--label) 12%, transparent); color: var(--label); }
+.ib.dis { opacity: .35; }
+.ib .n { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: color-mix(in srgb, var(--acc) 16%, transparent); color: var(--acc); font: 600 11px/16px system-ui; text-align: center; font-variant-numeric: tabular-nums; }
+/* The card: the notice card's surface. */
+.card { position: absolute; z-index: 21; width: 320px; box-sizing: border-box; padding: 10px 12px; border-radius: 12px; font-size: 12px; line-height: 16px;
+  background: color-mix(in srgb, var(--fg) 8%, var(--bg)); box-shadow: 0 0 0 .5px color-mix(in srgb, var(--fg) var(--edge), transparent), var(--lift); }
+.card .hd { display: flex; align-items: center; margin: -4px 0 6px -6px; font-size: 13px; }
+.card .cp { display: flex; gap: 8px; height: 32px; margin-bottom: 6px; }
+.card .cp .who { flex: none; width: 34px; font-size: 11px; color: var(--sec); }
+.card .cp .tx { flex: 1; overflow: hidden; }
+.card .cp .tx.q { color: var(--sec); }
+.card hr { border: 0; height: .5px; margin: 8px -12px; background: color-mix(in srgb, var(--fg) var(--sepk), transparent); }
+.card .rq { height: 32px; margin-top: 6px; }
+.card .rq .a { display: flex; font-size: 11px; color: var(--sec); } .card .rq .a .x { margin-left: auto; color: var(--acc); font-weight: 500; }
+.card .rq .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card .none { color: var(--sec); font-size: 11px; }
+.card .bt { display: flex; gap: 6px; margin-top: 10px; }
+.card .bt span { flex: 1; height: 24px; border-radius: 6px; text-align: center; font: 12px/24px system-ui; background: color-mix(in srgb, var(--label) 10%, transparent); }
+.card .bt span kbd { font: inherit; color: var(--sec); margin-left: 4px; }
+/* The menu bar item. */
+.mbi { display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border-radius: 5px; font-variant-numeric: tabular-nums; }
+.mbi.open { background: color-mix(in srgb, var(--mbfg) 14%, transparent); }
+.mbi .mt { color: var(--mbfg); } .mbi .mt .gs { width: 16px; height: 22px; } .mbi .mt .bars { width: 10px; margin-left: 2px; }
+.mbi .mt.muted, .mbi .mt.off { opacity: .55; }
+
+/* Dictation. */
+.st .dw { font-size: 11px; color: var(--sec); padding-left: 2px; }
+.mt.off .gs { opacity: .55; }
+.hint { flex: none; padding: 0 8px 0 4px; font-size: 11px; color: var(--sec); }
+.hint kbd { font: inherit; color: var(--label); margin: 0 3px 0 8px; }
+.card.tc { padding: 8px 12px; } .card.tc .tx { overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+.card.tc .cpy { display: flex; justify-content: flex-end; margin-top: 4px; } .card.tc .cpy span { color: var(--acc); font-weight: 500; }
+.screen.dict .ln { height: auto; padding: 8px 0; align-items: flex-start; } .screen.dict .nm { width: 250px; padding-top: 8px; }
+.screen.dict .stack { display: flex; flex-direction: column; gap: 6px; } .screen.dict .card.in { position: static; }
+.kido .page .compose { position: absolute; left: 20px; top: 648px; width: 690px; height: 22px; background: var(--bg); color: var(--fg); font: 13px/22px system-ui; padding-left: 4px; box-sizing: border-box; white-space: nowrap; }
+.compose .marked { text-decoration: underline; text-decoration-color: var(--acc); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.compose .caret { display: inline-block; width: 1.5px; height: 15px; margin-left: 1px; vertical-align: -3px; background: var(--acc); }
+
+/* The card at the top right. */
+.dock { position: absolute; right: 16px; top: 32px; z-index: 20; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+.dock > * { position: static; }
+.card.vc { padding: 6px 12px 10px; }
+.card.vc .hd { height: 26px; margin: 0 -9px 6px -6px; font-size: 12px; }
+.card.vc .hd .cost { padding-right: 2px; }
+.card.vc .cp { margin-bottom: 4px; } .card.vc .cp:last-child { margin-bottom: 0; }
+.card.vc .cp .who { width: 40px; line-height: 16px; }
+.card.vc hr { margin: 8px -12px 2px; }
+.screen.all .card.in { position: static; }
+.card.vc .tg { padding: 0 6px 0 0; }
+.card.vc .st { width: 104px; }
+.card.vc .pb { color: var(--err); margin: 0 0 6px; }
+.card.vc .hd + .pb { margin-top: -2px; }
+.card.tc .tx.top { justify-content: flex-start; }
+.dock .c .tg, .screen.dict .c .tg { font-size: 12px; padding: 0 6px 0 0; }
+.screen.all .ln:has(.pb) { height: 60px; }
+.c.dc { padding-left: 6px; } .c.dc .st { width: 104px; }
+.mt.kind { margin-left: 2px; padding-right: 0; }
+.ib.pri { color: var(--label); }
+.mt.sil .bars b { opacity: .45; }

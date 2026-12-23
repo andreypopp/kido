@@ -5,13 +5,6 @@ import KoModel
 import SidebarFeed
 
 private extension ShownRecord {
-    init(location: URL) {
-        let query = URLComponents(url: location, resolvingAgainstBaseURL: false)?.queryItems
-        guard let record = query?.first(where: { $0.name == "record" }) else { self = .unnamed; return }
-        if let id = record.value, !id.isEmpty { self = .record(id) }
-        else { self = .root }
-    }
-
     var hookArgument: String? {
         switch self {
         case .root: ""
@@ -20,12 +13,6 @@ private extension ShownRecord {
         }
     }
 }
-
-#if KIDO_VISUAL
-extension WebviewPaneView {
-    static func testRecordLocation(_ url: URL) -> ShownRecord { ShownRecord(location: url) }
-}
-#endif
 
 @MainActor private final class WebviewBridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     weak var owner: WebviewPaneView?
@@ -325,6 +312,9 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
             if presented, pageRecord != nil || oldValue != nil { pane?.recordReported(pageRecord) }
         }
     }
+    /// Of the last loaded page, while the user has it open. The pane's row can be behind it, and in a terminal pane it does not follow.
+    var location: String? { presented ? pageLocation : nil }
+    private var pageLocation: String?
 
     // The first show does for the user what the load for an inspection left out.
     func present(_ shown: Bool) {
@@ -332,6 +322,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         let wanted: ShownRecord? = if shown, case .loaded(_, .finished) = document, pane?.recordPick() == nil { pane?.wantedRecord() } else { nil }
         presented = shown
         if pageRecord != nil { pane?.recordReported(reportedRecord) }
+        if pageLocation != nil { pane?.pageMoved() }
         reportLocation()
         if let wanted, wanted != pageRecord { select(wanted, pick: nil) }
     }
@@ -364,6 +355,8 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.mediaTypesRequiringUserActionForPlayback = .all
         PageInspector.prepare(config)
+        // WebKit asks macOS for the microphone before it asks our delegate, since the app has a microphone text for the voice chat.
+        if config.preferences.responds(to: NSSelectorFromString("_setMediaDevicesEnabled:")) { config.preferences.setValue(false, forKey: "mediaDevicesEnabled") }
         config.setURLSchemeHandler(bridge, forURLScheme: "ko")
         config.userContentController.add(bridge, contentWorld: .page, name: "koSocket")
         config.userContentController.add(bridge, contentWorld: .page, name: "koPreview")
@@ -764,7 +757,9 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     private func reportShownRecord() {
         guard let url = browser.url, allowed(url) else { return }
-        pageRecord = ShownRecord(location: url)
+        pageLocation = url.absoluteString
+        pageRecord = ShownRecord(location: url.absoluteString)
+        if presented { pane?.pageMoved() }
     }
 
     func applyRecordPick(_ record: ShownRecord, revealTimeout: TimeInterval) -> Bool {

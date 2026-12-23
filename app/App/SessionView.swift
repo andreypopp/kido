@@ -130,6 +130,7 @@ final class SessionView: NSView {
         guard let view = surface(id).flatMap({ PaneView(runtime: runtime, pane: id, font: font, host: host, surface: $0) }) else { return nil }
         view.onURL = { [weak self] in self?.onURL($0) }
         view.recordReported = { [weak self] record in self?.recordReported(id, record) }
+        view.pageMoved = { [weak self] in self?.pageMoved() }
         view.wantedRecord = { [weak self] in self?.wantedRecord(id) }
         view.recordPick = { [weak self] in self?.recordPick(id) }
         view.pageChanged = { [weak self] in self?.reportPages() }
@@ -153,6 +154,7 @@ final class SessionView: NSView {
     var surface: (PaneID) -> KoSchema.Surface? = { _ in nil }
     var paneTitle: (PaneID) -> String = { _ in "" }
     var recordReported: (PaneID, ShownRecord?) -> Void = { _, _ in }
+    var pageMoved: () -> Void = {}
     var wantedRecord: (PaneID) -> ShownRecord? = { _ in nil }
     var recordPick: (PaneID) -> WebviewPaneView.RecordPick? = { _ in nil }
     private var hiddenWebview: [PaneID] = []

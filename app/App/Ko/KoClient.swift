@@ -39,6 +39,9 @@ func failureText(_ error: Error) -> String {
     return error.detail.isEmpty ? "\(error)" : error.detail
 }
 
+// Whether the server can have done what the client asked, although it failed.
+func mayHaveArrived(_ error: Error) -> Bool { (error as? KoError)?.code == KO_ERR_UNKNOWN }
+
 private func check(_ code: ko_code) throws {
     guard code == KO_OK else { throw KoError(code: code) }
 }

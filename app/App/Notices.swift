@@ -183,7 +183,7 @@ final class NoticesWindow: NSWindow {
             overlay.parent?.removeChildWindow(overlay)
             return overlay.orderOut(nil)
         }
-        let margin = ceil(2 * Chrome.floatShadow.blur + PaneCapsule.floatShadowOffset)
+        let margin = PaneCapsule.floatMargin
         overlay.setFrame(cards.offsetBy(dx: area.minX, dy: area.minY).insetBy(dx: -margin, dy: -margin), display: false)
         setFrameOrigin(NSPoint(x: margin - cards.minX, y: margin - cards.minY))
         if overlay.parent !== main { main.addChildWindow(overlay, ordered: .above) }

@@ -1,11 +1,15 @@
 #!/bin/bash
-# KidoDev.app on a private ko server in $KIDO_DEMO_DIR, with a fixed layout and fake agents.
+# KidoDev.app on a private ko server in $KIDO_DEMO_DIR, with a fixed layout: one real
+# koa of this checkout, which uses the user's pi login, and fake agents.
 #   demo.sh <app binary>   start the server if needed, populate it, launch the app
 #   demo.sh stop           kill the demo server
 set -e
 D=${KIDO_DEMO_DIR:?}
 export XDG_STATE_HOME=$D/state
-unset KO_STATE_DIR KO_PANE KO_SOCKET KO_PANE_TOKEN KIDO_APP_SERVER
+# The server gives its environment to each pane: nothing of the calling pane, agent or make goes in.
+# PI_CODING_AGENT_DIR stays: it holds the user's pi login.
+unset $(compgen -e | grep -E '^(KOA?|PI|MAKE|MFLAGS|GNUMAKEFLAGS)(_|$|[A-Z])' | grep -vx PI_CODING_AGENT_DIR) KIDO_APP_SERVER
+CHECKOUT=$(cd "$(dirname "$0")/../.." && pwd)
 APP=${2:-$1}
 KO=$(cd "$(dirname "$APP")/../Resources/ko/bin" && pwd)/ko
 # The app and ko use the private XDG state home.
@@ -17,8 +21,10 @@ stop) k kill-server; exit ;;
 esac
 
 mkdir -p "$D/state" && chmod 700 "$D"
-if ! k api /layout 2>/dev/null | grep -q '"name":"research"'; then
+if ! k api /layout 2>/dev/null | grep -q '"name":"voice"'; then
   k kill-server 2>/dev/null || true
+  # A new server restores its saved sessions, and the layout below would come beside them.
+  rm -rf "${SERVER:?}/sessions"
   ("$KO" server --server "$SERVER" >>"$D/server.log" 2>&1 &)
   deadline=$((SECONDS + 10))
   until k api /version >/dev/null 2>&1; do
@@ -50,9 +56,14 @@ for record in "$@"; do printf '\033]7501;%s\007' "$record"; done
 exec sleep 86400
 SH
   chmod +x "$D/pi-agent.sh"
-  python3 - "$D" "$KO" > "$D/layout.json" <<'PY'
+  # koa's agent works in a clone, so it cannot change this checkout.
+  if [ ! -d "$D/voice" ]; then
+    git clone --shared --quiet "$CHECKOUT" "$D/voice"
+    git -C "$D/voice" remote remove origin
+  fi
+  python3 - "$D" "$KO" "$CHECKOUT" > "$D/layout.json" <<'PY'
 import json, sys
-d, ko = sys.argv[1:]
+d, ko, checkout = sys.argv[1:]
 def pane(command=None, **env):
     new = {'command': {'type': 'shell', 'command': command}} if command else {}
     if env: new['env'] = [{'name': k, 'value': v} for k, v in env.items()]
@@ -66,6 +77,8 @@ kido = agent('demo-kido', 'π kido', 'state=working:app=koa',
              'id=agent-c:state=working:title=UmV2aWV3IGFjY2Vzc2liaWxpdHk=')
 log = lambda lines: pane(f"awk -v lines={lines} -f '{d}/log.awk'; exec $SHELL")
 print(json.dumps({'revision': 0, 'layout': {'sessions': [
+    {'name': 'voice', 'windows': [{'name': 'koa', 'tree': {'pane': {'new': {
+        'cwd': f'{d}/voice', 'command': {'type': 'page', 'argv': [f'{checkout}/koa/koa']}}}}}]},
     {'name': 'main', 'windows': [
         {'name': 'kido', 'tree': {'split': 'h', 'children': [kido, pane()]}},
         {'name': 'web', 'tree': {'split': 'h', 'children': [pane('top -o cpu'), {'split': 'v', 'children': [pane(), pane()]}]}}]},
@@ -79,7 +92,7 @@ print(json.dumps({'revision': 0, 'layout': {'sessions': [
 PY
   k api -X PUT --input "$D/layout.json" /layout >/dev/null
   printf '%s\n' '{"session":"main","name":"build","close":"on_exit","command":{"type":"argv","argv":["/bin/sleep","3600"]}}' | k api -X POST --input - /panes >/dev/null
-  kido_pane=$(k api /layout | python3 -c 'import json,sys; t=json.load(sys.stdin)["layout"]["sessions"][0]["windows"][0]["tree"]; print(t["children"][0]["pane"])')
+  kido_pane=$(k api /layout | python3 -c 'import json,sys; t=json.load(sys.stdin)["layout"]["sessions"][1]["windows"][0]["tree"]; print(t["children"][0]["pane"])')
   deadline=$((SECONDS + 10))
   until k api "/panes/$kido_pane" 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if "koa.session" in json.load(sys.stdin)["vars"] else 1)' 2>/dev/null; do
     [ "$SECONDS" -lt "$deadline" ] || break
@@ -96,6 +109,7 @@ print(json.dumps({'session': 'main', 'name': name, 'parent': parent, 'close': 'o
 PY
   done
 fi
-export KIDO_APP_DEBUG=1
 printf '\n=== %s launch %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$APP" >>"$D/app.log"
-exec "$APP" >>"$D/app.log" 2>&1
+# A child of this shell would ask for the microphone in the name of the terminal's app.
+exec open -n -W --env "XDG_STATE_HOME=$XDG_STATE_HOME" --env KIDO_APP_DEBUG=1 \
+  --stdout "$D/app.log" --stderr "$D/app.log" "${APP%/Contents/MacOS/*}"

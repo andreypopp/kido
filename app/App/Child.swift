@@ -1,11 +1,12 @@
 import Foundation
 import PaneGeometry
 
-enum Failure: Error {
+enum Failure: LocalizedError {
     case terminal(String)
     case transport(String)
 
     init(message: String) { self = .terminal(message) }
+    var errorDescription: String? { message }
     var message: String { switch self { case .terminal(let text), .transport(let text): text } }
 
     static func ssh(_ reason: String) -> Failure {

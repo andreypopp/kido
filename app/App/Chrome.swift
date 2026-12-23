@@ -155,6 +155,7 @@ enum Chrome {
     }
     static var disabledIconAlpha: CGFloat { 0.35 }
     static var pickerRing: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.55) }
+    static func quietMeter(_ ink: NSColor) -> NSColor { ink.withAlphaComponent(ink.alphaComponent * 0.45) }
     static var codeFill: NSColor { NSColor.labelColor.withAlphaComponent(NSColor.labelColor.alphaComponent * 0.08) }
     static func capsuleSurface(dark: Bool) -> (fillMix: Double, edgeAlpha: CGFloat) { (0.08, dark ? 0.14 : 0.16) }
     static func cardSurface(dark: Bool) -> (fillMix: Double, edgeAlpha: CGFloat) { (0.07, 0.14) }

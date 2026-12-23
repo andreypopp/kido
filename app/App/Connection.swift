@@ -228,6 +228,11 @@ import SidebarFeed
             done(error)
         }
     }
+    /// It outlives a window, a place switch and the page; a new directory client ends it as lost.
+    func webviewEvents(pane: PaneID, path: String, body: Data? = nil) -> AsyncThrowingStream<String, Error> {
+        guard case .up = state, let directory else { return AsyncThrowingStream { $0.finish(throwing: WebviewEventsError.unsent) } }
+        return directory.webviewEvents(pane: pane, path: path, body: body)
+    }
     var closeProjection: PaneProjection {
         PaneProjection(model.flatMap { Snapshot(model: $0, marks: $0.runtimeMarks) })
     }

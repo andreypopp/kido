@@ -140,6 +140,8 @@ class PaneCapsule: NSView {
     // A label draws its text 2pt inside its frame on each side.
     static let labelInset: CGFloat = 2
     static let floatShadowOffset: CGFloat = 10
+    /// The room that the shadow needs in a window of its own.
+    static var floatMargin: CGFloat { ceil(2 * Chrome.floatShadow.blur + floatShadowOffset) }
     weak var pane: PaneView?
     let runtime: GhosttyRuntime
     private let radius: CGFloat

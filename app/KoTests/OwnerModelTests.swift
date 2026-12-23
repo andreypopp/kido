@@ -105,12 +105,6 @@ import XCTest
         XCTAssertEqual(try String(contentsOfFile: log, encoding: .utf8), "")
     }
 
-    func testRecordLocationDistinguishesRootRecordAndUnnamed() throws {
-        for (query, expected) in [("topic=other", ShownRecord.unnamed), ("record=", .root), ("record=agent%2Fx%2By%26z", .record("agent/x+y&z"))] {
-            XCTAssertEqual(WebviewPaneView.testRecordLocation(try XCTUnwrap(URL(string: "ko://pane_1/?"+query))), expected)
-        }
-    }
-
     func testClosingARecordRowSendsAClose() throws {
         let (owner, log) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selectable":true,"closeable":true}"#)
         let row = { SidebarFeed.sidebarRows(owner.snapshot, scope: owner.sidebarScope, expanded: owner.snapshot?.sidebarRowIDs ?? []).first { $0.closing != nil } }

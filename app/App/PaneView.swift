@@ -93,6 +93,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     nonisolated var host: Host { callbackContext.host }
     var onURL: (String) -> Void = { _ in }
     var recordReported: (ShownRecord?) -> Void = { _ in }
+    var pageMoved: () -> Void = {}
     var wantedRecord: () -> ShownRecord? = { nil }
     var recordPick: () -> WebviewPaneView.RecordPick? = { nil }
     var pageChanged: () -> Void = {}

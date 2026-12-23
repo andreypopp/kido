@@ -157,7 +157,7 @@ import XCTest
         owner.close()
         connection.testStopServer = { () async throws(Failure) in throw Failure(message: "Stop refused") }
         var alerts: [(String, String)] = []
-        app.testStopAlert = { alert in
+        app.testAlert = { alert in
             alerts.append((alert.messageText, alert.informativeText))
             if alerts.count == 1 {
                 XCTAssertEqual(alert.buttons.map(\.title), ["Cancel", "Stop Server"])

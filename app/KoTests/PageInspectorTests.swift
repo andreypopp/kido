@@ -1095,6 +1095,24 @@ import XCTest
         XCTAssertTrue(page.presented)
     }
 
+    func testOnlyAPageThatTheUserOpensHasALocation() throws {
+        let (owner, session, dir) = try farOwner()
+        var moves = 0
+        owner.pageMoved = { moves += 1 }
+        let caller = try inspect(dir, "look", pane: far), page = try XCTUnwrap(session.webview(far))
+        XCTAssertEqual(try evaluate(caller, "history.replaceState(null, '', '?record=mine'); location.search") as? String, "?record=mine")
+        wait("the view has the new location") { page.browser.url?.query == "record=mine" }
+        mainQueueDrained()
+        XCTAssertNil(owner.pageLocation(far))
+        XCTAssertEqual(moves, 0)
+        try jump(owner, far)
+        wait("the opened page has its location") { moves > 0 && owner.pageLocation(self.far)?.hasSuffix("?record=mine") == true }
+        moves = 0
+        page.present(false)
+        XCTAssertNil(owner.pageLocation(far))
+        XCTAssertEqual(moves, 1)
+    }
+
     func testAViewWithASessionSurvivesAMoveAndASwitch() throws {
         let (owner, session, dir) = try farOwner(keepHidden: 0)
         try jump(owner, far)

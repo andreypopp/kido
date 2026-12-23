@@ -142,7 +142,17 @@ fileprivate extension KoSchema.Shell {
 }
 
 extension KoSchema.ProgramRecord {
-    fileprivate var id: String {
+    var title: String? {
+        let title = switch self {
+        case .idle(let r): r.title
+        case .working(let r): r.title
+        case .done(let r): r.title
+        case .blocked(let r): r.title
+        case .error(let r): r.title
+        }
+        return title.flatMap { $0.isEmpty ? nil : $0 }
+    }
+    var id: String {
         switch self {
         case .idle(let r): r.id
         case .working(let r): r.id
@@ -189,12 +199,13 @@ extension Item {
     var isMessageable: Bool {
         if case .live(let kind) = lifecycle, case .koaAgent = kind.local { pane.inbox == true } else { false }
     }
-    var agent: KoSchema.Agent? {
+    var agent: KoSchema.Agent? { namedAgent?.status }
+    var namedAgent: (name: String, status: KoSchema.Agent)? {
         guard case .live(let kind) = lifecycle else { return nil }
-        if case .ssh(let ssh) = kind, case .agent(let agent) = ssh.pane { return agent.status }
+        if case .ssh(let ssh) = kind, case .agent(let agent) = ssh.pane { return (agent.name, agent.status) }
         switch kind.local {
-        case .someAgent(let agent): return agent.status
-        case .koaAgent(let agent): return agent.status
+        case .someAgent(let agent): return (agent.name, agent.status)
+        case .koaAgent(let agent): return ("koa", agent.status)
         default: return nil
         }
     }
@@ -309,6 +320,19 @@ extension Item {
 
 public enum ShownRecord: Equatable, Sendable {
     case root, record(String), unnamed
+
+    public init(location: String) {
+        guard let record = URLComponents(string: location)?.queryItems?.first(where: { $0.name == "record" }) else { self = .unnamed; return }
+        if let id = record.value, !id.isEmpty { self = .record(id) } else { self = .root }
+    }
+}
+
+/// The path and query of a page without `at`, koa's scroll position.
+public func viewLocation(_ location: String) -> String {
+    guard var parts = URLComponents(string: location) else { return location }
+    let items = parts.percentEncodedQueryItems?.filter { $0.name != "at" } ?? []
+    parts.percentEncodedQueryItems = items.isEmpty ? nil : items
+    return (parts.percentEncodedPath.isEmpty ? "/" : parts.percentEncodedPath) + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
 }
 
 public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: Set<SidebarRow.ID>, shown: [PaneID: ShownRecord] = [:]) -> [SidebarRow] {
@@ -364,16 +388,16 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
             }
             func recordRows(_ parent: Data?, depth: Int) -> [Branch] {
                 (byParent[parent] ?? []).map { record in
-                    let (status, description, title, msg, started): (SidebarRow.Status, String, String?, String?, Int?) = switch record {
-                    case .working(let r): ((item.isKoa ? record.promptable : item.isAgent) ? .working : .running, "working", r.title, r.msg, r.started)
-                    case .blocked(let r): (.waiting, "blocked", r.title, r.msg, r.started)
-                    case .done(let r): (.done, "done", r.title, r.msg, nil)
-                    case .error(let r): (.error, "error", r.title, r.msg, nil)
-                    case .idle(let r): (.quiet, "idle", r.title, r.msg, nil)
+                    let (status, description, msg, started): (SidebarRow.Status, String, String?, Int?) = switch record {
+                    case .working(let r): ((item.isKoa ? record.promptable : item.isAgent) ? .working : .running, "working", r.msg, r.started)
+                    case .blocked(let r): (.waiting, "blocked", r.msg, r.started)
+                    case .done(let r): (.done, "done", r.msg, nil)
+                    case .error(let r): (.error, "error", r.msg, nil)
+                    case .idle(let r): (.quiet, "idle", r.msg, nil)
                     }
                     let id = Data(record.id.utf8)
                     let row = SidebarRow(id: .program(session, item.id, id), kind: .program(item.pane.inbox == true ? offered(record, on: target) : nil), indent: depth,
-                                         title: title.flatMap { $0.isEmpty ? nil : $0 } ?? record.id, colour: record.colour, label: record.label,
+                                         title: record.title ?? record.id, colour: record.colour, label: record.label,
                                          second: .record(msg: msg), status: [.done, .error].contains(status) && item.pane.recordsSeen ? .quiet : status,
                                          indicatorDescription: description, focus: isClient ? (record.id == markedRecord ? .selected : .within) : .none,
                                          root: root, started: started)

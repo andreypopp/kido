@@ -1841,6 +1841,7 @@ import PaneGeometry
         NSLog("webview ko: Notification permission=%@", notification)
         try await webviewEqual(web, "window.workerDenied", "true")
         XCTAssertEqual(board.changeCount, change)
+        try await webviewEqual(web, "typeof navigator.mediaDevices", "\"undefined\"")
         try await webviewEqual(web, "window.mediaDenied", "true")
         window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
         window.orderBack(nil)
