@@ -193,21 +193,26 @@ test('detaching during a variable write does not start the peer client', { timeo
   await assert.rejects(stat(join(fx.dir, 'peer')), { code: 'ENOENT' });
 });
 
-for (const [name, listed, ending] of [['a pane that closes stops its job', false, 'stopped\n'], ['a lost link to ko leaves the job of its pane running', true, 'done\n']] as const) test(name, { timeout: 20000 }, async t => {
+for (const [name, listed] of [['a pane that closes stops its job', false], ['a lost link to ko leaves the job of its pane running, and the next koa announces its end once', true]] as const) test(name, { timeout: 25000 }, async t => {
   const topic = newTopicId();
   const command = `trap 'echo stopped > end; exit 1' TERM; mkfifo gate; : > ready; cat gate; echo done > end`;
-  const fx = await sharedFixture(t, [{ when: 'build', tools: [{ name: 'async_bash', args: { topic, name: 'build', command } }] }, { when: 'build', tools: [postTool(topic, 'started')] }, { when: 'build', text: '' }], 1);
-  const tree = await fx.attach(1, { topic });
+  const fx = await sharedFixture(t, [{ when: 'build', tools: [{ name: 'async_bash', args: { topic, name: 'build', command } }] }, { when: 'build', tools: [postTool(topic, 'started')] }, { when: 'build', text: '' }, { when: 'job "build"', text: 'read' }], 2);
+  await fx.attach(2);
+  const tree = await fx.attach(1, { topic }), end = () => readFile(join(tree.cwd, 'end'), 'utf8').catch(() => '');
   assert.equal((await tree.call('prompt', prompt('build'))).status, 200);
   await pollUntil(() => stat(join(tree.cwd, 'ready')).then(() => true, () => false), 5000, 'the job');
-  await tree.until(ofType('state', record => !record.turn && fx.provider.requests.length === 3));
+  await pollUntil(() => { const state = tree.state.records.findLast(record => record.type === 'state'); return state !== undefined && !state.turn && fx.provider.requests.length === 3; }, 5000, 'the end of the turn');
   if (!listed) await writeFile(join(fx.dir, 'panes.json'), '[]');
   tree.close();
-  assert.deepEqual(await fx.closed, [0, null], fx.stderr());
-  const end = () => readFile(join(tree.cwd, 'end'), 'utf8').catch(() => '');
-  if (listed) {
-    assert.equal(await end(), '');
-    await writeFile(join(tree.cwd, 'gate'), 'go\n');
-  }
-  await pollUntil(async () => await end() === ending, 5000, `the end of the job: ${ending}`);
+  await tree.closed;
+  if (!listed) { await pollUntil(async () => await end() === 'stopped\n', 5000, 'the stop of the job'); return; }
+  const next = await fx.attach(1, { topic, again: tree });
+  await next.until(ofType('state', record => record.life.type === 'ready' && record.jobs.length === 1));
+  assert.deepEqual([await end(), fx.provider.requests.length], ['', 3]);
+  await writeFile(join(tree.cwd, 'gate'), 'go\n');
+  await next.until(ofType('state', record => !record.turn && fx.provider.requests.length === 4));
+  assert.equal(await end(), 'done\n');
+  const notices = fx.provider.requests[3]?.body.messages.filter(message => message.role === 'user' && JSON.stringify(message.content).includes('job \\"build\\"'));
+  assert.equal(notices?.length, 1);
+  assert.deepEqual(fx.provider.violations, []);
 });

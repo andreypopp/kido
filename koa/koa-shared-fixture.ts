@@ -52,12 +52,11 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
       probe.destroy();
     }
   }, 5000, 'shared host to listen');
-  async function attach(index: number, options: { terminal?: boolean; metrics?: string; topic?: TopicId; env?: Record<string, string>; start?: boolean; model?: string; savedModel?: { provider: string; id: string; thinking?: string } } = {}) {
-    const own = ++next, slot = join(dir, `tree-${own}`), cwd = join(slot, 'cwd'), sessions = join(slot, 'sessions');
-    await mkdir(cwd, { recursive: true });
-    await mkdir(sessions);
+  async function attach(index: number, options: { terminal?: boolean; metrics?: string; topic?: TopicId; env?: Record<string, string>; start?: boolean; model?: string; savedModel?: { provider: string; id: string; thinking?: string }; again?: { cwd: string; sessions: string; sessionFile: string } } = {}) {
+    const own = ++next, slot = join(dir, `tree-${own}`), { cwd, sessions } = options.again ?? { cwd: join(slot, 'cwd'), sessions: join(slot, 'sessions') };
+    for (const path of [slot, cwd, sessions]) await mkdir(path, { recursive: true });
     const name = `agent-${index}`, saved = options.savedModel;
-    const sessionFile = await writeSession(cwd, sessions, 1, name, manager => {
+    const sessionFile = options.again?.sessionFile ?? await writeSession(cwd, sessions, 1, name, manager => {
       if (saved) manager.appendModelChange(saved.provider, saved.id);
       if (saved?.thinking !== undefined) manager.appendThinkingLevelChange(saved.thinking);
     });

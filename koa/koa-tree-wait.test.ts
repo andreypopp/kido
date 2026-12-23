@@ -2,11 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmod, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { scheduler } from 'node:timers/promises';
 import type { Agent, Tree } from './koa-agents.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { loadPlugins } from './koa-extensions.ts';
 import { forkSession } from './koa-fork.ts';
 import { openStore } from './koa-store.ts';
 import { call, children, entriesOf, eventually, open, prompt, settled, treeFixture, type Answer } from './koa-tree-fixture.ts';
@@ -106,6 +107,158 @@ for (const reloads of [false, true]) test(`a subagent whose own subagent works r
   finish.resolve('a part');
   await eventually(() => owes(tree.root, kidOf(tree)) === false, 'the report');
   assert.deepEqual([await reports(kidOf(tree)), await reports(tree.root)], [['a part'], ['the result']]);
+});
+
+test('an agent answers after each way to open it', async t => {
+  const { dir, start } = await treeFixture(t, { answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' }) : text.startsWith('hello') ? `answer to ${text}` : 'waiting' });
+  let { tree } = await start({ type: 'new' });
+  const answers = async (way: string, agent = tree.root) => {
+    await open(agent).submit(prompt(`hello ${way}`));
+    await eventually(async () => await texts(agent, `answer to hello ${way}`) && !open(agent).working && !open(agent).queued.length, `an answer after ${way}`);
+  };
+  await answers('the start');
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => children(tree).length && owes(tree.root, kidOf(tree)) === false && !open(tree.root).working && !open(tree.root).queued.length, 'the report');
+  await tree.retry(kidOf(tree));
+  await answers('a retry', kidOf(tree));
+  const { file } = tree.root;
+  assert.ok(file);
+  await tree.newSession();
+  await answers('/new');
+  await tree.switchSession(file);
+  await answers('a switch');
+  await tree.close('quit');
+  ({ tree } = await start({ type: 'fork', file }));
+  await answers('a fork');
+  await tree.close('quit');
+  const missing = join(dir, 'missing.sqlite');
+  await assert.rejects(start({ type: 'session', file: missing }));
+  await rename(file, missing);
+  ({ tree } = await start({ type: 'session', file: missing }));
+  await answers('a second start');
+});
+
+test('a root session that resumes as a subagent is refused a git write by the real plugin, also after a reload', async t => {
+  let id = '';
+  const { dir, start, kit } = await treeFixture(t, { settings: { defaultProjectTrust: 'always' }, answer: ({ text }) => {
+    if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', resume_from: id, task: 'commit it' });
+    return text.includes('commit it') ? call('bash', { command: 'git commit --dry-run -m x' }) : 'done';
+  } });
+  await cp(new URL('../.pi/extensions/no-git-writes', import.meta.url), join(dir, '.pi/extensions/no-git-writes'), { recursive: true });
+  const faux = kit.loadPlugins;
+  kit.loadPlugins = async plan => ({ ...await loadPlugins(plan), models: (await faux(plan)).models });
+  const first = (await start({ type: 'new' })).tree;
+  ({ id } = first.root);
+  await first.close('quit');
+  let { tree } = await start({ type: 'new' });
+  const results = async () => (await entriesOf(kidOf(tree))).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' ? [JSON.stringify(entry.message.content)] : []);
+  await open(tree.root).submit(prompt('go'));
+  await eventually(async () => children(tree).length && (await results()).length === 1, 'the first bash');
+  assert.match((await results())[0] ?? '', /No git writes in this repo/);
+  await eventually(() => owes(tree.root, kidOf(tree)) === false, 'the report');
+  await tree.close('reload');
+  ({ tree } = await start(undefined, reload));
+  await kidOf(tree).extension?.receive({ kind: 'user', text: 'commit it again' }, 'again-0001');
+  await eventually(async () => (await results()).length === 2, 'the second bash');
+  assert.match((await results())[1] ?? '', /No git writes in this repo/);
+});
+
+test('a stop of a subagent that starts its own subagent leaves neither of them open', async t => {
+  const { start, kit } = await treeFixture(t, { answer: ({ text }) => {
+    if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' });
+    if (text.includes('do the work')) return call('spawn_agent', { name: 'sub', task: 'do a part' });
+    return text.includes('do a part') ? new Promise<string>(() => {}) : 'waiting';
+  } });
+  let stopping: Promise<unknown> | undefined, file: string | undefined, opened = 0;
+  kit.openSession = (make => async plan => {
+    const session = await make(plan);
+    if (plan.root) return session;
+    if (++opened === 2) { file = plan.store.facts().file; return session; }
+    const commit = session.harness.commit.bind(session.harness);
+    session.harness.commit = async (...given) => {
+      const done = await commit(...given);
+      if (file && !stopping && children(tree).length && (await session.store.since(0)).some(entry => entry.type === 'custom' && entry.customType === 'koa.agent')) stopping = tree.stop(kidOf(tree), 'stopped');
+      return done;
+    };
+    return session;
+  })(kit.openSession);
+  const { tree } = await start();
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => !!stopping, 'the stop');
+  await stopping;
+  await eventually(async () => {
+    assert.ok(file);
+    const store = await openStore(file);
+    if ('type' in store) return false;
+    await store.storage.close(BACKGROUND_CONTEXT);
+    return true;
+  }, 'the close of the second subagent');
+  assert.deepEqual(children(tree), []);
+});
+
+test('/new while the session starts a subagent takes none into the new session', async t => {
+  let gate = '';
+  const more = Promise.withResolvers<void>();
+  const { dir, start } = await treeFixture(t, { env: { KO_JOB_KILL_MS: '1000' }, answer: async ({ role, text }) => {
+    if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'one', task: 'stop slowly' });
+    if (text.includes('stop slowly')) return call('async_bash', { name: 'build', command: `trap '' TERM; cat '${gate}'` });
+    if (role === 'toolResult' && text.includes('spawned one')) { await more.promise; return call('spawn_agent', { topic: 'Work', name: 'two', task: 'other work' }); }
+    return text.includes('other work') ? new Promise<string>(() => {}) : 'waiting';
+  } });
+  gate = join(dir, 'gate');
+  execFileSync('mkfifo', [gate]);
+  const { tree } = await start({ type: 'new' }), { id } = tree.root;
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => children(tree).length && kidOf(tree, 'one').host.jobs.jobs.size, 'the job');
+  const fresh = tree.newSession();
+  await eventually(() => kidOf(tree, 'one').stopping, 'the stop of the first subagent');
+  more.resolve();
+  await fresh;
+  assert.notEqual(tree.root.id, id);
+  assert.deepEqual(children(tree).map(({ name }) => name), []);
+});
+
+test('a reload keeps the name and the model of the session, and --model applies to the next new one', async t => {
+  const { dir, agentDir, start, kit } = await treeFixture(t, { answer: () => 'x', options: { name: 'first' } });
+  const { models } = await kit.loadPlugins({ agentDir, cwd: dir, trusted: true }), [one] = await models.getAvailable();
+  assert.ok(one);
+  const { reasoning, input, cost, contextWindow, maxTokens } = one;
+  models.registerProvider('second', { api: one.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'x', streamSimple: () => { throw Error('no request is expected'); }, models: [{ id: 'chosen', name: 'chosen', reasoning, input, cost, contextWindow, maxTokens }] });
+  const other = (await models.getAvailable()).find(({ id }) => id === 'chosen');
+  assert.ok(other);
+  let { tree } = await start({ type: 'new' });
+  const now = () => [open(tree.root).store.facts().name, open(tree.root).model?.id];
+  assert.deepEqual(now(), ['first', one.id]);
+  await open(tree.root).setModel(other);
+  await open(tree.root).setName('renamed');
+  const { file } = tree.root;
+  assert.ok(file);
+  await tree.close('reload');
+  ({ tree } = await start({ type: 'session', file }, reload));
+  assert.deepEqual(now(), ['renamed', 'chosen']);
+  await tree.newSession();
+  assert.deepEqual(now(), [undefined, one.id]);
+});
+
+test('a report whose parent does not answer holds no close, and the next start sends it once', async t => {
+  const { start, kit } = await treeFixture(t, { env: { KO_REPORT_TIMEOUT_MS: '100' }, answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' }) : text.includes('do the work') ? 'the result' : 'waiting' });
+  let held = 0;
+  const make = kit.openSession;
+  kit.openSession = async plan => {
+    const session = await make(plan), { submit } = session;
+    if (plan.root) session.submit = input => { if (!input.id.startsWith('report:')) return submit(input); held++; return new Promise(() => {}); };
+    return session;
+  };
+  let { tree } = await start();
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => held, 'the report');
+  const from = performance.now();
+  await tree.close('reload');
+  assert.ok(performance.now() - from < 2000, 'the close waits for the parent');
+  kit.openSession = make;
+  ({ tree } = await start(undefined, reload));
+  await eventually(() => owes(tree.root, kidOf(tree)) === false, 'the report after the reload');
+  assert.deepEqual([await reports(tree.root), await texts(tree.root, 'notice from kid')], [['the result'], 1]);
 });
 
 test('resume_from continues a stopped subagent in its own session', async t => {

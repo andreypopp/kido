@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { scheduler } from 'node:timers/promises';
+import timers, { scheduler } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { Message } from '@earendil-works/pi-ai';
@@ -714,7 +714,13 @@ export function agentExtension(host: AgentHost): AgentPart {
     }
   };
 
-  const receiveReport: AgentExtension['receiveReport'] = async (child, text, { interim, entry, work }) => {
+  const placing = new Map<string, Promise<void>>();
+  const receiveReport: AgentExtension['receiveReport'] = (child, text, facts) => {
+    const key = `${child.session}:${facts.entry}`, made = placing.get(key) ?? placeReport(child, text, facts).finally(() => { placing.delete(key); });
+    placing.set(key, made);
+    return made;
+  };
+  const placeReport: AgentExtension['receiveReport'] = async (child, text, { interim, entry, work }) => {
     const row = doc.children[child.session];
     if (!row || row.report !== undefined && row.report >= entry) return;
     await custom(`report:${child.session}:${entry}`, 'steer', NOTICE_CUSTOM_TYPE, `${noticeHeader(child.name)}\n${reportNotice(child.name, text)}`,
@@ -739,13 +745,19 @@ export function agentExtension(host: AgentHost): AgentPart {
 
   let ending: { value: Ending; work: number } | undefined;
   let reporting: Promise<void> = Promise.resolve();
+  // After the limit the report stays owing: the parent's late answer clears it, or the next end of work or start sends it again with the same id.
+  const answered = async (work: Promise<void>): Promise<void> => {
+    const late = new AbortController();
+    try { await Promise.race([work, timers.setTimeout(envMs(env, 'KO_REPORT_TIMEOUT_MS', 2000), undefined, { signal: late.signal, ref: false })]); }
+    finally { late.abort(); }
+  };
   const report = async (): Promise<void> => {
     const parent = host.self.parent?.extension, now = ending;
     if (!parent || !session || !now || closed || host.self.stopping || now.value.type === 'aborted') return;
     const self: AgentRef = { name: nameOfAgent(host.self), session: ownSessionId };
     if (now.value.type === 'error') {
       const text = now.value.text;
-      await parent.receive({ kind: 'notice', text: `subagent stopped on an error: ${text.length > 400 ? `${text.slice(0, 400)}…` : text}\nmessage it to retry, or stop_agent to end it`, agent: self }, `error:${ownSessionId}:${now.value.id}`);
+      await answered(parent.receive({ kind: 'notice', text: `subagent stopped on an error: ${text.length > 400 ? `${text.slice(0, 400)}…` : text}\nmessage it to retry, or stop_agent to end it`, agent: self }, `error:${ownSessionId}:${now.value.id}`));
       return;
     }
     const { entry, text: last } = now.value, prior = parent.childState(ownSessionId);
@@ -759,7 +771,7 @@ export function agentExtension(host: AgentHost): AgentPart {
     }
     if (ownLiveWork() || ending !== now) return;
     const text = utf8Prefix(last || `subagent ${quote(self.name)} ended its turn with no message`, MAX_MESSAGE_BYTES);
-    await parent.receiveReport({ session: ownSessionId, name: self.name }, text, { interim: placed.some(isWorkEntry) || queued.some(isWorkInput), entry, work: now.work });
+    await answered(parent.receiveReport({ session: ownSessionId, name: self.name }, text, { interim: placed.some(isWorkEntry) || queued.some(isWorkInput), entry, work: now.work }));
   };
   const reportIfPending = (): Promise<void> => reporting = reporting.then(report).catch(failed);
 

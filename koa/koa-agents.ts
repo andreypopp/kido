@@ -187,7 +187,7 @@ export function createTree(options: TreeOptions): Tree {
   };
   const small = smallModel();
   let topicWarned = false;
-  let ended = false, closing: Promise<void> | undefined, inbox: Inbox | undefined;
+  let ended = false, leaving = false, closing: Promise<void> | undefined, inbox: Inbox | undefined;
   const stopped = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
   const running = () => { if (ended) throw Error('koa is stopping'); };
   const untilStopped = async <T>(work: Promise<T>): Promise<T> => { await Promise.race([work, stopped.promise]); running(); return work; };
@@ -228,9 +228,10 @@ export function createTree(options: TreeOptions): Tree {
     if (recorded) return { type: 'agent', agent: recorded };
   };
 
+  const runDirOf = (agent: Member, id: string): string => kit.runDir(join(agentDir, programName, 'runs'), agent.id, id);
   const makeJobs = (agent: Member, shellRun: Parameters<typeof createJobs>[0]['shellRun'], prefix: () => string | undefined, bash: boolean): Jobs => createJobs({
     library, root: !agent.parent, bash, env: facts.env, place: facts.place, runtime: agent.routing.type === 'runtime' ? agent.routing.env.name : undefined,
-    startRun: kit.startRun, attachRun: kit.attachRun, runDir: id => kit.runDir(join(agentDir, programName, 'runs'), agent.id, id), shellRun, commandPrefix: prefix, warning: error => agent.view.hooks.notify(errorText(error), 'warning'),
+    startRun: kit.startRun, attachRun: kit.attachRun, runDir: id => runDirOf(agent, id), shellRun, commandPrefix: prefix, warning: error => agent.view.hooks.notify(errorText(error), 'warning'),
     sink: () => { const { extension, ready } = agent; return extension && { ...extension, submit: async input => { await ready.promise; return extension.submit(input); } }; }, path: job => jobRecord(agent, job), changed: () => records?.changed(),
     view: { output: job => options.jobOutput(job), changed: job => options.jobChanged(agent, job) },
   });
@@ -364,14 +365,14 @@ export function createTree(options: TreeOptions): Tree {
         running();
         const message = errorText(error);
         agent.routing = { type: 'refused', message };
-        routed = [{ name: 'koa.refusal', hooks: [hook(ToolTask, { beforeTool: call => ROUTED_TOOLS.includes(call.name) ? { block: message } : undefined })] }];
+        routed = [{ name: 'koa.refusal', hooks: [hook(ToolTask, { beforeTool: (call, api) => ROUTED_TOOLS.includes(call.name) && !existsSync(runDirOf(agent, String(api.taskId))) ? { block: message } : undefined })] }];
         view.hooks.notify(message, 'error');
       }
       agent.part = agentExtension(agent.host);
       void readContext?.();
       agent.jobs = makeJobs(agent, async command => { if (agent.routing.type === 'refused') throw Error(agent.routing.message); return kit.shellRun(place, command); }, () => settings.getShellCommandPrefix(), activeTools(settings).includes('bash'));
       session = await kit.openSession({
-        store, models: loaded.models, plugins: { ...loaded, bind: plan => agent.bound = loaded.bind(plan) }, extensions: [agent.part.extension, agent.jobs.extension], installed: [mcp.installed], ...(plan.model ? { model: plan.model } : {}), root: !agent.parent,
+        store, models: loaded.models, plugins: { ...loaded, bind: own => agent.bound = loaded.bind({ ...own, ...(agent.parent ? { parent: agent.parent.id } : {}) }) }, extensions: [agent.part.extension, agent.jobs.extension], installed: [mcp.installed], ...(plan.model ? { model: plan.model } : {}), root: !agent.parent,
         agentDir, trusted, ui: view.hooks.ui, reason: plan.reason, skillPaths: facts.insideKo && agent.routing.type === 'host' ? [options.skillPath] : [], sandbox: kit.sandbox,
         env: place, routed, prompt: { guidelines: agent.part.guidelines, ...prompt },
       });
@@ -396,10 +397,9 @@ export function createTree(options: TreeOptions): Tree {
     }
   };
 
-  const resume = async (agent: Member): Promise<void> => {
-    agent.session?.resume();
-    agent.ready.resolve();
-    await agent.part.resumed();
+  const resume = async (...agents: Member[]): Promise<void> => {
+    for (const agent of agents) { agent.session?.resume(); agent.ready.resolve(); }
+    await Promise.all(agents.map(agent => agent.part.resumed()));
   };
 
   const closeAgent = async (agent: Member, reason: CloseReason): Promise<void> => {
@@ -437,13 +437,13 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   const launch = async (parent: Member, plan: SpawnPlan, opened?: (agent: Agent) => Promise<void>): Promise<Member | { error: string }> => {
-    if (ended || parent.stopping) return { error: 'this agent is stopping' };
+    if (ended || leaving || parent.stopping) return { error: 'this agent is stopping' };
     if (depth(parent) + 1 > MAX_DEPTH) return { error: `refusing to spawn at depth ${depth(parent) + 1}: maximum nesting is ${MAX_DEPTH} (root 0, subagent 1, subagent 2)` };
-    const agent = makeMember(parent, plan, self => options.makeView(self, plan.name, plan.cwd));
+    const owner = parent.session, agent = makeMember(parent, plan, self => options.makeView(self, plan.name, plan.cwd));
     try {
       await openAgent(agent, await childStore(plan, parent), { reason: opened ? 'startup' : 'reload', model: plan.model, override: plan.override, runtime: plan.runtime, granted: plan.granted });
-      if (parent.stopping) throw Error('this agent is stopping');
       await opened?.(agent);
+      if (parent.stopping || parent.session !== owner) throw Error('this agent is stopping');
     } catch (error) {
       agent.stopping = true;
       if (agent.session) await closeAgent(agent, ended ? 'lost' : 'stop');
@@ -579,15 +579,16 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   const openRoot = async (store: Store, reason: SessionStartEvent['reason'], first: boolean): Promise<{ continued: string[] }> => {
-    const session = await openAgent(root, store, { reason, model: options.model, override: options.model !== undefined, runtime: options.runtime, granted: undefined });
-    if (first && options.name !== undefined) await session.setName(options.name.trim());
+    const model = first && options.reloaded ? undefined : options.model;
+    const session = await openAgent(root, store, { reason, model, override: model !== undefined, runtime: options.runtime, granted: undefined });
+    if (first && !options.reloaded && options.name !== undefined) await session.setName(options.name.trim());
     if (mcp) {
       await untilStopped(mcp.loaded);
       for (const { path, message } of mcp.value?.problems ?? []) notices.push(path ? `${path}: ${message}` : message);
     }
     const { agents, continued, after } = await reopenChildren(root);
     running();
-    for (const agent of [...agents, root]) await resume(agent);
+    await resume(...agents, root);
     for (const step of after) void step().catch(error => { if (!ended) root.view.hooks.notify(errorText(error), 'error'); });
     void root.part.started().catch(error => { if (!ended) root.view.hooks.notify(errorText(error), 'error'); });
     return { continued };
@@ -608,10 +609,13 @@ export function createTree(options: TreeOptions): Tree {
     let store: Store;
     try { store = await select(); } catch (error) { view.life = before; throw error; }
     try {
+      leaving = true;
+      await Promise.all(opened());
       for (const child of [...root.children]) await stop(child, 'stopped');
       await closeAgent(root, 'switch');
+      leaving = false;
       await openRoot(store, kind, false);
-    } catch (error) { if (!ended) view.fail(error); throw error; }
+    } catch (error) { if (!ended) view.fail(error); throw error; } finally { leaving = false; }
     const messages = store.facts().messages;
     view.hooks.notify(kind === 'new' ? 'new session' : `session: ${view.state.name} · ${messages} messages`, 'info');
     options.changed();
