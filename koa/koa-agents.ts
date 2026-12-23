@@ -103,7 +103,7 @@ export type AgentHost = {
   panesChanged(): void;
   scope(): Scoped[];
   find(id: string): Agent | undefined;
-  opening(id: string): Promise<unknown> | undefined;
+  reach(id: string): Promise<Agent | { error: string }> | undefined;
   spawn(plan: SpawnPlan, opened: (agent: Agent) => Promise<void>): Promise<Agent | { error: string }>;
   stop(agent: Agent): Promise<void>;
 };
@@ -193,7 +193,8 @@ export function createTree(options: TreeOptions): Tree {
   const stopped = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
   const running = () => { if (ended) throw Error('koa is stopping'); };
   const untilStopped = async <T>(work: Promise<T>): Promise<T> => { await Promise.race([work, stopped.promise]); running(); return work; };
-  const opening = new Map<string, { name: string; made: Promise<Member | { error: string }> }>(), opened = () => [...opening.values()].map(({ made }) => made);
+  type Opened = Member | { error: string };
+  const opening = new Map<string, { name: string; made: Promise<Opened> }>(), opened = () => [...opening.values()].map(({ made }) => made);
   let records: ReturnType<typeof createPublisher>;
 
   // ---- the members ----
@@ -250,7 +251,7 @@ export function createTree(options: TreeOptions): Tree {
       get records() { return records; }, get jobs() { return agent.jobs; }, exit: undefined,
       annotate: markdown => agent.bound?.annotate(markdown),
       notify: (message, level = 'info') => agent.view.hooks.notify(message, level),
-      panesChanged: () => options.changed(), scope: () => scopeOf(agent), find, opening: id => opening.get(id)?.made,
+      panesChanged: () => options.changed(), scope: () => scopeOf(agent), find, reach,
       spawn: (next, opened) => spawn(agent, next, opened), stop: target => stop(target, 'stopped'),
     };
     const base = {
@@ -449,6 +450,12 @@ export function createTree(options: TreeOptions): Tree {
       if (agent.stopping) throw Error(STOPPING);
       await opened?.(agent);
     } catch (error) {
+      if (!opened && !agent.stopping && !ended) {
+        agent.view.fail(error);
+        records.changed();
+        options.changed();
+        return { error: errorText(error) };
+      }
       agent.stopping = true;
       if (agent.session) await closeAgent(agent, ended ? 'lost' : 'stop');
       parent.children = parent.children.filter(child => child !== agent);
@@ -469,6 +476,7 @@ export function createTree(options: TreeOptions): Tree {
     const before = opening.get(plan.id);
     if (before) return before.made.then(join);
     const live = all().find(agent => agent.id === plan.id);
+    if (live?.parent === parent && live.view.life.type === 'failed') return again(live, plan.override ? plan.model : undefined).then(join);
     if (live) return join(live.parent === parent && isLive(live) ? live : { error: `session ${plan.id} is live in this process` });
     const made = launch(parent, plan, opened).finally(() => { opening.delete(plan.id); });
     opening.set(plan.id, { name: plan.name, made });
@@ -482,6 +490,11 @@ export function createTree(options: TreeOptions): Tree {
     return made;
   };
 
+  const failedText = (name: string, error: string): string => `subagent @${name} could not start again: ${error}`;
+  const tellFailed = (parent: Member, { id, name }: Pick<Member, 'id' | 'name'>, error: string) => (): Promise<void> =>
+    parent.part.sink.receive({ kind: 'system', child: id, text: `${failedText(name, error)}\nmessage it to try again, or stop_agent to end it` }, `lost:${id}:${randomUUID()}`);
+  const follow = (steps: (() => Promise<void>)[]): void => { for (const step of steps) void step().catch(error => { if (!ended) root.view.hooks.notify(errorText(error), 'error'); }); };
+
   type Reopened = { agents: Member[]; continued: string[]; after: (() => Promise<void>)[] };
   const reopenChildren = async (parent: Member): Promise<Reopened> => {
     const rows = Object.entries(parent.part.doc().children).filter(([, row]) => !row.ended);
@@ -489,10 +502,8 @@ export function createTree(options: TreeOptions): Tree {
       const agent = await place(parent, { id, name: row.name, cwd: row.cwd, model: row.model || undefined, override: false, runtime: row.runtime, granted: row.trusted, topic: undefined, mode: { kind: 'continue', file: row.file } });
       if ('error' in agent) {
         if (ended || agent.error === STOPPING) return { agents: [], continued: [], after: [] };
-        const text = `subagent @${row.name} could not start again: ${agent.error}`;
-        notices.push(text);
-        await parent.part.sink.markEnded(id, 'its session ended on an error');
-        return { agents: [], continued: [], after: [() => parent.part.sink.receive({ kind: 'system', child: id, text }, `lost:${id}:${randomUUID()}`)] };
+        notices.push(failedText(row.name, agent.error));
+        return { agents: [], continued: [], after: [tellFailed(parent, { id, name: row.name }, agent.error)] };
       }
       const below = await reopenChildren(agent), works = row.owes || agent.session?.working || !!agent.session?.queued.length;
       return { agents: [...below.agents, agent], continued: [...(works ? [row.name] : []), ...below.continued], after: below.after };
@@ -536,24 +547,45 @@ export function createTree(options: TreeOptions): Tree {
     for (const member of subtree) await stopOne(member, cause, 'stop');
   };
 
-  const retry = async (target: Agent): Promise<void> => {
-    const agent = all().find(member => member === target), plan = agent?.plan, file = agent?.file;
-    if (!agent?.parent || !plan || !file || agent.stopping) throw new Error('this agent cannot start again');
-    agent.view.life = { type: 'starting' };
-    await closeAgent(agent, 'lost');
-    if (agent.stopping) return;
-    options.changed();
-    const reopen = async (): Promise<Member | { error: string }> => {
+  // A start that fails leaves the agent as failed: its row, what it owes and its queue stay.
+  const again = (agent: Member, model?: string): Promise<Opened> => {
+    const before = opening.get(agent.id), { plan } = agent, file = agent.file ?? (plan?.mode.kind === 'continue' ? plan.mode.file : undefined);
+    if (before) return before.made;
+    if (!agent.parent || !plan || !file || agent.stopping || leaving || ended) return Promise.resolve({ error: 'this agent cannot start again' });
+    const open = async (): Promise<Opened> => {
+      agent.view.life = { type: 'starting' };
+      options.changed();
+      await closeAgent(agent, 'lost');
       try {
-        await openAgent(agent, await openStore(file), { reason: 'resume', model: undefined, runtime: plan.runtime, granted: plan.granted });
-        await resume(agent);
-        options.changed();
+        if (agent.stopping) throw Error(STOPPING);
+        await openAgent(agent, await openStore(file), { reason: 'resume', model, runtime: plan.runtime, granted: plan.granted });
+        const { agents, after } = await reopenChildren(agent);
+        if (agent.stopping) throw Error(STOPPING);
+        await resume(...agents, agent);
+        follow(after);
         return agent;
-      } catch (error) { agent.view.fail(error); return { error: errorText(error) }; }
+      } catch (error) {
+        if (!agent.stopping && !ended) agent.view.fail(error);
+        return { error: errorText(error) };
+      } finally {
+        for (const line of notices.splice(0)) root.view.hooks.notify(line, 'warning');
+        records.changed();
+        options.changed();
+      }
     };
-    const made = reopen().finally(() => { opening.delete(agent.id); });
+    const made = open().finally(() => { opening.delete(agent.id); });
     opening.set(agent.id, { name: agent.name, made });
-    await made;
+    return made;
+  };
+  const reach = (id: string): Promise<Opened> | undefined => {
+    const before = opening.get(id), agent = before ? undefined : all().find(agent => agent.id === id && agent.view.life.type === 'failed' && !agent.stopping);
+    return before?.made ?? (agent && again(agent));
+  };
+  const retry = async (target: Agent): Promise<void> => {
+    const agent = all().find(member => member === target);
+    if (!agent?.parent) throw new Error('this agent cannot start again');
+    const made = await again(agent);
+    if ('error' in made && !agent.stopping && !ended) await tellFailed(agent.parent, agent, made.error)();
   };
 
   // ---- the root's session ----
@@ -606,7 +638,7 @@ export function createTree(options: TreeOptions): Tree {
     const { agents, continued, after } = await reopenChildren(root);
     running();
     await resume(...agents, root);
-    for (const step of after) void step().catch(error => { if (!ended) root.view.hooks.notify(errorText(error), 'error'); });
+    follow(after);
     void root.part.started().catch(error => { if (!ended) root.view.hooks.notify(errorText(error), 'error'); });
     return { continued };
   };
@@ -702,7 +734,7 @@ export function createTree(options: TreeOptions): Tree {
       started.resolve();
       if (!facts.pane || !facts.ko || !facts.insideKo) return;
       const deliver = async (agent: Member | undefined, message: InProcessMessage, id: string): Promise<'ack' | 'refuse'> => {
-        if (agent) await opening.get(agent.id)?.made;
+        if (agent) await reach(agent.id);
         if (!agent || agent.stopping || !agent.extension) return 'refuse';
         await agent.extension.receive(message, id);
         return 'ack';
@@ -713,7 +745,7 @@ export function createTree(options: TreeOptions): Tree {
           return agent ? agent.view.serial(() => deliver(agent, { kind: 'user', text, ...(agent === root && topic !== undefined ? { topic } : {}) }, id)) : 'refuse';
         },
         async message(target, message, id) {
-          if (target !== undefined) await opening.get(target)?.made;
+          if (target !== undefined) await reach(target);
           return deliver(target === undefined ? root : find(target), message, id);
         },
         close(record) {

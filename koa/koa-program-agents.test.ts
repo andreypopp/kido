@@ -1,16 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { contentText, isRecord } from "./text.ts";
-import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { appendFile, chmod, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 
 import { ofType, selfPane, agentPane, exited, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
 import type { RowFeedRecord, RowsPage, RunsReply, Step, WireRow } from "./koa-records.ts";
 import type { RowModel } from "./row-client.ts";
 import { buildId } from './koa-build-fixture.ts';
-import { rpc, fresh, postTool, realFixture, savedEntries, writeSession } from "./koa-program-fixture.ts";
+import { feedUrl, rowFeed, rpc, fresh, postTool, realFixture, savedEntries, writeSession } from "./koa-program-fixture.ts";
 import { parseTopicId } from './records.ts';
 import { forkSession } from './koa-fork.ts';
 import { sessionFile } from './koa-store.ts';
@@ -223,10 +224,10 @@ test("an ordinary spawn is an agent of koa's own process: no pane, a view of its
   const kid = viewOf(await app.until(listed("kid")), "kid");
   assert.deepEqual(await posted(app), []);
   const rootId = state(app).view.id;
-  const edges = (await savedEntries(sessionFile(app.agentDir, 'subagent', app.cwd, kid))).flatMap(entry => entry.type === 'custom' && entry.customType === 'koa.edge' && isRecord(entry.data) ? [entry.data] : []);
-  assert.deepEqual(edges.map(edge => [edge.owner, edge.parent]), [[kid, rootId]]);
   assert.deepEqual(state(app).view.path.map(node => node.id), [rootId]);
   await waitForReport(app);
+  const edges = (await savedEntries(sessionFile(app.agentDir, 'subagent', app.cwd, kid))).flatMap(entry => entry.type === 'custom' && entry.customType === 'koa.edge' && isRecord(entry.data) ? [entry.data] : []);
+  assert.deepEqual(edges.map(edge => [edge.owner, edge.parent]), [[kid, rootId]]);
   assert.match(JSON.stringify(app.provider.requests.find(request => request.body.messages.at(-1)?.role === "tool")?.body.messages.at(-1)), /spawned kid \(session [0-9a-f]{32}\)/);
   const child = await app.subscribe(kid);
   const switched = await child.until(ofType('state'));
@@ -441,6 +442,31 @@ test("opening a child cannot change a delayed root request", async t => {
   await child.untilRows(model => notice(model, "/new: only in @koa's view"));
   assert.equal((await child.call('sessionsNew')).status, 500);
   assert.equal((await child.call('quit')).status, 500);
+});
+
+test('a child whose start fails after a restart keeps its view as failed, and Start again opens it', async t => {
+  const app = await realFixture(t, {
+    replies: [spawn('kid', 'kidwork'), { when: 'spawn', text: 'spawned' }, { when: 'kidwork', text: 'kid done' }, { when: 'notice from kid', text: 'noted' }, { when: 'could not start again', text: 'seen' }],
+  });
+  await send(app, 'spawn one');
+  await waitForReport(app);
+  const kid = viewOf(await app.until(listed('kid')), 'kid'), before = await app.subscribe(kid);
+  const { sessionFile: file, sessionId } = await before.until(ofType('state', record => record.life.type === 'ready' && !!record.sessionFile));
+  assert.ok(file);
+  await chmod(file, 0o000);
+  assert.equal((await send(app, '/restart')).status, 200);
+  await pollUntil(() => app.urls().length === 2, 15000, 'the new koa incarnation');
+  const base = app.urls()[1] ?? '', page = await fresh({ base }, t), closing = new AbortController();
+  t.after(() => { closing.abort(); });
+  assert.equal(viewOf(await page.until(listed('kid')), 'kid'), kid);
+  const child = rowFeed(Readable.from((await fetch(feedUrl(base, kid), { signal: closing.signal })).body ?? []));
+  const failed = await child.until(ofType('state', record => record.life.type === 'failed'));
+  await chmod(file, 0o600);
+  const cursor = child.state.records.length;
+  const started = await rpc(base, 'koa-api/agentStart', { sessionId: failed.sessionId, view: kid });
+  assert.equal(started.status, 200, await started.text());
+  const ready = await child.until(ofType('state', record => record.life.type === 'ready'), cursor);
+  assert.deepEqual([ready.view.id, ready.sessionId], [kid, sessionId]);
 });
 
 test('a child can answer a startup dialog before it selects a deferred model', async t => {

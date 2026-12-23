@@ -203,7 +203,17 @@ tests are in `koa/`; `.test.ts` is left out.
     text as the answer above the composer. Today nothing shows there.
 21. **A new subagent that cannot start gives its error to the agent that
     spawned it,** and leaves the list. Today it stays in the list as failed,
-    with Start again.
+    with Start again. As today, a subagent that cannot open after a start or a
+    `/reload` stays as failed with Start again. New is that a message to it or
+    a `resume_from` also tries the start, and that the notice to the agent that
+    spawned it ends with "message it to try again, or stop_agent to end it".
+    Test: `koa-tree-failed`.
+22. **A prompt that a plugin queues with `pi.sendUserMessage()` is a row in the
+    queue of the page,** and the user can remove it. Today the queue has only
+    the prompts of the page.
+23. **The time of a chat that has only a job is the time of the `koa.job`
+    entry,** not the start of the command. For a command that moved to a job
+    this is up to about a minute later.
 
 ## Gone, with the reason
 

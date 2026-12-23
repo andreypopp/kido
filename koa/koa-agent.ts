@@ -536,7 +536,7 @@ export function agentExtension(host: AgentHost): AgentPart {
       live.add(agent.id);
       all.push({
         id: agent.id, name: nameOfAgent(agent), named: true, where: { type: 'process' },
-        status: agent.view.state.dialogs.length ? 'blocked' : agent.view.root.value, activity: '', parent: agent.parent?.id ?? '',
+        status: agent.view.state.dialogs.length ? 'blocked' : agent.view.life.type === 'failed' ? 'error' : agent.view.root.value, activity: '', parent: agent.parent?.id ?? '',
         depth: depthOf(agent), self: false, cwd: agent.view.state.cwd, canMessage: true, kind: agent.parent ? 'subagent' : 'agent',
         relationship, state: 'running', ...(child ? facts(child) : {}),
       });
@@ -919,10 +919,12 @@ export function agentExtension(host: AgentHost): AgentPart {
     host.panesChanged();
   };
 
+  const failedChild = (id: string): boolean => host.scope().some(({ agent, relationship }) => relationship === 'own' && agent.id === id && agent.view.life.type === 'failed');
   const startChild = async (plan: SpawnPlan, task: string, taskId: string): Promise<Agent | { error: string }> => {
-    const { topic } = plan;
+    const { topic } = plan, revives = failedChild(plan.id);
     if (topic) launching.set(plan.id, topic);
     const made = await host.spawn(plan, async child => {
+      if (task && revives) await markWork(plan.id);
       if (task) await child.extension?.receive({ kind: 'user', text: task }, taskId);
       const row = doc.children[plan.id];
       if (row && !row.ended) return;
@@ -1058,8 +1060,9 @@ export function agentExtension(host: AgentHost): AgentPart {
         const name = agentName(target);
         if (target.self) return reply(`${name} is this agent`, { to: name, outcome: { ok: false, failure: 'error', message: `${name} is this agent` } satisfies AgentOutcome });
         await api.memo('target', target.id, background);
-        const opening = host.opening(target.id);
-        if (opening) { await opening; target = (await discovery()).all.find(({ id }) => id === resolved.agent.id) ?? target; }
+        const starting = await host.reach(target.id);
+        if (starting && 'error' in starting) return refuse(starting.error, 'error', name);
+        if (starting) { target = (await discovery()).all.find(({ id }) => id === resolved.agent.id) ?? target; }
         const child = childBySession(target.id), peer = peers().find(row => row.session === target.id);
         if (target.state === 'ended') {
           if (!child && !peer || mode !== 'message') return refuse(`${name} is no longer running`, 'not_running', name);
@@ -1131,7 +1134,7 @@ export function agentExtension(host: AgentHost): AgentPart {
         }
         if (target.where.type === 'process') {
           if (params.force) return failure(`${name} runs in this process: force applies to a pane`);
-          const victim = host.find(target.id);
+          const victim = host.scope().find(({ agent }) => agent.id === target.id)?.agent;
           if (!victim) return reply(`${name} had already ended`);
           const endsThis = (a: Agent | undefined): boolean => a !== undefined && (a === victim || endsThis(a.parent));
           if (endsThis(host.self)) {
@@ -1172,7 +1175,7 @@ export function agentExtension(host: AgentHost): AgentPart {
     return locked(plan.session, async () => {
       const snapshot = await discovery(), livePane = snapshot.panes.find(p => p.sessionVar === plan.session && !p.dead), key = name.toLowerCase();
       if (!begun) {
-        const live = livePane || snapshot.all.some(a => a.id === plan.session && a.state === 'running');
+        const live = livePane || snapshot.all.some(a => a.id === plan.session && a.state === 'running') && !failedChild(plan.session);
         if (plan.mode.kind === 'continue' && live) return refuse(`session ${plan.session} is live in this process or in a pane`);
         if (plan.mode.kind === 'continue' && !plan.toplevel && host.scope().some(({ agent, relationship }) => agent.id === plan.session && relationship !== 'own')) return refuse(`session ${plan.session} is an ancestor or a relative of this session`);
         const existing = plan.mode.kind === 'continue' ? childBySession(plan.session) : undefined;
