@@ -8,7 +8,7 @@ import test from 'node:test';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { fauxAssistantMessage, fauxThinking, fauxToolCall, type ImageContent, type Message, type TextContent } from '@earendil-works/pi-ai';
 import type { EntryDraft } from '@earendil-works/pi-durable';
-import type { IndexChange, Store } from './koa-contract.ts';
+import type { IndexChange, ItemRow, SessionFacts, Store } from './koa-contract.ts';
 import { bashDraft, buildSession, checkFile, copyFile, customDraft, inputEntry, listSessions, messageDraft, openStore, sessionEntry, sessionFile } from './koa-store.ts';
 import { A, atPartial, B, C, D, context, directory, dump, facts, harness, open, post, sameAsNewBuild, topic } from './koa-store-fixture.ts';
 
@@ -166,6 +166,26 @@ test('the blocks of a custom message come back through a reopen', async t => {
   await next.close();
 });
 
+test('a queued input has the time when it was sent, and its place in the order of the entries', async t => {
+  const file = join(directory(t), 'queued.sqlite'), store = await open(file, facts), report = { agent: { name: 'Child' }, body: 'x', inbound: { form: 'report' } };
+  const queued: Promise<{ status: string }>[] = [];
+  const agent = await harness(store, [fauxAssistantMessage([fauxToolCall('hold', {}, { id: 'h1' })], { stopReason: 'toolUse' }), ...['one', 'two', 'three'].map(text => fauxAssistantMessage(text))], async () => {
+    for (const entry of [inputEntry({ type: 'user', id: 'u1', mode: 'followUp', text: 'later', images: [] }, 'later', 1000), inputEntry({ type: 'custom', id: 'c1', mode: 'followUp', customType: 'ko-message', content: 'later', display: true, details: report }, 'later', 500)])
+      queued.push((await agent.root.submit({ type: 'input', content: 'later', whenBusy: 'followUp', entry }, context)).wait(context));
+  });
+  assert.equal(await agent.turn('go'), 'done');
+  assert.deepEqual((await Promise.all(queued)).map(input => input.status), ['done', 'done']);
+  const inputs = (await store.items()).filter(row => row.kind !== 'assistant').slice(1), answer = (await store.items()).find(row => row.kind === 'assistant' && row.role === 'terminal');
+  assert.deepEqual(inputs.map(row => [row.kind, row.at, row.index]), [['user', 1000, 0], ['agent', 500, 0]]);
+  assert(answer && answer.entry < inputs[0].entry && answer.at > inputs[0].at);
+  assert.equal(inputs[1].starts, true);
+  assert.deepEqual((await store.entries(inputs.map(row => row.entry))).map(entry => [Date.parse(entry.timestamp), entry.type === 'message' && entry.message.timestamp]), [[1000, 1000], [500, false]]);
+  assert(store.facts().at >= answer.at);
+  const live = await dump(store);
+  await agent.close();
+  await sameAsNewBuild(file, live);
+});
+
 test('the old name of the first topic is the first line when the session has only the default name', async t => {
   const store = await open(join(directory(t), 'default.sqlite'), { id: 'default', cwd: '/work', name: 'koa' }), agent = await harness(store);
   await agent.add(topic(A, { type: 'made', claimed: 1 }), user('First  line\nmore', 1), topic(A, { type: 'name', name: 'Renamed', by: 'user' }));
@@ -255,6 +275,50 @@ await agent.turn('one'); await agent.turn('two');`], { stdio: ['ignore', 'inheri
   })));
 });
 
+async function stopInAnswer(file: string, text: string, create?: SessionFacts) {
+  const partial = Promise.withResolvers<void>(), agent = await harness(await open(file, create), [fauxAssistantMessage(`${text} `.repeat(9000))], undefined, 2000);
+  atPartial(`${text} ${text}`, partial.resolve);
+  if (create) await agent.root.submit({ type: 'input', content: 'go' }, context); else agent.host.resume();
+  await partial.promise;
+  await agent.close();
+}
+const attempts = (rows: ItemRow[]) => rows.flatMap(({ kind, cut, role, shown, aborted, error }) => kind === 'assistant' ? [{ cut, role, shown, aborted, error }] : []);
+const PART = { cut: undefined, role: 'terminal', shown: true, aborted: true, error: undefined }, CUT = { ...PART, cut: true, role: 'inert', shown: false, aborted: false };
+const WHOLE = { ...PART, aborted: false }, failed = (error: string) => ({ ...WHOLE, shown: false, error });
+
+test('only a full answer cuts the parts of its task', async t => {
+  const dir = directory(t), failure = (errorMessage: string) => fauxAssistantMessage([], { stopReason: 'error', errorMessage });
+  for (const [name, responses, expected] of [
+    ['failed', [failure('bad request')], [PART, failed('bad request')]],
+    ['retried', [failure('overloaded'), fauxAssistantMessage('whole')], [CUT, failed('overloaded'), WHOLE]],
+  ] as const) {
+    const file = join(dir, `${name}.sqlite`);
+    await stopInAnswer(file, name, facts);
+    const store = await open(file), agent = await harness(store, [...responses]);
+    agent.host.resume();
+    await agent.root.waitForIdle(context);
+    assert.deepEqual(attempts(await store.items()), expected);
+    const live = await dump(store);
+    await agent.close();
+    await sameAsNewBuild(file, live);
+  }
+
+  const file = join(dir, 'stopped.sqlite'), partial = Promise.withResolvers<void>();
+  await stopInAnswer(file, 'alpha', facts);
+  await stopInAnswer(file, 'beta');
+  const store = await open(file), agent = await harness(store, [fauxAssistantMessage('gamma '.repeat(9000)), fauxAssistantMessage('next')], undefined, 2000);
+  atPartial('gamma gamma', partial.resolve);
+  agent.host.resume();
+  await partial.promise;
+  await agent.root.abort(context);
+  assert.deepEqual(attempts(await store.items()), [PART, PART, PART]);
+  assert.equal(await agent.turn('more'), 'done');
+  assert.deepEqual(attempts(await store.items()), [PART, PART, PART, WHOLE]);
+  const live = await dump(store);
+  await agent.close();
+  await sameAsNewBuild(file, live);
+});
+
 test('an answer that a restart cut is not shown when its task stores the next one', async t => {
   const file = join(directory(t), 'cut.sqlite'), url = JSON.stringify(import.meta.resolve('./koa-store-fixture.ts'));
   for (const [text, create, start] of [['alpha', 'facts', "agent.turn('go')"], ['beta', 'undefined', 'agent.host.resume()']]) {
@@ -266,13 +330,10 @@ await ${start};
 await agent.root.waitForIdle((await import(${url})).context);`], { stdio: ['ignore', 'inherit', 'inherit'] });
     assert.deepEqual(await once(child, 'exit'), [7, null]);
   }
-  const closing = Promise.withResolvers<void>(), closed = await harness(await open(file), [fauxAssistantMessage('gamma '.repeat(9000))], undefined, 2000);
-  atPartial('gamma gamma', closing.resolve);
-  closed.host.resume();
-  await closing.promise;
-  await closed.close();
+  await stopInAnswer(file, 'gamma');
 
   const store = await open(file), view = followed(store), agent = await harness(store, [fauxAssistantMessage('whole')]);
+  assert.deepEqual(attempts(await store.items()), [PART, PART]);
   agent.host.resume();
   await agent.root.waitForIdle(context);
   const rows = await store.items(), answers = rows.filter(row => row.kind === 'assistant'), database = new DatabaseSync(file, { readOnly: true });
@@ -283,7 +344,7 @@ await agent.root.waitForIdle((await import(${url})).context);`], { stdio: ['igno
     { cut: undefined, role: 'terminal', shown: true, aborted: false, failed: false, span: true },
   ]);
   assert.deepEqual(rows.filter(row => row.kind === 'post').map(row => [row.call, row.shown]), [['alpha', false], ['beta', false]]);
-  assert.deepEqual(view.changes.flatMap(change => change.type === 'rows' && change.items.length ? [change.items.map(row => row.entry)] : []).at(-1), answers.slice(-2).map(row => row.entry));
+  assert.deepEqual(view.changes.flatMap(change => change.type === 'rows' && change.items.length ? [change.items.map(row => row.entry)] : []).at(-1)?.sort((a, b) => a - b), answers.map(row => row.entry));
   assert.equal((await store.entries(answers.map(row => row.entry))).length, 4);
   const live = await dump(store);
   await agent.close();

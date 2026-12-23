@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { scheduler } from 'node:timers/promises';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { SqliteDatabase, SqliteExecutor } from '@earendil-works/chord/sqlite';
+import type { Message } from '@earendil-works/pi-ai';
 import type { EntryId, EntryRecord } from '@earendil-works/pi-durable';
 import type { IndexChange, ItemRow, SessionFacts, SessionRow, TopicRow } from './koa-contract.ts';
 import { agentDetails, agentRef } from './koa-delivery.ts';
@@ -24,6 +25,11 @@ export type Fact =
 export const object = (value: JsonValue | undefined): { [key: string]: JsonValue } | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined;
 const isCount = (value: JsonValue | undefined): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const isTime = (value: JsonValue | undefined): value is number => typeof value === 'number' && Number.isFinite(value);
+// Durable stamps the message of an input when it places it; `data.at` is the time when it was sent.
+export function messageTime({ kind, data }: EntryRecord, message: Message): number {
+  const at = kind === 'koa.user' || kind === 'koa.custom' ? object(data)?.at : undefined;
+  return isTime(at) ? at : message.timestamp;
+}
 export function envelope(data: JsonValue | undefined): { at: number; value: JsonValue } | undefined {
   const facts = object(data);
   return facts && isTime(facts.at) && facts.value !== undefined ? { at: facts.at, value: facts.value } : undefined;
@@ -118,7 +124,7 @@ function peerCall(name: string, args: Record<string, unknown>): { tool: 'spawn' 
   if (name === 'message_agent' && typeof args.to === 'string' && typeof args.message === 'string' && (mode === 'message' || mode === 'steer' || mode === 'interrupt-and-steer')) return { tool: 'message', to: { name: args.to.replace(/^@/, '') } };
 }
 
-const VERSION = 6, PAGE = 200;
+const VERSION = 7, PAGE = 200;
 const TABLES = `
 CREATE TABLE koa_index(one INTEGER PRIMARY KEY CHECK(one = 1), version INTEGER NOT NULL, epoch TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('complete', 'building', 'broken')), reason TEXT, through INTEGER NOT NULL) STRICT;
 CREATE TABLE koa_session(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, cwd TEXT NOT NULL, parent TEXT, given TEXT, made REAL NOT NULL, name TEXT, first TEXT, at REAL NOT NULL, messages INTEGER NOT NULL DEFAULT 0, imported INTEGER, hidden TEXT NOT NULL) STRICT;
@@ -138,7 +144,7 @@ CREATE TABLE koa_custom(entry INTEGER PRIMARY KEY, list TEXT NOT NULL CHECK(list
 type IndexState = { version: number; epoch: string; state: 'complete' | 'building' | 'broken'; reason: string | null; through: number };
 type SessionColumns = { id: string; cwd: string; parent: string | null; given: string | null; made: number; name: string | null; first: string | null; at: number; messages: number; imported: number | null; hidden?: string };
 type Stored = { id: number; record: string };
-type AssistantDraft = { task?: number; steps: boolean; end: number; failed: boolean; peers: { call: string; tool: 'spawn' | 'message'; to: AgentRef; sent: boolean }[] };
+type AssistantDraft = { task?: number; ended: boolean; steps: boolean; end: number; failed: boolean; peers: { call: string; tool: 'spawn' | 'message'; to: AgentRef; sent: boolean }[] };
 type PostDraft = { visible: boolean; named: boolean; state: 'pending' | 'done' | 'failed' | 'skipped' };
 type Saved<D> = { row: ItemRow; draft: D };
 type Changes = { items: Map<string, string>; topics: Map<string, string>; floor?: number; session: boolean };
@@ -216,11 +222,11 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
     if (sent.length) row.sent = sent;
   };
 
-  const newestAssistant = async () => saved<AssistantDraft>(await tx.get("SELECT record, draft FROM koa_item WHERE +kind = 'assistant' ORDER BY entry DESC LIMIT 1"));
+  const assistantBefore = async (entry: number) => saved<AssistantDraft>(await tx.get("SELECT record, draft FROM koa_item WHERE +kind = 'assistant' AND entry < ? ORDER BY entry DESC LIMIT 1", entry));
   const message = async (entry: EntryRecord) => {
     const message = entry.model?.[0], data = object(entry.data);
     if (!message) return;
-    const at = message.timestamp;
+    const at = messageTime(entry, message);
     switch (message.role) {
       case 'system': await touchSession(at, 1); return;
       case 'user': {
@@ -243,16 +249,16 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         return;
       }
       case 'assistant': {
-        // A generation that a stop of the host cut stores its part as aborted and asks again in the same task.
-        const cut = entry.byTaskId === undefined ? undefined : await newestAssistant();
-        if (cut?.row.aborted && cut.draft.task === entry.byTaskId) {
-          const { error: _error, start: _start, end: _end, ...row } = cut.row;
-          await update({ ...row, cut: true, role: 'inert', shown: false, aborted: false, failed: false }, cut.draft);
-        }
         const aborted = message.stopReason === 'aborted', skipped = aborted || message.stopReason === 'error', error = aborted ? undefined : message.errorMessage;
+        // A generation that a stop of the host cut stores its part as aborted and asks again in the same task.
+        if (entry.byTaskId !== undefined && !skipped) for (let part = await assistantBefore(entry.id); part?.draft.ended && part.draft.task === entry.byTaskId; part = await assistantBefore(part.row.entry)) {
+          if (!part.row.aborted) continue;
+          const { error: _error, start: _start, end: _end, ...row } = part.row;
+          await update({ ...row, cut: true, role: 'inert', shown: false, aborted: false, failed: false }, part.draft);
+        }
         const row: ItemRow = { ...plain({ entry: entry.id, kind: 'assistant', at, role: terminalStop(message.stopReason) ? 'terminal' : 'work' }),
           shown: message.content.some(block => block.type === 'text' && visible(block.text)), aborted, until: entry.id, ...(error && { error }) };
-        const draft: AssistantDraft = { ...(entry.byTaskId !== undefined && { task: entry.byTaskId }), steps: false, end: at, failed: false, peers: [] };
+        const draft: AssistantDraft = { ...(entry.byTaskId !== undefined && { task: entry.byTaskId }), ended: skipped, steps: false, end: at, failed: false, peers: [] };
         for (const [index, block] of message.content.entries()) {
           if (block.type === 'toolCall' && block.name === 'post_message') {
             const post: Saved<PostDraft> = { row: { ...plain({ entry: entry.id, kind: 'post', at, role: 'inert' }), part: index + 1, call: block.id, shown: false },
@@ -271,7 +277,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         return;
       }
       case 'toolResult': {
-        const found = await newestAssistant();
+        const found = await assistantBefore(entry.id);
         await touchSession(at, 1);
         if (!found) return;
         const { row, draft } = found, details = isRecord(message.details) ? message.details : {}, peer = draft.peers.find(peer => peer.call === message.toolCallId);
@@ -397,7 +403,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
       case 'koa.aborted': {
         const at = object(data)?.at;
         if (!isTime(at)) return;
-        await insert({ ...plain({ entry: id, kind: 'assistant', at, role: 'terminal' }), shown: false, aborted: true, until: id }, { steps: false, end: at, failed: false, peers: [] });
+        await insert({ ...plain({ entry: id, kind: 'assistant', at, role: 'terminal' }), shown: false, aborted: true, until: id }, { ended: true, steps: false, end: at, failed: false, peers: [] });
         await touchSession(at, 1);
         return;
       }
