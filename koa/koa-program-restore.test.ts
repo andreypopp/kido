@@ -213,7 +213,7 @@ test('--import starts from a copy of a pi session and does not change the source
 test('a koa that is killed in an answer goes on at the next start: no prompt is lost, one report, each command ran once', async t => {
   const replies: Reply[] = [
     { when: 'set up', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'kid work' } }, postTool(A, 'Started')] }, { when: 'set up', text: '' },
-    { when: 'kid work', tools: [{ name: 'bash', args: { command: `echo run >> ran; ${gatedCommand('release-kid')}; echo KIWI` } }] }, { when: 'kid work', text: 'kid result' },
+    { when: 'kid work', tools: [{ name: 'bash', args: { command: `echo run >> ran; ${gatedCommand('release-kid', '', 'KIWI')}` } }] }, { when: 'kid work', text: 'kid result' },
     { when: 'open question', gate: 'never', text: 'cut' },
     { when: 'open question', tools: [postTool(A, 'Answered')] }, { when: 'open question', text: '' },
     { when: 'queued question', tools: [postTool(A, 'Answered too')] }, { when: 'queued question', text: '' },
@@ -240,6 +240,7 @@ test('a koa that is killed in an answer goes on at the next start: no prompt is 
   assert.deepEqual(posts.toSorted(), ['Answered', 'Answered too', 'Started']);
   assert.deepEqual([count('message', 'open question'), count('message', 'queued question'), count('custom_message', 'kid result')], [1, 1, 1]);
   assert.equal(count('custom_message', 'koa stopped and started again'), 1);
+  assert.ok(app.provider.requests.some(({ body }) => body.messages.some(message => message.role === 'tool' && JSON.stringify(message).includes('KIWI'))), 'the subagent gets the output of its command');
   assert.equal(await readFile(join(app.cwd, 'ran'), 'utf8'), 'run\n');
 });
 

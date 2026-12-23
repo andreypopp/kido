@@ -10,7 +10,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { children, entriesOf, eventually, open, prompt, settled, shownReports, spawning, treeFixture } from './koa-tree-fixture.ts';
 import { isRecord } from './text.ts';
 import { scheduler } from 'node:timers/promises';
-import type { Agent, Tree } from './koa-agents.ts';
+import { sessionRows, type Agent, type Tree } from './koa-agents.ts';
 
 const reportsIn = async (agent: Agent): Promise<number> => (await entriesOf(agent)).filter(entry => JSON.stringify(entry).includes('"form":"report"')).length;
 const tasksIn = async (agent: Agent): Promise<number> => (await entriesOf(agent)).filter(entry => entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message.content).includes('do the work')).length;
@@ -130,6 +130,32 @@ test('an open that fails, and then fails to clear its view, lets go of the sessi
   view.detach = detach;
   await tree.start({ type: 'session', file });
   assert.equal(view.life.type, 'ready');
+});
+
+test('a session that nobody used is not continued and not in the list, but its id and its file open it', async t => {
+  const f = await treeFixture(t, { answer: () => 'done' }), listed = async () => (await sessionRows(f.kit, { agentDir: f.agentDir, cwd: f.dir, sessionDirectory: undefined }, 'all', AbortSignal.timeout(5000))).map(({ id }) => id);
+  const used = (await f.start({ type: 'new' })).tree, idle = settled(open(used.root)), { id } = used.root;
+  await open(used.root).submit(prompt('hello'));
+  await idle;
+  await used.close('quit');
+  const closed = (await f.start({ type: 'new' })).tree, unused = { id: closed.root.id, file: closed.root.file ?? '' };
+  await closed.close('quit');
+  // Another pane, or a koa that crashed: its file has no close.
+  await f.start({ type: 'new' });
+  assert.deepEqual(await listed(), [id]);
+  const continued = (await f.start({ type: 'continue' })).tree;
+  assert.equal(continued.root.id, id);
+  await continued.close('quit');
+  for (const selection of [{ type: 'session', file: unused.file }, { type: 'session', file: unused.id }, { type: 'new', id: unused.id }] as const) {
+    const again = (await f.start(selection)).tree;
+    assert.deepEqual([again.root.id, again.root.file], [unused.id, unused.file]);
+    await again.close('quit');
+  }
+  const last = (await f.start({ type: 'session', file: unused.file })).tree, end = settled(open(last.root));
+  await open(last.root).submit(prompt('now used'));
+  await end;
+  await last.close('quit');
+  assert.deepEqual(await listed(), [unused.id, id]);
 });
 
 test('a switch to a session whose directory is gone is refused before anything stops, and a start there too', async t => {

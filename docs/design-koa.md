@@ -484,7 +484,11 @@ time come after the new rows. What the user types in that time goes to
 the new session's field, and Enter does not send it.
 
 The page asks before it switches away from a running turn or user
-shell command. The picker lists top-level sessions only. It is a page
+shell command. The picker lists top-level sessions only. A session
+that nobody used (no message, `!` command, job, topic, name or waiting
+input) is not in the list, and `--continue` does not open it. Its file
+stays, because a restored pane names it with `--session`. The picker is
+a page
 (`koa/page/sessions.tsx`), a layer over the transcript that leaves
 the transcript's scroll state alone: the list stands at the bottom
 over the composer's band, newest lowest, and the composer's draft is

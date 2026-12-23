@@ -148,7 +148,7 @@ const allSessions = ({ agentDir, sessionDirectory }: Omit<SessionDirectories, 'c
 
 export async function sessionRows(kit: Pick<Kit, 'listSessions'>, dirs: SessionDirectories, scope: SessionScope, signal: AbortSignal): Promise<SessionRow[]> {
   const rows = await kit.listSessions(allSessions(dirs), signal);
-  return rows.filter(row => scope === 'all' || resolve(row.cwd) === resolve(dirs.cwd)).sort((a, b) => b.at - a.at)
+  return rows.filter(row => !row.empty && (scope === 'all' || resolve(row.cwd) === resolve(dirs.cwd))).sort((a, b) => b.at - a.at)
     .map(row => ({ path: row.file, id: row.id, cwd: row.cwd, ...(row.name ? { name: row.name } : {}), firstMessage: (row.first.split(/\r?\n/, 1)[0] ?? '').slice(0, 200) || '(no messages)', modified: row.at, messageCount: row.messages }));
 }
 
@@ -624,24 +624,24 @@ export function createTree(options: TreeOptions): Tree {
 
   const newFile = (id: string, cwd = facts.cwd): string => sessionDirectory ? join(sessionDirectory, `${id}.sqlite`) : sessionFile(agentDir, 'root', cwd, id);
   const newStore = (id: string = randomUUID(), cwd = facts.cwd): Promise<Store> => openStore(newFile(id, cwd), { id, cwd });
-  const saved = (scope: SessionScope) => sessionRows(kit, { agentDir, cwd: facts.cwd, sessionDirectory }, scope, AbortSignal.timeout(15000));
+  const saved = () => kit.listSessions(allSessions({ agentDir, sessionDirectory }), AbortSignal.timeout(15000));
   const locate = async (wanted: string): Promise<string> => {
     if (wanted.includes('/') || wanted.endsWith('.sqlite') || wanted.endsWith('.jsonl')) return resolve(facts.cwd, wanted);
-    const rows = await saved('all'), row = rows.find(row => row.id === wanted) ?? rows.find(row => row.id.startsWith(wanted));
+    const rows = await saved(), row = rows.find(row => row.id === wanted) ?? rows.find(row => row.id.startsWith(wanted));
     if (!row) throw Error(`No session found matching '${wanted}'`);
-    return row.path;
+    return row.file;
   };
   const selectStore = async (selection: RootStart): Promise<{ store: Store; reason: SessionStartEvent['reason'] }> => {
     const again = !options.reloaded ? 'resume' : 'reload';
     switch (selection.type) {
       case 'session': return { store: await openStore(await locate(selection.file)), reason: again };
       case 'continue': {
-        const [row] = await saved('current');
+        const [row] = await sessionRows(kit, { agentDir, cwd: facts.cwd, sessionDirectory }, 'current', AbortSignal.timeout(15000));
         return row ? { store: await openStore(row.path), reason: again } : { store: await newStore(), reason: 'startup' };
       }
       case 'new': {
-        const row = selection.id === undefined ? undefined : (await saved('all')).find(row => row.id === selection.id);
-        return row ? { store: await openStore(row.path), reason: again } : { store: await newStore(selection.id), reason: 'startup' };
+        const row = selection.id === undefined ? undefined : (await saved()).find(row => row.id === selection.id);
+        return row ? { store: await openStore(row.file), reason: again } : { store: await newStore(selection.id), reason: 'startup' };
       }
       case 'fork': {
         const id = selection.id ?? randomUUID(), target = newFile(id);
