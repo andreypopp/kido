@@ -412,3 +412,22 @@ test('a scroll event after a prepend correction is the echo of the write, and an
   const away = place(scrollInitial(agent), geometry(before, 0, { focused: false }));
   assert.equal(away.scroll.mode.kind, 'following', 'a background landing at the end settles at the end');
 });
+
+test('after koa moved, a new document lands on the saved row, past unread rows and in the Inbox, and a later topic lands on its unread rows', () => {
+  const root = (selection: Extract<Scope, { type: 'root' }>['selection']): Scope => ({ view: 'v', sessionId: 's', type: 'root', selection });
+  const w = world(items(12)), anchor = { key: 't3.0', seq: 3, offset: -20 }, unread = { key: 't9.0', seq: 9, offset: 0 }, B = topic('bbbbbbbb');
+  const land = (scroll: Scroll, scope: Scope) => {
+    const next = reduce(scroll, [{ type: 'scope', scope }, { type: 'reset', epoch: 'new' }], { top: 0, max: w.layout.total - viewport }).scroll;
+    const placed = place(next, geometry(w, 0, { unread }));
+    assert.equal(placed.scroll.mode.kind, 'reader');
+    return { scroll: placed.scroll, anchor: placed.scroll.mode.kind === 'reader' ? placed.scroll.mode.anchor : undefined };
+  };
+  const topicA = root({ type: 'topic', topic: A }), topicB = root({ type: 'topic', topic: B }), all = root({ type: 'all' });
+  for (const scope of [topicA, all]) {
+    const memory = { positions: [scope, topicB].map(scope => ({ scope, anchor, epoch: 'old' })), again: true as const }, first = land(scrollInitial({ view: '', sessionId: undefined, type: 'view' }, memory), scope);
+    assert.deepEqual(first.anchor, { key: 't3.0', seq: 3, offset: -20 });
+    assert.equal(land(first.scroll, topicB).anchor?.key, 't9.0');
+    const plain = place(reduce(scrollInitial({ view: '', sessionId: undefined, type: 'view' }, { positions: memory.positions }), [{ type: 'scope', scope }, { type: 'reset', epoch: 'new' }], { top: 0, max: 0 }).scroll, geometry(w, 0, { unread }));
+    assert.deepEqual(scope === all ? plain.top : plain.scroll.mode.kind === 'reader' && plain.scroll.mode.anchor?.key, scope === all ? 0 : 't9.0', 'a plain load of the page has the unread line and the start of the Inbox');
+  }
+});

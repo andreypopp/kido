@@ -11,9 +11,10 @@ export type Alignment = 'anchor' | 'lead' | 'end';
 type Target = { at: 'top' } | { at: 'end' } | { at: 'row'; anchor: Anchor; align: Alignment } | { at: 'sent' } | { at: 'unread'; otherwise: Target };
 type Mode = { kind: 'following' } | { kind: 'reader'; anchor?: Anchor } | { kind: 'landing'; target: Target };
 type Saved = { scope: Scope; anchor?: Anchor; room?: Room; epoch?: string };
-export type ScrollMemory = { positions: Saved[] };
+// `again`: the page left because koa moved, so the next document shows first the row that its user saw.
+export type ScrollMemory = { positions: Saved[]; again?: true };
 export type Scroll = { mode: Mode; seen?: { top: number; max: number }; scope: Scope; room?: Room; saved: ReadonlyMap<string, Saved>; generation: number;
-  epoch?: string; pending?: ReadonlyMap<string, Pending> };
+  epoch?: string; pending?: ReadonlyMap<string, Pending>; again?: true };
 export type ScrollInput =
   | { type: 'input'; direction: 'up' | 'down' }
   | { type: 'latest' }
@@ -56,7 +57,7 @@ export const inbox = (scope: Scope) => scope.type === 'root' && scope.selection.
 
 export function scrollInitial(scope: Scope, memory?: ScrollMemory): Scroll {
   return { mode: { kind: 'landing', target: { at: inbox(scope) ? 'top' : 'end' } }, scope,
-    saved: new Map((memory?.positions ?? []).map(saved => [scopeKey(saved.scope), saved])), generation: 0 };
+    saved: new Map((memory?.positions ?? []).map(saved => [scopeKey(saved.scope), saved])), generation: 0, ...(memory?.again && { again: true }) };
 }
 
 export function remember(scroll: Scroll): ScrollMemory['positions'] {
@@ -137,7 +138,8 @@ export function reduce(previous: Scroll, inputs: readonly ScrollInput[], frame: 
         scroll = {
           scope: input.scope, saved, pending: scroll.pending, generation: scroll.generation + 1, epoch,
           room: mine?.epoch === epoch ? mine?.room : undefined,
-          mode: { kind: 'landing', target: inbox(input.scope) ? { at: 'top' } : scroll.pending?.has(scopeKey(input.scope)) ? { at: 'sent' }
+          mode: { kind: 'landing', target: scroll.again && !scroll.scope.view && otherwise.at === 'row' ? otherwise
+            : inbox(input.scope) ? { at: 'top' } : scroll.pending?.has(scopeKey(input.scope)) ? { at: 'sent' }
             : input.scope.type === 'root' ? { at: 'unread', otherwise } : otherwise },
         };
         break;

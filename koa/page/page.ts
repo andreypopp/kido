@@ -15,7 +15,7 @@ import { composer } from './composer.ts';
 import { mountAttachments, attachmentState, attachmentFiles, attachmentBusy, isAttachmentFiles, type AttachmentState, type EditorPlace } from './attach.ts';
 import { closeLightbox, preview, previewKey } from './preview.ts';
 import { callSignal, refusal } from './call.ts';
-import { url } from '../../webview/app/client.ts';
+import { TransportError, url } from '../../webview/app/client.ts';
 import { jobLog, pathPreview } from '../koa-files.ts';
 import { calls } from '../koa-calls.ts';
 
@@ -100,6 +100,7 @@ const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) &
   return !('anchor' in saved) || parseAnchor(saved.anchor) !== undefined;
 }) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && isRecord(entry[1]) && (entry[1].type === 'all' || entry[1].type === 'topic' && parseTopicId(entry[1].topic) !== undefined));
 const memory = pageMemory(stored) ? stored : undefined;
+if (memory?.scroll.again) try { history.replaceState({ ...memory, scroll: { positions: memory.scroll.positions } }, ''); } catch {}
 const draftPrefix = 'koa.drafts.', draftExpiry = 30 * 24 * 60 * 60 * 1000;
 let uploadLifetime: string | undefined;
 const drafts = new Map<string, DraftRecord>(), restoreStoredDrafts = new Set<string>();
@@ -1528,6 +1529,8 @@ function restart(stream: Stream | undefined, reset = false) {
   stream.retry = setTimeout(() => { stream.retry = undefined; connect(stream, reset); }, stream.delay);
   stream.delay = Math.min(stream.delay * 2, 5000);
 }
+// How often the page got a feed, and if it has one now.
+let feedOpens = 0, feedOpen = false;
 function connect(stream = rootStream, reset = false) {
   if (closed || failed || stream !== rootStream && stream !== childStream) return;
   const target = stream === rootStream ? transcript.root?.model : transcript.model;
@@ -1535,8 +1538,9 @@ function connect(stream = rootStream, reset = false) {
   const cursor = !wantReset && target?.epoch ? { epoch: target.epoch, version: target.version } : null;
   const viewingJob = stream !== rootStream && state.view.type === 'job' && stream.view === state.view.id;
   const jobCursor = viewingJob && !wantReset ? job.cursor() : undefined;
-  const opened = () => { stream.delay = 200; if (!reloading && stream.view === sessionOf(state).view) setAlert(''); schedule(); };
+  const opened = () => { feedOpens++; feedOpen = true; stream.delay = 200; if (!reloading && stream.view === sessionOf(state).view) setAlert(''); schedule(); };
   const lost = () => {
+    feedOpen = false;
     if (!reloading && stream.view === sessionOf(state).view) setAlert('Connection lost. Reconnecting…');
     restart(stream);
   };
@@ -1743,7 +1747,7 @@ async function chooseSession(choice: { type: 'switch'; path: string } | { type: 
   catch (error) {
     if (state.life.type === life && state.sessionId === session.sessionId && sessionOf(state).view === session.view) {
       reportError(error);
-      if (life === 'picking' || choice.type === 'switch' && life === 'ready') await openSessions(sessionScope);
+      if (life === 'picking' || choice.type === 'switch' && life === 'ready') await openSessions(sessionScope); else commandDraft = undefined;
     }
   }
   finally { if (sessionPicker === 'switching') closeSessions(); }
@@ -1908,7 +1912,9 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   track(topic);
   commandDraft = undefined;
   const leaves = /^\s*\/(?:new|resume|reload|restart)(?:\s|$)/.test(text);
-  if (leaves) { clearDraft(); commandDraft = { key, files }; }
+  const moves = /^\s*\/(?:reload|restart)(?:\s|$)/.test(text);
+  if (leaves) clearDraft();
+  if (/^\s*\/(?:new|resume)(?:\s|$)/.test(text)) commandDraft = { key, files };
   const generation = transcript.scroll.generation;
   const response = probe ? post(undefined).catch(error => {
     if (refusal(error)?.kind !== 'topic_required' || !currentView()) throw error;
@@ -1962,6 +1968,13 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   }
   catch (error) {
     if (commandTopicSend?.room.sendId === room.sendId) cancelTopicSend();
+    if (leaves) commandDraft = undefined;
+    // koa can end before its answer to /reload or /restart is out. Without a feed the page already says that it waits for koa.
+    if (moves && error instanceof TransportError) {
+      const opens = feedOpens;
+      setTimeout(() => { if (feedOpen && feedOpens === opens) reportError(error); }, 3000);
+      return;
+    }
     const root = rootSend && (widgetRoot?.view.id !== origin || widgetRoot.sessionId !== sendingSession) ? widgetRoot : undefined;
     if (root || submissions.get(origin) !== owner) {
       forgetSent();
@@ -2058,7 +2071,7 @@ document.addEventListener('click', event => {
 window.addEventListener('pagehide', () => {
   writeLocation(true); flushLocation();
   transcript.cancel();
-  const saved: PageMemory = { scroll: transcript.memory(), topics: topics.memory() };
+  const saved: PageMemory = { scroll: { ...transcript.memory(), ...(widgetRoot?.life.type === 'reloading' && { again: true }) }, topics: topics.memory() };
   try { history.replaceState(saved, ''); } catch {}
 });
 document.addEventListener('visibilitychange', () => {

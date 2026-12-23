@@ -11,7 +11,7 @@ import { calls } from './koa-calls.ts';
 import { attachment, image, stepFile, pathPreview, jobLog } from './koa-files.ts';
 import { bytesUrl } from './koa-program-fixture.ts';
 import type { Attachment } from './koa-records.ts';
-import { RpcError } from '../webview/app/client.ts';
+import { RpcError, TransportError } from '../webview/app/client.ts';
 
 const rpcFailure = ({ error, message, data }: { error?: string; message?: string; data?: unknown }) => new RpcError(message ?? error ?? 'Request failed', data);
 import { createRequire, stripTypeScriptTypes } from "node:module";
@@ -1172,7 +1172,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
     if (result instanceof RpcError) throw result;
     return result;
   };
-  Object.assign(context, { feeds, callNames: Object.keys(calls), Error, RpcError, sessionOf, invoke, createRowHarness, itemAnswer, itemRequest, applyPage, applyRows, beginPage, cancelPage, createRowModel, threadRows, workOf, liveKey, rowScopeKey, rawPostTopic: postTopic, decoration, keyForSend, refKey, replyKey, runFold, runKey, sourceKey, userKey, sorted, assertFixtureRows: (shown: string, expected: string) => assert.equal(shown, expected) });
+  Object.assign(context, { feeds, callNames: Object.keys(calls), Error, RpcError, TransportError, sessionOf, invoke, createRowHarness, itemAnswer, itemRequest, applyPage, applyRows, beginPage, cancelPage, createRowModel, threadRows, workOf, liveKey, rowScopeKey, rawPostTopic: postTopic, decoration, keyForSend, refKey, replyKey, runFold, runKey, sourceKey, userKey, sorted, assertFixtureRows: (shown: string, expected: string) => assert.equal(shown, expected) });
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -2432,6 +2432,33 @@ test('a field takes text and files while the session changes, and refuses the se
   evaluate(nextSession);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(evaluate('JSON.stringify([editor.text(),draft.files.map(file=>file.id)])'), JSON.stringify(['straight after', ['late']]));
+});
+for (const [koa, shown] of [['comes back', ''], ['stays away', 'Connection lost. Reconnecting…'], ['did not get the command', 'RPC request failed']] as const) test(`a cut answer to /reload keeps the later text, and says what is wrong when koa ${koa}`, async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
+  const timers: { callback: () => void; delay: number }[] = [], answer = Promise.withResolvers<object>(), alert = () => evaluate('alertText');
+  app.context.setTimeout = (callback, delay) => { timers.push({ callback, delay }); return undefined; };
+  const fire = (delay: number) => { for (const timer of timers.splice(0)) if (timer.delay === delay) timer.callback(); };
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: () => answer.promise });
+  evaluate(`connect();for(const record of rootRecords)rootStream.source.take(record);editor.setText('/reload')`);
+  const sent = evaluate('send(activeBinding())');
+  evaluate(`editor.setText('typed since')`);
+  if (koa !== 'did not get the command') evaluate('rootStream.source.end()');
+  answer.resolve(Promise.reject(new TransportError('RPC request failed'))); await sent;
+  assert.notEqual(alert(), 'RPC request failed');
+  if (koa === 'comes back') { fire(200); evaluate('for(const record of rootRecords)rootStream.source.take(record)'); }
+  fire(3000);
+  assert.deepEqual([alert(), evaluate('editor.text()')], [shown, 'typed since']);
+});
+for (const command of ['/reload', '/new']) test(`a draft written after ${command === '/new' ? 'a refused /new' : command} stays with its session when the session changes later`, async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }], ['next-session', { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: async (path: string) => path === '/sessionsNew' ? rpcFailure({ message: 'koa is not ready' }) : { disposition: 'handled', action: command === '/new' ? { type: 'session', kind: 'new' } : { type: 'none' }, row: false } });
+  evaluate(`for(const record of rootRecords)apply(record);editor.setText('${command}')`);
+  await evaluate('send(activeBinding())');
+  evaluate(`editor.setText('for later')`);
+  evaluate(nextSession);
+  assert.equal(evaluate('editor.text()'), '');
+  evaluate(`for(const record of rootRecords)receive(rootStream,record)`);
+  assert.equal(evaluate('editor.text()'), 'for later');
 });
 for (const typed of ['', 'straight after']) test(`a refused /new ${typed ? 'does not join later text' : 'comes back to an empty field'}`, async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl(), answer = Promise.withResolvers<object>();
@@ -6087,6 +6114,19 @@ test('pagehide flushes the pending reader location', async () => {
   page.reader(250); page.settle(2);
   page.app.windowListeners.get('pagehide')?.();
   assert.equal(new URL(page.app.context.location.href).searchParams.get('at'), page.evaluate('JSON.stringify(transcript.anchor())'));
+});
+
+for (const life of ['reloading', 'ready'] as const) test(`a page that leaves while koa is ${life} ${life === 'reloading' ? 'names the move to one next document' : 'names no move'}`, async () => {
+  const left = await page({ scroll: { positions: [] }, topics: [] }, 'raw'), evaluate = left.repl();
+  Object.assign(left.context, { rootRecords: idleTopicRecords() });
+  evaluate(`for(const record of rootRecords)apply(record);apply({...rootRecords.findLast(record=>record.type==='state'),life:{type:'${life}'}})`);
+  left.windowListeners.get('pagehide')?.();
+  const again = life === 'reloading' ? true : undefined, stored = JSON.parse(String(evaluate('JSON.stringify(history.state)')));
+  assert.equal(stored.scroll.again, again);
+  const next = await page(stored, 'raw'), run = next.repl();
+  assert.deepEqual([run('transcript.scroll.again'), run('history.state.scroll.again')], [again, undefined]);
+  next.windowListeners.get('pagehide')?.();
+  assert.equal(run('history.state.scroll.again'), undefined, 'a plain load after it has no move');
 });
 
 test('pagehide saves the measured reader offset rather than its fractional target', async () => {
