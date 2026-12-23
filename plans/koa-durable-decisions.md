@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 05:59.
+Last change: 2026-12-23, 06:43.
 
 ## Your decisions
 
@@ -276,16 +276,22 @@ the directory of such a page.
   its text is gone.
 - **To change later:** easy.
 
-### 52. After a restart of ko, a page works in the directory of its session
+### 52. A session works in its own directory
 
 When ko brings a page pane back, koa takes the directory that the session
 file has stored, not the one of the pane. The directory in which you
-start koa counts only when `--session`, `--session-id` or `--import`
-names that session.
+start koa counts only for the first start whose options name the session:
+`--session`, `--session-id` or `--import`.
+
+- **Start again** uses the directory of the session that failed, and its
+  unfinished turn goes on.
+- **A session that you choose in the list of `koa-durable --resume`**
+  works in its stored directory, also after `/reload` and `/restart`.
 
 If the stored directory is gone, koa refuses the start, names the
 directory and runs nothing. `/resume`, `/reload` and `/restart` refuse it
-too, before anything stops, so your present session goes on.
+too, before anything stops, so your present session goes on. The list of
+`--resume` refuses it and stays open.
 
 - **Why:** a turn continues by itself (decision 3). In another directory
   its commands could change the wrong files.
@@ -459,7 +465,7 @@ used any more.
 | 44. When koa starts again during a command and the small process that watches it (decision 17) does not answer for 10 seconds, the command can still run without a row in the job list. The agent is told to check. You may not be able to stop it from koa | koa cannot know if the command still runs | Wait longer, or start it again, which can run it twice | Medium |
 | 45. `bash` that an extension switched off stays off after a `/reload`. Today a `/reload` switches it on again | A reload continues the work as it was | Switch it on, as today | Easy |
 | 48. Rows that koa shows but does not store go away at a `/reload`: the output of `/session`, `/mcp` and `/om:status`, a model change and a warning. Today they stay until a `/restart` | A `/reload` is a new process that builds the page from the session file | Store them | Easy |
-| 50. When a send fails without an answer from koa and you send the same text again, koa runs it once. Today it can run twice. With files there is a limit: after koa moved or crashed, the files are gone. The second try then gives an error, or goes with the text only | koa can have the prompt although the page got no answer | Give each try a new id | Easy |
+| 50. When a send fails without an answer from koa and you send the same text again, koa runs it once. Today it can run twice. With files there is a limit: after koa moved or crashed, the files are gone. The second try then gives an error, or goes with the text only. koa refuses a second try of a prompt that was taken out of the queue before it ran (by a remove, a Stop or a second page): "This prompt was taken out of the queue. Send it again." The text stays in the field, and the next Enter sends it as a new prompt | koa can have the prompt although the page got no answer | Give each try a new id | Easy |
 | 51. When the disk has less than 4 MiB free while a command runs, a normal end of the command counts as failed, with "output can be missing" and its exit code. koa does not stop the command | The command writes its log itself, so koa cannot see that a write failed. It sees only the free space | Send the output through koa with a pipe. koa then sees each failed write, but a command that outlives koa would block or die | Medium |
 | 53. A new session that nobody used leaves a file of about 170 KB. It is not in the session list, and `--continue` does not open it. Used means a message, a `!` command, a job, a topic, a name or a waiting input | koa makes the file at the start, and a pane that ko brings back names it | Delete the file when koa closes | Easy |
 | 58. At a start koa shows the chat before it loads the plugins. In a large session it can then accept a prompt up to about 0.2 seconds later. This is a choice between two orders in `koa-durable`, not a comparison with today's koa | You can read the chat 0.5 to 0.6 seconds earlier: after about 0.8 and not 1.3 seconds in a small session, and after 0.9 and not 1.5 seconds in one of 80 MB. Measured with an HTTP client, not in Kido.app | Load the plugins first and then show the chat | Easy: no stored data depends on it |

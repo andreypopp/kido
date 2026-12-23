@@ -250,6 +250,11 @@ decisions. They do not stop the trial.
     and then the spawn fails, or the subagent that opens again stays as failed
     with Start again. An error of git, or no git, gives no trust and one
     warning. Test: `koa-agent-trust`.
+33. **A known limit: a stop that koa's own end cuts can leave subagents of the
+    stopped subagent as not ended.** This occurs when koa ends during the stop
+    of a subagent that has several subagents. The stopped one does not come
+    back, and they do not either. But when somebody resumes it, they open
+    again and continue.
 
 ## Gone, with the reason
 

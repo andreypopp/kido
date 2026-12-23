@@ -357,7 +357,12 @@ subagent. An abort and a reset are no failure.
 **A failed automatic compaction does not end the run,** as in pi. Durable
 ends the run there. koa starts one more run for the same input, stores
 its task in `koa.idle` as `without` and switches the automatic compaction
-off for this run. A notice gives the reason. Two cases end the run: a
+off for this run. A notice gives the reason. The first run then has no
+end of its own: the parent gets no error notice and the root no reminder
+to post for it. The one report or reminder comes after the next run, and
+a failure of that run is told once. `lostToCompaction` in
+`koa/koa-live.ts` is the one rule for the session, the report, the
+reminder and an open. Two cases end the run: a
 compaction after an overflow, because the request does not fit without
 it, and a cancel by the user.
 
@@ -774,7 +779,12 @@ end and one subagent that hangs must not keep the others at work:
    stored in the session of its parent.
 
 `stop_agent` does the same for its subagent and all below it, with the
-5 s. Each step of a close is bounded so a stuck extension
+5 s. It stores in the parent that this subagent has ended before a close
+waits, so a koa that starts in that time does not open it again. The
+subagents below it get their mark one after the other, each before its
+own close. So when koa ends in the middle, some of them can stay not
+ended in the session of the stopped one. They come back only when
+somebody resumes that one. Each step of a close is bounded so a stuck extension
 cannot keep koa alive. Each resource registers cleanup when created.
 A page's quit and confirmed close do not stop koa from
 their reply: the reply carries a token, and koa holds one pending
@@ -1984,7 +1994,13 @@ A send can fail with no answer of koa, which can have the prompt. The
 page then puts the text back and keeps the id with the draft
 (`Resend`), also over a page reload. The same text with the same files
 goes again with that id, so koa runs it once. An edit of the text or a
-refusal by koa ends this, because then it is a new prompt. A new koa
+refusal by koa ends this, because then it is a new prompt. The id counts
+only while koa has the prompt. When the prompt left the queue before it
+ran, the page forgets the id. A page that did not see this sends the old
+id, and koa refuses it: "This prompt was taken out of the queue. Send it
+again." (`takenBack` in `koa/koa-submit.ts`). Without this the answer
+would be "started" and nothing would run. A prompt that ran has an entry,
+so it still counts as sent, also after an abort. A new koa
 process does not have the files of the draft, so there the text alone
 finds the id.
 
