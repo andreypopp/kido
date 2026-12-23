@@ -18,7 +18,8 @@ import type { Input, Plugins, StoredEntry } from "./koa-contract.ts";
 import { createView, type AgentView, type TopicModels } from "./koa-view.ts";
 import type { RowFeedRecord } from "./koa-records.ts";
 import { openStore, sessionFile } from "./koa-store.ts";
-import { noTopics, topicSnapshot } from "./koa-topics.ts";
+import { noTopics, storedLine, topicSnapshot } from "./koa-topics.ts";
+import { parseTopicId } from "./records.ts";
 import { call, open, treeFixture, type Answer, type Asked, type TreeFixture } from "./koa-tree-fixture.ts";
 import type { components } from "../webview/ko-api.d.ts";
 import { contentText, isRecord } from "./text.ts";
@@ -587,7 +588,8 @@ export async function agentFixture(t: TestContext, { panes = [selfPane()], runti
   tree = await begin(selection);
 
   const on = (text: string, ...steps: Step[]): void => { scripts.push({ on: text, steps }); };
-  const say = (agent: Agent, text: string, { mode = "prompt", topic }: { mode?: Input["mode"]; topic?: string } = {}) => open(agent).submit({ type: "user", id: `say-${++serial}`, mode, text, images: [], ...(topic ? { topic } : {}) });
+  const lineOf = (agent: Agent, given?: string) => { const topic = parseTopicId(given); return topic ? { topic, line: storedLine(agent.view.topics, topic) } : {}; };
+  const say = (agent: Agent, text: string, { mode = "prompt", topic }: { mode?: Input["mode"]; topic?: string } = {}) => open(agent).submit({ type: "user", id: `say-${++serial}`, mode, text, images: [], ...lineOf(agent, topic) });
   const entries = (agent: Agent): Promise<StoredEntry[]> => open(agent).store.since(0);
   const run = async (agent: Agent, name: string, params: Parameters<typeof call>[1]): Promise<ToolResult> => {
     const id = `call-${++serial}-${name}`;

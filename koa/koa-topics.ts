@@ -32,8 +32,10 @@ type Data = {
   session: Name;
   floor?: number;
 };
-const topicName = (data: Data, { id, row }: TopicData): string | undefined => row.name ?? (id === data.claimed ? (data.session.name !== 'koa' && data.session.name || data.session.first) || undefined : undefined);
+const firstName = ({ name, first }: Name): string | undefined => (name !== 'koa' && name || first) || undefined;
+const topicName = (data: Data, { id, row }: TopicData): string | undefined => row.name ?? (id === data.claimed ? firstName(data.session) : undefined);
 const state = Symbol();
+export const NEW_TOPIC = 'New topic';
 export type Topics = { readonly [state]: Data };
 export function noTopics(): Topics {
   return { [state]: { rows: new Map(), positions: [], firstPositions: {}, members: new Map(), entries: new Map(), posts: new Map(), contributions: new Map(), workTopics: new Set(), aliases: new Map(), names: new Map(), session: { first: '' } } };
@@ -154,7 +156,8 @@ export function setWorkTopics(topics: Topics, ids: Iterable<TopicId>): void {
   }
   if (changes.length) data.sink?.(changes);
 }
-const nameKey = (name: string) => normalizeTopicName(name).toLowerCase();
+export const claimName = (topics: Topics): string | undefined => firstName(topics[state].session);
+export const nameKey = (name: string) => normalizeTopicName(name).toLowerCase();
 function indexedName(data: Data, id: TopicId): string | undefined {
   const topic = liveRow(data, id), name = topic && topicName(data, topic);
   return name && nameKey(name) || undefined;
@@ -258,9 +261,19 @@ export function fallbackTopic(topics: Topics, name: string): TopicRef {
   const first = rows.sort((a, b) => Number(a.row.archived) - Number(b.row.archived) || newestActivityFirst(a.row.at, b.row.at) || a.position - b.position)[0];
   return first ? { type: 'known', topic: first.row.id } : ref;
 }
+// The model sees this line before a message. It stays as it is, so it does not say that the topic is archived.
+export const topicLine = ({ id, name = NEW_TOPIC }: { id: TopicId; name?: string }): string => `[topic ${id}: ${name}]`;
+export function parseLine(line: string): { topic: TopicId; name: string } | undefined {
+  const [, id, name] = /^\[topic (\S+): (.*)\]$/.exec(line) ?? [], topic = parseTopicId(id);
+  return topic && name !== undefined ? { topic, name } : undefined;
+}
 export function topicLabel(topics: Topics, id: TopicId): string {
   const topic = resolveTopic(topics, id), row = topicRow(topics, topic);
-  return `topic ${topic}: ${row?.name ?? 'New topic'}${row?.archived ? ' (archived)' : ''}`;
+  return `topic ${topic}: ${row?.name ?? NEW_TOPIC}${row?.archived ? ' (archived)' : ''}`;
+}
+export function storedLine(topics: Topics, id: TopicId, name?: string): string {
+  const topic = resolveTopic(topics, id);
+  return topicLine({ id: topic, name: name ?? topicRow(topics, topic)?.name });
 }
 
 export type Small = { complete(context: Context, signal: AbortSignal): Promise<string> };

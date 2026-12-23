@@ -1,9 +1,10 @@
 import type { Input, Session } from './koa-contract.ts';
+import { storedLine, type Topics } from './koa-topics.ts';
 import type { TopicId } from './records.ts';
 
 export async function submitPrompt({ session, view, input, topic, sent }: {
   session: Pick<Session, 'submit' | 'queued' | 'subscribe'>;
-  view: { ensureTopic(topic: TopicId): Promise<void>; dropEmptyTopic(topic: TopicId): Promise<void> };
+  view: { readonly topics: Topics; ensureTopic(topic: TopicId): Promise<void>; dropEmptyTopic(topic: TopicId): Promise<void> };
   input: Input; topic: TopicId | undefined; sent(): void;
 }): Promise<'started' | 'queued' | 'handled'> {
   if (topic) await view.ensureTopic(topic);
@@ -17,7 +18,7 @@ export async function submitPrompt({ session, view, input, topic, sent }: {
     }
   });
   try {
-    if (await session.submit(input) !== 'handled') return session.queued.some(({ id }) => id === input.id) ? 'queued' : 'started';
+    if (await session.submit(topic ? { ...input, line: storedLine(view.topics, topic) } : input) !== 'handled') return session.queued.some(({ id }) => id === input.id) ? 'queued' : 'started';
   } catch (error) { stop(); if (topic) await view.dropEmptyTopic(topic); throw error; }
   stop();
   if (topic) await view.dropEmptyTopic(topic);

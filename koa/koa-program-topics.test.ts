@@ -448,7 +448,7 @@ test('a queued topic keeps its user name and colour after delivery', async t => 
   assert.deepEqual((await app.call('topicsName', { topic: B, name: 'Beta work' })).status, 200);
   await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === B && row.name === 'Beta work' && row.colour === colour)));
   app.provider.release('A'); await pollUntil(() => app.provider.requests.length === 2, 5000, 'B request');
-  assert.ok(labels(app, 1).includes(`[topic ${B}: Beta work]`));
+  assert.ok(labels(app, 1).includes(`[topic ${B}: New topic]`), 'the line has the name of the submit');
   app.provider.release('B');
   await pollUntil(() => app.provider.requests.length === 3, 5000, 'rename notice continuation');
   assert.ok(labels(app, 2).includes(`[topic ${B}: Beta work] The user renamed this topic from "New topic" to "Beta work".`));
@@ -456,15 +456,15 @@ test('a queued topic keeps its user name and colour after delivery', async t => 
   assert.deepEqual(app.provider.violations, []);
 });
 
-test('a rename updates each message label in the next model request', async t => {
+test('a rename changes no line of a sent message', async t => {
   const app = await realFixture(t, { replies: [...posted(A, 'first answer'), ...posted(A, 'next answer')] });
   await finished(app, 'first');
   assert.deepEqual((await app.call('topicsName', { topic: A, name: 'Revised' })).status, 200);
   await finished(app, 'next');
-  assert.deepEqual(labels(app, 2), [`[topic ${A}: Revised]`, `[topic ${A}: Revised] The user renamed this topic from "New topic" to "Revised".`, `[topic ${A}: Revised]`]);
+  assert.deepEqual(labels(app, 2), [`[topic ${A}: New topic]`, `[topic ${A}: Revised] The user renamed this topic from "New topic" to "Revised".`, `[topic ${A}: Revised]`]);
 });
 
-test('a move updates each message label in the next model request', async t => {
+test('a move changes no line of a sent message', async t => {
   const app = await realFixture(t, { replies: [...silent('first answer'), ...silent('target answer'), ...posted(B, 'next answer')] });
   await finished(app, 'first', A, true); await finished(app, 'target', B, true);
   assert.deepEqual((await app.call('topicsName', { topic: B, name: 'Destination' })).status, 200);
@@ -483,7 +483,7 @@ test('a move updates each message label in the next model request', async t => {
   assert.deepEqual(replies, ['first answer', 'target answer']);
   assert.deepEqual(app.provider.violations, []);
   await finished(app, 'next', B);
-  assert.deepEqual(labels(app, 4), [`[topic ${B}: Destination]`, `[topic ${B}: Destination]`, `[topic ${B}: Destination] The user renamed this topic from "New topic" to "Destination".`, `[topic ${B}: Destination]`]);
+  assert.deepEqual(labels(app, 4), [`[topic ${A}: New topic]`, `[topic ${B}: New topic]`, `[topic ${B}: Destination] The user renamed this topic from "New topic" to "Destination".`, `[topic ${B}: Destination] The user moved the message "first" from topic "New topic" (${A}) into this topic; answer it here.`, `[topic ${B}: Destination]`]);
   assert.deepEqual((await app.call('topicsName', { topic: A, name: 'Restored' })).status, 200);
   assert.deepEqual((await app.call('topicsArchive', { topic: A, archived: true })).status, 200);
   const after = await pageRows(app);

@@ -1,5 +1,5 @@
 import { SEEN, type SeenEdit } from './koa-seen.ts';
-import { noTopics, loadTopics, applyTopics, nameSession, topicSnapshot, topicRow, firstTopic, claimedTopic, allTopics, hasTopic, topicKnown, canClaimFirstTopic, messageTopic, fallbackTopic, postMessage, newestPostAt, seenAt, MESSAGE, POST_ANNOTATIONS, resolveTopic, TOPIC, JOB, type JobTopic, type TopicEdit, type Topics, type Small, nameTopic, chooseTopic, classifyMessage, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
+import { noTopics, loadTopics, applyTopics, nameSession, topicSnapshot, topicRow, firstTopic, claimedTopic, claimName, NEW_TOPIC, storedLine, allTopics, hasTopic, topicKnown, canClaimFirstTopic, messageTopic, fallbackTopic, postMessage, newestPostAt, seenAt, MESSAGE, POST_ANNOTATIONS, resolveTopic, TOPIC, JOB, type JobTopic, type TopicEdit, type Topics, type Small, nameTopic, chooseTopic, classifyMessage, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
 import { newTopicId, parseTopicId, parseTopicName, normalizeTopicName, relationWords, type AgentRef, type Relation, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -7,9 +7,9 @@ import { copyJson } from '@earendil-works/chord/json';
 import { transcript } from "./koa-transcript.ts";
 import { appendBashOutput, attachmentsOf } from "./koa-item.ts";
 import { attachments } from "./koa-attach.ts";
-import type { Dialogs, Edit, IndexChange, Input, Session, SessionEvent, Usage } from './koa-contract.ts';
+import type { StoredEntry, Dialogs, Edit, IndexChange, Input, Session, SessionEvent, Usage } from './koa-contract.ts';
 import { later } from "./koa-timer.ts";
-import { errorText, replaceControlCharacters, utf8Prefix, contentText } from "./text.ts";
+import { cleanLine, errorText, replaceControlCharacters, utf8Prefix, contentText } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
 import { newestActivityFirst, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type DialogAnswer, type CommandResult, type Item, type QueuedPrompt, type SessionStats, type ThinkingLevel } from "./koa-records.ts";
 import { agentDetails } from './koa-delivery.ts';
@@ -47,6 +47,10 @@ export type ViewOptions = {
 
 export type AgentView = ReturnType<typeof createView>;
 
+const firstWords = (entry: StoredEntry): string => {
+  const text = entry.type === 'message' && entry.message.role === 'user' ? entry.input?.text ?? contentText(entry.message.content) : entry.type === 'custom_message' ? agentDetails(entry.details)?.body ?? contentText(entry.content) : '';
+  return cleanLine(text.trimStart().split('\n')[0], 80);
+};
 const sidebarLine = (text: string): string => markdownLine(text.replace(/^(?:[^\S\n]*\n)+/, ''));
 const seenEdit = (edit: SeenEdit): Edit => ({ type: SEEN, data: edit });
 
@@ -253,12 +257,12 @@ export function createView(options: ViewOptions) {
     try { return await run(); } finally { end(); }
   };
   const classify = async (owner: Bound, entry: number, at: number, text: string, from?: AgentRef & { relation?: Relation }) => {
-    const key = { type: 'entry', entry } as const, message = (topic: TopicId): Edit => ({ type: MESSAGE, data: { ...key, topic, at } });
+    const key = { type: 'entry', entry } as const, message = (topic: TopicId, name?: string): Edit => ({ type: MESSAGE, data: { ...key, topic, at, line: storedLine(topics, topic, name) } });
     const place = async (destination: string, ref = resolveTopicRef(topics, destination)) => {
       const seq = feed.inputSeq(key), write = async () => {
         if (!current(owner)) return;
         const { topic, edits } = openTopic(destination, ref);
-        await commit(owner, edits, [message(topic)]);
+        await commit(owner, edits, [message(topic, ref.type === 'new' ? ref.name : undefined)]);
       };
       await (seq === undefined ? write() : prepared(seq, write));
     };
@@ -270,7 +274,7 @@ export function createView(options: ViewOptions) {
         if (messageTopic(topics, entry)) return;
         if (canClaimFirstTopic(topics)) {
           const claimed = claimedTopic(topics) ?? mintTopic(), first = firstTopic(topics) ?? claimed;
-          await commit(owner, [{ topic: claimed, change: { type: 'made', claimed: at } }, ...restored(first)], [message(first)]);
+          await commit(owner, [{ topic: claimed, change: { type: 'made', claimed: at } }, ...restored(first)], [message(first, first === claimed ? topicRow(topics, first)?.name ?? claimName(topics) : undefined)]);
           return;
         }
         if (from) {
@@ -652,7 +656,10 @@ export function createView(options: ViewOptions) {
           const from = seenAt(topics, source), into = seenAt(topics, row.id);
           if (from !== undefined && into !== undefined && message.at <= from && message.at > into && feed.firstUnreadAt(row.id, into) === undefined) edits.push(seenEdit({ type: 'topics', times: [{ topic: row.id, at: message.at }] }));
         }
-        await commit(owner, [], [...edits, { type: MESSAGE, data: { ...message, topic: row.id } }]);
+        const [entry] = message.type === 'entry' && source ? await owner.session.store.entries([message.entry]) : [];
+        const from = source && topicRow(topics, source)?.name;
+        await commit(owner, [], [...edits, { type: MESSAGE, data: { ...message, topic: row.id, ...(message.type === 'entry' && !source && { line: storedLine(topics, row.id) }) } }]);
+        if (entry) notice(owner, row.id, row.name ?? NEW_TOPIC, `The user moved the message "${firstWords(entry)}" from topic "${from ?? NEW_TOPIC}" (${source}) into this topic; answer it here.`);
         return { type: 'changed' };
       });
     }),

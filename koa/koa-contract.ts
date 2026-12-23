@@ -67,7 +67,7 @@ export type StartRun = (plan: { dir: string; argv: string[]; cwd: string; env: N
 export type AttachRun = (dir: string) => Promise<Run | undefined>;
 
 // One agent: koa/koa-session.ts
-export type Input = { id: string; mode: 'prompt' | 'steer' | 'followUp'; topic?: string; sendId?: string }   // with a sendId, id is the same
+export type Input = { id: string; mode: 'prompt' | 'steer' | 'followUp'; topic?: string; line?: string; sendId?: string }   // with a sendId, id is the same
   & ({ type: 'user'; text: string; images: ImageContent[]; attachments?: JsonValue; modelText?: string; literal?: true } | { type: 'custom' } & PluginMessage);   // text: as typed. modelText: for the model, when it differs. literal: no template, no skill
 export type Edit = { type: string; data: JsonValue };
 export type SessionEvent = { type: 'entry'; entry: StoredEntry; live?: AgentMessage }   // live: the object that its message_end had

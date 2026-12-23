@@ -14,9 +14,10 @@ import { koaAgent, MIN_ID_PREFIX, parsePanes, peerPanes, placesOf, reconnectBack
 import type { Agent, AgentExtension, AgentHost, SpawnPlan } from './koa-agents.ts';
 import type { AgentsDoc, CloseReason, Input, Session, StoredEntry } from './koa-contract.ts';
 import { agentDetails } from './koa-delivery.ts';
+import { envelope } from './koa-index.ts';
 import { programName } from './koa-sdk.ts';
 import { customDraft } from './koa-store.ts';
-import { AGENT, allTopics, messageTopic, topicLabel } from './koa-topics.ts';
+import { AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, topicLabel, storedLine } from './koa-topics.ts';
 import { isAgentFailure, parseTopicId, type AgentOutcome, type AgentRef, type InProcessMessage, type MessageDetails, type NoticeDetails, type Relation, type SteerDetails, type TopicId } from './records.ts';
 import { apiCall, apiCallSync, KO_TIMEOUT_MS, lineReader, openStream, runCommand, type CommandEnv, type Reply } from './runtime-exec.ts';
 import { isRuntimeInfo } from './koa-env.ts';
@@ -667,7 +668,10 @@ export function agentExtension(host: AgentHost): AgentPart {
 
   // ---- inputs of this agent ----
 
-  const submit = (input: Input): Submitted => current().submit(input);
+  const submit = (input: Input): Submitted => {
+    const topic = isRoot() ? parseTopicId(input.topic) : undefined;
+    return current().submit(topic ? { ...input, line: storedLine(host.self.view.topics, topic) } : input);
+  };
   const custom = (id: string, mode: 'steer' | 'followUp', customType: string, content: string, details: JsonValue, display = true): Submitted => {
     const topic = isRecord(details) ? parseTopicId(details.topic) : undefined;
     return submit({ type: 'custom', id, mode, customType, content, display, details, ...(topic ? { topic } : {}) });
@@ -830,25 +834,52 @@ export function agentExtension(host: AgentHost): AgentPart {
     await reportIfPending();
   };
 
-  // ---- topic labels ----
+  // ---- topic lines ----
 
+  // A message keeps its first line, so a change of its topic does not change a request that was sent.
+  const topicLines = async () => {
+    if (!conversation) return [];
+    const { entries, contributions } = await conversation.context(background), { topics } = host.self.view, placed = new Map<number, string>();
+    for (const { kind, data } of entries) {
+      const value = kind === MESSAGE ? envelope(data)?.value : undefined;
+      if (isRecord(value) && typeof value.entry === 'number' && isString(value.line) && !placed.has(value.entry)) placed.set(value.entry, value.line);
+    }
+    const lineOf = ({ id, kind, data }: EntryRecord): string | undefined => {
+      if (!isRecord(data)) return;
+      if (isString(data.line)) return data.line;
+      const line = placed.get(id);
+      if (line !== undefined) return line;
+      const topic = kind === 'koa.user' ? messageTopic(topics, id) ?? parseTopicId(data.topic)
+        : kind === 'koa.custom' && data.customType !== 'koa.topic-notice' && isRecord(data.details) ? parseTopicId(data.details.topic) ?? (agentDetails(data.details) ? messageTopic(topics, id) : undefined) : undefined;
+      return topic && storedLine(topics, topic);
+    };
+    return entries.flatMap((entry, index) => {
+      const line = lineOf(entry);
+      return (contributions[index] ?? []).flatMap(({ role, timestamp }) => role === 'user' ? [{ entry: entry.id, timestamp, line }] : []);
+    });
+  };
   const label = async (messages: readonly Message[]): Promise<readonly Message[]> => {
-    if (!conversation) return messages;
-    const { entries, contributions } = await conversation.context(background);
-    const topics = host.self.view.topics;
     // The objects of the request are not the ones of context(), and other hooks change, add and drop messages.
-    const owners = entries.flatMap((entry, index) => (contributions[index] ?? []).flatMap(({ role, timestamp }) => role === 'user' ? [{ entry, timestamp }] : []));
+    const owners = await topicLines();
     let next = 0;
     return messages.flatMap(message => {
       const at = message.role === 'user' ? owners.findIndex((owner, index) => index >= next && owner.timestamp === message.timestamp) : -1;
       if (at >= 0) next = at + 1;
-      const entry = owners[at]?.entry, data = entry && isRecord(entry.data) ? entry.data : undefined;
-      if (!entry || !data) return [message];
-      const placed = messageTopic(topics, entry.id);
-      const topic = entry.kind === 'koa.user' ? placed ?? parseTopicId(data.topic)
-        : entry.kind === 'koa.custom' && data.customType !== 'koa.topic-notice' && isRecord(data.details) ? parseTopicId(data.details.topic) ?? (agentDetails(data.details) ? placed : undefined) : undefined;
-      return topic ? [{ role: 'user' as const, content: [{ type: 'text' as const, text: '[' + topicLabel(topics, topic) + ']' }], timestamp: message.timestamp }, message] : [message];
+      const text = owners[at]?.line;
+      return text === undefined ? [message] : [{ role: 'user' as const, content: [{ type: 'text' as const, text }], timestamp: message.timestamp }, message];
     });
+  };
+  // The model can use a name that only a line has. "New topic" is the name of each topic without one, so it counts only in the messages of this run.
+  const namedTopic = async (text: string): Promise<string> => {
+    const { topics } = host.self.view, name = nameKey(text), unnamed = name === nameKey(NEW_TOPIC);
+    if (!conversation || !unnamed && resolveTopicRef(topics, text).type !== 'new') return text;
+    const from = unnamed ? (await current().harness.snapshot(LiveDoc, conversation.id, background))?.run?.first ?? 0 : 0;
+    const found = [...new Set((await topicLines()).flatMap(({ entry, line }) => {
+      const parsed = line === undefined || entry < from ? undefined : parseLine(line);
+      return parsed && nameKey(parsed.name) === name ? [resolveTopic(topics, parsed.topic)] : [];
+    }))];
+    if (found.length > 1) throw Error(`Ambiguous topic: ${text}. Give the ID of the topic:\n${found.map(topic => topicLabel(topics, topic)).join('\n')}`);
+    return found[0] ?? text;
   };
 
   // ---- saved sessions and new agents ----
@@ -991,7 +1022,7 @@ export function agentExtension(host: AgentHost): AgentPart {
       async execute({ topic, message }, api) {
         const { view } = host.self;
         let posted: string;
-        try { posted = await view.post(api.callId, topic, message); }
+        try { posted = await view.post(api.callId, await namedTopic(topic), message); }
         catch (error) { return failure(errorText(error)); }
         const annotations = host.annotate(message);
         if (annotations) view.background(view.annotatePost(api.callId, annotations));
@@ -1185,7 +1216,7 @@ export function agentExtension(host: AgentHost): AgentPart {
         if (existing && (plan.toplevel || existing.name !== name)) return refuse('resume this child with its existing name and without toplevel');
         if (isRoot() && !params.topic && !existing) return refuse('topic is required, except with resume_from of your own recorded subagent\n' + allTopics(host.self.view.topics).map(row => topicLabel(host.self.view.topics, row.id)).join('\n'));
         const requested = params.topic ?? existing?.topic;
-        try { if (isRoot() && requested !== undefined) plan.topic = await host.self.view.workTopic(requested, 'resolve'); }
+        try { if (isRoot() && requested !== undefined) plan.topic = await host.self.view.workTopic(await namedTopic(requested), 'resolve'); }
         catch (error) { return refuse(errorText(error)); }
         const used = plan.toplevel ? snapshot.all.some(a => a.state === 'running' && a.name.toLowerCase() === key)
           : !existing && (children().some(child => child.name.toLowerCase() === key) || snapshot.all.some(a => a.relationship === 'own' && a.name.toLowerCase() === key));
@@ -1260,7 +1291,7 @@ export function agentExtension(host: AgentHost): AgentPart {
 
   const sink: AgentExtension = {
     submit,
-    workTopic: async ref => host.self.view.workTopic(ref, 'resolve'),
+    workTopic: async ref => host.self.view.workTopic(await namedTopic(ref), 'resolve'),
     workStarted: async topic => { await host.self.view.workStarted(topic); },
     movedTopic: async (command, chosen) => isRoot() ? host.self.view.jobTopic(command, chosen) : undefined,
     fileJob: async (job, topic) => { await host.self.view.fileJob(job, topic); },

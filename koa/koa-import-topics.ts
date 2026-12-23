@@ -1,17 +1,18 @@
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { agentDetails } from './koa-delivery.ts';
-import { BASH, MESSAGE, TOPIC } from './koa-topics.ts';
-import { parseTopicId, type TopicId } from './records.ts';
+import { BASH, MESSAGE, TOPIC, topicLine } from './koa-topics.ts';
+import { normalizeTopicName, parseTopicId, parseTopicName, type TopicId } from './records.ts';
 import { isInputForm } from './runs.ts';
-import { isRecord } from './text.ts';
+import { contentText, isRecord } from './text.ts';
 
 export type MessageKey = { type: 'user' | 'delivery'; at: number; index: number } | { type: 'post'; call: string };
 type MessageTopic = (Extract<MessageKey, { index: number }> | { type: 'post'; call: string; message?: string }) & { topic: TopicId; at: number };
 type Owner = { topic: TopicId; sendId?: string };
 export type PiTopics = {
   firstEntry?: TopicId;
-  claim?: { entry: string; topic: TopicId; at: number };
-  known: Map<TopicId, { dropped: boolean }>;
+  claim?: { entry: string; topic: TopicId; at: number; line?: string };
+  sessionName?: string;
+  known: Map<TopicId, { dropped: boolean; name?: string }>;
   into: Map<TopicId, TopicId>;
   messages: Map<string, { topic: TopicId; at: number }>;
   counts: Map<TopicId, number>;
@@ -37,22 +38,36 @@ function isListed(topics: PiTopics, topic: TopicId): boolean {
   return isKnown(topics, id) && (!!topics.counts.get(id) || topics.markers.some(marker => resolve(topics, marker.topic) === id) || !!topics.claim && resolve(topics, topics.claim.topic) === id);
 }
 
-function claimTime(entry: SessionEntry): number | undefined {
-  if (entry.type === 'message') return entry.message.role === 'user' || entry.message.role === 'assistant' ? entry.message.timestamp : undefined;
+// koa.topic-notice names its topic in its own text.
+export const detailsTopic = (customType: string, details: unknown) => customType !== 'koa.topic-notice' && isRecord(details) ? parseTopicId(details.topic) : undefined;
+export function messageLine(topics: PiTopics, key: MessageKey | undefined, own?: TopicId): { line?: string } {
+  const topic = own ?? (key && topics.messages.get(messageKey(key))?.topic);
+  if (!topic) return {};
+  const id = resolve(topics, topic), row = topics.known.get(id), { claim, sessionName } = topics;
+  return { line: topicLine({ id, name: row?.dropped ? undefined : row?.name ?? ((id === claim?.topic ? sessionName ?? claim.line : undefined) || undefined) }) };
+}
+
+function claimed(entry: SessionEntry): { at: number; text?: string } | undefined {
+  if (entry.type === 'message') {
+    const { message } = entry;
+    return message.role === 'user' ? { at: message.timestamp, text: contentText(message.content ?? '') } : message.role === 'assistant' ? { at: message.timestamp } : undefined;
+  }
   if (entry.type !== 'custom_message' || !entry.display) return;
   const details = agentDetails(entry.details);
-  return details && !details.topic && isInputForm(details.inbound.form) ? Date.parse(entry.timestamp) : undefined;
+  return details && !details.topic && isInputForm(details.inbound.form) ? { at: Date.parse(entry.timestamp), text: details.body } : undefined;
 }
 
 export function stepPiTopics(topics: PiTopics, entry: SessionEntry): void {
   topics.firstEntry ??= parseTopicId(entry.id);
-  const { known, into, firstEntry } = topics, claimed = claimTime(entry);
-  if (claimed !== undefined && firstEntry && !topics.markers.length && ![...topics.counts].some(([topic, messages]) => messages && isKnown(topics, topic))) {
+  const { known, into, firstEntry } = topics, claiming = claimed(entry);
+  if (claiming && firstEntry && !topics.markers.length && ![...topics.counts].some(([topic, messages]) => messages && isKnown(topics, topic))) {
     const { claim } = topics;
-    topics.claim = claim ? { ...claim, at: Math.max(claim.at, claimed) } : { entry: entry.id, topic: firstEntry, at: claimed };
+    topics.claim = { entry: entry.id, topic: firstEntry, ...claim, at: Math.max(claim?.at ?? claiming.at, claiming.at),
+      line: claim?.line ?? (claiming.text === undefined ? undefined : normalizeTopicName(claiming.text.split('\n')[0] ?? '').slice(0, 200)) };
     if (!known.has(firstEntry)) known.set(firstEntry, { dropped: false });
   }
   if (entry.type === 'message' && entry.message.role === 'bashExecution') topics.executions.push({ entry: entry.id, at: entry.message.timestamp });
+  if (entry.type === 'session_info') topics.sessionName = entry.name && entry.name !== 'koa' ? entry.name : undefined;
   if (entry.type !== 'custom' || !isRecord(entry.data)) return;
   const topic = parseTopicId(entry.data.topic);
   if (!topic) return;
@@ -74,10 +89,11 @@ export function stepPiTopics(topics: PiTopics, entry: SessionEntry): void {
     case TOPIC: {
       const { change } = entry.data;
       if (!isRecord(change)) return;
-      if (change.type === 'made') { known.set(topic, { dropped: false }); return; }
-      const id = resolve(topics, topic);
-      if (!isKnown(topics, id)) return;
-      if (change.type === 'dropped' && !isListed(topics, id)) known.set(id, { dropped: true });
+      if (change.type === 'made') { known.set(topic, { ...known.get(topic), dropped: false }); return; }
+      const id = resolve(topics, topic), row = known.get(id);
+      if (!row || row.dropped) return;
+      if (change.type === 'dropped' && !isListed(topics, id)) row.dropped = true;
+      if (change.type === 'name' && ['user', 'model', 'command'].includes(String(change.by))) row.name = parseTopicName(change.name) ?? row.name;
       const target = change.type === 'merge' && !into.has(topic) ? parseTopicId(change.into) : undefined, next = target && resolve(topics, target);
       if (!next || next === id || !isKnown(topics, next)) return;
       for (const [member, old] of into) if (old === id) into.set(member, next);

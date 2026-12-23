@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Input, SessionEvent } from './koa-contract.ts';
 import { parseTopicId } from './records.ts';
+import { noTopics } from './koa-topics.ts';
 import { submitPrompt } from './koa-submit.ts';
 
 const input: Input = { type: 'user', id: 'send', sendId: 'send', mode: 'steer', text: 'hello', images: [] };
@@ -9,7 +10,7 @@ const input: Input = { type: 'user', id: 'send', sendId: 'send', mode: 'steer', 
 function parts(answer: 'accepted' | 'duplicate' | 'handled' | Error, queued: Input[] = []) {
   const calls: string[] = [], topic = parseTopicId('aaaaaaaa'), listeners = new Set<(event: SessionEvent) => void>();
   return { calls, listeners, emit: (event: SessionEvent) => { for (const listener of [...listeners]) listener(event); }, plan: { input, topic, sent: () => { calls.push('sent'); },
-    view: { ensureTopic: async (id: string) => { calls.push('ensure ' + id); }, dropEmptyTopic: async (id: string) => { calls.push('drop ' + id); } },
+    view: { topics: noTopics(), ensureTopic: async (id: string) => { calls.push('ensure ' + id); }, dropEmptyTopic: async (id: string) => { calls.push('drop ' + id); } },
     session: { queued, subscribe: (listener: (event: SessionEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, submit: async () => { calls.push('submit'); if (answer instanceof Error) throw answer; return answer; } } } };
 }
 

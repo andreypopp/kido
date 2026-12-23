@@ -10,7 +10,7 @@ import type { ImportSession } from './koa-contract.ts';
 import { SEEN } from './koa-seen.ts';
 import { bashDraft, BRANCH_WRAPPER, buildSession, COMPACTION_WRAPPER, customDraft, openStore } from './koa-store.ts';
 import { AGENT, JOB, MESSAGE, TOPIC } from './koa-topics.ts';
-import { bashOwners, messageKey, messageTopicEntry, noPiTopics, stepPiTopics, type MessageKey } from './koa-import-topics.ts';
+import { bashOwners, detailsTopic, messageKey, messageLine, messageTopicEntry, noPiTopics, stepPiTopics, type MessageKey } from './koa-import-topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { isRecord } from './text.ts';
 
@@ -109,7 +109,7 @@ async function survey(source: string, size: number, branch?: ReadonlySet<string>
   const started = new Map<TopicId, { key: Start['key']; at: number }>();
   for (const { key, topic, at } of [...spawns, ...jobs.values()]) if (topic && at !== undefined && at > (started.get(topic)?.at ?? -1)) started.set(topic, { key, at });
   return {
-    header, linear: branch !== undefined || chain.size === parents.size, chain, claim: topics.claim, started, edited, missingParent: !!next && !parents.has(next),
+    topics, header, linear: branch !== undefined || chain.size === parents.size, chain, claim: topics.claim, started, edited, missingParent: !!next && !parents.has(next),
     unsent: new Set([...calls].filter(call => !results.get(call))), unanswered: new Set([...calls].filter(call => !results.has(call))),
     agents: [...agents].map(([session, name]) => ({ name, session })), agent: { model, thinkingLevel, cwd: header.cwd },
     bash: bashOwners(topics),
@@ -144,7 +144,8 @@ type Place = { imported: boolean; before?: EntryId; after?: EntryId };
 type MovedKey = Exclude<MessageKey, { type: 'post' }>;
 
 export const importSession: ImportSession = async ({ source, target, id }) => {
-  const { size } = await stat(source);
+  // A later start compares this with the time of the source, to find what the old koa wrote after it.
+  const at = Date.now(), { size } = await stat(source);
   let plan = await survey(source, size);
   if (!plan.linear) plan = await survey(source, size, plan.chain);
   const { header, chain, claim } = plan;
@@ -170,10 +171,10 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
       const convert = async (tx: Tx, entry: PiEntry): Promise<EntryId | undefined> => {
         const add = (draft: EntryDraft) => write(tx, draft), at = Date.parse(entry.timestamp);
         const covered = (id: string) => String(places.get(id)?.before ?? id);
-        const owned = async (type: MovedKey['type'], time: number, draft: EntryDraft) => {
-          const count = `${type}:${time}`, index = counts.get(count) ?? 0, key = messageKey({ type, at: time, index });
+        const owned = async (type: MovedKey['type'], time: number, draft: (line: { line?: string }) => EntryDraft, topic?: TopicId) => {
+          const count = `${type}:${time}`, index = counts.get(count) ?? 0, moved: MovedKey = { type, at: time, index }, key = messageKey(moved);
           counts.set(count, index + 1);
-          const written = await add(draft);
+          const written = await add(draft(messageLine(plan.topics, moved, topic)));
           messages.set(key, written);
           for (const { topic, at } of moves.get(key) ?? []) await add(customDraft(MESSAGE, { type: 'entry', entry: written, topic }, at));
           moves.delete(key);
@@ -183,7 +184,7 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
           case 'message': {
             const { message } = entry;
             switch (message.role) {
-              case 'user': return owned('user', message.timestamp, { kind: 'pi.user', model: [{ ...message, content: message.content ?? [] }] });
+              case 'user': return owned('user', message.timestamp, line => ({ kind: 'koa.user', data: { at: message.timestamp, ...line }, model: [{ ...message, content: message.content ?? [] }] }));
               case 'assistant': {
                 const content = message.content ?? [], written = await add({ kind: 'pi.assistant', model: [{ ...message, content }] });
                 if (message.stopReason !== 'aborted' && message.stopReason !== 'error') for (const block of content) if (block.type === 'toolCall' && plan.unanswered.has(block.id))
@@ -196,10 +197,10 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
             }
           }
           case 'custom_message': {
-            const { customType, display, details } = entry, content = entry.content ?? [];
-            const draft: EntryDraft = { kind: 'koa.custom', data: { at, customType, display, ...(details !== undefined && { details }) },
-              model: [typeof content === 'string' ? userText(content, at) : { role: 'user', content, timestamp: at }] };
-            return display && agentDetails(details) ? owned('delivery', at, draft) : add(draft);
+            const { customType, display, details } = entry, content = entry.content ?? [], topic = detailsTopic(customType, details);
+            const draft = (line: { line?: string }): EntryDraft => ({ kind: 'koa.custom', data: { at, customType, display, ...(details !== undefined && { details }), ...line },
+              model: [typeof content === 'string' ? userText(content, at) : { role: 'user', content, timestamp: at }] });
+            return display && agentDetails(details) ? owned('delivery', at, draft, topic) : add(draft(messageLine(plan.topics, undefined, topic)));
           }
           case 'session_info': return add(customDraft('koa.session', { name: entry.name ?? null }, at));
           case 'branch_summary': return entry.summary ? add({ kind: 'koa.custom', data: { at, customType: 'branch_summary', display: true }, model: [userText(BRANCH_WRAPPER.join(entry.summary), at)] }) : undefined;
@@ -270,10 +271,9 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
           if (spend?.usage) await recordUsage(tx, conversation.id, spend.bucket, spend.key ?? (model ? `${model.provider}/${model.modelId}` : 'pi/summary'), spend.usage);
         }
       }, context);
-      const now = Date.now();
       await conversation.commit(async tx => {
         for (const [topic, { key, at }] of plan.started) await write(tx, customDraft('job' in key ? JOB : AGENT, { ...key, topic }, at));
-        await write(tx, customDraft('koa.import', { source, session: header.id, agents: plan.agents, left: Object.fromEntries(left) }, now));
+        await write(tx, customDraft('koa.import', { source, session: header.id, agents: plan.agents, left: Object.fromEntries(left) }, at));
       }, context);
       await harness.close(context);
     } finally { await store.storage.close(context); }

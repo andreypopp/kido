@@ -13,6 +13,8 @@ import { buildSessionContext, convertToLlm, type SessionEntry } from '@earendil-
 import { createRegistry, Harness, UsageDoc } from '@earendil-works/pi-durable';
 import { importSession } from './koa-import.ts';
 import { openStore } from './koa-store.ts';
+import { dump, harness, open, sameAsNewBuild } from './koa-store-fixture.ts';
+import { contentText, isRecord } from './text.ts';
 
 const A = 'aaaaaaaa', B = 'bbbbbbbb', context = BACKGROUND_CONTEXT;
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.5 };
@@ -221,6 +223,9 @@ test('an import takes the source as it is at the start, also when the source gro
   try { assert.deepEqual((await run()).left, []); } finally { mock.mock.restore(); syncBuiltinESMExports(); }
   assert.equal(passes, 3);
   const { harness, conversation } = await openImported(t, target);
+  const { items } = await conversation.entries({ order: 'ascending' }, 100, undefined, context), data = items.find(({ kind }) => kind === 'koa.import')?.data;
+  assert.ok(isRecord(data) && typeof data.at === 'number');
+  assert.ok((await stat(source)).mtimeMs > data.at, 'the source is newer than its import');
   assert.deepEqual((await conversation.context(context)).messages, messages);
   assert.equal((await harness.snapshot(UsageDoc, conversation.id, context))?.models['fake/one'].cost.total, 0.5);
 });
@@ -269,4 +274,55 @@ test('an import names what the user can lose, and no record of koa itself', asyn
   s.add({ type: 'context_edit', targetId: 'none', replacement: null }, 18);
   const { run } = await imported(t, [s.lines[0], '{"type":', ...s.lines.slice(2)].join('\n').replaceAll('"type":"label"', '"type":"future"'));
   assert.deepEqual((await run()).left.toSorted(), ['broken line: 1', 'context_edit: 1', 'future: 2', 'missing parent: 1']);
+});
+
+test('a message with a topic keeps the line with the names at the end of the file', async t => {
+  const C = 'cccccccc', D = 'dddddddd', E = 'eeeeeeee', agent = { agent: { name: 'peer' }, body: 'Hi' };
+  for (const named of [false, true]) {
+    const s = session(), made = (topic: string) => s.custom('koa.topic', { topic, change: { type: 'made' } }, 11);
+    const change = (topic: string, value: JsonValue) => s.custom('koa.topic', { topic, change: value }, 40);
+    const place = (type: string, at: number, topic: string) => s.custom('koa.message', { type, topic, at, index: 0 }, at);
+    const first = s.user('First line\nmore', 10);
+    for (const topic of [A, B, C, D, E]) made(topic);
+    for (const [topic, name] of [[A, 'Alpha'], [B, 'Beta'], [C, 'Gamma'], [D, 'Done']]) change(topic, { type: 'name', name, by: 'model' });
+    place('user', 10, first);
+    for (const [at, text, topic] of [[20, 'renamed', A], [21, 'merged', C], [22, 'archived', D], [23, 'unnamed', E], [24, 'retagged', A]] as const) { place('user', at, topic); s.user(text, at); }
+    place('user', 24, B);
+    const custom = (customType: string, content: string, at: number, display: boolean, details?: JsonValue) => s.add({ type: 'custom_message', customType, content, display, ...(details !== undefined && { details }) }, at);
+    custom('ko-message', 'report', 25, true, { ...agent, inbound: { form: 'report', relation: 'child' }, topic: A });
+    custom('ko-message', 'peer', 26, true, { ...agent, inbound: { form: 'message', relation: 'parent' } });
+    place('delivery', 26, B);
+    custom('ko-notice', 'hidden', 27, false, { topic: C });
+    custom('koa.topic-notice', 'notice', 28, false, { topic: A });
+    custom('note', 'no topic', 29, true);
+    s.user('no topic', 30);
+    change(A, { type: 'name', name: 'Renamed', by: 'user' });
+    change(C, { type: 'merge', into: B });
+    change(D, { type: 'archive', archived: true });
+    made(A); made(D);
+    if (named) s.add({ type: 'session_info', name: 'Session' }, 41);
+
+    const { target, run } = await imported(t, s.lines.join('\n'));
+    await run();
+    const store = await open(target), opened = await harness(store), built = await dump(store);
+    const { items } = await opened.root.entries({ order: 'ascending' }, 100, undefined, context);
+    const messages = items.flatMap(({ kind, data, model }) => model?.[0].role === 'user' ? [{ kind, at: isRecord(data) ? data.at : undefined, text: contentText(model[0].content), line: isRecord(data) ? data.line : undefined }] : []);
+    assert.deepEqual(messages.map(({ kind, at, text, line }) => [kind, at, text, line]), [
+      ['koa.user', 10, 'First line\nmore', `[topic ${first}: ${named ? 'Session' : 'First line'}]`],
+      ['koa.user', 20, 'renamed', `[topic ${A}: Renamed]`],
+      ['koa.user', 21, 'merged', `[topic ${B}: Beta]`],
+      ['koa.user', 22, 'archived', `[topic ${D}: Done]`],
+      ['koa.user', 23, 'unnamed', `[topic ${E}: New topic]`],
+      ['koa.user', 24, 'retagged', `[topic ${B}: Beta]`],
+      ['koa.custom', 25, 'report', `[topic ${A}: Renamed]`],
+      ['koa.custom', 26, 'peer', `[topic ${B}: Beta]`],
+      ['koa.custom', 27, 'hidden', `[topic ${B}: Beta]`],
+      ['koa.custom', 28, 'notice', undefined],
+      ['koa.custom', 29, 'no topic', undefined],
+      ['koa.user', 30, 'no topic', undefined],
+    ]);
+    assert.deepEqual((await opened.root.context(context)).messages, convertToLlm(buildSessionContext(s.branch).messages));
+    await opened.close();
+    await sameAsNewBuild(target, built);
+  }
 });

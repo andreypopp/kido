@@ -38,7 +38,7 @@ export const messageDraft = ({ content, ...data }: { customType: string; content
   kind: 'koa.custom', data: copyJson({ at, ...data }, { omitUndefinedProperties: true }), model: [{ role: 'user', content: typeof content === 'string' ? [{ type: 'text', text: content }] : content, timestamp: at }],
 });
 export function inputEntry(input: Input, modelText: string, at: number): InputEntry {
-  const common = { at, id: input.id, topic: input.topic, sendId: input.sendId };
+  const common = { at, id: input.id, topic: input.topic, line: input.line, sendId: input.sendId };
   return input.type === 'user'
     ? { kind: 'koa.user', data: copyJson({ ...common, text: input.text === modelText ? undefined : input.text, attachments: input.attachments }, { omitUndefinedProperties: true }) }
     : { kind: 'koa.custom', data: copyJson({ ...common, customType: input.customType, display: input.display, details: input.details }, { omitUndefinedProperties: true }) };

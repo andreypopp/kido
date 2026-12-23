@@ -3346,19 +3346,30 @@ stores them under the post's call id ("Reply annotations").
 
 The facts of topics are not in the model's context, so a hook of the
 root (`beforeRequest` in `koa/koa-agent.ts`)
-inserts one hidden line `[topic ID: NAME]` (`topicLabel`, with
-" (archived)" where it applies) at each request:
+inserts one hidden line `[topic ID: NAME]` at each request:
 
 - before each user message that has a topic;
 - before each message of an agent or a job that has a topic.
 
-A message with no topic has no line. The line comes from the topics at
-each request, so a rename, a merge and a move reach the model, at
-the cost of one prompt-cache break each. The hook finds the entry of
-each message by the order and the time of the context's user messages,
-because other hooks can add and drop messages. A compaction needs no
-case: the hook writes lines for the messages that the context holds. A
-subagent has no lines. One guideline tells the root
+A message with no topic has no line. The line is made one time and
+stored with the message (`line` in the entry's data), so a later name,
+rename, move, archive or merge changes no request that was already
+sent, and the prompt cache stays. The line has the topic's name at the
+submit, without a mark for an archived topic. A message that gets its
+topic later has its line in the `koa.message` entry of its first
+placement: at most the next request gets a line that the request
+before did not have. An import writes the lines with the names at its
+time. A fork has the lines because it has the entries. The hook finds
+the entry of each message by the order and the time of the context's
+user messages, because other hooks can add and drop messages. A
+subagent has no lines.
+
+When the model posts or starts work under a name that is no topic now,
+the topic of a line with that name gets it. "New topic" counts only in
+the lines of the current run. When two topics had the name, the tool
+gives an error with their ids. An id always wins.
+
+One guideline tells the root
 that it works in a chat with topics, what the line means and how to
 post.
 
@@ -3440,13 +3451,15 @@ acts on its target, an unknown or dropped id is refused, and a
 request that changes nothing appends nothing. A topic can be archived
 while the session works.
 
-An archive, a restore, a rename and a merge tell the agent: after the
+An archive, a restore, a rename, a merge and the move of a message
+(not of a post) from another topic tell the agent: after the
 edit the view sends one hidden custom message (`koa.topic-notice`)
 with `append`, which names the
 topic as the context's line does (a merge names its target) and says
 what the user did: archived it (post into it only when it has new
 input), restored it, renamed it from the old name, or merged the source,
-by name and id, into it. The notice has no `topic` in its details, so
+by name and id, into it, or moved a message, by its first words, from
+the source into it. The notice has no `topic` in its details, so
 the hook adds no line to it: its text keeps the names of the
 moment it was sent, and a later rename or merge sends its own notice
 that links the old name to the new one. It starts no turn, and in a run

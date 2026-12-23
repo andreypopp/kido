@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Context } from '@earendil-works/pi-ai';
+import { defineExtension, GenerationTask, hook } from '@earendil-works/pi-durable';
 import { agentFixture, at, failing, get, hold, pollUntil, text, type AgentFixture } from './koa-agent-fixture.ts';
 import { deriveRecords, liveRecords } from './koa-status.ts';
-import { allTopics } from './koa-topics.ts';
+import { allTopics, MESSAGE, postMessage, TOPIC } from './koa-topics.ts';
 import { call } from './koa-tree-fixture.ts';
-import { parseTopicName } from './records.ts';
+import { parseTopicId, parseTopicName } from './records.ts';
 import { contentText } from './text.ts';
 
 const reports = async (s: AgentFixture) => (await s.custom(s.root, 'ko-notice')).filter(({ details }) => get(details, 'inbound', 'form') === 'report');
@@ -141,4 +142,166 @@ test('a run that a lost koa continues gets exactly one reminder', async t => {
   await s.reopen('lost');
   await s.idle(s.root);
   assert.equal(await reminded(s), 1);
+});
+
+const id = (text: string) => { const topic = parseTopicId(text); assert.ok(topic); return topic; };
+const A = id('aaaaaaaa'), B = id('bbbbbbbb');
+const count = (s: AgentFixture) => allTopics(s.root.view.topics).length;
+
+const rename = (s: AgentFixture, topic: string, name: string) => s.root.session?.commit([{ type: TOPIC, data: { topic, change: { type: 'name', name, by: 'model' } } }]);
+
+test('a work or post for "New topic" goes to the topic of this run that had the name, and not to one of an earlier run', async t => {
+  const s = await agentFixture(t), held = hold(call('post_message', { topic: 'New topic', message: 'Posted' }, 'post'));
+  for (const topic of [A, B]) await s.root.view.ensureTopic(topic);
+  await s.say(s.root, 'before', { topic: B });
+  await s.idle(s.root);
+  s.on('the question', held.step, call('async_bash', { topic: 'new topic', name: 'job', command: 'true' }), call('spawn_agent', { topic: 'New topic', name: 'kid', task: 'work' }));
+  await s.say(s.root, 'the question', { topic: A });
+  await held.entered;
+  await rename(s, A, 'Named');
+  held.open();
+  await pollUntil(() => s.tree.all().length === 2, 5000, 'the subagent');
+  assert.equal(postMessage(s.root.view.topics, 'post')?.topic, A);
+  assert.deepEqual((await s.data(s.root, 'koa.job')).map(({ topic }) => topic), [A]);
+  assert.equal(s.root.extension?.childTopic(s.agent('kid').id), A);
+  assert.equal(count(s), 2);
+});
+
+test('"New topic" is an error with the ids when two chats of the run had the name, and an id still works', async t => {
+  const s = await agentFixture(t), first = hold(call('list_topics', {})), posts = (topic: string, id: string) => call('post_message', { topic, message: 'Posted' }, id);
+  for (const topic of [A, B]) await s.root.view.ensureTopic(topic);
+  s.on('the question', first.step);
+  s.on('the second', posts('New topic', 'guess'), call('async_bash', { topic: 'New topic', name: 'job', command: 'true' }, 'job'), call('spawn_agent', { topic: 'New topic', name: 'kid', task: 'work' }, 'kid'), posts(B, 'post'));
+  await s.say(s.root, 'the question', { topic: A });
+  await first.entered;
+  await s.say(s.root, 'the second', { mode: 'steer', topic: B });
+  await rename(s, A, 'Named');
+  first.open();
+  await s.idle(s.root);
+  const results = (await s.entries(s.root)).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' ? [[entry.message.toolCallId, contentText(entry.message.content, '')] as const] : []);
+  for (const wanted of ['guess', 'job', 'kid']) assert.match(new Map(results).get(wanted) ?? '', new RegExp(`Ambiguous topic: New topic.*\\ntopic ${A}: Named\\ntopic ${B}: New topic`));
+  assert.deepEqual([postMessage(s.root.view.topics, 'guess'), postMessage(s.root.view.topics, 'post')?.topic, count(s), s.root.host.jobs.jobs.size, s.tree.all().length], [undefined, B, 2, 0, 1]);
+});
+
+test('an old name reaches its topic after a rename, an archive and a merge, and a topic that has the name now comes first', async t => {
+  const s = await agentFixture(t), topic = await s.root.view.workTopic('Old'), into = await s.root.view.workTopic('Into');
+  let serial = 0;
+  const post = async (name: string) => {
+    const id = `post-${++serial}`;
+    s.on(id, call('post_message', { topic: name, message: 'Posted' }, id));
+    await s.say(s.root, id, { topic });
+    await s.idle(s.root);
+    return postMessage(s.root.view.topics, id)?.topic;
+  };
+  assert.equal(await post('Old'), topic);
+  await rename(s, topic, 'New');
+  assert.deepEqual([await post('Old'), await post('New')], [topic, topic]);
+  await s.root.view.archiveTopic(topic, true);
+  assert.equal(await post('Old'), topic);
+  assert.equal(archived(s, topic), false);
+  await s.root.view.mergeTopic(topic, into);
+  assert.deepEqual([await post('Old'), await post('New')], [into, into]);
+  const taken = await s.root.view.workTopic('Other');
+  await rename(s, taken, 'Old');
+  assert.equal(await post('Old'), taken);
+});
+
+for (const state of ['reload', 'lost', 'compaction'] as const) test(`a sent and a queued prompt keep the line of their submit over a rename and a ${state}`, async t => {
+  const s = await agentFixture(t, { settings: { compaction: { enabled: true, keepRecentTokens: 200 } } }), topic = await s.root.view.workTopic('Old'), held = hold('ok');
+  await s.say(s.root, 'x'.repeat(4000), { topic });
+  await s.idle(s.root);
+  s.on('the first', held.step);
+  await s.say(s.root, 'the first', { topic });
+  await held.entered;
+  await s.say(s.root, 'the queued', { mode: 'followUp', topic });
+  await rename(s, topic, 'New');
+  held.open();
+  if (state !== 'compaction') { s.on('the first', 'ok'); await s.reopen(state); }
+  await s.idle(s.root);
+  if (state === 'compaction') await s.root.session?.compact();
+  let seen: Context | undefined;
+  s.on('the last', ({ context }) => { seen = context; return 'ok'; });
+  await s.say(s.root, 'the last', { topic });
+  await s.idle(s.root);
+  const lines = seen?.messages.filter(({ role }) => role === 'user').map(({ content }) => contentText(content, '')) ?? [];
+  assert.deepEqual(['the first', 'the queued', 'the last'].map(text => lines[lines.indexOf(text) - 1]), [`[topic ${topic}: Old]`, `[topic ${topic}: Old]`, `[topic ${topic}: New]`]);
+});
+
+test('a topic that a message gets later keeps its line over a rename, a move, a compaction and a fork', async t => {
+  const s = await agentFixture(t, { settings: { compaction: { enabled: true, keepRecentTokens: 200 } } }), topic = await s.root.view.workTopic('Old');
+  await s.say(s.root, 'the summarized ' + 'x'.repeat(4000), { topic });
+  await s.idle(s.root);
+  await s.say(s.root, 'the late');
+  await s.idle(s.root);
+  await pollUntil(async () => (await s.data(s.root, 'koa.message')).length === 1, 5000, 'the topic of the message');
+  const [{ line, entry, at: time, topic: placed }] = await s.data(s.root, 'koa.message');
+  assert.equal(line, `[topic ${String(placed)}: from ko prompt]`);
+  await rename(s, String(placed), 'New');
+  await s.root.session?.commit([{ type: MESSAGE, data: { type: 'entry', entry: Number(entry), topic, at: Number(time), line: 'a later line' } }]);
+  const lines = async (text: string) => {
+    let seen: Context | undefined;
+    s.on(text, ({ context }) => { seen = context; return 'ok'; });
+    await s.say(s.root, text, { topic });
+    await s.idle(s.root);
+    return seen?.messages.filter(({ role }) => role === 'user').map(({ content }) => contentText(content, '')) ?? [];
+  };
+  await s.root.session?.compact();
+  const compacted = await lines('after the compaction');
+  assert.equal(compacted.some(text => text.startsWith('the summarized')), false);
+  assert.equal(compacted[compacted.indexOf('the late') - 1], line);
+  await s.open({ type: 'fork', file: String(s.root.file), id: 'fork-session' });
+  const forked = await lines('after the fork');
+  assert.equal(forked[forked.indexOf('the late') - 1], line);
+});
+
+test('a post for "New topic" makes a topic when no line of the turn had that name', async t => {
+  const s = await agentFixture(t);
+  await s.root.view.ensureTopic(A);
+  await s.say(s.root, 'before', { topic: A });
+  await s.idle(s.root);
+  const topic = await s.root.view.workTopic('Alpha');
+  s.on('the question', call('post_message', { topic: 'New topic', message: 'Posted' }, 'post'));
+  await s.say(s.root, 'the question', { topic });
+  await s.idle(s.root);
+  assert.ok(![A, topic, undefined].includes(postMessage(s.root.view.topics, 'post')?.topic));
+  assert.equal(count(s), 3);
+});
+
+test('the line of a message that gets its topic before the request is in that request', async t => {
+  const placed = Promise.withResolvers<void>();
+  const s = await agentFixture(t, { plugins: () => [defineExtension({ name: 'wait', hooks: [hook(GenerationTask, { async beforeRequest() { await placed.promise; return undefined; } })] })] });
+  let seen: Context | undefined;
+  s.on('hello', ({ context }) => { seen = context; return 'ok'; });
+  await s.say(s.root, 'hello there');
+  await pollUntil(async () => (await s.data(s.root, 'koa.message')).length === 1, 5000, 'the topic of the message');
+  placed.resolve();
+  await s.idle(s.root);
+  const [{ topic }] = await s.data(s.root, 'koa.message');
+  const lines = seen?.messages.filter(({ role }) => role === 'user').map(({ content }) => contentText(content, ''));
+  assert.deepEqual(lines, [`[topic ${String(topic)}: hello there]`, 'hello there']);
+  // The first topic has the name of the session, so this changes its name without a notice.
+  await s.root.session?.setName('Renamed');
+  assert.equal(allTopics(s.root.view.topics)[0]?.name, 'Renamed');
+  s.on('again', ({ context }) => { seen = context; return 'ok'; });
+  await s.say(s.root, 'again');
+  await s.idle(s.root);
+  assert.equal(contentText(at(seen?.messages.filter(({ role }) => role === 'user') ?? [], 0).content, ''), `[topic ${String(topic)}: hello there]`);
+});
+
+test('a move after the run gives a notice, but no row, no unread post and no run', async t => {
+  const s = await agentFixture(t), { view } = s.root;
+  for (const topic of [A, B]) await view.ensureTopic(topic);
+  let requests = 0;
+  s.on('the question', () => { requests++; return call('post_message', { topic: A, message: 'Posted' }); });
+  await s.say(s.root, 'the question', { topic: A });
+  await s.idle(s.root);
+  const seen = () => [view.feed.items().filter(({ kind }) => kind !== 'retopic').length, view.unreadCounts(), requests, s.root.session?.working], before = seen(), seq = view.feed.items().findIndex(({ kind }) => kind === 'user');
+  assert.deepEqual(await view.moveMessage(view.feed.epoch, seq, B), { type: 'changed' });
+  await pollUntil(async () => (await s.custom(s.root, 'koa.topic-notice')).length === 1, 5000, 'the notice');
+  assert.deepEqual(seen(), before);
+  assert.deepEqual(await view.moveMessage(view.feed.epoch, seq, B), { type: 'unchanged' });
+  await view.mergeTopic(A, B);
+  assert.deepEqual(await view.moveMessage(view.feed.epoch, seq, A), { type: 'unchanged' });
+  await pollUntil(async () => (await s.custom(s.root, 'koa.topic-notice')).length === 2, 5000, 'the notice of the merge');
+  assert.match((await s.custom(s.root, 'koa.topic-notice'))[1].text, /The user merged/);
 });
