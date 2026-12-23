@@ -8,6 +8,7 @@ import { Worker } from 'node:worker_threads';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { copyJson, type JsonValue } from '@earendil-works/chord/json';
 import type { SqliteDatabase } from '@earendil-works/chord/sqlite';
+import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { defineDoc, type EntryDraft, type InputEntry } from '@earendil-works/pi-durable';
 import { CURRENT_SQLITE_SCHEMA_VERSION, SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite';
 import { openNodeSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/node';
@@ -33,8 +34,8 @@ export const bashDraft = (message: BashExecution, owner: { topic?: string; sendI
   kind: 'koa.bash', data: copyJson({ ...message, ...owner }, { omitUndefinedProperties: true }),
   ...(!message.excludeFromContext && { model: [{ role: 'user', content: [{ type: 'text', text: bashText(message) }], timestamp: message.timestamp }] }),
 });
-export const messageDraft = ({ content, ...data }: { customType: string; content: string; display: boolean; details?: JsonValue }, at: number): EntryDraft => ({
-  kind: 'koa.custom', data: copyJson({ at, ...data }, { omitUndefinedProperties: true }), model: [{ role: 'user', content: [{ type: 'text', text: content }], timestamp: at }],
+export const messageDraft = ({ content, ...data }: { customType: string; content: string | (TextContent | ImageContent)[]; display: boolean; details?: JsonValue }, at: number): EntryDraft => ({
+  kind: 'koa.custom', data: copyJson({ at, ...data }, { omitUndefinedProperties: true }), model: [{ role: 'user', content: typeof content === 'string' ? [{ type: 'text', text: content }] : content, timestamp: at }],
 });
 export function inputEntry(input: Input, modelText: string, at: number): InputEntry {
   const common = { at, id: input.id, topic: input.topic, sendId: input.sendId };
@@ -43,9 +44,9 @@ export function inputEntry(input: Input, modelText: string, at: number): InputEn
     : { kind: 'koa.custom', data: copyJson({ ...common, customType: input.customType, display: input.display, details: input.details }, { omitUndefinedProperties: true }) };
 }
 
-const SUMMARY = ['The conversation history before this point was compacted into the following summary:\n\n<summary>\n', '\n</summary>'] as const;
-const BRANCH = ['The following is a summary of a branch that this conversation came back from:\n\n<summary>\n', '</summary>'] as const;
-const unwrapped = (text: string, [start, end]: typeof SUMMARY | typeof BRANCH) => text.startsWith(start) && text.endsWith(end) ? text.slice(start.length, -end.length) : text;
+export const COMPACTION_WRAPPER = ['The conversation history before this point was compacted into the following summary:\n\n<summary>\n', '\n</summary>'] as const;
+export const BRANCH_WRAPPER = ['The following is a summary of a branch that this conversation came back from:\n\n<summary>\n', '</summary>'] as const;
+const unwrapped = (text: string, [start, end]: typeof COMPACTION_WRAPPER | typeof BRANCH_WRAPPER) => text.startsWith(start) && text.endsWith(end) ? text.slice(start.length, -end.length) : text;
 const inputOf = (facts: { [key: string]: JsonValue } | undefined): Pick<StoredEntry, 'input'> => facts ? { input: {
   ...(typeof facts.topic === 'string' && { topic: facts.topic }), ...(typeof facts.sendId === 'string' && { sendId: facts.sendId }),
   ...(typeof facts.text === 'string' && { text: facts.text }), ...(facts.attachments !== undefined && { attachments: facts.attachments }) } } : {};
@@ -78,14 +79,14 @@ export const sessionEntry: ToSessionEntry = entry => {
     }
     case 'koa.custom': {
       const facts = object(data);
-      if (message?.role === 'user' && facts?.customType === 'branch_summary') return { ...base(message.timestamp), type: 'branch_summary', fromId: 'root', summary: unwrapped(contentText(message.content), BRANCH) };
+      if (message?.role === 'user' && facts?.customType === 'branch_summary') return { ...base(message.timestamp), type: 'branch_summary', fromId: 'root', summary: unwrapped(contentText(message.content), BRANCH_WRAPPER) };
       if (message?.role === 'user' && typeof facts?.customType === 'string') return { ...base(message.timestamp), type: 'custom_message', customType: facts.customType,
         content: typeof message.content === 'string' ? message.content : [...message.content], display: facts.display === true, ...(facts.details !== undefined && { details: facts.details }), ...inputOf(facts) };
       break;
     }
     case 'pi.compaction': {
       if (message?.role !== 'user') break;
-      return { ...base(message.timestamp), type: 'compaction', summary: unwrapped(contentText(message.content), SUMMARY), firstKeptEntryId: String(entry.head ?? entry.id), tokensBefore: 0 };
+      return { ...base(message.timestamp), type: 'compaction', summary: unwrapped(contentText(message.content), COMPACTION_WRAPPER), firstKeptEntryId: String(entry.head ?? entry.id), tokensBefore: 0 };
     }
     case 'koa.session': {
       const fact = custom && decodeFact(kind, custom.value);
@@ -124,7 +125,7 @@ export function sessionFile(agentDir: string, role: 'root' | 'subagent', cwd: st
 }
 
 // Durable's own read-only mode can migrate a file below another host.
-function openRead(file: string): DatabaseSync {
+export function openRead(file: string): DatabaseSync {
   file = realFile(file);
   const url = pathToFileURL(file);
   // A read-only connection leaves a -wal and a -shm file beside a closed session; an immutable one makes none.

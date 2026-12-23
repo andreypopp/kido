@@ -1,4 +1,4 @@
-import { open } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { Message, ModelThinkingLevel, Usage } from '@earendil-works/pi-ai';
@@ -8,57 +8,57 @@ import { createRegistry, Harness, recordUsage, type ContextEdit, type EntryDraft
 import { agentDetails } from './koa-delivery.ts';
 import type { ImportSession } from './koa-contract.ts';
 import { SEEN } from './koa-seen.ts';
-import { bashDraft, buildSession, customDraft, openStore } from './koa-store.ts';
+import { bashDraft, BRANCH_WRAPPER, buildSession, COMPACTION_WRAPPER, customDraft, openStore } from './koa-store.ts';
 import { AGENT, BASH, JOB, MESSAGE, TOPIC } from './koa-topics.ts';
 import { bashOwners, messageKey, messageTopicEntry, noPiTopics, stepPiTopics, type MessageKey } from './koa-import-topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { isRecord } from './text.ts';
 
 type PiEntry = Exclude<SessionEntry, { type: 'custom' | 'custom_message' | 'compaction' }> | CustomEntry<JsonValue> | CustomMessageEntry<JsonValue> | CompactionEntry<JsonValue>;
-type Line = SessionHeader | PiEntry;
+type Line = SessionHeader | PiEntry | { type: typeof BROKEN_LINE };
 const READ_BYTES = 2 * 1024 * 1024;
-const SUMMARY = { compaction: ['The conversation history before this point was compacted into the following summary:\n\n<summary>\n', '\n</summary>'], branch: ['The following is a summary of a branch that this conversation came back from:\n\n<summary>\n', '</summary>'] } as const;
+const BROKEN_LINE = 'broken line', MISSING_PARENT = 'missing parent';
 
 const isLine = (value: unknown): value is Line => isRecord(value) && typeof value.type === 'string' && typeof value.id === 'string'
   && (value.type === 'session' ? typeof value.cwd === 'string' : typeof value.timestamp === 'string')
   && (value.type !== 'message' || isRecord(value.message) && typeof value.message.role === 'string');
 
-async function* read(source: string): AsyncGenerator<Line[]> {
+async function* read(source: string, size: number): AsyncGenerator<Line[]> {
   let number = 0;
   const parse = (text: string): Line[] => {
     number++;
     if (!text.trim()) return [];
     let value: unknown;
-    try { value = JSON.parse(text); } catch {}
+    try { value = JSON.parse(text); } catch { return [{ type: BROKEN_LINE }]; }
     if (!isLine(value)) throw Error(`${source}:${number}: The line is not a session record`);
     return [value];
   };
   await using file = await open(source);
-  let buffer = Buffer.allocUnsafe(READ_BYTES), used = 0;
+  let buffer = Buffer.allocUnsafe(READ_BYTES), used = 0, rest = size;
   for (;;) {
     if (used === buffer.length) buffer = Buffer.concat([buffer], used * 2);
-    const { bytesRead } = await file.read(buffer, used, buffer.length - used, null);
+    const { bytesRead } = await file.read(buffer, used, Math.min(rest, buffer.length - used), null);
     if (!bytesRead) break;
-    used += bytesRead;
+    used += bytesRead; rest -= bytesRead;
     const end = buffer.lastIndexOf('\n', used - 1);
     if (end < 0) continue;
     yield buffer.toString('utf8', 0, end).split('\n').flatMap(parse);
     buffer.copyWithin(0, end + 1, used);
     used -= end + 1;
   }
-  let last: Line[] = [];
-  try { last = parse(buffer.toString('utf8', 0, used)); } catch {}
-  yield last;
+  yield parse(buffer.toString('utf8', 0, used));
 }
 
+// Durable gives the model this result for a call without one.
+const MISSING_RESULT = 'Tool result unavailable: history ends before this call completed.';
 const thinkingLevels = new Set<string>(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] satisfies ModelThinkingLevel[]);
 const isThinkingLevel = (value: string): value is ModelThinkingLevel => thinkingLevels.has(value);
 
 type Start = { key: { job: string } | { session: string }; topic?: TopicId; at?: number };
-async function survey(source: string, branch?: ReadonlySet<string>) {
+async function survey(source: string, size: number, branch?: ReadonlySet<string>) {
   const topics = noPiTopics(), parents = new Map<string, string | null>();
   const agents = new Map<string, string>(), edited = new Set<string>();
-  const calls = new Set<string>(), sent = new Set<string>();
+  const calls = new Set<string>(), results = new Map<string, boolean>();
   const spawns: Start[] = [], jobs = new Map<string, Start>();
   let header: SessionHeader | undefined, last: string | undefined;
   let model: ModelRef | undefined, thinkingLevel: ModelThinkingLevel | undefined;
@@ -75,7 +75,7 @@ async function survey(source: string, branch?: ReadonlySet<string>) {
           model = { provider: message.provider, modelId: message.model };
           for (const block of message.content ?? []) if (block.type === 'toolCall' && block.name === 'post_message') calls.add(block.id);
         }
-        if (message.role === 'toolResult' && !message.isError) sent.add(message.toolCallId);
+        if (message.role === 'toolResult') results.set(message.toolCallId, results.get(message.toolCallId) || !message.isError);
         if (message.role === 'toolResult' && isRecord(message.details) && isRecord(message.details.job)) {
           const { id, startedAt } = message.details.job;
           if (typeof id === 'string' && typeof startedAt === 'number' && Number.isFinite(startedAt)) job(id, { at: startedAt });
@@ -95,19 +95,22 @@ async function survey(source: string, branch?: ReadonlySet<string>) {
       }
     }
   };
-  for await (const lines of read(source)) for (const line of lines) {
+  for await (const lines of read(source, size)) for (const line of lines) {
     if (line.type === 'session') { header ??= line; continue; }
+    if (line.type === BROKEN_LINE) continue;
     if (!header) break;
     parents.set(line.id, line.parentId); last = line.id;
     if (!branch || branch.has(line.id)) step(line);
   }
   if (header?.version !== 3) throw Error(`${source} is not a pi session of version 3`);
   const chain = new Set<string>();
-  for (let id: string | null | undefined = last; id && !chain.has(id) && parents.has(id); id = parents.get(id)) chain.add(id);
+  let next: string | null | undefined = last;
+  for (; next && !chain.has(next) && parents.has(next); next = parents.get(next)) chain.add(next);
   const started = new Map<TopicId, { key: Start['key']; at: number }>();
   for (const { key, topic, at } of [...spawns, ...jobs.values()]) if (topic && at !== undefined && at > (started.get(topic)?.at ?? -1)) started.set(topic, { key, at });
   return {
-    header, linear: branch !== undefined || chain.size === parents.size, chain, claim: topics.claim, started, edited, unsent: new Set([...calls].filter(call => !sent.has(call))),
+    header, linear: branch !== undefined || chain.size === parents.size, chain, claim: topics.claim, started, edited, missingParent: !!next && !parents.has(next),
+    unsent: new Set([...calls].filter(call => !results.get(call))), unanswered: new Set([...calls].filter(call => !results.has(call))),
     agents: [...agents].map(([session, name]) => ({ name, session })), agent: { model, thinkingLevel, cwd: header.cwd },
     bash: bashOwners(topics),
   };
@@ -142,10 +145,11 @@ type Place = { imported: boolean; before?: EntryId; after?: EntryId };
 type MovedKey = Exclude<MessageKey, { type: 'post' }>;
 
 export const importSession: ImportSession = async ({ source, target, id }) => {
-  let plan = await survey(source);
-  if (!plan.linear) plan = await survey(source, plan.chain);
+  const { size } = await stat(source);
+  let plan = await survey(source, size);
+  if (!plan.linear) plan = await survey(source, size, plan.chain);
   const { header, chain, claim } = plan;
-  const context = BACKGROUND_CONTEXT, left = new Map<string, number>();
+  const context = BACKGROUND_CONTEXT, left = new Map<string, number>(plan.missingParent ? [[MISSING_PARENT, 1]] : []);
   let entries = 0;
   await buildSession(target, async part => {
     const store = await openStore(part, { id, cwd: header.cwd });
@@ -161,7 +165,7 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
         const entry = await tx.appendEntry(conversation.id, draft);
         for (const place of waiting.splice(0)) place.after = entry.id;
         entries++;
-        if (editing && draft.model) originals.set(editing, draft.model);
+        if (editing && draft.model) { originals.set(editing, draft.model); editing = undefined; }
         return newest = entry.id;
       };
       const convert = async (tx: Tx, entry: PiEntry): Promise<EntryId | undefined> => {
@@ -184,6 +188,8 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
               case 'assistant': {
                 const content = message.content ?? [], written = await add({ kind: 'pi.assistant', model: [{ ...message, content }] });
                 replies.set(message.timestamp, { entry: written, lengths: content.map(block => block.type === 'text' ? codePoints(block.text) : undefined) });
+                if (message.stopReason !== 'aborted' && message.stopReason !== 'error') for (const block of content) if (block.type === 'toolCall' && plan.unanswered.has(block.id))
+                  await add({ kind: 'pi.tool-result', model: [{ role: 'toolResult', toolCallId: block.id, toolName: block.name, content: [{ type: 'text', text: MISSING_RESULT }], isError: true, details: { reason: 'missing_result' }, timestamp: message.timestamp }], data: { diagnostics: [] } });
                 return written;
               }
               case 'toolResult': return add({ kind: 'pi.tool-result', model: [{ ...message, content: message.content ?? [] }], data: { diagnostics: [] } });
@@ -197,8 +203,8 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
               model: [typeof content === 'string' ? userText(content, at) : { role: 'user', content, timestamp: at }] };
             return display && agentDetails(details) ? owned('delivery', at, draft) : add(draft);
           }
-          case 'session_info': return add(customDraft('koa.session', { name: entry.name && entry.name !== 'koa' ? entry.name : null }, at));
-          case 'branch_summary': return entry.summary ? add({ kind: 'koa.custom', data: { at, customType: 'branch_summary', display: true }, model: [userText(SUMMARY.branch.join(entry.summary), at)] }) : undefined;
+          case 'session_info': return add(customDraft('koa.session', { name: entry.name ?? null }, at));
+          case 'branch_summary': return entry.summary ? add({ kind: 'koa.custom', data: { at, customType: 'branch_summary', display: true }, model: [userText(BRANCH_WRAPPER.join(entry.summary), at)] }) : undefined;
           case 'compaction': {
             const kept = places.get(entry.firstKeptEntryId), head = kept?.imported ? kept.before : kept?.after, { details } = entry;
             if (isRecord(details) && details.type === 'om.folded') {
@@ -208,7 +214,7 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
                 ...(typeof details.foldThroughEntryId === 'string' && { foldThroughEntryId: covered(details.foldThroughEntryId) }),
               }, at));
             }
-            return add({ kind: 'pi.compaction', head: head ?? 'self', data: { reason: 'threshold' }, model: [userText(SUMMARY.compaction.join(entry.summary), at)] });
+            return add({ kind: 'pi.compaction', head: head ?? 'self', data: { reason: 'threshold' }, model: [userText(COMPACTION_WRAPPER.join(entry.summary), at)] });
           }
           case 'context_edit': {
             const target = places.get(entry.targetId), { replacement } = entry, original = originals.get(entry.targetId);
@@ -261,11 +267,12 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
           if (!folded(entry)) skip(entry.type === 'custom' ? entry.customType : entry.type);
           return;
         }
-        places.set(entry.id, { imported: true, before: written, after: written });
+        places.set(entry.id, { imported: true, before: written });
       };
-      for await (const lines of read(source)) await conversation.commit(async tx => {
+      for await (const lines of read(source, size)) await conversation.commit(async tx => {
         for (const line of lines) {
           if (line.type === 'session') continue;
+          if (line.type === BROKEN_LINE) { skip(BROKEN_LINE); continue; }
           if (chain.has(line.id)) await step(tx, line);
           const spend = spent(line), { model } = plan.agent;
           if (spend?.usage) await recordUsage(tx, conversation.id, spend.bucket, spend.key ?? (model ? `${model.provider}/${model.modelId}` : 'pi/summary'), spend.usage);

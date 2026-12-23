@@ -92,7 +92,7 @@ export function bashOwners(topics: PiTopics): Map<string, Owner> {
   const markers = topics.markers.toSorted((a, b) => a.at - b.at), executions = topics.executions.toSorted((a, b) => a.at - b.at), owners = new Map<string, Owner>();
   for (const [index, { at, start = -Infinity, topic, sendId }] of markers.entries()) {
     const execution = executions.findLast(execution => execution.at <= at);
-    if (execution && execution.at >= start && execution.at > (markers[index - 1]?.at ?? -Infinity)) owners.set(execution.entry, { topic: resolve(topics, topic), ...(sendId !== undefined && { sendId }) });
+    if (execution && execution.at >= start && execution.at > (markers[index - 1]?.at ?? -Infinity)) owners.set(execution.entry, { topic, ...(sendId !== undefined && { sendId }) });
   }
   return owners;
 }

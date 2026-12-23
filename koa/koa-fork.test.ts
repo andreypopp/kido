@@ -3,10 +3,10 @@ import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
-import { defineDoc, ProviderDoc } from '@earendil-works/pi-durable';
+import { defineDoc, ProviderDoc, UsageDoc } from '@earendil-works/pi-durable';
 import { forkSession } from './koa-fork.ts';
 import { buildSession, customDraft, openStore } from './koa-store.ts';
-import { A, context, directory, dump, facts, harness, open, sameAsNewBuild, topic } from './koa-store-fixture.ts';
+import { A, B, context, directory, dump, facts, harness, open, sameAsNewBuild, topic } from './koa-store-fixture.ts';
 
 const Children = defineDoc<{ names: string[] }>({ kind: 'test.children', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ names: [] }), checkpointWhen: () => true });
 const texts = async (agent: Awaited<ReturnType<typeof harness>>) => (await agent.root.context(context)).messages.flatMap(message =>
@@ -84,6 +84,67 @@ test('a report starts a turn in a fork that was made in a turn', async t => {
     assert.deepEqual([rows.at(-1)?.starts, rows.filter(row => row.aborted).length], [true, aborted]);
     await fork.close();
   }
+});
+
+test('a fork at an earlier entry has nothing of the entries after it', async t => {
+  const dir = directory(t), source = join(dir, 'source.sqlite'), target = (name: string) => join(dir, `${name}.sqlite`), plugin = (kind: string) => customDraft(kind, 1, 1);
+  const moment = async () => ({ ...await dump(store), entries: await store.since(0), context: (await agent.root.context(context)).messages });
+  const inTool = Promise.withResolvers<Awaited<ReturnType<typeof moment>>>();
+  const store = await open(source, facts), agent = await harness(store, [fauxAssistantMessage([fauxToolCall('hold', {}, { id: 'h1' })], { stopReason: 'toolUse' }), fauxAssistantMessage('one is done'), fauxAssistantMessage('two is done')], async () => inTool.resolve(await moment()));
+  await agent.add(topic(A, { type: 'made' }), topic(A, { type: 'name', name: 'First', by: 'user' }), plugin('om.one'), plugin('plugin'));
+  assert.equal(await agent.turn('one'), 'done');
+  const idle = await moment(), user = idle.items.find(row => row.kind === 'user');
+  assert(user);
+  await agent.add(topic(B, { type: 'made' }), customDraft('koa.message', { type: 'entry', entry: user.entry, topic: B }, 2), topic(A, { type: 'name', name: 'Later', by: 'user' }), topic(A, { type: 'archive', archived: true }),
+    customDraft('koa.session', { name: 'Later' }, 2), customDraft('koa.seen', { type: 'topics', times: [{ topic: A, at: 9 }] }, 2), customDraft('koa.seen', { type: 'floor', at: 9 }, 2), customDraft('koa.job', { job: 'j', topic: A }, 2), plugin('om.two'), plugin('plugin'));
+  assert.equal(await agent.turn('two'), 'done');
+  const after = await moment(), last = (entries: { id: string }[]) => Number(entries.at(-1)?.id), hidden = Number(after.entries[idle.entries.length].id);
+
+  for (const [name, at, then, aborted] of [
+    ['idle', { entry: last(idle.entries), position: 'at' }, idle, 0], ['before', { entry: hidden, position: 'before' }, idle, 0], ['tool', { entry: last((await inTool.promise).entries), position: 'at' }, await inTool.promise, 1],
+  ] as const) {
+    await forkSession({ source, target: target(name), facts: { id: name, cwd: '/other' }, at });
+    const copy = await open(target(name)), child = await harness(copy, [fauxAssistantMessage('goes on')]), { items, facts: row, ...rest } = await dump(copy);
+    assert.equal(copy.repair(), undefined);
+    assert.deepEqual(items.slice(0, then.items.length), then.items);
+    assert.deepEqual(items.slice(then.items.length).map(row => [row.role, row.aborted]), Array.from({ length: aborted }, () => ['terminal', true]));
+    assert.deepEqual(rest, { rows: then.rows, ledger: then.ledger, custom: then.custom, imported: [] });
+    assert.deepEqual([row.id, row.name, row.first, row.messages], [name, 'Given', 'one', then.facts.messages + aborted]);
+    assert.deepEqual((await copy.since(0)).slice(0, then.entries.length), then.entries);
+    assert.deepEqual((await copy.since(last(then.entries))).map(entry => entry.type), [...Array.from({ length: aborted }, () => 'message'), 'session_info']);
+    assert.deepEqual(await copy.entries([hidden, last(after.entries), last(then.entries)]), then.entries.slice(-1));
+    assert.deepEqual((await child.root.context(context)).messages, then.context);
+    assert.deepEqual(await child.host.snapshot(UsageDoc, child.root.id, context), { models: {}, tools: {} });
+    assert.equal(await child.turn('next'), 'done');
+    assert.deepEqual((await texts(child)).slice(-2), ['next', 'goes on']);
+    const live = await dump(copy);
+    await child.close();
+    await sameAsNewBuild(target(name), live);
+  }
+
+  const middle = await open(target('tool')), entries = await middle.since(0), next = (await middle.items()).findLast(row => row.kind === 'user');
+  assert(next);
+  await middle.storage.close(context);
+  await assert.rejects(forkSession({ source: target('tool'), target: target('none'), facts, at: { entry: hidden, position: 'at' } }), /has no entry/);
+  await assert.rejects(forkSession({ source, target: target('none'), facts, at: { entry: 999_999, position: 'before' } }), /has no entry/);
+  await forkSession({ source: target('tool'), target: target('second'), facts, at: { entry: next.entry, position: 'at' } });
+  const second = await open(target('second')), grandchild = await harness(second, [fauxAssistantMessage('again')]);
+  assert.deepEqual((await second.since(0)).slice(0, -2), entries.filter(entry => Number(entry.id) <= next.entry));
+  assert.deepEqual((await texts(grandchild)).filter((_, index) => index !== 2), ['one', 'toolCall', 'next']);
+  assert.equal(await grandchild.turn('more'), 'done');
+  const live = await dump(second);
+  await grandchild.close();
+  await sameAsNewBuild(target('second'), live);
+
+  await forkSession({ source, target: target('empty'), facts: { id: 'empty', cwd: '/work' }, at: { entry: Number(after.entries[0].id), position: 'before' } });
+  const empty = await open(target('empty')), fresh = await harness(empty, [fauxAssistantMessage('hello')]);
+  assert.deepEqual([await empty.items(), await empty.topics(), (await empty.since(0)).map(entry => entry.type), empty.facts().first], [[], { rows: [] }, ['session_info'], '']);
+  assert.equal(await fresh.turn('start'), 'done');
+  assert.deepEqual(await texts(fresh), ['start', 'hello']);
+  await fresh.close();
+  assert.deepEqual(await moment(), after);
+  await agent.close();
+  assert.deepEqual(readdirSync(dir).filter(file => file.includes('.new') || file.startsWith('none') && !file.endsWith('.lock')), []);
 });
 
 test('a build removes the temporary files of a dead process and none of a build in work', async t => {
