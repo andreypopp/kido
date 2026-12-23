@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 03:27.
+Last change: 2026-12-23, 03:36.
 
 ## Your decisions
 
@@ -313,6 +313,8 @@ used any more.
 | 35. When a new subagent cannot start, the agent that asked for it gets the error | It can then do something about it | Show a failed subagent | Easy |
 | 36. New code of an extension and a changed `mcp.json` need a `/reload` or a `/restart`. Today a new session is enough | The agents share the loaded extensions, and those of a pane share the MCP servers | Load them for each session | Medium |
 | 37. In a runtime, a request to the model waits at most 60 seconds for the project's `AGENTS.md` and the like. Then it goes without them, with a notice, and the next request tries again. Today it waits with no limit | A slow runtime does not stop the agent | Wait with no limit | Easy |
+| 38. A tool call that a Stop cuts shows without its arguments: a stopped edit has no file path, and a stopped post has no topic and no mark that it failed. Today's koa shows the same after a reload in most cases, but keeps the arguments when the call was complete at the Stop | durable cannot tell a complete call from a cut one | Show the arguments that arrived, which can be cut | Hard without a change in durable |
+| 39. A message from another agent can show for a moment without its topic and then moves into it. Today this happens only when the small model chooses the topic | The message is stored before its topic is chosen, so it cannot get lost | Choose the topic first and then store | Medium |
 
 More on 36:
 
