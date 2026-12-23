@@ -27,9 +27,8 @@ contract, it asks the top-level session.
 package that is not started begins there, and the started ones rebase
 onto it:
 
-- `koa/koa-contract.ts`, the types of "The contract". The same text is
-  in `~/Workspace/durable-spike/run/koa-contract.ts` and passes `tsc`
-  [V].
+- `koa/koa-contract.ts`, the types of "The contract". Only the
+  top-level session changes this file.
 - `koa/package.json` with `pi-coding-agent`, `pi-codemode` and
   `pi-agent-core` 1.11.0 as dependencies too. No package changes this
   file later.
@@ -124,7 +123,7 @@ below the transcript, so it does not test it.
 ## The contract
 
 ```ts
-import type { SessionEntry, AgentSessionEvent, ModelRuntime } from '@earendil-works/pi-coding-agent';
+import type { SessionEntry, AgentSessionEvent, ExtensionUIContext, ModelRuntime, SessionStartEvent } from '@earendil-works/pi-coding-agent';
 import type { ImageContent, Model, Api } from '@earendil-works/pi-ai';
 import type { Extension, Harness, Storage } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
@@ -148,6 +147,7 @@ export type Store = {
   follow(listener: (change: IndexChange) => void): () => void;   // after the COMMIT, in order
   entries(ids: readonly number[]): Promise<SessionEntry[]>;
   since(entry: number): Promise<SessionEntry[]>;        // since(0) is all
+  custom(): Promise<SessionEntry[]>;                    // of extensions: no pi.*, koa.* or om.*
   ledger(): Promise<SessionEntry[]>;                    // om.* and compactions
 };
 export type OpenStore = (file: string, create?: SessionFacts) => Promise<Store | { type: 'busy' }>;   // takes the lock; Harness.close() releases it
@@ -193,24 +193,33 @@ export type OpenSession = (plan: { store: Store; models: ModelRuntime; plugins: 
 
 // Plugins and models: koa/koa-extensions.ts, koa/koa-models.ts
 export type Problem = { path: string; message: string };
+export type Dialogs = Pick<ExtensionUIContext, 'select' | 'input' | 'confirm' | 'editor' | 'notify' | 'setStatus' | 'setEditorText'>;
+export type Command = { name: string; description: string; complete?(prefix: string): Promise<{ value: string; label: string; description?: string }[]>; run(args: string, ui: Dialogs): Promise<void> };
+export type Installed = { readonly extensions: readonly Extension[]; onExtension(listener: (extension: Extension) => void): () => void };   // a changed extension: install it again, by its name
 export type Plugins = {
   readonly models: ModelRuntime; readonly problems: readonly Problem[];
-  bind(session: { id: string; cwd: string; parent?: string; provider(): Promise<string>; notify(message: string, level: 'info' | 'warning' | 'error'): void; append: Session['append']; compact: Session['compact'] }): Promise<Bound>;
+  readonly memory: Memory | undefined;                  // the default export that a package names in "koa": { "extensions": [...] }
+  annotate(markdown: string): Promise<unknown[]> | undefined;   // docs/reply-annotations.md; undefined: no producer
+  bind(plan: { id: string; cwd: string; parent?: string; ui: Dialogs; session(): Session }): Bound;   // before Harness.open(); session() is called from start() on
 };
-export type Bound = { extensions: Extension[]; commands: { name: string; description: string; run(args: string): Promise<void> }[]; shutdown(): Promise<void> };
+export type Bound = Installed & {
+  readonly commands: readonly Command[];
+  start(reason: SessionStartEvent['reason']): Promise<void>;   // after Harness.open(), before resume()
+  shutdown(reason: CloseReason): Promise<void>;         // before Harness.close()
+};
 export type LoadPlugins = (plan: { agentDir: string; cwd: string; trusted: boolean }) => Promise<Plugins>;
 
 // MCP: koa/koa-mcp.ts, one for each tree
-export type LoadMcp = (plan: { agentDir: string; cwd: string; trusted: boolean }) => Promise<{ extensions: Extension[]; problems: Problem[]; close(): Promise<void> }>;
+export type LoadMcp = (plan: { agentDir: string; cwd: string; trusted: boolean; plugins: Plugins }) => Promise<Installed & { command: Command; problems: readonly Problem[]; close(): Promise<void> }>;
 
 // Memory: src/durable.ts of pi-observational-memory
 export type MemoryHost = {
   durable: typeof import('@earendil-works/pi-durable'); models: ModelRuntime; sessionId: string; cwd: string;
   model(): Model<Api> | undefined; notify(message: string, level: 'info' | 'warning' | 'error'): void;
-  ledger: Store['ledger']; since: Store['since']; entries: Store['entries']; onEntry(listener: (entry: SessionEntry) => void): () => void;
+  ledger: Store['ledger']; since: Store['since']; entries: Store['entries'];
   append: Session['append']; compact: Session['compact']; usage: Session['usage'];
 };
-export type Memory = (host: MemoryHost) => Promise<Pick<Bound, 'extensions' | 'commands' | 'shutdown'>>;
+export type Memory = (host: MemoryHost) => Promise<{ extensions: Extension[]; commands: Command[]; shutdown(): Promise<void> }>;
 
 // Tree and reload: koa/koa-agents.ts, koa/koa-generation.ts
 export type AgentsDoc = { children: Record<string, { name: string; file: string; state: 'working' | 'reported' | 'ended'; report?: number; topic?: string; cause?: string }> };
@@ -235,8 +244,10 @@ Rules that the types do not show:
   is not in the file.
 - An index `epoch` changes only on `rebuilt`. A reader then loads all
   rows again.
-- `Session.close()` sends `session_shutdown` to the plugins before the
-  Harness closes, for each reason.
+- The order at an open is `Plugins.bind()`, `Harness.open()`,
+  `Bound.start()`, then the resume. `start()` sends `session_start`.
+- `Session.close()` calls `Bound.shutdown()` before the Harness closes,
+  for each reason. It sends `session_shutdown`.
 - `drain()` stops the agent before its next model request or tool, and
   accepts inputs into the queue. `holds()` names what it waits for.
 - `StartRun` with a `runtime` runs `argv` there through
@@ -333,11 +344,34 @@ handlers and providers as maps, without a session [V].
 - a tool becomes a durable tool; a provider goes to `ModelRuntime`;
 - a `tool_call` handler becomes a `beforeTool` hook, which also sees
   the calls of a `codemode` script [V];
-- `session_start`, `agent_start`, `session_before_compact`,
-  `session_compact` and `session_shutdown` are sent with a `ctx` that
-  has the model registry with `streamSimple`, the model, the cwd, a
-  session id and `getBranch()` for koa's own entries. The tree events
-  are accepted and never sent.
+- these events are sent: `session_start`, `before_agent_start`,
+  `agent_start`, `message_end`, `session_before_compact`,
+  `session_compact` and `session_shutdown`. The tree events are
+  accepted and never sent;
+- the `ctx` has the model registry with `streamSimple`, the model, the
+  cwd, a session id, the dialogs, a `mode` that is not `tui`, and
+  `getEntries()` and `getBranch()`;
+- `appendEntry`, flags and commands work. The terminal renderers
+  (`registerMarkdownTransformer`, `registerEntryRenderer`,
+  `registerToolRenderer`) are accepted and do nothing.
+
+**Reply questions.** `pi-infer-questions` stays an optional extension,
+unmodified (user decision). It needs more than the other plugins
+[V, from its code]:
+
+- `message_end` with the assistant message, for the text replies. Its
+  answer is the entry `reply-annotations`.
+- `before_agent_start`, where it adds its guide to `promptGuidelines`.
+  The guide goes into a section of the system prompt that does not
+  change between requests.
+- The event `annotate-markdown` on `pi.events`, for the posts.
+  `Plugins.annotate()` sends it, and `undefined` means that no
+  extension answers. `koa/koa-agent.ts` calls it for each post and
+  stores the answer with `annotatePost()`.
+- `getBranch()` with the recent assistant messages, not only koa's own
+  entries. The plugin builds its replies again from the branch after
+  each entry. Without them it drops the questions of a second text
+  block with no error.
 
 **Two session ids.** The bridge's `ctx` has the provider's id and each
 other plugin's `ctx` has koa's. With one id for all, either the guard
@@ -616,9 +650,12 @@ id; each wait can be cut.
 ### Observational memory
 
 One package serves both hosts. `src/index.ts` stays the pi extension.
-`src/durable.ts` exports `Memory` of the contract. It gets durable's
-API as an argument, because a package outside koa's tree cannot import
-`pi-durable` [V]. `agent_start`, `turn_end` and `agent_settled` become
+The default export of `src/durable.ts` is `Memory` of the contract. The
+package's `package.json` names the built file: `"koa": { "extensions":
+["./dist/durable.ts"] }`, beside the `pi` field. koa then finds it as
+`Plugins.memory` and does not load the package's pi extension [I]. It
+gets durable's API as an argument, because a package outside koa's tree
+cannot import `pi-durable` [V]. `agent_start`, `turn_end` and `agent_settled` become
 `beforeRequest`, `afterTools` and `onRunEnd`.
 
 **The ledger stays entries.** `getBranch()` returns a short list, which

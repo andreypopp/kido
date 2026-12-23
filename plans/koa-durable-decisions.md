@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:06.
+Last change: 2026-12-23, 02:07.
 
 ## Your decisions
 
@@ -108,15 +108,18 @@ Runtimes, MCP and the reload are in this work.
 - **To change later:** medium. An exporter can be written at any time,
   because the session file keeps the data.
 
-### 12. `pi-infer-questions` stays as it is
+### 12. `pi-infer-questions` stays an optional extension
 
-koa asks it through the event that it has today.
+koa does not import it. It asks it through the event that it has today.
 
-- **Why:** you chose it. The package then needs no change, and it still
-  works in pi.
+- **Why:** an import would make koa ship the package's own model, 130
+  to 158 MB for each platform. You also release the package yourself.
 - **Else:** a new function `annotate()` in the package, which koa
-  calls directly.
-- **To change later:** easy.
+  imports and calls.
+- **What it means:** without the extension, koa works and shows no
+  questions.
+- **To change later:** easy in the code, but koa's download gets
+  larger.
 
 ## Decisions of the top-level session
 
