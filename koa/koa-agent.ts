@@ -690,30 +690,26 @@ export function agentExtension(host: AgentHost): AgentPart {
 
   // ---- inputs of this agent ----
 
-  const submit = (input: Input): Submitted => {
+  const submit = (input: Input, aborts = false): Submitted => {
     const topic = isRoot() ? parseTopicId(input.topic) : undefined;
-    return current().submit(topic ? { ...input, line: storedLine(host.self.view.topics, topic) } : input);
+    return current().submit(topic ? { ...input, line: storedLine(host.self.view.topics, topic) } : input, { aborts });
   };
-  const custom = (id: string, mode: 'steer' | 'followUp', customType: string, content: string, details: JsonValue, display = true): Submitted => {
+  const custom = (id: string, mode: 'steer' | 'followUp', customType: string, content: string, details: JsonValue, display = true, aborts = false): Submitted => {
     const topic = isRecord(details) ? parseTopicId(details.topic) : undefined;
-    return submit({ type: 'custom', id, mode, customType, content, display, details, ...(customType === NOTICE_CUSTOM_TYPE ? {} : { wakes: true }), ...(topic ? { topic } : {}) });
-  };
-  const known = async (id: string): Promise<boolean> => {
-    const at = conversation;
-    return !!at && current().harness.commit(async tx => await tx.submissionByRequest(at.id, id) !== undefined, background);
+    return submit({ type: 'custom', id, mode, customType, content, display, details, ...(customType === NOTICE_CUSTOM_TYPE ? {} : { wakes: true }), ...(topic ? { topic } : {}) }, aborts);
   };
   const launching = new Map<string, TopicId>();
   const childTopic = (id: string | undefined): TopicId | undefined => isRoot() && id ? launching.get(id) ?? parseTopicId(doc.children[id]?.topic) : undefined;
   const topicOf = (id: string | undefined): { topic?: TopicId } => { const topic = childTopic(id); return topic ? { topic } : {}; };
 
   type Held = { agent: AgentRef; relation: Relation | undefined; text: string; runtime?: string; returnTo?: { session: string; pane: string } };
-  const deliverAgentMessage = (id: string, { agent, relation, text, runtime, returnTo }: Held & { relation: Relation }): Promise<unknown> => custom(id, 'followUp', MESSAGE_CUSTOM_TYPE, `${senderHeader(agent.name, relation, runtime, returnTo)}\n${text}`,
-    { ...topicOf(agent.session), from: agent.name, work: relation === 'parent', agent, body: text, inbound: { form: 'message', relation, ...(runtime ? { runtime } : {}) } } satisfies MessageDetails);
-  const deliverText = (id: string, text: string, topic?: TopicId): Promise<unknown> => submit({ type: 'user', id, mode: 'followUp', text, images: [], literal: true, ...(topic ? { topic, sendId: id } : {}) });
-  const deliverMessage = async (id: string, held: Held): Promise<void> => {
+  const deliverAgentMessage = (id: string, { agent, relation, text, runtime, returnTo }: Held & { relation: Relation }, aborts = false): Promise<unknown> => custom(id, 'followUp', MESSAGE_CUSTOM_TYPE, `${senderHeader(agent.name, relation, runtime, returnTo)}\n${text}`,
+    { ...topicOf(agent.session), from: agent.name, work: relation === 'parent', agent, body: text, inbound: { form: 'message', relation, ...(runtime ? { runtime } : {}) } } satisfies MessageDetails, true, aborts);
+  const deliverText = (id: string, text: string, topic?: TopicId, aborts = false): Promise<unknown> => submit({ type: 'user', id, mode: 'followUp', text, images: [], literal: true, ...(topic ? { topic, sendId: id } : {}) }, aborts);
+  const deliverMessage = async (id: string, held: Held, aborts = false): Promise<void> => {
     if (!held.text) return;
-    if (held.relation) await deliverAgentMessage(id, { ...held, relation: held.relation });
-    else await deliverText(id, held.text);
+    if (held.relation) await deliverAgentMessage(id, { ...held, relation: held.relation }, aborts);
+    else await deliverText(id, held.text, undefined, aborts);
   };
 
   const reportNotice = (name: string, text: string): string => {
@@ -737,9 +733,8 @@ export function agentExtension(host: AgentHost): AgentPart {
           { ...topicOf(m.agent.session), from: m.agent.name, work: m.relation === 'parent', agent: m.agent, body: m.text, inbound: { form: 'steer', ...(m.relation ? { relation: m.relation } : {}) } } satisfies SteerDetails);
         return;
       case 'interrupt':
-        if (await known(id)) return;
-        await current().abort();
-        return deliverMessage(id, m);
+        if (!m.text) return current().abort();
+        return deliverMessage(id, m, true);
       case 'notice':
         if (m.text) await custom(id, 'steer', NOTICE_CUSTOM_TYPE, `${noticeHeader(m.agent.name)}\n${m.text}`, { from: m.agent.name, inbound: { form: 'notice' }, agent: m.agent, body: m.text, ...topicOf(m.agent.session) } satisfies NoticeDetails);
         return;

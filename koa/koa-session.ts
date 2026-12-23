@@ -700,8 +700,13 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       if (view.hasConfiguredAuth(ref.provider) || await view.checkAuth(ref.provider)) return;
       throw Error(view.isUsingOAuth(ref.provider) ? `Authentication failed for "${ref.provider}". Credentials may have expired or network is unavailable. Run '/login ${ref.provider}' to re-authenticate.` : formatNoApiKeyFoundMessage(ref.provider));
     };
+    const endTasks = async (tasks: readonly TaskId[]) => {
+      await Promise.all(tasks.map(task => harness.abortTask(task, context)));
+      await root.waitForIdle(context);
+      await pump();
+    };
     const known = (id: string) => harness.commit(async tx => await tx.submissionByRequest(root.id, id) !== undefined, context);
-    const admit = async (input: Input, sent?: { text: string; images: ImageContent[] }, messages: readonly PluginMessage[] = []) => {
+    const admit = async (input: Input, aborts: boolean, sent?: { text: string; images: ImageContent[] }, messages: readonly PluginMessage[] = []) => {
       const arrival = { id: input.id }, at = Date.now();
       arriving.add(arrival);
       try {
@@ -732,10 +737,13 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
           if (!run && !(await tx.doc(InboxDoc, root.id)).items.some(item => item.id === id)) for (const draft of beside) await tx.appendEntry(root.id, draft);
           holdBehindSteer((await tx.doc(InboxDoc, root.id)).items, pause);
           await wake(tx);
-          stopped = false;
+          stopped = run !== undefined && ends.includes(run.taskId);
           return true;
         }, context);
-        let added = await add();
+        // The aborts are the next commits after the input, so the run that ends cannot take it. What starts later has another id.
+        const { run, compactions = [] } = aborts && !await known(input.id) ? doc.live() : {}, ends = [...(run ? [run.taskId] : []), ...compactions.flatMap(({ taskId, trigger }) => trigger === 'manual' ? [taskId] : [])], stored = add();
+        if (ends.length) void endTasks(ends).catch(error => { if (!failure && !closing) ui.notify(errorText(error), 'error'); });
+        let added = await stored;
         for (; added === undefined; added = await add()) await pump(true);
         if (!added) return 'duplicate' as const;
         await settled();
@@ -749,12 +757,12 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       admitting = done.catch(() => {});
       return done;
     };
-    const typed = async (input: Extract<Input, { type: 'user' }>) => {
+    const typed = async (input: Extract<Input, { type: 'user' }>, aborts: boolean) => {
       if (await known(input.id)) return 'duplicate' as const;
       const sent = await modelContent(input);
       if (!sent) return 'handled' as const;
       if (chosen && !running()) await checkModel();
-      return admitNext(input, sent, running() ? [] : await plugin.beforePrompt({ prompt: sent.text, images: sent.images }));
+      return admitNext(input, aborts, sent, running() ? [] : await plugin.beforePrompt({ prompt: sent.text, images: sent.images }));
     };
 
     // Messages with images keep their order.
@@ -774,11 +782,11 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       get model() { return model(); },
       get thinking() { return thinking(); },
       get levels() { const at = model(); return at ? getSupportedThinkingLevels(at) : [...THINKING]; },
-      submit(input) {
+      submit(input, { aborts = false } = {}) {
         if (halted) return Promise.reject(Error(CLOSED));
-        if (input.type === 'custom') return untilClosed(admitNext(input));
-        if (input.literal) return untilClosed(typed(input));
-        const done = typing.then(() => typed(input));
+        if (input.type === 'custom') return untilClosed(admitNext(input, aborts));
+        if (input.literal) return untilClosed(typed(input, aborts));
+        const done = typing.then(() => typed(input, aborts));
         typing = done.catch(() => {});
         return untilClosed(done);
       },

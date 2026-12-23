@@ -19,6 +19,7 @@ import { importSession } from './koa-import.ts';
 import { isClosing } from './koa-session.ts';
 import { copyFile, openStore, Self } from './koa-store.ts';
 import { fromPi } from './koa-tools.ts';
+import { eventually } from './koa-tree-fixture.ts';
 import { contentText } from './text.ts';
 
 const tool = (name: string, execute: (text: string, signal: AbortSignal | undefined) => Promise<string> | string, replay: 'safe' | 'unsafe' = 'unsafe') => defineExtension({ name: `test.${name}`, tools: [defineTool({
@@ -2079,4 +2080,80 @@ for (const name of ['spawn_agent', 'message_agent', 'post_message']) test(`${nam
   const [result] = await results();
   assert.doesNotMatch(JSON.stringify(result), /stopping|session changed|could not|"isError":true/);
   assert.equal(children(tree).length, 1);
+});
+
+const stops = async (store: Store) => (await store.since(0)).flatMap(entry => entry.type !== 'message' ? [] : entry.message.role === 'user' ? [contentText(entry.message.content)] : entry.message.role === 'assistant' ? [`${contentText(entry.message.content)} ${entry.message.stopReason}`] : []);
+test('an input that aborts is stored before the run ends: a copy from between has it and answers it once', async t => {
+  const held = gate(fauxAssistantMessage('never')), asked: string[][] = [], one = await sessionFixture(t, { replies: [held.reply, fauxAssistantMessage('one')] }), { session } = one;
+  await session.submit(prompt('p'));
+  await held.entered;
+  const asks = signalled(), goes = signalled(), abortTask = session.harness.abortTask.bind(session.harness);
+  session.harness.abortTask = async (...given) => { asks.resolve(); await goes.promise; return abortTask(...given); };
+  assert.equal(await session.submit(later('m'), { aborts: true }), 'accepted');
+  await asks.promise;
+  const next = await crash(t, one, { replies: [seen(asked, fauxAssistantMessage('first')), seen(asked, fauxAssistantMessage('second')), seen(asked, fauxAssistantMessage('never'))] });
+  await next.until(settled);
+  assert.deepEqual([(await stops(next.store)).filter(row => !/^ /.test(row)), asked.length, asked.at(-1)?.at(-1), queue(next.session)], [['p', 'first stop', 'm', 'second stop'], 2, 'm', []]);
+  goes.resolve();
+  await one.until(event => event.type === 'entry' && event.entry.type === 'message' && event.entry.message.role === 'assistant' && contentText(event.entry.message.content) === 'one');
+  assert.deepEqual((await stops(one.store)).map(row => row.trim()), ['p', 'aborted', 'm', 'one stop']);
+});
+
+for (const mode of ['steer', 'followUp'] as const) test(`an input that aborts a run at its last boundary is always answered: ${mode}`, async t => {
+  const rounds = 24, gates = Array.from({ length: rounds }, (_, at) => gate(fauxAssistantMessage(`p${at} done`)));
+  const one = await sessionFixture(t, { replies: gates.map(({ reply }) => reply) }), { session, store, faux } = one;
+  for (const [at, held] of gates.entries()) {
+    faux.setResponses([held.reply, fauxAssistantMessage(`m${at} done`), fauxAssistantMessage('one too many')]);
+    await session.submit({ ...prompt(`p${at}`) });
+    await held.entered;
+    held.open();
+    for (let turn = 0; turn < at; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await session.submit({ ...later(`m${at}`), mode }, { aborts: true }), 'accepted');
+    await eventually(() => !session.working, 'the end of the run');
+    const rows = await stops(store), from = rows.lastIndexOf(`m${at}`);
+    assert.deepEqual(rows.slice(from), [`m${at}`, `m${at} done stop`], `${at} turns after the answer`);
+  }
+});
+
+test('an input that aborts ends a manual compaction and is answered once, and a duplicate of it ends no later compaction', async t => {
+  const first = gate(fauxAssistantMessage('never')), second = gate(fauxAssistantMessage('the summary'));
+  const one = await sessionFixture(t, { settings: { compaction: { keepRecentTokens: 1 } }, replies: [fauxAssistantMessage('one'), first.reply, fauxAssistantMessage('two'), second.reply] }), { session, store } = one;
+  await session.submit(prompt('p'));
+  await one.until(settled);
+  const cut = assert.rejects(session.compact(), /^Error: Compaction cancelled$/);
+  await first.entered;
+  assert.equal(await session.submit(later('m'), { aborts: true }), 'accepted');
+  await cut;
+  await eventually(() => !session.working, 'the answer');
+  assert.deepEqual([await stops(store), queue(session)], [['p', 'one stop', 'm', 'two stop'], []]);
+  const whole = session.compact();
+  await second.entered;
+  assert.equal(await session.submit(later('m'), { aborts: true }), 'duplicate');
+  second.open();
+  await whole;
+  assert.equal((await store.since(0)).filter(entry => entry.type === 'compaction').length, 1);
+});
+
+test('an input that aborts ends a manual compaction also when an older prompt waits, and each is answered once', async t => {
+  const { session, store, faux, work } = await compacting(t);
+  faux.setResponses([fauxAssistantMessage('q done'), fauxAssistantMessage('m done'), fauxAssistantMessage('never')]);
+  const cut = assert.rejects(work, /^Error: Compaction cancelled$/);
+  assert.equal(await session.submit(later('m'), { aborts: true }), 'accepted');
+  await cut;
+  await eventually(() => !session.working, 'the answers');
+  assert.deepEqual([(await stops(store)).slice(-4), queue(session)], [['q', 'q done stop', 'm', 'm done stop'], []]);
+});
+
+test('an input that aborts starts an idle session, and a duplicate of it ends no run', async t => {
+  const held = gate(fauxAssistantMessage('whole')), one = await sessionFixture(t, { replies: [fauxAssistantMessage('one'), held.reply] }), { session, store } = one;
+  assert.equal(await session.submit(later('m'), { aborts: true }), 'accepted');
+  await one.until(settled);
+  await session.submit(prompt('p'));
+  await held.entered;
+  assert.equal(await session.submit(later('m'), { aborts: true }), 'duplicate');
+  held.open();
+  await eventually(() => !session.working, 'the end of the run');
+  assert.deepEqual(await stops(store), ['m', 'one stop', 'p', 'whole stop']);
+  await session.halt();
+  await assert.rejects(session.submit(later('n'), { aborts: true }), /The session is closed/);
 });
