@@ -65,7 +65,7 @@ type ThinkingLevel = ReturnType<ExtensionRuntime['getThinkingLevel']>;
 const THINKING: readonly ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const HISTORY = 200;
 const SHUTDOWN_MS = 5000, SCOPE_MS = 15_000;
-const SHUTDOWN: Record<CloseReason, 'quit' | 'resume' | 'reload'> = { stop: 'quit', quit: 'quit', switch: 'resume', reload: 'reload', lost: 'reload' };
+const SHUTDOWN: Record<Exclude<CloseReason, 'switch'>, 'quit' | 'reload'> = { stop: 'quit', quit: 'quit', reload: 'reload', lost: 'reload' };
 const OWN = new Set(['pi-idle-compact', 'pi-minimalist']);
 // Store.custom() gives back the entries of these types.
 const ROUTER = 'virtual-model-state', USAGE = 'usage', LABEL = 'label';
@@ -295,6 +295,8 @@ function bind(sdk: Sdk, plan: BindPlan & {
   // By the task of the tool that calls, then by the task of the nested call: durable does not give the output for the model to the caller.
   const nested = new Map<TaskId, Map<TaskId, ToolExecutionResult>>();
   const injected = new Set<number>();   // injected: the times of the messages that plugins sent
+  // What a close with 'switch' tells the plugins: the last replacement that they did not cancel.
+  let next: { reason: 'new' | 'resume' | 'fork'; targetSessionFile?: string } = { reason: 'resume' };
   let conversationId: ConversationId | undefined, prompts = 0, again = false, outcome: 'completed' | 'error' | 'aborted' = 'completed';
   const edge: SessionEntry[] = plan.parent === undefined ? [] : [custom('koa.edge', { owner: plan.id, at: Date.now(), parent: plan.parent }, 'koa.edge')];
 
@@ -322,6 +324,10 @@ function bind(sdk: Sdk, plan: BindPlan & {
     if (state.type === 'live') return use(state.session);
     once(`${source.name} uses ${name} after its session closed. koa cannot store it.`);
     return otherwise;
+  };
+  // The host acts on the session that is open now, which after a switch is not the session of this context.
+  const current = (source: Source, name: string): void => {
+    if (state.type === 'closed') throw new Error(`${source.name} uses ${name} of a session that closed. After newSession(), fork() or switchSession(), use the context that withSession() gets.`);
   };
   const act = (source: Source, name: string, use: (session: Session) => Promise<unknown>): void =>
     live(source, name, undefined, session => { use(session).catch(error => failed(source, name, error)); });
@@ -353,7 +359,7 @@ function bind(sdk: Sdk, plan: BindPlan & {
   const systemPrompt = (session: Session): string => { const own = ownSection(); return [session.systemPrompt().text, ...(own ? [`<extensions>\n${own}\n</extensions>`] : [])].join('\n\n'); };
   const noHost = (source: Source, name: string) => once(`${source.name} uses ${name}, but this program has no session host, so koa cannot do it.`);
   const commandActions = (source: Source): CommandActions => {
-    const { host } = plan, refused = { cancelled: true };
+    const refused = { cancelled: true }, hostFor = (name: string) => { current(source, name); return plan.host; };
     const opened = (use: ((ctx: ReplacedSessionContext) => Promise<void>) | undefined): Opened | undefined => use && (async bound => {
       const context = replaced.get(bound);
       if (!context) throw new Error('The new session has no plugins.');
@@ -365,6 +371,7 @@ function bind(sdk: Sdk, plan: BindPlan & {
       async newSession(options) {
         if (options?.setup) once(`${source.name} gives setup() to ctx.newSession. koa cannot call it: it needs pi's session manager, which a durable session does not have.`);
         if (options?.parentSession) once(`${source.name} gives parentSession to ctx.newSession. koa does not store it.`);
+        const host = hostFor('ctx.newSession');
         if (host) return host.newSession(opened(options?.withSession));
         noHost(source, 'ctx.newSession');
         return refused;
@@ -372,11 +379,13 @@ function bind(sdk: Sdk, plan: BindPlan & {
       async fork(id, options) {
         const entry = Number(id);
         if (!Number.isSafeInteger(entry)) throw new Error(`${id} is not the id of an entry.`);
+        const host = hostFor('ctx.fork');
         if (host) return host.fork(entry, { position: options?.position ?? 'before' }, opened(options?.withSession));
         noHost(source, 'ctx.fork');
         return refused;
       },
       async switchSession(file, options) {
+        const host = hostFor('ctx.switchSession');
         if (host) return host.switchSession(file, opened(options?.withSession));
         noHost(source, 'ctx.switchSession');
         return refused;
@@ -385,7 +394,7 @@ function bind(sdk: Sdk, plan: BindPlan & {
         once(`${source.name} uses ctx.navigateTree. koa cannot do it: a session has no branches.`);
         return refused;
       },
-      async reload() { if (host) await host.reload(); else noHost(source, 'ctx.reload'); },
+      async reload() { const host = hostFor('ctx.reload'); if (host) await host.reload(); else noHost(source, 'ctx.reload'); },
     };
   };
 
@@ -410,10 +419,10 @@ function bind(sdk: Sdk, plan: BindPlan & {
       get model() { return state.type === 'live' ? model = state.session.model : model; },
       get thinkingLevel() { return level(source, 'ctx.thinkingLevel'); },
       modelRegistry: plan.modelRegistry, cwd: plan.cwd, hasUI: true, mode: 'rpc', signal,
-      ui: uiContext(sdk, prompting(dialogs), missing('ctx.ui')),
+      ui: uiContext(sdk, prompting({ ...dialogs, setEditorText(text) { live(source, 'ctx.ui.setEditorText', undefined, () => dialogs.setEditorText(text)); } }), missing('ctx.ui')),
       scopedModels: scoped,
       getSystemPrompt: () => forced ?? live(source, 'ctx.getSystemPrompt', '', systemPrompt),
-      shutdown() { if (plan.host) plan.host.shutdown(); else noHost(source, 'ctx.shutdown'); },
+      shutdown() { current(source, 'ctx.shutdown'); if (plan.host) plan.host.shutdown(); else noHost(source, 'ctx.shutdown'); },
       isIdle: () => state.type !== 'live' || !state.session.working,
       isProjectTrusted: () => plan.trusted,
       hasPendingMessages: () => state.type === 'live' && state.session.queued.length > 0,
@@ -1074,8 +1083,16 @@ function bind(sdk: Sdk, plan: BindPlan & {
       return { skillPaths, promptPaths };
     },
     beforePrompt: ({ prompt, images }) => beforeRun(prompt, images),
-    beforeSwitch: async event => !await cancelled({ type: 'session_before_switch', ...event }),
-    beforeFork: async event => !await cancelled({ type: 'session_before_fork', ...event }),
+    async beforeSwitch(event) {
+      if (await cancelled({ type: 'session_before_switch', ...event })) return false;
+      next = event;
+      return true;
+    },
+    async beforeFork(event) {
+      if (await cancelled({ type: 'session_before_fork', ...event })) return false;
+      next = { reason: 'fork' };
+      return true;
+    },
     async input(event) {
       let { text, images } = event, handled = false;
       const next = { type: 'input' as const, ...event };
@@ -1111,7 +1128,7 @@ function bind(sdk: Sdk, plan: BindPlan & {
       if (state.type !== 'live') return;
       unsubscribe();
       state = { type: 'closed' };
-      try { if (greeted) await Promise.race([emit({ type: 'session_shutdown', reason: SHUTDOWN[reason] }, undefined), timers.setTimeout(SHUTDOWN_MS, undefined, { ref: false })]); }
+      try { if (greeted) await Promise.race([emit({ type: 'session_shutdown', ...(reason === 'switch' ? next : { reason: SHUTDOWN[reason] }) }, undefined), timers.setTimeout(SHUTDOWN_MS, undefined, { ref: false })]); }
       finally {
         runs.end(providerSessionId);
         servers.setChangeListener(undefined);
