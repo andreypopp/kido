@@ -279,7 +279,8 @@ private final class VoicePageServer: @unchecked Sendable {
         // koa's shared host takes its PATH from the login files, not from the pane.
         for file in [".zprofile", ".profile"] { try "export PATH='\(path)'\n".write(toFile: dir + "/" + file, atomically: true, encoding: .utf8) }
         let argv = try String(decoding: JSONEncoder().encode(["/usr/bin/env", "PATH=" + path, "HOME=" + dir, "PI_CODING_AGENT_DIR=" + dir + "/agent", "PI_OFFLINE=1", "PI_SKIP_VERSION_CHECK=1",
-                                                              checkout + "/build/koa/bin/koa", "--session", session]), as: UTF8.self)
+                                                              // koa's own pi: a CI runner has no pi beside its node.
+                                                              checkout + "/build/koa/bin/koa", "--pi", checkout + "/koa/node_modules/.bin/pi", "--session", session]), as: UTF8.self)
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":{"new":{"cwd":"\#(dir)","command":{"type":"page","argv":\#(argv)}}}}}]}]}}"#, dir: dir)
         let (app, owner, fake) = try app(dir)
         wait("koa's page loads", within: 20) { owner.selectedPane?.webviewView?.location != nil }
