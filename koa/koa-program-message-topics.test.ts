@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { upload, realFixture, posted, savedSession } from './koa-program-fixture.ts';
 import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
+import { rm } from 'node:fs/promises';
 import { MESSAGE, TOPIC } from './koa-topics.ts';
 import { isRecord } from './text.ts';
 import { state, branch, finished, topicsOf, reopen, type App } from './testdata/topic-program.ts';
@@ -242,16 +243,16 @@ test('another chat steers the same run and each user message owns its topic', as
   assert.ok(page.steps.some(step => step.kind === 'output' && step.body?.text === 'second output'));
 });
 
-test('a stop takes back only its chats prompts and resends other chats in order', async t => {
+test('a stop takes back only the prompts of its chat, and the run of the other chats follows in order', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'initial', text: 'aborted' }, { gate: 'other', text: 'other reply' }, { text: 'last reply' }] });
   const send = (text: string, topic: string, mode = 'prompt') => app.call('prompt', { topic, text, mode, attachments: [] });
   await send('initial', A);
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'initial request');
   await send('take back', A); await send('other first', B); await send('other second', B, 'follow_up');
-  assert.equal((await app.call('abort', { target: 'turn' })).status, 200);
   const result = await app.call('queueClear', { topic: A });
   assert.equal(result.status, 200);
   assert.deepEqual((await result.json()).steering.map((row: { text: string }) => row.text), ['take back']);
+  assert.equal((await app.call('abort', { target: 'turn' })).status, 200);
   await pollUntil(() => app.provider.requests.length === 2, 5000, 'other chat restarted');
   const state = app.records().filter(ofType('state')).at(-1); assert.ok(state);
   assert.deepEqual(state.queue.followUp.map(row => [row.text, row.topic]), [['other second', B]]);
@@ -297,20 +298,26 @@ test('pending prompts occupy a topic through removal and merge', async t => {
   assert.deepEqual((await result.json()).steering.map((row: { text: string }) => row.text), ['first', 'second']);
 });
 
-test('a failed resend returns the selected prompt and every undelivered prompt', async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'hold', text: 'reply' }] });
-  await app.call('prompt', { topic: A, text: 'working', mode: 'prompt', attachments: [] });
+for (const taken of [true, false]) test(`a stop loses no prompt when a queued file is gone and its take-back ${taken ? 'works' : 'is refused'}`, async t => {
+  const app = await realFixture(t, { replies: [{ gate: 'hold', text: 'cut' }, { text: 'reply' }, { text: 'reply' }, { text: 'reply' }] });
+  const send = (text: string, topic: string, attachments: string[] = []) => app.call('prompt', { topic, text, mode: 'prompt', attachments });
+  await send('working', A);
   await pollUntil(() => app.provider.requests.length === 1);
-  await app.call('prompt', { topic: A, text: 'selected', mode: 'prompt', attachments: [] });
-  const uploaded = await (await upload(app.base, new File(['x'], 'resend.txt', { type: 'text/plain' }))).json();
-
-  await app.call('prompt', { topic: B, text: 'retained', mode: 'prompt', attachments: [uploaded.id] });
-  const { rm } = await import('node:fs/promises');
-  await rm(uploaded.path);
-  const response = await app.call('queueClear', { topic: A });
-  assert.equal(response.status, 500);
-  const body = await response.json();
-  assert.deepEqual(body.data.steering.map((row: { text: string; topic: string }) => [row.text, row.topic]), [['selected', A], ['retained', B]]);
+  await send('selected', A);
+  const file = await (await upload(app.base, new File(['x'], 'gone.txt', { type: 'text/plain' }))).json();
+  await send('retained', B, [file.id]);
+  await rm(file.path);
+  const cleared = await app.call('queueClear', { topic: taken ? A : 'not a topic' });
+  assert.equal(cleared.ok, taken);
+  if (taken) assert.deepEqual((await cleared.json()).steering.map((row: { text: string }) => row.text), ['selected']);
+  assert.equal((await app.call('abort', { target: 'turn' })).status, 200);
+  await app.untilRows(model => {
+    const texts = [...model.scopes.values()].flatMap(({ list }) => users(list.rows)).map(row => row.text);
+    return texts.includes('retained') && texts.includes('selected') === !taken;
+  });
+  const sent = (text: string) => app.provider.requests.some(request => JSON.stringify(request.body.messages).includes(text));
+  await pollUntil(() => sent('retained'), 5000, 'the request of the other chat');
+  assert.equal(sent('selected'), !taken);
 });
 
 test('removing a page prompt preserves a queued extension prompt', async t => {
@@ -324,8 +331,9 @@ test('removing a page prompt preserves a queued extension prompt', async t => {
   await pollUntil(() => app.provider.requests.length === 1);
   await app.call('prompt', { topic: A, text: '/external', mode: 'prompt', attachments: [] });
   await app.call('prompt', { topic: A, text: 'Page prompt removed', mode: 'prompt', attachments: [] });
-  const queued = await app.until(ofType('state', record => record.queue.steering.length === 1));
-  assert.equal((await app.call('queueRemove', { topic: A, id: queued.queue.steering[0].id })).status, 200);
+  const queued = await app.until(ofType('state', record => record.queue.steering.some(row => row.text === 'Page prompt removed')));
+  const removed = queued.queue.steering.find(row => row.text === 'Page prompt removed');
+  assert.equal((await app.call('queueRemove', { topic: A, id: removed?.id })).status, 200);
   app.provider.release('hold');
   await app.untilRows(model => [...model.scopes.values()].flatMap(({ list }) => users(list.rows)).find(row => row.text === 'External prompt kept'));
   await app.until(ofType('state', record => !record.turn && app.provider.requests.length === 2));
