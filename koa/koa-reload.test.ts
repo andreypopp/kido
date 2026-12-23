@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import fs, { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newProblems, reloadId, writeSkill } from './koa-reload.ts';
@@ -55,12 +56,19 @@ test('a link with no target and a directory that cannot be read count by their n
   assert.equal(await id(), third);
 });
 
-test('packages with too many files get a random id', async t => {
-  const { plugin, id } = await installed(t), data = join(plugin, 'data');
-  await mkdir(data);
-  await Promise.all(Array.from({ length: 2000 }, (_, index) => writeFile(join(data, String(index)), '')));
-  const first = await id();
+test('packages with too many files get a random id, and the walk stops at the limit', async t => {
+  const { plugin, id } = await installed(t);
+  for (let directory = 0; directory < 50; directory++) {
+    const path = join(plugin, 'data', String(directory));
+    await mkdir(path, { recursive: true });
+    await Promise.all(Array.from({ length: 100 }, (_, file) => writeFile(join(path, String(file)), '')));
+  }
+  const opened = t.mock.method(fs, 'opendir');
+  syncBuiltinESMExports();
+  t.after(() => { opened.mock.restore(); syncBuiltinESMExports(); });
+  const first = await id(), count = opened.mock.callCount();
   assert.match(first, /^[0-9a-f]{8}-/);
+  assert.ok(count > 0 && count < 25, `${count} directories were read`);
   assert.notEqual(await id(), first);
 });
 

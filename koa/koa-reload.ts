@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync, type Dirent } from 'node:fs';
+import { opendir, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { which } from './koa-child.ts';
 import type { Problem } from './koa-contract.ts';
@@ -29,9 +29,13 @@ async function stamps(directories: Iterable<string>): Promise<string[] | undefin
   const found = [...directories], open = [...found];
   let count = 0;
   for (const directory of open) {
-    const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
-    count += entries.length;
-    if (count > MAX_STAMPS) return undefined;
+    const entries: Dirent[] = [];
+    try {
+      for await (const entry of await opendir(directory)) {
+        if (++count > MAX_STAMPS) return undefined;
+        entries.push(entry);
+      }
+    } catch { continue; }
     for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : 1)) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) {
