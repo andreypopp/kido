@@ -60,7 +60,7 @@ export type Run = {
   onLog(listener: (bytes: number) => void): () => void;
   stop(graceMs: number): void; detach(): void; remove(): Promise<void>;
 };
-export type StartRun = (plan: { dir: string; argv: string[]; cwd: string; env: NodeJS.ProcessEnv; timeoutMs?: number; runtime?: { ko: string; name: string } }) => Promise<Run>;   // claims dir with one mkdir and starts, or attaches; the supervisor keeps the timeout
+export type StartRun = (plan: { dir: string; argv: string[]; cwd: string; env: NodeJS.ProcessEnv; timeoutMs?: number; runtime?: { ko: string; name: string } }) => Promise<Run>;   // claims dir with one rename and starts, or attaches when dir is a run; the supervisor keeps the timeout
 export type AttachRun = (dir: string) => Promise<Run | undefined>;
 
 // One agent: koa/koa-session.ts
