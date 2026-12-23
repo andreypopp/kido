@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 05:15.
+Last change: 2026-12-23, 05:24.
 
 ## Your decisions
 
@@ -253,6 +253,19 @@ too, before anything stops, so your present session goes on.
 - **Else:** use the directory of the pane.
 - **To change later:** easy.
 
+### 49. A second import of the same session opens the first copy
+
+`--import` of a session that you imported before makes no second copy.
+It opens the first one, and a notice names its file and the time of the
+import. If the old file has changed since then, the notice also says that
+its newer messages are not in the copy. To import it again, delete the
+copy first.
+
+- **Why:** two copies of one session are easy to confuse, and your new
+  work would be in only one of them.
+- **Else:** make a new copy each time.
+- **To change later:** easy.
+
 ## Decisions of the plan's author
 
 ### 16. A reload starts a new koa process
@@ -370,16 +383,6 @@ Decision 52 is the part of this for the directory after a restart of ko.
   such rule.
 - **To change later:** easy.
 
-### 49. A second import of the same session opens the first copy
-
-`--import` of a session that you imported before makes no second copy.
-It opens the first one and says so. The package `kd-start` builds it.
-
-- **Why:** two copies of one session are easy to confuse, and your new
-  work would be in only one of them.
-- **Else:** make a new copy each time.
-- **To change later:** easy.
-
 ## Decisions of the session package
 
 Taken by its manager, `durable-session`.
@@ -424,6 +427,7 @@ used any more.
 | 48. Rows that koa shows but does not store go away at a `/reload`: the output of `/session`, `/mcp` and `/om:status`, a model change and a warning. Today they stay until a `/restart` | A `/reload` is a new process that builds the page from the session file | Store them | Easy |
 | 50. When a send fails without an answer from koa and you send the same text again, koa runs it once. Today it can run twice. With files there is a limit: after koa moved or crashed, the files are gone. The second try then gives an error, or goes with the text only | koa can have the prompt although the page got no answer | Give each try a new id | Easy |
 | 51. When the disk has less than 4 MiB free while a command runs, a normal end of the command counts as failed, with "output can be missing" and its exit code. koa does not stop the command | The command writes its log itself, so koa cannot see that a write failed. It sees only the free space | Send the output through koa with a pipe. koa then sees each failed write, but a command that outlives koa would block or die | Medium |
+| 53. A new session that nobody used leaves a file of about 170 KB. It is not in the session list, and `--continue` does not open it. Used means a message, a `!` command, a job, a topic, a name or a waiting input | koa makes the file at the start, and a pane that ko brings back names it | Delete the file when koa closes | Easy |
 
 More on 36:
 

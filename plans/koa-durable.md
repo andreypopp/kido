@@ -744,7 +744,7 @@ it, because nothing is written to `~/.pi` before the user approves.
 
 `koa-durable --import FILE` copies one root with a new session id. A
 second import of the same session opens the first copy and says so
-(decision 49, in work). The importer
+(decision 49). The importer
 changes the ids in `om.*` and `koa.message` data and leaves the source
 as it is. B takes 5 to 13 s, by the load of the machine, and the import
 of A used at most 481 MB of memory [V, by `durable-store`]. A line that

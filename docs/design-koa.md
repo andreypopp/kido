@@ -278,7 +278,9 @@ under an old name (user decision). There is no way back into pi's
 format (user decision).
 A second `--import` of the same pi session opens the first copy, with a
 notice; `listSessions` finds it by the id of the pi session in
-`koa.import`. A fork of the copy does not count.
+`koa.import`. A fork of the copy does not count. When the pi file is newer
+than the import, the notice says that its newer messages are not in the
+copy.
 
 ### The session
 
