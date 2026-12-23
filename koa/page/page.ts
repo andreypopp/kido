@@ -434,7 +434,7 @@ const promptHost = node('div'); promptHost.id = 'prompt'; fieldHost.append(promp
 type ReplyTarget = { key: string; topic: TopicId };
 let focusedReply: ReplyTarget | undefined;
 const sameReply = (reply?: ReplyTarget) => focusedReply?.key === reply?.key && focusedReply?.topic === reply?.topic;
-const draft = mountAttachments(refreshComposer, () => composerBlocked() ? 'editing' : activeBinding().editor.bash() ? 'command' : undefined, key => draftRecord(key ?? draftKey(inputTarget())).attachments, (event, focus) => {
+const draft = mountAttachments(refreshComposer, () => composerBlocked() && !typingAhead() ? 'editing' : activeBinding().editor.bash() ? 'command' : undefined, key => draftRecord(key ?? draftKey(inputTarget())).attachments, (event, focus) => {
   const target = event.target;
   if (target instanceof Element) {
     const key = target.closest('.ko-reply')?.parentElement?.dataset.key;
@@ -549,6 +549,15 @@ function renderReply(el: HTMLElement, row: Extract<Row, { kind: 'reply' }>) {
 }
 let reloading = false;
 const composerBlocked = () => reloading || !!state.edit || state.life.type !== 'ready' || state.dialogs.length > 0 || sessionPicker === 'switching' || sessionPicker === 'confirm';
+// The field takes text while the session changes or koa moves to a new host, and canSend() refuses a send until then.
+const typingAhead = () => !state.edit && !state.dialogs.length && sessionPicker !== 'confirm'
+  && (commandDraft !== undefined && (sessionPicker === 'switching' || !!switching) || state.sessionId !== undefined && (state.life.type === 'starting' || state.life.type === 'reloading'));
+function typesAhead(event: Event) {
+  if (!typingAhead() || !(event.target instanceof Node) || !element('field').contains(event.target)) return false;
+  if (!(event instanceof KeyboardEvent)) return event.type === 'beforeinput' || event.type === 'paste';
+  if (event.key.length === 1) return !event.ctrlKey && !event.metaKey || event.key === 'v';
+  return event.key === 'Backspace' || event.key === 'Delete' || event.key === 'Enter' && event.shiftKey;
+}
 
 if (!window.ko) {
   const scheme = matchMedia('(prefers-color-scheme: dark)');
@@ -576,7 +585,7 @@ function refreshComposer() {
   updateAnswers();
   const blocked = composerBlocked(), working = !!state.turn && !blocked;
   syncReplies();
-  const inert = blocked && !(state.life.type === 'picking' && sessionsOpen());
+  const inert = blocked && !typingAhead() && !(state.life.type === 'picking' && sessionsOpen());
   const available = element('field').inert && !inert;
   element('field').inert = inert;
   if (available) focusComposer();
@@ -784,7 +793,7 @@ function commitSwitch() {
   if (pending.prepared instanceof AbortController) return;
   const { model, rowsRead } = pending.prepared;
   switching = undefined;
-  element('scroll').inert = false;
+  holdRows(false);
   if (pending.stream !== rootStream) restoringChild = false;
   applyState(pending.state);
   if (snapshot.type === 'reset') resetTranscript(snapshot, model, pending.records.slice(0, rowsRead).filter(record => 'version' in record));
@@ -920,7 +929,7 @@ function applyState(record: State, requestedRoot?: RootSelection) {
   const agentsChanged = JSON.stringify(priorRoot?.agents ?? state.agents) !== JSON.stringify(record.agents);
   const listingChanged = 'topics' in record && listings(priorRoot) !== listings(record);
   const topicLabelsChanged = 'topics' in record && labels(priorRoot) !== labels(record);
-  const wasEditing = !!state.edit, viewChanged = state.view.id !== record.view.id;
+  const wasEditing = !!state.edit, wasRoot = state.view.type === 'root' ? state.view.id : undefined, viewChanged = state.view.id !== record.view.id;
   const wasFirst = 'topics' in state && state.first === activeTopic();
   const previousKey = draftKey(inputTarget()), scopeChanged = viewChanged || state.sessionId !== record.sessionId;
   if (scopeChanged) { topics.leaveInbox(); sendMetrics(); localTopicPaint = false; topicLocationPending = false; cancelTopicSend(); leaveView(); }
@@ -991,6 +1000,16 @@ function applyState(record: State, requestedRoot?: RootSelection) {
   if (scopeChanged || restore) {
     cancelTopicSwipe();
     transcriptHistory.cancel();
+    if (scopeChanged && commandDraft !== undefined) {
+      const { key, files } = commandDraft, { session, view } = draftRecord(key).scope, target = draftKey(inputTarget());
+      if (view === wasRoot && state.view.type === 'root' && session !== state.sessionId) {
+        moveDraft(key, target);
+        draft.sent(files, draftRecord(target).attachments);
+        draft.restore(files, key);
+        persistDrafts(session, key);
+        commandDraft = undefined;
+      }
+    }
     draft.view(draftKey(inputTarget()));
     if (!sessionSearching) {
       const binding = activeBinding();
@@ -1305,7 +1324,7 @@ function selectRecord(id: string) {
 function returnToRoot(selection?: RootSelection, minted = false) {
   disconnect(childStream); childStream = undefined;
   if (switching?.stream !== rootStream) { dropSwitchPage(switching); switching = undefined; }
-  element('scroll').inert = !!switching;
+  holdRows(!!switching);
   restoringChild = false;
   const root = widgetRoot;
   if (!root?.sessionId) return;
@@ -1336,7 +1355,7 @@ function viewTo(id: string) {
   if (id !== childStream?.view) {
     disconnect(childStream);
     childStream = { view: id, delay: 200 };
-    if (state.view.id === id) { dropSwitchPage(switching); switching = undefined; element('scroll').inert = false; }
+    if (state.view.id === id) { dropSwitchPage(switching); switching = undefined; holdRows(false); }
     else beginSwitch(childStream);
     connect(childStream);
   }
@@ -1424,10 +1443,12 @@ function disconnect(stream?: Stream) {
   stream.source?.close(); stream.source = undefined;
   clearTimeout(stream.retry); stream.retry = undefined;
 }
+// The dock can be among the rows, and an inert parent would take the keys from its field.
+function holdRows(held: boolean) { for (const id of ['older', 'items', 'jobv']) element(id).inert = held; }
 function beginSwitch(stream: Stream, next?: State) {
   dropSwitchPage(switching);
   switching = { stream, state: next, records: [] };
-  element('scroll').inert = true;
+  holdRows(true);
   transcriptHistory.cancel();
 }
 function bufferSwitch(pending: Switching, record: BufferedRecord) {
@@ -1438,7 +1459,7 @@ function bufferSwitch(pending: Switching, record: BufferedRecord) {
     }
     pending.state = record;
     if (!pending.snapshot && prior?.life.type === 'switching' && record.life.type === 'ready' && state.view.id === record.view.id && state.sessionId === record.sessionId) {
-      switching = undefined; element('scroll').inert = false;
+      switching = undefined; holdRows(false);
       applyState(record);
       for (const queued of pending.records) apply(queued);
       transcript.frame(); return;
@@ -1636,7 +1657,7 @@ function renderDock(dock: Dock) { if (!localTopicPaint) { topicPresentation(); c
 renderDock(dockModel());
 function cancelSessions() {
   if (state.life.type === 'picking') void chooseSession({ type: 'new' });
-  else closeSessions();
+  else { commandDraft = undefined; closeSessions(); }
 }
 function closeSessions() {
   if (sessionPicker === 'confirm') renderQuestion(undefined);
@@ -1711,6 +1732,7 @@ async function openSessions(scope: SessionScope = 'current') {
   }
 }
 async function chooseSession(choice: { type: 'switch'; path: string } | { type: 'new' }) {
+  if (state.life.type === 'picking') commandDraft = { key: draftKey(inputTarget()), files: [] };
   const life = state.life.type, session = sessionOf(state);
   closeSessions(); sessionPicker = 'switching'; refreshComposer();
   try { await (choice.type === 'switch' ? calls.sessionsSwitch({ ...session, path: choice.path }, callSignal()) : calls.sessionsNew(session, callSignal())); }
@@ -1729,7 +1751,7 @@ async function sessionCommand(kind: 'resume' | 'new') {
   const action = new AbortController(); sessionAction = action;
   sessionPicker = 'confirm';
   sessionAnswer = async (_id, value) => {
-    if (value.type === 'cancelled') { closeSessions(); return true; }
+    if (value.type === 'cancelled') { cancelSessions(); return true; }
     if (action.signal.aborted) return true;
     try {
       if (!action.signal.aborted) await continueSession();
@@ -1740,7 +1762,7 @@ async function sessionCommand(kind: 'resume' | 'new') {
   refreshComposer();
 }
 function canSend(binding: EditorBinding) {
-  if (state.view.id !== binding.view || state.sessionId !== binding.session || isSubmitting(binding) || state.compaction === 'running' || editing()) return false;
+  if (state.view.id !== binding.view || state.sessionId !== binding.session || isSubmitting(binding) || state.compaction === 'running' || editing() || !!switching || composerBlocked()) return false;
   const text = binding.editor.text(), bang = binding.editor.bash(), busy = attachmentBusy(binding.draft.attachments), count = attachmentFiles(binding.draft.attachments).length;
   if (bang) return !!bang.command.trim() && !state.bash.some(item => item.phase !== 'completed') && !busy && !count;
   return /^\/\S+/.test(text.trim()) || !busy && count <= ATTACHMENT_LIMITS.files && (!!text.trim() || count > 0);
@@ -1813,6 +1835,8 @@ function mintTopic(): TopicId {
   while ('topics' in state && (state.topics.some(row => row.id === id) || state.merged.some(([from, into]) => from === id || into === id))) id = newTopicId();
   return id;
 }
+// The draft that a session command left: what the user adds to it moves to the next session, and the files that it had stay.
+let commandDraft: { key: string; files: Attachment[] } | undefined;
 async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const target = binding.target, text = binding.editor.text(), key = draftKey(target, binding.view, binding.session);
   writeDraft(key, text, binding.editor.selection());
@@ -1825,6 +1849,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const firstLine = allTopics() ? binding.host.querySelector('.cm-line') : undefined;
   const from = firstLine ? firstTextBox(firstLine).top : undefined;
   const sendingSession = binding.session, origin = binding.view;
+  const rootSend = state.view.type === 'root';
   const sendScope = { view: origin, sessionId: sendingSession };
   owner.submitting.add(key);
   invalidateTopics();
@@ -1842,6 +1867,10 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     for (const editor of displaying) if (editor.text() === text) editor.setText('');
     switchingInput = false;
     return true;
+  };
+  const forgetSent = () => {
+    if (draftText(key) === text) writeDraft(key, '');
+    draft.sent(files, submitted.attachments);
   };
   const track = (topic: TopicId | undefined) => {
     if (user && from !== undefined) {
@@ -1873,6 +1902,9 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const currentView = () => submissions.get(origin) === owner && state.view.id === origin && state.sessionId === sendingSession;
   const topic = target.type === 'topic' ? target.topic : minted;
   track(topic);
+  commandDraft = undefined;
+  const leaves = /^\s*\/(?:new|resume|reload|restart)(?:\s|$)/.test(text);
+  if (leaves) { clearDraft(); commandDraft = { key, files }; }
   const generation = transcript.scroll.generation;
   const response = probe ? post(undefined).catch(error => {
     if (refusal(error)?.kind !== 'topic_required' || !currentView()) throw error;
@@ -1897,7 +1929,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   try {
     const result = await response;
     if (result.disposition === 'handled') leave(result.token);
-    if (submissions.get(origin) !== owner) return;
+    if (submissions.get(origin) !== owner) { forgetSent(); return; }
     if (user || result.disposition !== 'handled') draft.sent(files, submitted.attachments);
     const outcome = result.disposition === 'handled' && result.row ? 'row' : result.disposition;
     if (outcome === 'handled' || room.sendId !== heldSendId()) clearDraft();
@@ -1926,12 +1958,17 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   }
   catch (error) {
     if (commandTopicSend?.room.sendId === room.sendId) cancelTopicSend();
-    if (submissions.get(origin) !== owner) return;
+    const root = rootSend && (widgetRoot?.view.id !== origin || widgetRoot.sessionId !== sendingSession) ? widgetRoot : undefined;
+    if (root || submissions.get(origin) !== owner) {
+      forgetSent();
+      if (root && !leaves) restoreQueued([{ text, attachments: files }], state.view.id === root.view.id ? draftKey(inputTarget()) : draftKey({ type: 'new' }, root.view.id, root.sessionId));
+      reportError(error); return;
+    }
     const destination = user && topic ? restoreKey(origin, topic, sendingSession) : target.type === 'topic' ? restoreKey(origin, target.topic, sendingSession) : key;
     const restoreTarget = owner.deferred.has(submissionKey) ? submissionKey : destination;
     const current = draftKey(inputTarget()) === restoreTarget ? activeBinding().editor.text() : draftText(restoreTarget);
     if (key !== restoreTarget) { draft.sent(files, submitted.attachments); clearDraft(); }
-    restoreQueued([{ text: !cleared && current === text ? '' : text, attachments: files }], restoreTarget);
+    restoreQueued([{ text: !cleared && current === text || leaves && current ? '' : text, attachments: files }], restoreTarget);
     transcript.sendResult(sendScope, 'failed', room);
     if (draftKey(inputTarget()) === destination) reportError(error); else notice(error instanceof Error ? error.message : String(error));
   }
@@ -1944,6 +1981,7 @@ for (const type of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'to
     if ((type === 'beforeinput' || type === 'paste') && rowMode()) event.preventDefault();
     return;
   }
+  if (typesAhead(event)) return;
   const target = type === 'click' ? event.composedPath().find(target => target instanceof HTMLElement && target.dataset.view) : undefined;
   if (target instanceof HTMLElement && target.dataset.view) viewTo(target.dataset.view);
   event.preventDefault(); event.stopImmediatePropagation();

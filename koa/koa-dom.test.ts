@@ -1906,14 +1906,14 @@ test('a child opens its own stream; root stays live and return is local', async 
     const child={...common,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',name:'agent',type:'agent'}]}};
     deliver(childStream,child);deliver(rootStream,{...root,name:'Updated root'});
     Object.assign(window,{deliver,child});`);
-  assert.deepEqual([evaluate('state.name'), evaluate("element('scroll').inert")], ['Updated root', true]);
+  assert.deepEqual([evaluate('state.name'), evaluate("element('items').inert")], ['Updated root', true]);
   evaluate(`const {deliver}=window;
     deliver(childStream,{type:'reset',epoch:'child',more:false,items:[]});
     deliver(rootStream,{type:'item',item:{seq:100,revision:0,kind:'assistant',at:10,final:false,topic:'bbbbbbbb',stop:'',error:'',blocks:[]}});
     deliver(rootStream,{type:'patch',seq:100,baseRevision:0,revision:1,final:true,stop:'stop',error:'',blocks:[{index:0,block:{type:'text',text:'Root reply'}}]});
     deliver(rootStream,{type:'unread',epoch:records[1].epoch,topics:[{topic:'bbbbbbbb',at:0,count:1,first:100,newest:10}]});`);
   assert.equal(evaluate('state.view.id'), 'agent');
-  assert.equal(evaluate("element('scroll').inert"), false);
+  assert.equal(evaluate("element('items').inert"), false);
   assert.equal(evaluate("topicUnread().get('bbbbbbbb')"), 1);
   assert.equal(evaluate('harness.store.items.has(100)'), false);
   assert.equal(evaluate("renderDirty();keysOf(100).join()"), '');
@@ -2363,6 +2363,74 @@ test('an old session response cannot clear the new session submission', async ()
     assert.deepEqual(requests, [session, 'next-session']); replies[0]({ disposition: 'queued' }); await old;
     await evaluate('send(activeBinding())'); assert.deepEqual(requests, [session, 'next-session']); assert.deepEqual(evaluate('editor.text()'), 'New session');
   } finally { for (const reply of replies) reply({ disposition: 'queued' }); await current; }
+});
+const nextSession = `for(const record of rootRecords)receive(rootStream,record.type==='state'?{...record,view:{...record.view,id:'next-session'},sessionId:'next-session'}:{...record,epoch:'next'})`;
+const lateFile = `{id:'late',name:'late.txt',path:'/tmp/late.txt',kind:'file',size:1}`;
+for (const command of ['/new', '/resume']) test(`text and files added right after ${command} move to the next session`, async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }], ['next-session', { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
+  const answer = Promise.withResolvers<object>(), calls: string[] = [];
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: async (path: string) => {
+    calls.push(path);
+    return path === '/prompt' ? answer.promise : path === '/sessionsList' ? { rows: [{ id: 'next-session', path: '/next', cwd: '/work', firstMessage: 'next', modified: 1, messageCount: 1 }] } : {};
+  } });
+  evaluate(`for(const record of rootRecords)apply(record);draft.restore([${lateFile.replaceAll('late', 'early')}]);editor.setText('${command}')`);
+  const sent = evaluate('send(activeBinding())');
+  assert.equal(evaluate('editor.text()'), '');
+  evaluate(`editor.setText(editor.text()+'straight after');draft.restore([${lateFile}])`);
+  await evaluate('send(activeBinding())');
+  answer.resolve({ disposition: 'handled', action: { type: 'session', kind: command.slice(1) }, row: false }); await sent;
+  if (command === '/resume') await evaluate(`chooseSession({type:'switch',path:'/next'})`);
+  assert.deepEqual(calls, command === '/new' ? ['/prompt', '/sessionsNew'] : ['/prompt', '/sessionsList', '/sessionsSwitch']);
+  evaluate(nextSession);
+  assert.equal(evaluate('JSON.stringify([state.sessionId,editor.text(),draft.files.map(file=>file.id)])'), JSON.stringify(['next-session', 'straight after', ['late']]));
+  evaluate(`for(const record of rootRecords)receive(rootStream,record)`);
+  assert.equal(evaluate('JSON.stringify([editor.text(),draft.files.map(file=>file.id)])'), JSON.stringify(['', ['early']]));
+});
+for (const [outcome, text, files] of [['refused', 'Late prompt', ['late']], ['taken', '', []]] as const) test(`a prompt that the old session ${outcome} during a switch is in the field ${files.length} times`, async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }], ['next-session', { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
+  const answer = Promise.withResolvers<object>();
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: () => answer.promise });
+  evaluate(`for(const record of rootRecords)apply(record);editor.setText('Late prompt');draft.restore([${lateFile}])`);
+  const sent = evaluate('send(activeBinding())');
+  evaluate(nextSession);
+  answer.resolve(outcome === 'taken' ? { disposition: 'started' } : rpcFailure({ message: 'the session changed', data: { kind: 'stale' } })); await sent;
+  assert.equal(evaluate('JSON.stringify([editor.text(),draft.files.map(file=>file.id)])'), JSON.stringify([text, files]));
+  evaluate(`for(const record of rootRecords)receive(rootStream,record)`);
+  assert.equal(evaluate('JSON.stringify([editor.text(),draft.count])'), JSON.stringify(['', 0]));
+});
+test('a field takes text and files while the session changes, and refuses the send', async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl(), calls: string[] = [];
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: async (path: string) => { calls.push(path); return path === '/prompt' ? { disposition: 'handled', action: { type: 'session', kind: 'new' }, row: false } : {}; } });
+  evaluate(`for(const record of rootRecords)apply(record);editor.setText('/new')`);
+  await evaluate('send(activeBinding())');
+  evaluate(`receive(rootStream,{...state,type:'state',life:{type:'switching'}});refreshComposer()`);
+  assert.equal(evaluate(`element('field').inert`), false);
+  app.upload.add = async file => ({ id: 'late', name: file.name, path: '/tmp/late.txt', kind: 'file', size: 1 });
+  Object.assign(app.context, { pasted: { clipboardData: { files: [new File(['x'], 'late.txt')] }, preventDefault() {} } });
+  evaluate(`editor.setText('straight after');draft.paste(pasted)`); await evaluate('send(activeBinding())');
+  assert.deepEqual(calls, ['/prompt', '/sessionsNew']);
+  evaluate(nextSession);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(evaluate('JSON.stringify([editor.text(),draft.files.map(file=>file.id)])'), JSON.stringify(['straight after', ['late']]));
+});
+for (const typed of ['', 'straight after']) test(`a refused /new ${typed ? 'does not join later text' : 'comes back to an empty field'}`, async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl(), answer = Promise.withResolvers<object>();
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: () => answer.promise });
+  evaluate(`for(const record of rootRecords)apply(record);editor.setText('/new')`);
+  const sent = evaluate('send(activeBinding())');
+  evaluate(`editor.setText('${typed}')`);
+  answer.resolve(rpcFailure({ message: 'koa is not ready' })); await sent;
+  assert.equal(evaluate('editor.text()'), typed || '/new');
+});
+test('text typed right after /reload stays in the field without the command', async () => {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
+  const answer = Promise.withResolvers<object>();
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: () => answer.promise });
+  evaluate(`for(const record of rootRecords)apply(record);editor.setText('/reload')`);
+  const sent = evaluate('send(activeBinding())');
+  evaluate(`editor.setText(editor.text()+'straight after')`);
+  answer.resolve({ disposition: 'handled', action: { type: 'none' }, row: false }); await sent;
+  assert.equal(evaluate('editor.text()'), 'straight after');
 });
 test('a hidden merged draft appends its text and attachments to the shown draft', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl();
@@ -4185,7 +4253,7 @@ test("a held prompt response prevents duplicate draft submissions", async () => 
   let release: () => void = () => {};
   const held = new Promise<void>(resolve => { release = resolve; });
   app.context.rpc = async () => { count++; await held; return {}; };
-  const result = app.run("editor.setText('one draft'); Promise.all([send(activeBinding()),send(activeBinding())])");
+  const result = app.run("state={...state,life:{type:'ready'}};editor.setText('one draft'); Promise.all([send(activeBinding()),send(activeBinding())])");
   assert.equal(count, 1);
   release(); await result;
 });

@@ -29,7 +29,7 @@ const child: Real['replies'] = [
   { when: 'spawn', text: 'Spawned @kid.' }, { when: 'wait here', gate: 'child', text: 'Child finished.' }, { when: 'notice from kid', text: 'Noted.' },
 ];
 const repeats = 20, trials = 6;
-const ready = "!document.querySelector('#field').inert && !document.querySelector('#scroll').inert";
+const ready = "!document.querySelector('#field').inert && !document.querySelector('#items').inert";
 const readSamples = async (path: string): Promise<(Line | LoopSample)[]> => (await readFile(path, 'utf8')).split('\n').slice(0, -1).map(line => JSON.parse(line));
 const read = async (path: string): Promise<Run> => (await readSamples(path)).filter(sample => sample.type === 'metrics');
 

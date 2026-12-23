@@ -10,7 +10,7 @@ import { manifest, share } from './koa-build-fixture.ts';
 import { copiedBuild, feedUrl, postTool, realFixture, rowFeed, upload, uploadOpen } from "./koa-program-fixture.ts";
 import { programName } from './koa-sdk.ts';
 import type { NoticeData } from './koa-records.ts';
-import { sessionWithTopic, waitNotice, waitRunStep } from './testdata/row-assertions.ts';
+import { allNotices, sessionWithTopic, visibleRows, waitNotice, waitRunStep } from './testdata/row-assertions.ts';
 import { waitForTurns, type App } from './testdata/topic-program.ts';
 
 const note = (text: string) => (row: NoticeData) => row.content.type === 'text' && row.content.text === text;
@@ -85,6 +85,19 @@ test("/reload with a build that does not start keeps the running koa", async t =
   assert.equal(urls(app), 1);
 });
 
+test("/reload with a plugin that fails to load keeps the running koa", async t => {
+  const dir = await copiedBuild(t);
+  const app = await realFixture(t, { replies: [{ text: 'still here' }], program: join(dir, "server.js"), setup: saved, env: onPath(dir) });
+  const plugins = join(app.agentDir, 'extensions');
+  await mkdir(plugins, { recursive: true });
+  await writeFile(join(plugins, 'broken.ts'), "throw new Error('no such luck');\n");
+  assert.equal((await reload(app)).status, 200);
+  await waitNotice(app, row => row.level === 'error' && row.content.type === 'text' && /^\/reload: the new koa cannot start\n.*broken\.ts: .*no such luck/.test(row.content.text), AbortSignal.timeout(15000));
+  assert.equal((await app.call('prompt', { text: 'go on', mode: 'prompt', attachments: [] })).status, 200);
+  await waitRunStep(app, step => step.body?.text === 'still here');
+  assert.equal(urls(app), 1);
+});
+
 test("/reload starts the installed program", async t => {
   const dir = await copiedBuild(t);
   const app = await realFixture(t, { replies: [], program: join(dir, "server.js"), setup: saved, env: onPath(dir) });
@@ -95,11 +108,11 @@ test("/reload starts the installed program", async t => {
   assert.match(app.stderr(), /installed later/);
 });
 
-for (const second of ['/reload', '/restart'] as const) test(`a ${second} ${second === '/reload' ? 'cancels' : 'cuts'} a /reload that waits for a dialog`, async t => {
+for (const [second, effect] of [['/reload', 'cancels'], ['/restart', 'cuts'], ['the answer', 'continues']] as const) test(`${second} ${effect} a /reload that waits for a dialog`, async t => {
   const dir = await copiedBuild(t);
   const app = await realFixture(t, {
-    replies: [{ text: 'still here' }], program: join(dir, 'server.js'), env: onPath(dir),
-    extensions: { 'ask.ts': `export default pi => { pi.registerCommand('ask', { description: 'ask', handler: async (_args, ctx) => { await ctx.ui.select('Pick', ['a', 'b']); } }); };` },
+    replies: [{ text: 'still here' }], program: join(dir, 'server.js'), setup: saved, env: onPath(dir),
+    extensions: { 'ask.ts': `export default pi => { pi.registerCommand('ask', { description: 'ask', handler: async (_args, ctx) => { ctx.ui.notify('picked ' + await ctx.ui.select('Pick', ['a', 'b']), 'info'); } }); };` },
   });
   const send = async (text: string) => { assert.equal((await app.call('prompt', { text, mode: 'prompt', attachments: [] })).status, 200); };
   const text = (start: string) => waitNotice(app, row => row.content.type === 'text' && row.content.text.startsWith(start), AbortSignal.timeout(15000));
@@ -109,6 +122,14 @@ for (const second of ['/reload', '/restart'] as const) test(`a ${second} ${secon
   assert.ok(dialog);
   await send('/reload');
   await text('the reload waits for a dialog or an editor of ');
+  const answer = async (value: object) => { assert.equal((await app.call('dialog', { id: dialog.id, ...value })).status, 200); };
+  if (second === 'the answer') {
+    assert.equal(urls(app), 1);
+    await answer({ type: 'value', value: 'b' });
+    await text('picked b');
+    await waitNotice(await app.next(), note('reloaded'));
+    return;
+  }
   await send(second);
   if (second === '/restart') {
     await waitNotice(await app.next(), note('restarted'));
@@ -117,7 +138,7 @@ for (const second of ['/reload', '/restart'] as const) test(`a ${second} ${secon
   }
   await text('reload cancelled');
   assert.equal(urls(app), 1);
-  assert.equal((await app.call('dialog', { id: dialog.id, type: 'cancelled' })).status, 200);
+  await answer({ type: 'cancelled' });
   await asked;
   await send('go on');
   await waitRunStep(app, step => step.body?.text === 'still here');
@@ -131,7 +152,8 @@ test("/restart runs koa on PATH even while a job runs", async t => {
   await writeFile(join(bin, programName), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\nexec '${process.execPath}' '${join(share, 'server.js')}' "$@"\n`, { mode: 0o700 });
   const app = await realFixture(t, {
     replies: [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg" } }, postTool("Work", "Started")] }, { text: "started" }],
-    program: join(dir, "server.js"), setup: saved, args: ['--name', 'restart-name'], env: { PATH: `${bin}:${process.env.PATH}` },
+    program: join(dir, "server.js"), setup: saved, args: ['--name', 'restart-name', '--model', 'fake/fake-model'],
+    models: [{ provider: 'fake', id: 'fake-model' }, { provider: 'fake', id: 'second' }], env: { PATH: `${bin}:${process.env.PATH}` },
   });
   const opened = async () => (await readFile(join(app.dir, 'urls'), 'utf8').catch(() => '')).trim().split('\n').filter(Boolean);
   await pollUntil(async () => (await opened()).includes(app.base), 5000, 'browser startup').catch(async error => {
@@ -143,8 +165,12 @@ test("/restart runs koa on PATH even while a job runs", async t => {
   await pollUntil(() => app.provider.requests.length === 2, 10000, "the tool result request");
   await waitForTurns(app, cursor, false);
   await waitRunStep(app, step => step.body?.text === 'started');
+  for (const text of ['/name renamed', '/model fake/second']) assert.equal((await app.call('prompt', { text, mode: 'prompt', attachments: [] })).status, 200);
+  await app.until(ofType('state', record => record.name === 'renamed' && record.model?.id === 'second'));
   assert.equal((await app.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);
   await pollUntil(() => urls(app) === 2, 10000, "the restart with a running job");
+  const restarted = await (await app.next()).until(ofType('state', record => record.life.type === 'ready'));
+  assert.deepEqual([restarted.name, restarted.model?.id], ['renamed', 'second']);
   const addresses = app.urls();
   await pollUntil(async () => (await opened()).length >= 2, 5000, 'browser after restart').catch(async error => {
     throw Error(`${error.message}; log=${JSON.stringify(await opened())}; stderr=${app.stderr()}`);
@@ -223,4 +249,27 @@ test("/restart without koa on PATH keeps serving", async t => {
   await waitNotice(app, row => row.level === 'error' && row.content.type === 'text' && row.content.text === `/restart: ${programName} was not found on PATH`);
   assert.equal(urls(app), 1);
   assert.equal((await fetch(app.base)).status, 200);
+});
+
+test('a failed /reload or /restart with no topic is the answer of the command and no row', async t => {
+  const dir = await copiedBuild(t);
+  const app = await realFixture(t, { replies: [], program: join(dir, 'server.js'), setup: saved, env: onPath(dir) });
+  await rm(join(dir, '../../bin'), { recursive: true });
+  for (const command of ['/reload', '/restart']) {
+    const response = await app.call('prompt', { topic: undefined, text: command, mode: 'prompt', attachments: [] });
+    assert.deepEqual((await response.json()).action, { type: 'warning', text: `${command}: ${programName} was not found on PATH` });
+  }
+  assert.deepEqual((await allNotices(app)).filter(row => row.content.type === 'text' && row.content.text.includes(programName)), []);
+  assert.equal(urls(app), 1);
+});
+
+for (const command of ['/reload', '/restart']) test(`a prompt sent right after ${command} is answered once`, async t => {
+  const dir = await copiedBuild(t);
+  const app = await realFixture(t, { replies: Array.from({ length: 3 }, () => ({ text: 'an answer' })), program: join(dir, 'server.js'), setup: saved, env: onPath(dir) });
+  const [moved, sent] = await Promise.all([command, 'straight after'].map(text => app.call('prompt', { text, mode: 'prompt', attachments: [] })));
+  assert.deepEqual([moved.status, sent.status], [200, 200]);
+  const next = await app.next();
+  await waitRunStep(next, step => step.body?.text === 'an answer');
+  await next.until(ofType('state', record => record.life.type === 'ready' && !record.turn));
+  assert.equal(visibleRows(next.readRows()).filter(row => JSON.stringify(row).includes('straight after')).length, 1);
 });

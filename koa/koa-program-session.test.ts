@@ -264,3 +264,26 @@ test("a resumed or forked session runs in the launch directory, not the director
     assert.equal(state(app).cwd, launched, flag);
   }
 });
+
+for (const switching of ['new', 'switch'] as const) test(`a prompt with the old session id during and after a ${switching} is refused, and the new session answers it once`, async t => {
+  const app = await realFixture(t, { replies: Array.from({ length: 8 }, () => ({ text: 'an answer' })) });
+  const asked = () => JSON.stringify(app.provider.requests).includes('mulberry');
+  await app.call('prompt', { text: 'before', mode: 'prompt', attachments: [] });
+  await app.until(ofType('state', record => !record.turn && app.provider.requests.length > 0));
+  const { sessionId: old, sessionFile } = state(app);
+  if (switching === 'switch') await app.call('sessionsNew');
+  const from = switching === 'switch' ? (await app.until(ofType('state', record => record.life.type === 'ready' && record.sessionId !== old))).sessionId : old;
+  const cursor = app.count(), late = () => app.call('prompt', { sessionId: from, text: 'mulberry', mode: 'prompt', attachments: [] });
+  const moving = switching === 'switch' ? app.call('sessionsSwitch', { path: sessionFile }) : app.call('sessionsNew');
+  const during = await late();
+  assert.equal((await moving).status, 200);
+  const ready = await app.until(ofType('state', record => record.life.type === 'ready' && record.sessionId !== from), cursor);
+  const after = await late();
+  assert.notEqual(during.status, 200);
+  assert.notEqual(after.status, 200);
+  assert.match(await after.text(), /the session changed/);
+  assert.equal(asked(), false);
+  assert.equal((await app.call('prompt', { sessionId: ready.sessionId, text: 'mulberry', mode: 'prompt', attachments: [] })).status, 200);
+  await pollUntil(asked, 5000, 'the request of the new session');
+  assert.equal((await app.untilRows(model => { const rows = visibleRows(model).filter(row => row.kind === 'user' && row.text === 'mulberry'); return rows.length ? rows : undefined; })).length, 1);
+});
