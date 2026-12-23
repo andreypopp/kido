@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readdirSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -9,8 +9,8 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import { fauxAssistantMessage, fauxThinking, fauxToolCall, type Message } from '@earendil-works/pi-ai';
 import type { EntryDraft } from '@earendil-works/pi-durable';
 import type { IndexChange, Store } from './koa-contract.ts';
-import { bashDraft, customDraft, inputEntry, listSessions, openStore, sessionEntry, sessionFile } from './koa-store.ts';
-import { A, B, C, context, directory, dump, facts, harness, open, post, sameAsNewBuild, topic } from './koa-store-fixture.ts';
+import { bashDraft, checkFile, copyFile, customDraft, inputEntry, listSessions, messageDraft, openStore, sessionEntry, sessionFile } from './koa-store.ts';
+import { A, B, C, D, context, directory, dump, facts, harness, open, post, sameAsNewBuild, topic } from './koa-store-fixture.ts';
 
 function followed(store: Store) {
   const items = new Map<string, unknown>(), topics = new Map<string, unknown>(), changes: IndexChange[] = [];
@@ -138,13 +138,41 @@ test('an abort in a tool ends the turn, and a delivery after it starts one', asy
   await agent.close();
 });
 
+test('a custom message of an extension makes a row only when it is displayed', async t => {
+  const file = join(directory(t), 'custom.sqlite'), store = await open(file, { id: 'custom', cwd: '/work' }), agent = await harness(store), message = { customType: 'plugin', content: 'for the model' };
+  const [hidden, shown] = await agent.add(messageDraft({ ...message, display: false }, 10), messageDraft({ ...message, display: true, details: { n: 1 } }, 20));
+  assert.deepEqual((await store.items()).map(({ entry, kind }) => ({ entry, kind })), [{ entry: shown, kind: 'notice' }]);
+  assert.deepEqual((await store.entries([hidden, shown])).map(entry => entry.type === 'custom_message' && [entry.customType, entry.content, entry.display, entry.details]),
+    [['plugin', [{ type: 'text', text: 'for the model' }], false, undefined], ['plugin', [{ type: 'text', text: 'for the model' }], true, { n: 1 }]]);
+  await agent.add(custom({ agent: { name: 'Child' }, body: 'x', inbound: { form: 'report' } }, 30));
+  assert.deepEqual((await store.items()).map(row => row.starts), [false, true]);
+  const [inferred] = await agent.add(messageDraft({ ...message, customType: 'pi-infer-questions', display: false }, 40), ...['ko-notice', 'kido-x', 'koa.topic-label', 'branch_summary'].map(customType => messageDraft({ ...message, customType, display: false }, 50)));
+  assert.deepEqual((await store.custom()).map(entry => [entry.id, entry.type]), [hidden, shown, inferred].map(id => [String(id), 'custom_message']));
+  assert.deepEqual(await store.ledger(), []);
+  const live = await dump(store);
+  await agent.close();
+  await sameAsNewBuild(file, live);
+});
+
+test('the old name of the first topic is the first line when the session has only the default name', async t => {
+  const store = await open(join(directory(t), 'default.sqlite'), { id: 'default', cwd: '/work', name: 'koa' }), agent = await harness(store);
+  await agent.add(topic(A, { type: 'made', claimed: 1 }), user('First  line\nmore', 1), topic(A, { type: 'name', name: 'Renamed', by: 'user' }));
+  assert.deepEqual((await store.topics()).rows.map(row => row.aliases?.map(alias => alias.name)), [['first line']]);
+  assert.equal(store.facts().name, undefined);
+  await agent.add(customDraft('koa.session', { name: 'Named' }, 2));
+  assert.equal(store.facts().name, 'Named');
+  await agent.add(customDraft('koa.session', { name: 'koa' }, 3));
+  assert.equal(store.facts().name, undefined);
+  await agent.close();
+});
+
 test('topics fold as the topic entries of a session say', async t => {
   const store = await open(join(directory(t), 'topics.sqlite'), { id: 'topics', cwd: '/work' }), agent = await harness(store);
   await agent.add(topic(A, { type: 'made' }), topic(B, { type: 'made' }), topic(C, { type: 'made' }), user('hi', 1, { topic: A }), topic(A, { type: 'dropped' }), topic(C, { type: 'dropped' }),
     topic(A, { type: 'merge', into: C }), topic(C, { type: 'made' }), topic(A, { type: 'merge', into: B }), topic(A, { type: 'merge', into: C }), topic(B, { type: 'merge', into: C }), topic(A, { type: 'archive', archived: true }),
-    customDraft('koa.job', { job: 'j1', topic: B }, 50), customDraft('koa.job', { job: 'j1', topic: C }, 60), topic(B, { type: 'name', name: 'bad\u0000name', by: 'user' }));
+    customDraft('koa.job', { job: 'j1', topic: B }, 50), customDraft('koa.job', { job: 'j1', topic: C }, 60), topic(D, { type: 'made' }), customDraft('koa.message', { type: 'post', call: 'old', topic: D, at: 70 }, 71), topic(D, { type: 'dropped' }), topic(B, { type: 'name', name: 'bad\u0000name', by: 'user' }));
   assert.deepEqual((await store.topics()).rows.map(({ entry, ...row }) => row), [
-    { id: A, archived: false, dropped: false, into: C }, { id: B, archived: false, dropped: false, into: C }, { id: C, archived: true, dropped: false, active: 50 },
+    { id: A, archived: false, dropped: false, into: C }, { id: B, archived: false, dropped: false, into: C }, { id: C, archived: true, dropped: false, active: 50 }, { id: D, archived: false, dropped: false, active: 70 },
   ]);
   await agent.close();
 });
@@ -186,6 +214,95 @@ test('a commit during a repair is in the index at rebuilt', async t => {
   await agent.close();
 });
 
+test('an exit at each phase of a commit keeps the index equal to a new build', async t => {
+  const dir = directory(t), url = (file: string) => JSON.stringify(import.meta.resolve(file));
+  await Promise.all(['SAVEPOINT koa_step', 'COMMIT', 'after'].flatMap(phase => [3, 9].map(async count => {
+    const file = join(dir, `${phase}-${count}.sqlite`);
+    const child = spawn(process.execPath, ['--experimental-import-text', '--input-type=module', '-e', `import { DatabaseSync } from 'node:sqlite';
+import { fauxAssistantMessage } from '@earendil-works/pi-ai';
+import { A, facts, harness, open, post, topic } from ${url('./koa-store-fixture.ts')};
+const agent = await harness(await open(${JSON.stringify(file)}, facts), [1, 2].flatMap(turn => [fauxAssistantMessage([post('p' + turn, 'hello')], { stopReason: 'toolUse' }), fauxAssistantMessage('done')]));
+await agent.add(topic(A, { type: 'made' }));
+const { exec } = DatabaseSync.prototype, phase = ${JSON.stringify(phase)};
+let steps = 0;
+DatabaseSync.prototype.exec = function (sql) {
+  if (sql === 'SAVEPOINT koa_step') steps++;
+  if (steps === ${count} && sql === phase) process.exit(7);
+  exec.call(this, sql);
+  if (steps === ${count} && sql === 'COMMIT') process.exit(7);
+};
+await agent.turn('one'); await agent.turn('two');`], { stdio: ['ignore', 'inherit', 'inherit'] });
+    assert.deepEqual(await once(child, 'exit'), [7, null]);
+    const store = await open(file), live = await dump(store);
+    assert.equal(store.repair(), undefined);
+    assert(live.items.length > 0);
+    await (await harness(store)).close();
+    await sameAsNewBuild(file, live);
+  })));
+});
+
+test('a full disk in the step is a fault of the storage, and nothing of the commit stays', async t => {
+  const file = join(directory(t), 'full.sqlite'), store = await open(file, facts), agent = await harness(store), { exec } = DatabaseSync.prototype;
+  await agent.add(user('one', 1));
+  const live = await dump(store);
+  const full = t.mock.method(DatabaseSync.prototype, 'exec', function (this: DatabaseSync, sql: string) {
+    if (sql === 'SAVEPOINT koa_step') exec.call(this, `PRAGMA max_page_count = ${this.prepare('PRAGMA page_count').get()?.page_count}`);
+    exec.call(this, sql);
+  });
+  await assert.rejects(agent.add(assistant([], 2, 'error', 'x'.repeat(1_000_000))));
+  full.mock.restore();
+  await assert.rejects(agent.add(user('two', 3)), { name: 'SessionFailed' });
+  await agent.close();
+  const next = await open(file);
+  assert.deepEqual([await dump(next), next.repair()], [live, undefined]);
+  await (await harness(next)).close();
+});
+
+test('a repair that fails ends the store with the reason', async t => {
+  const file = join(directory(t), 'failed.sqlite'), store = await open(file, facts), agent = await harness(store), [last] = await agent.add(user('one', 1)), other = new DatabaseSync(file);
+  for (let entry = last + 1; entry < last + 50; entry++) other.prepare("INSERT INTO koa_item(entry, part, record) VALUES(?, 0, '{}')").run(entry);
+  other.exec('DELETE FROM koa_session');
+  other.close();
+  await agent.add(user('two', 2));
+  await assert.rejects(store.items(), /The repair of the session index failed: .* is not a koa session/);
+  await assert.rejects(agent.add(user('three', 3)), /The repair of the session index failed/);
+  await agent.close();
+});
+
+test('a close of the source waits for its copy', async t => {
+  const dir = directory(t), file = join(dir, 'source.sqlite'), agent = await harness(await open(file, facts)), order: string[] = [];
+  await agent.add(user('one', 1));
+  const copy = copyFile(file, join(dir, 'copy.sqlite')).then(() => order.push('copy'));
+  await Promise.all([copy, agent.close().then(() => order.push('close'))]);
+  assert.deepEqual(order, ['copy', 'close']);
+  const copied = await open(join(dir, 'copy.sqlite'));
+  assert.deepEqual((await copied.items()).map(row => row.at), [1]);
+  await (await harness(copied)).close();
+});
+
+test('the check of a file neither writes it nor needs its lock', async t => {
+  const dir = directory(t), file = join(dir, 'open.sqlite'), agent = await harness(await open(file, facts)), other = join(dir, 'other.sqlite');
+  await agent.add(user('in the wal', 1));
+  const bytes = () => [readFileSync(file), readFileSync(file + '-wal')], before = bytes();
+  assert.deepEqual(await checkFile(file), []);
+  assert.deepEqual(bytes(), before);
+  await agent.close();
+  assert.deepEqual(await checkFile(file), []);
+  assert.deepEqual(readdirSync(dir).sort(), ['open.sqlite', 'open.sqlite.lock']);
+  const database = new DatabaseSync(file);
+  database.exec('UPDATE koa_index SET version = 99');
+  assert.deepEqual(await checkFile(file), []);
+  database.exec('UPDATE durable_schema SET version = 99');
+  database.close();
+  const message = async (path: string) => (await checkFile(path)).map(problem => [problem.path === path, problem.message]);
+  assert.match(JSON.stringify(await message(file)), /^\[\[true,".* has the format 99\. This koa reads up to \d+\."\]\]$/);
+  assert.match(JSON.stringify(await message(other)), /no session file/);
+  writeFileSync(other, 'no database');
+  assert.match(JSON.stringify(await message(other)), /cannot be read/);
+  writeFileSync(other, '');
+  assert.match(JSON.stringify(await message(other)), /not a koa session/);
+});
+
 test('the session list reads the row of each file and leaves nothing beside it', async t => {
   const dir = directory(t), signal = new AbortController().signal;
   assert.throws(() => sessionFile(dir, 'root', '/work', '../x'), /not a file name/);
@@ -207,18 +324,24 @@ test('one process at a time holds a session', async t => {
   const dir = directory(t), file = join(dir, 'lock.sqlite'), store = await open(file, facts), agent = await harness(store);
   assert.deepEqual(await openStore(file), { type: 'busy' });
   const script = `import { openStore } from ${JSON.stringify(import.meta.resolve('./koa-store.ts'))};
-const store = await openStore(${JSON.stringify(file)});
-console.log('type' in store ? store.type : 'open');
-process.stdin.once('data', () => process.exit(7));`;
-  const child = (stdin: 'pipe' | 'ignore') => spawn(process.execPath, ['--experimental-import-text', '--input-type=module', '-e', script], { stdio: [stdin, 'pipe', 'inherit'] });
-  const said = async (process: ReturnType<typeof child>) => { for await (const line of process.stdout ?? []) return String(line).trim(); };
-  assert.equal(await said(child('ignore')), 'busy');
+const asked = process.stdin[Symbol.asyncIterator]();
+for (;;) {
+  await asked.next();
+  const store = await openStore(${JSON.stringify(file)});
+  console.log('type' in store ? store.type : 'open');
+  if (!('type' in store)) { await asked.next(); break; }
+}
+process.exit(7);`;
+  const child = spawn(process.execPath, ['--experimental-import-text', '--input-type=module', '-e', script], { stdio: ['pipe', 'pipe', 'inherit'] }), ended = once(child, 'exit');
+  const said = async () => String((await once(child.stdout, 'data'))[0]).trim();
+  child.stdin.write('x');
+  assert.equal(await said(), 'busy');
   await agent.close();
-  const holder = child('pipe'), ended = once(holder, 'exit');
-  assert.equal(await said(holder), 'open');
+  child.stdin.write('x');
+  assert.equal(await said(), 'open');
   assert.deepEqual(await openStore(file), { type: 'busy' });
-  holder.stdin?.write('x');
-  await ended;
+  child.stdin.write('x');
+  assert.deepEqual(await ended, [7, null]);
   await (await harness(await open(file))).close();
   await assert.rejects(async () => openStore(file, facts), /exists/);
   await assert.rejects(async () => openStore(join(dir, 'missing.sqlite')), /no session file/);

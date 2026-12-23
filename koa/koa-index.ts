@@ -78,6 +78,7 @@ export function decodeFact(kind: string, data: JsonValue): Fact | undefined {
     }
   }
 }
+export const isKoaType = (customType: string): boolean => /^(?:ko-|kido-|koa\.|branch_summary$)/.test(customType);
 export function decodeBash(data: JsonValue | undefined): BashExecution | undefined {
   const value = object(data);
   if (!value || typeof value.command !== 'string' || typeof value.output !== 'string' || !isTime(value.timestamp)) return;
@@ -117,7 +118,7 @@ function peerCall(name: string, args: Record<string, unknown>): { tool: 'spawn' 
   if (name === 'message_agent' && typeof args.to === 'string' && typeof args.message === 'string' && (mode === 'message' || mode === 'steer' || mode === 'interrupt-and-steer')) return { tool: 'message', to: { name: args.to.replace(/^@/, '') } };
 }
 
-const VERSION = 2, PAGE = 500;
+const VERSION = 3, PAGE = 200;
 const TABLES = `
 CREATE TABLE koa_index(one INTEGER PRIMARY KEY CHECK(one = 1), version INTEGER NOT NULL, epoch TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('complete', 'building', 'broken')), reason TEXT, through INTEGER NOT NULL) STRICT;
 CREATE TABLE koa_session(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, cwd TEXT NOT NULL, parent TEXT, given TEXT, made REAL NOT NULL, name TEXT, first TEXT, at REAL NOT NULL, messages INTEGER NOT NULL DEFAULT 0, imported INTEGER) STRICT;
@@ -142,6 +143,8 @@ type PostDraft = { visible: boolean; named: boolean; state: 'pending' | 'done' |
 type Saved<D> = { row: ItemRow; draft: D };
 type Changes = { items: Map<string, string>; topics: Map<string, string>; floor?: number; session: boolean };
 
+// koa names each session that has no name `koa`.
+const sessionName = (name: string | null) => name && name !== 'koa' ? name : null;
 const visible = (text: unknown) => typeof text === 'string' && text.trim() !== '';
 const plain = (row: Pick<ItemRow, 'entry' | 'kind' | 'role' | 'at'>): ItemRow => ({ part: 0, shown: true, starts: false, movable: false, failed: false, aborted: false, ...row });
 
@@ -183,7 +186,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
   const firstLine = (text: string) => normalizeTopicName(text.split('\n')[0] ?? '').slice(0, 200);
   const aliased = async (row: TopicRow, entry: number, next?: string) => {
     const facts = row.claimed !== undefined && !row.name ? await session() : undefined, key = (name: string) => normalizeTopicName(name).toLowerCase();
-    const name = key(row.name ?? (facts?.name || facts?.first || ''));
+    const name = key(row.name ?? (facts?.name ?? facts?.first ?? ''));
     if (name && name !== (next && key(next))) row.aliases = [...(row.aliases ?? []).filter(alias => alias.name !== name), { name, entry }];
   };
 
@@ -287,20 +290,25 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
     const source = await topic(await resolve(from)), target = await resolve(to);
     if (source && source.id !== target) await putTopic({ ...source, receiver: target });
   };
+  const started = async (key: string, id: string, at: number) => {
+    const old = await tx.get<{ topic: string }>('SELECT topic FROM koa_started WHERE key = ?', key);
+    await tx.run('INSERT INTO koa_started VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET topic = excluded.topic, at = excluded.at', key, id, at);
+    for (const changed of new Set([id, ...(old ? [old.topic] : [])])) {
+      const row = await topic(changed), active = await activity(changed);
+      if (!row || row.active === active) continue;
+      if (active === undefined) delete row.active; else row.active = active;
+      await putTopic(row);
+    }
+    return old?.topic;
+  };
   const fact = async (entry: number, at: number, fact: Fact) => {
     switch (fact.kind) {
-      case 'koa.session': await tx.run('UPDATE koa_session SET name = ?', fact.value.name); changes.session = true; return;
+      case 'koa.session': await tx.run('UPDATE koa_session SET name = ?', sessionName(fact.value.name)); changes.session = true; return;
       case 'koa.import': await tx.run('UPDATE koa_session SET imported = ?', entry); return;
       case 'koa.job': case 'koa.agent': {
         const key = fact.kind === 'koa.job' ? `job:${fact.value.job}` : `agent:${fact.value.session}`, { topic: id } = fact.value;
-        const old = await tx.get<{ topic: string }>('SELECT topic FROM koa_started WHERE key = ?', key);
-        await tx.run('INSERT INTO koa_started VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET topic = excluded.topic', key, id, at);
-        for (const changed of new Set([id, ...(old ? [old.topic] : [])])) {
-          const row = await topic(changed), active = await activity(changed);
-          if (!row || row.active === active) continue;
-          if (active === undefined) delete row.active; else row.active = active;
-          await putTopic(row);
-        }
+        const first = await tx.get<{ at: number }>('SELECT at FROM koa_started WHERE key = ?', key);
+        await started(key, id, first?.at ?? at);
         return;
       }
       case 'koa.seen':
@@ -336,7 +344,8 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
             break;
           }
           case 'dropped':
-            if (row.claimed !== undefined || await tx.get("SELECT 1 FROM koa_item WHERE topic IN (SELECT ? UNION SELECT id FROM koa_topic WHERE target = ?) AND (kind IN ('user', 'post', 'bash') OR record ->> 'movable') LIMIT 1", row.id, row.id)) return;
+            if (row.claimed !== undefined || await tx.get("SELECT 1 FROM koa_item WHERE topic IN (SELECT ? UNION SELECT id FROM koa_topic WHERE target = ?) AND (kind IN ('user', 'post', 'bash') OR record ->> 'movable') LIMIT 1", row.id, row.id)
+              || await tx.get("SELECT 1 FROM koa_started WHERE topic IN (SELECT ? UNION SELECT id FROM koa_topic WHERE target = ?) AND key GLOB 'post:*' LIMIT 1", row.id, row.id)) return;
             row.dropped = true;
         }
         await putTopic(row);
@@ -353,7 +362,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         }
         const found = await post(value.call), text = value.message === undefined ? {} : { text: entry };
         if (!found) {
-          if (value.message === undefined) return;
+          if (value.message === undefined) { await moved(await started(`post:${value.call}`, value.topic, value.at), value.topic); return; }
           const made: Saved<PostDraft> = { row: { ...plain({ entry, kind: 'post', at: value.at, role: 'post' }), call: value.call, topic: value.topic, ...text }, draft: { visible: visible(value.message), named: true, state: 'done' } };
           settle(made);
           await insert(made.row, made.draft);
@@ -378,7 +387,8 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
 
   return async (entry: EntryRecord): Promise<void> => {
     const { id, kind, data } = entry;
-    if (kind.startsWith('om.') || kind === 'pi.compaction' || !kind.startsWith('pi.') && !kind.startsWith('koa.')) await tx.run('INSERT INTO koa_custom VALUES(?, ?)', id, kind);
+    const customType = kind === 'koa.custom' ? object(data)?.customType : undefined;
+    if (kind.startsWith('om.') || kind === 'pi.compaction' || !kind.startsWith('pi.') && !kind.startsWith('koa.') || typeof customType === 'string' && !isKoaType(customType)) await tx.run('INSERT INTO koa_custom VALUES(?, ?)', id, kind);
     switch (kind) {
       case 'pi.user': case 'koa.user': case 'koa.custom': case 'pi.assistant': case 'pi.tool-result': case 'pi.system': await message(entry); return;
       case 'pi.compaction': await insert(plain({ entry: id, kind: 'summary', at: entry.model?.[0]?.timestamp ?? 0, role: 'inert' })); return;
@@ -420,6 +430,12 @@ const sessionRow = (row: SessionColumns | undefined, file: string): SessionRow |
 export function readSession(database: DatabaseSync, file: string): SessionRow | undefined {
   const found = database.prepare('SELECT json_object(\'id\', id, \'cwd\', cwd, \'parent\', parent, \'name\', name, \'first\', first, \'at\', at, \'messages\', messages) AS row FROM koa_session').get()?.row;
   return typeof found === 'string' ? sessionRow(JSON.parse(found), file) : undefined;
+}
+// A copy of a session becomes another session. Its name stays until a `koa.session` entry changes it.
+export function adoptSession(database: DatabaseSync, { id, cwd, parent }: SessionFacts): void {
+  const made = Date.now();
+  database.prepare('UPDATE koa_session SET id = ?, cwd = ?, parent = ?, made = ?, at = max(at, ?)').run(id, cwd, parent ?? null, made, made);
+  database.prepare('UPDATE koa_index SET epoch = ?').run(mintId());
 }
 export function indexDatabase(inner: SqliteDatabase, file: string, release: () => Promise<void>) {
   const listeners = new Set<(change: IndexChange) => void>();
@@ -474,7 +490,7 @@ export function indexDatabase(inner: SqliteDatabase, file: string, release: () =
       if (!kept) throw Error(`The file ${file} is not a koa session`);
       for (const { name } of await tx.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'koa_*'")) await tx.exec(`DROP TABLE "${name}"`);
       await tx.exec(TABLES);
-      await tx.run('INSERT INTO koa_session(one, id, cwd, parent, given, made, name, at) VALUES(1, ?, ?, ?, ?, ?, ?, ?)', kept.id, kept.cwd, kept.parent, kept.given, kept.made, kept.given, kept.made);
+      await tx.run('INSERT INTO koa_session(one, id, cwd, parent, given, made, name, at) VALUES(1, ?, ?, ?, ?, ?, ?, ?)', kept.id, kept.cwd, kept.parent, kept.given, kept.made, sessionName(kept.given), kept.made);
       await tx.run("INSERT INTO koa_index VALUES(1, ?, ?, 'building', ?, 0)", VERSION, next, reason ?? null);
     });
     for (let through = 0, more = true; more && !closed;) {

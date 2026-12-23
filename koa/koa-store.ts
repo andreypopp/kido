@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readdir } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { scheduler } from 'node:timers/promises';
@@ -9,12 +9,14 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { copyJson, type JsonValue } from '@earendil-works/chord/json';
 import type { SqliteDatabase } from '@earendil-works/chord/sqlite';
 import { defineDoc, type EntryDraft, type InputEntry } from '@earendil-works/pi-durable';
-import { SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite';
+import { CURRENT_SQLITE_SCHEMA_VERSION, SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite';
 import { openNodeSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/node';
-import type { Input, ListSessions, OpenStore, SessionRow, StoredEntry, ToSessionEntry } from './koa-contract.ts';
+import type { Input, ListSessions, OpenStore, Problem, SessionRow, StoredEntry, ToSessionEntry } from './koa-contract.ts';
 import { decodeBash, decodeFact, envelope, hasSession, indexDatabase, object, readSession } from './koa-index.ts';
 import type { BashExecution } from './koa-topics.ts';
-import { contentText, isRecord } from './text.ts';
+import { contentText, errorText, isRecord } from './text.ts';
+
+export { isKoaType } from './koa-index.ts';
 
 export const customDraft = (customType: string, data: JsonValue, at: number): EntryDraft => ({ kind: customType, data: { at, value: data } });
 
@@ -30,6 +32,9 @@ function bashText(message: BashExecution): string {
 export const bashDraft = (message: BashExecution, owner: { topic?: string; sendId?: string } = {}): EntryDraft => ({
   kind: 'koa.bash', data: copyJson({ ...message, ...owner }, { omitUndefinedProperties: true }),
   ...(!message.excludeFromContext && { model: [{ role: 'user', content: [{ type: 'text', text: bashText(message) }], timestamp: message.timestamp }] }),
+});
+export const messageDraft = ({ content, ...data }: { customType: string; content: string; display: boolean; details?: JsonValue }, at: number): EntryDraft => ({
+  kind: 'koa.custom', data: copyJson({ at, ...data }, { omitUndefinedProperties: true }), model: [{ role: 'user', content: [{ type: 'text', text: content }], timestamp: at }],
 });
 export function inputEntry(input: Input, modelText: string, at: number): InputEntry {
   const common = { at, id: input.id, topic: input.topic, sendId: input.sendId };
@@ -111,18 +116,37 @@ export function sessionFile(agentDir: string, role: 'root' | 'subagent', cwd: st
   return join(resolve(agentDir), 'koa-durable', role === 'root' ? 'sessions' : 'agents', `--${resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`, `${id}.sqlite`);
 }
 
-// Durable's own read-only mode can migrate a file below another host, so the list reads only koa's row.
+// Durable's own read-only mode can migrate a file below another host.
+function openRead(file: string): DatabaseSync {
+  const url = pathToFileURL(file);
+  // A read-only connection leaves a -wal and a -shm file beside a closed session; an immutable one makes none.
+  if (!existsSync(file + '-wal')) url.searchParams.set('immutable', '1');
+  return new DatabaseSync(url, { readOnly: true, timeout: 200 });
+}
+
+export async function checkFile(file: string): Promise<Problem[]> {
+  file = resolve(file);
+  const problem = (message: string) => [{ path: file, message }];
+  if (!existsSync(file)) return problem(`There is no session file ${file}`);
+  let database: DatabaseSync | undefined;
+  try {
+    database = openRead(file);
+    if (!database.prepare("SELECT 1 FROM sqlite_master WHERE name = 'koa_session'").get() || !database.prepare('SELECT 1 FROM koa_session').get()) return problem(`The file ${file} is not a koa session`);
+    const version = database.prepare('SELECT version FROM durable_schema').get()?.version;
+    return typeof version === 'number' && version <= CURRENT_SQLITE_SCHEMA_VERSION ? [] : problem(`The session file ${file} has the format ${version}. This koa reads up to ${CURRENT_SQLITE_SCHEMA_VERSION}.`);
+  } catch (error) { return problem(`The session file ${file} cannot be read: ${errorText(error)}`); }
+  finally { database?.close(); }
+}
+
 export const listSessions: ListSessions = async (dir, signal) => {
   const rows: SessionRow[] = [];
   for (const file of await readdir(dir, { recursive: true }).catch((): string[] => [])) {
     if (!file.endsWith('.sqlite')) continue;
     await scheduler.yield();
     signal.throwIfAborted();
-    const path = join(dir, file), url = pathToFileURL(path);
-    // A read-only connection leaves a -wal and a -shm file beside a closed session; an immutable one makes none.
-    if (!existsSync(path + '-wal')) url.searchParams.set('immutable', '1');
+    const path = join(dir, file);
     let database: DatabaseSync | undefined;
-    try { database = new DatabaseSync(url, { readOnly: true, timeout: 200 }); const row = readSession(database, path); if (row) rows.push(row); }
+    try { database = openRead(path); const row = readSession(database, path); if (row) rows.push(row); }
     catch {} finally { database?.close(); }
   }
   return rows.sort((a, b) => b.at - a.at);
@@ -162,6 +186,29 @@ export const openStore: OpenStore = async (file, create) => {
     throw error;
   }
 };
+
+const PART = /^(.+)\.new(?:-wal|-shm|-journal|\.lock)?$/;
+const removePart = (target: string) => Promise.all(['', '-wal', '-shm', '-journal', '.lock'].map(suffix => rm(`${target}.new${suffix}`, { force: true })));
+// The builder of a session holds the lock of the target, not of the temporary file, which a copy cannot lock.
+export async function buildSession(target: string, build: (part: string) => Promise<void>): Promise<void> {
+  target = resolve(target);
+  const dir = dirname(target);
+  await mkdir(dir, { recursive: true });
+  const lock = lockFile(target);
+  if (!lock) throw Error(`The session file ${target} is in use`);
+  try {
+    if (existsSync(target)) throw Error(`The session file ${target} exists`);
+    await removePart(target);
+    for (const other of new Set((await readdir(dir)).flatMap(file => PART.exec(file)?.[1] ?? []))) {
+      const stale = lockFile(join(dir, other));
+      if (stale) try { await removePart(join(dir, other)); } finally { stale.close(); }
+    }
+    await build(`${target}.new`);
+    await rename(`${target}.new`, target);
+  } finally {
+    try { await removePart(target); } finally { lock.close(); }
+  }
+}
 
 // A close of the source truncates its -wal file and waits for each reader, so it first waits for these copies.
 export function copyFile(source: string, target: string): Promise<void> {

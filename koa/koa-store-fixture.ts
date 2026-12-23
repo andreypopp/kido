@@ -14,7 +14,7 @@ import { isRecord } from './text.ts';
 
 export const context = BACKGROUND_CONTEXT;
 export const facts: SessionFacts = { id: 'session-1', cwd: '/work', name: 'Given' };
-export const A = 'aaaaaaaa', B = 'bbbbbbbb', C = 'cccccccc';
+export const A = 'aaaaaaaa', B = 'bbbbbbbb', C = 'cccccccc', D = 'dddddddd';
 
 export function directory(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'koa-store-'));
