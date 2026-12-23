@@ -1,57 +1,275 @@
 # koa on pi-durable
 
-Status: planned, all decisions made, not started. Unit 1 starts only
-when the user says so. The user decided on 2026-12-23 to try
-this. It is an experiment on the branch `koa-durable`. `main` stays
+Status: in work. The deadline of the user is 10:55 on 2026-12-23. This
+plan is frozen, and the packages below start from it at the same time.
+It is an experiment on the branch `koa-durable`. `main` stays
 installable and gets nothing before the user approves the closing
 demo. This file says how koa replaces pi's `AgentSession` with
-`@earendil-works/pi-durable`, in which order, and what can stop it.
+`@earendil-works/pi-durable`, how the work is cut, and what can stop
+it.
 
 **[V]** marks a fact that was run or read in the source on
 2026-12-23, on version 1.11.0 of the pi packages. **[I]** marks an
-inference. The throwaway programs and the copied data are in
-`~/Workspace/durable-spike` (`run/`, `data/`, `review-*/`). Sessions
-A, B and C are the copies of 496, 302 and 83 MB.
+inference; the package that needs it proves it first. The throwaway
+programs and the copied data are in `~/Workspace/durable-spike`
+(`run/`, `data/`, `review-*/`). Sessions A, B and C are the copies of
+496, 302 and 83 MB.
 
-## Result of the spike
+## Work packages
 
-The first question was whether `pi-claude-bridge` works on durable,
-because the user's default model, memory, web search and topic names
-use it. The answer is **yes, with one adapter**. All runs used the
-installed bridge 0.13.3, unmodified, with `claude-haiku-5-5` and
-SQLite storage.
+Each package is one manager, one worktree and one branch. It writes only
+the files that it owns, and it reads each other file. A test file
+belongs to the owner of the file that it tests. For a change in a file
+of another package, in a file that no package owns, or in the
+contract, it asks the top-level session.
 
-| Case | Result |
+**First, one commit on `koa-durable`** by the top-level session. Each
+package that is not started begins there, and the started ones rebase
+onto it:
+
+- `koa/koa-contract.ts`, the types of "The contract". The same text is
+  in `~/Workspace/durable-spike/run/koa-contract.ts` and passes `tsc`
+  [V].
+- `koa/package.json` with `pi-coding-agent`, `pi-codemode` and
+  `pi-agent-core` 1.11.0 as dependencies too. No package changes this
+  file later.
+
+| Package | Owns | Done when |
+| --- | --- | --- |
+| `durable-store` (started) | new `koa/koa-store.ts`, `koa/koa-index.ts`, `koa/koa-fork.ts`, `koa/koa-import.ts` | On A, B and C the live index is equal to a new build after a turn, retag, merge, fork and an exit; unread counts are equal to koa's fold |
+| `durable-ext` (started) | new `koa/koa-extensions.ts`, `koa/koa-models.ts`, `koa/koa-bridge.ts`, `koa/koa-context.ts`, `koa/koa-mcp.ts`; `koa/koa-sdk.ts` | The adapter's tests pass ("The bridge"); `no-git-writes` refuses in a child; one real call each of `pi-fetch`, `pi-web-search` and `chrome-devtools` from a script |
+| `durable-memory` (started) | `src/durable.ts` and small changes in `~/Workspace/om-durable` | On A, B and C the summary is equal to pi's for the same cut, with no model call |
+| `durable-env` (started) | new `koa/koa-env.ts`; `koa/runtime-exec.ts` | Each file tool, `bash`, `grep`, `find` and `ls` work in a runtime of a test ko server |
+| `durable-core` | new `koa/koa-job-run.ts`, `koa/koa-supervise.ts`, `koa/koa-generation.ts`; `koa/koa-job-log.ts`; `webview/app/host.ts`, `app.ts`, `lifecycle.ts`, `server.ts` | A command runs once across the exit of its koa; a tree with a job, a command and a bridge turn moves to a new host ("Reload") |
+| `durable-transcript` | `koa/koa-transcript.ts`, `koa/koa-history.ts`, `koa/koa-view.ts`, `koa/koa-topics.ts`, `koa/koa-seen.ts`, `koa/koa-run-feed.ts`, `koa/koa-feed.ts`, `koa/koa-job-view.ts`, `koa/koa-queue.ts` (deleted) | Rows, unread counts and Inbox of A, B and C are equal to those of `main` |
+| `durable-agent` | The three parts below | An exit at each phase loses no prompt or report, sends none twice, starts no child twice and leaves no working child closed |
+
+`durable-agent` is the largest package. Its three parts have separate
+files and the contract between them, so three implementers work at the
+same time, or a second manager takes part 1:
+
+1. **Session:** new `koa/koa-session.ts`, `koa/koa-tools.ts`,
+   `koa/koa-session-fixture.ts`.
+2. **Tree:** `koa/koa-agents.ts`, `koa/koa-agent.ts`,
+   `koa/koa-status.ts`, `koa/koa-inbox.ts`, `koa/koa-delivery.ts`,
+   `koa/agents.ts`, `koa/koa-agent-fixture.ts`.
+3. **Program:** `koa/koa-main.ts`, `koa/koa-commands.ts`,
+   `koa/koa-complete.ts`, `koa/koa-shell.ts`, `koa/koa-attach.ts`,
+   `koa/koa-child.ts`, `koa/koa-program-fixture.ts`,
+   `koa/koa-shared-fixture.ts`, `koa/Makefile`, `koa/scripts/`.
+
+**Who uses what.** `durable-store`, `durable-ext`, `durable-memory`,
+`durable-env` and `durable-core` need only the types.
+`durable-transcript` uses `Store` and `Session`: it first compares with
+rows that it makes from `data/*.jsonl` with today's code, then with the
+store. `durable-agent` uses all: until a package is in, it works with a
+small fake of its contract type, on durable's memory storage and
+pi-ai's faux provider.
+
+**What `durable-transcript` and `durable-agent` change between them,**
+beside the contract:
+
+- `Agent.session` is a contract `Session`, or `undefined` before the
+  start. `Agent.runtime`, `torn`, `unsubscribe`, `submitPrompt`,
+  `clearPrompts`, `queuedMessages`, `wasQueued` and `emittingSettled`
+  go away. `Delivery` becomes `Input`.
+- `AgentView` gets `attach(session): Promise<void>` and
+  `detach(): void` in place of `refresh`, `resetSession` and the
+  cursor. The queue is `session.queued`.
+- Each function of `AgentView` or its `feed` that adds an entry or
+  reads a body keeps its name and arguments and returns a `Promise`:
+  `post`, `annotatePost`, `fileJob`, `nameTopic`, `mergeTopic`,
+  `moveMessage`, `archiveTopic`, `acceptSeen`, `dropEmptyTopic`,
+  `openRows`, `rowsPage`, `rowsTop`, `historyEntries`, `workDetails`,
+  `iterateRuns` (an async iterator), `lastAssistantText`,
+  `lastPeerTopic`, `peerContext`, `recentTopicMessages`. The others
+  stay synchronous.
+- `Tree` gets `drain()` and `close(reason)`. The other names stay.
+
+**Merges.** The top-level session merges a package when it is done, in
+any order. `durable-transcript` and `durable-agent` change existing
+files, so the branch builds again only when both are in: they are one
+merge. The times are limits from the deadline, not estimates:
+
+| Limit | State |
 | --- | --- |
-| A turn with two tool calls [V] | Works. One Claude Code query, cache read on each request, 3.8 s |
-| Exit of the process inside a tool, then a new process [V] | The run continues. The model gets "Tool lookup was interrupted and may have partially run" and calls it again. The same request id sends nothing twice |
-| Exit inside a streamed answer, then a new process [V] | The partial answer stays as an aborted entry, and a retry gives the full answer |
-| Abort inside a tool, then a new prompt [V] | The Claude Code child ends, and the next turn is correct |
-| A steer inside a tool [V] | The answer obeys it |
-| A manual compaction, then a turn [V] | Works. The bridge rebuilds its Claude Code session |
-| A changed system prompt [V] | Works. The bridge rebuilds its session, which costs a part of the cache |
-| Two conversations at the same time, a parent and its child [V] | Work, each with its own Claude Code session |
-| An MCP tool from a `codemode` script, on a server that connects 4 s after the start [V] | Works. The script waits for the server |
+| 05:30 | The four started packages and `durable-core` are in |
+| 07:30 | `durable-transcript` and `durable-agent` are in. A copy of `ios` opens, answers through the bridge and has topics, memory, a subagent and a job |
+| 09:00 | Reload, MCP and a routed pane work in the whole program. `ko` and `kido-app-design` are imported |
+| 10:00 | No new code. Demo to the user, then only faults |
 
-**The adapter.** Durable gives each model request an abort signal
-that it aborts when the request's phase ends. The bridge reads this
-as a user's abort and ends its Claude Code child after each tool
-round. The turn still works, but each round starts a new child [V].
-So koa wraps the bridge's stream function: one signal for each run,
-a real abort goes through only while a stream is live, and the
-`onRunEnd` hook ends the signal. This is about 15 lines, in
-`~/Workspace/durable-spike/run/host.ts`. Images and a compaction
-during a run also work [V].
+**No feature of today's koa is left out** except `/export` (user
+decisions 9 and 10). When a package is late at its limit, the
+top-level session tells the user which feature is late. It does not
+remove it from the plan. `/restart` works before `/reload` does,
+because it is the same move with a cut.
 
-`harness.close()` does not end the Claude Code child: one child and
-one open signal stayed after a close inside a tool, until
-`session_shutdown` came with the provider's session id [V]. So each
-close of an agent sends that event first ("Lifetimes").
+**When to ask the user** and not to continue: rows differ from `main` in
+a way that the page shows; the first frame of A takes more than
+300 ms; memory needs a model call for a normal compaction; an exit
+loses a prompt or a report; a session cannot be read again.
 
-Not tested: a run of many hours, a rate limit, a change of the model
-in a run.
+**Tests.** Of 23,727 test lines, about 12,800 are at risk [V]. The
+15-minute limit for test updates cannot hold for
+`durable-transcript` and `durable-agent`; their briefs give no limit
+but the times above. `koa/koa-fake-provider.ts` is an HTTP server and stays, so the
+program tests keep their expectations. `koa/koa-pi-topics.test.ts`
+pins pi: the order of steers, an abort in a tool and a prompt during a
+compaction move to part 1 of `durable-agent`. `koa/testdata/rows-vectors.json` enters
+below the transcript, so it does not test it.
 
-## What the user uses
+`main` of the repository is merged into the branch once, before
+07:30. Nobody moves code from this branch to `main` today.
+
+## The contract
+
+```ts
+import type { SessionEntry, AgentSessionEvent, ModelRuntime } from '@earendil-works/pi-coding-agent';
+import type { ImageContent, Model, Api } from '@earendil-works/pi-ai';
+import type { Extension, Harness, Storage } from '@earendil-works/pi-durable';
+import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import type { JsonValue } from '@earendil-works/chord/json';
+
+// Store: koa/koa-store.ts
+export type SessionFacts = { id: string; cwd: string; name?: string; parent?: string };
+export type SessionRow = SessionFacts & { file: string; first: string; at: number };
+export type ItemRow = {
+  entry: number; part: number; kind: string; role: 'input' | 'post' | 'joins' | 'work' | 'terminal' | 'inert';
+  topic?: string; at: number; index?: number; call?: string; peer?: string; shown: boolean; starts: boolean;
+  start?: number; end?: number; failed: boolean; aborted: boolean;
+};
+export type TopicRow = { id: string; entry: number; name?: string; by?: 'user' | 'model' | 'command'; archived: boolean; dropped: boolean; into?: string; seen?: number };
+export type IndexChange = { type: 'rows'; entry: number; items: ItemRow[]; topics: TopicRow[]; floor?: number } | { type: 'rebuilt'; epoch: string };
+export type Store = {
+  readonly storage: Storage;                            // for Harness.open()
+  conversation(): Promise<number | undefined>;          // koa.self; undefined: durable's root
+  facts(): SessionRow; epoch(): string;
+  items(): Promise<ItemRow[]>; topics(): Promise<{ rows: TopicRow[]; floor?: number }>;
+  follow(listener: (change: IndexChange) => void): () => void;   // after the COMMIT, in order
+  entries(ids: readonly number[]): Promise<SessionEntry[]>;
+  since(entry: number): Promise<SessionEntry[]>;        // since(0) is all
+  ledger(): Promise<SessionEntry[]>;                    // om.* and compactions
+};
+export type OpenStore = (file: string, create?: SessionFacts) => Promise<Store | { type: 'busy' }>;   // takes the lock; Harness.close() releases it
+export type ListSessions = (dir: string, signal: AbortSignal) => Promise<SessionRow[]>;
+export type ForkSession = (plan: { source: string; target: string; facts: SessionFacts }) => Promise<void>;
+export type ImportSession = (plan: { source: string; target: string; id: string }) => Promise<{ entries: number; left: string[] }>;
+
+
+// Runtimes: koa/koa-env.ts
+export type OpenEnv = (plan: { ko: string; runtime: string; cwd: string; env: NodeJS.ProcessEnv }) => Promise<{ env: ExecutionEnv; extensions: Extension[] }>;   // extensions: grep, find, ls
+
+// Commands: koa/koa-job-run.ts
+export type RunEnd = { type: 'exit'; code: number } | { type: 'signal'; signal: string } | { type: 'failed'; message: string } | { type: 'lost' };
+export type Run = {
+  readonly dir: string; readonly log: string; readonly ended: Promise<RunEnd>;
+  onLog(listener: (bytes: number) => void): () => void;
+  stop(graceMs: number): void; detach(): void; remove(): Promise<void>;
+};
+export type StartRun = (plan: { dir: string; argv: string[]; cwd: string; env: NodeJS.ProcessEnv; runtime?: { ko: string; name: string } }) => Promise<Run>;   // starts it, or attaches when dir exists
+export type AttachRun = (dir: string) => Promise<Run | undefined>;
+
+// One agent: koa/koa-session.ts
+export type Input = { id: string; mode: 'prompt' | 'steer' | 'followUp'; keep: boolean; topic?: string; sendId?: string }
+  & ({ type: 'user'; text: string; images: ImageContent[]; attachments?: JsonValue } | { type: 'custom'; customType: string; content: string; display: boolean; details?: JsonValue });
+export type SessionEvent = { type: 'entry'; entry: SessionEntry } | { type: 'queue'; inputs: readonly Input[] } | { type: 'failed'; message: string }
+  | Extract<AgentSessionEvent, { type: 'message_start' | 'message_update' | 'message_end' | 'tool_execution_start' | 'tool_execution_update' | 'tool_execution_end' | 'agent_start' | 'agent_settled' | 'turn_end' | 'compaction_start' | 'compaction_end' | 'thinking_level_changed' | 'session_info_changed' }>;
+export type Drain = { safe: Promise<void>; holds(): string[]; release(): void };   // stops before the next step; release() goes on
+export type CloseReason = 'stop' | 'switch' | 'quit' | 'reload';
+export type Session = {
+  readonly store: Store; readonly harness: Harness; readonly models: ModelRuntime;
+  readonly working: boolean; readonly queued: readonly Input[]; readonly model: Model<Api> | undefined; readonly thinking: string; readonly levels: string[];
+  submit(input: Input): Promise<'accepted' | 'duplicate'>;
+  append(customType: string, data: JsonValue): Promise<number>;
+  subscribe(listener: (event: SessionEvent) => void): () => void;
+  setModel(model: Model<Api>): Promise<void>; setThinking(level: string): Promise<void>; setName(name: string): Promise<void>;
+  abort(): Promise<Input[]>;                            // the withdrawn prompts
+  compact(instructions?: string): Promise<void>;
+  usage(): Promise<{ tokens: number | null; window: number; cost: number }>;
+  drain(): Drain;
+  close(reason: CloseReason): Promise<void>;            // aborts first, except for 'reload'
+};
+export type OpenSession = (plan: { store: Store; models: ModelRuntime; plugins: Plugins; extensions: Extension[]; model?: string; root: boolean }) => Promise<Session>;
+
+// Plugins and models: koa/koa-extensions.ts, koa/koa-models.ts
+export type Problem = { path: string; message: string };
+export type Plugins = {
+  readonly models: ModelRuntime; readonly problems: readonly Problem[];
+  bind(session: { id: string; cwd: string; parent?: string; provider(): Promise<string>; notify(message: string, level: 'info' | 'warning' | 'error'): void; append: Session['append']; compact: Session['compact'] }): Promise<Bound>;
+};
+export type Bound = { extensions: Extension[]; commands: { name: string; description: string; run(args: string): Promise<void> }[]; shutdown(): Promise<void> };
+export type LoadPlugins = (plan: { agentDir: string; cwd: string; trusted: boolean }) => Promise<Plugins>;
+
+// MCP: koa/koa-mcp.ts, one for each tree
+export type LoadMcp = (plan: { agentDir: string; cwd: string; trusted: boolean }) => Promise<{ extensions: Extension[]; problems: Problem[]; close(): Promise<void> }>;
+
+// Memory: src/durable.ts of pi-observational-memory
+export type MemoryHost = {
+  durable: typeof import('@earendil-works/pi-durable'); models: ModelRuntime; sessionId: string; cwd: string;
+  model(): Model<Api> | undefined; notify(message: string, level: 'info' | 'warning' | 'error'): void;
+  ledger: Store['ledger']; since: Store['since']; entries: Store['entries']; onEntry(listener: (entry: SessionEntry) => void): () => void;
+  append: Session['append']; compact: Session['compact']; usage: Session['usage'];
+};
+export type Memory = (host: MemoryHost) => Promise<Pick<Bound, 'extensions' | 'commands' | 'shutdown'>>;
+
+// Tree and reload: koa/koa-agents.ts, koa/koa-generation.ts
+export type AgentsDoc = { children: Record<string, { name: string; file: string; state: 'working' | 'reported' | 'ended'; report?: number; topic?: string; cause?: string }> };
+export type MovableTree = { drain(): Drain; close(reason: CloseReason): Promise<void> };   // Tree has both; close() replaces dispose()
+export type Generations = {
+  start(id: string): Promise<Problem[]>;                // a new host, loaded and checked; [] is ready
+  move(tree: MovableTree, id: string, waitMs: number): Promise<void>;   // drain, close('reload'), restart record to this stub
+};
+```
+
+Rules that the types do not show:
+
+- `append()`, `submit()` and each setter resolve after the commit, and
+  after each `follow()` listener has its change. So a caller reads its
+  own write.
+- `Input.id` is durable's request id, and for a message from ko it is
+  the message id. A `keep` input is submitted with
+  `onAbort: "keep"`. The topic, the attachments and the details are
+  the data of the input's own entry (durable's `entry` option).
+- `SessionEntry` is pi's shape, made from durable's entries. Its `id`
+  is durable's number as a string. `Store.entries()` drops an id that
+  is not in the file.
+- An index `epoch` changes only on `rebuilt`. A reader then loads all
+  rows again.
+- `Session.close()` sends `session_shutdown` to the plugins before the
+  Harness closes, for each reason.
+- `drain()` stops the agent before its next model request or tool, and
+  accepts inputs into the queue. `holds()` names what it waits for.
+- `StartRun` with a `runtime` runs `argv` there through
+  `runtimeExec()`, in the supervisor.
+- `Run.stop()` signals only through the supervisor's socket. No pid
+  comes from a file.
+- A tool's run directory comes from `api.taskId`, so a repeated tool
+  attaches and does not start.
+
+## Design
+
+The work changes `koa/` in place. Code that calls `AgentSession` is
+deleted.
+
+### What stays from pi
+
+koa gets its own `node_modules` in its share tree, with exact
+versions. It does not load the installed pi, so `brew upgrade pi`
+cannot break it.
+
+- `@earendil-works/pi-durable` is the harness: the loop, tools,
+  storage, compaction, queue and views.
+- `@earendil-works/pi-coding-agent` is a **library** for the user's
+  files: `ModelRuntime` (`auth.json`, `models.json`, providers),
+  settings, skills, templates, context files, trust, and the
+  extension loader. No `AgentSession` is made. `ModelRuntime`
+  satisfies durable's `Models` type with no change of `auth.json` [V].
+  Some modules are not in the package's exports, so koa imports them
+  by path, as `koa/koa-sdk.ts` does today. `checkPiVersion` goes away.
+- The bridge, memory and the other plugins stay where the user's pi
+  has them. pi's loader loads them from there [V].
+
+### What the user uses
 
 The counts are from the user's 2,110 session files of the last 21
 days [V].
@@ -59,132 +277,99 @@ days [V].
 | Item | Use | Decision |
 | --- | --- | --- |
 | `pi-claude-bridge` | Default model, and more | Keep, unmodified, with the adapter |
-| `pi-observational-memory` | About 39,600 memory entries | Keep, with a second entry point (below) |
-| `pi-infer-questions` | 2,238 entries | Keep, with a small second export (below) |
+| `pi-observational-memory` | About 39,600 memory entries | Keep, with a second entry point |
+| `pi-infer-questions` | 2,238 entries | Keep, unmodified, over the event of `docs/reply-annotations.md` (user decision) |
 | `pi-fetch`, `pi-web-search` | 194 calls | Keep, unmodified |
-| `no-git-writes` | Guards subagents | Keep, unmodified. It reads `koa.edge` in the child (below) |
+| `no-git-writes` | Guards subagents | Keep, unmodified. It reads `koa.edge` in the child |
 | `pi-idle-compact` | Before an idle prompt | Build again in koa, as a few lines before the submit |
-| `pi-minimalist` | Terminal drawing only | Drop. koa has no terminal UI |
-| MCP (`chrome-devtools`) | 18 sessions | Keep (user decision), connected lazily (below) |
+| `pi-minimalist` | Terminal drawing only | Not loaded. koa has no terminal UI |
+| MCP (`chrome-devtools`) | 18 sessions | Keep (user decision), connected lazily |
 | `codemode` | 11,271 calls | Keep, from `@earendil-works/pi-durable/codemode` |
-| `bash`, `read`, `edit`, `write` | 107,636 calls | Keep, from `@earendil-works/pi-durable/tools` |
-| `grep`, `find`, `ls` | No calls | Drop, with koa's routed copies |
+| `bash`, `read`, `edit`, `write` | 107,636 calls | `read`, `edit`, `write` from `@earendil-works/pi-durable/tools`; `bash` is koa's, on a supervisor |
+| `grep`, `find`, `ls` | No calls | Keep, from pi's definitions, and routed ("Runtimes") |
 | Skills (`simplify`, `ko`, `rex`) | 542 reads of the first two | Keep, with pi's `loadSkills` |
 | `AGENTS.md` | Each session | Keep, with pi's `loadProjectContextFiles` |
 | Prompt templates (`.pi/prompts/`) | Rare | Keep, with pi's loader. The cost is small |
 | Models, thinking levels | 2,122 and 2,115 changes | Keep, as `configure()` of the conversation |
 | `/compact`, `/reload`, `/restart`, `/name`, `/resume`, `/new`, `/session`, `/copy` | The page's commands | Keep |
 | `!` commands, `--continue`, `--session-id` | 53 `!` commands | Keep. A `!` command is an entry with its model text |
-| `/export` | Not seen | Refuse. Its record stays in `CommandResult`, or the phone refuses the feed for its schema hash |
+| `/export` | Not seen | Drop (user decision) |
 | Images | 7,878 | Keep. They stay as base64 in the entries, as in pi |
 | Project trust | `defaultProjectTrust: ask` | Keep, with pi's `ProjectTrustStore` and the same `trust.json` |
 | Login | Several providers | Keep, the same `auth.json`. No new login |
-| Tree navigation (branches) | 2 of 2,110 sessions | Drop |
-| `context_edit` | 181 entries | Drop. An import keeps the original text |
+| Tree navigation (branches) | 2 of 2,110 sessions | koa has none today. The importer takes the active branch |
+| `context_edit` | 181 entries | koa has no code for it. The importer puts the replacement in the model's text [I] |
 
-## Design
+### The bridge
 
-The work changes `koa/` in place. There is no second harness beside
-the first: on the branch, code that calls `AgentSession` is deleted.
+All runs used the installed bridge 0.13.3, unmodified, with Haiku. It
+works for: tool calls with cache reads, an exit in a tool and in an
+answer, an abort, a steer, a compaction (also in a run), images, a
+changed system prompt, a parent and a child at the same time, and an
+MCP tool from a script [V].
 
-### Packages and what stays from pi
+**The adapter** (`koa/koa-bridge.ts`, about 15 lines, from
+`run/host.ts`). Durable gives each request an abort signal that it
+aborts when the request's phase ends. The bridge reads this as a
+user's abort and starts a new Claude Code child for each round [V].
+So koa wraps the stream function: one signal for each run; a real
+abort goes through only while a stream is live; `onRunEnd` ends the
+signal.
 
-koa gets its own `node_modules` in its share tree, with exact
-versions. It does not load the installed pi, so `brew upgrade pi`
-cannot break it and the user's plain `pi` keeps its version. Two
-packages are in it for two purposes:
+`harness.close()` does not end the child. `session_shutdown` with the
+*provider's* session id does [V].
 
-- `@earendil-works/pi-durable` is the harness: the loop, tools,
-  storage, compaction, queue and views.
-- `@earendil-works/pi-coding-agent` is a **library** for the user's
-  files: `ModelRuntime` (`auth.json`, `models.json`, providers),
-  settings, skills, templates, context files, trust, and the
-  extension loader. No `AgentSession` is made.
+Its tests: the signals; one child for each run; no child after a close
+at each phase; a cache read on each normal round. A long run is not a
+gate (user decision). A fault that the user finds is repaired like
+each other fault.
 
-`ModelRuntime` satisfies durable's `Models` type and gave the user's
-models and the `models.json` overrides, with no change of `auth.json`
-[V]. A rewrite of these parts is about 3,000 lines of login and model
-code [I], for a gain of about 60 MB for each host. The modules are not in
-the package's exports, so koa imports them by path, as
-`koa/koa-sdk.ts` does today. `koa/koa-sdk.ts` keeps this role and
-loses the search for the installed pi and `checkPiVersion`.
+### Extensions: a closed list of events
 
-### Extensions: a small host for named events
+pi's loader (`core/extensions/loader.ts`) gives an extension's tools,
+handlers and providers as maps, without a session [V].
+`koa/koa-extensions.ts` connects them:
 
-pi's own loader (`core/extensions/loader.ts`) gives an extension's
-tools, handlers and providers as plain maps, without a session. The
-bridge, `pi-fetch`, `pi-web-search` and `no-git-writes` load through
-it unmodified [V]; of these, only the bridge also ran. A new
-file `koa/koa-extensions.ts` connects these maps to durable:
-
-- a registered tool becomes a durable tool;
+- a tool becomes a durable tool; a provider goes to `ModelRuntime`;
 - a `tool_call` handler becomes a `beforeTool` hook, which also sees
   the calls of a `codemode` script [V];
-- a registered provider goes to `ModelRuntime`, and the bridge's
-  stream gets the adapter;
 - `session_start`, `agent_start`, `session_before_compact`,
   `session_compact` and `session_shutdown` are sent with a `ctx` that
   has the model registry with `streamSimple`, the model, the cwd, a
   session id and `getBranch()` for koa's own entries. The tree events
   are accepted and never sent.
 
-**Two session ids.** The bridge's `ctx` has the provider's session id
-and each other plugin's `ctx` has koa's. With one id for all, either
-the guard does not find its agent or the bridge does not end its
-child [V].
+**Two session ids.** The bridge's `ctx` has the provider's id and each
+other plugin's `ctx` has koa's. With one id for all, either the guard
+does not find its agent or the bridge does not end its child [V].
 
-This is a closed list, not parity with pi. An extension that
-registers another event or calls another method gets a notice that
-names it. koa's own tools (`koa/koa-agent.ts`) are written for
-durable directly and do not use this file.
+Another event or method gives a notice that names it.
 
 ### Storage: one SQLite file for each agent
 
-Each root and each subagent has one file:
-`~/.pi/agent/koa-durable/sessions/<cwd>/<session id>.sqlite`, and
-`.../agents/<cwd>/` for subagents. This is a store apart from
-`~/.pi/agent/sessions`, so the experiment cannot damage a pi session.
+`~/.pi/agent/koa-durable/sessions/<cwd>/<session id>.sqlite` for a
+root, `.../agents/<cwd>/` for a subagent. pi's own sessions are not
+touched. A file for each agent keeps `resume_from`, a message to an
+ended agent and a deletion simple, and a damaged file costs one agent.
+40 open Harnesses add 3 MB [V].
 
-Reasons for a file for each agent, not one for a tree or a project:
+**The lock.** `OpenStore` opens a small lock database beside the file
+and holds `BEGIN EXCLUSIVE` on it. A process that dies releases it at
+once [V]. Nothing in the owner's process may read the lock file: a
+`readFile` of it releases the lock [V].
 
-- `resume_from`, `message_agent` to an ended agent and a deletion
-  work on one file, as today. Durable cannot move or delete one
-  conversation of a store (#12568, #11026 are open).
-- A damaged file costs one agent. Storage has no lock between
-  processes [V, README], and one file has one owner.
-- It costs little: 40 open Harnesses add 3 MB [V].
+**One function opens a session file,** `openStore()`: the agent, the
+bare Harness of a fork and the importer. Its busy timeout is 200 ms.
+Lint refuses another call of durable's storage openers in `koa/`.
 
-What this gives up: a subagent's spawn and its parent's entry are not
-one commit. koa makes both idempotent instead, with durable request
-ids ("The agent tree").
+**The list for `/resume`** reads the row `koa_session` with read-only
+`node:sqlite`. durable's `readOnly` option opens the file for writes
+and can migrate it below another host [V].
 
-**The lock.** koa opens a small lock database beside the session file
-and holds `BEGIN EXCLUSIVE` on it for the life of the agent. A second
-process gets "database is locked", and a process that dies releases
-it at once [V]. This is new: today two processes can open one file.
+**Backup** uses `VACUUM INTO`, because the newest commits are in the
+`-wal` file.
 
-Nothing in the owner's process may read the lock file: a `readFile`
-of it releases the lock [V].
-
-**One function opens a session file,** `openSession()` in the new
-`koa/koa-store.ts`: the agent, the bare Harness of a fork and the
-importer. It opens the database with a busy timeout of 200 ms and
-puts koa's index into it. Lint refuses another call of durable's
-storage openers in `koa/`.
-
-**The list for `/resume`** reads the row `koa_session` of each file
-with plain read-only `node:sqlite`. It never opens the file of
-another agent through durable: durable's `readOnly` option opens the
-database for writes, its read-only mode always fails, and a newer
-durable then migrates a file that an old host still has open [V].
-300 small copies took 0.7 s through durable; pi's list of 78 real
-sessions takes 5.0 s [V].
-
-**Backup.** A copy of a live file must use SQLite (`VACUUM INTO`),
-because the newest commits are in the `-wal` file. A power failure
-can lose the newest commit (`synchronous=NORMAL`) [V, README].
-
-Measurements on copies of three real sessions [V]:
+Measurements on copies [V]:
 
 | | 496 MB, 26,084 entries | 302 MB, 53,481 entries | 83 MB, 18,975 entries |
 | --- | --- | --- | --- |
@@ -197,577 +382,385 @@ Measurements on copies of three real sessions [V]:
 | Import | 2.9 s | 2.8 s | 0.7 s |
 | Size after the import | 500 MB | 307 MB | 84 MB |
 
-SQLite does not make the files smaller, and nothing prunes them
-(#12460 is open). The importer leaves out the memory records in the
-compaction entries (18, 82 and 6 MB), because the ledger has each of
-them with the same text [V].
+The files do not get smaller, and nothing prunes them (#12460). The
+importer leaves out the memory records in the compaction entries,
+because the ledger has each of them [V].
 
 ### The index: koa's tables in durable's transaction
 
-koa keeps its own tables in the session's database and writes them in
-the same SQL transaction as durable's commit (user decision). They
-replace the index that koa builds in memory at each open today.
-
-**The tables.**
+User decision: koa's tables are written in the same SQL transaction as
+durable's commit. The code to start from is `run/ixlib.ts`.
 
 | Table | Columns |
 | --- | --- |
-| `koa_index` | One row: version, state (`complete`, `building`, `broken`), reason, `through` (the last indexed entry) |
-| `koa_session` | One row for the list: id, name, cwd, parent, first line, last time |
-| `koa_item` | One row for each item of the transcript: entry, part, kind, role, topic, time, call id, peer, shown, run start, and the summary of work (start, end, failed, aborted) |
-| `koa_topic` | id, name, who named it, archived, dropped, merged into, read time, entry |
+| `koa_index` | One row: version, epoch, state (`complete`, `building`, `broken`), reason, `through` (the last indexed entry) |
+| `koa_session` | One row: `SessionRow` without the file |
+| `koa_item` | One row for each item: `ItemRow`, with the key (entry, part) |
+| `koa_topic` | `TopicRow` |
 | `koa_seen` | One row: the time before which all is read |
 
-The key of an item is (entry, part), because one entry can hold
-several posts, and the order is by entry, not by time: old entries
-can have a newer time [V]. The rows hold facts and no decision that
-differs between a root and a subagent.
-
-**How it is written.** `openSession()` gives durable a `SqliteDatabase`
-whose `transaction` runs durable's work and then koa's step, on the
-same handle. The step reads the entries with an id above `through`,
-writes their rows and moves `through`. Durable gives out the entry ids
-in the order of its commits [V, from the code and one run], so this
-finds each new entry, also when one call holds several commits: 200
-commits at once came in 3 transactions and were complete [V]. A
-document needs no step, because no index row has its source in a
-document.
+`openStore()` gives durable a `SqliteDatabase` whose `transaction` runs
+durable's work and then koa's step on the same handle. The step reads
+the entries above `through`, writes their rows and moves `through`.
+Entry ids come in commit order, so no entry is missed; 200 parallel
+commits were complete [V].
 
 - **A fault in the step cannot stop the agent.** The step runs in a
-  savepoint. On an error it goes back to the savepoint and the state
-  becomes `broken` with the reason, in the same transaction. Durable's
-  entries commit and the turn ends as usual. Tested with a real
-  Harness, an SQL constraint and a thrown error, each after a
-  half-done write: nothing of the step stayed [V].
-- **A rolled-back transaction leaves nothing,** in both parts. A full
-  disk inside the step ends the Harness, as a full disk in durable's
-  own part does, and all of that commit is gone [V].
-- **An exit** before the step, before the `COMMIT` or after it: in 93
-  exits over two turns the index was equal to a new build each time,
-  and no open had to repair it [V].
-- **The cost** is 0.01 ms for each commit, against 0.07 ms for the
-  whole commit, on all three sessions [V].
+  savepoint. On an error it goes back to it and the state becomes
+  `broken`, in the same transaction. Durable's entries commit [V].
+- **A full disk** ends the Harness, as in durable's own part. SQLite
+  has then removed the savepoint; the handler accepts this [V].
+- **An exit** at any point: in 93 exits the index was equal to a new
+  build and needed no repair [V].
+- **The cost** is 0.01 ms of the 0.07 ms of a commit [V].
 
-**There is one repair,** the build from the entries. It runs when the
-state is not `complete` or the version is another one, in pages of
-500 entries, and a commit in that time is found by a later page [V].
-Session B took 0.7 s with no block above 43 ms [V]. A fault in a
-running agent starts it at once. An entry that also fails in the
-build is left out and named in the log and in a notice, so that the
-build ends [V]. After it the page gets a new epoch.
+**There is one repair,** the build from the entries, in pages of 500,
+when the state is not `complete` or the version is another one. B took
+0.7 s with no block above 43 ms [V]. An entry that fails is left out
+and named in a notice.
 
-**The sources.** Each row comes from an entry, so a build loses
-nothing:
+**Each row comes from an entry:**
 
 | Fact | Entry |
 | --- | --- |
 | A topic is made, named, archived, merged, dropped | `koa.topic` |
 | The topic of a prompt or a delivery | The entry itself |
-| A post; a move to another topic; a late classification | `koa.message`, which names a call id or an entry id. The newest one counts |
+| A post; a move; a late classification | `koa.message`, with a call id or an entry id. The newest one counts |
 | Read times | `koa.seen` |
 | Name, cwd, parent | `koa.session`, `koa.edge` |
 
-A merge changes the rows of topics, not of messages. A retag changes
-one row. For a normal turn, a retag, a merge, a read and a fork the
-live index was equal to a new build [V]. For the three sessions the
-unread counts at five read times and the merges were equal to koa's
-own fold [V]. One thing differs: today the first topic is made by a
-rule, with pi's id of the first entry as its id. On durable koa writes
-a `koa.topic` for it, and the importer adds that entry.
+A merge changes rows of topics, not of messages. Today the first topic
+is made by a rule. On durable koa writes a `koa.topic` for it at the
+first message, and the importer adds that entry. With it the unread
+counts and merges of A, B and C were equal to koa's fold [V].
 
-**What reads it.** The agent loads all rows at the open: 24,928 rows
-of session B in 13 ms [V, with fewer columns]. After each commit it
-applies the rows that the step wrote, so there is one code for a topic
-change, not one in SQL and one in memory. `koa/koa-history.ts` and its
-segments stay as they are; they built from 53,481 synthetic facts in
-18 ms [V]. SQL alone cannot give the segments, because a segment can
-have several topics. SQL answers directly: the unread count of each
-topic (0.8 ms for B), the newest three messages of each of 12 topics
-(0.2 ms) [V] and the row for `/resume`.
-
-There are no triggers and no views on durable's tables. Durable's
-rebuild of a table removed a trigger silently and failed on a view
-[V]. The step reads two columns of durable's table `entries`, which is
-not a public interface. So the pinned version matters, and the test
-that compares the live index with a new build runs at each update.
+There are no triggers and no views on durable's tables: a rebuild
+removed a trigger silently and failed on a view [V].
 
 ### Forks
 
-A fork is a copy of the file, and then durable's own fork inside the
-copy. One function in `koa/koa-agents.ts` does it for each way in:
+`ForkSession` serves `koa --fork`, New Agent, and `spawn_agent` with
+`fork`. The steps, on a temporary name beside the target:
 
-| Way in | Source | The copy |
-| --- | --- | --- |
-| `koa --fork=FILE`, New Agent (`KoaStart::Fork`), a top-level spawn with `fork` | The named file, also one that another process has open | A root in `sessions/`, made by the new koa |
-| `spawn_agent` with `fork` | The caller's own file, in the middle of its turn | A subagent in `agents/` |
-| `spawn_agent` with `resume_from` and `fork` | The file of that session, live or ended | A subagent, or a root with `toplevel` |
+1. `VACUUM INTO` from a read-only connection in a worker thread.
+2. Open the copy with `openStore()` in a bare Harness with **no
+   plugins**. Abort the copied work, background work too, and each
+   queued input.
+3. Fork the conversation at its newest entry. Store its id in the
+   document `koa.self`. The provider's session id is then new.
+4. Close, rename to the target, start the agent as usual.
 
-The steps, on a temporary name beside the target:
+The source is not disturbed, also in the middle of its turn, and the
+copy runs neither its turn nor its queue [V]. For A it is 2.3 s for
+the copy, with no commit of the source above 14 ms, and 12 ms for the
+rest [V]. pi blocks all agents for 3.0 s today. Two wrong orders get a
+test:
 
-1. `VACUUM INTO` from a read-only connection, in a worker thread. It
-   takes no lock of koa and gives one consistent state of the source.
-2. Open the copy with `openSession()` in a bare Harness: no models,
-   no plugins, no tools. Abort the copied work, background work too,
-   and each input of the copied queue, also a kept one.
-3. Fork the conversation at its newest entry. Store the new
-   conversation's id in a document of the file, `koa.self`, because
-   the agent of a forked file is not durable's root conversation. A
-   fork of a fork reads the same document.
-4. Close, rename to the target, and start the agent as usual.
-
-The new conversation shares the old entries in the file, so step 3
-adds no size. Topics, read times and the memory ledger are entries,
-so the copy has them, and its index is complete, because each step
-used `openSession()` [V]. `koa.agents` is a document with
-`fork: "initial"`, so the copy does not own the source's children, as
-today. A subagent does not use the topics of its rows. Durable starts the queue, the
-live state, the usage and the provider's session id fresh [V].
-
-**A source in the middle of a turn** is not disturbed. In the copy an
-open tool call gets the result "was aborted", and a partial answer
-stays as an aborted entry. Then the task arrives as a message from
-the parent. Verified for a fork from inside the source's own tool,
-and from another process during a streamed answer with a queued
-prompt: the source finished its turn and its queue, and the copy ran
-neither [V].
-
-**The bridge's Claude Code session.** The bridge keys it by the
-provider's session id. The new conversation has a new id, so the
-bridge imports the history into a new Claude Code session [V]. The
-copy's first request reads only the system prompt from the cache and
-writes the conversation again [V]. koa can avoid this later: after a
-`session_start` with the reason `fork` and the source's provider id,
-the copy wrote 11 tokens and not 30,252 [V, in one process]. Two orders are wrong, and each
-gets a test:
-
-- A plain copy that is just opened keeps the source's id and its
-  running turn. It continued the source's turn and wrote into the
+- A plain copy that is opened continues the source's turn in the
   source's Claude Code session [V].
-- An abort in step 2 with the plugins loaded reaches the adapter
-  under the source's id and ends the source's Claude Code child [V].
+- An abort in step 2 with the plugins loaded ends the source's Claude
+  Code child [V].
 
-Cost for the 496 MB session [V]: 2.3 s for the copy, in which the
-source made 348 commits, the slowest in 14 ms; 12 ms for steps 2 and
-3; 499 MB on disk; the model's context is equal to the source's. pi
-needs 3.0 s for the same fork today, writes the same size, and blocks
-all agents of the host in that time. Forks are rare: 17 of 4,060
-spawns [V].
-
-A close of the source during step 1 waits for the copy to end: a
-close truncates the `-wal` file, and during a copy of session B it
-blocked the loop for 973 ms [V]. For a copy by another process the
-short busy timeout limits this [I].
-
-A fork at an earlier entry is not offered. koa has no command for it
-today.
+A close of the source waits for the end of step 1, because a close
+truncates the `-wal` file and blocked the loop for 973 ms [V].
 
 ### The transcript: bodies stay in storage
 
-Today koa projects the whole branch and keeps every body in memory
-(`koa/koa-transcript.ts`). On durable an item in memory is its row of
-`koa_item`. `seq` and the run numbers are counted when the rows load,
-so they are final before the first frame, and no count is ever
-partial. This matters for the Inbox, with which the page opens: it
-needs the newest messages of each live topic, and in session B one of
-them is 10,115 entries back [V].
+An item in memory is its row of `koa_item`: 24,928 rows of B load in
+13 ms [V]. `seq` and the run numbers are counted at the load, so the
+first frame is final. The Inbox needs this: in B the newest message of
+one live topic is 10,115 entries back [V]. `koa/koa-history.ts` and
+its segments stay.
 
-**The async boundary.** Bodies come from storage by entry id, which is
-async. Today `published`, `rowsPage`, `rowsTop`, `iterateRuns`,
-`historyEntries`, `peerRows`, the topic model's inputs and the readers
-of `feed.items()` (`koa/koa-view.ts`, the voice code) read
-`items[seq]` at once. Each of them becomes two steps:
+**The async boundary.** Each function that reads `items[seq]` for a
+body becomes two steps:
 
 1. Choose the seqs from the rows, with no `await`.
-2. `await bodies(seqs)`, the one function that reads storage. Then
-   check the epoch and the items' revisions again, and start again if
+2. `await store.entries(...)` in one function `bodies(seqs)`. Then
+   check the epoch and the revisions of the items, and start again if
    one changed.
 
-The tail window and the live turn keep their bodies in memory, so a
-running turn does not wait for storage. A folded run needs only the
-work summary of its rows [I].
+The tail window and the live turn keep their bodies in memory. A
+folded run needs only its row's work summary [I].
 
-These do not change: the records of `koa/koa-records.ts`, the row
-store, rows, runs, the row wire, `koa/row-client.ts`, the page and
-the phone. `koa/testdata/rows-vectors.json` does not test this: its
-items are made by hand and enter below the transcript. The test is a
-comparison of the old and the new projection on the three sessions:
-all rows, the unread counts and the Inbox.
+These do not change: `koa/koa-records.ts`, the row store, rows, runs,
+the row wire, `koa/row-client.ts`, the page and the phone.
 
 ### The agent tree
 
-- One Harness for each agent, one model runtime and one `codemode`
-  sandbox for each host. `koa/koa-agents.ts` keeps the tree and the
-  depth limit.
-- **State.** `koa.agent`, `koa.work`, `koa.report` and `koa.ended`
-  become one document of the parent, `koa.agents`, with a report's
-  text in an entry. `koa.edge` stays an entry in the child's own
-  session: `no-git-writes` finds its parent there, and without it the
-  unmodified guard lets a git write pass with no error [V].
-- **The rows** come from `observeConversation()`. `koa/koa-view.ts`
-  loses its cursor over pi's session manager.
-- **Topic labels** in the model's context use the `beforeRequest`
-  hook. A late label costs one cache write, as today.
-- **Rules for the model** (the tools' guidance, topics, runtime,
-  `AGENTS.md`, skills) are durable sections. A section must not
-  contain a time or another value that changes for each request.
-- **Runtimes.** Routed tools become one `ExecutionEnv` over
-  `ko api`. The tools then need no routed copies.
-- **Jobs** stay koa's. A job does not survive the end of its host, as
-  today. Its notice says so.
+- One Harness for each agent; one `ModelRuntime` and one `codemode`
+  sandbox for each host. The depth limit stays.
+- **State.** `AgentsDoc` is one document of the parent, `koa.agents`,
+  with `fork: "initial"`, so a copy owns no children. A report's text
+  is an entry. `koa.edge` stays an entry in the child: without it
+  `no-git-writes` lets a git write pass with no error [V].
+- **Topic labels** use the `beforeRequest` hook. **Rules for the model**
+  are durable sections, with no time or other changing value.
 - **Status, inbox, address and ko's protocol** do not change. The
-  program reports `app=koa`, and `KoaStart::Resume` takes any absolute
-  path [V].
+  program reports `app=koa`, which gives the pane its status [I].
 
-**The queue.** Prompts, steers, follow-ups, peer messages, job notices
-and reports are durable submissions with a request id. This replaces
-`koa/koa-queue.ts`, `patchQueue` and the reads of pi's private fields.
-A message from ko is acknowledged after the submission's commit, with
-the message id as the request id.
+**Accepted is not delivered:** a Stop withdraws a queued report, and a
+second submission with its id returns the withdrawn one [V]. So:
 
-Accepted is not delivered: a Stop withdraws a queued report, and a
-second submission with its id returns the withdrawn one, so the report
-is lost [V]. So:
-
-- Reports, notices and peer messages are submitted with
-  `onAbort: "keep"`. A user's prompt is withdrawn and goes back to
-  the editor, as today.
+- Reports, notices and peer messages are `keep` inputs. A user's
+  prompt is withdrawn and goes back to the editor, as today.
 - When an agent is idle after a Stop and has kept inputs, koa submits
-  one hidden input. With `followUpMode: "all"`, the user's setting,
-  one run answers all of them [V].
-- `afterFailedRun` is `continue`: after a failed run the queue gets
-  one more run and does not wait for the next message [V].
+  one hidden input, and one run answers all of them [V].
+- `afterFailedRun` is `continue` [V].
+- A child commits its report with an id, and the parent submits it
+  with that id. A child whose run ends with no text reports that, with
+  the reason (#12414) [V].
 
-**Reports.** A child commits its report with an id, and the parent
-submits it with that id. A child whose run ends with no text reports
-that, with the reason: durable 1.11.0 settles a tool call that was cut
-at the length limit as `done` (#12414) [V].
-
-**Lifetimes.** `close()` is not a stop. A message to an agent that was
-closed in a tool first finished the old turn and its queue [V].
+**Lifetimes.** `Harness.close()` is not a stop: an agent that was closed
+in a tool first finished its old turn at the next open [V].
 
 | Event | What koa does |
 | --- | --- |
-| `stop_agent`, `/new`, a session switch, `/quit` | Abort the work, send `session_shutdown`, close. Nothing continues later, as today |
-| `/restart`, an update | Send `session_shutdown`, close. The work continues |
+| `stop_agent`, `/new`, a session switch, `/quit` | Abort, `session_shutdown`, close. Nothing continues |
+| `/reload`, `/restart`, an update | `session_shutdown`, close. The work continues |
 | A crash, a power failure | Nothing. The work continues |
 
-**After a restart or a crash** the root opens first. Then it opens each
-child that `koa.agents` has as working, and that child its children.
-A child whose file has no live task and no queued input only sends its
-report, if the parent does not have it. An idle child stays closed
-until a message. The parent gets one notice that names the children
-that continue.
+**At a start** the root opens first, then each child that `koa.agents`
+has as working, and that child its children. A child with no live task
+and no queued input only sends its report, if the parent does not have
+it. The parent gets one notice with the names of the children that
+continue. `spawn_agent` is `replay: "safe"` with a child id from the
+task id, which is the same after an exit [V]. Durable gives up after
+the fourth exit in one answer [V]; the notice then says so.
 
-- `bash` is not repeated. Its process can still run after a crash, and
-  the next call then ran beside it [V]. So the result says: "This
-  command was interrupted and may still run. Check before you run it
-  again."
-- `spawn_agent` is `replay: "safe"`, and the child's id comes from the
-  tool's task id. After an exit in the tool the repeated call has the
-  same task id [V], so it finds the first child and makes no second
-  one.
-- Durable gives up after the fourth exit in one answer [V]. The notice
-  then says that the turn ended and why.
+**Commands and jobs.** `bash` and `async_bash` start a small supervisor
+process for each command (`run/sup.mjs`). It owns the child, the log,
+the exit file and a socket for signals. So a command and a job survive
+the end of koa, and the next koa attaches by the task id [V]. `lost`
+means that the supervisor is gone, after a reboot. The tool's result
+then says: "This command was interrupted. Check what it did before you
+run it again." A command in a runtime has the same supervisor on the
+host, which holds ko's exec stream [I].
+
+### Reload
+
+User requirement: most of the code is reloaded while subagents and jobs
+run, and only a small core stays.
+
+**One mechanism for all:** koa's code, the page, extensions, MCP config
+and settings. A reload is a new host process, a *generation*. The core
+that stays is the supervisor of each running command, ko, and the
+pane's stub. No agent logic is in the core.
+
+Why not modules in the same process: Node cannot unload a module, and
+an old extension keeps its timers and its patches. Durable can install
+and uninstall an extension in a live registry [V], which would save
+the second process, but only for extensions, and it would be a second
+way with its own faults.
+
+**The steps of `/reload`:**
+
+1. Start generation N+1. It loads its packages, plugins and config,
+   and checks that it can read the format of the open files. A
+   problem ends it here: N keeps its agents and shows the reason.
+2. The tree drains: each agent stops before its next step. The limit
+   is 60 s. A model answer took 4.6 s at p50 and 44 s at p99 [V].
+3. N closes the whole tree with the reason `reload` and sends the
+   `restart` record to this pane's stub only. The stub joins N+1. Today
+   `restart()` moves all trees of a host; `durable-core` adds the
+   form for one tree.
+4. N+1 opens the root and its working children, as at a start.
+5. N ends when its last tree is gone.
+
+**A tree moves as a whole,** so a parent and its child are never in two
+generations, and no protocol between them is new. Trees of other panes
+stay on N until their own `/reload`. The generation is part of the
+host's key: a new variable in `--ko-shared` [I].
+
+The spike moved a running agent on the bridge between two processes:
+a job and a command ran once, their results arrived, the new process
+opened after 14 to 68 ms, and the Claude Code cache stayed (16,196
+tokens read, 141 written) [V].
+
+| Running thing | What happens |
+| --- | --- |
+| Model answer | Waits for its end. At 60 s it is cut and requested again [V] |
+| `bash`, jobs | Not stopped. N+1 attaches [V]. The stream of a job goes on from its place in the log, and a command in a runtime is not tried yet [I] |
+| `codemode` script | Starts again from its journal. Finished calls are not repeated, a running command is attached [V] |
+| MCP call | Waits. At 60 s it ends as interrupted. The connection ends in each case, so a browser server loses its page [I] |
+| Compaction, a fork | Waits. A cut compaction starts again [I] |
+| Dialog, external editor | Holds the reload with no limit. The notice names it, and `/restart` cuts it |
+| Queue, reports, topics, read times | In the file. Nothing to do |
+| Message from another pane | ko sends it again, and the id prevents a double [I] |
+| Small-model call (topic names) | Cancelled |
+| Page | Loads again, with its place and drafts, as at `/reload` today [I] |
+| Phone | Gets a new `hello` and epoch, and reads its window again [I] |
+| Uploads not sent, a voice request | Lost, as at `/restart` today. The user repeats it |
+
+- **`/restart`** is the same with a limit of 0 s and no dialog hold.
+- **An extension's data** that the new version does not know stays as
+  entries. The new version ignores it.
+- **A new durable version** migrates the files, and N cannot open them
+  again. So N+1 copies each file of the tree first (`VACUUM INTO`).
+  Other trees are not affected, because no file has two generations.
+- **A fault after step 3** is a crash of the start: the pane shows the
+  reason, the files have the work, and `koa-durable --session FILE`
+  with a repaired version continues it.
+- **Memory:** a second generation with the packages and the bridge is
+  about 200 MB before its first agent, and 40 idle agents of C's size add 92 MB and open in 280 ms
+  [V]. The Claude Code children (280 to 350 MB each [V]) are not
+  doubled, because N ends each before N+1 starts it [I].
+- **What needs more than `/reload`:** an update of ko or its stub. A
+  running command keeps its old supervisor until it ends.
+
+**What each package must do from the start,** so that this works: no
+state only in memory; no agent holds another agent's object, only its
+id; a tool that can run again is `replay: "safe"` and uses the task
+id; each wait can be cut.
 
 ### Observational memory
 
-One package serves both hosts, with two entry points. Most of its
-7,765 lines work on a list of entries and do not know pi: the ledger,
-the workers and the rendering [V].
+One package serves both hosts. `src/index.ts` stays the pi extension.
+`src/durable.ts` exports `Memory` of the contract. It gets durable's
+API as an argument, because a package outside koa's tree cannot import
+`pi-durable` [V]. `agent_start`, `turn_end` and `agent_settled` become
+`beforeRequest`, `afterTools` and `onRunEnd`.
 
-- `src/index.ts` stays the pi extension. A new `src/durable.ts`
-  exports a function that makes the durable extension. koa gives it
-  durable's API as an argument, because a package outside koa's tree
-  cannot import `pi-durable` [V].
-- `agent_start`, `turn_end` and `agent_settled` become
-  `beforeRequest`, `afterTools` and `onRunEnd`. `recall`, `/om:status`
-  and `/om:view` are registered through koa.
+**The ledger stays entries.** `getBranch()` returns a short list, which
+the adapter keeps and extends in `onEntry`:
 
-**The ledger stays entries,** and there is no second form of it. The
-functions need the text of the `om.*` entries but only the position of
-the old ones. So `getBranch()` returns a short list, which koa keeps
-in memory and extends at each commit:
-
-- each `om.*` entry, which koa finds through its row in `koa_item`;
-- an empty entry at each id that a ledger entry names;
+- each `om.*` entry, and an empty entry at each id that one names;
 - the newest compaction and the newest full fold;
 - all entries since the oldest of the last cut, the observer's
   coverage and the reflector's coverage.
 
-On the three sessions, with number ids as durable has them, the
-package's own functions gave the same summary, observations,
-reflections and token counts from the short list as from all entries.
-For session B it has 5,132 entries and not 53,481, and its ledger is
-5.3 MB [V]. `recall` reads its source entries by id, which is a small
-change in `src/tools/recall-observation.ts`.
+On A, B and C the package's own functions gave the same summary,
+observations, reflections and token counts from it. For B it has 5,132
+entries and not 53,481 [V]. `recall` reads its sources with
+`entries()`.
 
-**Ids.** The importer changes each pi id inside `om.*` data to the
-durable id: coverage, sources and cuts. Without this, the memory has
-no observation and no reflection after an import [V].
+**Ids.** The importer changes each pi id in `om.*` data to the durable
+id. Without this the memory is empty after an import [V].
 
-**Compaction.** `beforeCompact` can return a summary with no model
-call [V], but it cannot move the cut and its entry holds no details:
+**Compaction.** `beforeCompact` can return a summary with no model call
+[V], but it cannot move the cut:
 
-- The hook first observes all source up to durable's cut. pi's hook
-  moved the cut in 1 of 280 compactions instead [V].
+- The hook first observes all source up to durable's cut.
 - If it cannot, it returns nothing, and durable makes its own summary.
-  It never declines: durable then asks again at the next requests [V].
+  It never declines: durable then asks again at each request [V].
 - It writes an `om.folded` entry with the cut, the fold boundary and
-  the ids of the records. The next fold needs them. An imported
-  compaction gets the same entry from its details.
-- `backgroundTokens` is 0. With the default, durable starts at 350,800
-  tokens of a 400,000 window, before memory's trigger at 360,000; pi
-  starts at 383,600 [V, from the code].
-
-### Reply questions
-
-`pi-infer-questions` gets an exported function `annotate(markdown)`.
-koa calls it for each post and reply, and stores the answer. The
-entry and event contract of `docs/reply-annotations.md` then has one
-part, the function.
+  the ids of the records. An imported compaction gets the same entry.
+- `backgroundTokens` is 0. The default starts before memory's trigger
+  [V, from the code].
 
 ### MCP
 
-koa reads `~/.pi/agent/mcp.json` and a trusted project's
-`.pi/mcp.json`, with the config reader of `@earendil-works/pi-mcp`.
-koa writes about one file, `koa/koa-mcp.ts`: connections, the
-declaration of tools and the errors.
+`LoadMcp` reads `~/.pi/agent/mcp.json` and a trusted project's
+`.pi/mcp.json`. Each server is a code-mode namespace,
+`mcp__chrome_devtools`, as today.
 
-- Each server is a code-mode namespace, `mcp__chrome_devtools`, as
-  today. Its tools are for scripts only.
-- **A server starts at its first use,** not at the session's start.
-  Today each agent starts each server, about 88 MB for
-  `chrome-devtools` (from the task, not measured here), but only 18
-  of 2,110 sessions called it [V].
-- The first start stores the server's tool list by its config, so
-  that later sessions show the names without a connection. A server
-  with no stored list is declared `pending`, and `api()` or a call
-  starts it.
-- One connection serves one agent tree, root and subagents. Two trees
-  do not share one, because a browser server has state (the selected
-  page). The connection ends after 10 minutes without a call.
-- Not in the first version: OAuth, resources and prompts. The user's
-  one server is stdio and needs none [V].
+- **A server starts at its first use.** Its tool list is stored by its
+  config. A server with no stored list is `pending`, and `api()` or a
+  call starts it. 18 of 2,110 sessions called one [V].
+- One connection serves one agent tree, because a browser server has
+  state. It ends after 10 minutes without a call.
+- OAuth and resources stay as in pi: the parts are in
+  `@earendil-works/pi-mcp`, and pi's `dist/extensions/mcp/` shows how
+  they are used. The user's one server needs neither [V], so they come
+  after the first call works.
+
+### Runtimes
+
+`OpenEnv` gives durable's `ExecutionEnv` over `ko api`, so durable's own
+file tools work in a runtime with no copies [I]. `grep`, `find` and
+`ls` are not in durable: `koa/koa-env.ts` moves koa's routed ones, and
+on the host koa uses pi's definitions. `bash`, `!` commands and jobs
+use `StartRun` with the runtime. Sessions, credentials, extensions, MCP
+and `codemode` stay on the host, as today.
+
+### Program, install and import
+
+The branch builds `koa-durable`, with its own store. The user runs it
+by name beside the normal `koa`, and it must be on the PATH, because
+`/restart` and the resume command (`koa/koa-main.ts:344`) name it. New
+Agent starts `koa`, on pi. A top-level spawn starts
+`ko shell -- koa-durable ...`, because only ko's own `koa` command gets
+the login shell (`ko_server/src/panes.rs:228`); for a runtime koa adds
+`--runtime NAME` itself [I]. An ended agent of pi's koa (a `.jsonl`
+file) is started again with `koa` [I].
+
+`koa-durable --import FILE` copies one root with a new session id. It
+changes the ids in `om.*` and `koa.message` data and leaves the source
+as it is. B takes 4.8 s [V]. Subagents are not imported (user
+decision): the importer writes their names and ids into one entry
+`koa.import`, and a `message_agent` or `resume_from` to one is refused:
+"This agent stayed in the old koa. Start a new one." A missing file is
+always an error, never a fresh agent under the old name.
+
+**No export** (user decision): no `/export`, no text file and no pi
+file. The command and its help go from `koa/koa-commands.ts`. Its
+member of `CommandResult` in `koa/koa-records.ts` stays and is never
+sent: without it the schema hash changes, and the phone refuses the
+feed. It goes when the phone gets its next schema change.
 
 ## What the user sees
 
 Better:
 
-- A crash, a restart or an update in the middle of a turn does not
-  lose the turn. It continues, the queue is still there, and the
-  children that worked continue too.
-- A large session opens at once, with correct counts from the first
-  frame, and its memory is that of its rows and its window.
-- `/resume` lists the sessions fast.
+- A crash, a restart or an update in a turn does not lose the turn,
+  the queue, the children or the jobs.
+- `/reload` loads new koa code, extensions, MCP config and page while
+  agents work.
+- A large session opens at once, with correct counts, and its memory
+  is that of its rows and its window. `/resume` lists fast.
 - One session file has one owner, and a message is not sent twice.
 - A browser server runs only for the agents that use it.
 
-Not better:
-
-- The speed of the model, the tokens and the look of the page.
-- The fixed memory of a host. A Node process with only the packages
-  loaded has 119 MB [V]. koa's page server and the bridge's Claude
-  Code child come on top.
-- The size on disk, and jobs across a restart.
-- A tool that ran at a crash is not repeated or undone. A `bash`
-  command can still run. The model is told so and decides.
+Not better: the speed of the model, the tokens, the look of the page,
+the size on disk, and the fixed memory of a host.
 
 Worse:
 
-- pi cannot open these sessions. The way back is a text file
-  (`koa-durable --text FILE`): prompts, posts and the memory, for a
-  new session on pi. `grep` and `jq` do not read the sessions.
-- The subagents of an imported session stay in the old koa.
-- koa and `koa-durable` cannot start each other's ended agents again.
-  A message between live ones works [I].
-- Any pi extension outside the closed list does not work.
-- Tree navigation, `/export` and `context_edit` are gone.
+- There is no way back to pi with a session. pi, `grep` and `jq` cannot
+  read these files. An imported session's original stays as it was at
+  the import.
+- `/export` is gone.
+- The subagents of an imported session stay in the old koa. The old koa
+  cannot start an ended agent of `koa-durable`.
+- A pi extension that uses an event outside the list does not get it,
+  and koa says so. All of the user's plugins are in the list, except
+  `pi-minimalist`, which only draws in a terminal.
 - Each durable release can break the build.
-- At the start of daily use, MCP and runtimes are not there yet
-  (unit 8).
-
-## Work order
-
-Each unit is one manager's work on the branch. The code follows
-`docs/code-rules.md` and the tests `docs/test-rules.md`.
-
-**The branch stays near `main`.** In 21 days 103 of 294 koa commits
-changed the nine host files that this work rewrites [V]. The branch
-gets `main` before each unit. *Stop when* one such merge needs more
-than one round.
-
-**A round** is one implementer's run and one review. Each unit has a
-cap of rounds. The caps are chosen limits, not estimates. At the cap,
-or at a stop condition, the work stops and the top-level session asks
-the user.
-
-**Before unit 1, a baseline on pi** from the same three sessions and
-from recent session files: the open time, the memory of a host, the
-cache writes above 30,000 tokens for each 1,000 calls (20 to 26 today
-[V]), and the turns that a restart or a crash ended. The demo compares
-with these numbers.
-
-1. **The bridge under koa's conditions.** Real koa packages and build,
-   pi's loader for providers, `ModelRuntime`, the adapter with a test.
-   One long run with images, a compaction in a tool, a change of the
-   model, an abort at each phase and a close at each phase. *Stop
-   when* the rate of cache writes is above the baseline, or a Claude
-   Code child stays after its run or its agent. Cap: 3.
-2. **Storage and transcript.** First `koa/koa-store.ts` with the lock,
-   the index, the fork and the importer. Then the transcript on rows
-   and `bodies()`. *Stop when* the comparison of the projections on
-   the three sessions differs in a way that the page shows, or the
-   first frame of session A takes more than 300 ms or its host more
-   than 100 MB above an empty one. Cap: 8.
-3. **Memory on durable** in `~/Workspace/pi-observational-memory`, from
-   the installed package. *Stop when* an imported session's summary is
-   not equal to pi's for the same cut, a turn reads the whole session,
-   or a normal compaction needs a model call. Cap: 3.
-4. **One agent in koa:** start, prompt, steer, abort, queue, model,
-   thinking, `codemode`, compaction, commands, `!`, resume, topics,
-   posts, the lifetimes. *Stop when* an exit at one of the phases
-   loses a prompt or sends one twice. Cap: 6.
-5. **The tree:** subagents, reports, peers, jobs, status, the start
-   after a crash, `no-git-writes` with a refusal in a real child.
-   *Stop when* an exit of the host loses a report, starts a child
-   twice or leaves a working child closed. Cap: 6.
-   **This is the smallest version that can be judged:** a copy of `ios`
-   with topics, memory, subagents and jobs. The top-level session
-   shows it to the user.
-6. **Plugins:** questions, `pi-fetch` and `pi-web-search` with one real
-   call each, idle compaction, skills, templates, trust. *Stop when*
-   a plugin needs a second event surface like pi's. Cap: 3.
-7. **Install:** the program name, the packages, `--text`, the docs. The
-   import of `ios`, and when it works in real use, `ko` and
-   `kido-app-design`. **The user starts daily use here,** with memory
-   and plugins. *Stop when* a session cannot be read again, or the
-   user goes back to pi for work that these units promise. Cap: 2.
-8. **MCP and runtimes,** `koa/koa-mcp.ts` and the `ExecutionEnv`. Until
-   then `chrome-devtools` is not in the list of namespaces, and a pane
-   in a runtime is refused with a sentence. This unit completes the
-   user's MCP decision. *Stop when* a server needs a connection for
-   each agent. Cap: 4.
-9. **The closing demo** and the decision: merge, continue or stop. A
-   merge removes `koa-durable` as a name and moves this design to
-   `docs/design-koa.md`.
-
-**What can land on `main` first,** with no durable in it: the rows of
-facts and the two-step read of unit 2, on pi's session manager. It
-makes the merges smaller, because those files change most. This is a
-recommendation. It needs the user's yes, because it changes `main`
-before the demo.
-
-**Tests.** Of 23,727 test lines, the files that use pi's packages or
-a fixture built on them have about 20,900 [V]. 8,110 of these are
-`koa/koa-dom.test.ts`, which takes one small function from the
-fixture. So about 12,800 lines are at risk.
-
-- `koa/koa-fake-provider.ts` is an HTTP server and `models.json`. It
-  stays, so the program tests that drive the page's calls stay.
-- `koa/koa-agent-fixture.ts` fakes pi's `ExtensionAPI`. It is
-  replaced by a real Harness on memory storage with pi-ai's faux
-  provider. The tests' expectations stay, their setup changes.
-- `koa/koa-transcript.test.ts` builds pi entries. One builder makes
-  durable entries from the same data.
-- `koa/koa-pi-topics.test.ts` pins behaviour of pi in 8 tests. Three
-  of them get a durable form: the order of steers, an abort in a tool,
-  and a prompt during a compaction.
-- New tests: an exit at each phase and a new process; the lock; one
-  request id sent twice; a fork of a source that runs; the live index
-  against a new build after each kind of topic change and after a
-  fault; a report across a Stop.
-
-The 15-minute limit for test updates cannot hold for units 2, 4 and
-5. The top-level session must give these units their own limit.
-
-**The import.** `koa-durable --import FILE` copies one root and gives it
-a new session id, so that both panes can be open. It changes the ids
-inside `om.*` and `koa.message` data and leaves the source as it is.
-It uses `openSession()`, so the index is complete when it ends
-(session B: 4.8 s, and 3.3 s without the index [V]).
-
-The root's subagents are not imported (user decision). Their reports
-and messages in the transcript stay as text. They are in no list, no
-`@name` completion and no `read_report`. The importer writes their
-names and ids into one entry, `koa.import`. A `message_agent` or a
-`resume_from` to one of them is refused: "This agent stayed in the old
-koa. Start a new one." Today's code starts a fresh agent under the old
-name when the file is missing (`koa/koa-agent.ts:2008`). In
-`koa-durable` a missing file is always an error.
-
-**Daily use.** The branch builds a program `koa-durable` with its own
-store. The user runs it by name in a pane beside the normal `koa`.
-New Agent starts `koa` from the login PATH, so it stays on pi.
-`/restart` and the resume command (`koa/koa-main.ts:344`) name
-`koa-durable`, so it must be on the PATH. A top-level spawn starts
-`ko shell -- koa-durable ...`, because only ko's own `koa` command
-gets the login shell and `--runtime` (`ko_server/src/panes.rs:228`).
-A top-level spawn into a runtime is refused.
 
 ## Dependencies
 
-- All pi packages have one exact version in `koa/package.json`,
-  first 1.11.0. They release together, and `ModelRuntime`, pi-ai and
-  durable must agree.
-- An update is its own unit, never a part of another one. Durable had
-  70 breaking changes in 10 of 21 releases, 34 of them in 1.5.0
-  [V, changelog]. SQLite files are migrated by the package, and an
-  older version then refuses them [V]. So koa copies the store before
-  the first start on a new version.
-- #12181 (open): a progress write that lands after the retry of a new
-  process makes a session unreadable. It needs two live processes on
-  one store [I]. koa's lock prevents that, and 96 exits did not show
-  it [V]. If it occurs once in daily use, that is a stop until there
-  is a fix.
+- All pi packages have one exact version. An update is its own unit:
+  durable had 70 breaking changes in 10 of 21 releases [V, changelog].
+- #12181 (open): a progress write after the retry of a new process
+  makes a session unreadable. It needs two live processes on one store
+  [I]; koa's lock prevents that, and 96 exits did not show it [V]. If
+  it occurs in daily use, that is a stop.
 - #12508 (open): `(doc.x ??= {})[k] = v` in a commit is lost. koa's
-  lint refuses this form in `koa/`.
-- #12460 and #11026 (open): no pruning and no deletion of a
-  conversation. A file for each agent makes the second one not
-  needed.
-- #12644 (open): a normal compaction does not use the prompt cache.
-  With observational memory there is no such request.
-
-koa does not fork a package. If a fix is needed before upstream has
-it, that is a question for the user.
-
-## What can stop the experiment
-
-In the order in which the work finds it:
-
-1. The bridge in long runs (unit 1). The short cases pass.
-2. The transcript on rows (unit 2). It is the largest change, and
-   without it large sessions are not fast.
-3. The memory port (unit 3), because the user's long sessions depend
-   on it.
-4. One session that cannot be read again (#12181 or another fault),
-   at any time.
-5. A durable release that koa needs but that costs more than the
-   experiment gives.
+  lint refuses this form.
+- #12460 (open): no pruning. koa does not fork a package.
 
 ## Decisions
 
-1. **Session files.** Decided by the top-level session: A.
-   A: one file for each agent.
-   B: one for each root and its subagents: one commit for a spawn,
-   but a resume elsewhere and a deletion are not possible today.
-   C: one for each project: one lock for all koa hosts, and one
-   damaged file costs all.
-2. **Old sessions.** Decided by the user (2026-12-23): only a few are
-   copied, the main sessions of the project: koa (the pane's name is
-   `ko`, 341 MB), `kido-app-design` (498 MB) and `ios` (83 MB).
-   `koa-durable --import FILE` copies one pi session, and the original
-   is not changed. Import while the source is idle, because the two
-   sessions go separate ways after the copy. Their subagents are not
-   imported.
-3. **`pi-coding-agent` as a library.** Decided by the top-level
-   session: A. A: keep it for login, models, settings, skills and the
-   loader, with imports by path that an update can break. B: write
-   these parts in koa, about 3,000 lines, and the plugins need
-   changes.
-4. **After a crash or a restart in a turn.** Decided by the user
-   (2026-12-23): the turn continues by itself, and the page shows a
-   notice.
-5. **The start of daily use.** Decided by the user (2026-12-23): after
-   unit 7, with memory and plugins.
-6. **The index.** Decided by the user (2026-12-23): koa's tables are
-   written in the same transaction as durable's commit.
+By the user, on 2026-12-23:
+
+1. Only the main sessions `ko` (341 MB), `kido-app-design` (498 MB) and
+   `ios` (83 MB) are copied. Their subagents are not.
+2. After a crash or a restart the turn continues by itself, and the
+   page shows a notice.
+3. Daily use starts with memory and plugins.
+4. koa's index is written in durable's transaction.
+5. MCP stays.
+6. Most of the code can be reloaded while agents and jobs run.
+7. A long run of the bridge is no stop condition and no gate for other
+   work: "why bridge would fail, I'll test and see". The adapter has
+   its tests. Hours of use are the user's own trial, and a fault that
+   appears is repaired like each other fault.
+8. All is finished at 10:55.
+9. No feature of today's koa is left out: runtimes, MCP and the reload
+   while agents work are in this work.
+10. No export and no save in pi's format: "no need for export why? Also
+    no need to save in pi format". `/export` is the one exception from
+    decision 9.
+
+By the top-level session: one SQLite file for each agent;
+`pi-coding-agent` as a library.
