@@ -20,6 +20,11 @@ test('koa builds only the launcher and bundle', async () => {
   assert.deepEqual((await readdir(share)).sort(), ['build.json', 'index.html', 'package.json', 'server.js', 'server.js.map', 'start.cjs']);
   assert.notEqual((await stat(join(out, 'bin', programName))).mode & 0o111, 0);
 });
+test('the bundle has no copy of a package that pi loads too', async () => {
+  const { sources }: { sources: string[] } = JSON.parse(await readFile(join(share, 'server.js.map'), 'utf8'));
+  assert.ok(sources.length > 50);
+  assert.deepEqual(sources.filter(path => /node_modules\/(@earendil-works|typebox)\//.test(path)), []);
+});
 test('the installed launcher attaches with both host variables', async () => {
   const { server } = JSON.parse(await readFile(join(share, 'build.json'), 'utf8'));
   const launcher = await readFile(join(out, 'bin', programName), 'utf8');

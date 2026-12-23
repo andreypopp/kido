@@ -44,7 +44,7 @@ type Target = string | { import?: string; default?: string };
 // Node needs most of the start to open each file of pi. This puts the files in few chunks; each entry file then exports from its chunk, so a module has one copy for koa, for pi and for a plugin.
 async function joinModules(modules: string): Promise<void> {
   const scope = join(modules, '@earendil-works'), out = join(modules, '.koa');
-  const exported = globSync(['*/package.json', '*/node_modules/typebox/package.json'], { cwd: scope }).flatMap(file => {
+  const exported = globSync(['*/package.json', '../typebox/package.json'], { cwd: scope }).flatMap(file => {
     const { exports = {} }: { exports?: Record<string, Target> } = JSON.parse(readFileSync(join(scope, file), 'utf8'));
     return Object.values(exports).map(target => typeof target === 'string' ? target : target.import ?? target.default ?? '')
       .filter(path => /\.m?js$/.test(path) && !path.includes('*') && !elsewhere.test(path)).map(path => join(dirname(file), path));
