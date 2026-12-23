@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { chmod, cp, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { scheduler } from 'node:timers/promises';
-import type { Agent, Tree, TreeOptions } from './koa-agents.ts';
+import type { Agent, Tree } from './koa-agents.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { loadPlugins } from './koa-extensions.ts';
 import { forkSession } from './koa-fork.ts';
@@ -305,30 +305,6 @@ test('a report whose parent does not answer holds no close, and the next start s
   ({ tree } = await start(undefined, reload));
   await eventually(() => owes(tree.root, kidOf(tree)) === false, 'the report after the reload');
   assert.deepEqual([await reports(tree.root), await texts(tree.root, 'notice from kid')], [['the result'], 1]);
-});
-
-test('a command that runs over a reload gives its result when its runtime is gone, and a new command is refused', async t => {
-  let command = '';
-  const options: Partial<TreeOptions> = {};
-  const answer: Answer = ({ text }) => text === 'go' || text === 'more' ? call('bash', { command }) : 'done';
-  const { dir, start } = await treeFixture(t, { answer, options, kit: { openEnv: async () => { throw Error('runtime box is gone'); } } });
-  const gate = join(dir, 'gate'), runs = join(dir, 'runs');
-  command = `echo run >> '${runs}'; cat '${gate}'; echo over`;
-  execFileSync('mkfifo', [gate]);
-  const { tree: first } = await start();
-  await open(first.root).submit(prompt('go'));
-  await eventually(() => readFile(runs, 'utf8').then(text => text !== '', () => false), 'the command');
-  await first.close('reload');
-  options.runtime = 'box';
-  const { tree } = await start(undefined, reload), { root } = tree;
-  const results = async () => (await entriesOf(root)).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' ? [JSON.stringify(entry.message.content)] : []);
-  await writeFile(gate, 'go\n');
-  await eventually(async () => (await results()).length === 1, 'the result');
-  assert.match((await results())[0] ?? '', /over/);
-  await open(root).submit(prompt('more'));
-  await eventually(async () => (await results()).length === 2, 'the refusal');
-  assert.match((await results())[1] ?? '', /runtime box/);
-  assert.equal(await readFile(runs, 'utf8'), 'run\n');
 });
 
 test('a steer and a message through ko to a subagent that starts again wait for it', async t => {

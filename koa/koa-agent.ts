@@ -674,7 +674,7 @@ export function agentExtension(host: AgentHost): AgentPart {
   };
   const custom = (id: string, mode: 'steer' | 'followUp', customType: string, content: string, details: JsonValue, display = true): Submitted => {
     const topic = isRecord(details) ? parseTopicId(details.topic) : undefined;
-    return submit({ type: 'custom', id, mode, customType, content, display, details, ...(topic ? { topic } : {}) });
+    return submit({ type: 'custom', id, mode, customType, content, display, details, ...(customType === NOTICE_CUSTOM_TYPE ? {} : { wakes: true }), ...(topic ? { topic } : {}) });
   };
   const known = async (id: string): Promise<boolean> => {
     const at = conversation;

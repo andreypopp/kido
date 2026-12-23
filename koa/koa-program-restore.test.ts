@@ -7,6 +7,7 @@ import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { isRecord } from './text.ts';
 import { visibleRows, waitNotice } from './testdata/row-assertions.ts';
 import { A, finished, send, state } from './testdata/topic-program.ts';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { programName } from './koa-sdk.ts';
 import { gatedCommand, ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
@@ -242,6 +243,42 @@ test('a koa that is killed in an answer goes on at the next start: no prompt is 
   assert.equal(count('custom_message', 'koa stopped and started again'), 1);
   assert.ok(app.provider.requests.some(({ body }) => body.messages.some(message => message.role === 'tool' && JSON.stringify(message).includes('KIWI'))), 'the subagent gets the output of its command');
   assert.equal(await readFile(join(app.cwd, 'ran'), 'utf8'), 'run\n');
+});
+
+for (const start of ['the address of the page', '--session FILE'] as const) test(`a turn in a resumed session of another directory, cut by a crash, ${start === '--session FILE' ? 'stops' : 'goes on'} when koa starts from ${start}`, async t => {
+  const other = await realpath(await mkdtemp('/tmp/koa-other-')), gate = join(other, 'gate'), runs = join(other, 'runs');
+  t.after(() => rm(other, { recursive: true, force: true }));
+  execFileSync('mkfifo', [gate]);
+  let saved = '';
+  const app = await realFixture(t, { page: true, setup: async ({ sessions }) => { saved = await writeSession(other, sessions, 1, 'other'); return []; }, replies: [
+    { tools: [{ name: 'bash', args: { command: `echo run >> '${runs}'; cat '${gate}'; echo "it went"" on"` } }] }, { text: 'done' },
+    { when: 'You ended your turn without post_message', text: '' }, { when: 'next', text: 'next done' },
+  ] }), asked = () => app.provider.requests.map(({ body }) => JSON.stringify(body.messages));
+  assert.equal((await app.call('sessionsSwitch', { path: saved })).status, 200);
+  await app.until(ofType('state', record => record.life.type === 'ready' && record.sessionFile === saved));
+  assert.equal((await app.call('prompt', { topic: A, text: 'go', mode: 'prompt', attachments: [] })).status, 200);
+  await pollUntil(() => readFile(runs, 'utf8').then(text => text !== '', () => false), 10000, 'the command');
+  app.signal('SIGKILL');
+  await app.close;
+  const page = start === 'the address of the page', serve = join(app.dir, 'serve.jsonl');
+  if (page) await writeFile(serve, (await readFile(serve, 'utf8')).replace('"path":"/"', `"path":${JSON.stringify('/?' + new URLSearchParams({ session: saved }))}`));
+  // It has the socket of the koa that is gone.
+  await rm(join(app.dir, 'ko-log'));
+  const next = await app.again(page ? [] : ['--session', saved]);
+  const ready = await next.until(ofType('state', record => record.life.type === 'ready'));
+  assert.deepEqual([ready.sessionFile, ready.cwd], [saved, page ? other : app.cwd]);
+  const notice = `This session was in ${other} on the host and is now in ${app.cwd} on the host. Its last turn does not go on.`;
+  if (page) {
+    await writeFile(gate, 'go\n');
+    await pollUntil(() => asked().some(text => text.includes('it went on')), 10000, 'the rest of the turn');
+  } else {
+    await waitNotice(next, row => row.content.type === 'text' && row.content.text.startsWith(notice), AbortSignal.timeout(10000));
+    assert.equal(asked().length, 1);
+    assert.equal((await next.call('prompt', { topic: A, text: 'next', mode: 'prompt', attachments: [] })).status, 200);
+    await pollUntil(() => asked().length > 1, 10000, 'the next prompt');
+    assert.match(asked()[1] ?? '', /Tool bash was interrupted.*next/);
+  }
+  assert.equal(await readFile(runs, 'utf8'), 'run\n');
 });
 
 for (const move of ['reload', 'restart']) test(`a start by /${move} is not a crash: plugins get the reason reload and the model gets no text about a stop`, async t => {

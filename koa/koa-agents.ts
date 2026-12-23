@@ -7,7 +7,7 @@ import { scheduler } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { SessionStartEvent } from '@earendil-works/pi-coding-agent';
-import { defineTool, hook, section, ToolTask, type Extension } from '@earendil-works/pi-durable';
+import { defineTool, hook, section, ToolTask, type ConversationId, type Extension } from '@earendil-works/pi-durable';
 import type { AttachRun, Bound, CloseReason, Command, Drain, ForkSession, HostActions, ImportSession, Installed, ListSessions, LoadMcp, LoadPlugins, MovableTree, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, Session, SessionFacts, StartRun, Store } from './koa-contract.ts';
 import { programName, type Sdk } from './koa-sdk.ts';
 import { agentExtension, conversationOf, writeEdge, type AgentPart } from './koa-agent.ts';
@@ -16,6 +16,7 @@ import { openInbox, type Inbox } from './koa-inbox.ts';
 import { sourceSession } from './koa-import.ts';
 import { sessionFile } from './koa-store.ts';
 import { activeTools } from './koa-tools.ts';
+import { placeOf, placeText, readPlace, samePlace, writePlace, type Place } from './koa-place.ts';
 import { setWorkTopics, type Small } from './koa-topics.ts';
 import type { AgentView, TopicModels } from './koa-view.ts';
 import type { SessionRow, SessionScope } from './koa-records.ts';
@@ -164,7 +165,7 @@ const notImported = (part: string): string => {
 type Routing = { type: 'host' } | { type: 'runtime'; env: { readonly name: string; readonly cwd: string } } | { type: 'refused'; message: string };
 type Member = Omit<{ -readonly [Key in keyof Agent]: Agent[Key] }, 'parent' | 'children' | 'extension' | 'commands' | 'userBash'> & Pick<Agent, 'extension' | 'commands' | 'userBash'> & {
   parent: Member | undefined; children: Member[];
-  part: AgentPart; jobs: Jobs; routing: Routing; trusted: boolean; bound: Bound | undefined; plan: SpawnPlan | undefined; ready: PromiseWithResolvers<void>;
+  part: AgentPart; jobs: Jobs; routing: Routing; trusted: boolean; bound: Bound | undefined; moved: { at: number; text: string; hidden: { id: string; text: string }[] } | undefined; plan: SpawnPlan | undefined; ready: PromiseWithResolvers<void>;
 };
 type Opening = { reason: SessionStartEvent['reason']; model: string | undefined; runtime: string | undefined };
 
@@ -269,7 +270,7 @@ export function createTree(options: TreeOptions): Tree {
       get extension() { return agent.session && agent.part.sink; },
       get commands() { return agent.session ? [...agent.session.commands, ...(mcp?.value ? [mcp.value.command] : [])] : []; },
       get userBash() { return agent.session && agent.bound?.userBash; },
-      routing: { type: 'host' as const }, trusted: false, bound: undefined, plan, ready: readiness(),
+      routing: { type: 'host' as const }, trusted: false, bound: undefined, moved: undefined, plan, ready: readiness(),
     };
     agent = Object.create(null, Object.getOwnPropertyDescriptors(base));
     agent.view = view(() => agent);
@@ -303,11 +304,14 @@ export function createTree(options: TreeOptions): Tree {
     return server;
   };
 
+  // The sessions whose files this koa made: all their work is of now.
+  const made = new Set<string>();
   const openStore = async (file: string, create?: SessionFacts): Promise<Store> => {
     const from = Date.now(), limit = !options.reloaded ? BUSY_MS : HANDOVER_BUSY_MS;
     for (let told = false; ;) {
       const store = await kit.openStore(file, create);
       if (!('type' in store)) {
+        if (create) made.add(create.id);
         if (!ended) return store;
         await store.storage.close(background);
         throw Error('koa is stopping');
@@ -317,6 +321,43 @@ export function createTree(options: TreeOptions): Tree {
       if (!told && waited >= BUSY_MS) { told = true; root.view.hooks.notify('The koa before the reload still uses a session file. Waiting for it.', 'info'); }
       await scheduler.wait(50);
     }
+  };
+
+  // A session in another place takes the new place, but nothing of its old turn goes on there. Gives the directories of the calls that it cut.
+  const settle = async (agent: Member, session: Session, id: ConversationId, { runtime, reason }: Opening): Promise<string[]> => {
+    const here = placeOf(agent.cwd, facts.runtime, runtime), { place, from, at } = await readPlace(session, id);
+    const tell = (old: Place | null | undefined, at: number) => { agent.moved = { at, text: `This session was in ${placeText(old)} and is now in ${placeText(here)}. Its last turn does not go on.`, hidden: hidden(session) }; };
+    agent.moved = undefined;
+    const store = async () => { await session.harness.commit(tx => writePlace({ place: here })(tx, id), background); return []; };
+    if (made.delete(agent.id)) return store();
+    if (place && samePlace(place, here)) {
+      if (session.waits && at !== undefined) tell(from, at);
+      return [];
+    }
+    const calls = (await session.harness.inspect(background)).tasks.flatMap(({ record }) => record.kind === ToolTask.definition.name ? [runDirOf(agent, String(record.id))] : []), now = Date.now();
+    // A reload stays in its place, also when the koa before it stored none.
+    if (!place && (options.reloaded && reason === 'reload' || !calls.length && !session.running && !session.queued.length)) return store();
+    if (!await session.interrupt(writePlace({ place: here, from: place ?? null, at: now }))) return [];
+    tell(place, now);
+    return calls;
+  };
+  // The page has a row only for a prompt with a sendId. The text of another one, as the task of a subagent, goes into the notice to its sender.
+  const hidden = ({ queued }: Session) => queued.flatMap(input => input.type === 'user' && input.sendId === undefined ? [{ id: input.id, text: input.text }] : []);
+  const movedText = ({ text, hidden }: NonNullable<Member['moved']>): string => [text, ...hidden.map(({ text }) => `This message did not start, send it again if you need it:\n${text}`)].join('\n\n');
+  const tellMoved = async ({ id, name, parent, moved, session }: Member): Promise<void> => {
+    if (!moved || !session) return;
+    if (parent) await parent.part.sink.receive({ kind: 'system', child: id, text: `subagent @${name}: ${movedText(moved)}` }, `place:${id}:${moved.at}`);
+    await session.withdraw(moved.hidden.map(({ id }) => id));
+  };
+  // Gives the commands that can still run in the old place.
+  const stopRuns = async (agent: Member, dirs: string[]): Promise<number> => {
+    const jobs = new Set([...agent.jobs.jobs.values()].map(({ dir }) => dir)), left = new Set(dirs.filter(dir => !jobs.has(dir)));
+    await within(STOP_STEP_MS, Promise.all([...left].map(async dir => {
+      const run = await kit.attachRun(dir);
+      run?.stop(5000);
+      if ((await run?.ended)?.type !== 'lost') left.delete(dir);
+    }))).catch(() => {});
+    return left.size;
   };
 
   // A call that durable runs again does not ask beforeTool, and these would work on the host.
@@ -393,7 +434,7 @@ export function createTree(options: TreeOptions): Tree {
         if (!model) throw Error(error ?? `unknown model ${plan.model}`);
       }
       running();
-      const conversation = await conversationOf(session);
+      const conversation = await conversationOf(session), cut = await settle(agent, session, conversation.id, plan);
       if (agent.parent) await writeEdge(session, conversation, { owner: own.id, parent: agent.parent.id, ...(plan.runtime ? { runtime: plan.runtime } : {}) });
       const [first] = (await conversation.entries({ order: 'ascending' }, 1, undefined, background)).items;
       agent.started = first && isRecord(first.data) && typeof first.data.at === 'number' ? first.data.at : first?.model?.[0]?.timestamp ?? Date.now();
@@ -401,7 +442,9 @@ export function createTree(options: TreeOptions): Tree {
       await agent.part.attach(session);
       await view.attach(session);
       if (agent.parent) for (const line of problems) view.hooks.notify(line, 'warning');
+      if (agent.moved) view.hooks.notify((agent.parent ? agent.moved.text : movedText(agent.moved)) + (session.queued.some(input => input.type === 'user' && input.sendId !== undefined) ? '\nWaiting prompts stay in the queue. Press Option-Up in their chat to get them back, then send them.' : ''), 'warning');
       await agent.jobs.attach(session);
+      if (cut.length) void stopRuns(agent, cut).then(left => { if (left) view.hooks.notify('A command of the stopped turn can still run in the old place.', 'warning'); });
       running();
       view.publish();
       for (const drain of drains) drain.cover();
@@ -417,6 +460,7 @@ export function createTree(options: TreeOptions): Tree {
   const resume = async (...agents: Member[]): Promise<void> => {
     for (const agent of agents) { agent.session?.resume(); agent.ready.resolve(); options.resumed(agent); }
     await Promise.all(agents.map(agent => agent.part.resumed()));
+    follow(agents.map(agent => () => tellMoved(agent)));
   };
 
   const closeAgent = async (agent: Member, reason: CloseReason): Promise<void> => {
@@ -447,7 +491,7 @@ export function createTree(options: TreeOptions): Tree {
     // The koa before a reload can still give this file its name.
     for (const deadline = Date.now() + FORK_MS; !existsSync(file);) {
       running();
-      try { await kit.forkSession({ source: mode.file, target: file, facts: own }); }
+      try { await kit.forkSession({ source: mode.file, target: file, facts: own }); made.add(id); }
       catch (error) { if (existsSync(file)) break; if (ended || Date.now() >= deadline) throw error; await scheduler.wait(50); }
     }
     return openStore(file);
@@ -523,10 +567,10 @@ export function createTree(options: TreeOptions): Tree {
         notices.push(failedText(parent, row.name, agent.error));
         return { agents: [], continued: [], after: [tellFailed(parent, { id, name: row.name }, agent.error)] };
       }
-      const below = await reopenChildren(agent), works = row.owes || agent.session?.working || !!agent.session?.queued.length;
+      const below = await reopenChildren(agent), works = !agent.moved && (row.owes || agent.session?.working || !!agent.session?.queued.length);
       return { agents: [...below.agents, agent], continued: [...(works ? [row.name] : []), ...below.continued], after: below.after };
     }));
-    const own = rows.flatMap(([id, row]) => row.owes && find(id) ? [row.name] : []), after = reopened.flatMap(one => one.after);
+    const own = rows.flatMap(([id, row]) => row.owes && find(id) && !parent.children.find(child => child.id === id)?.moved ? [row.name] : []), after = reopened.flatMap(one => one.after);
     if (own.length && !options.reloaded) after.push(async () => {
       await parent.session?.append('koa.continued', { agents: own }, `koa stopped and started again. These subagents continue their work: ${own.map(name => `@${name}`).join(', ')}. Their reports arrive as notices.`, false);
     });
@@ -647,6 +691,7 @@ export function createTree(options: TreeOptions): Tree {
       case 'fork': {
         const id = selection.id ?? randomUUID(), target = newFile(id);
         await kit.forkSession({ source: await locate(selection.file), target, facts: { id, cwd: facts.cwd } });
+        made.add(id);
         return openStore(target);
       }
       case 'import': {
@@ -658,6 +703,7 @@ export function createTree(options: TreeOptions): Tree {
           return store;
         }
         const id = randomUUID(), target = newFile(id), { left } = await kit.importSession({ source, target, id });
+        made.add(id);
         if (left.length) notices.push(`Some parts of the file were not imported: ${left.map(notImported).join(', ')}.`);
         return openStore(target);
       }
@@ -741,6 +787,7 @@ export function createTree(options: TreeOptions): Tree {
       if (position === 'before' && found.type === 'message' && found.message.role === 'user') text = found.input?.text ?? contentText(found.message.content);
       const id = randomUUID(), { cwd } = root, target = newFile(id, cwd);
       await kit.forkSession({ source: file, target, facts: { id, cwd }, at: { entry, position } });
+      made.add(id);
       return openStore(target);
     }, async bound => {
       if (text) root.view.hooks.ui.setEditorText(text);

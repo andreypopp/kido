@@ -1,13 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { Agent } from './koa-agents.ts';
-import { call, children, entriesOf, eventually, open, prompt, treeFixture } from './koa-tree-fixture.ts';
+import type { Agent, TreeOptions } from './koa-agents.ts';
+import { conversationOf } from './koa-agent.ts';
+import { loadPlugins } from './koa-extensions.ts';
+import { PlaceDoc } from './koa-place.ts';
+import { call, children, entriesOf, eventually, open, prompt, settled, treeFixture, type Answer } from './koa-tree-fixture.ts';
 
 const cuts = async (agent: Agent): Promise<boolean> => (await open(agent).harness.inspect(BACKGROUND_CONTEXT)).tasks.some(({ record }) => record.kind === 'pi.tool' && JSON.stringify(record.state).includes('"execute"'));
+const results = async (agent: Agent): Promise<number> => (await entriesOf(agent)).filter(entry => entry.type === 'message' && entry.message.role === 'toolResult' && !entry.message.isError).length;
 
 // The ko of the runtime 'box' takes a command and never ends it.
 async function box(dir: string): Promise<{ PATH: string }> {
@@ -17,6 +22,104 @@ async function box(dir: string): Promise<{ PATH: string }> {
   await chmod(ko, 0o755);
   return { PATH: `${bin}:${process.env.PATH ?? ''}` };
 }
+
+const cases: { from: 'host' | 'box'; to: 'host' | 'box'; by: 'continue' | 'switch' }[] = [
+  { from: 'box', to: 'host', by: 'continue' }, { from: 'box', to: 'host', by: 'switch' }, { from: 'host', to: 'box', by: 'continue' },
+  { from: 'box', to: 'box', by: 'continue' }, { from: 'host', to: 'host', by: 'continue' },
+];
+for (const { from, to, by } of cases) test(`a turn that was cut ${from === to ? `goes on in the same place, ${from}` : `on ${from} does not go on on ${to}, by ${by}`}`, async t => {
+  const options: Partial<TreeOptions> = from === 'box' ? { runtime: 'box' } : {};
+  const asked: string[] = [];
+  let command = '';
+  const { dir, said, start } = await treeFixture(t, { options, answer: ({ text, role }) => { asked.push(`${role}:${text}`); return text === 'go' && role === 'user' ? call('bash', { command }) : 'done'; } });
+  const runs = join(dir, 'runs'), gate = join(dir, 'gate'), env = await box(dir);
+  command = `echo run >> '${runs}'; cat '${gate}'`;
+  execFileSync('mkfifo', [gate]);
+  const { tree: first } = await start(undefined, env);
+  const file = first.root.file;
+  assert.ok(file);
+  await open(first.root).submit(prompt('go'));
+  await eventually(async () => await cuts(first.root) && (from === 'box' || existsSync(runs)), 'the command');
+  await open(first.root).submit({ type: 'user', id: 'later', sendId: 'later', mode: 'followUp', text: 'later', images: [] });
+  if (from !== to) await first.root.extension?.receive({ kind: 'user', text: 'from the shell' }, 'shell');
+  await first.close('lost');
+  asked.length = 0;
+  delete options.runtime;
+  if (to === 'box') options.runtime = 'box';
+  const { tree } = await start(by === 'switch' ? { type: 'new' } : { type: 'continue' }, env);
+  if (by === 'switch') await tree.switchSession(file);
+  const queued = (): string[] => open(tree.root).queued.map(({ id }) => id);
+  if (from === to) {
+    if (from === 'host') { const done = settled(open(tree.root)); await writeFile(gate, 'go'); await done; assert.equal(await readFile(runs, 'utf8'), 'run\n'); assert.deepEqual(queued(), []); }
+    else assert.equal(open(tree.root).working, true);
+    return;
+  }
+  const [notice] = said.filter(line => line.startsWith('This session was in '));
+  assert.ok(notice?.includes(from === 'box' ? 'with runtime box and is now in' : 'on the host and is now in'), notice);
+  assert.ok(notice.includes('Press Option-Up') && notice.includes('from the shell'), notice);
+  await eventually(() => queued().length === 1, 'the end of the prompt without a row');
+  assert.deepEqual([open(tree.root).working, await cuts(tree.root), queued(), asked], [false, false, ['later'], []]);
+  await open(tree.root).submit(prompt('next'));
+  await eventually(() => asked.some(line => line === 'user:next') && !open(tree.root).working, 'the answer of the next prompt');
+  assert.equal(await results(tree.root), 0);
+  assert.equal(existsSync(runs), from === 'host');
+  assert.deepEqual([queued(), asked.some(line => line.includes('later'))], [['later'], false]);
+  assert.equal(said.filter(line => line.startsWith('This session was in ')).length, 1);
+  await tree.close('lost');
+  const { tree: again } = await start({ type: 'session', file }, env);
+  assert.deepEqual([open(again.root).working, open(again.root).queued.map(({ id }) => id)], [false, ['later']]);
+});
+
+for (const turn of ['idle', 'cut']) test(`a session that opens in another directory ${turn === 'idle' ? 'takes it without a notice' : 'does not go on with its turn'}`, async t => {
+  let command = '', turns = 0;
+  const { dir, said, start } = await treeFixture(t, { answer: ({ text, role }) => { turns++; return text === 'go' && role === 'user' && turn === 'cut' ? call('bash', { command }) : 'done'; } });
+  const runs = join(dir, 'runs'), gate = join(dir, 'gate'), other = join(dir, 'other');
+  command = `echo run >> '${runs}'; cat '${gate}'`;
+  execFileSync('mkfifo', [gate]);
+  await mkdir(other);
+  const { tree: first } = await start();
+  const file = first.root.file, done = turn === 'idle' ? settled(open(first.root)) : eventually(() => existsSync(runs), 'the command');
+  assert.ok(file);
+  await open(first.root).submit(prompt('go'));
+  await done;
+  await first.close('lost');
+  turns = 0;
+  const { tree } = await start({ type: 'session', file }, {}, other);
+  assert.equal(tree.root.cwd, other);
+  assert.deepEqual([open(tree.root).working, turns, said.filter(line => line.startsWith('This session was in ')).length], [false, 0, turn === 'idle' ? 0 : 1]);
+});
+
+test('the task of a subagent that opens in another place goes back to its parent, and a message starts it', async t => {
+  let asked: string[] = [], runs = '';
+  const { dir, start } = await treeFixture(t, { answer: ({ text, role }) => {
+    asked.push(`${role}:${text}`);
+    if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' });
+    if (text.includes('do the work') && role === 'user' && !text.includes('subagent @kid')) return call('bash', { command: `echo run >> '${runs}'; cat '${runs}.gate'` });
+    return 'done';
+  } });
+  runs = join(dir, 'runs');
+  execFileSync('mkfifo', [`${runs}.gate`]);
+  const { tree: first } = await start(), file = first.root.file;
+  assert.ok(file);
+  await open(first.root).submit(prompt('go'));
+  await eventually(() => existsSync(runs), 'the command');
+  const [kid] = children(first);
+  assert.ok(kid);
+  await kid.extension?.receive({ kind: 'user', text: 'the second task' }, 'second-task');
+  await first.close('lost');
+  asked = [];
+  const { tree } = await start({ type: 'session', file }, { KO_RUNTIME: 'box' });
+  const [moved] = children(tree);
+  assert.ok(moved);
+  assert.equal(open(moved).working, false);
+  await eventually(() => open(moved).queued.length === 0, 'the end of the old task');
+  // The root was idle, so the notice starts a turn of it. Nothing of the subagent starts.
+  await eventually(() => asked.length && !open(tree.root).working, 'the answer of the parent');
+  assert.equal(asked.length, 1);
+  assert.match(asked[0] ?? '', /^user:subagent @kid: This session was in .*did not start.*the second task$/s);
+  await moved.extension?.receive({ kind: 'message', text: 'go on', agent: { name: tree.root.name, session: tree.root.id }, relation: 'parent' }, 'message-1');
+  await eventually(() => asked.some(line => line.includes('go on')), 'the message');
+});
 
 for (const [name, args] of [['read', { path: 'secret.txt' }], ['grep', { pattern: 'HOSTSECRET', path: '.' }], ['find', { pattern: '*.txt', path: '.' }], ['ls', { path: '.' }], ['bash', { command: 'cat secret.txt' }], ['codemode', { code: 'text(await tools.grep({ pattern: "HOSTSECRET", path: "." }))' }]] as const) test(`a ${name} that was cut in a runtime that is gone does not run on the host`, async t => {
   const { dir, start } = await treeFixture(t, {
@@ -59,4 +162,161 @@ for (const how of ['open', 'resumed'] as const) test(`a subagent loses the trust
   if (how === 'resumed') await open(tree.root).submit(prompt('again'));
   await eventually(() => children(tree).length === 1, 'the subagent again');
   assert.deepEqual([tree.root.host.trusted, children(tree)[0]?.host.trusted], [false, false]);
+});
+
+test('a turn goes on when its directory has another name after a restart', async t => {
+  let command = '';
+  const { dir, said, start } = await treeFixture(t, { answer: ({ text, role }) => text === 'go' && role === 'user' ? call('bash', { command }) : 'done' });
+  const runs = join(dir, 'runs'), gate = join(dir, 'gate'), real = join(dir, 'real'), link = join(dir, 'link');
+  command = `echo run >> '${runs}'; cat '${gate}'`;
+  execFileSync('mkfifo', [gate]);
+  await mkdir(real);
+  await symlink(real, link);
+  const { tree: first } = await start({ type: 'new' }, {}, link), file = first.root.file;
+  assert.ok(file);
+  await open(first.root).submit(prompt('go'));
+  await eventually(() => existsSync(runs), 'the command');
+  await first.close('lost');
+  const { tree } = await start({ type: 'session', file }, {}, real);
+  assert.deepEqual([open(tree.root).working, said.filter(line => line.startsWith('This session was in '))], [true, []]);
+  const done = settled(open(tree.root));
+  await writeFile(gate, 'go');
+  await done;
+  assert.equal(await readFile(runs, 'utf8'), 'run\n');
+});
+
+for (const reloads of [true, false]) test(`the turn of a session that has no stored place ${reloads ? 'goes on over a reload' : 'does not go on at another start'}`, async t => {
+  let command = '';
+  const { dir, said, start } = await treeFixture(t, { answer: ({ text, role }) => text === 'go' && role === 'user' ? call('bash', { command }) : 'done' });
+  const runs = join(dir, 'runs'), gate = join(dir, 'gate');
+  command = `echo run >> '${runs}'; cat '${gate}'`;
+  execFileSync('mkfifo', [gate]);
+  const { tree: first } = await start(), session = open(first.root), { id } = await conversationOf(session);
+  await session.harness.commit(async tx => { delete (await tx.doc(PlaceDoc, id)).place; }, BACKGROUND_CONTEXT);
+  await session.submit(prompt('go'));
+  await eventually(() => existsSync(runs), 'the command');
+  await first.close(reloads ? 'reload' : 'lost');
+  const { tree } = await start(undefined, reloads ? { KOA_RELOAD: '1' } : {});
+  assert.deepEqual([open(tree.root).working, said.filter(line => line.startsWith('This session was in an unknown place')).length], [reloads, reloads ? 0 : 1]);
+  if (!reloads) return;
+  const done = settled(open(tree.root));
+  await writeFile(gate, 'go');
+  await done;
+  assert.equal(await readFile(runs, 'utf8'), 'run\n');
+});
+
+test('resume_from into a runtime runs only its own task, and an old one goes back to the parent', async t => {
+  const asked: string[] = [];
+  let kid = '', runs = '';
+  const { dir, start } = await treeFixture(t, { answer: ({ text, role }) => {
+    asked.push(`${role}:${text}`);
+    if (role !== 'user') return 'done';
+    if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' });
+    if (text === 'again') return call('spawn_agent', { name: 'kid', task: 'the new task', resume_from: kid, runtime: 'box' });
+    return text.includes('do the work') && !text.includes('@kid') ? call('bash', { command: `echo run >> '${runs}'; cat '${runs}.gate'` }) : 'done';
+  } });
+  runs = join(dir, 'runs');
+  execFileSync('mkfifo', [`${runs}.gate`]);
+  const env = { ...await box(dir), KO_SOCKET: join(dir, 'socket') }, { tree: first } = await start(undefined, env);
+  await open(first.root).submit(prompt('go'));
+  await eventually(() => existsSync(runs), 'the command');
+  const [made] = children(first);
+  assert.ok(made);
+  kid = made.id;
+  await made.extension?.receive({ kind: 'user', text: 'the old task' }, 'old-task');
+  await first.close('quit');
+  const { tree } = await start(undefined, env);
+  asked.splice(0);
+  await open(tree.root).submit(prompt('again'));
+  await eventually(() => asked.some(line => line.includes('subagent @kid: This session was in ') && line.includes('the old task')), 'the notice to the parent');
+  await eventually(() => asked.some(line => line.startsWith('user:the new task')), 'the new task');
+  assert.ok(!asked.some(line => line.startsWith('user:the old task') || line.includes('did not start') && line.includes('the new task')), asked.join('\n'));
+});
+
+test('a start that ends directly after it stopped the turn of another place leaves nothing to go on', async t => {
+  const options: Partial<TreeOptions> = { runtime: 'box' }, asked: string[] = [];
+  const { dir, said, kit, start } = await treeFixture(t, { options, answer: ({ text, role }) => { asked.push(`${role}:${text}`); return text === 'go' && role === 'user' ? call('bash', { command: `echo run >> '${join(dir, 'runs')}'` }) : 'done'; } });
+  const env = await box(dir), { tree: first } = await start(undefined, env);
+  await open(first.root).submit(prompt('go'));
+  await eventually(() => cuts(first.root), 'the command');
+  await open(first.root).submit({ type: 'user', id: 'later', sendId: 'later', mode: 'followUp', text: 'later', images: [] });
+  await first.close('lost');
+  asked.length = 0;
+  delete options.runtime;
+  const { openSession } = kit;
+  kit.openSession = async plan => {
+    const session = await openSession(plan), { interrupt } = session;
+    session.interrupt = async edit => { await interrupt(edit); throw Error('koa ends here'); };
+    return session;
+  };
+  await assert.rejects(start(undefined, env), /koa ends here/);
+  kit.openSession = openSession;
+  const { tree } = await start(undefined, env);
+  assert.deepEqual([open(tree.root).working, open(tree.root).queued.map(({ id }) => id), asked, existsSync(join(dir, 'runs'))], [false, ['later'], [], false]);
+  assert.equal(said.filter(line => line.startsWith('This session was in ') && line.includes('with runtime box and is now in')).length, 1);
+});
+
+test('a fork into another place starts with no notice, and its turn goes on there', async t => {
+  const options: Partial<TreeOptions> = {};
+  const { dir, said, start } = await treeFixture(t, { options, answer: ({ text, role }) => text === 'go' && role === 'user' ? call('bash', { command: 'true' }) : 'done' });
+  const env = await box(dir), { tree: first } = await start(undefined, env), { file } = first.root;
+  assert.ok(file);
+  const done = settled(open(first.root));
+  await open(first.root).submit(prompt('hello'));
+  await done;
+  await first.close('lost');
+  options.runtime = 'box';
+  const { tree: forked } = await start({ type: 'fork', file }, env), copy = forked.root.file;
+  assert.ok(copy && copy !== file);
+  await open(forked.root).submit(prompt('go'));
+  await eventually(() => cuts(forked.root), 'the command in the runtime');
+  await forked.close('lost');
+  const { tree } = await start({ type: 'session', file: copy }, env);
+  assert.deepEqual([open(tree.root).working, said.filter(line => line.startsWith('This session was in '))], [true, []]);
+});
+
+test('a command that runs over a reload gives its result when its runtime is gone, and a new command is refused', async t => {
+  let command = '';
+  const answer: Answer = ({ text }) => text === 'go' || text === 'more' ? call('bash', { command }) : 'done';
+  const { dir, kit, start } = await treeFixture(t, { answer, options: { runtime: 'box' } });
+  const gate = join(dir, 'gate'), runs = join(dir, 'runs');
+  command = `echo run >> '${runs}'; cat '${gate}'; echo over`;
+  execFileSync('mkfifo', [gate]);
+  const env = await box(dir);
+  kit.shellRun = async (_env, command) => ({ argv: ['/bin/sh', '-c', command], cwd: dir, env });
+  const { tree: first } = await start(undefined, env);
+  await open(first.root).submit(prompt('go'));
+  await eventually(() => readFile(runs, 'utf8').then(text => text !== '', () => false), 'the command');
+  await first.close('reload');
+  kit.openEnv = async () => { throw Error('runtime box is gone'); };
+  const { tree } = await start(undefined, { ...env, KOA_RELOAD: '1' }), { root } = tree;
+  const results = async () => (await entriesOf(root)).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' ? [JSON.stringify(entry.message.content)] : []);
+  await writeFile(gate, 'go\n');
+  await eventually(async () => (await results()).length === 1, 'the result');
+  assert.match((await results())[0] ?? '', /over/);
+  await open(root).submit(prompt('more'));
+  await eventually(async () => (await results()).length === 2, 'the refusal');
+  assert.match((await results())[1] ?? '', /runtime box/);
+  assert.equal(await readFile(runs, 'utf8'), 'run\n');
+});
+
+for (const kind of ['a new session', 'a fork into another place', 'a reload'] as const) test(`a turn that a plugin starts at session_start goes on in ${kind}`, async t => {
+  const options: Partial<TreeOptions> = {}, asked: string[] = [];
+  const { dir, agentDir, said, kit, start } = await treeFixture(t, { options, answer: ({ text }) => { asked.push(text); return 'done'; } });
+  const env = await box(dir), { tree: first } = await start(undefined, env), { file } = first.root, done = settled(open(first.root));
+  assert.ok(file);
+  await open(first.root).submit(prompt('hello'));
+  await done;
+  await first.close('lost');
+  await mkdir(join(agentDir, 'extensions'));
+  await writeFile(join(agentDir, 'extensions/start.ts'), "export default pi => { pi.on('session_start', () => { pi.sendUserMessage('from the plugin'); }); };\n");
+  const faux = kit.loadPlugins;
+  kit.loadPlugins = async plan => {
+    const { models } = await faux(plan), loaded = await loadPlugins(plan);
+    return { ...loaded, models, bind: own => Object.assign(loaded.bind(own), { models }) };
+  };
+  if (kind === 'a fork into another place') options.runtime = 'box';
+  await start(kind === 'a new session' ? { type: 'new' } : kind === 'a reload' ? { type: 'session', file } : { type: 'fork', file }, { ...env, ...(kind === 'a reload' ? { KOA_RELOAD: '1' } : {}) });
+  await eventually(() => asked.includes('from the plugin'), 'the turn of the plugin');
+  assert.deepEqual(said.filter(line => line.startsWith('This session was in ')), []);
 });
