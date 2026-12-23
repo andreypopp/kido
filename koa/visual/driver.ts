@@ -3423,6 +3423,67 @@ async function testKoaWebviewPending() {
   await web.unroute('**/prompt');
 }
 
+async function testKoaWebviewLogin() {
+  const web = await scrollPage('dots', 'Login');
+  await web.setViewportSize({ width: 760, height: 420 });
+  const providers = ['Amazon Bedrock · amazon-bedrock', 'Ant Ling · ant-ling', 'Anthropic · anthropic ✓', 'Azure · azure', 'Baseten · baseten', 'Cerebras · cerebras', 'Cloudflare AI Gateway · cloudflare-ai-gateway', 'Cloudflare Workers AI · cloudflare-workers-ai', 'DeepSeek · deepseek', 'Fireworks · fireworks', 'GitHub Copilot · github-copilot ✓', 'Google · google', 'Google AI Ultra plan · google-ai-ultra', 'Google Vertex AI · google-vertex', 'Groq · groq', 'Hugging Face · huggingface', 'Kimi For Coding · kimi-coding', 'Meta · meta', 'MiniMax · minimax', 'MiniMax CN · minimax-cn', 'Mistral · mistral', 'Moonshot AI · moonshotai', 'Moonshot AI CN · moonshotai-cn', 'NVIDIA · nvidia', 'OpenAI · openai ✓', 'OpenAI Codex · openai-codex', 'OpenCode Go · opencode-go', 'OpenCode Zen · opencode', 'OpenRouter · openrouter', 'Qwen Token Plan Individual · qwen-token-plan-individual', 'Qwen Token Plan Individual CN · qwen-token-plan-individual-cn', 'Qwen Token Plan Team · qwen-token-plan', 'Qwen Token Plan Team CN · qwen-token-plan-cn', 'Radius · radius', 'Together · together', 'TypeSafe · typesafe', 'Vercel AI Gateway · vercel-ai-gateway', 'xAI · xai', 'Xiaomi · xiaomi', 'Xiaomi Token Plan AMS · xiaomi-token-plan-ams', 'Xiaomi Token Plan CN · xiaomi-token-plan-cn', 'Xiaomi Token Plan SGP · xiaomi-token-plan-sgp', 'Z.AI · zai', 'Z.AI Coding CN · zai-coding-cn'];
+  const url = 'https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A53692%2Fcallback&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference&code_challenge=Zk3v&state=q8yT';
+  let count = 0;
+  const show = async (dialog: object) => {
+    await pushFollow(web, `push(view(root,[root],{dialogs:[${JSON.stringify({ id: `00000000-0000-4000-8000-${String(++count).padStart(12, '0')}`, ...dialog })}]}))`);
+    await webviewUntil(web, "!!document.querySelector('#dialogs .koa-question')");
+  };
+  const capture = async (name: string) => {
+    for (const appearance of ['light', 'dark'] as const) {
+      await setTheme(appearance);
+      await context.pageSnapshot(`${name}-${appearance}`, 'testKoaWebviewLogin()', '#dock', { top: 0, right: 0, bottom: 0, left: 0 });   // the scroll position behind it is not the subject
+    }
+  };
+  const height = () => web.locator('#dialogs').evaluate(node => node.getBoundingClientRect().height);
+  const field = web.locator('#dialogs input'), rows = web.locator('#dialogs .ko-row'), list = { method: 'search', title: 'Log in to a provider', options: providers };
+  const markedInView = () => web.locator('#dialogs .ko-list').evaluate(node => {
+    const box = node.getBoundingClientRect(), row = node.querySelector('[aria-selected=true]')?.getBoundingClientRect();
+    return !!row && row.top >= box.top - .5 && row.bottom <= box.bottom + .5;
+  });
+  await show(list);
+  equal(await rows.count(), providers.length);
+  await capture('list');
+  const full = await height();
+  near(await web.locator('#dialogs .ko-list').evaluate(node => node.getBoundingClientRect().height / (node.querySelector('.ko-row')?.getBoundingClientRect().height ?? 1)), 8, .1, 'The list shows eight rows');
+  for (let step = 0; step < 12; step++) await web.keyboard.press('ArrowDown');
+  equal(await markedInView(), true, 'The marked row stays in view');
+  await rows.nth(11).click();
+  equal(await field.evaluate(node => node === document.activeElement), true, 'A click on a row leaves the focus in the field');
+  await web.keyboard.type('openai');
+  equal(await rows.count(), 2);
+  near(await height(), full, .5, 'The dock keeps its height while the user types');
+  await capture('search');
+  await web.keyboard.type('4');
+  equal([await field.inputValue(), await rows.count()], ['openai4', 0]);
+  near(await height(), full, .5, 'The dock keeps its height without a match');
+  await show({ method: 'select', title: 'Select a snapshot', options: providers });
+  for (let step = 0; step < 12; step++) await web.keyboard.press('ArrowDown');
+  equal(await markedInView(), true, 'The marked row of a select stays in view');
+  await show({ method: 'select', title: 'Select authentication method for Anthropic:', options: ['Sign in with an account', 'Sign in with an API key'] });
+  await capture('method');
+  await show({ method: 'paste', title: 'Log in to Anthropic', url, message: 'Complete login in your browser, or paste the authorization code / redirect URL here:', placeholder: 'http://localhost:53692/callback' });
+  equal([await field.getAttribute('autocomplete'), await field.getAttribute('spellcheck')], ['off', 'false']);
+  await capture('paste');
+  await show({ method: 'secret', title: 'Enter OpenAI API key' });
+  await field.fill('sk-proj-example-of-a-key');
+  const attributes = ['type', 'autocomplete', 'spellcheck', 'autocorrect', 'autocapitalize'];
+  equal(await field.evaluate((node, names) => names.map(name => node.getAttribute(name)), attributes), ['password', 'one-time-code', 'false', 'off', 'off']);
+  await capture('key');
+  await show({ method: 'browser', title: 'Log in to GitHub Copilot', url: 'https://github.com/login/device', message: 'Open the page and enter this code.', code: '8F43-6FCF' });
+  await capture('device');
+  await show({ method: 'wait', title: 'Log in to Anthropic', message: 'Waiting for Anthropic…' });
+  await capture('wait');
+  await web.setViewportSize({ width: 400, height: 420 });
+  await show(list);
+  await capture('narrow-list');
+  await show({ method: 'paste', title: 'Log in to Anthropic', url, message: 'Complete login in your browser, or paste the authorization code / redirect URL here:', placeholder: 'http://localhost:53692/callback' });
+  await capture('narrow-paste');
+}
 async function testKoaWebviewWorkLine() {
   const web = await scrollPage('dots', 'WorkLine', '', false, "(()=>{const timer=window.setTimeout;window.setTimeout=(fn,...args)=>{if(/^clock[0-9]*$/.test(fn.name)){window.workClock=fn;return 0}return timer(fn,...args)}})();");
   await web.emulateMedia({ reducedMotion: 'reduce' });
@@ -5459,6 +5520,7 @@ const entries: Record<string, () => Promise<void>> = {
   "NarrowStates": () => koaWebview("testKoaWebviewNarrowStates", 448, 557, "transcript", false, ["narrow-stream"]),
   "ShellParts": () => shellParts(browser, context.root),
   "Dialogs": () => koaWebview("testKoaWebviewDialogs", 960, 557, "dialogs", true, ["dialog-select"]),
+  "Login": testKoaWebviewLogin,
   "Controls": () => koaWebview("testKoaWebviewControls", 960, 297, "controls", false, ["queue"]),
   "NarrowControls": () => koaWebview("testKoaWebviewNarrowControls", 448, 297, "controls", false, ["narrow-queue"]),
   "Exit": () => koaWebview("testKoaWebviewExit", 960, 557, "exit", false, ["times"]),

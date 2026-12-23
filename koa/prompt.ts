@@ -8,6 +8,17 @@ export function decodePrompt(source: string, attachments: readonly Attachment[])
 
 export const slashCommand = (text: string) => /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
 
+// The user can type a key after /login, which belongs in no store.
+export function storedText(text: string): string {
+  const [, name, args] = slashCommand(text) ?? [];
+  return args && (name === 'login' || name === 'logout') ? `/${name} ` : text;
+}
+// After other text a /login is no command, so its key would stay; before other text it would take that text along.
+export function joinTexts(texts: readonly (string | undefined)[]): string {
+  const filled = texts.filter(text => !!text), prompts = filled.filter(text => !/^log(in|out)$/.test(slashCommand(text ?? '')?.[1] ?? ''));
+  return (prompts.length ? prompts : filled.slice(-1)).join('\n\n');
+}
+
 export function bashCommand(text: string): { command: string; excludeFromContext: boolean; prefixLength: 1 | 2 } | undefined {
   if (!text.startsWith('!')) return;
   const prefixLength = text.startsWith('!!') ? 2 : 1;

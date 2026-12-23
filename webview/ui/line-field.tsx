@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from 'react';
-export function LineField(props: { value: string; state: 'rest' | 'error'; placeholder?: string; label: string; lines?: number; rest?: 'line' | 'none'; hint?: ReactNode; inputRef?: Ref<HTMLInputElement>; onKeyDown?(event: KeyboardEvent<HTMLInputElement>): void; onChange(value: string): void }): ReactNode {
+import { useLayoutEffect, useRef, type ChangeEvent, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+export function LineField(props: { value: string; state: 'rest' | 'error'; placeholder?: string; label: string; lines?: number; kind?: 'exact' | 'secret'; rest?: 'line' | 'none'; hint?: ReactNode; inputRef?: Ref<HTMLInputElement>; onKeyDown?(event: KeyboardEvent<HTMLInputElement>): void; onChange(value: string): void }): ReactNode {
   const area = useRef<HTMLTextAreaElement>(null);
   const metrics = useRef<HTMLSpanElement>(null);
   const resize = useRef<(() => void) | undefined>(undefined);
@@ -36,8 +36,13 @@ export function LineField(props: { value: string; state: 'rest' | 'error'; place
     return () => { resize.current = undefined; if (frame !== undefined) view.cancelAnimationFrame(frame); observer.disconnect(); };
   }, [multiline]);
   const shared = { className: 'ko-line-field', 'aria-label': props.label, 'aria-invalid': props.state === 'error', value: props.value, placeholder: props.placeholder };
-  if (props.lines === undefined && props.hint !== undefined) return <span className={`ko-line-field-row${props.rest === 'none' ? ' ko-line-field-bare' : ''}`} aria-invalid={props.state === 'error'}><input {...shared} className="ko-line-field ko-line-field-in" ref={props.inputRef} type="text" onKeyDown={props.onKeyDown} onChange={event => props.onChange(event.currentTarget.value)} /><span className="ko-line-field-hint" aria-hidden="true">{props.hint}</span></span>;
+  const input = {
+    ...shared, ref: props.inputRef, type: props.kind === 'secret' ? 'password' : 'text', onKeyDown: props.onKeyDown, onChange: (event: ChangeEvent<HTMLInputElement>) => props.onChange(event.currentTarget.value),
+    // For a password field browsers ignore "off" and offer to save the value.
+    ...(props.kind ? { autoComplete: props.kind === 'secret' ? 'one-time-code' : 'off', spellCheck: false, autoCorrect: 'off', autoCapitalize: 'off' } : {}),
+  };
+  if (props.lines === undefined && props.hint !== undefined) return <span className={`ko-line-field-row${props.rest === 'none' ? ' ko-line-field-bare' : ''}`} aria-invalid={props.state === 'error'}><input {...input} className="ko-line-field ko-line-field-in" /><span className="ko-line-field-hint" aria-hidden="true">{props.hint}</span></span>;
   return props.lines === undefined
-    ? <input {...shared} className={`ko-line-field${props.rest === 'none' ? ' ko-line-field-bare' : ''}`} ref={props.inputRef} type="text" onKeyDown={props.onKeyDown} onChange={event => props.onChange(event.currentTarget.value)} />
+    ? <input {...input} className={`ko-line-field${props.rest === 'none' ? ' ko-line-field-bare' : ''}`} />
     : <div className="ko-line-field-wrap"><textarea {...shared} ref={area} rows={1} style={{ '--ko-lines': props.lines } as CSSProperties} onChange={event => props.onChange(event.currentTarget.value)} /><span ref={metrics} className="ko-line-field-metrics" aria-hidden="true" /></div>;
 }

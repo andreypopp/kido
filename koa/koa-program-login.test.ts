@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
+import { copiedBuild, realFixture } from './koa-program-fixture.ts';
+import type { Dialog, NoticeData } from './koa-records.ts';
+import { allNotices, sessionWithTopic, waitNotice } from './testdata/row-assertions.ts';
+
+type App = Pick<Awaited<ReturnType<typeof realFixture>>, 'call' | 'until' | 'count' | 'records' | 'readRows'>;
+const text = ({ content }: NoticeData) => content.type === 'text' ? content.text : '';
+const send = async (app: App, text: string, body: object = {}) => {
+  const reply = await app.call('prompt', { text, mode: 'prompt', attachments: [], ...body });
+  assert.equal(reply.status, 200, await reply.clone().text());
+  return reply.json();
+};
+const HANDLED = { disposition: 'handled', action: { type: 'none' }, row: false };
+const asked = async (app: App, method: Dialog['method'], from = 0) => {
+  const state = await app.until(ofType('state', record => record.dialogs[0]?.method === method), from);
+  return state.dialogs[0];
+};
+const openai = async (app: App): Promise<number> => {
+  const { models }: { models: { provider: string }[] } = await (await app.call('models')).json();
+  return models.filter(({ provider }) => provider === 'openai').length;
+};
+
+test('/login with a key offers the models at once, /logout takes them away, and the key is only in auth.json', async t => {
+  const key = 'sk-program-secret-key', typed = 'sk-typed-by-mistake', bodies: string[] = [];
+  const app = await realFixture(t, { replies: [], setup: sessionWithTopic, panes: [selfPane()] });
+  assert.equal(await openai(app), 0);
+  const complete = async (text: string) => { const reply = await (await app.call('complete', { text, pos: text.length })).json(); return reply.options.map(({ label, source }: { label: string; source: string }) => [label, source]); };
+  assert.deepEqual(await complete('/login openai-'), [['openai-codex', 'builtin']]);
+  assert.deepEqual(await complete('/logout '), []);
+  assert.deepEqual(await complete(`/login openai @${typed}`), []);
+
+  assert.deepEqual(await send(app, `/login openai ${typed}`), HANDLED);
+  await waitNotice(app, row => text(row) === 'Give only the provider: /login openai. koa asks for the key in its own field.');
+  await send(app, `/login ${typed}`);
+  await waitNotice(app, row => text(row) === 'No such provider. /login shows the list.');
+
+  const keyField = async (from = 0) => {
+    const method = await asked(app, 'select', from);
+    assert.equal((await app.call('dialog', { id: method.id, type: 'value', value: 'Sign in with an API key' })).status, 200);
+    return asked(app, 'secret', from);
+  };
+  assert.deepEqual(await send(app, '/login'), HANDLED);
+  const list = await asked(app, 'search');
+  assert.ok(list.method === 'search' && list.options.includes('OpenAI · openai'));
+  assert.equal((await app.call('dialog', { id: list.id, type: 'value', value: typed })).status, 500, 'only an option is an answer');
+  assert.equal((await app.call('dialog', { id: list.id, type: 'value', value: 'OpenAI · openai' })).status, 200);
+  const field = await keyField();
+  assert.equal((await app.call('dialog', { id: field.id, type: 'confirmed', confirmed: true })).status, 500);
+  const answer = await app.call('dialog', { id: field.id, type: 'value', value: key });
+  bodies.push(await answer.text());
+  const saved = await waitNotice(app, row => /^Saved API key for OpenAI · \d+ models in \/model$/.test(text(row)));
+  const count = await openai(app);
+  assert.ok(count > 0 && text(saved).includes(`· ${count} models`));
+  assert.deepEqual(await complete('/logout '), []);
+  assert.deepEqual(await complete('/logout o'), [['openai', 'builtin']]);
+  await send(app, '/logout openai');
+  await waitNotice(app, row => text(row) === 'Removed the stored API key for OpenAI.');
+  assert.equal(await openai(app), 0);
+
+  // The same key again, so that auth.json has it while the search runs.
+  const from = app.count();
+  await send(app, '/login openai');
+  const again = await keyField(from);
+  await app.call('dialog', { id: again.id, type: 'value', value: key });
+  await pollUntil(async () => await openai(app) > 0, 5000, 'the second login');
+  bodies.push(await (await app.call('history', { topic: 'all' })).text(), JSON.stringify(app.records()), JSON.stringify(await allNotices(app)));
+  assert.equal(app.urls().length, 1);
+  const control = 'control-text-of-a-draft', { sessionId, sessionFile } = await app.until(ofType('state', record => record.life.type === 'ready'));
+  assert.ok(sessionFile);
+  assert.equal((await app.call('draftsSave', { sessionId, page: 'a page', revision: 1, drafts: { new: { draft: { text: control, selection: { anchor: 0, head: 0 }, attachments: [] } } } })).status, 200);
+  const holders = async (...wanted: string[]) => {
+    const files = (await readdir(app.dir, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name));
+    const found = await Promise.all(files.map(async file => { const bytes = await readFile(file); return wanted.some(text => bytes.includes(text)) ? [file] : []; }));
+    return found.flat();
+  };
+  assert.ok((await holders(control)).some(file => file.startsWith(sessionFile)), 'the search finds a text in the store of the session');
+  assert.deepEqual(await holders(key, typed), [join(app.agentDir, 'auth.json')]);
+  await send(app, '/quit');
+  await app.close;
+  assert.deepEqual(await holders(key, typed), [join(app.agentDir, 'auth.json')]);
+  for (const output of [...bodies, app.stdout(), app.stderr()]) for (const secret of [key, typed]) assert.ok(!output.includes(secret));
+});
+
+const ACME = `import { createServer } from 'node:http'; import { once } from 'node:events';
+export default pi => { pi.registerProvider('acme', { name: 'Acme', baseUrl: 'http://127.0.0.1:9', api: 'openai-completions',
+  models: [{ id: 'one', name: 'one', reasoning: false, input: ['text'], contextWindow: 1000, maxTokens: 100, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+  oauth: { name: 'Acme', refreshToken: async credentials => credentials, getApiKey: ({ access }) => access,
+    async login({ onAuth, onManualCodeInput }) {
+      const server = createServer((_request, response) => response.end()); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+      try { onAuth({ url: 'http://127.0.0.1:' + server.address().port + '/' }); return { access: await onManualCodeInput(), refresh: 'r', expires: Date.now() + 3600000 }; }
+      finally { server.closeAllConnections(); server.close(); }
+    } } }); };`;
+
+test('/new, /reload, /restart and Control-D end an open login with its callback server and without a notice', async t => {
+  const dir = await copiedBuild(t);
+  const app = await realFixture(t, { replies: [], setup: sessionWithTopic, program: join(dir, 'server.js'), env: { PATH: `${join(dir, '../../bin')}:${process.env.PATH}` }, extensions: { 'acme.ts': ACME } });
+  const login = async (at: App = app) => {
+    const from = at.count();
+    await send(at, '/login acme');
+    const dialog = await asked(at, 'paste', from);
+    assert.ok(dialog.method === 'paste');
+    assert.equal((await fetch(dialog.url)).status, 200);
+    await pollUntil(async () => existsSync(join(app.dir, 'urls')) && (await readFile(join(app.dir, 'urls'), 'utf8')).includes(dialog.url), 5000, 'the page in the browser');
+    return dialog.url;
+  };
+  const gone = (url: string) => pollUntil(() => fetch(url).then(() => false, () => true), 5000, 'the end of the callback server');
+  const first = await login(), from = app.count();
+  assert.equal((await app.call('sessionsNew')).status, 200);
+  const fresh = await app.until(ofType('state', record => record.life.type === 'ready' && !record.dialogs.length), from);
+  assert.deepEqual(fresh.statuses, {});
+  await gone(first);
+  const second = await login();
+  assert.deepEqual(await send(app, '/reload'), HANDLED, 'the reload does not wait for the login');
+  const next = await app.next();
+  await next.until(ofType('state', record => record.life.type === 'ready'));
+  await gone(second);
+  const third = await login(next);
+  assert.equal((await next.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);
+  const last = await app.next();
+  await last.until(ofType('state', record => record.life.type === 'ready' && !record.dialogs.length));
+  await gone(third);
+  const fourth = await login(last);
+  assert.equal((await fetch(`${last.base}@rpc/@stop`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-App-Build': 'any' } })).status, 204);
+  await app.close;
+  await gone(fourth);
+  for (const at of [app, next, last]) assert.ok(!JSON.stringify(at.records()).includes('Login'));
+  assert.equal(existsSync(join(app.agentDir, 'auth.json')) && (await readFile(join(app.agentDir, 'auth.json'), 'utf8')).includes('acme'), false);
+});

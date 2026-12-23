@@ -1,4 +1,5 @@
 import type { Attachment, DraftSave, DraftText } from './koa-records.ts';
+import { joinTexts } from './prompt.ts';
 import { parseTopicId } from './records.ts';
 
 // text.ts does not load in a page.
@@ -26,6 +27,6 @@ export function parseDraftText(value: unknown): DraftText | undefined {
 type Texts = { text: string; attachments: readonly Attachment[] };
 // Two pages wrote the draft. A text that begins with the other one is a later state of it.
 export function joinDrafts(first: Texts, second: Texts): { text: string; attachments: Attachment[] } {
-  const text = first.text.startsWith(second.text) ? first.text : second.text.startsWith(first.text) ? second.text : `${first.text}\n\n${second.text}`;
+  const text = first.text.startsWith(second.text) ? first.text : second.text.startsWith(first.text) ? second.text : joinTexts([first.text, second.text]);
   return { text, attachments: [...first.attachments, ...second.attachments.filter(file => !first.attachments.some(({ id }) => id === file.id))] };
 }

@@ -178,7 +178,8 @@ export async function complete(text: string, pos: number, options: { cwd: string
   } else if (typed) {
     result.from = pos - typed.prefix.length;
     const values = await options.args?.(typed.command, typed.prefix) ?? [];
-    result.options = values.map(({ value, label, description }) => ({ label, detail: description, insert: value, kind: "command", source: "extension", matched: fuzzyMatch(typed.prefix, label).positions }));
+    const source = values.length ? (await options.commands()).find(({ name }) => name === typed.command)?.source ?? "extension" : "extension";
+    result.options = values.map(({ value, label, description }) => ({ label, detail: description, insert: value, kind: "command", source, matched: fuzzyMatch(typed.prefix, label).positions }));
   }
   return options.signal.aborted ? { ...result, options: [] } : result;
 }

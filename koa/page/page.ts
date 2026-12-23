@@ -23,7 +23,7 @@ import { calls } from '../koa-calls.ts';
 
 import { sessionOf } from '../koa-records.ts';
 import { events, feed } from '../koa-events.ts';
-import { bashCommand } from '../prompt.ts';
+import { bashCommand, joinTexts, storedText } from '../prompt.ts';
 import { displayPath } from '../path-token.ts';
 import { sourceKey } from '../row-wire.ts';
 import { createJobPage } from './job.ts';
@@ -110,13 +110,14 @@ const draftStore = createDraftStore({
   get(place, name) {
     const draft = drafts.get(shelfKey(place, name));
     if (!draft) return;
-    const { text, selection, resend, editor } = draft;
-    return { text, selection, ...(resend && { resend }), ...(editor && { editor }), attachments: attachmentFiles(draft.attachments) };
+    const { selection, resend, editor } = draft, text = storedText(draft.text), end = { anchor: text.length, head: text.length };
+    return { text, selection: text === draft.text ? selection : end, ...(resend && { resend }), ...(editor && { editor: { ...editor, text: storedText(editor.text) } }), attachments: attachmentFiles(draft.attachments) };
   },
   put(place, name, value) {
     const key = shelfKey(place, name);
     if (!decodeDraftKey(key)) return;
-    const record = draftRecord(key), { text, selection, resend, editor } = value ?? { text: '', selection: { anchor: 0, head: 0 } };
+    const record = draftRecord(key), given: DraftText = value ?? { text: '', selection: { anchor: 0, head: 0 } }, { resend, editor } = given;
+    const { text, selection } = given.text === storedText(record.text) ? record : given;   // koa has the text without its argument
     if (record.text !== text) record.revision++;
     Object.assign(record, { text, selection, resend, editor });
     draft.replace(value?.attachments ?? [], record.attachments);
@@ -599,7 +600,7 @@ function restoreKey(view: string, topic: TopicId | undefined, sessionId = state.
   return draftKey(topic === undefined ? { type: 'agent', view } : resolved ? { type: 'topic', topic: resolved } : { type: 'new' }, view, sessionId);
 }
 function restoreQueued(entries: Pick<QueuedPrompt, 'text' | 'attachments'>[], key = draftKey(inputTarget())) {
-  const visible = !sessionSearching && key === draftKey(inputTarget()), text = [visible ? activeBinding().editor.text() : draftText(key), ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n');
+  const visible = !sessionSearching && key === draftKey(inputTarget()), text = joinTexts([visible ? activeBinding().editor.text() : draftText(key), ...entries.map(entry => entry.text)]);
   if (visible) activeBinding().editor.setText(text); else writeDraft(key, text);
   draft.restore(entries.flatMap(entry => entry.attachments), key);
   if (visible) { refreshComposer(); activeBinding().editor.focus(); }
@@ -803,7 +804,7 @@ function moveDraft(source: string, target: string) {
   if (!from) return;
   const to = draftRecord(target), before = to.text, { text: moved, resend } = from;
   const text = joinDrafts({ text: before, attachments: [] }, { text: moved, attachments: [] }).text;
-  if (from.editor) to.editor = { ...from.editor, start: from.editor.start + text.length - moved.length, combined: from.editor.combined || !!before };
+  if (from.editor) to.editor = { ...from.editor, start: text.endsWith(moved) ? from.editor.start + text.length - moved.length : text.length, combined: from.editor.combined || !!before };
   else if (to.editor && moved) to.editor.combined = true;
   if (!before && moved) writeDraft(target, text, from.selection); else writeDraft(target, text);
   if (!before && resend) to.resend = resend;
@@ -1020,12 +1021,12 @@ function takeEditor() {
     if (result.attachments) restoreQueued([{ text: result.text, attachments: result.attachments }], key);
     else {
       let text = result.text;
-      if (!external && !visible) text = [draftText(key), text].filter(Boolean).join('\n\n');
+      if (!external && !visible) text = joinTexts([draftText(key), text]);
       if (external?.combined) {
         const existing = (visible ? activeBinding().editor.text() : draftText(key)) ?? '';
         const end = external.start + external.text.length;
-        text = existing.slice(external.start, end) === external.text ? existing.slice(0, external.start) + text + existing.slice(end)
-          : [existing, text].filter(Boolean).join('\n\n');
+        text = existing.slice(external.start, end) === external.text ? joinTexts([existing.slice(0, external.start).replace(/\n\n$/, ''), text, existing.slice(end).replace(/^\n\n/, '')])
+          : joinTexts([existing, text]);
       }
       if (visible) activeBinding().editor.setText(text); else writeDraft(key, text);
     }
@@ -1757,7 +1758,8 @@ async function openEditor() {
   if (state.edit) { if (state.edit.pane) window.ko?.focus?.(state.edit.pane); return; }
   editorOpening = true; refreshComposer();
   const origin = state.view.id, binding = sessionOf(state), owner = pendingSubmissions();
-  const prior = editedDraft()?.[1].editor, text = activeBinding().editor.text(), key = draftKey(inputTarget());
+  const prior = editedDraft()?.[1].editor, text = storedText(activeBinding().editor.text()), key = draftKey(inputTarget());
+  if (activeBinding().editor.text() !== text) activeBinding().editor.setText(text);
   const target = prior ?? { opener: crypto.randomUUID(), start: 0, text, combined: false };
   if (!prior) { draftRecord(key).editor = target; draftChanged(key); }
   try {

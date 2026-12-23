@@ -8,6 +8,7 @@ import { transcript } from "./koa-transcript.ts";
 import { appendBashOutput, attachmentsOf } from "./koa-item.ts";
 import { attachments } from "./koa-attach.ts";
 import type { Dialogs, Edit, IndexChange, Input, Session, SessionEvent, Store, StoredEntry, Usage } from './koa-contract.ts';
+import type { LoginDialogs } from './koa-login.ts';
 import { later } from "./koa-timer.ts";
 import { cleanLine, errorText, replaceControlCharacters, utf8Prefix, contentText } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
@@ -563,6 +564,18 @@ export function createView(options: ViewOptions) {
     setStatus: (key, value) => { if (scope.aborted) return; if (!value) delete state.statuses[key]; else state.statuses[key] = value; publish(); },
     setEditorText: value => { if (scope.aborted) return; state.editor = { id: randomUUID(), text: value }; publish(); },
   });
+  // Not in Dialogs, which a plugin gets as its ctx.ui.
+  const loginApi = (scope: AbortSignal): LoginDialogs => {
+    const { select, input, notify, setStatus } = dialogApi(scope);
+    return {
+      select, input, notify, setStatus,
+      search: (title, options, opts) => dialog(scope, id => ({ id, title, method: "search", options }), opts, text),
+      secret: (title, placeholder, opts) => dialog(scope, id => ({ id, title, method: "secret", placeholder }), opts, text),
+      browser: (title, page, opts) => dialog(scope, id => ({ id, title, method: "browser", ...page }), opts, () => undefined),
+      wait: (title, message, opts) => dialog(scope, id => ({ id, title, method: "wait", message }), opts, () => undefined),
+      paste: (title, page, opts) => dialog(scope, id => ({ id, title, method: "paste", ...page }), opts, text),
+    };
+  };
   const setModel = async (model: Parameters<Session["setModel"]>[0]) => {
     const owner = bound;
     if (!isBound(owner)) throw Error('the agent is not started');
@@ -578,6 +591,7 @@ export function createView(options: ViewOptions) {
   };
   const hooks = {
     get ui() { return dialogApi(sessionStop.signal); },
+    get login() { return loginApi(sessionStop.signal); },
     notify,
     shutdown: () => options.shutdown(),
   };

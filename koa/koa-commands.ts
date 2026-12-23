@@ -3,7 +3,7 @@ import type { Sdk } from './koa-sdk.ts';
 import type { CompletionCommand, CommandAction, CommandResult } from './koa-records.ts';
 import { slashCommand } from './prompt.ts';
 
-const SUPPORTED = ['model', 'thinking', 'compact', 'session', 'copy', 'name', 'resume', 'new', 'quit', 'reload', 'restart'] as const;
+const SUPPORTED = ['model', 'thinking', 'compact', 'session', 'copy', 'name', 'resume', 'new', 'quit', 'reload', 'restart', 'login', 'logout'] as const;
 type Action = typeof SUPPORTED[number] | 'refuse';
 type Builtin = CompletionCommand & { action: Action };
 type Model = NonNullable<Session['model']>;
@@ -31,6 +31,7 @@ export async function dispatchCommand(input: NonNullable<ReturnType<typeof parse
   compact(instructions?: string): void;
   thinking(level: string): Promise<void>;
   setModel(model: Model): Promise<void>;
+  login(command: 'login' | 'logout', args: string): void;
 }): Promise<CommandAction | { type: 'restart' }> {
   const { command, args } = input;
   switch (command.action) {
@@ -59,6 +60,7 @@ export async function dispatchCommand(input: NonNullable<ReturnType<typeof parse
     case 'quit': return { type: 'quit' };
     case 'reload': return { type: 'reload' };
     case 'restart': return { type: 'restart' };
+    case 'login': case 'logout': host.login(command.action, args); break;
   }
   return { type: 'none' };
 }

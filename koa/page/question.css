@@ -3,8 +3,12 @@
 .koa-question-head>:first-child{flex:1;min-width:0}
 .koa-question-time,.koa-key{font:var(--fs-small)/var(--lh-ui) var(--code);color:var(--faint-text);font-weight:400;white-space:nowrap}
 .koa-question-detail{color:var(--secondary);margin-bottom:var(--s-3)}
-.koa-question .ko-list{margin-inline:calc(-1 * var(--side))}
-.koa-question .ko-row{padding-inline:var(--side)}
+.koa-question .ko-list{max-height:calc(8 * var(--h-row));margin-inline:calc(-1 * var(--side));overflow-y:auto}
+.koa-question-options .ko-row-group{padding-inline:0}
+.koa-question .ko-line-field+.koa-question-options{margin-top:var(--s-3)}
+.koa-question .ko-row{flex:none;padding-inline:var(--side)}
+.koa-question-link{display:block;overflow:hidden;color:var(--accent);text-overflow:ellipsis;white-space:nowrap}
+.koa-question-code{margin-block:var(--s-3);font:600 var(--fs-title)/var(--lh-ui) var(--code);letter-spacing:.1em;user-select:text}
 .koa-question-actions{display:flex;justify-content:flex-start;gap:var(--s-5);margin-top:var(--s-3)}
 .koa-question-queued{color:var(--faint-text);font:var(--fs-small)/var(--lh-ui) var(--code)}
 

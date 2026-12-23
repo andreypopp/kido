@@ -21,6 +21,7 @@ Start at these owners rather than duplicating their contracts:
   `koa/koa-bridge.ts`, `koa/koa-mcp.ts`: the pi packages, the prompt's
   files and trust, the user's extensions, the signals of a provider, and
   the MCP servers.
+- `koa/koa-login.ts`: `/login` and `/logout` on pi's model runtime.
 - `koa/koa-extensions-*.ts`: the parts of the user's extensions for one
   agent. `context` has the session, the entries and the `ctx` of a
   plugin; `events`, `tools`, `commands`, `compaction` and `requests`

@@ -35,6 +35,7 @@ import { createHostEnv, openEnv, runtimePrompt, shellRun } from "./koa-env.ts";
 import { attachRun, runDir, startRun } from "./koa-job-run.ts";
 import { loadPlugins } from "./koa-extensions.ts";
 import { loadMcp } from "./koa-mcp.ts";
+import { createLogins } from "./koa-login.ts";
 import { resolveTrust } from "./koa-context.ts";
 import { createGenerations } from "./koa-generation.ts";
 import { newProblems, reloadId, writeSkill } from "./koa-reload.ts";
@@ -47,7 +48,7 @@ import schema from "./openapi.json" with { type: "json" };
 import { attachments } from "./koa-attach.ts";
 import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts';
 
-import { bashCommand, slashCommand } from "./prompt.ts";
+import { bashCommand, slashCommand, storedText } from "./prompt.ts";
 import { koaEditor, openPathEditor, stepFileAt } from "./koa-editor.ts";
 import { displayPath, wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
@@ -66,9 +67,13 @@ import { ATTACHMENT_LIMITS, type PageRecord, type State, type StateDraft, type T
 
 function dialogBody(answer: Parameters<Api['dialog']>[0], dialog: Dialog): DialogAnswer {
   if (answer.type === "cancelled") return answer;
-  if (dialog.method === "confirm" || dialog.method === "close") {
-    if (answer.type === "confirmed" && typeof answer.confirmed === "boolean") return answer;
-  } else if (answer.type === "value" && typeof answer.value === "string" && (dialog.method !== "select" || dialog.options.includes(answer.value))) return answer;
+  switch (dialog.method) {
+    case "confirm": case "close": if (answer.type === "confirmed" && typeof answer.confirmed === "boolean") return answer; break;
+    case "select": case "search": if (answer.type === "value" && dialog.options.includes(answer.value)) return answer; break;
+    case "input": case "editor": case "secret": case "paste": if (answer.type === "value" && typeof answer.value === "string") return answer; break;
+    case "browser": case "wait": break;
+    default: { const unexpected: never = dialog; throw new Error(unexpected); }
+  }
   throw new Error("A valid dialog answer is required");
 }
 
@@ -196,7 +201,11 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       openSession,
       openEnv, createHostEnv, shellRun, runtimePrompt, startRun, attachRun, runDir,
     };
-    return { kit, agentDir, sessionDirectory, ...commandCatalog(library.slashCommands) };
+    const logins = createLogins({
+      runtime: () => library.modelRuntime(), openUrl: async url => (await library.mcp()).openBrowser(url), offline: () => library.offline(),
+      deviceId: () => library.settings({ agentDir, cwd, trusted: false }).getOrCreateDeviceId(),
+    });
+    return { kit, agentDir, sessionDirectory, logins, ...commandCatalog(library.slashCommands) };
   };
   let pendingLibrary: ReturnType<typeof loadLibrary> | undefined;
   let loaded: Awaited<ReturnType<typeof loadLibrary>> & { tree: Tree; fd: string | undefined } | undefined;
@@ -531,12 +540,13 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       }
       const current: Moving = moving = { cut: kind === 'restart', cancel: new AbortController() };
       try {
-        const { tree, kit, agentDir } = active(), signal = AbortSignal.any([lifetime.signal, current.cancel.signal]), place = rootView.state;
+        const { tree, kit, agentDir, logins } = active(), signal = AbortSignal.any([lifetime.signal, current.cancel.signal]), place = rootView.state;
         if (!existsSync(place.cwd)) throw Error(missingDirectory(place.cwd, place.sessionFile));
         const id = kind === 'restart' ? randomUUID() : await reloadId({ library: kit.library, agentDir, cwd, env, current: ctx.generation.id });
         const problems = newProblems(await generations.start(id), tree.problems());
         if (stopping()) return;
         if (problems.length) { tell([`/${kind}: the new koa cannot start`, ...problems.map(({ path, message }) => `${path}: ${message}`)].join('\n'), 'error'); return; }
+        logins.end();
         const open = current.cut ? [] : tree.dialogs();
         if (open.length) tell(`the reload waits for a dialog or an editor of ${open.join(', ')} · /reload cancels it, /restart does it now`, 'info');
         begins();
@@ -809,8 +819,11 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         const v = agent.view;
         const bang = bashCommand(query.text), owner = agent.session, ownerSession = v.state.sessionId;
         const signal = AbortSignal.any([requestSignal, lifetime.signal, v.sessionStop, ...(bang ? [AbortSignal.timeout(2000)] : [])]);
-        const { fd, catalog, completion } = active();
-        const result = bang ? await shellComplete(query.text, query.pos, await (agent.extension?.completionContext(signal) ?? Promise.resolve({ type: 'unavailable' as const })), facts.ko ?? 'ko', env, signal, bang) : await complete(query.text, query.pos, { cwd: v.state.cwd, fd, env, signal, agents: async token => {
+        const { fd, catalog, completion, logins } = active(), builtin = parseCommand(query.text, catalog)?.command.action;
+        const login = builtin === 'login' || builtin === 'logout' ? builtin : undefined;
+        const result = bang ? await shellComplete(query.text, query.pos, await (agent.extension?.completionContext(signal) ?? Promise.resolve({ type: 'unavailable' as const })), facts.ko ?? 'ko', env, signal, bang) : await complete(query.text, query.pos, { cwd: v.state.cwd, env, signal,
+          fd: login ? undefined : fd,   // a key after /login must not reach the arguments of a process
+          agents: async token => {
           const rows = (await agent.extension?.scope(0))?.rows ?? [];
           return agentCompletionItems(rows, rows, token);
         }, commands: async () => {
@@ -820,7 +833,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
             ...agent.session?.prompts.map(({ name, description }) => ({ name, description, source: 'prompt' as const })) ?? [],
             ...agent.session?.skills.map(({ name, description }) => ({ name: `skill:${name}`, description, source: 'skill' as const })) ?? [],
           ].filter(value => !catalog.some(builtin => builtin.name === value.name))];
-        }, args: async (command, prefix) => catalog.some(builtin => builtin.name === command) ? [] : await agent.commands.find(({ name }) => name === command)?.complete?.(prefix) ?? [] });
+        }, args: async (command, prefix) => login ? logins.complete(login, prefix) : catalog.some(builtin => builtin.name === command) ? [] : await agent.commands.find(({ name }) => name === command)?.complete?.(prefix) ?? [] });
         if (signal.aborted || owner !== agent.session || ownerSession !== v.state.sessionId || !valid()) throw refuse('the session changed', { kind: 'stale' });
         return result;
       },
@@ -886,6 +899,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
               await owner.setThinking(parsed); row = true; v.announce(topic, prompt.sendId);
             },
             setModel: async model => { await v.setModel(model); row = true; v.announce(topic, prompt.sendId); },
+            login: (command, args) => v.background(active().logins.run(command, args, { ...v.hooks.login, notify: (text, level) => v.feed.notify(text, level ?? 'info', topic) }, AbortSignal.any([v.sessionStop, lifetime.signal]))),
             compact: instructions => {
               if (v.compaction || v.compactRequest && !v.compactRequest.ended) return;
               row = true;
@@ -988,7 +1002,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           const editor = koaEditor({
             facts,
             agentDir: active().agentDir, cwd: () => agent.view.state.cwd, session: () => agent.view.state.sessionId, name: () => agent.view.state.name,
-            replace: text => { agent.view.state.editor = { id: randomUUID(), text, opener }; agent.view.publish(); },
+            replace: text => { agent.view.state.editor = { id: randomUUID(), text: storedText(text), opener }; agent.view.publish(); },
             notify: (text, level) => agent.view.feed.notify(text, level),
             changed: () => { if (edit?.editor === editor && !editor.busy()) edit = undefined; agent.view.publish(); },
           });

@@ -98,6 +98,7 @@ export const fixtures: { name: string; captures: Record<string, Policy> }[] = [
   {"name": "NarrowStates", "captures": {"narrow-stream": "both", "narrow-details": "light"}},
   {"name": "ShellParts", "captures": {}},
   {"name": "Dialogs", "captures": {"dialog-select":"both","dialog-editor":"both","dialog-input":"both","dialog-confirm":"both","narrow-dialog-select":"both","narrow-dialog-editor":"both","narrow-dialog-input":"both","narrow-dialog-confirm":"both"}},
+  { name: 'Login', captures: Object.fromEntries(['list', 'search', 'method', 'paste', 'key', 'device', 'wait', 'narrow-list', 'narrow-paste'].flatMap(name => [[`${name}-light`, 'light'], [`${name}-dark`, 'dark']])) },
   {"name": "Controls", "captures": {"queue": "both", "picker-model": "both", "picker-thinking": "both", "toast-info": "light", "toast-warn": "light", "toast-error": "light"}},
   {"name": "NarrowControls", "captures": {"narrow-queue": "both", "narrow-picker-model": "both", "narrow-toast-warn": "geometry"}},
   {"name": "Exit", "captures": {"times": "light"}},

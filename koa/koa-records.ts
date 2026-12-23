@@ -156,7 +156,12 @@ export type Dialog = { id: string; title: string; expires?: number } & (
   { method: "confirm"; message: string; timeout?: number } |
   { method: "close"; message: string } |
   { method: "input"; placeholder?: string; timeout?: number } |
-  { method: "editor"; prefill?: string }
+  { method: "editor"; prefill?: string } |
+  { method: "search"; options: string[] } |
+  { method: "secret"; placeholder?: string } |
+  { method: "browser"; url: string; message?: string; code?: string } |
+  { method: "paste"; url: string; message: string; placeholder?: string } |
+  { method: "wait"; message: string }
 );
 export type BashResult = { output: Text; exit?: number; cancelled: boolean; truncated: boolean; fullOutputPath?: string };
 export type Bash = { sendId?: string; topic?: TopicId; id: string; command: string; excludeFromContext: boolean; started: number } & ({ phase: 'running' | 'cancelling'; output: Text } | { phase: 'completed'; ended: number; result: BashResult });

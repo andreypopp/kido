@@ -616,7 +616,9 @@ it. The app layer has the mechanism of the two hosts
    working.
 2. **Wait** while a dialog or the external editor is open, with no
    limit: only the user can answer. The agents work in this time. A
-   notice names what the reload waits for.
+   notice names what the reload waits for. An open login ends here
+   instead: the user can start it again, and its flow cannot move to
+   another process.
 3. **Drain.** Each agent stops before its next model request or tool
    call, also an agent that opens now. A running answer and a tool that
    cannot run again finish. A command of `bash` and a job do not hold
@@ -2622,6 +2624,53 @@ request; `WebviewPaneTests` pins that in Kido's web view. The text is
 the newest counted assistant message of the feed that the command's
 topic shows: in a root, the topic's newest post. The result
 is a page-local notice, not a transcript entry.
+
+**`/login` and `/logout`** (`koa/koa-login.ts`). pi's model runtime has
+the login flows and stores the credential in `auth.json`; koa only
+shows what a flow asks and tells. The runtime is one for the host, so
+the models of a new login are in `/model` for each session at once, and
+both commands work in each agent's view. For a provider with a browser
+login and an API key, the user chooses.
+
+- **Who is in the list.** `/login` lists the providers whose flow can
+  help. pi makes an API key login also for a provider that an extension
+  registers with its own literal key (`source` is `fallback`), such as
+  pi-claude-bridge. koa leaves that login out, and `/login NAME` says
+  that the provider brings its own login. `/logout` lists the stored
+  credentials, and after the removal it names an environment variable,
+  a `models.json` or an extension that still configures the provider.
+- **Where the browser opens.** koa opens the page on its own host, which
+  is right for a local pane. The dialog always has the link too, because
+  the page can be on another machine than koa, and Kido.app opens only a
+  link that the user clicks. There the redirect cannot reach koa's
+  callback server, so the user pastes the address of the browser. A
+  device code opens nothing by itself: the user must read the code
+  first.
+- **The dialogs.** `search`, `secret`, `browser`, `paste` and `wait` are
+  cases of `Dialog` (`koa/koa-records.ts`). Only the login gets them
+  (`hooks.login` in `koa/koa-view.ts`), not an extension. A browser login
+  always has one open dialog, so the user can cancel it also while the
+  provider does not answer.
+- **The end.** A cancel, the end of the session or of koa, and an
+  accepted `/reload` end the login through one signal. It closes the
+  dialogs and pi's callback server and stores nothing. A provider has
+  one open login or logout in the host, because pi would let a second
+  one wait without a word.
+
+**A key goes from its field to pi in one request and nowhere else,** and
+the same holds for a pasted address. The record of the dialog has no
+value, so no client and no reload of the page gets it, and koa removes
+the answer from an error text of a provider. A user can also type a key
+after `/login`. koa does not use it, and no notice repeats an argument
+that names no provider. The page stores a draft of such a command
+without its argument (`storedText` in `koa/prompt.ts`), because a draft
+is saved before Enter, and Control-G gives the editor the same short
+text. When koa joins two drafts, it leaves such a command out: after
+other text it would no longer be a command, and the draft would keep the
+key. A key that the user types before the command, or after a misspelled
+one, is text like any other and is saved. Completion of the argument
+starts no file search, because the text would be in the arguments of a
+process.
 
 A prompt goes to `Session.submit` with the mode of its key. A command
 of an extension runs at once, also while the session works. The stop

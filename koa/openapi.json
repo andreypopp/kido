@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "page",
-    "version": "269b1f97b0e108e38a8517c40e903ab67dccde0f1d6ae671e78d87e54b8b6b69"
+    "version": "45ff1064496b78ce2a84debef6fee7f52ae5e3cd733d0423ee81c33e3a373755"
   },
   "paths": {
     "/@rpc/koa-api/attach": {
@@ -3569,6 +3569,151 @@
               "id",
               "title",
               "method"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "expires": {
+                "type": "number"
+              },
+              "method": {
+                "const": "search"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "method",
+              "options"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "expires": {
+                "type": "number"
+              },
+              "method": {
+                "const": "secret"
+              },
+              "placeholder": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "method"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "expires": {
+                "type": "number"
+              },
+              "method": {
+                "const": "browser"
+              },
+              "url": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "method",
+              "url"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "expires": {
+                "type": "number"
+              },
+              "method": {
+                "const": "paste"
+              },
+              "url": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "placeholder": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "method",
+              "url",
+              "message"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "expires": {
+                "type": "number"
+              },
+              "method": {
+                "const": "wait"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "method",
+              "message"
             ]
           }
         ]

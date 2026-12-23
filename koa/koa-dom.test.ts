@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { FOLD, markdown, markdownPlain } from "./page/markdown.ts";
 import { markdownLine } from "./markdown-line.ts";
-import { bashCommand, slashCommand } from "./prompt.ts";
+import { bashCommand, joinTexts, slashCommand, storedText } from "./prompt.ts";
 import { answer, current } from "./page/answers.ts";
 import { feedbackFixture, settle, shellReply } from "./testdata/completion-fixture.ts";
 import { displayPath, pathToken } from './path-token.ts';
@@ -1188,7 +1188,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown, _slot: unknown, _inbox: unknown, order: ReturnType<typeof createTopicOrder>) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, focusList() { if (!Reflect.get(context.window, 'topicsShown')) return false; const list = document.getElementById('test-topic-list'); document.getElementById('topics').append(list); list.setAttribute('role', 'listbox'); list.focus(); return true; }, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) { order.setArchiveOpen(true); model.rows = order.rows(model.rows, undefined, undefined, undefined, model.now instanceof Date ? model.now : undefined).shown.map(({ row }) => row); topicOrder = ['all', ...order.ids()]; } Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { A, B, canArchive, dateAttributes, dateLabel, localDay, createTopicOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, slashCommand, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, toolArgs, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (path?: string): Promise<unknown> => path === '/history' ? { entries: [] } : {} };
+  const context = { A, B, canArchive, dateAttributes, dateLabel, localDay, createTopicOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, joinTexts, slashCommand, storedText, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, toolArgs, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (path?: string): Promise<unknown> => path === '/history' ? { entries: [] } : {} };
   Object.assign(context.window.ko, { initialRecord });
 
   const upload = { add: async (_file: File, _signal: AbortSignal): Promise<Attachment> => { throw Error('Unexpected upload'); }, remove: async (_id: string): Promise<void> => {} };
@@ -3584,6 +3584,196 @@ test('questions project method, detail, expiry and queued requests and send scop
   assert.deepEqual(question.queued, {count:1,next:'Next'});
   assert.equal(await evaluate("window.questionActions.answer('q',{type:'value',value:'typed'})"), true);
   assert.deepEqual(requests, [['/dialog',{sessionId:'s',id:'q',type:'value',value:'typed'}]]);
+});
+
+test('the question of a login gets its page, and no other text than its own', async () => {
+  const app = await page(), evaluate = app.repl();
+  const shown = (dialog: object) => { Object.assign(app.context, { dialog }); evaluate("state={...state,sessionId:'s',dialogs:[{id:'q',title:'Log in to Fake',...dialog}]};dialogs()"); return JSON.parse(String(evaluate('JSON.stringify(window.questionShown)'))); };
+  const common = { id: 'q', title: 'Log in to Fake', whilePending: 'locked' };
+  assert.deepEqual(shown({ method: 'secret', placeholder: 'sk-…' }), { ...common, method: 'secret', placeholder: 'sk-…' });
+  assert.deepEqual(shown({ method: 'search', options: ['A · a'] }), { ...common, method: 'search', options: ['A · a'] });
+  for (const dialog of [{ method: 'browser', url: 'https://a.test/', message: 'Finish there', code: 'AB-12' }, { method: 'paste', url: 'https://a.test/', message: 'Paste the code' }, { method: 'wait', message: 'Waiting for Fake…' }]) assert.deepEqual(shown(dialog), { ...common, ...dialog, detail: dialog.message });
+});
+
+type Element = { type: unknown; props: Record<string, unknown> };
+const isElement = (value: unknown): value is Element => typeof value === 'object' && value !== null && 'type' in value && 'props' in value;
+// The component with hooks of its own, because Node has no DOM.
+async function questions() {
+  const root = fileURLToPath(new URL('.', import.meta.url));
+  const compiled = await build({
+    stdin: { contents: "import {mountQuestion} from './page/question.tsx';globalThis.mountQuestion=mountQuestion;", resolveDir: root },
+    bundle: true, write: false, platform: 'node', format: 'iife', jsx: 'automatic',
+    plugins: [{ name: 'hooks', setup(builder) {
+      builder.onResolve({ filter: /^react(-dom)?(\/.*)?$/ }, ({ path }) => ({ path, namespace: 'hooks' }));
+      builder.onLoad({ filter: /.*/, namespace: 'hooks' }, () => ({ contents: `
+        const cells=globalThis.cells??={at:0,list:[]},cell=make=>cells.list[cells.at++]??=make();
+        exports.useState=first=>{const own=cell(()=>({value:typeof first==='function'?first():first}));return[own.value,next=>{own.value=typeof next==='function'?next(own.value):next}]};
+        exports.useRef=value=>cell(()=>({current:value}));exports.useId=()=>'id';exports.useEffect=exports.useLayoutEffect=()=>{};
+        exports.flushSync=run=>run();exports.createRoot=()=>({render(tree){globalThis.shown=tree}});
+        exports.Fragment='fragment';exports.jsx=exports.jsxs=(type,props)=>({type,props});` }));
+    } }],
+  });
+  const answers: unknown[] = [], copies: string[] = [], selected: unknown[] = [];
+  class Button {}
+  class Anchor {}
+  const context: Record<string, unknown> & { shown?: { type(props: unknown): Element; props: unknown } } = { HTMLButtonElement: Button, HTMLAnchorElement: Anchor, window: { getSelection: () => ({ selectAllChildren(node: unknown) { selected.push(node); } }) }, navigator: { clipboard: { writeText: async (text: string) => { copies.push(text); } } } };
+  runInNewContext(compiled.outputFiles[0].text, context);
+  const show = context.mountQuestion;
+  assert.ok(typeof show === 'function');
+  const open = (question: object) => {
+    context.cells = Object.assign(context.cells ?? {}, { at: 0, list: [] });
+    answers.length = 0;
+    show(null, { answer: async (_id: string, value: object) => { answers.push({ ...value }); return true; } })({ id: 'q', title: 'Title', whilePending: 'locked', ...question });
+    const tree = (): Element[] => {
+      Object.assign(context.cells ?? {}, { at: 0 });
+      const walk = (node: unknown): Element[] => Array.isArray(node) ? node.flatMap(walk) : isElement(node) ? [node, ...walk(node.props.children)] : [];
+      assert.ok(context.shown);
+      return walk(context.shown.type(context.shown.props));
+    };
+    const call = (element: Element | undefined, name: string, value?: unknown) => { const run = element?.props[name]; assert.ok(typeof run === 'function', name); run(value); };
+    const field = () => tree().find(({ props }) => 'state' in props && 'onChange' in props), main = () => tree().find(({ props }) => props.kind === 'main'), list = () => tree().find(({ props }) => 'rows' in props);
+    return {
+      tree, field, main, type: (text: string) => { call(field(), 'onChange', text); }, press: () => { call(main(), 'onClick'); },
+      rows: () => { const rows: unknown = list()?.props.rows; assert.ok(Array.isArray(rows)); return rows.map(({ text }) => text); }, marked: () => list()?.props.marked,
+      key(key: string, target: object = {}) {
+        let taken = false;
+        call(tree()[0], 'onKeyDownCapture', { key, target, nativeEvent: {}, preventDefault() { taken = true; }, stopPropagation() {} });
+        return taken;
+      },
+    };
+  };
+  return { open, answers, copies, selected, context, Anchor };
+}
+
+test('the provider list filters by name and id, keeps digits in its field and answers with the marked row', async () => {
+  const { open, answers } = await questions(), options = ['Anthropic · anthropic ✓', 'OpenAI · openai', 'ChatGPT · openai-codex', 'Z.AI 4 · zai'];
+  const list = open({ method: 'search', options });
+  assert.deepEqual([list.rows(), list.field()?.props.value], [options, '']);
+  assert.equal(list.key('ArrowDown'), true); assert.equal(list.marked(), 1);
+  list.type('CHATgpt'); assert.deepEqual([list.rows(), list.marked()], [['ChatGPT · openai-codex'], 0]);
+  list.type('openai'); assert.deepEqual(list.rows(), options.slice(1, 3));
+  for (const key of ['4', 'Home', 'End', 'ArrowLeft', 'a']) assert.equal(list.key(key), false, `${key} stays in the field`);
+  assert.equal(list.key('ArrowDown'), true); assert.equal(list.marked(), 1);
+  list.type('sk-pasted-by-mistake');
+  assert.deepEqual([list.rows(), list.main()?.props.disabled], [[], true]);
+  assert.ok(list.tree().some(({ props }) => props.children === 'no matches'));
+  list.key('Enter'); list.press();
+  assert.deepEqual(answers, []);
+  list.type('openai'); list.key('ArrowDown'); list.key('Enter');
+  assert.deepEqual(answers, [{ type: 'value', value: 'ChatGPT · openai-codex' }]);
+  const escaped = open({ method: 'search', options });
+  escaped.type('sk-pasted-by-mistake'); escaped.key('Escape');
+  assert.deepEqual(answers, [{ type: 'cancelled' }]);
+  const select = open({ method: 'select', options });
+  assert.equal(select.key('3'), true); assert.equal(select.marked(), 2);
+});
+
+test('a key field saves only a key, and the page of a login gives a link and a code to copy', async () => {
+  const { open, answers, copies, selected, context, Anchor } = await questions();
+  const secret = open({ method: 'secret' });
+  assert.equal(secret.field()?.props.kind, 'secret');
+  for (const empty of ['', '  ']) { secret.type(empty); assert.equal(secret.main()?.props.disabled, true); secret.key('Enter'); }
+  assert.deepEqual(answers, []);
+  secret.type('sk-1'); assert.equal(secret.main()?.props.disabled, false); secret.key('Enter');
+  assert.deepEqual(answers, [{ type: 'value', value: 'sk-1' }]);
+  const url = 'https://a.test/login';
+  const link = (dialog: ReturnType<typeof open>) => { const props = dialog.tree().find(({ type }) => type === 'a')?.props; return [props?.href, props?.target, props?.rel]; };
+  const device = open({ method: 'browser', url, code: 'AB-12' });
+  assert.deepEqual(link(device), [url, '_blank', 'noopener noreferrer']);
+  assert.equal(device.key('Enter', new Anchor()), false, 'Enter on the link opens it');
+  device.key('Enter'); device.press();
+  assert.deepEqual([copies, answers], [['AB-12', 'AB-12'], []]);
+  const browser = open({ method: 'browser', url });
+  browser.key('Enter');
+  assert.deepEqual([browser.main(), answers], [undefined, []]);
+  browser.key('Escape'); assert.deepEqual(answers, [{ type: 'cancelled' }]);
+  const wait = open({ method: 'wait', detail: 'Waiting for Fake…' });
+  wait.key('Enter'); assert.deepEqual([wait.main(), answers], [undefined, []]);
+  wait.key('Escape'); assert.deepEqual(answers, [{ type: 'cancelled' }]);
+  for (const clipboard of [undefined, { writeText: async () => { throw Error('refused'); } }]) {
+    Object.assign(context, { navigator: { clipboard } });
+    const refused = open({ method: 'browser', url, code: 'AB-12' }), code = {}, count = selected.length;
+    const ref = refused.tree().find(({ props }) => props.className === 'koa-question-code')?.props.ref;
+    assert.ok(typeof ref === 'object' && ref !== null); Object.assign(ref, { current: code });
+    refused.key('Enter');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([selected.slice(count).map(node => node === code), refused.tree().some(({ props }) => Array.isArray(props.children) && props.children[0] === 'Copied')], [[true], false]);
+  }
+  const paste = open({ method: 'paste', url });
+  assert.deepEqual([link(paste)[0], paste.field()?.props.kind], [url, 'exact']);
+  paste.type('the-code'); paste.key('Enter');
+  assert.deepEqual(answers, [{ type: 'value', value: 'the-code' }]);
+});
+
+test('a key after /login reaches neither the page storage nor the drafts of koa', async () => {
+  const app = await draftPage(new Map()), secret = 'sk-very-secret';
+  const stored = () => JSON.stringify([[...app.storage], app.koa.saves]);
+  for (const text of [`/login openai ${secret}`, `\n  /login ${secret}`, `/logout ${secret}`]) {
+    app.koa.lose('before'); app.type(text); assert.ok(outboxOf(app)); await app.save(); assert.doesNotMatch(stored(), /very-secret/);
+    app.koa.lose(undefined); await app.save(); assert.doesNotMatch(stored(), /very-secret/);
+    const { text: kept, selection } = app.koa.of(session)[B];
+    assert.deepEqual([kept, selection], [text.includes('logout') ? '/logout ' : '/login ', { anchor: kept.length, head: kept.length }]);
+    app.evaluate('draftStore.reconnected();draftStore.open({session:state.sessionId,view:state.view.id})'); await app.settled();
+    assert.equal(app.text(), text, 'the field keeps what the user types');
+  }
+  const prompts: object[] = [];
+  Object.assign(app.app.context, { rpc: async (path: string, options: { body: string }) => { if (path !== '/prompt') return {}; prompts.push(JSON.parse(options.body)); throw rpcFailure({ message: 'koa is not ready' }); } });
+  app.type(`/login openai ${secret}`);
+  await app.evaluate('send(activeBinding())'); await app.save();
+  assert.equal(prompts.length, 1);
+  assert.equal(app.text(), `/login openai ${secret}`);
+  assert.doesNotMatch(stored(), /very-secret/);
+  app.type('/login'); await app.save(); assert.equal(app.koa.of(session)[B].text, '/login');
+});
+
+test('a /login draft that meets another text is left out: no key is stored and no prompt is lost', async () => {
+  const secret = 'sk-very-secret', typed = `/login openai ${secret}`;
+  const open = async () => {
+    const app = await draftPage(new Map()), bodies: [string, string][] = [];
+    let answer: (path: string) => unknown = () => ({});
+    app.app.context.rpc = async (path = '', init?: { body?: string }) => { bodies.push([path, init?.body ?? '']); return answer(path); };
+    const clean = async (texts: Record<string, string>, but: string[] = []) => {
+      for (const lost of ['before', undefined] as const) {
+        app.koa.lose(lost); app.evaluate('draftChanged(draftKey(inputTarget()))'); await app.save();
+        assert.doesNotMatch(JSON.stringify([[...app.storage], app.koa.saves, bodies.filter(([path]) => !but.includes(path))]), /very-secret/);
+      }
+      assert.deepEqual(Object.fromEntries(Object.entries(app.koa.of(session)).map(([name, { text }]) => [name, text])), texts);
+    };
+    return { ...app, bodies, clean, answers: (next: typeof answer) => { answer = next; } };
+  };
+  const failed = await open(), refusal = Promise.withResolvers<never>();
+  failed.answers(path => path === '/prompt' ? refusal.promise : {});
+  failed.type(typed); const sent = failed.evaluate('send(activeBinding())');
+  failed.type('a prompt'); refusal.reject(rpcFailure({ message: 'koa is not ready' })); await sent;
+  assert.equal(failed.text(), 'a prompt');
+  await failed.clean({ [B]: 'a prompt' }, ['/prompt']);
+
+  for (const [inA, inB] of [[typed, 'a prompt'], ['a prompt', typed]]) {
+    const merged = await open();
+    merged.evaluate(`showTopic('${A}')`); merged.type(inA); merged.evaluate(`showTopic('${B}')`); merged.type(inB);
+    merged.evaluate("apply({...state,topics:state.topics.filter(topic=>topic.id!==A),merged:[[A,B]]})");
+    assert.equal(merged.text(), 'a prompt');
+    await merged.clean({ [B]: 'a prompt' });
+  }
+
+  const back = await open();
+  back.answers(path => path === '/queueClear' ? { steering: [{ id: 'one', text: 'a prompt', topic: B, attachments: [] }], followUp: [] } : {});
+  back.type('/login '); await back.evaluate('takeBack()');
+  assert.equal(back.text(), 'a prompt');
+  await back.clean({ [B]: 'a prompt' });
+
+  for (const edited of [A, B]) {
+    const editor = await open(), other = edited === A ? B : A;
+    editor.answers(path => path === '/editorOpen' ? { pane: 'pane_10' } : {});
+    editor.evaluate(`showTopic('${other}')`); editor.type('a prompt'); editor.evaluate(`showTopic('${edited}')`); editor.type(typed);
+    await editor.evaluate('openEditor()');
+    assert.equal(editor.text(), '/login ', 'the field shows what the editor has');
+    const { opener, text } = JSON.parse(editor.bodies.find(([path]) => path === '/editorOpen')?.[1] ?? '{}');
+    assert.equal(text, '/login ');
+    editor.evaluate(`apply({...state,topics:state.topics.filter(topic=>topic.id!==A),merged:[[A,B]],editor:{id:'done',opener:'${opener}',text:'/login '}})`);
+    assert.equal(editor.evaluate(`draftText(draftKey({type:'topic',topic:B}))`), 'a prompt');
+    await editor.clean({ [B]: 'a prompt' });
+  }
 });
 
 test('built-in results keep attachments and open the requested picker', async () => {
