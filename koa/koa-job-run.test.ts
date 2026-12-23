@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -66,6 +66,21 @@ test('output of both streams, cwd, env and each kind of end arrive', async t => 
   assert.deepEqual(await (await startRun(sh(join(root, 'signal'), 'kill -9 $$'))).ended, { type: 'signal', signal: 'SIGKILL' });
   assert.deepEqual(await (await startRun({ dir: join(root, 'failed'), argv: ['/no/such/program'], cwd: '/', env })).ended, { type: 'failed', message: 'spawn /no/such/program ENOENT' });
   assert.equal((await (await startRun({ dir: join(root, 'invalid'), argv: ['/bin/echo', 'a\0b'], cwd: '/', env })).ended).type, 'failed');
+});
+
+test('onLog reports a write between its first call and the registration of the watch', async t => {
+  const root = scratch(t);
+  const gate = gateIn(root);
+  const run = await startRun(sh(join(root, 'run'), `cat ${gate}`));
+  const sizes: number[] = [];
+  run.onLog(bytes => {
+    sizes.push(bytes);
+    if (bytes === 0) appendFileSync(run.log, 'early\n');
+  });
+  await until('second call of the listener', () => sizes.length > 1);
+  assert.deepEqual(sizes, [0, 6]);
+  await writeFile(gate, '');
+  await run.ended;
 });
 
 test('one dir is one run, also after its end, and remove() refuses a command that runs', async t => {
