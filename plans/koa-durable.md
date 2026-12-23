@@ -1,6 +1,7 @@
 # koa on pi-durable
 
-Status: planned, not started. The user decided on 2026-12-23 to try
+Status: planned, all decisions made, not started. Unit 1 starts only
+when the user says so. The user decided on 2026-12-23 to try
 this. It is an experiment on the branch `koa-durable`. `main` stays
 installable and gets nothing before the user approves the closing
 demo. This file says how koa replaces pi's `AgentSession` with
@@ -485,7 +486,7 @@ In the order in which the work finds it:
 5. A durable release that koa needs but that costs more than the
    experiment gives.
 
-## Decisions for the user
+## Decisions
 
 1. **Session files.** Decided by the top-level session: A.
    A: one file for each agent.
@@ -493,20 +494,19 @@ In the order in which the work finds it:
    but a resume elsewhere and a deletion are not possible today.
    C: one for each project: one lock for all koa hosts, and one
    damaged file costs all.
-2. **Old sessions.** A: `koa-durable --import FILE` copies one pi
-   session when the user wants it, about 100 lines, and the original
-   is not changed (recommended). B: no import. C: import all, 8.6 GB,
-   of which most is never opened.
+2. **Old sessions.** Decided by the user (2026-12-23): only a few are
+   copied, the main sessions of the project: koa (the pane's name is
+   `ko`, 341 MB), `kido-app-design` (498 MB) and `ios` (83 MB).
+   `koa-durable --import FILE` copies one pi session, and the original
+   is not changed. Import while the source is idle, because the two
+   sessions go separate ways after the copy.
 3. **`pi-coding-agent` as a library.** Decided by the top-level
    session: A. A: keep it for login, models, settings, skills and the
    loader, with imports by path that an update can break. B: write
    these parts in koa, about 3,000 lines, and the plugins need
    changes.
-4. **After a crash or a restart in a turn.** A: the turn continues by
-   itself, and the page shows a notice (recommended). B: koa waits,
-   and the user presses Continue. B is safer after a tool with side
-   effects, but a subagent then waits for a person.
-5. **The start of daily use.** A: after unit 7, with memory and
-   plugins (recommended). B: after unit 4, one agent with durable's
-   own compaction and no subagents: earlier experience, but
-   those sessions have no memory of their first part.
+4. **After a crash or a restart in a turn.** Decided by the user
+   (2026-12-23): the turn continues by itself, and the page shows a
+   notice.
+5. **The start of daily use.** Decided by the user (2026-12-23): after
+   unit 7, with memory and plugins.
