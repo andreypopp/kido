@@ -1,34 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import test, { type TestContext } from 'node:test';
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import test from 'node:test';
 import type { JsonValue } from '@earendil-works/chord/json';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall, type FauxResponseStep, type Message } from '@earendil-works/pi-ai';
-import { createRegistry, defineExtension, defineTool, Harness, type EntryDraft } from '@earendil-works/pi-durable';
-import type { IndexChange, SessionFacts, Store } from './koa-contract.ts';
+import { fauxAssistantMessage, fauxThinking, fauxToolCall, type Message } from '@earendil-works/pi-ai';
+import type { EntryDraft } from '@earendil-works/pi-durable';
+import type { IndexChange, Store } from './koa-contract.ts';
 import { bashDraft, customDraft, inputEntry, listSessions, openStore, sessionEntry, sessionFile } from './koa-store.ts';
-import { isRecord } from './text.ts';
-
-const context = BACKGROUND_CONTEXT;
-const facts: SessionFacts = { id: 'session-1', cwd: '/work', name: 'Given' };
-const A = 'aaaaaaaa', B = 'bbbbbbbb', C = 'cccccccc';
-
-function directory(t: TestContext): string {
-  const dir = mkdtempSync(join(tmpdir(), 'koa-store-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-async function open(file: string, create?: SessionFacts): Promise<Store> {
-  const store = await openStore(file, create);
-  assert(!('type' in store), 'the session is in use');
-  return store;
-}
-const dump = async (store: Store) => ({ items: await store.items(), ...await store.topics(), facts: store.facts(), ledger: (await store.ledger()).map(entry => entry.id), custom: (await store.custom()).map(entry => entry.id), imported: await store.importedAgents() });
+import { A, B, C, context, directory, dump, facts, harness, open, post, sameAsNewBuild, topic } from './koa-store-fixture.ts';
 
 function followed(store: Store) {
   const items = new Map<string, unknown>(), topics = new Map<string, unknown>(), changes: IndexChange[] = [];
@@ -46,41 +28,6 @@ function followed(store: Store) {
 }
 const key = (row: unknown) => typeof row === 'object' && row && 'entry' in row && 'part' in row ? Number(row.entry) * 1000 + Number(row.part) : 0;
 
-async function harness(store: Store, responses: FauxResponseStep[] = []) {
-  const faux = fauxProvider(), models = createModels(), registry = createRegistry();
-  faux.setResponses(responses); models.setProvider(faux.provider);
-  const parameters = { type: 'object', properties: { topic: { type: 'string' }, message: { type: 'string' } }, required: ['topic', 'message'] };
-  registry.install(defineExtension({ name: 'test', tools: [
-    defineTool({ name: 'post_message', description: 'post', parameters, async execute(args, api) {
-      const values = isRecord(args) ? args : {};
-      if (values.topic === 'refused') return { output: [{ type: 'text', text: 'no topic' }], isError: true };
-      await api.commit(tx => tx.appendEntry(api.conversationId, customDraft('koa.message', { type: 'post', call: api.callId, topic: String(values.topic), at: 5000 }, 5000)), context);
-      return { output: [{ type: 'text', text: 'posted' }] };
-    } }),
-    defineTool({ name: 'work', description: 'work', parameters: { type: 'object', properties: {} }, async execute() { throw Error('failed work'); } }),
-  ] }));
-  const host = await Harness.open(store.storage, { models, registry }, context);
-  const root = await host.root(context, { agent: { model: { provider: 'faux', modelId: 'faux-1' } } });
-  return { host, root,
-    add: (...drafts: EntryDraft[]) => root.commit(async tx => {
-      const ids: number[] = [];
-      for (const draft of drafts) ids.push((await tx.appendEntry(root.id, draft)).id);
-      return ids;
-    }, context),
-    turn: async (text: string) => (await (await root.submit({ type: 'input', content: text }, context)).wait(context)).status,
-    close: () => host.close(context) };
-}
-
-async function sameAsNewBuild(file: string, live: Awaited<ReturnType<typeof dump>>): Promise<void> {
-  const database = new DatabaseSync(file);
-  database.exec('UPDATE koa_index SET version = 0');
-  database.close();
-  const store = await open(file);
-  assert.deepEqual(store.repair(), { reason: 'The index has another version', left: [] });
-  assert.deepEqual(await dump(store), live);
-  await (await harness(store)).close();
-}
-
 const user = (text: string, at: number, data?: JsonValue): EntryDraft => ({ kind: 'koa.user', ...(data !== undefined && { data }), model: [{ role: 'user', content: text, timestamp: at }] });
 const assistant = (content: Parameters<typeof fauxAssistantMessage>[0], at: number, stopReason: 'stop' | 'toolUse' | 'aborted' | 'error' = 'stop', errorMessage?: string): EntryDraft =>
   ({ kind: 'pi.assistant', model: [fauxAssistantMessage(content, { stopReason, timestamp: at, ...(errorMessage && { errorMessage }) })] });
@@ -89,8 +36,6 @@ const result = (toolCallId: string, at: number, { isError = false, details }: { 
   return { kind: 'pi.tool-result', data: { diagnostics: [] }, model: [message] };
 };
 const custom = (details: JsonValue, at: number, topic?: string): EntryDraft => ({ kind: 'koa.custom', data: { at, customType: 'ko-message', display: true, details, ...(topic && { topic }) }, model: [{ role: 'user', content: 'body', timestamp: at }] });
-const topic = (id: string, change: JsonValue, at = 1): EntryDraft => customDraft('koa.topic', { topic: id, change }, at);
-const post = (id: string, message: string, to = A) => fauxToolCall('post_message', { topic: to, message }, { id });
 
 test('the rows of a session follow each commit and equal a new build', async t => {
   const file = join(directory(t), 'sessions', 'one.sqlite'), store = await open(file, facts), view = followed(store);
@@ -137,7 +82,7 @@ test('the rules of the rows', async t => {
     assistant([fauxThinking('hm'), fauxToolCall('spawn_agent', { name: 'Child', task: 'go' }, { id: 'c1' }), post('c2', 'x'), post('c3', 'y'), fauxToolCall('message_agent', { to: '@Peer', message: 'hi' }, { id: 'c4' })], 110, 'toolUse'),
     customDraft('koa.message', { type: 'post', call: 'c2', topic: A, at: 115, message: 'other' }, 115),
     result('c1', 120, { details: { outcome: { ok: true }, agent: { name: 'Child', session: 's9' } } }), result('c2', 300), result('c3', 125, { isError: true }), result('c4', 130, { details: { outcome: { ok: false, failure: 'gone', message: 'no' } } }),
-    assistant('The end', 140), custom(report, 150), custom(message, 160), custom({ ...report, topic: B }, 170),
+    assistant('The end', 140), custom(report, 150), custom(message, 160), custom({ ...message, topic: B }, 170),
     custom({ kind: 'job', job: { ...job, end: { type: 'exit', code: 2 } }, tail: '' }, 180, B), custom({ note: 1 }, 190),
     assistant([fauxThinking('cut'), post('c5', 'never')], 200, 'aborted', 'aborted by the user'), assistant([], 210, 'error', 'overloaded'),
     customDraft('koa.annotations', { call: 'c2', annotations: [{}] }, 220), customDraft('koa.annotations', { call: 'c9', annotations: [{}] }, 220),
@@ -153,8 +98,8 @@ test('the rules of the rows', async t => {
     { ...base, entry: work, part: 4, kind: 'post', at: 110, role: 'inert', call: 'c3', shown: false, failed: true, start: 110, end: 125 },
     { ...base, entry: ids[8], kind: 'assistant', at: 140, role: 'terminal', until: ids[8], start: 140, end: 140 },
     { ...base, entry: ids[9], kind: 'agent', at: 150, role: 'input', starts: true, peer: { name: 'Child', session: 's9' }, index: 0 },
-    { ...base, entry: ids[10], kind: 'agent', at: 160, role: 'input', starts: true, movable: true, peer: { name: 'Peer' }, index: 0, topic: B },
-    { ...base, entry: ids[11], kind: 'agent', at: 170, role: 'joins', peer: { name: 'Child', session: 's9' }, index: 0, topic: B },
+    { ...base, entry: ids[10], kind: 'agent', at: 160, role: 'input', starts: true, movable: true, input: true, peer: { name: 'Peer' }, index: 0, topic: B },
+    { ...base, entry: ids[11], kind: 'agent', at: 170, role: 'joins', input: true, peer: { name: 'Peer' }, index: 0, topic: B },
     { ...base, entry: ids[12], kind: 'job', at: 180, role: 'joins', failed: true, topic: B },
     { ...base, entry: ids[13], kind: 'notice', at: 190, role: 'inert' },
     { ...base, entry: ids[14], kind: 'assistant', at: 200, role: 'terminal', shown: false, failed: true, aborted: true, until: ids[14], start: 200, end: 200 },
@@ -163,6 +108,32 @@ test('the rules of the rows', async t => {
     { ...base, entry: ids[16], kind: 'annotations', at: 220, role: 'inert', shown: false, reply: { entry: work, part: 3 } },
     { ...base, entry: ids[18], kind: 'post', at: 230, role: 'post', call: 'script', topic: B, text: ids[18] },
   ]);
+  await view.check();
+  await agent.close();
+});
+
+test('an abort in a tool ends the turn, and a delivery after it starts one', async t => {
+  const held = Promise.withResolvers<void>(), store = await open(join(directory(t), 'abort.sqlite'), { id: 'abort', cwd: '/work' }), view = followed(store);
+  const agent = await harness(store, [fauxAssistantMessage([fauxToolCall('hold', {}, { id: 'h1' })], { stopReason: 'toolUse' })], async ({ abortSignal }) => {
+    const stopped = Promise.withResolvers<void>();
+    abortSignal?.addEventListener('abort', () => stopped.resolve());
+    held.resolve();
+    await stopped.promise;
+  });
+  const turn = agent.turn('go');
+  await held.promise;
+  await agent.root.abort(context);
+  assert.equal(await turn, 'unanswered');
+  const [aborted] = await agent.add({ kind: 'koa.aborted', data: { at: 700 } });
+  await agent.add(custom({ agent: { name: 'Child' }, body: 'x', inbound: { form: 'report' } }, 800));
+  const [, tool, end, report] = await store.items();
+  assert.deepEqual([tool.role, tool.aborted, tool.failed, report.starts], ['work', false, true, true]);
+  assert.deepEqual(end, { entry: aborted, part: 0, kind: 'assistant', at: 700, role: 'terminal', shown: false, starts: false, movable: false, failed: false, aborted: true, until: aborted });
+  const messages = (await store.since(0)).flatMap(entry => entry.type === 'message' ? [entry.message] : []), stop = messages.at(-1), result = messages.at(-2);
+  assert.deepEqual(result?.role === 'toolResult' && result.content, [{ type: 'text', text: 'Tool hold was aborted' }]);
+  assert.deepEqual(stop?.role === 'assistant' && [stop.stopReason, stop.content, stop.timestamp], ['aborted', [], 700]);
+  assert.equal(store.facts().messages, messages.length);
+  assert.deepEqual(await store.custom(), []);
   await view.check();
   await agent.close();
 });
