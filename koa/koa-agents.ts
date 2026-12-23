@@ -460,7 +460,7 @@ export function createTree(options: TreeOptions): Tree {
     records.changed();
     options.changed();
     try {
-      await openAgent(agent, await childStore(plan, parent), { reason: opened ? 'startup' : 'reload', model: plan.override || plan.mode.kind !== 'continue' ? plan.model : undefined, runtime: plan.runtime });
+      await openAgent(agent, await childStore(plan, parent), { reason: opened || !options.reloaded ? 'startup' : 'reload', model: plan.override || plan.mode.kind !== 'continue' ? plan.model : undefined, runtime: plan.runtime });
       if (agent.stopping) throw Error(STOPPING);
       await opened?.(agent);
     } catch (error) {
@@ -586,7 +586,7 @@ export function createTree(options: TreeOptions): Tree {
         options.changed();
         await closeAgent(agent, 'lost');
         if (agent.stopping) throw Error(STOPPING);
-        await openAgent(agent, await openStore(file), { reason: 'resume', model, runtime: plan.runtime });
+        await openAgent(agent, await openStore(file), { reason: 'startup', model, runtime: plan.runtime });
         const { agents, after } = await reopenChildren(agent);
         if (agent.stopping) throw Error(STOPPING);
         await resume(...agents, agent);
@@ -631,27 +631,26 @@ export function createTree(options: TreeOptions): Tree {
     if (!row) throw Error(`No session found matching '${wanted}'`);
     return row.file;
   };
-  const selectStore = async (selection: RootStart): Promise<{ store: Store; reason: SessionStartEvent['reason'] }> => {
-    const again = !options.reloaded ? 'resume' : 'reload';
+  const selectStore = async (selection: RootStart): Promise<Store> => {
     switch (selection.type) {
-      case 'session': return { store: await openStore(await locate(selection.file)), reason: again };
+      case 'session': return openStore(await locate(selection.file));
       case 'continue': {
         const [row] = await sessionRows(kit, { agentDir, cwd: facts.cwd, sessionDirectory }, 'current', AbortSignal.timeout(15000));
-        return row ? { store: await openStore(row.path), reason: again } : { store: await newStore(), reason: 'startup' };
+        return row ? openStore(row.path) : newStore();
       }
       case 'new': {
         const row = selection.id === undefined ? undefined : (await saved()).find(row => row.id === selection.id);
-        return row ? { store: await openStore(row.file), reason: again } : { store: await newStore(selection.id), reason: 'startup' };
+        return row ? openStore(row.file) : newStore(selection.id);
       }
       case 'fork': {
         const id = selection.id ?? randomUUID(), target = newFile(id);
         await kit.forkSession({ source: await locate(selection.file), target, facts: { id, cwd: facts.cwd } });
-        return { store: await openStore(target), reason: 'fork' };
+        return openStore(target);
       }
       case 'import': {
         const id = randomUUID(), target = newFile(id), { left } = await kit.importSession({ source: resolve(facts.cwd, selection.file), target, id });
         if (left.length) notices.push(`Some parts of the file were not imported: ${left.map(notImported).join(', ')}.`);
-        return { store: await openStore(target), reason: 'resume' };
+        return openStore(target);
       }
     }
   };
@@ -807,8 +806,8 @@ export function createTree(options: TreeOptions): Tree {
       if (options.name !== undefined && !options.name.trim()) throw Error('--name requires a non-empty value');
       if (root.session) await closeAgent(root, 'lost');
       void removeOldRuns(join(agentDir, programName, 'runs'), kit.attachRun).catch(() => {});
-      const { store, reason } = await selectStore(selection), launched: Store = Object.create(store, { facts: { value: () => ({ ...store.facts(), cwd: facts.cwd }) } });
-      const { continued } = await openRoot(launched, reason, true);
+      const store = await selectStore(selection), launched: Store = Object.create(store, { facts: { value: () => ({ ...store.facts(), cwd: facts.cwd }) } });
+      const { continued } = await openRoot(launched, options.reloaded ? 'reload' : 'startup', true);
       return { continued, notices: notices.splice(0) };
     }),
     newSession: () => newSession(),

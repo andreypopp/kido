@@ -2,7 +2,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { Agent } from './koa-agents.ts';
+import type { Agent, RootStart } from './koa-agents.ts';
 import { loadPlugins } from './koa-extensions.ts';
 import { call, children, entriesOf, eventually, open, prompt, treeFixture } from './koa-tree-fixture.ts';
 import { contentText } from './text.ts';
@@ -11,6 +11,7 @@ const plugin = `export default pi => {
   const { koaHost: host } = globalThis;
   pi.on('session_before_switch', event => host.before(event));
   pi.on('session_before_fork', event => host.before(event));
+  pi.on('session_start', ({ reason }, ctx) => { host.started.push([ctx.sessionManager.getSessionId(), reason].join()); });
   pi.registerCommand('act', { description: '', handler: (args, ctx) => host.act(ctx, args) });
 };\n`;
 type Result = { cancelled: boolean };
@@ -23,8 +24,8 @@ type Before = { type: string; reason?: string; targetSessionFile?: string; entry
 
 // Real plugins in a real tree: `host.before` answers the two questions, and run() gives a command of an agent the context of a plugin.
 async function hosted(t: TestContext) {
-  const asked: Before[] = [], calls: string[] = [], requests: string[] = [];
-  const host = { before: (event: Before): unknown => { asked.push(event); return undefined; }, act: async (_ctx: Commands): Promise<void> => {} };
+  const asked: Before[] = [], calls: string[] = [], requests: string[] = [], started: string[] = [];
+  const host = { started, before: (event: Before): unknown => { asked.push(event); return undefined; }, act: async (_ctx: Commands): Promise<void> => {} };
   Object.assign(globalThis, { koaHost: host });
   const f = await treeFixture(t, {
     options: { shutdown: () => { calls.push('shutdown'); }, reload: async () => { calls.push('reload'); } },
@@ -54,7 +55,7 @@ async function hosted(t: TestContext) {
     await eventually(() => children(tree).some(kid => open(kid).working), 'the subagent');
     return children(tree)[0];
   };
-  return { ...f, calls, requests, asked, host, tree, run, works, life: () => tree.root.view.life.type };
+  return { ...f, calls, requests, asked, started, host, tree, run, works, life: () => tree.root.view.life.type };
 }
 
 test('a plugin that cancels leaves the session and its subagents as they are', async t => {
@@ -140,4 +141,28 @@ test('a new session and a fork stay in the directory of the session that was res
   assert.equal(tree.root.cwd, other);
   await tree.newSession();
   assert.equal(tree.root.cwd, other);
+});
+
+test('plugins get startup at each start of koa, reload after a reload, and resume, new and fork only for a change in the running koa', async t => {
+  const f = await hosted(t), { started } = f, seen = () => started.splice(0), { id, file = '' } = f.tree.root;
+  assert.deepEqual(seen(), [`${id},startup`]);
+  const kid = await f.works();
+  assert.deepEqual(seen(), [`${kid.id},startup`]);
+  const again = async (selection: RootStart, reason: string, env?: NodeJS.ProcessEnv) => {
+    const { tree } = await f.start(selection, env);
+    assert.deepEqual(new Set(seen()), new Set(tree.all().map(agent => `${agent.id},${reason}`)));
+    return tree;
+  };
+  await f.tree.close('lost');
+  await (await again({ type: 'session', file }, 'startup')).close('reload');
+  await (await again({ type: 'session', file }, 'reload', { KOA_RELOAD: 'reload' })).close('quit');
+  for (const selection of [{ type: 'continue' }, { type: 'new', id }, { type: 'fork', file }] as const) await (await again(selection, 'startup')).close('quit');
+  const tree = await again({ type: 'session', file }, 'startup');
+  await f.run(tree.root, ctx => ctx.newSession());
+  assert.deepEqual(seen(), [`${tree.root.id},new`]);
+  await f.run(tree.root, ctx => ctx.switchSession(file));
+  assert.deepEqual(seen(), [`${id},resume`]);
+  const [entry] = await entriesOf(tree.root);
+  await f.run(tree.root, ctx => ctx.fork(entry.id, { position: 'at' }));
+  assert.deepEqual(seen(), [`${tree.root.id},fork`]);
 });
