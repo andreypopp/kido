@@ -118,7 +118,7 @@ function peerCall(name: string, args: Record<string, unknown>): { tool: 'spawn' 
   if (name === 'message_agent' && typeof args.to === 'string' && typeof args.message === 'string' && (mode === 'message' || mode === 'steer' || mode === 'interrupt-and-steer')) return { tool: 'message', to: { name: args.to.replace(/^@/, '') } };
 }
 
-const VERSION = 3, PAGE = 200;
+const VERSION = 4, PAGE = 200;
 const TABLES = `
 CREATE TABLE koa_index(one INTEGER PRIMARY KEY CHECK(one = 1), version INTEGER NOT NULL, epoch TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('complete', 'building', 'broken')), reason TEXT, through INTEGER NOT NULL) STRICT;
 CREATE TABLE koa_session(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, cwd TEXT NOT NULL, parent TEXT, given TEXT, made REAL NOT NULL, name TEXT, first TEXT, at REAL NOT NULL, messages INTEGER NOT NULL DEFAULT 0, imported INTEGER) STRICT;
@@ -200,7 +200,8 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
   const settle = ({ row, draft }: Saved<PostDraft>) => {
     row.failed = draft.state === 'failed' || draft.state === 'skipped' && draft.named;
     row.shown = draft.visible && row.topic !== undefined && draft.state !== 'failed' && draft.state !== 'skipped';
-    row.role = row.shown ? 'post' : 'inert';
+    const lost = !row.part && row.text === undefined;
+    row.role = row.shown || lost ? 'post' : 'inert';
   };
   const summarize = async ({ row, draft }: Saved<AssistantDraft>) => {
     let { steps, end, failed } = draft;
@@ -290,25 +291,20 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
     const source = await topic(await resolve(from)), target = await resolve(to);
     if (source && source.id !== target) await putTopic({ ...source, receiver: target });
   };
-  const started = async (key: string, id: string, at: number) => {
-    const old = await tx.get<{ topic: string }>('SELECT topic FROM koa_started WHERE key = ?', key);
-    await tx.run('INSERT INTO koa_started VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET topic = excluded.topic, at = excluded.at', key, id, at);
-    for (const changed of new Set([id, ...(old ? [old.topic] : [])])) {
-      const row = await topic(changed), active = await activity(changed);
-      if (!row || row.active === active) continue;
-      if (active === undefined) delete row.active; else row.active = active;
-      await putTopic(row);
-    }
-    return old?.topic;
-  };
   const fact = async (entry: number, at: number, fact: Fact) => {
     switch (fact.kind) {
       case 'koa.session': await tx.run('UPDATE koa_session SET name = ?', sessionName(fact.value.name)); changes.session = true; return;
       case 'koa.import': await tx.run('UPDATE koa_session SET imported = ?', entry); return;
       case 'koa.job': case 'koa.agent': {
         const key = fact.kind === 'koa.job' ? `job:${fact.value.job}` : `agent:${fact.value.session}`, { topic: id } = fact.value;
-        const first = await tx.get<{ at: number }>('SELECT at FROM koa_started WHERE key = ?', key);
-        await started(key, id, first?.at ?? at);
+        const old = await tx.get<{ topic: string }>('SELECT topic FROM koa_started WHERE key = ?', key);
+        await tx.run('INSERT INTO koa_started VALUES(?, ?, ?) ON CONFLICT(key) DO UPDATE SET topic = excluded.topic', key, id, at);
+        for (const changed of new Set([id, ...(old ? [old.topic] : [])])) {
+          const row = await topic(changed), active = await activity(changed);
+          if (!row || row.active === active) continue;
+          if (active === undefined) delete row.active; else row.active = active;
+          await putTopic(row);
+        }
         return;
       }
       case 'koa.seen':
@@ -344,8 +340,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
             break;
           }
           case 'dropped':
-            if (row.claimed !== undefined || await tx.get("SELECT 1 FROM koa_item WHERE topic IN (SELECT ? UNION SELECT id FROM koa_topic WHERE target = ?) AND (kind IN ('user', 'post', 'bash') OR record ->> 'movable') LIMIT 1", row.id, row.id)
-              || await tx.get("SELECT 1 FROM koa_started WHERE topic IN (SELECT ? UNION SELECT id FROM koa_topic WHERE target = ?) AND key GLOB 'post:*' LIMIT 1", row.id, row.id)) return;
+            if (row.claimed !== undefined || await tx.get("SELECT 1 FROM koa_item WHERE topic IN (SELECT ? UNION SELECT id FROM koa_topic WHERE target = ?) AND (kind IN ('user', 'post', 'bash') OR record ->> 'movable') LIMIT 1", row.id, row.id)) return;
             row.dropped = true;
         }
         await putTopic(row);
@@ -362,7 +357,6 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         }
         const found = await post(value.call), text = value.message === undefined ? {} : { text: entry };
         if (!found) {
-          if (value.message === undefined) { await moved(await started(`post:${value.call}`, value.topic, value.at), value.topic); return; }
           const made: Saved<PostDraft> = { row: { ...plain({ entry, kind: 'post', at: value.at, role: 'post' }), call: value.call, topic: value.topic, ...text }, draft: { visible: visible(value.message), named: true, state: 'done' } };
           settle(made);
           await insert(made.row, made.draft);
@@ -380,7 +374,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
       }
       case 'koa.annotations': {
         const target = 'call' in fact.value ? (await post(fact.value.call))?.row : await item(fact.value.entry);
-        if (target && fact.value.annotations.length && (target.kind === 'post' || target.kind === 'assistant')) await insert({ ...plain({ entry, kind: 'annotations', at, role: 'inert' }), shown: false, reply: { entry: target.entry, part: target.part } });
+        if (target && fact.value.annotations.length && (target.kind === 'assistant' || target.kind === 'post' && target.shown)) await insert({ ...plain({ entry, kind: 'annotations', at, role: 'inert' }), shown: false, reply: { entry: target.entry, part: target.part } });
       }
     }
   };

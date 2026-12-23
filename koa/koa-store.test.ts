@@ -172,8 +172,10 @@ test('topics fold as the topic entries of a session say', async t => {
     topic(A, { type: 'merge', into: C }), topic(C, { type: 'made' }), topic(A, { type: 'merge', into: B }), topic(A, { type: 'merge', into: C }), topic(B, { type: 'merge', into: C }), topic(A, { type: 'archive', archived: true }),
     customDraft('koa.job', { job: 'j1', topic: B }, 50), customDraft('koa.job', { job: 'j1', topic: C }, 60), topic(D, { type: 'made' }), customDraft('koa.message', { type: 'post', call: 'old', topic: D, at: 70 }, 71), topic(D, { type: 'dropped' }), topic(B, { type: 'name', name: 'bad\u0000name', by: 'user' }));
   assert.deepEqual((await store.topics()).rows.map(({ entry, ...row }) => row), [
-    { id: A, archived: false, dropped: false, into: C }, { id: B, archived: false, dropped: false, into: C }, { id: C, archived: true, dropped: false, active: 50 }, { id: D, archived: false, dropped: false, active: 70 },
+    { id: A, archived: false, dropped: false, into: C }, { id: B, archived: false, dropped: false, into: C }, { id: C, archived: true, dropped: false, active: 50 }, { id: D, archived: false, dropped: false },
   ]);
+  const [, lost] = await store.items();
+  assert.deepEqual(lost, { entry: lost.entry, part: 0, kind: 'post', at: 70, role: 'post', shown: false, starts: false, movable: false, failed: false, aborted: false, call: 'old', topic: D });
   await agent.close();
 });
 
