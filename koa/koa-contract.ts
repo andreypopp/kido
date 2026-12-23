@@ -76,7 +76,6 @@ export type CloseReason = 'stop' | 'switch' | 'quit' | 'reload' | 'lost';   // r
 export type Usage = {
   tokens: number | null; window: number; cost: number;   // of the context; cost of the session
   total: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number };
-  messages: { user: number; assistant: number; toolCalls: number; toolResults: number; total: number };
 };
 export type BashResultMessage = Extract<AgentMessage, { role: 'bashExecution' }> & { topic?: string; sendId?: string };
 export type Session = {
@@ -93,6 +92,7 @@ export type Session = {
   abort(): Promise<void>;                               // ends the run and withdraws nothing; a run for the queue follows
   compact(instructions?: string): Promise<void>;
   usage(): Promise<Usage>;
+  counts(): Promise<{ user: number; assistant: number; toolCalls: number; toolResults: number; total: number }>;   // of the messages, for /session; the first call reads the whole session
   resume(): void;                                       // starts the work that the open found: call it when all agents of the tree are open
   drain(): Drain;
   close(reason: CloseReason): Promise<void>;            // abort (not for reload, lost), Memory.shutdown(), Harness.close(), Bound.shutdown()
