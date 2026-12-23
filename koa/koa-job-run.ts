@@ -86,9 +86,13 @@ function runOf(dir: string, from: Connection | RunEnd): Run {
     onLog(listener) {
       if (state.type === 'detached') return () => {};
       listeners.set(listener, undefined);
-      if (state.type === 'running') watcher ??= watch(log, { persistent: false }, () => {
-        timer ??= setTimeout(() => { timer = undefined; look(); }, 30).unref();
-      }).on('error', unwatch);
+      if (state.type === 'running' && !watcher) {
+        watcher = watch(log, { persistent: false }, () => {
+          timer ??= setTimeout(() => { timer = undefined; look(); }, 30).unref();
+        }).on('error', unwatch);
+        // On macOS libuv registers a file's watch at the start of the next poll phase; the second setImmediate runs after a whole one.
+        setImmediate(() => setImmediate(look));
+      }
       queueMicrotask(look);
       return () => {
         listeners.delete(listener);
