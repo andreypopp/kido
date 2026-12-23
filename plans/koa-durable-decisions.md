@@ -7,7 +7,7 @@ is [koa-durable.md](koa-durable.md).
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 02:08.
+Last change: 2026-12-23, 02:10.
 
 ## Your decisions
 
@@ -151,6 +151,20 @@ them.
 - **To change later:** easy. The risk is the time when the parts come
   together.
 
+### 21. `koa-durable` has its own settings file
+
+`~/.pi/agent/koa-durable/settings.json` is optional. A key in it
+replaces the same key of your settings.
+
+- **Why:** the trial needs a new memory and `pi-infer-questions` 0.1.8.
+  With their own list of packages, your koa and pi keep their versions.
+- **Else:** push the memory to your branch and change your settings
+  now, for all programs.
+- **What it means:** the list of packages is replaced as a whole. A
+  package that you add to your settings in the trial does not reach
+  `koa-durable`.
+- **To change later:** easy.
+
 ## Decisions of the plan's author
 
 ### 16. A reload starts a new koa process
@@ -208,16 +222,17 @@ Nothing waits for your answer now.
 
 ## What you must do
 
-### Update `pi-infer-questions` when daily use starts
+**Before the trial: nothing.** `koa-durable` has its own list of
+packages (decision 21).
 
-    pi install npm:@andreypopp/pi-infer-questions@0.1.8
+**At the merge,** when the new koa replaces today's, two packages:
 
-- **Why:** your settings pin 0.1.7, which listens to an old event.
-  `koa-durable` sends the new one, so its posts have no answer buttons
-  until you install 0.1.8.
-- **The catch:** both programs use the same settings. Your installed koa
-  0.7.18 sends the old event. With 0.1.8 its posts lose their answer
-  buttons until the next release of koa.
-- **Not affected:** questions in normal replies work with both versions
-  in both programs.
-- **To go back:** the same command with 0.1.7.
+1. **The memory.** Push its branch `durable` from
+   `~/Workspace/om-durable` to your GitHub, into the branch
+   `feat/reflection-retirement` that your settings name. Then run
+   `pi update`. The package still works in pi.
+2. **`pi-infer-questions`.** Run
+   `pi install npm:@andreypopp/pi-infer-questions@0.1.8`.
+   Do it together with the new koa, not before: koa 0.7.18 sends an old
+   event that only 0.1.7 hears. With 0.1.8 its posts have no answer
+   buttons. Questions in normal replies work with both.

@@ -170,8 +170,9 @@ cannot break it.
   satisfies durable's `Models` type with no change of `auth.json` [V].
   Some modules are not in the package's exports, so koa imports them
   by path, as `koa/koa-sdk.ts` does today. `checkPiVersion` goes away.
-- The bridge, memory and the other plugins stay where the user's pi
-  has them. pi's loader loads them from there [V].
+- pi's loader loads the plugins from where the user's pi has them [V],
+  except the packages that koa's own settings name ("Program, install
+  and import").
 
 ### What the user uses
 
@@ -614,6 +615,30 @@ Agent starts `koa`, on pi. A top-level spawn starts
 the login shell (`ko_server/src/panes.rs:228`); for a runtime koa adds
 `--runtime NAME` itself [I]. An ended agent of pi's koa (a `.jsonl`
 file) is started again with `koa` [I].
+
+**koa's own settings** (decision of the top-level session).
+`~/.pi/agent/koa-durable/settings.json` is optional and lies over the
+user's `settings.json`: a key in it replaces the user's key. So the
+trial has its own versions of two packages, and today's koa and pi keep
+theirs. `durable-ext` builds it. For the trial it holds:
+
+```json
+{
+  "packages": [
+    "npm:pi-claude-bridge",
+    "/Users/andrepopp/Workspace/om-durable",
+    "/Users/andrepopp/Workspace/pi-infer-questions"
+  ]
+}
+```
+
+- `packages` replaces the user's list as a whole, so the bridge must be
+  in it, or the default model is missing.
+- A different version of an npm package must be a local path. pi keeps
+  one version of each npm package, in `~/.pi/agent/npm`. With
+  `npm:@andreypopp/pi-infer-questions@0.1.8` here, pi's loader would
+  replace the 0.1.7 that today's koa uses [V, from the code].
+- `om-durable` must have its built `dist/durable.ts`.
 
 `koa-durable --import FILE` copies one root with a new session id. It
 changes the ids in `om.*` and `koa.message` data and leaves the source
