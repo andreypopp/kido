@@ -87,8 +87,12 @@ export function createSessionEvents({ plugins, link, entries, save, notices: { o
       }
       case 'agent_settled':
         await emit({ type: 'agent_end', messages: produced }, undefined);
+        // The session can close while a handler waits.
+        if (link.state.type !== 'live') return;
         try {
-          if (await boundary(link.state.session, 'agent_before_settle', {}) || again) {
+          const more = await boundary(link.state.session, 'agent_before_settle', {}) || again;
+          if (link.state.type !== 'live') return;
+          if (more) {
             again = false;
             // The settlement of the new run is the end of this one, as in pi.
             if (await continueRun(link.state.session)) return;

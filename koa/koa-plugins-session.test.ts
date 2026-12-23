@@ -77,6 +77,27 @@ test('a plugin continues a run before it settles, and hears of the new run', asy
   assert.deepEqual(notices, []);
 });
 
+for (const [name, code] of Object.entries({
+  'an agent_end handler waits': `pi.on('agent_end', wait); pi.on('agent_before_settle', () => { seen.push('late'); return { continue: true }; });`,
+  'an agent_end handler waits after a turn_end that continues': `pi.on('turn_end', () => ({ continue: true })); pi.on('agent_end', wait);`,
+  'an agent_before_settle handler waits and continues': `pi.on('agent_before_settle', async () => { await wait(); return { continue: true }; });`,
+})) test(`a close while ${name} starts no run and gives no notice`, async t => {
+  const gate = Promise.withResolvers<void>();
+  Reflect.set(globalThis, 'koaPluginsGate', gate.promise);
+  const { session, reply, requests, notices } = await open(t, `
+    const wait = async () => { seen.push('waits'); await globalThis.koaPluginsGate; seen.push('goes on'); };
+    pi.on('agent_settled', () => { seen.push('late'); });
+    ${code}
+  `);
+  reply(done('one'), done('two'));
+  await session.submit(prompt('p'));
+  for (let tries = 0; !seen.includes('waits') && tries < 1000; tries++) await new Promise(setImmediate);
+  await session.close('quit');
+  gate.resolve();
+  for (let tries = 0; tries < 50; tries++) await new Promise(setImmediate);
+  assert.deepEqual([seen, notices, requests.length], [['waits', 'goes on'], [], 1]);
+});
+
 test('a tool that is off is closed for the model and for executeTool, until setActiveTools names it', async t => {
   const { run, command, requests, session, notices } = await open(t, `
     const tool = (name, more) => pi.registerTool({ name, label: name, description: 'The tool ' + name, parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [{ type: 'text', text: 'ran ' + name }] }), ...more });
