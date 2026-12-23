@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, writeFile, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, mkdtemp, writeFile, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { pollUntil, ofType, selfPane } from "./koa-agent-fixture.ts";
 import type { NoticeData } from './koa-records.ts';
 import type { RowModel } from './row-client.ts';
@@ -60,6 +61,52 @@ test("a switch to the open session does nothing; a new session refreshes the sta
   assert.equal(state(app).name, "renamed");
   await send(app, "/name");
   await waitNotice(app, note("Session name: renamed"));
+});
+
+test("a switch that a plugin cancels leaves the old session", async t => {
+  const app = await realFixture(t, {
+    replies: [],
+    extensions: { "cancel.ts": `export default function (pi) { pi.on("session_before_switch", (event) => event.reason === "resume" ? { cancel: true } : undefined); }\n` },
+    setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, "other"); },
+  });
+  const before = state(app);
+  const { rows } = await (await app.call("sessionsList", { scope: "current" })).json(), other = rows.find((row: { path: string }) => row.path !== before.sessionFile);
+  assert.ok(other);
+  assert.deepEqual(await (await app.call("sessionsSwitch", { path: other.path })).json(), { cancelled: true });
+  assert.deepEqual([state(app).sessionId, state(app).life.type], [before.sessionId, "ready"]);
+});
+
+test("a held switch shows the switching phase, then the old session answers ready again", async t => {
+  const gate = join(await mkdtemp(join(tmpdir(), "koa-switch-gate-")), "gate");
+  t.after(() => rm(dirname(gate), { recursive: true, force: true }));
+  const app = await realFixture(t, {
+    replies: [], env: { KOA_GATE: gate },
+    extensions: { "hold.ts": `import { existsSync } from "node:fs";\nexport default function (pi) { pi.on("session_before_switch", async event => { if (event.reason !== "resume") return; while (!existsSync(process.env.KOA_GATE)) await new Promise(resolve => setTimeout(resolve, 5)); }); }\n`, "cmd.ts": `export default function (pi) { pi.registerCommand("newsess", { description: "new", handler: async (_a, ctx) => { await ctx.newSession(); } }); }\n` },
+    setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, "other"); },
+  });
+  const { sessionId: before, sessionFile } = state(app);
+  const { rows } = await (await app.call("sessionsList", { scope: "current" })).json(), other = rows.find((row: { path: string }) => row.path !== sessionFile);
+  assert.ok(other);
+  const cursor = app.count();
+  const switched = app.call("sessionsSwitch", { path: other.path });
+  await app.until(ofType("state", record => record.life.type === "switching"), cursor);
+  assert.equal(state(app).sessionId, before);
+  await writeFile(gate, "");
+  assert.equal((await switched).status, 200);
+  await app.until(ofType('state', record => record.sessionId !== before && record.life.type === 'ready'), cursor);
+  const records = app.records().slice(cursor), reset = records.findLastIndex(ofType('reset'));
+  assert.ok(reset >= 0);
+  const preceding = records.slice(0, reset).filter(ofType('state')).at(-1);
+  const sequence = records.filter(record => record.type === 'state' || record.type === 'reset').map(record => record.type === 'state' ? [record.type, record.sessionId === before ? 'old' : 'new', record.life.type] : [record.type]);
+  assert.deepEqual([preceding?.sessionId === state(app).sessionId, preceding?.life.type], [true, 'switching'], JSON.stringify(sequence));
+  const resumed = state(app);
+  assert.ok(resumed.sessionFile);
+  await send(app, "/newsess");
+  await pollUntil(() => state(app).sessionId !== resumed.sessionId && state(app).life.type === "ready", 10000, "the new session");
+  assert.notEqual(state(app).sessionFile, resumed.sessionFile);
+  const replay = await fresh(app, t);
+  await replay.until(ofType('reset'));
+  assert.equal(visibleRows(replay.readRows()).filter(row => row.kind === 'user' || row.kind === 'text' || row.kind === 'run').length, 0);
 });
 
 test("each queued prompt carries its own unknown-mention warning, and a removed one posts none", async t => {

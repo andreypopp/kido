@@ -462,6 +462,10 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       editors: () => edit?.editor.busy() ? [nameOf(edit.agent)] : [],
       changed: invalidateRows,
       shutdown: () => { quitting = true; stop('shutdown'); },
+      reload: () => moving ? Promise.resolve() : new Promise<void>((resolve, reject) => {
+        background(moveTree('reload', (text, level) => { if (level === 'error') reject(new Error(text)); else rootView.feed.notify(text, level); }, resolve).finally(resolve));
+      }),
+      resumed: agent => continueWork(agent),
       closeRoot: () => {
         if (view.surface?.type !== "page") return "refuse";
         setImmediate(requestClose);
@@ -543,7 +547,6 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         const { tree } = loaded;
         const { continued, notices } = await tree.start(start);
         if (stopping()) return;
-        for (const agent of tree.all()) continueWork(agent);
         refreshRows(root());
         if (!started) {
           started = true; tree.openInbox(); publishRoot();
@@ -610,7 +613,6 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       } finally { commands.delete(id); attachedCommands.delete(id); finished.resolve(); }
     };
     const continueWork = (agent: Agent) => {
-      agent.view.publish();
       if (agent.session) for (const command of agent.host.jobs.commands()) {
         if (commands.has(command.id)) continue;
         if (command.started) { background(runUserCommand(agent, command, true)); continue; }
@@ -975,10 +977,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         return { cancelled: false };
       }
       const { tree } = active();
-      await rootView.abort('command');
-      const result = await (file ? tree.switchSession(file) : tree.newSession());
-      for (const agent of tree.all()) continueWork(agent);
-      return result;
+      return file ? tree.switchSession(file) : tree.newSession();
     };
     function enter(session: Partial<Session>, scope: Scope): Req;
     function enter(session: Session, scope: PickerScope): PickerReq;
@@ -1026,7 +1025,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           await startRoot();
         } else {
           const { agent } = enter(session, { scope: 'agent', access: 'failed' });
-          if (isRoot(agent)) await startRoot(); else { await loaded.tree.retry(agent); continueWork(agent); }
+          if (isRoot(agent)) await startRoot(); else await loaded.tree.retry(agent);
         }
         return {};
       },

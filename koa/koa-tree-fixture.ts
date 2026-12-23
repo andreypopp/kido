@@ -88,7 +88,7 @@ export async function treeFixture(t: { after(hook: () => unknown): void }, { ans
     const tree: Tree = built = createTree({
       kit, agentDir, sessionDirectory: undefined, name: undefined, model: `${faux.models[0].provider}/${faux.models[0].id}`, runtime: undefined, browser: false, pathEditor: false, skillPath: '', reloaded: reload !== undefined,
       facts: hostFacts({ PATH: process.env.PATH, HOME: dir, ...env, ...more }, cwd), rootView: treeView('', dir, dir, said, () => built?.topicModels), makeView: (_agent, name, cwd) => treeView(name, cwd, dir, said),
-      jobOutput() {}, jobChanged() {}, editors: () => [], commands: { holds: () => [], settled: async () => {}, cancel: async () => {} }, beforeStop() {}, changed() {}, shutdown() {}, closeRoot: () => 'ack', ...options,
+      jobOutput() {}, jobChanged() {}, editors: () => [], commands: { holds: () => [], settled: async () => {}, cancel: async () => {} }, beforeStop() {}, changed() {}, shutdown() {}, reload: async () => {}, resumed() {}, closeRoot: () => 'ack', ...options,
     });
     trees.push(tree);
     return { tree, ...await tree.start(selection) };

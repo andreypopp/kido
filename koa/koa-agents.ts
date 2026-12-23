@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { SessionStartEvent } from '@earendil-works/pi-coding-agent';
 import { hook, section, ToolTask, type Extension } from '@earendil-works/pi-durable';
-import type { AttachRun, Bound, CloseReason, Command, Drain, ForkSession, ImportSession, Installed, ListSessions, LoadMcp, LoadPlugins, MovableTree, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, Session, SessionFacts, StartRun, Store } from './koa-contract.ts';
+import type { AttachRun, Bound, CloseReason, Command, Drain, ForkSession, HostActions, ImportSession, Installed, ListSessions, LoadMcp, LoadPlugins, MovableTree, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, Session, SessionFacts, StartRun, Store } from './koa-contract.ts';
 import { programName, type Sdk } from './koa-sdk.ts';
 import { agentExtension, conversationOf, writeEdge, type AgentPart } from './koa-agent.ts';
 import { createJobs, endSessionRuns, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
@@ -137,6 +137,8 @@ export type TreeOptions = {
   beforeStop(agent: Agent): void;
   changed(): void;
   shutdown(): void;
+  reload(): Promise<void>;                              // of a plugin: resolves when the move is accepted, rejects when the new koa cannot start
+  resumed(agent: Agent): void;                          // after each resume, also of a new subagent
   closeRoot(): 'ack' | 'refuse';
 };
 
@@ -159,7 +161,7 @@ const notImported = (part: string): string => {
 type Routing = { type: 'host' } | { type: 'runtime'; env: { readonly name: string; readonly cwd: string } } | { type: 'refused'; message: string };
 type Member = Omit<{ -readonly [Key in keyof Agent]: Agent[Key] }, 'parent' | 'children' | 'extension' | 'commands' | 'userBash'> & Pick<Agent, 'extension' | 'commands' | 'userBash'> & {
   parent: Member | undefined; children: Member[];
-  part: AgentPart; jobs: Jobs; routing: Routing; trusted: boolean; plugins: Plugins | undefined; bound: Bound | undefined; plan: SpawnPlan | undefined; ready: PromiseWithResolvers<void>;
+  part: AgentPart; jobs: Jobs; routing: Routing; trusted: boolean; bound: Bound | undefined; plan: SpawnPlan | undefined; ready: PromiseWithResolvers<void>;
 };
 type Opening = { reason: SessionStartEvent['reason']; model: string | undefined; runtime: string | undefined; granted: string | undefined };
 
@@ -259,7 +261,7 @@ export function createTree(options: TreeOptions): Tree {
       get extension() { return agent.session && agent.part.sink; },
       get commands() { return agent.session ? [...agent.session.commands, ...(mcp?.value ? [mcp.value.command] : [])] : []; },
       get userBash() { return agent.session && agent.bound?.userBash; },
-      routing: { type: 'host' as const }, trusted: false, plugins: undefined, bound: undefined, plan, ready: readiness(),
+      routing: { type: 'host' as const }, trusted: false, bound: undefined, plan, ready: readiness(),
     };
     agent = Object.create(null, Object.getOwnPropertyDescriptors(base));
     agent.view = view(() => agent);
@@ -322,7 +324,7 @@ export function createTree(options: TreeOptions): Tree {
       for (const { path, message } of loaded.problems) { const line = path ? `${path}: ${message}` : message; if (!notices.includes(line)) notices.push(line); }
       const settings = settingsOf(cwd, trusted);
       loadedPlugins.add(loaded);
-      Object.assign(agent, { trusted, plugins: loaded });
+      Object.assign(agent, { trusted });
       mcp ??= loadMcp(cwd, trusted, loaded);
       const host = kit.createHostEnv({ cwd, agentDir, env: facts.env, shell: library.pi.getShellConfig(settings.getShellPath()), session: () => ({
         PI_SESSION_ID: own.id, PI_SESSION_FILE: own.file, PI_PROVIDER: agent.session?.model?.provider, PI_MODEL: agent.session?.model?.id, PI_REASONING_LEVEL: agent.session?.thinking,
@@ -369,7 +371,7 @@ export function createTree(options: TreeOptions): Tree {
       void readContext?.();
       agent.jobs = makeJobs(agent, async command => { if (agent.routing.type === 'refused') throw Error(agent.routing.message); return kit.shellRun(place, command); }, () => settings.getShellCommandPrefix(), activeTools(settings).includes('bash'));
       session = await kit.openSession({
-        store, models: loaded.models, plugins: { ...loaded, bind: own => agent.bound = loaded.bind({ ...own, ...(agent.parent ? { parent: agent.parent.id } : {}) }) }, extensions: [agent.part.extension, agent.jobs.extension], installed: [mcp.installed], ...(plan.model ? { model: plan.model } : {}), root: !agent.parent,
+        store, models: loaded.models, plugins: { ...loaded, bind: own => agent.bound = loaded.bind({ ...own, ...(agent.parent ? { parent: agent.parent.id } : {}) }) }, extensions: [agent.part.extension, agent.jobs.extension], installed: [mcp.installed], ...(plan.model ? { model: plan.model } : {}), root: !agent.parent, host: actionsOf(agent),
         agentDir, trusted, ui: view.hooks.ui, reason: plan.reason, skillPaths: facts.insideKo && agent.routing.type === 'host' ? [options.skillPath] : [], sandbox: kit.sandbox,
         env: place, routed, prompt: { guidelines: agent.part.guidelines, ...prompt },
       });
@@ -399,7 +401,7 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   const resume = async (...agents: Member[]): Promise<void> => {
-    for (const agent of agents) { agent.session?.resume(); agent.ready.resolve(); }
+    for (const agent of agents) { agent.session?.resume(); agent.ready.resolve(); options.resumed(agent); }
     await Promise.all(agents.map(agent => agent.part.resumed()));
   };
 
@@ -662,28 +664,73 @@ export function createTree(options: TreeOptions): Tree {
     turn = next.catch(() => undefined);
     return next;
   };
-  const replace = (kind: 'new' | 'resume', select: () => Promise<Store>): Promise<{ cancelled: boolean }> => exclusive(async () => {
-    running();
-    if (!root.session) throw Error('the agent is not started');
-    const { view } = root, before = view.life;
-    view.cancelDialogs();
-    view.life = { type: 'switching' };
-    const still: string[] = [];
-    let store: Store;
-    try { store = await select(); } catch (error) { view.life = before; throw error; }
-    try {
-      leaving = true;
-      for (const child of [...root.children]) { const text = await stop(child, 'stopped'); if (text) still.push(`@${child.name} is stopped. ${text}`); }
-      await closeAgent(root, 'switch');
-      leaving = false;
-      await openRoot(store, kind, false);
-    } catch (error) { if (!ended) view.fail(error); throw error; } finally { leaving = false; }
-    const messages = store.facts().messages;
-    view.hooks.notify(kind === 'new' ? 'new session' : `session: ${view.state.name} · ${messages} messages`, 'info');
-    for (const text of still) view.hooks.notify(text, 'warning');
-    options.changed();
-    return { cancelled: false };
-  });
+  type Replaced = { cancelled: boolean };
+  type Use = Parameters<HostActions['newSession']>[0];
+  const replace = async (kind: 'new' | 'resume' | 'fork', agrees: (bound: Bound) => Promise<boolean>, select: () => Promise<Store>, opened?: Use): Promise<Replaced> => {
+    const made = await exclusive(async () => {
+      running();
+      const { view, session, bound } = root, before = view.life;
+      if (!session || !bound) throw Error('the agent is not started');
+      const show = (life: typeof before) => { view.life = life; view.publish(); };
+      show({ type: 'switching' });
+      const still: string[] = [];
+      let store: Store;
+      try {
+        if (!await agrees(bound)) { show(before); return { cancelled: true }; }
+        running();
+        view.cancelDialogs();
+        store = await select();
+      } catch (error) { if (!ended) show(before); throw error; }
+      try {
+        leaving = true;
+        for (const child of [...root.children]) { const text = await stop(child, 'stopped'); if (text) still.push(`@${child.name} is stopped. ${text}`); }
+        await closeAgent(root, 'switch');
+        leaving = false;
+        await openRoot(store, kind, false);
+      } catch (error) { if (!ended) view.fail(error); throw error; } finally { leaving = false; }
+      const messages = store.facts().messages;
+      view.hooks.notify(kind === 'new' ? 'new session' : `session: ${view.state.name} · ${messages} messages`, 'info');
+      for (const text of still) view.hooks.notify(text, 'warning');
+      options.changed();
+      return { cancelled: false };
+    });
+    // The callback can replace the session again, so it runs after the queue.
+    const { bound } = root;
+    if (opened && !made.cancelled && bound) try { await opened(bound); } catch (error) { root.view.hooks.notify(errorText(error), 'error'); }
+    return made;
+  };
+  const newSession = (opened?: Use): Promise<Replaced> => replace('new', bound => bound.beforeSwitch({ reason: 'new' }), () => newStore(), opened);
+  const switchSession = async (path: string, opened?: Use): Promise<Replaced> => {
+    const file = resolve(facts.cwd, path);
+    return file === root.file ? { cancelled: true } : replace('resume', bound => bound.beforeSwitch({ reason: 'resume', targetSessionFile: file }), () => openStore(file), opened);
+  };
+  const fork = async (entry: number, { position }: { position: 'before' | 'at' }, opened?: Use): Promise<Replaced> => {
+    let text: string | undefined;
+    return replace('fork', bound => bound.beforeFork({ entryId: String(entry), position }), async () => {
+      const { session, file } = root, [found] = await session?.store.entries([entry]) ?? [];
+      if (!file || !found || position === 'before' && !(found.type === 'message' && found.message.role === 'user')) throw Error('Invalid entry ID for forking');
+      if (position === 'before' && found.type === 'message' && found.message.role === 'user') text = found.input?.text ?? contentText(found.message.content);
+      const id = randomUUID(), target = newFile(id);
+      await kit.forkSession({ source: file, target, facts: { id, cwd: facts.cwd }, at: { entry, position } });
+      return openStore(target);
+    }, async bound => {
+      if (text) root.view.hooks.ui.setEditorText(text);
+      await opened?.(bound);
+    });
+  };
+  const actionsOf = (agent: Member): HostActions => {
+    const only = async (what: string, run: () => Promise<Replaced>): Promise<Replaced> => {
+      if (agent.parent) throw Error(`${what} is not available in a subagent`);
+      return run();
+    };
+    return {
+      shutdown() { setImmediate(() => { void stop(agent, 'stopped'); }); },
+      newSession: opened => only('new session', () => newSession(opened)),
+      switchSession: (file, opened) => only('resume', () => switchSession(file, opened)),
+      fork: (entry, at, opened) => only('fork', () => fork(entry, at, opened)),
+      reload: () => options.reload(),
+    };
+  };
 
   // ---- a move to another process ----
 
@@ -743,8 +790,8 @@ export function createTree(options: TreeOptions): Tree {
       const { continued } = await openRoot(launched, reason, true);
       return { continued, notices: notices.splice(0) };
     }),
-    newSession: () => replace('new', () => newStore()),
-    switchSession: async file => resolve(file) === root.file ? { cancelled: true } : replace('resume', () => openStore(resolve(file))),
+    newSession: () => newSession(),
+    switchSession: file => switchSession(file),
     openInbox() {
       started.resolve();
       if (!facts.pane || !facts.ko || !facts.insideKo) return;
