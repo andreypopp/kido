@@ -9,7 +9,10 @@ import type { AgentEnd, AgentRef, JobEnd } from './records.ts';
 
 // Store: koa/koa-store.ts
 export type SessionFacts = { id: string; cwd: string; name?: string; parent?: string };
-export type SessionRow = SessionFacts & { file: string; first: string; at: number; messages: number };
+export type SessionRow = SessionFacts & { file: string; first: string; at: number; messages: number;
+  empty?: true;                                         // of listSessions(): nobody used it; no message, command, job, topic, name or waiting input, and not imported
+  imported?: { session: string; at: number };           // of listSessions(): the id of the pi session and the time of the import; a fork of the copy does not have it
+};
 export type InputData = { topic?: string; sendId?: string; text?: string; attachments?: JsonValue };   // what koa stores in the entry of an input
 export type StoredEntry = SessionEntry & { input?: InputData };
 export type ToSessionEntry = (record: EntryRecord) => StoredEntry;   // sessionEntry()

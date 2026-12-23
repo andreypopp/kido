@@ -430,9 +430,15 @@ export async function hasSession(get: (sql: string) => unknown): Promise<boolean
 }
 
 const sessionRow = (row: SessionColumns | undefined, file: string): SessionRow | undefined => row && { id: row.id, cwd: row.cwd, ...(row.name !== null && { name: row.name }), ...(row.parent !== null && { parent: row.parent }), file, first: row.first ?? '', at: row.at, messages: row.messages };
+// A fork has all entries of its source, also koa.import, and the documents of the old conversation. Only a fork has koa.self.
+const LISTED = `SELECT json_object('id', id, 'cwd', cwd, 'parent', parent, 'name', name, 'first', first, 'at', at, 'messages', messages) AS row,
+  messages = 0 AND name IS NULL AND imported IS NULL AND NOT EXISTS (SELECT 1 FROM koa_topic WHERE NOT record ->> 'dropped') AND NOT EXISTS (SELECT 1 FROM koa_item WHERE kind IN ('agent', 'job'))
+    AND NOT EXISTS (SELECT 1 FROM submissions WHERE status = 'queued') AND NOT EXISTS (SELECT 1 FROM documents WHERE kind = 'koa.jobs' AND owner_id = (SELECT max(id) FROM conversations)) AS empty,
+  (SELECT json_object('session', record ->> '$.data.value.session', 'at', record ->> '$.data.at') FROM entries WHERE id = imported AND NOT EXISTS (SELECT 1 FROM documents WHERE kind = 'koa.self')) AS import
+  FROM koa_session`;
 export function readSession(database: DatabaseSync, file: string): SessionRow | undefined {
-  const found = database.prepare('SELECT json_object(\'id\', id, \'cwd\', cwd, \'parent\', parent, \'name\', name, \'first\', first, \'at\', at, \'messages\', messages) AS row FROM koa_session').get()?.row;
-  return typeof found === 'string' ? sessionRow(JSON.parse(found), file) : undefined;
+  const found = database.prepare(LISTED).get(), row = typeof found?.row === 'string' ? sessionRow(JSON.parse(found.row), file) : undefined;
+  return row && { ...row, ...(found?.empty === 1 && { empty: true }), ...(typeof found?.import === 'string' && { imported: JSON.parse(found.import) }) };
 }
 // A copy of a session becomes another session. Its name stays until a `koa.session` entry changes it.
 export function adoptSession(database: DatabaseSync, { id, cwd, parent }: SessionFacts): void {

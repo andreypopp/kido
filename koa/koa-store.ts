@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
-import { mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { scheduler } from 'node:timers/promises';
@@ -103,7 +103,7 @@ export const sessionEntry: ToSessionEntry = entry => {
 
 export const Self = defineDoc<{ conversation: number }>({ kind: 'koa.self', version: 1, scope: 'session', initial: () => ({ conversation: 0 }), checkpointWhen: () => true });
 
-const SQLITE_BUSY = 5;
+const SQLITE_BUSY = 5, SQLITE_NOTADB = 26;
 
 // SQLite opens the file behind a link, so the lock, the -wal file and the copies go by that file.
 function realFile(file: string): string {
@@ -138,6 +138,16 @@ export function openRead(file: string): DatabaseSync {
   return new DatabaseSync(url, { readOnly: true, timeout: 200 });
 }
 
+// A read and close of a database would release SQLite's locks of this process, so this reads only a file that SQLite refused.
+async function piError(error: unknown, file: string): Promise<Error | undefined> {
+  if (!isRecord(error) || error.errcode !== SQLITE_NOTADB) return;
+  try {
+    await using source = await open(file);
+    const { buffer, bytesRead } = await source.read(Buffer.alloc(64 << 10)), [line = ''] = buffer.toString('utf8', 0, bytesRead).split('\n', 1);
+    if (object(JSON.parse(line))?.type === 'session') return Error('This is a session of pi. Use --import FILE.');
+  } catch {}
+}
+
 export async function checkFile(file: string): Promise<Problem[]> {
   file = resolve(file);
   const problem = (message: string) => [{ path: file, message }];
@@ -149,8 +159,8 @@ export async function checkFile(file: string): Promise<Problem[]> {
     const version = database.prepare('SELECT version FROM durable_schema').get()?.version;
     return typeof version === 'number' && version <= CURRENT_SQLITE_SCHEMA_VERSION ? [] : problem(`The session file ${file} has the format ${version}. This koa reads up to ${CURRENT_SQLITE_SCHEMA_VERSION}.`);
   } catch (error) {
-    const shown = diskError(error, file);
-    return problem(shown === error ? `The session file ${file} cannot be read: ${errorText(error)}` : errorText(shown));
+    const pi = await piError(error, file), shown = diskError(error, file);
+    return problem(pi ? pi.message : shown === error ? `The session file ${file} cannot be read: ${errorText(error)}` : errorText(shown));
   }
   finally { database?.close(); }
 }
@@ -200,10 +210,11 @@ const openFile: OpenStore = async (file, create) => {
       ledger: async () => (await index.custom('ledger')).map(sessionEntry),
     };
   } catch (error) {
-    const shown = diskError(error, file);
+    const pi = await piError(error, real), shown = pi ?? diskError(error, file);
     await inner?.close().catch(() => {});
     await Promise.allSettled(made.map(path => rm(path, { force: true })));
     unlock();
+    if (pi) await rm(`${real}.lock`, { force: true });
     throw shown;
   }
 };

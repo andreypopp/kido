@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import promises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { fauxAssistantMessage, fauxThinking, fauxToolCall, type ImageContent, type Message, type TextContent } from '@earendil-works/pi-ai';
-import type { EntryDraft } from '@earendil-works/pi-durable';
+import { defineDoc, type EntryDraft, type JsonObject } from '@earendil-works/pi-durable';
 import type { IndexChange, ItemRow, SessionFacts, Store } from './koa-contract.ts';
+import { forkSession } from './koa-fork.ts';
 import { bashDraft, buildSession, checkFile, copyFile, customDraft, inputEntry, listSessions, messageDraft, openStore, sessionEntry, sessionFile } from './koa-store.ts';
 import { A, atPartial, B, C, D, context, directory, dump, facts, freeSpace, fullStep, harness, isFull, open, post, sameAsNewBuild, topic } from './koa-store-fixture.ts';
 
@@ -480,6 +483,17 @@ test('an open that fails for want of space says so, and an open that fails with 
   await assert.rejects(openStore(file), { message: 'disk I/O error' });
 });
 
+test('a file that is no database gives the error of SQLite and releases its lock when its first line cannot be read', async t => {
+  const file = join(directory(t), 'other.sqlite');
+  writeFileSync(file, 'no database'.repeat(100));
+  const blocked = t.mock.method(promises, 'open', async () => { throw Error('EMFILE: too many open files'); });
+  syncBuiltinESMExports();
+  t.after(() => { blocked.mock.restore(); syncBuiltinESMExports(); });
+  for (let time = 0; time < 2; time++) await assert.rejects(openStore(file), { message: 'file is not a database' });
+  assert.deepEqual(await checkFile(file), [{ path: file, message: `The session file ${file} cannot be read: file is not a database` }]);
+  assert.equal(blocked.mock.callCount(), 3);
+});
+
 test('a create that fails removes only the files that it made', async t => {
   const dir = directory(t), made = join(dir, 'made.sqlite'), empty = join(dir, 'empty.sqlite'), used = join(dir, 'used.sqlite');
   await (await harness(await open(used, facts))).close();
@@ -533,10 +547,51 @@ test('the check of a file neither writes it nor needs its lock', async t => {
   const message = async (path: string) => (await checkFile(path)).map(problem => [problem.path === path, problem.message]);
   assert.match(JSON.stringify(await message(file)), /^\[\[true,".* has the format 99\. This koa reads up to \d+\."\]\]$/);
   assert.match(JSON.stringify(await message(other)), /no session file/);
+  writeFileSync(other, '{"type":"session","version":3,"id":"old"}\n{"type":"message"}\n');
+  assert.match(JSON.stringify(await message(other)), /This is a session of pi\. Use --import FILE\./);
+  await assert.rejects(openStore(other), { message: 'This is a session of pi. Use --import FILE.' });
+  assert.equal(existsSync(`${other}.lock`), false);
   writeFileSync(other, 'no database');
   assert.match(JSON.stringify(await message(other)), /cannot be read/);
   writeFileSync(other, '');
   assert.match(JSON.stringify(await message(other)), /not a koa session/);
+});
+
+test('the session list tells which sessions nobody used', async t => {
+  const dir = directory(t), Jobs = defineDoc<{ jobs: JsonObject; commands: JsonObject }>({ kind: 'koa.jobs', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ jobs: {}, commands: {} }), checkpointWhen: () => true });
+  type Agent = Awaited<ReturnType<typeof harness>>;
+  const cases: Record<string, [empty: true | undefined, use: (agent: Agent) => Promise<unknown>]> = {
+    unused: [true, async () => {}],
+    unnamed: [true, agent => agent.add(customDraft('koa.session', { name: null }, 1))],
+    plugin: [true, agent => agent.add(customDraft('some.plugin', { state: 1 }, 1))],
+    dropped: [true, agent => agent.add(topic(A, { type: 'made' }), topic(A, { type: 'dropped' }))],
+    named: [undefined, agent => agent.add(customDraft('koa.session', { name: 'mine' }, 1))],
+    message: [undefined, agent => agent.add(user('hello', 1))],
+    command: [undefined, agent => agent.add(bashDraft({ role: 'bashExecution', command: 'true', output: '', exitCode: 0, cancelled: false, truncated: false, timestamp: 1, excludeFromContext: true }))],
+    imported: [undefined, agent => agent.add(customDraft('koa.import', { source: '/old.jsonl', session: 'old', agents: [], left: {} }, 1))],
+    waiting: [undefined, async () => {}],
+    topic: [undefined, agent => agent.add(topic(A, { type: 'made' }))],
+    delivery: [undefined, agent => agent.add(custom({ agent: { name: 'Peer' }, body: 'x', inbound: { form: 'message', relation: 'sibling' } }, 1))],
+    job: [undefined, agent => agent.root.commit(async tx => { (await tx.doc(Jobs, agent.root.id)).commands.one = { command: 'sleep 9' }; }, context)],
+  };
+  for (const [id, [, use]] of Object.entries(cases)) {
+    const agent = await harness(await open(join(dir, `${id}.sqlite`), { id, cwd: '/work' }));
+    await use(agent);
+    await agent.close();
+  }
+  const waiting = new DatabaseSync(join(dir, 'waiting.sqlite'));
+  waiting.exec("INSERT INTO submissions(id, conversation_id, status, record) VALUES(99, 1, 'queued', '{}')");
+  waiting.close();
+  assert.deepEqual(Object.fromEntries((await listSessions(dir, new AbortController().signal)).map(row => [row.id, row.empty])), Object.fromEntries(Object.entries(cases).map(([id, [empty]]) => [id, empty])));
+});
+
+test('an import is in the list with its source, and a newer fork of it is not', async t => {
+  const dir = directory(t), source = join(dir, 'copy.sqlite'), agent = await harness(await open(source, { id: 'copy', cwd: '/work' }));
+  const [entry] = await agent.add(user('hello', 1), customDraft('koa.import', { source: '/old.jsonl', session: 'old', agents: [], left: {} }, 7));
+  await agent.close();
+  await forkSession({ source, target: join(dir, 'whole.sqlite'), facts: { id: 'whole', cwd: '/work' } });
+  await forkSession({ source, target: join(dir, 'cut.sqlite'), facts: { id: 'cut', cwd: '/work' }, at: { entry, position: 'at' } });
+  assert.deepEqual(Object.fromEntries((await listSessions(dir, new AbortController().signal)).map(({ id, imported }) => [id, imported])), { copy: { session: 'old', at: 7 }, whole: undefined, cut: undefined });
 });
 
 test('the session list reads the row of each file and leaves nothing beside it', async t => {
