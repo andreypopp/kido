@@ -1,0 +1,182 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { JsonValue } from '@earendil-works/chord/json';
+import type { AssistantMessage, Message, ToolResultMessage } from '@earendil-works/pi-ai';
+import { createModels } from '@earendil-works/pi-ai/models';
+import { buildSessionContext, convertToLlm, type SessionEntry } from '@earendil-works/pi-coding-agent';
+import { createRegistry, Harness, UsageDoc } from '@earendil-works/pi-durable';
+import { importSession } from './koa-import.ts';
+import { openStore } from './koa-store.ts';
+
+const A = 'aaaaaaaa', B = 'bbbbbbbb', context = BACKGROUND_CONTEXT;
+const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.5 };
+const usage = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost };
+type Body = SessionEntry extends infer E ? E extends SessionEntry ? Omit<E, 'id' | 'parentId' | 'timestamp'> : never : never;
+
+function session() {
+  const lines: string[] = [JSON.stringify({ type: 'session', version: 3, id: 'old-session', timestamp: new Date(1).toISOString(), cwd: '/work' })];
+  const branch: SessionEntry[] = [];
+  let last: string | null = null, count = 0;
+  const line = (body: Body, at: number): SessionEntry => {
+    const entry = { ...body, id: String(++count).padStart(8, '0'), parentId: last, timestamp: new Date(at).toISOString() };
+    lines.push(JSON.stringify(entry));
+    return entry;
+  };
+  const add = (body: Body, at: number): string => {
+    const entry = line(body, at);
+    branch.push(entry); last = entry.id;
+    return entry.id;
+  };
+  return {
+    lines, branch, add,
+    abandon: (body: Body, at: number) => { line(body, at); },
+    custom: (customType: string, data: JsonValue, at: number) => add({ type: 'custom', customType, data }, at),
+    user: (content: Extract<Message, { role: 'user' }>['content'], at: number) => add({ type: 'message', message: { role: 'user', content, timestamp: at } }, at),
+    assistant: (content: AssistantMessage['content'], at: number, stopReason: AssistantMessage['stopReason'] = 'stop') => add({ type: 'message', message: { role: 'assistant', content, api: 'fake', provider: 'fake', model: 'one', usage, stopReason, timestamp: at } }, at),
+    result: (call: string, toolName: string, at: number, more: Partial<ToolResultMessage> = {}) => add({ type: 'message', message: { role: 'toolResult', toolCallId: call, toolName, content: [{ type: 'text', text: 'done' }], isError: false, timestamp: at, ...more } }, at),
+  };
+}
+const call = (id: string, name: string, args: Record<string, string> = {}) => ({ type: 'toolCall' as const, id, name, arguments: args });
+
+async function imported(t: import('node:test').TestContext, text: string) {
+  const dir = await mkdtemp(join(tmpdir(), 'koa-import-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, 'old.jsonl'), target = join(dir, 'new', 'new.sqlite');
+  await writeFile(source, text);
+  return { dir, source, target, run: () => importSession({ source, target, id: 'new-session' }) };
+}
+
+async function openImported(t: import('node:test').TestContext, target: string) {
+  const store = await openStore(target);
+  assert.ok(!('type' in store));
+  const harness = await Harness.open(store.storage, { models: createModels(), registry: createRegistry() }, context);
+  t.after(() => harness.close(context));
+  return { store, harness, conversation: await harness.root(context) };
+}
+
+test('an import keeps the rows, the topics, the memory and the model context of the current branch', async t => {
+  const s = session();
+  const first = s.user('First line\nmore', 10);
+  s.assistant([{ type: 'text', text: 'Hello' }], 11);
+  for (const [topic, name] of [[A, 'Alpha'], [B, 'Beta']]) {
+    s.custom('koa.topic', { topic, change: { type: 'made' } }, 12);
+    s.custom('koa.topic', { topic, change: { type: 'name', name, by: 'model' } }, 13);
+  }
+  s.custom('koa.message', { type: 'user', topic: A, at: 20, index: 0 }, 19);
+  const pictured = s.user([{ type: 'text', text: 'Look' }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }], 20);
+  s.assistant([call('p1', 'post_message', { topic: A, message: 'Posted' }), call('p2', 'post_message', { topic: B, message: 'Lost' }), call('t1', 'bash', { command: 'true' })], 21, 'toolUse');
+  s.custom('koa.message', { type: 'post', call: 'p1', topic: A, at: 22 }, 22);
+  s.custom('koa.message', { type: 'post', call: 't1/1', topic: A, at: 23, message: 'From a script' }, 23);
+  s.custom('koa.message', { type: 'post', call: 'p2', topic: B, at: 24 }, 24);
+  s.custom('koa.job', { job: 'job', topic: B }, 25);
+  s.result('p1', 'post_message', 25);
+  s.result('p2', 'post_message', 26, { isError: true });
+  s.result('t1', 'bash', 27, { details: { job: { id: 'job', startedAt: 70 } } });
+  s.abandon({ type: 'message', message: { role: 'user', content: 'Abandoned', timestamp: 28 } }, 28);
+  s.add({ type: 'custom_message', customType: 'ko-message', content: 'Hi', display: true, details: { agent: { name: 'peer' }, body: 'Hi', inbound: { form: 'message', relation: 'parent' } } }, 30);
+  s.custom('koa.message', { type: 'delivery', topic: B, at: 30, index: 0 }, 31);
+  s.custom('koa.message', { type: 'user', topic: B, at: 20, index: 0 }, 32);
+  s.custom('koa.agent', { role: 'subagent', name: 'child', session: 'child-session', topic: A }, 33);
+  s.custom('koa.agent', { role: 'peer', name: 'other', session: 'other-session' }, 34);
+  const work = s.custom('koa.work', { at: 35 }, 35);
+  s.add({ type: 'message', message: { role: 'bashExecution', command: 'false', output: 'no', exitCode: 1, cancelled: false, truncated: false, timestamp: 40 } }, 40);
+  s.custom('koa.bash', { topic: B, sendId: 'send' }, 41);
+  const observation = { id: '0123456789ab', content: 'Seen', timestamp: '2026-01-01 00:00', relevance: 'high', sourceEntryIds: [pictured, 'ffffffff'], tokenCount: 1 };
+  s.custom('om.observations.recorded', { observations: [observation], coversUpToId: work }, 42);
+  s.custom('other-plugin', { kept: true }, 43);
+  const kept = s.add({ type: 'model_change', provider: 'fake', modelId: 'two' }, 44);
+  const asked = s.assistant([{ type: 'text', text: 'Is 😀 fine?' }], 45);
+  s.custom('reply-annotations', { reply: { at: 45, block: 0, length: 10 }, annotations: [{ type: 'question', kind: 'open', range: [0, 10] }] }, 46);
+  s.custom('reply-annotations', { reply: { at: 45, block: 0, length: 11 }, annotations: [{ type: 'question', kind: 'open', range: [0, 10] }] }, 46);
+  s.add({ type: 'compaction', summary: 'Short', firstKeptEntryId: kept, tokensBefore: 9, details: { type: 'om.folded', version: 1, fullFold: true, observations: [observation], reflections: [], foldThroughEntryId: work } }, 50);
+  const omitted = s.user('Forget this', 51);
+  s.add({ type: 'context_edit', targetId: omitted, replacement: null }, 52);
+  s.add({ type: 'context_edit', targetId: asked, replacement: { content: 'Shorter' } }, 53);
+  s.custom('koa.topic', { topic: A, change: { type: 'merge', into: B } }, 54);
+  s.custom('koa.seen', { type: 'floor', at: 5 }, 55);
+  s.custom('koa.seen', { type: 'topics', times: [{ topic: B, at: 22 }] }, 56);
+  s.add({ type: 'session_info', name: 'Named' }, 57);
+  s.add({ type: 'thinking_level_change', thinkingLevel: 'high' }, 58);
+
+  const { dir, target, run } = await imported(t, s.lines.join('\n') + '\n{"type":"mess');
+  await mkdir(join(dir, 'new'));
+  for (const suffix of ['', '-wal', '.lock']) await writeFile(join(dir, 'new', `killed.sqlite.new${suffix}`), 'stale');
+  const result = await run();
+  assert.deepEqual(result.left.toSorted(), ['koa.agent: 1', 'koa.message: 1', 'koa.work: 1', 'reply-annotations: 1']);
+  assert.deepEqual(await readdir(join(dir, 'new')), ['killed.sqlite.lock', 'new.sqlite', 'new.sqlite.lock']);
+
+  await assert.rejects(run(), /new\.sqlite exists/);
+
+  const { store, harness, conversation } = await openImported(t, target);
+  const items = await store.items();
+  assert.deepEqual(items.map(row => [row.kind, row.at, row.topic, row.role, row.shown]), [
+    ['user', 10, undefined, 'input', true],
+    ['assistant', 11, undefined, 'terminal', true],
+    ['user', 20, B, 'input', true],
+    ['assistant', 21, undefined, 'work', false],
+    ['post', 22, A, 'post', true],
+    ['post', 21, undefined, 'inert', false],
+    ['post', 23, A, 'post', true],
+    ['agent', 30, B, 'input', true],
+    ['bash', 40, B, 'inert', true],
+    ['assistant', 45, undefined, 'terminal', true],
+    ['annotations', 46, undefined, 'inert', false],
+    ['summary', 50, undefined, 'inert', true],
+    ['user', 51, undefined, 'input', true],
+  ]);
+  const [reply, annotations] = [items[9], items[10]];
+  assert.deepEqual(annotations.reply, { entry: reply.entry, part: 0 });
+  assert.deepEqual(items.filter(row => row.input).map(({ kind, at, movable, peer }) => ({ kind, at, movable, peer })), [{ kind: 'agent', at: 30, movable: true, peer: { name: 'peer' } }]);
+
+  const { rows, floor } = await store.topics();
+  assert.equal(floor, 5);
+  assert.deepEqual(rows.map(({ id, name, into, seen, claimed, active }) => ({ id, name, into, seen, claimed, active })), [
+    { id: first, name: undefined, into: undefined, seen: undefined, claimed: 11, active: undefined },
+    { id: A, name: 'Alpha', into: B, seen: undefined, claimed: undefined, active: 33 },
+    { id: B, name: 'Beta', into: undefined, seen: 22, claimed: undefined, active: 70 },
+  ]);
+  const { id, cwd, name, first: line } = store.facts();
+  assert.deepEqual({ id, cwd, name, line }, { id: 'new-session', cwd: '/work', name: 'Named', line: 'First line' });
+  assert.deepEqual(await store.importedAgents(), [{ name: 'child', session: 'child-session' }]);
+  assert.deepEqual((await store.custom()).map(entry => entry.type === 'custom' && [entry.customType, entry.data]), [['other-plugin', { kept: true }]]);
+
+  const entries = await store.since(0), found = (type: string) => entries.find(entry => entry.type === 'custom' && entry.customType === type);
+  const picturedNow = String(items[2].entry), before = entries[entries.findIndex(entry => entry.type === 'custom' && entry.customType === 'om.observations.recorded') - 2].id;
+  const recorded = found('om.observations.recorded'), fold = found('om.folded');
+  assert.ok(recorded?.type === 'custom' && fold?.type === 'custom');
+  assert.deepEqual(recorded.data, { observations: [{ ...observation, sourceEntryIds: [picturedNow, 'ffffffff'] }], coversUpToId: before });
+  assert.deepEqual(fold.data, { firstKeptEntryId: String(reply.entry), fullFold: true, observationIds: [observation.id], reflectionIds: [], foldThroughEntryId: before });
+  const compaction = entries.find(entry => entry.type === 'compaction');
+  assert.ok(compaction?.type === 'compaction');
+  assert.deepEqual([compaction.summary, compaction.firstKeptEntryId], ['Short', String(reply.entry)]);
+
+  const pi = convertToLlm(buildSessionContext(s.branch).messages);
+  assert.deepEqual((await conversation.context(context)).messages, pi);
+  assert.equal(pi.length, 2);
+  const agent = await conversation.agent(context);
+  assert.deepEqual([agent.model, agent.thinkingLevel], [{ provider: 'fake', modelId: 'one' }, 'high']);
+  assert.equal((await harness.snapshot(UsageDoc, conversation.id, context))?.models['fake/one'].cost.total, 1.5);
+});
+
+test('the model context of a session with no compaction is the same, and a wrong line leaves no file', async t => {
+  const s = session();
+  s.user('Question', 10);
+  s.assistant([call('t1', 'read', { path: 'a' })], 11, 'toolUse');
+  s.result('t1', 'read', 12);
+  s.add({ type: 'message', message: { role: 'bashExecution', command: 'seq 9', output: '1', exitCode: 3, cancelled: false, truncated: true, fullOutputPath: '/tmp/out', timestamp: 13 } }, 13);
+  s.add({ type: 'message', message: { role: 'bashExecution', command: 'secret', output: '', exitCode: 0, cancelled: false, truncated: false, excludeFromContext: true, timestamp: 14 } }, 14);
+  s.add({ type: 'custom_message', customType: 'note', content: 'Hidden', display: false }, 15);
+  s.add({ type: 'branch_summary', fromId: 'root', summary: 'Tried' }, 16);
+  const good = await imported(t, s.lines.join('\n'));
+  assert.deepEqual((await good.run()).left, []);
+  const { conversation } = await openImported(t, good.target);
+  assert.deepEqual((await conversation.context(context)).messages, convertToLlm(buildSessionContext(s.branch).messages));
+
+  const bad = await imported(t, [...s.lines.slice(0, 4), '{"type":', ...s.lines.slice(4)].join('\n'));
+  await assert.rejects(bad.run(), /old\.jsonl:5: The line is not a session record/);
+  assert.deepEqual(await readdir(bad.dir), ['old.jsonl']);
+});
