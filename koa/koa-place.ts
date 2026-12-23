@@ -6,8 +6,8 @@ import type { Session } from './koa-contract.ts';
 // Where the commands and the files of a session are. Inside a runtime and routed to it are two places: the paths differ.
 export type Place = { cwd: string } & ({ type: 'host' } | { type: 'routed' | 'inside'; name: string });
 
-// from: the place of the turn that was stopped at the last move.
-type Placed = { place?: Place; from?: Place | null; at?: number };
+// from: the place of the turn that was stopped at the last move. old: the user's prompts that were in the queue then. They never start, so they are not work.
+type Placed = { place?: Place; from?: Place | null; at?: number; old?: string[] };
 export const PlaceDoc = defineDoc<Placed>({ kind: 'koa.place', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({}), checkpointWhen: () => true });
 
 // ko starts a program again in the real path of its directory.

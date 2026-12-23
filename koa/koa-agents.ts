@@ -7,10 +7,10 @@ import { scheduler } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { SessionStartEvent } from '@earendil-works/pi-coding-agent';
-import { defineTool, hook, section, ToolTask, type ConversationId, type Extension } from '@earendil-works/pi-durable';
+import { defineTool, hook, section, ToolTask, type Extension } from '@earendil-works/pi-durable';
 import type { AttachRun, Bound, CloseReason, Command, Drain, ForkSession, HostActions, ImportSession, Installed, ListSessions, LoadMcp, LoadPlugins, MovableTree, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, Session, SessionFacts, StartRun, Store } from './koa-contract.ts';
 import { programName, type Sdk } from './koa-sdk.ts';
-import { agentExtension, conversationOf, writeEdge, type AgentPart } from './koa-agent.ts';
+import { agentExtension, conversationOf, gitCommonDir, writeEdge, type AgentPart } from './koa-agent.ts';
 import { createJobs, endSessionRuns, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
 import { openInbox, type Inbox } from './koa-inbox.ts';
 import { sourceSession } from './koa-import.ts';
@@ -73,7 +73,6 @@ export type AgentExtension = JobSink & {
   markWork(child: string): Promise<void>;
   childState(child: string): { owes: boolean; report: number | undefined; work: number } | undefined;
   childTopic(child: string): TopicId | undefined;
-  grant(cwd: string): Promise<string | undefined>;       // the directory, when this agent is trusted and it is of the same repository
   receiveReport(child: { session: string; name: string }, text: string, facts: { interim: boolean; entry: number; work: number }): Promise<void>;
   markEnded(child: string, cause: AgentEnd): Promise<void>;
 };
@@ -166,8 +165,9 @@ const notImported = (part: string): string => {
 type Routing = { type: 'host' } | { type: 'runtime'; env: { readonly name: string; readonly cwd: string } } | { type: 'refused'; message: string };
 type Member = Omit<{ -readonly [Key in keyof Agent]: Agent[Key] }, 'parent' | 'children' | 'extension' | 'commands' | 'userBash'> & Pick<Agent, 'extension' | 'commands' | 'userBash'> & {
   parent: Member | undefined; children: Member[];
-  part: AgentPart; jobs: Jobs; routing: Routing; trusted: boolean; bound: Bound | undefined; moved: { at: number; text: string; hidden: { id: string; text: string }[] } | undefined; plan: SpawnPlan | undefined; ready: PromiseWithResolvers<void>;
+  part: AgentPart; jobs: Jobs; routing: Routing; trusted: boolean; bound: Bound | undefined; moved: { at: number; text: string; hidden: Hidden[] } | undefined; old: readonly string[]; plan: SpawnPlan | undefined; ready: PromiseWithResolvers<void>;
 };
+type Hidden = { id: string; text: string };
 type Opening = { reason: SessionStartEvent['reason']; model: string | undefined; runtime: string | undefined };
 
 // The text of pi's MissingSessionCwdError.
@@ -272,7 +272,7 @@ export function createTree(options: TreeOptions): Tree {
       get extension() { return agent.session && agent.part.sink; },
       get commands() { return agent.session ? [...agent.session.commands, ...(mcp?.value ? [mcp.value.command] : [])] : []; },
       get userBash() { return agent.session && agent.bound?.userBash; },
-      routing: { type: 'host' as const }, trusted: false, bound: undefined, moved: undefined, plan, ready: readiness(),
+      routing: { type: 'host' as const }, trusted: false, bound: undefined, moved: undefined, old: [], plan, ready: readiness(),
     };
     agent = Object.create(null, Object.getOwnPropertyDescriptors(base));
     agent.view = view(() => agent);
@@ -306,14 +306,11 @@ export function createTree(options: TreeOptions): Tree {
     return server;
   };
 
-  // The sessions whose files this koa made: all their work is of now.
-  const made = new Set<string>();
   const openStore = async (file: string, create?: SessionFacts): Promise<Store> => {
     const from = Date.now(), limit = !options.reloaded ? BUSY_MS : HANDOVER_BUSY_MS;
     for (let told = false; ;) {
       const store = await kit.openStore(file, create);
       if (!('type' in store)) {
-        if (create) made.add(create.id);
         if (!ended) return store;
         await store.storage.close(background);
         throw Error('koa is stopping');
@@ -326,26 +323,27 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   // A session in another place takes the new place, but nothing of its old turn goes on there. Gives the directories of the calls that it cut.
-  const settle = async (agent: Member, session: Session, id: ConversationId, { runtime, reason }: Opening): Promise<string[]> => {
-    const here = placeOf(agent.cwd, facts.runtime, runtime), { place, from, at } = await readPlace(session, id);
-    const tell = (old: Place | null | undefined, at: number) => { agent.moved = { at, text: `This session was in ${placeText(old)} and is now in ${placeText(here)}. Its last turn does not go on.`, hidden: hidden(session) }; };
-    agent.moved = undefined;
-    const store = async () => { await session.harness.commit(tx => writePlace({ place: here })(tx, id), background); return []; };
-    if (made.delete(agent.id)) return store();
+  const settle = async (agent: Member, session: Session, here: Place, reason: Opening['reason']): Promise<string[]> => {
+    const { place, from, at, old = [] } = await readPlace(session, (await conversationOf(session)).id);
+    const tell = (from: Place | null | undefined, at: number, hidden: Hidden[]) => { agent.moved = { at, text: `This session was in ${placeText(from)} and is now in ${placeText(here)}.${session.waits ? ' Its last turn does not go on.' : ''}`, hidden }; };
+    Object.assign(agent, { moved: undefined, old });
     if (place && samePlace(place, here)) {
-      if (session.waits && at !== undefined) tell(from, at);
+      const left = hidden(session).filter(({ id }) => old.includes(id));
+      if (at !== undefined && (session.waits || left.length)) tell(from, at, left);
       return [];
     }
-    const calls = (await session.harness.inspect(background)).tasks.flatMap(({ record }) => record.kind === ToolTask.definition.name ? [runDirOf(agent, String(record.id))] : []), now = Date.now();
     // A reload stays in its place, also when the koa before it stored none.
-    if (!place && (options.reloaded && reason === 'reload' || !calls.length && !session.running && !session.queued.length)) return store();
-    if (!await session.interrupt(writePlace({ place: here, from: place ?? null, at: now }))) return [];
-    tell(place, now);
+    if (!place && options.reloaded && reason === 'reload') return [];
+    const calls = (await session.harness.inspect(background)).tasks.flatMap(({ record }) => record.kind === ToolTask.definition.name ? [runDirOf(agent, String(record.id))] : []), now = Date.now(), left = hidden(session);
+    agent.old = session.queued.flatMap(({ type, id }) => type === 'user' ? [id] : []);
+    if (!await session.interrupt(writePlace({ place: here, from: place ?? null, at: now, old: [...agent.old] }))) return [];
+    tell(place, now, left);
     return calls;
   };
   // The page has a row only for a prompt with a sendId. The text of another one, as the task of a subagent, goes into the notice to its sender.
-  const hidden = ({ queued }: Session) => queued.flatMap(input => input.type === 'user' && input.sendId === undefined ? [{ id: input.id, text: input.text }] : []);
+  const hidden = ({ queued }: Session): Hidden[] => queued.flatMap(input => input.type === 'user' && input.sendId === undefined ? [{ id: input.id, text: input.text }] : []);
   const movedText = ({ text, hidden }: NonNullable<Member['moved']>): string => [text, ...hidden.map(({ text }) => `This message did not start, send it again if you need it:\n${text}`)].join('\n\n');
+  const stays = (agent: Member | undefined): boolean => !!agent?.moved && !agent.session?.running;
   const tellMoved = async ({ id, name, parent, moved, session }: Member): Promise<void> => {
     if (!moved || !session) return;
     if (parent) await parent.part.sink.receive({ kind: 'system', child: id, text: `subagent @${name}: ${movedText(moved)}` }, `place:${id}:${moved.at}`);
@@ -366,14 +364,29 @@ export function createTree(options: TreeOptions): Tree {
   const refusing = (cwd: string, message: string) => [library.pi.createGrepToolDefinition(cwd), library.pi.createFindToolDefinition(cwd), library.pi.createLsToolDefinition(cwd)]
     .map(({ name, description, parameters }) => defineTool({ name, description, parameters, replay: 'safe', execute: async () => { throw Error(message); } }));
 
+  // Subagents that open together share one git for each directory. A later open asks again.
+  const repositories = new Map<string, ReturnType<typeof gitCommonDir>>();
+  const repository = (cwd: string) => once(repositories, cwd, () => gitCommonDir(cwd, facts.env).finally(() => { repositories.delete(cwd); }));
+  // granted: the directory, when the parent is trusted and it is of the same repository. problem: why nobody can tell.
+  const grant = async (parent: Member, cwd: string): Promise<{ granted?: string; problem?: string }> => {
+    if (!parent.trusted || !existsSync(cwd)) return {};
+    if (cwd === parent.cwd) return { granted: cwd };
+    if (!which('git', facts.env.PATH ?? '', cwd)) return { problem: 'git is not on PATH' };
+    const found = await Promise.all([repository(cwd), repository(parent.cwd)]), [theirs, mine] = found.map(one => 'dir' in one ? one.dir : undefined);
+    if (found.some(one => 'dir' in one && one.dir === undefined)) return {};
+    for (const one of found) if ('problem' in one) return one;
+    return mine === theirs ? { granted: cwd } : {};
+  };
+
   const openAgent = async (agent: Member, store: Store, plan: Opening): Promise<Session> => {
     const { view } = agent, own = store.facts(), { cwd } = own;
-    let session: Session | undefined;
+    let session: Session | undefined, cut: string[] = [];
     try {
       Object.assign(agent, { id: own.id, cwd, file: own.file, routing: { type: 'host' }, ready: readiness() });
       // The parent's trust of now counts, not the one of the spawn.
-      const granted = agent.parent ? await agent.parent.part.sink.grant(cwd) : undefined;
+      const { granted, problem } = agent.parent ? await untilStopped(grant(agent.parent, cwd)) : {};
       const trusted = granted === undefined ? await untilStopped(once(trust, cwd, () => kit.resolveTrust({ agentDir, cwd, ui: view.hooks.ui }))) : await kit.resolveTrust({ agentDir, cwd, granted, ui: view.hooks.ui });
+      if (problem && !trusted) note(`subagent @${agent.name} does not get the trust of its parent for ${cwd}, so the extensions of the project do not load for it: ${problem}`);
       const key = JSON.stringify([cwd, trusted]), known = plugins.has(key), loaded = await untilStopped(once(plugins, key, () => kit.loadPlugins({ agentDir, cwd, trusted })));
       if (known) await untilStopped(loaded.models.refresh({ allowNetwork: false }));
       const problems = loaded.problems.map(({ path, message }) => path ? `${path}: ${message}` : message), modelsError = loaded.models.getError();
@@ -426,7 +439,9 @@ export function createTree(options: TreeOptions): Tree {
       agent.part = agentExtension(agent.host);
       void readContext?.();
       agent.jobs = makeJobs(agent, async command => { if (agent.routing.type === 'refused') throw Error(agent.routing.message); return kit.shellRun(place, command); }, () => settings.getShellCommandPrefix(), activeTools(settings).includes('bash'));
+      const here = placeOf(cwd, facts.runtime, plan.runtime);
       session = await kit.openSession({
+        opened: async session => { cut = await settle(agent, session, here, plan.reason); },
         store, models: loaded.models, plugins: { ...loaded, bind: own => agent.bound = loaded.bind({ ...own, ...(agent.parent ? { parent: agent.parent.id } : {}) }) }, extensions: [agent.part.extension, agent.jobs.extension], installed: [mcp.installed], ...(plan.model ? { model: plan.model } : {}), root: !agent.parent, host: actionsOf(agent),
         agentDir, trusted, ui: view.hooks.ui, reason: plan.reason, skillPaths: facts.insideKo && agent.routing.type === 'host' ? [options.skillPath] : [], sandbox: kit.sandbox,
         env: place, routed, prompt: { guidelines: agent.part.guidelines, ...prompt },
@@ -436,7 +451,8 @@ export function createTree(options: TreeOptions): Tree {
         if (!model) throw Error(error ?? `unknown model ${plan.model}`);
       }
       running();
-      const conversation = await conversationOf(session), cut = await settle(agent, session, conversation.id, plan);
+      const conversation = await conversationOf(session);
+      if (!(await readPlace(session, conversation.id)).place) await session.harness.commit(tx => writePlace({ place: here })(tx, conversation.id), background);
       if (agent.parent) await writeEdge(session, conversation, { owner: own.id, parent: agent.parent.id, ...(plan.runtime ? { runtime: plan.runtime } : {}) });
       const [first] = (await conversation.entries({ order: 'ascending' }, 1, undefined, background)).items;
       agent.started = first && isRecord(first.data) && typeof first.data.at === 'number' ? first.data.at : first?.model?.[0]?.timestamp ?? Date.now();
@@ -498,7 +514,7 @@ export function createTree(options: TreeOptions): Tree {
     // The koa before a reload can still give this file its name.
     for (const deadline = Date.now() + FORK_MS; !existsSync(file);) {
       running();
-      try { await kit.forkSession({ source: mode.file, target: file, facts: own }); made.add(id); }
+      try { await kit.forkSession({ source: mode.file, target: file, facts: own }); }
       catch (error) { if (existsSync(file)) break; if (ended || Date.now() >= deadline) throw error; await scheduler.wait(50); }
     }
     return openStore(file);
@@ -583,10 +599,10 @@ export function createTree(options: TreeOptions): Tree {
         notices.push(failedText(parent, row.name, agent.error));
         return { agents: [], continued: [], after: [tellFailed(parent, { id, name: row.name }, agent.error)] };
       }
-      const below = await reopenChildren(agent), works = !agent.moved && (row.owes || agent.session?.working || !!agent.session?.queued.length);
+      const below = await reopenChildren(agent), works = !stays(agent) && (row.owes || agent.session?.working || !!agent.session?.queued.some(({ id }) => !agent.old.includes(id)));
       return { agents: [...below.agents, agent], continued: [...(works ? [row.name] : []), ...below.continued], after: below.after };
     }));
-    const own = rows.flatMap(([id, row]) => row.owes && find(id) && !parent.children.find(child => child.id === id)?.moved ? [row.name] : []), after = reopened.flatMap(one => one.after);
+    const own = rows.flatMap(([id, row]) => row.owes && find(id) && !stays(parent.children.find(child => child.id === id)) ? [row.name] : []), after = reopened.flatMap(one => one.after);
     if (own.length && !options.reloaded) after.push(async () => {
       await parent.session?.append('koa.continued', { agents: own }, `koa stopped and started again. These subagents continue their work: ${own.map(name => `@${name}`).join(', ')}. Their reports arrive as notices.`, false);
     });
@@ -708,7 +724,6 @@ export function createTree(options: TreeOptions): Tree {
       case 'fork': {
         const id = selection.id ?? randomUUID(), target = newFile(id);
         await kit.forkSession({ source: await locate(selection.file), target, facts: { id, cwd: facts.cwd } });
-        made.add(id);
         return openStore(target);
       }
       case 'import': {
@@ -720,7 +735,6 @@ export function createTree(options: TreeOptions): Tree {
           return store;
         }
         const id = randomUUID(), target = newFile(id), { left } = await kit.importSession({ source, target, id });
-        made.add(id);
         if (left.length) notices.push(`Some parts of the file were not imported: ${left.map(notImported).join(', ')}.`);
         return openStore(target);
       }
@@ -804,7 +818,6 @@ export function createTree(options: TreeOptions): Tree {
       if (position === 'before' && found.type === 'message' && found.message.role === 'user') text = found.input?.text ?? contentText(found.message.content);
       const id = randomUUID(), { cwd } = root, target = newFile(id, cwd);
       await kit.forkSession({ source: file, target, facts: { id, cwd }, at: { entry, position } });
-      made.add(id);
       return openStore(target);
     }, async bound => {
       if (text) root.view.hooks.ui.setEditorText(text);

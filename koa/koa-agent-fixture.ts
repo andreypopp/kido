@@ -550,7 +550,7 @@ export async function agentFixture(t: TestContext, { panes = [selfPane()], runti
   t.after(() => fx.restore());
   fx.setPanes(panes);
   if (runtimes) fx.setRuntimes(runtimes);
-  let tree: Tree | undefined, serial = 0;
+  let tree: Tree | undefined, serial = 0, notices: string[] = [];
   const current = (): Tree => { assert.ok(tree); return tree; };
   const answer: Answer = asked => {
     const { messages } = asked.context, last = messages.findLastIndex(message => message.role === "user"), user = messages[last];
@@ -583,6 +583,7 @@ export async function agentFixture(t: TestContext, { panes = [selfPane()], runti
   const begin = async (from: RootStart, more?: NodeJS.ProcessEnv) => {
     const made = await start(from, more);
     fx.sessions.push(() => made.tree.close("quit"));
+    notices = made.notices;
     return made.tree;
   };
   tree = await begin(selection);
@@ -610,7 +611,7 @@ export async function agentFixture(t: TestContext, { panes = [selfPane()], runti
   };
   return {
     ...rest, fx, dir, on, say, run, entries, agent,
-    get tree() { return current(); }, get root() { return current().root; }, warnings, models,
+    get tree() { return current(); }, get root() { return current().root; }, get notices() { return notices; }, warnings, models,
     async spawn(name: string, task: string, ...steps: Step[]): Promise<Agent> {
       on(task, ...steps);
       const result = await run(current().root, "spawn_agent", { topic: "work", name, task });

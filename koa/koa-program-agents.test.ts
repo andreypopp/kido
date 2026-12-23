@@ -112,7 +112,7 @@ test('a settled parent and its working child keep their topic rows until the par
   ] });
   const root = state(app).view.id, topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
   await app.call('prompt', { topic, text: 'spawn parent', mode: 'prompt', attachments: [] });
-  await pollUntil(() => sidebarId(app, 'parent').startsWith('topic/') && sidebarId(app, 'kid').startsWith('topic/'));
+  await pollUntil(() => sidebarId(app, 'parent').startsWith('topic/') && sidebarId(app, 'kid').startsWith('topic/'), 10_000, 'both subagents');
   const recordId = sidebarId(app, 'parent'), childRecord = sidebarId(app, 'kid');
   await pollUntil(async () => {
     const records = (await app.statusRevisions()).at(-1)?.status.records ?? [];

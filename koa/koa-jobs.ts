@@ -551,7 +551,7 @@ export function createJobs(options: JobsOptions): Jobs {
       if (root && !params.topic) return refuse('topic is required');
       let topic: TopicId | undefined;
       try { if (root && params.topic) topic = await sink.workTopic(params.topic); }
-      catch (error) { return refuse(errorText(error)); }
+      catch (error) { if (moves) throw error; return refuse(errorText(error)); }
       if (!name) return reply('could not start background command: --name is required');
       const nameError = checkName(name), wanted = name.toLowerCase();
       if (nameError) return reply(`could not start background command: ${nameError}`);

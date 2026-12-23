@@ -4303,6 +4303,14 @@ id of the session and of the task come from the tool's task, so a
 `spawn_agent` that runs again after a crash finds the same child. The tree enforces its depth limit. A child
 in the same trusted git common directory can receive a one-directory
 trust grant from its spawner; other directories use pi's trust rules.
+The parent's own directory needs no git. For another one, a git that
+ends without an exit code, or does not end in 10 s, gives no answer: the
+spawn fails, and an open again leaves the subagent failed with "Start
+again". When git answers with an error other than "not a git
+repository", or is not on `PATH`, the child gets no grant. If it has no
+trust by pi's rules either, one warning names it and the reason, and
+says that the project's extensions do not load. Subagents that open
+together share one git for each directory.
 The grant is not stored: koa makes it again from the trust of the open
 parent at each open. A tree reads the trust of a directory once, so a
 withdrawn trust ends at the next start of the tree, for the subagents

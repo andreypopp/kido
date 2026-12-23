@@ -208,6 +208,31 @@ test('a lost foreground command says that it may still run', async t => {
   assert.deepEqual((await result()).map(({ text, isError }) => [text, isError]), [[LOST, true]]);
 });
 
+for (const reason of ['reload', 'lost'] as const) test(`an async_bash whose topic fails at a close by ${reason} starts its job once in the next koa`, async t => {
+  const asked = Promise.withResolvers<void>(), closes = Promise.withResolvers<void>();
+  let first = true;
+  const fx = await fixture(t, { sink: { workTopic: async () => {
+    if (!first) return TOPIC;
+    first = false;
+    asked.resolve();
+    await closes.promise;
+    throw new Error('the session changed');
+  } } });
+  await fx.call(['async_bash', { topic: 'work', command: 'true', name: 'build' }]);
+  await asked.promise;
+  // As the tree: a drain first, and other steps between the end of the jobs and the end of the session.
+  fx.session.drain();
+  const closed = fx.jobs.close(reason);
+  closes.resolve();
+  await closed;
+  for (let turn = 0; turn < 200; turn++) await new Promise(resolve => setImmediate(resolve));
+  await fx.reopen(reason);
+  const [result] = await fx.when('the result', async () => { const all = await fx.results(); return all.length > 0 && all; });
+  assert.match(contentText(result?.content ?? []), /^started job /);
+  assert.equal((await fx.notices(1)).length, 1);
+  assert.equal(fx.runs.starts.length, 1);
+});
+
 for (const tool of ['bash', '!'] as const) test(`${tool} keeps the output of a command that ends as failed, and says why`, async t => {
   const fx = await fixture(t), message = 'output can be missing, because the disk was full (exit code 0)', command = `echo kept; ${gate(fx).wait}`, seen = Promise.withResolvers<void>();
   let streamed = '';

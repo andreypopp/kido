@@ -12,6 +12,7 @@ import { Type, type Static, type TSchema } from 'typebox';
 import type { components } from '../webview/ko-api.d.ts';
 import { koaAgent, MIN_ID_PREFIX, parsePanes, peerPanes, placesOf, reconnectBackoff, runningRows, VAR_ACTIVITY, VAR_NAME, VAR_RUNTIME, VAR_SESSION, VAR_TASK, type AgentRow, type PaneInfo, type Where } from './agents.ts';
 import type { Agent, AgentExtension, AgentHost, SpawnPlan } from './koa-agents.ts';
+import { readPlace } from './koa-place.ts';
 import type { AgentsDoc, CloseReason, Input, Session, StoredEntry } from './koa-contract.ts';
 import { agentDetails } from './koa-delivery.ts';
 import { envelope } from './koa-index.ts';
@@ -197,18 +198,20 @@ function validateModelRows(argument: string, rows: ModelRow[]): string | null {
   return `model ${quote(argument)} is not a model of a configured provider; configured: ${configuredList}`;
 }
 
-async function gitCommonDir(cwd: string, treeEnv: NodeJS.ProcessEnv): Promise<string | undefined> {
-  const env = { ...treeEnv };
+const envMs = (env: NodeJS.ProcessEnv, key: string, fallback: number): number => Number(env[key]) || fallback;
+
+// dir: undefined when the directory is in no repository; problem: git's own error. A git that ended without an exit code gave no answer, so it throws.
+export async function gitCommonDir(cwd: string, treeEnv: NodeJS.ProcessEnv): Promise<{ dir: string | undefined } | { problem: string }> {
+  const env: NodeJS.ProcessEnv = { ...treeEnv, LC_ALL: 'C' };
   delete env.GIT_DIR;
   delete env.GIT_COMMON_DIR;
   delete env.GIT_WORK_TREE;
-  const result = await runCommand("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { timeoutMs: 1000, env, cwd });
-  if (!result.ok) return undefined;
-  try { return realpathSync(result.out.trim()); } catch { return undefined; }
+  const result = await runCommand("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], { timeoutMs: envMs(treeEnv, 'KO_GIT_TIMEOUT_MS', 10_000), env, cwd });
+  if (result.ok) return { dir: realpathSync(result.out) };
+  if (result.code === 128 && result.err.includes('fatal: not a git repository')) return { dir: undefined };
+  if (result.code !== undefined) return { problem: result.error };
+  throw Error(`git cannot tell the repository of ${cwd}: ${result.error}`);
 }
-
-
-const envMs = (env: NodeJS.ProcessEnv, key: string, fallback: number): number => Number(env[key]) || fallback;
 
 export const stableId = (...parts: (string | number)[]): string => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);
 
@@ -770,8 +773,8 @@ export function agentExtension(host: AgentHost): AgentPart {
   const progress = async (): Promise<{ running: boolean; queued: QueuedEntry[] }> => {
     const { harness } = current(), at = conversation;
     if (!at) return { running: false, queued: [] };
-    const [live, inbox] = await Promise.all([harness.snapshot(LiveDoc, at.id, background), harness.snapshot(InboxDoc, at.id, background)]);
-    return { running: live?.run !== undefined, queued: (inbox?.items ?? []).flatMap(item => item.mode !== 'write' && item.entry && isRecord(item.entry.data) ? [{ kind: item.entry.kind, data: item.entry.data }] : []) };
+    const [live, inbox, { old = [] }] = await Promise.all([harness.snapshot(LiveDoc, at.id, background), harness.snapshot(InboxDoc, at.id, background), readPlace({ harness }, at.id)]);
+    return { running: live?.run !== undefined, queued: (inbox?.items ?? []).flatMap(item => item.mode !== 'write' && item.entry && isRecord(item.entry.data) && !(typeof item.entry.data.id === 'string' && old.includes(item.entry.data.id)) ? [{ kind: item.entry.kind, data: item.entry.data }] : []) };
   };
 
   let ending: { value: Ending; work: number } | undefined;
@@ -912,12 +915,6 @@ export function agentExtension(host: AgentHost): AgentPart {
     return next;
   };
 
-  const grant = async (cwd: string): Promise<string | undefined> => {
-    if (!host.trusted) return undefined;
-    const [mine, theirs] = await Promise.all([gitCommonDir(host.self.cwd, env), gitCommonDir(cwd, env)]);
-    return mine !== undefined && mine === theirs ? cwd : undefined;
-  };
-
   const sessionFiles = (): { id: string; path: string }[] => {
     const { agentDir, sessionDirectory } = host, directories = new Set(sessionDirectory ? [sessionDirectory] : []);
     for (const root of [join(agentDir, programName, 'sessions'), join(agentDir, programName, 'agents'), join(agentDir, 'sessions'), join(agentDir, 'ko-subagents')]) {
@@ -978,7 +975,7 @@ export function agentExtension(host: AgentHost): AgentPart {
   const startChild = async (plan: SpawnPlan, task: string, taskId: string, { api, replayed }: { api: ToolExecutionApi; replayed: boolean }): Promise<Agent | { error: string }> => {
     const over = async () => closed || host.self.stopping || host.self.view.life.type === 'reloading' || (await api.getTask(api.taskId, background))?.abortRequested === true;
     let made = await tryChild(plan, task, taskId);
-    for (let left = replayed ? 50 : 0; 'error' in made && left > 0 && !await over(); left--) {
+    for (const end = Date.now() + (replayed ? 5000 : 0); 'error' in made && Date.now() < end && !await over();) {
       await scheduler.wait(100);
       if (await over()) break;
       made = await tryChild(plan, task, taskId);
@@ -1340,7 +1337,6 @@ export function agentExtension(host: AgentHost): AgentPart {
     markWork,
     childState: child => { const row = doc.children[child]; return row && { owes: row.owes, report: row.report, work: works.get(child) ?? 0 }; },
     childTopic,
-    grant,
     receiveReport,
     markEnded: (child, cause) => change(editChild(child, row => { row.ended = cause; })),
   };
