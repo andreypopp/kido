@@ -54,9 +54,8 @@ function treeView(name: string, cwd: string, dir: string, said: string[], models
     compose: own => ({ ...own, jobs: [], agents: [], pathEditor: false, topics: [], merged: [], children: [], view: { type: 'root', id: '', path: [] } }),
     status() {}, title() {}, closed: () => false, abortCommand() {}, cancelEditor() {}, shutdown() {}, changed() {},
   });
-  const { notify } = view.hooks;
-  view.hooks.ui.notify = (message, level = 'info') => { said.push(message); notify(message, level); };
-  view.hooks.notify = (message, level) => { said.push(message); notify(message, level); };
+  const { notify } = view.feed;
+  view.feed.notify = (message, ...rest) => { said.push(message); return notify(message, ...rest); };
   return view;
 }
 

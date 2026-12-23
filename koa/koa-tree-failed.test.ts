@@ -120,6 +120,17 @@ for (const [how, cause] of [['stop_agent', 'stopped'], ['a quit', 'koa restarted
   assert.deepEqual([s.root.children.length, await f.row(id)], [0, { owes: true, ended: cause }]);
 });
 
+test('a switch to a session that a lost koa left, with a subagent that cannot open, says it below the line of the session', async t => {
+  const f = await failing(t), { s } = f;
+  await f.breaks();
+  const file = String(s.root.file);
+  await s.tree.close('lost');
+  await s.open({ type: 'new' });
+  const shown = f.shown();
+  await s.tree.switchSession(file);
+  assert.deepEqual([shown[0]?.startsWith('session: '), shown.slice(1)], [true, [`subagent @kid could not start again: the disk is away\n${below}`]]);
+});
+
 test('the notice of a stop by the user says that work below a failed subagent can still run', async t => {
   const f = await failing(t), { s } = f;
   await f.breaks();

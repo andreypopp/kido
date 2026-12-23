@@ -34,10 +34,10 @@ tests are in `koa/`; `.test.ts` is left out.
 
 | Section | Code, owner | Test | State | Proof |
 | --- | --- | --- | --- | --- |
-| Ownership, 29 | `koa-main.ts` (kd-program), `koa-agents.ts` (kd-tree), `koa-session.ts` (durable-session), `koa-supervise.ts` (durable-core) | `koa-shared`, `koa-tree` | changed | tree: run; shared: run, three cases red (below) |
+| Ownership, 29 | `koa-main.ts` (kd-program), `koa-agents.ts` (kd-tree), `koa-session.ts` (durable-session), `koa-supervise.ts` (durable-core) | `koa-shared`, `koa-tree` | changed | run |
 | Startup and the SDK boundary, 78 | `koa-main.ts`, `koa-sdk.ts` (durable-ext) | `koa-program-lifecycle`, `koa-program-restore`; `koa-sdk` | changed | restore, sdk: owner; lifecycle: name |
 | Binding and readiness, 139 | `koa-agents.ts` `openAgent()`, `koa-extensions.ts`, `koa-context.ts` (durable-ext) | `koa-program-session`, `koa-program-agents`; `koa-extensions`, `koa-context` | changed | name; ext: owner |
-| Session changes, 190 | `koa-agents.ts` `replace()`, `page/sessions.tsx` | `koa-tree-wait`, `koa-program-session`, `koa-dom`, `koa-sessions` | **gap 1** | tree, dom: run |
+| Session changes, 190 | `koa-agents.ts` `replace()`, `page/sessions.tsx` | `koa-tree-host`, `koa-program-host`, `koa-program-session`, `koa-tree-wait`, `koa-tree-failed`, `koa-dom`, `koa-sessions` | same | tree, program: run; dom: name |
 | Reload, restart and failure, 237 | `koa-generation.ts` (durable-core), `koa-reload.ts`, `koa-main.ts` `moveTree()`, `koa-agents.ts` `drain()`, `close()` | `koa-generation`, `koa-reload`, `koa-tree`, `koa-tree-wait`, `koa-program-reload` | changed | run, scene; program: name |
 
 ### Page and transport
@@ -94,25 +94,14 @@ tests are in `koa/`; `.test.ts` is left out.
 | Status records and signals, 4000 | `koa-status.ts` (kd-tree), `koa-main.ts` (root close) | `koa-status`, `koa-agent-job-records`, `koa-program-page` | records same; signals changed | owner, name |
 | Host and runtime execution, 4132 | `koa-env.ts`, `runtime-exec.ts` (durable-env), `koa-agents.ts` | `koa-env`, `koa-agent-runtime`, `koa-tree-wait` | same, with one difference (changed 18) | runtime, tree: run; env: owner |
 | Kido.app and browser embedding, 4188 | `page/page.ts` | `koa-dom` (selection hook), `WebviewPaneTests` | same | dom: run |
-| Release, 4258 | `Makefile`, `scripts/install.ts`, `scripts/packages.ts` (kd-program) | `koa-build` | **gap 2** | name |
+| Release, 4258 | `Makefile`, `scripts/install.ts`, `scripts/packages.ts` (kd-program) | `koa-build` | **gap** | name |
 
 ## Gaps
 
-1. **An extension cannot cancel a session switch.** Today
-   `session_before_switch` can. koa now tells the user that it does not
-   support the event. The fix waits for `Bound.beforeSwitch` and
-   `Bound.beforeFork` in the contract, after the first merge. The same
-   change brings the actions of an extension that make, fork or switch a
-   session. The two deleted tests of `koa-program-session`, a cancelled switch
-   and a held switch, must come back with it.
-2. **The release scripts do not know the new layout.** koa has its own
-   packages beside `server.js`, and `scripts/release.sh` and `kow/kow` must
-   ship them. The name of the program is also open. Both are in "Before a
-   release" of the decisions. They do not stop the trial.
-3. **Some extension features that pi has today are still refused.** koa gives
-   one notice for each name: `resources_discover`, `session_before_switch`,
-   `session_before_fork` and `setActiveTools`. durable-ext has built them.
-   They come with gap 1.
+**The release scripts do not know the new layout.** koa has its own packages
+beside `server.js`, and `scripts/release.sh` and `kow/kow` must ship them. The
+name of the program is also open. Both are in "Before a release" of the
+decisions. They do not stop the trial.
 
 ## Changed, with the reason
 
@@ -191,7 +180,8 @@ tests are in `koa/`; `.test.ts` is left out.
     Test: `koa-tree-wait`, "/new keeps the plugins that the pane loaded".
     No change: each session, also of a subagent, reads `models.json`, the
     settings, the context files, the skills and the templates. A broken
-    `models.json` gives its warning once for each new session of the pane.
+    `models.json` gives its warning once for each new session of the pane,
+    below the line "new session".
     Test: `koa-tree-wait`, "each session reads models.json again and keeps the
     providers of the plugins".
 19. **With `--name` at the start, `/name` also changes the name on the page,**
@@ -271,8 +261,6 @@ list by mistake.
 - A runtime of a real ko server in this worktree. durable-env ran one.
 - `/reload` with a page in a real pane, two reloads one after the other, and
   a routed agent over a reload. kd-program has a scene for them.
-- `/restart` that cuts a waiting `/reload`, and a second `/reload` that cancels
-  it.
 - VoiceOver, as today: a check by hand.
 
 ## Tests
@@ -293,9 +281,8 @@ list by mistake.
 - `koa-agent-topics`: "delayed parent delivery" (`koa-agent-report` has it)
   and "warm child lookups" (its counts are gone).
 - `koa-agent-runtime`: the tool, path and exec cases (`koa-env` has them).
-- `koa-program-session`: "a cancelled switch leaves the old session" and "a
-  held switch shows the switching phase" (gap 1), and the same part of a test
-  in `koa-program-topics`.
+- `koa-program-topics`: the part of a test in which a plugin cancels a switch.
+  `koa-tree-host` and `koa-program-session` have the cancelled switch.
 - `koa-program-message-topics`: the deadline of the classifier, and a topic
   that is only in the queue. They used a fake of pi's session. `koa-view`
   has both cases on the real session, in the next version of

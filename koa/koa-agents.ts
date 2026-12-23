@@ -168,9 +168,11 @@ type Opening = { reason: SessionStartEvent['reason']; model: string | undefined;
 export function createTree(options: TreeOptions): Tree {
   const { kit, facts, agentDir, sessionDirectory } = options, { library } = kit;
   const notices: string[] = [];
+  const note = (line: string): void => { if (!notices.includes(line)) notices.push(line); };
+  const showNotices = (): void => { for (const line of notices.splice(0)) root.view.hooks.notify(line, 'warning'); };
   const settingsOf = (cwd: string, trusted: boolean) => {
     const settings = library.settings({ agentDir, cwd, trusted });
-    for (const { scope, error } of settings.drainErrors()) { const line = `settings (${scope}): ${errorText(error)}`; if (!notices.includes(line)) notices.push(line); }
+    for (const { scope, error } of settings.drainErrors()) note(`settings (${scope}): ${errorText(error)}`);
     return settings;
   };
   const smallModel = (): Small | undefined => {
@@ -319,9 +321,8 @@ export function createTree(options: TreeOptions): Tree {
       const trusted = plan.granted === undefined ? await untilStopped(once(trust, cwd, () => kit.resolveTrust({ agentDir, cwd, ui: view.hooks.ui }))) : await kit.resolveTrust({ agentDir, cwd, granted: plan.granted, ui: view.hooks.ui });
       const key = JSON.stringify([cwd, trusted]), known = plugins.has(key), loaded = await untilStopped(once(plugins, key, () => kit.loadPlugins({ agentDir, cwd, trusted })));
       if (known) await untilStopped(loaded.models.refresh({ allowNetwork: false }));
-      const modelsError = agent.parent ? undefined : loaded.models.getError();
-      if (modelsError) view.hooks.notify(`models.json error: ${modelsError}`, 'warning');
-      for (const { path, message } of loaded.problems) { const line = path ? `${path}: ${message}` : message; if (!notices.includes(line)) notices.push(line); }
+      const problems = loaded.problems.map(({ path, message }) => path ? `${path}: ${message}` : message), modelsError = loaded.models.getError();
+      if (!agent.parent) { if (modelsError) note(`models.json error: ${modelsError}`); problems.forEach(note); }
       const settings = settingsOf(cwd, trusted);
       loadedPlugins.add(loaded);
       Object.assign(agent, { trusted });
@@ -387,6 +388,7 @@ export function createTree(options: TreeOptions): Tree {
       agent.session = session;
       await agent.part.attach(session);
       await view.attach(session);
+      if (agent.parent) for (const line of problems) view.hooks.notify(line, 'warning');
       await agent.jobs.attach(session);
       running();
       view.publish();
@@ -488,6 +490,7 @@ export function createTree(options: TreeOptions): Tree {
     const made = await place(parent, plan, opened);
     if ('error' in made) return made;
     if (made.stopping) return { error: STOPPING };
+    showNotices();
     await resume(made);
     return made;
   };
@@ -583,7 +586,7 @@ export function createTree(options: TreeOptions): Tree {
         if (!agent.stopping && !ended) agent.view.fail(error);
         return { error: errorText(error) };
       } finally {
-        for (const line of notices.splice(0)) root.view.hooks.notify(line, 'warning');
+        showNotices();
         records.changed();
         options.changed();
       }
@@ -691,6 +694,7 @@ export function createTree(options: TreeOptions): Tree {
       const messages = store.facts().messages;
       view.hooks.notify(kind === 'new' ? 'new session' : `session: ${view.state.name} · ${messages} messages`, 'info');
       for (const text of still) view.hooks.notify(text, 'warning');
+      showNotices();
       options.changed();
       return { cancelled: false };
     });

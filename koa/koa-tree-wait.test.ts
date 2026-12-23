@@ -260,6 +260,19 @@ test('/new keeps the plugins that the pane loaded', async t => {
   assert.deepEqual(names(), ['before']);
 });
 
+test('a problem that a new session finds shows below its line, and a problem of a subagent in its own view', async t => {
+  const { agentDir, said, start, kit } = await treeFixture(t, { answer: ({ text }) => text === 'go' ? call('spawn_agent', { topic: 'Work', name: 'kid', task: 'the task' }) : 'x' }), faux = kit.loadPlugins;
+  kit.loadPlugins = async plan => ({ ...await faux(plan), problems: [{ path: 'odd.ts', message: 'no such luck' }] });
+  const { tree, notices } = await start({ type: 'new' });
+  assert.deepEqual([notices, said], [['odd.ts: no such luck'], []]);
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => said.length > 0, 'the notice of the subagent');
+  assert.deepEqual(said.splice(0), ['odd.ts: no such luck']);
+  await writeFile(join(agentDir, 'models.json'), '{');
+  await tree.newSession();
+  assert.deepEqual([said[0], said[1]?.startsWith('models.json error: '), said.slice(2)], ['new session', true, ['odd.ts: no such luck']]);
+});
+
 test('each session reads models.json again and keeps the providers of the plugins', async t => {
   const { agentDir, said, start } = await treeFixture(t, { answer: () => 'x' }), { tree } = await start({ type: 'new' }), first = open(tree.root).model;
   const file = join(agentDir, 'models.json'), late = () => open(tree.root).models.getModel('late', 'm')?.name;
