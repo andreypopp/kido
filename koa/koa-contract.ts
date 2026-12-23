@@ -22,6 +22,7 @@ export type Store = {
   follow(listener: (change: IndexChange) => void): () => void;   // after the COMMIT, in order
   entries(ids: readonly number[]): Promise<SessionEntry[]>;
   since(entry: number): Promise<SessionEntry[]>;        // since(0) is all
+  custom(): Promise<SessionEntry[]>;                    // of extensions: no pi.*, koa.* or om.*
   ledger(): Promise<SessionEntry[]>;                    // om.* and compactions
 };
 export type OpenStore = (file: string, create?: SessionFacts) => Promise<Store | { type: 'busy' }>;   // takes the lock; Harness.close() releases it
@@ -90,7 +91,7 @@ export type LoadMcp = (plan: { agentDir: string; cwd: string; trusted: boolean; 
 export type MemoryHost = {
   durable: typeof import('@earendil-works/pi-durable'); models: ModelRuntime; sessionId: string; cwd: string;
   model(): Model<Api> | undefined; notify(message: string, level: 'info' | 'warning' | 'error'): void;
-  ledger: Store['ledger']; since: Store['since']; entries: Store['entries']; onEntry(listener: (entry: SessionEntry) => void): () => void;
+  ledger: Store['ledger']; since: Store['since']; entries: Store['entries'];
   append: Session['append']; compact: Session['compact']; usage: Session['usage'];
 };
 export type Memory = (host: MemoryHost) => Promise<{ extensions: Extension[]; commands: Command[]; shutdown(): Promise<void> }>;
