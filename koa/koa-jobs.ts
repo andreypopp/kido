@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
-import { open, readdir, rmdir, stat } from 'node:fs/promises';
+import { access, open, readdir, rmdir, stat } from 'node:fs/promises';
 import os from 'node:os';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { BashOperations } from '@earendil-works/pi-coding-agent';
-import { defineDoc, defineExtension, defineTool, GenerationTask, hook, ROOT_CONVERSATION_ID, type ConversationId, type Extension, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
+import { defineDoc, defineExtension, defineTool, GenerationTask, hook, type ConversationId, type Extension, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { bool, obj, opt, str } from '@earendil-works/pi-schema';
-import { checkName, noticeHeader, NOT_THE_USER_RULE, quote, SUBAGENT_RESULT_RULE } from './koa-agent.ts';
+import { checkName, conversationOf, noticeHeader, NOT_THE_USER_RULE, quote, SUBAGENT_RESULT_RULE } from './koa-agent.ts';
 import type { AttachRun, CloseReason, Input, JobsDoc, Run, RunEnd, Session, StartRun } from './koa-contract.ts';
 import type { Sdk } from './koa-sdk.ts';
 import { isClosing } from './koa-session.ts';
@@ -22,7 +22,7 @@ type JobRecord = JobsDoc['jobs'][string] & {
 type Log = { log: string; logged: number; complete: number; tail: Buffer };   // complete: the end of its last whole line
 export type BackgroundJob = JobRecord & Log & { readonly id: string };
 export type UserCommand = { id: string; command: string; data: JsonValue };
-type State = { jobs: Record<string, JobRecord>; commands: Record<string, Omit<UserCommand, 'id'>> };
+type State = { jobs: Record<string, JobRecord>; commands: Record<string, Omit<UserCommand, 'id'> & { startedAt: number }> };
 
 export type BashOutcome = Awaited<ReturnType<Sdk['executeBashWithOperations']>>;
 
@@ -66,7 +66,8 @@ export type Jobs = {
   reference(job: BackgroundJob): JobRef;
   snapshot(job: BackgroundJob): JobSnapshot;
   command(plan: UserCommand & { signal: AbortSignal; onData(text: string): void }): Promise<BashOutcome | undefined>;
-  commands(): readonly UserCommand[];
+  // A command that an earlier koa stored but did not start is never started.
+  commands(): readonly (UserCommand & { started: boolean })[];
   commandDone(id: string): Promise<void>;
 };
 
@@ -80,6 +81,7 @@ const TAIL_BYTES = 4000;
 const HELD_BYTES = 64 * 1024;
 const READ_BYTES = 256 * 1024;
 const MAX_ENDED = 20;
+const KILLED_MS = 5000;                                 // a busy machine can take seconds to end a killed process
 const MAX_TITLE_BYTES = 192;
 const KEEP_RUNS_MS = 7 * 24 * 60 * 60 * 1000;
 const LOST = 'This command was interrupted and may still run. Check before you run it again.';
@@ -224,6 +226,7 @@ function follow(run: Run, log: Log, onBytes: (bytes: Buffer) => void): { drain()
   };
 }
 
+const removable = (startedAt: number): boolean => Date.now() - startedAt >= KEEP_RUNS_MS;
 const isLost = ({ end }: BackgroundJob): boolean => end?.type === 'failed' && end.message === LOST;
 const jobTail = (job: Log): string => utf8Suffix(splitLines(newSplit(), job.tail.subarray(-4 * TAIL_BYTES).toString('utf8') + '\n').join('\n'), TAIL_BYTES);
 
@@ -239,11 +242,12 @@ export function createJobs(options: JobsOptions): Jobs {
   const jobs = new Map<string, BackgroundJob>();
   type Held = { run: Run; closed: Promise<void>; timer: NodeJS.Timeout | undefined; lastBatch: number };
   const held = new Map<string, Held>();
-  const commands = new Map<string, UserCommand>();
-  const shells = new Map<string, { run: Run; detach(): void; done: Promise<unknown>; abort: AbortController }>();
+  const commands = new Map<string, UserCommand & { started: boolean }>();
+  type Shell = { run: Promise<Run | undefined> | undefined; left: boolean; leave(): void; done: Promise<void>; abort: AbortController };
+  const shells = new Map<string, Shell>();
   const claims = new Set<string>();
   const killMs = envMs(env, 'KO_JOB_KILL_MS', 5000), interval = (): number => envMs(env, 'KO_STREAM_INTERVAL_MS', 5000);
-  let session: Session | undefined, conversation: ConversationId = ROOT_CONVERSATION_ID, working = false, closing = false;
+  let session: Session | undefined, conversation: ConversationId | undefined, working = false, closing = false;
 
   let line = Promise.resolve();
   const serial = (work: () => Promise<void>): Promise<void> => {
@@ -252,8 +256,9 @@ export function createJobs(options: JobsOptions): Jobs {
     return next;
   };
   const commit = async (change: (state: State) => void): Promise<void> => {
-    if (!session) throw new Error('the session has not started');
-    await session.harness.commit(async tx => { change(await tx.doc(JobsState, conversation)); }, BACKGROUND_CONTEXT);
+    if (!session || conversation === undefined) throw new Error('the session has not started');
+    const at = conversation;
+    await session.harness.commit(async tx => { change(await tx.doc(JobsState, at)); }, BACKGROUND_CONTEXT);
   };
   const edit = async (job: BackgroundJob, change: (record: JobRecord) => void): Promise<void> => {
     await commit(({ jobs }) => { const record = jobs[job.id]; if (record) change(record); });
@@ -379,12 +384,14 @@ export function createJobs(options: JobsOptions): Jobs {
     if (!one) return true;
     if (job.stop === undefined && job.end === undefined) await edit(job, record => { record.stop = { type: 'stopped' }; });
     one.run.stop(killMs);
-    return within(one.closed, 2 * killMs);
+    return within(one.closed, killMs + KILLED_MS);
   };
 
   // ---- the tools ----
 
-  const jobId = (task: string): string => 'j' + BigInt('0x' + createHash('sha256').update(task).digest('hex')).toString(36).slice(-7);
+  // A task number is unique only in its session, and the directory names both.
+  const jobId = (dir: string): string => 'j' + BigInt('0x' + createHash('sha256').update(dir).digest('hex')).toString(36).slice(-7);
+  const jobOf = (dir: string): BackgroundJob | undefined => [...jobs.values()].find(job => job.dir === dir);
   // A runtime that starts can take minutes, and shellRun() does not hear an abort.
   const shellRun = (command: string, signal: AbortSignal | undefined): ReturnType<JobsOptions['shellRun']> => new Promise((resolve, reject) => {
     const abort = (): void => reject(new Error('aborted'));
@@ -392,11 +399,19 @@ export function createJobs(options: JobsOptions): Jobs {
     if (signal?.aborted) { abort(); return; }
     options.shellRun(command).then(resolve, reject).finally(() => signal?.removeEventListener('abort', abort));
   });
+  // The run of a call. A repeat of the call finds it, also when the runtime does not answer now.
+  const runOf = async (dir: string, api: ToolExecutionApi, context: Context, command: string, timeout?: number): Promise<{ run: Run; startedAt: number }> => {
+    const startedAt = await api.memo('koa.started', Date.now(), context);
+    const found = await options.attachRun(dir).catch(() => { throw new Interrupted(); });
+    if (found) return { run: found, startedAt };
+    if (removable(startedAt)) throw new Interrupted();
+    return { run: await options.startRun({ dir, ...await shellRun(command, context.abortSignal), ...(timeout === undefined ? {} : { timeoutMs: timeout * 1000 }) }), startedAt };
+  };
   const giveUp = async (run: Run, { abortSignal }: Context): Promise<never> => {
     if (abortSignal && isClosing(abortSignal)) run.detach();
     else {
       run.stop(killMs);
-      await within(run.ended, 2 * killMs);
+      await within(run.ended, killMs + KILLED_MS);
     }
     throw new Error('aborted');
   };
@@ -411,8 +426,7 @@ export function createJobs(options: JobsOptions): Jobs {
   const moveMs = (): number => envMs(env, 'KO_JOB_MOVE_MS', 60000);
   const foreground = (api: ToolExecutionApi, context: Context, asked: string, timeout: number | undefined): BashOperations => ({
     async exec(command, _cwd, { onData }) {
-      const startedAt = await api.memo('koa.started', Date.now(), context), id = String(api.taskId);
-      const run = await options.startRun({ dir: options.runDir(id), ...await shellRun(command, context.abortSignal), ...(timeout === undefined ? {} : { timeoutMs: timeout * 1000 }) });
+      const dir = options.runDir(String(api.taskId)), { run, startedAt } = await runOf(dir, api, context, command, timeout);
       const log: Log = { log: run.log, logged: 0, complete: 0, tail: Buffer.alloc(0) };
       let job: BackgroundJob | undefined, timer: NodeJS.Timeout | undefined;
       const { drain } = follow(run, log, bytes => { if (job) grown(job); else onData(bytes); });
@@ -428,7 +442,7 @@ export function createJobs(options: JobsOptions): Jobs {
       ]);
       clearTimeout(timer);
       if (next.type === 'move') {
-        const added = Promise.withResolvers<BackgroundJob>(), name = jobId(id), sink = options.sink();
+        const added = Promise.withResolvers<BackgroundJob>(), name = jobId(dir), sink = options.sink();
         const topic = root ? await sink?.movedTopic(asked, topic => {
           void added.promise.then(async job => {
             if (job.end !== undefined) return;
@@ -460,7 +474,7 @@ export function createJobs(options: JobsOptions): Jobs {
     outputLimits: { retain: 'tail', maxBytes: pi.DEFAULT_MAX_BYTES + 8192, maxLines: pi.DEFAULT_MAX_LINES + 16 },
     replay: 'safe',
     async execute({ command, timeout }, api, context): Promise<ToolExecutionResult> {
-      const moved = jobs.get(jobId(String(api.taskId)));
+      const moved = jobOf(options.runDir(String(api.taskId)));
       if (moved) return movedResult(moved);
       try {
         validateTimeout(timeout);
@@ -490,7 +504,7 @@ export function createJobs(options: JobsOptions): Jobs {
       stream: opt(bool({ description: "Send the command's output to this session in batches while it runs, instead of only at the end. Off by default." })),
     }),
     async execute(params: { topic?: string; command: string; name: string; service?: boolean; stream?: boolean }, api, context): Promise<ToolExecutionResult> {
-      const { command, name, service = false, stream = false } = params, id = jobId(String(api.taskId));
+      const { command, name, service = false, stream = false } = params, dir = options.runDir(String(api.taskId)), id = jobId(dir);
       const started = (job: BackgroundJob): ToolExecutionResult => {
         const progress = job.stream ? 'batches of its new lines arrive meanwhile, capped; the log holds its whole output' : 'read the log to check its output meanwhile';
         const lifecycle = job.service
@@ -498,7 +512,7 @@ export function createJobs(options: JobsOptions): Jobs {
           : 'a notice with its exit status and an output tail arrives when it ends and starts your next turn; you stay alive while it runs, so ending your turn now is safe - do not sleep or poll for it, and end your turn if nothing else is left' + (root ? '' : SUBAGENT_RESULT_RULE);
         return reply(`started job ${job.id} (${job.name}); list_async_bash lists it and stop_async_bash stops it; ${lifecycle}; ${progress}; log: ${job.log}`, { job: reference(job), stream: job.stream });
       };
-      const known = jobs.get(id);
+      const known = jobOf(dir);
       if (known) return started(known);
       const sink = options.sink();
       if (!sink) throw new Error('the agent has not started');
@@ -512,19 +526,19 @@ export function createJobs(options: JobsOptions): Jobs {
       if (claims.has(wanted) || jobNamed(name)?.end === undefined && jobNamed(name) || sink.nameTaken(name)) return reply(`could not start background command: the name ${quote(name)} is already taken by one of this session's running jobs or children; choose another name`);
       claims.add(wanted);
       try {
-        const run = await options.startRun({ dir: options.runDir(String(api.taskId)), ...await shellRun(command, context.abortSignal) });
+        const { run, startedAt } = await runOf(dir, api, context, command);
         if (context.abortSignal?.aborted) return await giveUp(run, context);
         let job: BackgroundJob | undefined;
         const log: Log = { log: run.log, logged: 0, complete: 0, tail: Buffer.alloc(0) };
         const { drain } = follow(run, log, () => { if (job) grown(job); });
         if (topic) await sink.fileJob(id, topic);
-        job = await add(id, run, log, drain, { name, command, startedAt: Date.now(), origin: 'async_bash', service, stream, topic, timeoutMs: undefined });
+        job = await add(id, run, log, drain, { name, command, startedAt, origin: 'async_bash', service, stream, topic, timeoutMs: undefined });
         schedule(job);
         if (topic) await sink.workStarted(topic);
         return started(job);
       } catch (error) {
         if (context.abortSignal?.aborted) throw error;
-        return refuse(`could not start background command: ${errorText(error)}`);
+        return refuse(error instanceof Interrupted ? LOST : `could not start background command: ${errorText(error)}`);
       } finally { claims.delete(wanted); }
     },
   }), {
@@ -563,6 +577,15 @@ export function createJobs(options: JobsOptions): Jobs {
     },
   }), { promptSnippet: 'stop_async_bash(job) - stop one of your async_bash jobs' });
 
+  const bang = (id: string): string => `bang-${id}`;
+  const commandDone = async (id: string): Promise<void> => {
+    await commit(state => { delete state.commands[id]; });
+    commands.delete(id);
+    const run = await shells.get(id)?.run?.catch(() => undefined);
+    shells.delete(id);
+    await run?.remove().catch(() => {});
+  };
+
   const extension = defineExtension({
     name: 'koa-jobs', tools: [...(options.bash ? [bash] : []), asyncBash, listAsyncBash, stopAsyncBash],
     hooks: [hook(GenerationTask, {
@@ -585,17 +608,15 @@ export function createJobs(options: JobsOptions): Jobs {
     selectable: options.view !== undefined,
     async attach(next) {
       session = next;
-      const self = await next.store.conversation();
-      if (self !== undefined) {
-        const found = (await next.store.storage.scanConversations({}, 1000, undefined, BACKGROUND_CONTEXT)).items.find(({ id }) => id === self);
-        if (!found) throw new Error(`The session has no conversation ${self}`);
-        conversation = found.id;
-      }
+      conversation = (await conversationOf(next)).id;
       const state = await next.harness.snapshot(JobsState, conversation, BACKGROUND_CONTEXT);
-      for (const [id, command] of Object.entries(state?.commands ?? {})) commands.set(id, { id, ...command });
+      for (const [id, { startedAt, ...command }] of Object.entries(state?.commands ?? {})) {
+        const found = await access(options.runDir(bang(id))).then(() => true, () => false);
+        commands.set(id, { id, ...command, started: found || removable(startedAt) });
+      }
       const stored = Object.entries(state?.jobs ?? {}).sort(([, a], [, b]) => (a.endedAt ?? Infinity) - (b.endedAt ?? Infinity) || a.startedAt - b.startedAt);
       for (const [id, record] of stored) {
-        const run = await options.attachRun(record.dir);
+        const run = await options.attachRun(record.dir).catch(() => undefined);
         const job: BackgroundJob = { id, ...structuredClone(record), log: run?.log ?? record.dir, logged: 0, complete: record.read, tail: Buffer.alloc(0) };
         jobs.set(id, job);
         if (job.end !== undefined) {
@@ -615,13 +636,15 @@ export function createJobs(options: JobsOptions): Jobs {
       options.changed();
     },
     async close(reason) {
+      const begun = [...shells.values()].filter(shell => shell.run);
+      for (const shell of shells.values()) if (!shell.run) shell.leave();
       if (reason !== 'reload' && reason !== 'lost') {
-        for (const { abort } of shells.values()) abort.abort();
-        await Promise.all([...running().map(stop), ...[...shells.values()].map(({ done }) => done)]);
+        for (const { abort } of begun) abort.abort();
+        await Promise.all([...running().map(stop), ...begun.map(({ done }) => done)]);
       }
       closing = true;
       for (const { run, timer } of held.values()) { clearTimeout(timer); run.detach(); }
-      for (const shell of shells.values()) shell.detach();
+      await Promise.all(begun.map(async ({ run, leave }) => { const found = await run?.catch(() => undefined); leave(); found?.detach(); }));
       await line;
     },
     running: name => claims.has(name.toLowerCase()) || running().some(job => job.name.toLowerCase() === name.toLowerCase()),
@@ -640,36 +663,44 @@ export function createJobs(options: JobsOptions): Jobs {
     },
     commands: () => [...commands.values()],
     async command({ id, command, data, signal, onData }) {
-      if (!commands.has(id)) {
-        await commit(state => { state.commands[id] = { command, data }; });
-        commands.set(id, { id, command, data });
-      }
-      const prefix = options.commandPrefix(), abort = new AbortController(), all = AbortSignal.any([signal, abort.signal]);
+      const stored = commands.has(id), abort = new AbortController(), all = AbortSignal.any([signal, abort.signal]);
+      const left = Promise.withResolvers<never>(), done = Promise.withResolvers<void>();
+      left.promise.catch(() => {});
+      const shell: Shell = { run: undefined, left: false, leave() { shell.left = true; left.reject(new Detached()); }, done: done.promise, abort };
+      shells.set(id, shell);
       const exec: BashOperations['exec'] = async (line, _cwd, { onData }) => {
-        const plan = await shellRun(line, all);
-        if (closing) throw new Detached();
-        const run = await options.startRun({ dir: options.runDir(`bang-${id}`), ...plan });
-        const detached = Promise.withResolvers<never>(), log: Log = { log: run.log, logged: 0, complete: 0, tail: Buffer.alloc(0) };
+        const dir = options.runDir(bang(id)), lost = (before = ''): { exitCode: null } => { onData(Buffer.from(`${before}${LOST}\n`)); return { exitCode: null }; };
+        if (stored) shell.run = options.attachRun(dir).catch(() => undefined);
+        else {
+          const plan = await Promise.race([shellRun(line, all), left.promise]);
+          if (shell.left) throw new Detached();
+          shell.run = options.startRun({ dir, ...plan });
+        }
+        const run = await shell.run;
+        if (!run) return lost();
+        const log: Log = { log: run.log, logged: 0, complete: 0, tail: Buffer.alloc(0) };
         const { drain } = follow(run, log, onData);
-        const done = (async () => { const end = await run.ended; await drain(); return end; })();
-        shells.set(id, { run, done, abort, detach() { run.detach(); detached.reject(new Detached()); } });
         const kill = (): void => run.stop(killMs);
         all.addEventListener('abort', kill, { once: true });
         if (all.aborted) kill();
-        const end = await Promise.race([done, detached.promise]);
-        if (end.type === 'lost') { onData(Buffer.from(`${log.logged ? '\n' : ''}${LOST}\n`)); return { exitCode: null }; }
-        return codeOf(end, undefined);
+        const end = await Promise.race([run.ended.then(async end => { await drain(); return end; }), left.promise]);
+        return end.type === 'lost' ? lost(log.logged ? '\n' : '') : codeOf(end, undefined);
       };
-      try { return await library.executeBashWithOperations(prefix ? `${prefix}\n${command}` : command, '.', { exec }, { signal: all, onChunk: onData }); }
-      catch (error) { if (error instanceof Detached) return undefined; throw error; }
+      try {
+        if (!stored) {
+          const startedAt = Date.now();
+          await commit(state => { state.commands[id] = { command, data, startedAt }; });
+          commands.set(id, { id, command, data, started: true });
+        }
+        const prefix = options.commandPrefix();
+        return await library.executeBashWithOperations(prefix ? `${prefix}\n${command}` : command, '.', { exec }, { signal: all, onChunk: onData });
+      } catch (error) {
+        if (error instanceof Detached) return undefined;
+        await commandDone(id);
+        throw error;
+      } finally { done.resolve(); }
     },
-    async commandDone(id) {
-      await commit(state => { delete state.commands[id]; });
-      commands.delete(id);
-      const run = shells.get(id)?.run;
-      shells.delete(id);
-      await run?.remove().catch(() => {});
-    },
+    commandDone,
   };
 }
 

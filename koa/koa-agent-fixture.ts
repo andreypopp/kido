@@ -2,15 +2,15 @@ import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, existsSync, symlinkSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join, delimiter } from "node:path";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { fauxAssistantMessage, type AssistantMessage } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { defineDoc, type Extension } from "@earendil-works/pi-durable";
-import { conversationOf } from "./koa-agent.ts";
+import type { Extension } from "@earendil-works/pi-durable";
+import { Agents, conversationOf } from "./koa-agent.ts";
 import { attachments } from "./koa-attach.ts";
 import type { Agent, RootStart, Tree } from "./koa-agents.ts";
 import type { Input, Plugins, StoredEntry } from "./koa-contract.ts";
@@ -498,6 +498,12 @@ export function gatedCommand(gate: string, before = "", after = "", code = 0): s
   return `exec /bin/sh -c ${quote(body)}`;
 }
 
+// The command prints the text of open(). A FIFO is no gate: macOS can lose the reader of one that opens and closes with no data.
+export const fileGate = (path: string) => ({
+  wait: `i=0; until [ -e '${path}' ]; do i=$((i+1)); [ "$i" -le 3000 ] || exit 99; /bin/sleep 0.01; done; cat '${path}'`,
+  async open(text = "") { await writeFile(`${path}.new`, text); await rename(`${path}.new`, path); },
+});
+
 export const processGone = (marker: string): Promise<boolean> => new Promise((resolve) => {
   childProcess.execFile("/usr/bin/pgrep", ["-f", marker], (error) => resolve(error !== null));
 });
@@ -530,8 +536,6 @@ export function hold(reply: Reply) {
 export const failing = (errorMessage: string): AssistantMessage => fauxAssistantMessage([], { stopReason: "error", errorMessage });
 
 export type AgentFixture = Awaited<ReturnType<typeof agentFixture>>;
-
-const Agents = defineDoc<{ peers: Record<string, { name: string; cwd: string; runtime?: string }> }>({ kind: "koa.agents", version: 1, scope: "conversation", history: "latest", fork: "initial", initial: () => ({ peers: {} }), checkpointWhen: () => true });
 
 // The extensions that a user's plugins give to an agent.
 export type Bind = (plan: Parameters<Plugins["bind"]>[0]) => Extension[];
@@ -620,13 +624,11 @@ export async function agentFixture(t: TestContext, { panes = [selfPane()], runti
       return file;
     },
     async peers(): Promise<Record<string, unknown>[]> {
-      const session = open(current().root), { peers } = await session.harness.snapshot(Agents, (await conversationOf(session)).id, BACKGROUND_CONTEXT) ?? { peers: {} };
-      return Object.entries(peers).map(([id, peer]) => ({ session: id, ...peer }));
+      const session = open(current().root), doc = await session.harness.snapshot(Agents, (await conversationOf(session)).id, BACKGROUND_CONTEXT);
+      return Object.entries(doc?.peers ?? {}).map(([id, peer]) => ({ session: id, ...peer }));
     },
     gate(name: string) {
-      const path = join(dir, name);
-      childProcess.execFileSync("mkfifo", [path]);
-      return { wait: `cat '${path}'`, open: (text = "") => writeFile(path, text) };
+      return fileGate(join(dir, name));
     },
     async open(from: RootStart) {
       await current().close("quit");

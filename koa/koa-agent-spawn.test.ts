@@ -134,7 +134,7 @@ test("a fork of a child, which has an edge of its own, gets its own edge and is 
   const { s, repo, commit, refused, edge, commits } = await repository(t);
   const kid = await s.spawn("kid", "the task", call("spawn_agent", { name: "grandkid", task: "grandchild commits", fork: true, cwd: repo }));
   s.on("grandchild commits", commit("grandchild"));
-  await pollUntil(() => s.tree.all().length === 3, 5000, "the fork");
+  await pollUntil(() => s.tree.all().some(({ name, session }) => name === "grandkid" && session), 5000, "the fork");
   const grandkid = s.agent("grandkid");
   await refused(grandkid, 1);
   assert.deepEqual([(await edge(kid))?.owner, (await edge(grandkid))?.owner, (await edge(grandkid))?.parent], [kid.id, grandkid.id, kid.id]);

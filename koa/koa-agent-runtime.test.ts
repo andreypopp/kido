@@ -148,7 +148,7 @@ test('a job and a ! command run in the runtime, with a log on the host and no ho
 });
 
 test('a bash in the runtime moves to one job, and a stop ends its exec', async t => {
-  const s = await routed(t, { dev: place(t).dev }, { env: { KO_JOB_MOVE_MS: '50', KO_JOB_KILL_MS: '2000' } }), end = s.gate('end'), execs = () => s.fx.execLog().filter(({ request }) => JSON.stringify(request).includes(end.wait)).length;
+  const s = await routed(t, { dev: place(t).dev }, { env: { KO_JOB_MOVE_MS: '50', KO_JOB_KILL_MS: '2000' } }), end = s.gate('end'), execs = () => s.fx.execLog().filter(({ request }) => JSON.stringify(request).includes(join(s.dir, 'end'))).length;
   assert.match(text(await s.run(s.root, 'bash', { command: end.wait })), /continues as job/);
   await pollUntil(() => execs() === 1, 5000, 'the exec to start');
   const [row] = jsonRows(await s.run(s.root, 'list_async_bash', {}));

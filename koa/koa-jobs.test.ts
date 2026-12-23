@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, utimesSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { defineDoc, ROOT_CONVERSATION_ID, type JsonObject } from '@earendil-works/pi-durable';
+import { fileGate, pollUntil } from './koa-agent-fixture.ts';
 import type { AttachRun, CloseReason, Input, Run, RunEnd, StartRun, StoredEntry } from './koa-contract.ts';
 import { createJobs, newSplit, removeOldRuns, splitLines, streamBatch, type JobSink, type Jobs } from './koa-jobs.ts';
 import { loadSdk } from './koa-sdk.ts';
@@ -19,27 +21,29 @@ const TOPIC = topic('00000000');
 
 // Counts the commands that start, and can report every run as lost.
 function supervisor(onStart: () => void) {
+  let deaf = false, crash: PromiseWithResolvers<never> | undefined;
   const runs: Run[] = [], starts: string[] = [], lost = Promise.withResolvers<RunEnd>();
   const known = (run: Run): Run => { runs.push(run); return { ...run, ended: Promise.race([run.ended, lost.promise]) }; };
-  const attachRun: AttachRun = async dir => { const run = await real.attachRun(dir); return run && known(run); };
+  const attachRun: AttachRun = async dir => { if (deaf) throw new Error('the supervisor does not answer'); const run = await real.attachRun(dir); return run && known(run); };
   const startRun: StartRun = async plan => {
     if (!existsSync(plan.dir)) starts.push(plan.argv.at(-1) ?? '');
     const run = known(await real.startRun(plan));
     onStart();
+    await crash?.promise;
     return run;
   };
-  return { startRun, attachRun, runs, starts, lose: () => lost.resolve({ type: 'lost' }), end: () => { for (const run of runs) run.stop(0); } };
+  return { startRun, attachRun, runs, starts, set deaf(next: boolean) { deaf = next; }, held: () => (crash ??= Promise.withResolvers()).promise, holdStart: () => { crash = Promise.withResolvers(); }, crash: () => { crash?.reject(new Error('the process ended')); crash = undefined; }, lose: () => lost.resolve({ type: 'lost' }), end: () => { for (const run of runs) run.stop(0); } };
 }
 
 type Call = [name: string, params: Record<string, string | number | boolean>];
-type Options = { env?: NodeJS.ProcessEnv; root?: boolean; prefix?: string; ko?: string; sink?: Partial<JobSink>; refuse?: string; held?: () => Promise<void> };
+type Options = { env?: NodeJS.ProcessEnv; root?: boolean; prefix?: string; ko?: string; sink?: Partial<JobSink>; refuse?: string; held?: () => Promise<void>; id?: string };
 
 async function fixture(t: TestContext, options: Options = {}) {
   const pulse = new Set<() => void>(), warnings: unknown[] = [], filed: string[] = [];
   const beat = () => { for (const check of [...pulse]) check(); };
   const runs = supervisor(beat);
   const alive = setInterval(() => {}, 1000);
-  let jobs: Jobs, submit: (input: Input, next: JobSink['submit']) => ReturnType<JobSink['submit']> = (input, next) => next(input), ends = 0;
+  let jobs: Jobs, submit: (input: Input, next: JobSink['submit']) => ReturnType<JobSink['submit']> = (input, next) => next(input), ends = 0, moved = async (): Promise<undefined> => undefined;
   t.after(async () => { clearInterval(alive); await jobs.close('quit'); runs.end(); });
   let base = '';
   const env: NodeJS.ProcessEnv = { KO_STREAM_INTERVAL_MS: '1', KO_JOB_KILL_MS: '500', ...options.env };
@@ -48,12 +52,12 @@ async function fixture(t: TestContext, options: Options = {}) {
     plugins: { bind({ cwd, session }) {
       base = cwd;
       const sink: JobSink = {
-        submit: input => submit(input, next => session().submit(next)), workTopic: async () => TOPIC, workStarted: async () => {}, movedTopic: async () => undefined,
+        submit: input => submit(input, next => session().submit(next)), workTopic: async () => TOPIC, workStarted: async () => {}, movedTopic: () => moved(),
         fileJob: async (job, topic) => { filed.push(`${job} ${topic}`); }, nameTaken: name => name.toLowerCase() === 'kid', jobEnded: () => { ends++; }, ...options.sink,
       };
       jobs = createJobs({
         library, root: options.root ?? true, bash: true, env, place: { type: 'machine' }, runtime: options.ko ? 'box' : undefined,
-        startRun: runs.startRun, attachRun: runs.attachRun, runDir: id => real.runDir(join(cwd, 'runs'), 'session-1', id),
+        startRun: runs.startRun, attachRun: runs.attachRun, runDir: id => real.runDir(join(cwd, 'runs'), options.id ?? 'session-1', id),
         shellRun: async command => { await options.held?.(); if (options.refuse) throw new Error(options.refuse); return { argv: ['/bin/bash', '-c', command], cwd, env: { PATH: '/usr/bin:/bin' }, ...(options.ko ? { runtime: { ko: options.ko, name: 'box' } } : {}) }; },
         commandPrefix: () => options.prefix, sink: () => sink, path: job => `record/${job.id}`, view: { output: beat, changed: beat }, changed: beat, warning: error => { warnings.push(error); beat(); },
       });
@@ -94,7 +98,7 @@ async function fixture(t: TestContext, options: Options = {}) {
   const call = (...calls: Call[]) => rounds(calls);
   const run = async (name: string, params: Call[1]) => { const [result] = await (await call([name, params])).result(); assert.ok(result); return result; };
   return {
-    runs, warnings, filed, env, call, rounds, run, entries, when, custom, dir: base,
+    runs, warnings, filed, env, results, set moved(next: () => Promise<undefined>) { moved = next; }, call, rounds, run, entries, when, custom, dir: base,
     get jobs() { return jobs; }, get session() { return now.session; }, get ends() { return ends; },
     set submit(next: typeof submit) { submit = next; },
     start: (command: string, more: Call[1] = {}) => run('async_bash', { ...(options.root === false ? {} : { topic: 'work' }), command, name: 'build', ...more }),
@@ -104,7 +108,9 @@ async function fixture(t: TestContext, options: Options = {}) {
     log: () => { const [job] = jobs.jobs.values(); return job ? readFileSync(job.log, 'utf8') : ''; },
     async reopen(reason: CloseReason = 'reload', meanwhile = async () => {}) {
       await jobs.close(reason);
-      await now.session.close(reason);
+      const closed = now.session.close(reason);
+      setImmediate(runs.crash);
+      await closed;
       await meanwhile();
       now.faux.setResponses(Array.from({ length: 50 }, () => fauxAssistantMessage('ok')));
       now = await now.reopen(reason);
@@ -114,12 +120,7 @@ async function fixture(t: TestContext, options: Options = {}) {
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-// `cat GATE` waits until open() writes to the gate.
-function gate(fx: Fixture, name = 'gate') {
-  const path = join(fx.dir, name);
-  execFileSync('mkfifo', [path]);
-  return { wait: `cat '${path}'`, open: (text = '') => writeFile(path, text) };
-}
+const gate = (fx: Fixture, name = 'gate') => fileGate(join(fx.dir, name));
 
 test('bash runs in the foreground and gives the output and the exit code', async t => {
   const fx = await fixture(t, { prefix: 'MARK=prefix' });
@@ -428,10 +429,10 @@ test('a service does not hold the report', async t => {
 
 test('output of a process that an ended job left does not change the job', async t => {
   const fx = await fixture(t), end = gate(fx);
-  gate(fx, 'done');
   await fx.start(`echo own; (${end.wait}; echo > '${fx.dir}/done') &`);
   await fx.notices(1);
-  await Promise.all([end.open('late\n'), readFile(join(fx.dir, 'done'))]);
+  await end.open('late\n');
+  await pollUntil(() => existsSync(join(fx.dir, 'done')), 5000, 'the end of the process that is left');
   assert.equal(fx.log(), 'own\nlate\n');
   assert.equal(fx.job().logged, 4);
   await fx.reopen();
@@ -465,7 +466,7 @@ test('a user command streams its output, survives a reload and is forgotten when
   await reopened.promise;
   await fx.reopen('reload', () => end.open('after\n'));
   assert.equal(await first, undefined);
-  assert.deepEqual(fx.jobs.commands(), [plan]);
+  assert.deepEqual(fx.jobs.commands(), [{ ...plan, started: true }]);
   const outcome = await fx.jobs.command({ ...plan, signal: new AbortController().signal, onData() {} });
   assert.deepEqual([outcome?.output, outcome?.exitCode, outcome?.cancelled, outcome?.truncated], ['prefix\nafter\n', 2, false, false]);
   await fx.jobs.commandDone('u1');
@@ -479,6 +480,97 @@ test('an abort cancels a user command', async t => {
   const fx = await fixture(t), abort = new AbortController();
   const outcome = await fx.jobs.command({ id: 'u1', command: 'echo up; exec sleep 30', data: null, signal: abort.signal, onData: () => abort.abort() });
   assert.deepEqual([outcome?.output, outcome?.cancelled], ['up\n', true]);
+});
+
+for (const reason of ['quit', 'lost', 'reload'] as const) test(`a user command that waits for its runtime at a ${reason} never starts later`, async t => {
+  const held = Promise.withResolvers<void>(), asked = Promise.withResolvers<void>(), fx = await fixture(t, { held: () => { asked.resolve(); return held.promise; } });
+  const plan = { id: 'u1', command: 'rm -rf build', data: { at: 1 } };
+  const first = fx.jobs.command({ ...plan, signal: new AbortController().signal, onData() {} });
+  await asked.promise;
+  await fx.reopen(reason);
+  held.resolve();
+  assert.equal(await first, undefined);
+  assert.deepEqual(fx.jobs.commands(), [{ ...plan, started: false }]);
+  await fx.jobs.commandDone('u1');
+  await fx.reopen();
+  assert.deepEqual(fx.jobs.commands(), []);
+  assert.equal(fx.runs.starts.length, 0);
+});
+
+test('a user command that fails to start is forgotten', async t => {
+  const fx = await fixture(t, { refuse: 'runtime box does not answer' });
+  await assert.rejects(fx.jobs.command({ id: 'u1', command: 'true', data: null, signal: new AbortController().signal, onData() {} }), /runtime box does not answer/);
+  assert.deepEqual(fx.jobs.commands(), []);
+  await fx.reopen();
+  assert.deepEqual(fx.jobs.commands(), []);
+});
+
+for (const tool of ['bash', 'async_bash', '!'] as const) {
+  // Leaves the command at work, reopens the session and gives what the next koa says about it.
+  const across = async (fx: Fixture, meanwhile: () => Promise<void>) => {
+    const end = gate(fx), command = `echo up; ${end.wait}`, plan = { id: 'u1', command, data: null, signal: new AbortController().signal, onData() {} };
+    if (tool === 'async_bash') fx.runs.holdStart();
+    if (tool === '!') void fx.jobs.command(plan);
+    else await fx.call([tool, { command, ...(tool === 'bash' ? {} : { name: 'build', topic: 'work' }) }]);
+    await fx.when('start', () => fx.runs.starts.length === 1);
+    await fx.reopen('lost', async () => { await end.open(); await meanwhile(); });
+    if (tool === '!') return (await fx.jobs.command(plan))?.output;
+    await fx.when('tool result', async () => (await fx.results()).length === 1);
+    return tool === 'bash' ? (await fx.results()).map(({ content }) => contentText(content))[0] : (await fx.results()).map(({ content }) => contentText(content))[0]?.split(' ')[0];
+  };
+
+  test(`${tool} finds its command after a reopen when the runtime does not answer`, async t => {
+    const options: Options = {}, fx = await fixture(t, options);
+    assert.equal((await across(fx, async () => { options.refuse = 'runtime box does not answer'; }))?.trim(), tool === 'async_bash' ? 'started' : 'up');
+    assert.equal(fx.runs.starts.length, 1);
+  });
+
+  test(`${tool} does not run again when its old run is removed`, async t => {
+    const fx = await fixture(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const said = await across(fx, async () => {
+      const [run] = fx.runs.runs;
+      assert.ok(run);
+      while (!existsSync(join(run.dir, 'exit'))) await new Promise(resolve => { setTimeout(resolve, 5); });
+      t.mock.timers.setTime(Date.now() + 8 * 24 * 60 * 60 * 1000);
+      await removeOldRuns(join(fx.dir, 'runs'), real.attachRun);
+      assert.equal(existsSync(run.dir), false);
+    });
+    assert.equal(said?.trim(), tool === 'async_bash' ? 'This' : LOST);
+    assert.equal(fx.runs.starts.length, 1);
+  });
+}
+
+test('a job whose supervisor does not answer ends as lost, and the session opens', async t => {
+  const fx = await fixture(t);
+  await fx.start('exec sleep 30');
+  await fx.reopen('reload', async () => { fx.runs.deaf = true; });
+  assert.match((await fx.notices(1))[0] ?? '', new RegExp(`failed: ${LOST}\n`));
+});
+
+test('two sessions give their first jobs different ids', async t => {
+  const ids = await Promise.all(['one', 'two'].map(async id => { const fx = await fixture(t, { id }); await fx.start('true'); return fx.job().id; }));
+  assert.notEqual(ids[0], ids[1]);
+});
+
+test('a stored job keeps its id, also for a repeat of its call', async t => {
+  const fx = await fixture(t, { env: { KO_JOB_MOVE_MS: '50' } }), end = gate(fx);
+  const State = defineDoc<{ jobs: Record<string, JsonObject> }>({ kind: 'koa.jobs', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ jobs: {} }), checkpointWhen: () => true });
+  const moving = Promise.withResolvers<void>();
+  fx.moved = () => { moving.resolve(); return fx.runs.held(); };
+  await fx.call(['bash', { command: end.wait }]);
+  await moving.promise;
+  const { harness } = fx.session, dir = fx.runs.runs[0]?.dir ?? '';
+  await harness.commit(async tx => {
+    const { jobs } = await tx.doc(State, ROOT_CONVERSATION_ID);
+    jobs.jold0000 = { name: 'jold0000', command: end.wait, dir, startedAt: Date.now(), origin: 'bash', service: false, stream: false, read: 0, announced: false };
+  }, BACKGROUND_CONTEXT);
+  fx.moved = async () => undefined;
+  await fx.reopen();
+  await fx.when('tool result', async () => (await fx.results()).length === 1);
+  assert.match(contentText((await fx.results())[0]?.content ?? []), /it continues as job jold0000;/);
+  assert.deepEqual([...fx.jobs.jobs.keys()], ['jold0000']);
+  await end.open();
 });
 
 test('old ended runs go, new and running ones stay', async t => {

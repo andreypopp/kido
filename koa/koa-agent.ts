@@ -210,7 +210,7 @@ const envMs = (env: NodeJS.ProcessEnv, key: string, fallback: number): number =>
 
 export const stableId = (...parts: (string | number)[]): string => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);
 
-const Agents = defineDoc<AgentsDoc>({ kind: 'koa.agents', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ children: {}, peers: {} }), checkpointWhen: () => true });
+export const Agents = defineDoc<AgentsDoc>({ kind: 'koa.agents', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ children: {}, peers: {} }), checkpointWhen: () => true });
 
 // The first entry of the runs that the queue has joined since the last end with an empty queue.
 const Unsettled = defineDoc<{ first?: number }>({ kind: 'koa.unsettled', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
