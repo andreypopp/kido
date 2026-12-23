@@ -1,0 +1,846 @@
+import { mkdtempSync, readFileSync, existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, extname, join } from 'node:path';
+import timers from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
+import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context';
+import type { JsonValue } from '@earendil-works/chord/json';
+import type { ImageContent, Message, TextContent } from '@earendil-works/pi-ai';
+import type { BuildSystemPromptOptions, CacheWarmingDecisionEventResult, ContextUsage, ExtensionCommandContext, ExtensionContext, ExtensionEvent, ExtensionFactory, ExtensionRuntime, ExtensionToolContext, ExtensionUIContext, InputEventResult, RegisteredCommand, SessionBeforeCompactResult, SessionEntry, ToolCallEventResult, ToolResultEventResult, ToolDefinition, ToolExposure, UserBashEventResult } from '@earendil-works/pi-coding-agent';
+import { CompactionEntry, CompactionTask, defineExtension, GenerationTask, hook, InboxDoc, LiveDoc, ProviderDoc, section, ToolTask, type CompactionReason, type ConversationId, type EntryId, type EntryRecord, type Extension, type HookApi, type JsonObject, type RunEndApi, type TaskId, type ToolExecutionApi, type ToolExecutionResult, type ToolHookCall, type ToolRegistration } from '@earendil-works/pi-durable';
+import { createRuns } from './koa-bridge.ts';
+import type { Bound, CloseReason, Command, Dialogs, LoadPlugins, Memory, Plugins, Problem, Session, SessionEvent } from './koa-contract.ts';
+import { loadSdk, type Sdk } from './koa-sdk.ts';
+import { isKoaType, sessionEntry } from './koa-store.ts';
+import { contentText, errorText, isRecord, mintId } from './text.ts';
+
+export type PromptedTool = ToolRegistration & { promptSnippet?: string; promptGuidelines?: string[] };
+
+type PiExtension = Awaited<ReturnType<Sdk['loader']['loadExtensionFromFactory']>>;
+type PiCompactionEntry = Extract<SessionEntry, { type: 'compaction' }>;
+type EventName = ExtensionEvent['type'];
+type Decision = { block?: string; terminate?: true; arguments?: JsonObject };
+type Outcome = Awaited<ReturnType<ExtensionToolContext['executeTool']>>;
+// One module of an extension. `template` is the first call of its factory: it gives the tools, the commands and the providers before an agent exists.
+type Source = {
+  readonly name: string; readonly path: string; readonly factory: ExtensionFactory; readonly template: PiExtension; readonly runtime: ExtensionRuntime;
+  readonly problems: readonly Problem[]; readonly providers: Set<string>;
+};
+type StartServers = (tool: string, signal?: AbortSignal) => Promise<void>;
+export type LoadedPlugins = Omit<Plugins, 'mcpServers'> & { readonly mcpServers: Plugins['mcpServers'] & { onCall(start: StartServers): () => void } };
+type Plugin = { readonly source: Source; readonly extension: PiExtension };
+
+const EVENTS: Record<EventName, 'sent' | 'silent' | 'unsupported'> = {
+  session_start: 'sent', before_agent_start: 'sent', session_before_compact: 'sent', session_compact: 'sent', session_compact_failed: 'sent', session_info_changed: 'sent', session_shutdown: 'sent',
+  agent_start: 'sent', agent_end: 'sent', agent_settled: 'sent', turn_start: 'sent', turn_end: 'sent', message_start: 'sent', message_update: 'sent', message_end: 'sent',
+  tool_call: 'sent', tool_result: 'sent', tool_execution_start: 'sent', tool_execution_update: 'sent', tool_execution_end: 'sent',
+  context: 'sent', context_with_system: 'sent', before_provider_request: 'sent', thinking_level_select: 'sent',
+  input: 'sent', user_bash: 'sent', model_select: 'sent', cache_warming_decision: 'sent',
+  session_tree: 'silent', session_before_tree: 'silent', project_trust: 'silent',
+  // koa cannot give their result or their data.
+  mcp_servers_change: 'unsupported', resources_discover: 'unsupported', session_before_switch: 'unsupported', session_before_fork: 'unsupported', agent_before_settle: 'unsupported',
+  before_provider_headers: 'unsupported', after_provider_response: 'unsupported', provider_stream_event: 'unsupported', ui_prompt_start: 'unsupported', ui_prompt_end: 'unsupported',
+};
+
+const support = new Map<string, string>(Object.entries(EVENTS));
+const refusedEvents = (name: string, { handlers }: PiExtension) => [...handlers.keys()].filter(event => (support.get(event) ?? 'unsupported') === 'unsupported').map(event => `${name} uses the event ${event}, which koa does not support.`);
+
+const EXPOSURE: Record<Exclude<ToolExposure, 'hidden'>, Pick<ToolRegistration, 'callers' | 'deferred'>> = {
+  direct: {}, 'model-only': { callers: ['model'] }, codemode: { callers: ['tools'] }, deferred: { deferred: true },
+};
+
+const json = (value: unknown): JsonValue | undefined => {
+  const text = JSON.stringify(value);
+  return text === undefined ? undefined : JSON.parse(text);
+};
+
+type ThinkingLevel = ReturnType<ExtensionRuntime['getThinkingLevel']>;
+const THINKING: readonly ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const HISTORY = 200;
+const SHUTDOWN_MS = 5000;
+const SHUTDOWN: Record<CloseReason, 'quit' | 'resume' | 'reload'> = { stop: 'quit', quit: 'quit', switch: 'resume', reload: 'reload', lost: 'reload' };
+const OWN = new Set(['pi-idle-compact', 'pi-minimalist']);
+const QUESTIONS = '@andreypopp/pi-infer-questions';
+
+const runs = createRuns();
+const sources = new Map<string, Promise<Source | Problem>>();
+const imports = new Map<string, Promise<unknown>>();
+const streaming = new Set<string>();
+// durable gives afterTool also the calls that did not run.
+const REFUSED = new Set(['blocked', 'tool_unavailable', 'invalid_arguments']);
+const GUARDED = 'koa.tool_call';
+
+const jsonObject = (value: unknown): JsonObject => JSON.parse(JSON.stringify(value));
+
+function manifest(directory: string): Record<string, unknown> | undefined {
+  const file = join(directory, 'package.json');
+  const parsed: unknown = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined;
+  return isRecord(parsed) ? parsed : undefined;
+}
+
+function packageOf(path: string): { name: string; version: string } | undefined {
+  for (let directory = dirname(path); directory !== dirname(directory); directory = dirname(directory)) {
+    const found = manifest(directory);
+    if (found) return found.pi && typeof found.name === 'string' ? { name: found.name, version: String(found.version) } : undefined;
+  }
+}
+
+function nameOf(path: string): string {
+  const name = basename(path, extname(path));
+  return packageOf(path)?.name ?? (name === 'index' ? basename(dirname(path)) : name);
+}
+
+const isFunction = <T extends (...args: never[]) => unknown>(value: unknown): value is T => typeof value === 'function';
+// What an extension of the user gives has the types of pi's documentation.
+const isObject = <T extends object>(value: unknown): value is T => typeof value === 'object' && value !== null;
+// The contract does not name the field: at run time the templates and skills are those of LoadContext.
+const isConversation = (id: number): id is ConversationId => Number.isSafeInteger(id);
+
+// `missing` hears each name that `target` does not have. The extension gets undefined for it.
+function guarded<T extends object>(target: object, missing: (name: string) => void): T {
+  const proxy: unknown = new Proxy(target, {
+    get(target, key) {
+      if (key in target) return Reflect.get(target, key);
+      // JavaScript itself reads these two of any value: await and JSON.stringify().
+      if (typeof key === 'string' && key !== 'then' && key !== 'toJSON') missing(key);
+      return undefined;
+    },
+  });
+  if (!isObject<T>(proxy)) throw new TypeError('A proxy is an object.');
+  return proxy;
+}
+
+// Only pi's loader has the jiti with pi's aliases, and it calls each default export as a factory.
+async function importWithPi(sdk: Sdk, path: string): Promise<unknown> {
+  const directory = mkdtempSync(join(tmpdir(), 'koa-import-'));
+  try {
+    const file = join(directory, 'import.ts'), bus = sdk.pi.createEventBus();
+    writeFileSync(file, `import value from ${JSON.stringify(realpathSync(path))};\nexport default pi => pi.events.emit('value', value);\n`);
+    let value: unknown;
+    bus.on('value', imported => { value = imported; });
+    const { errors: [failed] } = await sdk.loader.loadExtensions([file], directory, bus);
+    if (failed) throw new Error(failed.error);
+    return value;
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
+function importDefault(sdk: Sdk, path: string): Promise<unknown> {
+  const pending = imports.get(path) ?? importWithPi(sdk, path);
+  imports.set(path, pending);
+  return pending;
+}
+
+async function providerActions(sdk: Sdk, providers: Set<string>): Promise<Pick<ExtensionRuntime, 'registerProvider' | 'registerNativeProvider' | 'unregisterProvider'>> {
+  const models = await sdk.modelRuntime();
+  return {
+    registerProvider(id, config) {
+      models.registerProvider(id, config.streamSimple ? { ...config, streamSimple: runs.wrap(config.streamSimple) } : config);
+      providers.add(id);
+      if (config.streamSimple) streaming.add(id);
+    },
+    registerNativeProvider(provider) {
+      models.registerNativeProvider(provider);
+      providers.add(provider.id);
+    },
+    unregisterProvider(id) {
+      models.unregisterProvider(id);
+      providers.delete(id);
+    },
+  };
+}
+
+async function loadSource(sdk: Sdk, path: string, cwd: string, builtIn?: ExtensionFactory): Promise<Source | Problem> {
+  const name = nameOf(path), bus = sdk.pi.createEventBus(), channels = new Set<string>(), providers = new Set<string>();
+  const runtime = sdk.loader.createExtensionRuntime();
+  try {
+    Object.assign(runtime, await providerActions(sdk, providers));
+    const factory = builtIn ?? await importDefault(sdk, path);
+    if (!isFunction<ExtensionFactory>(factory)) throw new Error('The file has no default export that is a function.');
+    const template = await sdk.loader.loadExtensionFromFactory(factory, cwd, {
+      emit: bus.emit,
+      on(channel, handler) { channels.add(channel); return bus.on(channel, handler); },
+    }, runtime, path);
+    const problems = refusedEvents(name, template).map(message => ({ path, message }));
+    if (template.shortcuts.size) problems.push({ path, message: `${name} registers a keyboard shortcut, which koa does not support.` });
+    const found = packageOf(path);
+    if (found?.name === QUESTIONS && !channels.has('annotate-markdown')) problems.push({ path, message: `pi-infer-questions ${found.version} does not find questions in posts. Version 0.1.8 or newer does.` });
+    return { name, path, factory, template, runtime, problems, providers };
+  } catch (error) { return { path, message: `${name}: ${errorText(error)}` }; }
+}
+
+async function loadSources(sdk: Sdk, plan: Parameters<LoadPlugins>[0]): Promise<{ loaded: Source[]; durable: string[]; problems: Problem[] }> {
+  const { agentDir, cwd } = plan, problems: Problem[] = [], paths: string[] = [], durable = new Set<string>();
+  const manager = new sdk.pi.DefaultPackageManager({ cwd, agentDir, settingsManager: sdk.settings(plan), builtinExtensions: ['llama.cpp'] });
+  // The other built-in extensions of pi are in durable or in koa-mcp.ts.
+  const llama: unknown = sdk.builtInExtensions.find(({ name }) => name === 'llama.cpp');
+  // pi does not ask about a local path, or about any package with PI_OFFLINE.
+  const absent = manager.listConfiguredPackages().filter(({ installedPath }) => !installedPath).map(({ source }) => source);
+  for (const source of absent) problems.push({ path: source, message: `The package ${source} that the settings name is not installed. koa does not load it.` });
+  const { extensions } = await manager.resolve(async source => {
+    if (!absent.includes(source)) problems.push({ path: source, message: `The version of ${source} that the settings name is not installed. koa does not load it.` });
+    return 'skip';
+  });
+  for (const { path, enabled, metadata: { packageRoot } } of extensions) {
+    const name = nameOf(path), koa = packageRoot ? manifest(packageRoot)?.koa : undefined;
+    if (!enabled || OWN.has(name)) continue;
+    if (packageRoot && isRecord(koa) && Array.isArray(koa.extensions)) for (const entry of koa.extensions) durable.add(join(packageRoot, String(entry)));
+    else if (name === 'pi-observational-memory') problems.push({ path, message: 'pi-observational-memory has no entry for koa in its package.json. koa does not load it.' });
+    else paths.push(path);
+  }
+  const loaded: Source[] = [];
+  for (const path of paths) {
+    const pending = sources.get(path) ?? loadSource(sdk, path, cwd, path === 'builtin:llama.cpp' && isRecord(llama) && isFunction<ExtensionFactory>(llama.factory) ? llama.factory : undefined);
+    sources.set(path, pending);
+    const source = await pending;
+    if ('template' in source) { loaded.push(source); problems.push(...source.problems); } else problems.push(source);
+  }
+  return { loaded, durable: [...durable], problems };
+}
+
+export async function userExtensions(sdk: Sdk, plan: { agentDir: string; cwd: string }): Promise<PiExtension[]> {
+  return (await loadSources(sdk, { ...plan, trusted: false })).loaded.map(({ template }) => template);
+}
+
+function uiContext(sdk: Sdk, dialogs: Dialogs, missing: (name: string) => void): ExtensionUIContext {
+  const nothing = () => {};
+  const ui: ExtensionUIContext = {
+    ...dialogs,
+    onTerminalInput: () => nothing,
+    setWorkingMessage: nothing, setWorkingVisible: nothing, setWorkingIndicator: nothing, setHiddenThinkingLabel: nothing,
+    setWidget: nothing, setFooter: nothing, setHeader: nothing, setTitle: nothing, addAutocompleteProvider: nothing, setEditorComponent: nothing,
+    setToolsExpanded: nothing,
+    pasteToEditor: text => dialogs.setEditorText(text),
+    custom: () => Promise.reject(new Error('custom components are not available in koa')),
+    getEditorText: () => '',
+    getEditorComponent: () => undefined,
+    theme: sdk.theme,
+    getAllThemes: () => [],
+    getTheme: () => undefined,
+    setTheme: () => ({ success: false, error: 'Theme switching is not supported in koa' }),
+    getToolsExpanded: () => false,
+  };
+  return guarded(ui, missing);
+}
+
+export async function loadPlugins(plan: Parameters<LoadPlugins>[0]): Promise<LoadedPlugins> {
+  const sdk = await loadSdk(), models = await sdk.modelRuntime(), modelRegistry = new sdk.pi.ModelRegistry(models), settings = sdk.settings(plan);
+  const { loaded, durable, problems } = await loadSources(sdk, plan);
+  let memory: Memory | undefined;
+  for (const path of durable) {
+    try {
+      const value = await importDefault(sdk, path);
+      if (!isFunction<Memory>(value)) throw new Error('The file has no default export that is a function.');
+      memory ??= value;
+    } catch (error) { problems.push({ path, message: `${nameOf(path)}: ${errorText(error)}` }); }
+  }
+
+  const agentServers = new Set<ExtensionRuntime['mcpServers']>(), serverListeners = new Set<() => void>();
+  const mcpList = () => [...new Map([...loaded.map(({ runtime }) => runtime.mcpServers), ...agentServers].flatMap(registry => registry.list()).map(server => [server.name, server])).values()];
+  let listed = mcpList(), startServers: StartServers | undefined;
+  const serversChanged = () => {
+    const next = mcpList();
+    if (isDeepStrictEqual(next, listed)) return;
+    listed = next;
+    for (const listener of serverListeners) listener();
+  };
+
+  return {
+    models, problems, memory,
+    mcpServers: {
+      list: () => listed,
+      onChange(listener) { serverListeners.add(listener); return () => { serverListeners.delete(listener); }; },
+      onCall(start) { startServers = start; return () => { if (startServers === start) startServers = undefined; }; },
+    },
+    bind: agent => bind(sdk, { ...agent, modelRegistry, settings, trusted: plan.trusted, loaded, agentServers, serversChanged, startServers: async (tool, signal) => startServers?.(tool, signal) }),
+  };
+}
+
+function bind(sdk: Sdk, plan: Parameters<Plugins['bind']>[0] & {
+  modelRegistry: ExtensionContext['modelRegistry']; settings: ReturnType<Sdk['settings']>; trusted: boolean; loaded: readonly Source[];
+  agentServers: Set<ExtensionRuntime['mcpServers']>; serversChanged(): void; startServers: StartServers;
+}): Bound {
+  const { ui } = plan, bus = sdk.pi.createEventBus();
+  let plugins: readonly Plugin[] = plan.loaded.map(source => ({ source, extension: source.template }));
+  let state: { type: 'new' } | { type: 'live'; session: Session } | { type: 'closed' } = { type: 'new' };
+  let providerSessionId = '', running = false, greeted = false, guidelines: string[] = [], settling = Promise.resolve();
+  let model: ExtensionContext['model'], usage: ContextUsage | undefined, compacted: PiCompactionEntry | undefined, unsubscribe = () => {};
+  let compaction: { taskId: TaskId; reason: CompactionReason; after: EntryId; fromExtension: boolean; tokensBefore: number } | undefined;
+  const servers: ExtensionRuntime['mcpServers'] = sdk.loader.createExtensionRuntime().mcpServers;
+  const history = new Map<string, SessionEntry>(), listeners = new Set<(extension: Extension) => void>(), noticed = new Set<string>();
+  // By the task of the tool that calls, then by the task of the nested call: durable does not give the output for the model to the caller.
+  const nested = new Map<TaskId, Map<TaskId, ToolExecutionResult>>();
+  const edge: SessionEntry[] = plan.parent === undefined ? [] : [custom('koa.edge', { owner: plan.id, at: Date.now(), parent: plan.parent }, 'koa.edge')];
+
+  const once = (text: string) => {
+    if (noticed.has(text)) return;
+    noticed.add(text);
+    ui.notify(text, 'warning');
+  };
+  const unsupported = (source: Source, name: string) => once(`${source.name} uses ${name}, which koa does not support.`);
+  const failed = (source: Source, what: string, error: unknown) => ui.notify(`${source.name}: ${what}: ${errorText(error)}`, 'error');
+  const branch = () => [...edge, ...history.values()];
+
+  // The entries of Store.custom() stay; of the others, the newest.
+  const passing: string[] = [];
+  const remember = (entry: SessionEntry): boolean => {
+    if (history.has(entry.id) || (entry.type === 'custom' && /^(pi|koa|om)\./.test(entry.customType))) return false;
+    history.set(entry.id, entry);
+    if (entry.type !== 'custom' && (entry.type !== 'custom_message' || isKoaType(entry.customType))) passing.push(entry.id);
+    if (passing.length > HISTORY) history.delete(passing.shift() ?? '');
+    return true;
+  };
+
+  // `use` is not called after the close: nothing can be stored then.
+  const live = <T>(source: Source, name: string, otherwise: T, use: (session: Session) => T): T => {
+    if (state.type === 'live') return use(state.session);
+    once(`${source.name} uses ${name} after its session closed. koa cannot store it.`);
+    return otherwise;
+  };
+  const act = (source: Source, name: string, use: (session: Session) => Promise<unknown>): void =>
+    live(source, name, undefined, session => { use(session).catch(error => failed(source, name, error)); });
+
+  const level = (source: Source, name: string): ThinkingLevel => {
+    const current = live(source, name, 'off', session => session.thinking);
+    return THINKING.find(known => known === current) ?? 'off';
+  };
+
+  const refreshUsage = async (session: Session) => {
+    const { tokens, window } = await session.usage();
+    usage = window > 0 ? { tokens, contextWindow: window, percent: tokens === null ? null : tokens / window * 100 } : undefined;
+  };
+
+  const contextFor = <C extends ExtensionContext>(source: Source, signal: AbortSignal | undefined, dialogs: Dialogs = ui, own: Partial<ExtensionToolContext> = {}): C => {
+    const missing = (prefix: string) => (name: string) => unsupported(source, `${prefix}.${name}`);
+    const facts = () => state.type === 'live' ? state.session.store.facts() : undefined;
+    const sessionManager: Partial<ExtensionContext['sessionManager']> = {
+      getSessionId: () => [...source.providers].some(id => streaming.has(id)) ? providerSessionId : plan.id,
+      getCwd: () => plan.cwd,
+      getSessionFile: () => facts()?.file,
+      getSessionName: () => facts()?.name,
+      getBranch: () => branch(), getEntries: () => branch(),
+      getEntry: id => branch().find(entry => entry.id === id),
+      getLeafEntry: () => branch().at(-1),
+      getLeafId: () => branch().at(-1)?.id ?? null,
+    };
+    const members: Partial<ExtensionContext> = {
+      get model() { return state.type === 'live' ? model = state.session.model : model; },
+      get thinkingLevel() { return level(source, 'ctx.thinkingLevel'); },
+      modelRegistry: plan.modelRegistry, cwd: plan.cwd, hasUI: true, mode: 'rpc', signal,
+      ui: uiContext(sdk, dialogs, missing('ctx.ui')),
+      isIdle: () => state.type !== 'live' || !state.session.working,
+      isProjectTrusted: () => plan.trusted,
+      hasPendingMessages: () => state.type === 'live' && state.session.queued.length > 0,
+      getContextUsage: () => usage,
+      abort: () => act(source, 'ctx.abort', session => session.abort()),
+      compact: options => act(source, 'ctx.compact', async session => {
+        const before = compacted;
+        try {
+          await session.compact(options?.customInstructions);
+          if (!compacted || compacted === before) throw new Error('There was nothing to compact.');
+        } catch (error) {
+          if (!options?.onError) throw error;
+          options.onError(error instanceof Error ? error : new Error(String(error)));
+          return;
+        }
+        options?.onComplete?.(compacted);
+      }),
+      sessionManager: guarded(sessionManager, missing('ctx.sessionManager')),
+    };
+    return guarded<C>(Object.assign(members, own), missing('ctx'));
+  };
+
+  // `take` gets each result and ends the round with true.
+  const emit = async <R extends object>(event: { type: EventName; [key: string]: unknown }, signal: AbortSignal | undefined, take: (result: R, source: Source) => boolean | void = () => {}, thrown: (source: Source, error: unknown) => boolean | void = (source, error) => failed(source, event.type, error)) => {
+    for (const { source, extension } of plugins) for (const handler of [...extension.handlers.get(event.type) ?? []]) {
+      let stop: boolean | void;
+      try {
+        const result: unknown = await handler(event, contextFor(source, signal));
+        stop = isObject<R>(result) ? take(result, source) : false;
+      } catch (error) { stop = thrown(source, error); }
+      if (stop) return;
+    }
+  };
+
+  const newestCompaction = async (api: HookApi | RunEndApi, after: EntryId, context: Context): Promise<EntryRecord | undefined> => {
+    let cursor: Awaited<ReturnType<typeof api.entries>>['next'];
+    do {
+      const page: Awaited<ReturnType<typeof api.entries>> = await api.entries({ minEntryId: after }, 100, cursor, context);
+      const found = page.items.find(entry => entry.id > after && entry.kind === CompactionEntry.kind);
+      if (found) return found;
+      cursor = page.next;
+    } while (cursor);
+  };
+  const announce = (entry: SessionEntry) => {
+    if (!compaction || entry.type !== 'compaction' || Number(entry.id) <= compaction.after) return;
+    const { reason, fromExtension, tokensBefore } = compaction;
+    compaction = undefined;
+    settling = settling.then(() => emit({ type: 'session_compact', reason, fromExtension, willRetry: reason === 'overflow', compactionEntry: { ...entry, tokensBefore, fromHook: fromExtension } }, undefined));
+  };
+  // An extension hears of a compaction before the next request, also when the events of the session are late.
+  const settleCompaction = async (api: HookApi | RunEndApi, context: Context) => {
+    if (compaction) {
+      const { taskId, after } = compaction;
+      const [status, inbox] = await Promise.all([api.snapshot(LiveDoc, api.conversationId, context), api.snapshot(InboxDoc, api.conversationId, context)]);
+      if (!status?.compactions?.some(status => status.taskId === taskId)) {
+        const entry = await newestCompaction(api, after, context);
+        if (entry) announce(sessionEntry(entry));
+        else if (compaction?.taskId === taskId && !inbox?.items.some(item => item.mode === 'write' && item.entry.kind === CompactionEntry.kind)) compaction = undefined;
+      }
+    }
+    await settling;
+  };
+
+  const contextMessages = async (messages: readonly Message[], signal: AbortSignal | undefined): Promise<{ messages: readonly Message[] } | undefined> => {
+    if (!plugins.some(({ extension: { handlers } }) => handlers.has('context') || handlers.has('context_with_system'))) return undefined;
+    let current: readonly Message[] = structuredClone(messages);
+    const visible = { type: 'context' as const, messages: current.filter(({ role }) => role !== 'system') };
+    await emit<{ messages?: Message[] }>(visible, signal, ({ messages }) => { visible.messages = messages ?? visible.messages; });
+    const kept = new Set<Message>(visible.messages), next = [...visible.messages];
+    // A system message stays before the message that it was before.
+    current.forEach((message, index) => {
+      if (message.role !== 'system') return;
+      const follower = current.slice(index + 1).find(later => kept.has(later));
+      next.splice(follower ? next.indexOf(follower) : next.length, 0, message);
+    });
+    if (current[0]?.role === 'system') next.unshift(...next.splice(next.indexOf(current[0]), 1));
+    current = next;
+    const whole = { type: 'context_with_system' as const, messages: [...current] };
+    await emit<{ messages?: Message[] }>(whole, signal, ({ messages }) => { whole.messages = messages ?? whole.messages; });
+    return { messages: whole.messages };
+  };
+
+  // The events of the session that extensions only observe, with the fields that pi adds.
+  const begun = new Set<string>();
+  let turn = 0, spoke = false, produced: unknown[] = [], thinking = '';
+  const observe = async (event: SessionEvent): Promise<void> => {
+    if (state.type !== 'live') return;
+    switch (event.type) {
+      case 'agent_start': turn = 0; spoke = false; produced = []; begun.clear(); return;
+      case 'message_start':
+        begun.add(`${event.message.role}:${event.message.timestamp}`);
+        if (event.message.role === 'assistant' && !spoke) { spoke = true; await emit({ type: 'turn_start', turnIndex: turn, timestamp: Date.now() }, undefined); }
+        return emit(event, undefined);
+      case 'message_update': case 'tool_execution_start': case 'tool_execution_update': case 'tool_execution_end': case 'session_info_changed': return emit(event, undefined);
+      case 'turn_end': {
+        const { message, toolResults } = event, stopReason = message.role === 'assistant' ? message.stopReason : undefined;
+        const idOf = (at: number, role: string) => [...history.values()].findLast(entry => entry.type === 'message' && entry.message.role === role && entry.message.timestamp === at)?.id ?? '';
+        await emit({
+          type: 'turn_end', turnIndex: turn, message, toolResults, messageEntryId: idOf(message.timestamp, message.role), toolResultEntryIds: toolResults.map(({ timestamp }) => idOf(timestamp, 'toolResult')),
+          outcome: stopReason === 'aborted' ? 'aborted' : stopReason === 'error' ? 'error' : 'completed', entries: [], continue: false,
+        }, undefined, (_result, source) => unsupported(source, 'the result of turn_end'));
+        turn++;
+        spoke = false;
+        return;
+      }
+      case 'agent_settled':
+        await emit({ type: 'agent_end', messages: produced }, undefined);
+        return emit(event, undefined);
+      case 'thinking_level_changed': {
+        const previousLevel = thinking;
+        thinking = event.level;
+        return emit({ type: 'thinking_level_select', level: event.level, previousLevel }, undefined);
+      }
+      case 'model_changed': return emit({ type: 'model_select', model: event.model, previousModel: event.previous, source: 'set' }, undefined);
+      case 'compaction_end':
+        if (event.result) return;
+        return emit({ type: 'session_compact_failed', reason: event.reason, aborted: event.aborted, willRetry: event.willRetry, fromExtension: compaction?.fromExtension ?? false, ...(event.errorMessage ? { errorMessage: event.errorMessage } : {}) }, undefined);
+      case 'entry': {
+        const { entry } = event;
+        announce(entry);
+        const message = entry.type === 'custom_message' ? { role: 'custom' as const, customType: entry.customType, content: entry.content, display: entry.display, details: entry.details, timestamp: Date.parse(entry.timestamp) } : entry.type === 'message' ? entry.message : undefined;
+        // koa stores a message without a model for an abort that left no answer.
+        if (!message || message.role === 'bashExecution' || (message.role === 'assistant' && !message.model)) return;
+        produced.push(message);
+        if (!begun.delete(`${message.role}:${message.timestamp}`)) await emit({ type: 'message_start', message }, undefined);
+        return emit({ type: 'message_end', message }, undefined, (_result, source) => unsupported(source, 'a changed message of message_end'));
+      }
+    }
+  };
+
+  const definitions = () => {
+    const byName = new Map<string, { source: Source; definition: ToolDefinition }>();
+    for (const { source, extension } of plugins) for (const [name, { definition }] of extension.tools) if (!byName.has(name)) byName.set(name, { source, definition });
+    return byName;
+  };
+  const toolCalls = async (api: ToolExecutionApi, context: Context): Promise<Pick<ExtensionToolContext, 'tools' | 'executeTool'>> => {
+    const results = new Map<TaskId, ToolExecutionResult>();
+    nested.set(api.taskId, results);
+    let made = 0;
+    const executeTool: ExtensionToolContext['executeTool'] = async (name, args, { signal, onUpdate } = {}) => {
+      let id = api.callId, input: JsonObject = {};
+      const failure = (error: string): Outcome => ({ toolCall: { type: 'toolCall', id, name, arguments: input }, result: { content: [{ type: 'text', text: error }], details: {} }, isError: true });
+      let stop = () => {};
+      try {
+        input = jsonObject(args ?? {});
+        if (signal?.aborted) return failure('Operation aborted');
+        // The key that durable gives: the position of the call.
+        id = `${api.callId}/${++made}`;
+        // durable refuses a tool that is not there before a hook can wait for its server.
+        await plan.startServers(name, AbortSignal.any([context.abortSignal, signal].filter(signal => signal !== undefined)));
+        if (signal?.aborted) return failure('Operation aborted');
+        const { taskId, result } = await api.executeTool(name, input, context, { wait: false });
+        const abort = () => { if (state.type === 'live') state.session.harness.abortTask(taskId, BACKGROUND_CONTEXT).catch(() => {}); };
+        const detached = new AbortController();
+        stop = () => { signal?.removeEventListener('abort', abort); detached.abort(); };
+        if (signal?.aborted) abort();
+        signal?.addEventListener('abort', abort, { once: true });
+        if (onUpdate) {
+          let shown: unknown;
+          const watch = await api.watchDoc(LiveDoc, api.conversationId, withAbortSignal(detached.signal, context));
+          watch?.start(async call => {
+            const slot = call.kind === 'value' ? call.value.nestedTools?.find(slot => slot.taskId === taskId) : undefined, { output, details } = slot ?? {};
+            if (detached.signal.aborted || (output === undefined && details === undefined) || isDeepStrictEqual(shown, { output, details })) return;
+            shown = { output, details };
+            onUpdate({ content: [{ type: 'text', text: output ?? '' }], details });
+          });
+        }
+        const { structuredOutput, structured, isError, details, diagnostics, usage, durationMs } = await result(context);
+        const { output, control } = results.get(taskId) ?? {}, content = typeof output === 'string' ? [{ type: 'text' as const, text: output }] : [...output ?? []];
+        if (isError && !content.length) content.push({ type: 'text', text: diagnostics.filter(({ severity }) => severity === 'error').map(({ message }) => message).join('\n') });
+        return {
+          toolCall: { type: 'toolCall', id, name, arguments: input }, isError, ...(durationMs === undefined ? {} : { durationMs }),
+          result: { content, details, ...(structured ? { structuredContent: structuredOutput } : {}), ...(usage ? { usage } : {}), ...(control?.terminate ? { terminate: true } : {}) },
+        };
+      } catch (error) { return failure(context.abortSignal?.aborted || signal?.aborted ? 'Operation aborted' : errorText(error)); }
+      finally { stop(); }
+    };
+    const tools = (await api.agent(context)).callable.map(({ name, description, parameters, structuredOutputSchema }) => ({
+      name, label: definitions().get(name)?.definition.label ?? name, description, parameters, ...(structuredOutputSchema ? { outputSchema: structuredOutputSchema } : {}),
+      async execute(_id: string, args: unknown, signal?: AbortSignal, onUpdate?: Parameters<ToolDefinition['execute']>[3]) {
+        const { result, isError } = await executeTool(name, args, { ...(signal ? { signal } : {}), ...(onUpdate ? { onUpdate } : {}) });
+        return { ...result, isError };
+      },
+    }));
+    return { tools, executeTool };
+  };
+  const durableTool = ({ name, description, parameters, prepareArguments, outputSchema, executionMode, constrainedSampling, namespace, defaultActive, promptSnippet, promptGuidelines }: ToolDefinition, exposure: Exclude<ToolExposure, 'hidden'>): PromptedTool => ({
+    name, description, parameters: jsonObject(parameters),
+    ...EXPOSURE[exposure], ...(defaultActive === false ? { deferred: true as const } : {}),
+    ...(promptSnippet ? { promptSnippet } : {}), ...(promptGuidelines ? { promptGuidelines } : {}),
+    ...(executionMode ? { executionMode } : {}), ...(constrainedSampling ? { constrainedSampling } : {}),
+    ...(outputSchema ? { structuredOutputSchema: jsonObject(outputSchema) } : {}),
+    ...(namespace ? { namespace: { name: namespace.name, description: namespace.description ?? '', ...(namespace.instructions ? { instructions: namespace.instructions } : {}) } } : {}),
+    ...(prepareArguments ? { prepareArguments: (args: unknown): JsonValue => json((definitions().get(name)?.definition.prepareArguments ?? prepareArguments)(structuredClone(args))) ?? null } : {}),
+    async execute(args, api, context) {
+      const found = definitions().get(name);
+      if (!found) throw new Error(`The tool ${name} is not registered any more.`);
+      let active = true, shown = '';
+      try {
+        const result = await found.definition.execute(api.callId, args, context.abortSignal, partial => {
+          if (!active) return;
+          const text = contentText(partial.content);
+          if (text.startsWith(shown) && text !== shown) { api.output(text.slice(shown.length)); shown = text; }
+          const details = json(partial.details);
+          if (details !== undefined) api.details(details, context).catch(() => {});
+        }, contextFor<ExtensionToolContext>(found.source, context.abortSignal, ui, await toolCalls(api, context)));
+        const details = json(result.details);
+        return {
+          output: result.content, ...(details === undefined ? {} : { details }), ...(result.isError ? { isError: true } : {}), ...(result.usage ? { usage: result.usage } : {}),
+          ...(outputSchema && result.structuredContent !== undefined ? { structuredOutput: json(result.structuredContent) } : {}), ...(result.terminate ? { control: { terminate: true } } : {}),
+        };
+      } finally { active = false; nested.delete(api.taskId); }
+    },
+  });
+
+  const guard = async (call: ToolHookCall, signal: AbortSignal | undefined): Promise<Decision> => {
+    const input = structuredClone(call.arguments);
+    let refusal: Decision | undefined;
+    await emit<ToolCallEventResult>({ type: 'tool_call', toolCallId: call.id, toolName: call.name, input, ...(call.parent ? { parentToolCallId: call.parent.callId } : {}) }, signal, ({ block, reason, terminate }, source) => {
+      if (block) refusal = { block: reason || `${source.name} refused the call`, ...(terminate ? { terminate } : {}) };
+      return block;
+    }, (source, error) => {
+      failed(source, 'tool_call', error);
+      refusal = { block: errorText(error) };
+      return true;
+    });
+    return refusal ?? (isDeepStrictEqual(input, call.arguments) ? {} : { arguments: jsonObject(input) });
+  };
+
+  const build = (): Extension => defineExtension({
+    name: 'pi-extensions',
+    tools: [...definitions().values()].flatMap(({ definition }) => {
+      const exposure = definition.exposure ?? 'direct';
+      return exposure === 'hidden' ? [] : [durableTool(definition, exposure)];
+    }),
+    sections: [section('extensions', () => guidelines.length ? `Guidelines:\n${guidelines.map(rule => `- ${rule}`).join('\n')}` : undefined)],
+    hooks: [
+      hook(ToolTask, {
+        // durable calls this again after each wait of the call, for example for an MCP server that connects.
+        async beforeTool(call, api, context) {
+          const { block, arguments: changed } = await api.memo<Decision>(GUARDED, context) ?? await api.memo<Decision>(GUARDED, await guard(call, context.abortSignal), context);
+          return block !== undefined ? { block } : changed && { arguments: changed };
+        },
+        async afterTool(call, result, api, context) {
+          if (result.isError && result.diagnostics?.some(({ code }) => code !== undefined && REFUSED.has(code))) {
+            if (!(await api.memo<Decision>(GUARDED, context))?.terminate) return undefined;
+            const ending = { ...result, control: { terminate: true } };
+            if (call.parent) nested.get(call.parent.taskId)?.set(api.taskId, ending);
+            return ending;
+          }
+          const content = typeof result.output === 'string' ? [{ type: 'text' as const, text: result.output }] : [...result.output ?? []];
+          const event = {
+            type: 'tool_result' as const, toolCallId: call.id, toolName: call.name, input: structuredClone(call.arguments), content, details: result.details, isError: result.isError === true,
+            ...(result.usage ? { usage: result.usage } : {}), ...(result.structuredOutput === undefined ? {} : { structuredContent: result.structuredOutput }), ...(call.parent ? { parentToolCallId: call.parent.callId } : {}),
+          };
+          let next: ToolExecutionResult | undefined;
+          await emit<ToolResultEventResult>(event, context.abortSignal, ({ content, details, structuredContent, isError, usage }) => {
+            // As in pi, new content without new structured content drops the old one.
+            if (content !== undefined && structuredContent === undefined) { delete event.structuredContent; }
+            Object.assign(event, Object.fromEntries(Object.entries({ content, details, structuredContent, isError, usage }).filter(([, value]) => value !== undefined)));
+            const { structuredOutput: _, ...others } = next ?? result;
+            next = {
+              ...others, output: event.content, isError: event.isError, ...(event.usage ? { usage: event.usage } : {}),
+              ...(event.details === undefined ? {} : { details: json(event.details) }), ...(event.structuredContent === undefined ? {} : { structuredOutput: event.structuredContent }),
+            };
+          });
+          if (call.parent) nested.get(call.parent.taskId)?.set(api.taskId, next ?? result);
+          return next;
+        },
+      }),
+      hook(GenerationTask, {
+        async beforeRequest(request, api, context) {
+          await settleCompaction(api, context);
+          if (!running) {
+            running = true;
+            await emit({ type: 'agent_start' }, context.abortSignal);
+          }
+          return contextMessages(request.messages, context.abortSignal);
+        },
+        async beforeProviderRequest(request, _api, context) {
+          const event = { type: 'before_provider_request' as const, payload: request.payload };
+          let replaced = false;
+          await emit(event, context.abortSignal, payload => { event.payload = payload; replaced = true; });
+          return replaced ? { payload: event.payload } : undefined;
+        },
+        async onRunEnd(_end, api, context) {
+          running = false;
+          runs.end(providerSessionId);
+          await settleCompaction(api, context);
+        },
+      }),
+      hook(CompactionTask, {
+        async beforeCompact({ reason, messages, firstKept, instructions }, api, context) {
+          const { items: [newest] } = await api.entries({}, 1, undefined, context);
+          let result: SessionBeforeCompactResult | undefined;
+          const preparation = (name: string) => { for (const { source, extension } of plugins) if (extension.handlers.has('session_before_compact')) unsupported(source, `preparation.${name}`); };
+          await emit<SessionBeforeCompactResult>({
+            type: 'session_before_compact', reason, willRetry: reason === 'overflow', signal: context.abortSignal, branchEntries: branch(), ...(instructions === undefined ? {} : { customInstructions: instructions }),
+            preparation: guarded({ firstKeptEntryId: String(firstKept), messagesToSummarize: [...messages], turnPrefixMessages: [], isSplitTurn: false }, preparation),
+          }, context.abortSignal, (next, source) => {
+            if (next.compaction && next.compaction.firstKeptEntryId !== String(firstKept)) unsupported(source, 'another first kept entry of a compaction');
+            else result = next;
+            if (next.compaction?.details !== undefined) unsupported(source, 'details of a compaction');
+            return next.cancel;
+          });
+          if (result?.cancel) return { kind: 'decline' };
+          compaction = { taskId: api.taskId, reason, after: newest?.id ?? firstKept, fromExtension: result?.compaction !== undefined, tokensBefore: usage?.tokens ?? 0 };
+          return result?.compaction ? { kind: 'summary', summary: result.compaction.summary } : undefined;
+        },
+      }),
+    ],
+  });
+  const shape = () => json([...definitions().values()].map(({ definition: { name, label, description, parameters, exposure, promptSnippet, promptGuidelines, namespace, defaultActive } }) => ({ name, label, description, parameters, exposure, promptSnippet, promptGuidelines, namespace, defaultActive })));
+  let extension = build(), declared = shape();
+  const changed = () => {
+    const next = shape();
+    if (isDeepStrictEqual(next, declared)) return;
+    declared = next;
+    extension = build();
+    for (const listener of listeners) listener(extension);
+  };
+
+  // As pi, commands of one name get a number.
+  const pluginCommands = () => {
+    const all = plugins.flatMap(({ source, extension }) => [...extension.commands.values()].map(command => ({ source, command })));
+    return all.map((item, index) => {
+      const same = (list: typeof all) => list.filter(({ command }) => command.name === item.command.name).length;
+      return { ...item, invocation: same(all) > 1 ? `${item.command.name}:${same(all.slice(0, index)) + 1}` : item.command.name };
+    });
+  };
+
+  const actions = (source: Source): Partial<ExtensionRuntime> => {
+    const refuse = (name: string) => () => unsupported(source, `pi.${name}`);
+    const textOf = (content: string | (TextContent | ImageContent)[] | undefined) => contentText(content ?? '', '\n');
+    const tools = () => plugins.flatMap(({ extension }) => [...extension.tools.values()]);
+    return {
+      sendUserMessage(content, options) {
+        const images = typeof content === 'string' ? [] : content.filter(block => block.type === 'image');
+        act(source, 'pi.sendUserMessage', session => session.submit({ id: mintId(), type: 'user', mode: options?.deliverAs ?? 'prompt', text: textOf(content), images, ...(options?.expandPromptTemplates ? {} : { literal: true as const }) }));
+      },
+      sendMessage({ customType, content, display, details }, options) {
+        if (typeof content !== 'string' && content?.some(block => block.type === 'image')) unsupported(source, 'an image of pi.sendMessage');
+        act(source, 'pi.sendMessage', async session => {
+          const value = json(details), text = textOf(content), deliverAs = options?.deliverAs ?? 'steer';
+          if (deliverAs === 'nextTurn' || (session.working ? options?.triggerTurn === false : !options?.triggerTurn)) await session.append(customType, value ?? null, text, display);
+          else await session.submit({ id: mintId(), type: 'custom', mode: session.working ? deliverAs : 'prompt', customType, content: text, display, ...(value === undefined ? {} : { details: value }) });
+        });
+      },
+      appendEntry(customType, data) {
+        act(source, 'pi.appendEntry', async session => {
+          const value = json(data) ?? null, entry = custom(customType, value, `pending:${mintId()}`);
+          history.set(entry.id, entry);
+          try {
+            const id = String(await session.append(customType, value));
+            if (!history.has(id)) history.set(id, { ...entry, id });
+          } finally { history.delete(entry.id); }
+        });
+      },
+      setModel: async next => {
+        if (!plan.modelRegistry.hasConfiguredAuth(next)) return false;
+        return live(source, 'pi.setModel', Promise.resolve(false), async session => { await session.setModel(next); return true; });
+      },
+      getThinkingLevel: () => level(source, 'pi.getThinkingLevel'),
+      setThinkingLevel: level => act(source, 'pi.setThinkingLevel', session => session.setThinking(level)),
+      setSessionName: name => act(source, 'pi.setSessionName', session => session.setName(name)),
+      getSessionName: () => state.type === 'live' ? state.session.store.facts().name : undefined,
+      getSettings: () => plan.settings.getSettings(),
+      getAllTools: () => tools().map(({ definition: { name, description, parameters, outputSchema, promptGuidelines, reachesTools, exposure = 'direct' }, sourceInfo }) => ({ name, description, parameters, outputSchema, promptGuidelines, reachesTools, exposure, sourceInfo })),
+      getActiveTools: () => tools().map(({ definition }) => definition.name),
+      getCommands() {
+        const { prompts, skills }: Pick<Session, 'prompts' | 'skills'> = state.type === 'live' ? state.session : { prompts: [], skills: [] };
+        return [
+          ...pluginCommands().map(({ invocation, command: { description, sourceInfo } }) => ({ name: invocation, description, source: 'extension' as const, sourceInfo })),
+          ...prompts.map(({ name, description, sourceInfo }) => ({ name, description, source: 'prompt' as const, sourceInfo })),
+          ...skills.map(({ name, description, sourceInfo }) => ({ name: `skill:${name}`, description, source: 'skill' as const, sourceInfo })),
+        ];
+      },
+      setActiveTools: refuse('setActiveTools'), appendUsage: refuse('appendUsage'), setLabel: refuse('setLabel'),
+      registerVirtualModel: refuse('registerVirtualModel'), unregisterVirtualModel: refuse('unregisterVirtualModel'),
+      refreshTools: changed,
+      // pi names an event of the bus events:<channel>.
+      reportError: ({ event, error }) => failed(source, event.replace(/^events:/, 'the event '), error),
+    };
+  };
+
+  const instantiate = async (): Promise<Plugin[]> => {
+    const made: Plugin[] = [];
+    for (const source of plan.loaded) {
+      const runtime = sdk.loader.createExtensionRuntime(), register = await providerActions(sdk, source.providers);
+      const fresh = (id: string) => !source.providers.has(id);
+      Object.assign(runtime, register, {
+        mcpServers: servers,
+        // The provider of the template serves all agents.
+        registerProvider: (id, config) => { if (fresh(id)) register.registerProvider(id, config); },
+        registerNativeProvider: provider => { if (fresh(provider.id)) register.registerNativeProvider(provider); },
+      } satisfies Partial<ExtensionRuntime>);
+      try {
+        const extension = await sdk.loader.loadExtensionFromFactory(source.factory, plan.cwd, bus, runtime, source.path);
+        Object.assign(runtime, register, actions(source));
+        made.push({ source, extension });
+      } catch (error) { failed(source, 'load', error); }
+    }
+    return made;
+  };
+
+  const readHistory = async ({ store }: Session) => {
+    const ids = new Set((await store.items()).flatMap(({ kind, entry }) => kind === 'user' || kind === 'assistant' ? [entry] : []));
+    const older = (await Promise.all([store.custom(), store.entries([...ids].slice(-HISTORY))])).flat().sort((a, b) => Number(a.id) - Number(b.id));
+    const newer = [...history.values()];
+    history.clear();
+    passing.length = 0;
+    for (const entry of [...older, ...newer]) remember(entry);
+  };
+  const readProviderSession = async ({ store, harness }: Session): Promise<string> => {
+    const conversation = await store.conversation() ?? (await harness.root(BACKGROUND_CONTEXT)).id;
+    if (!isConversation(conversation)) throw new Error(`${conversation} is not the id of a conversation.`);
+    return harness.commit(async tx => (await tx.doc(ProviderDoc, conversation)).sessionId, BACKGROUND_CONTEXT);
+  };
+
+  return {
+    get extensions() { return [extension]; },
+    onExtension(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    get commands(): Command[] {
+      return pluginCommands().map(({ source, invocation, command: { name, description = '' } }) => {
+        const current = (): RegisteredCommand | undefined => plugins.find(plugin => plugin.source === source)?.extension.commands.get(name);
+        return {
+          name: invocation, description,
+          async complete(prefix) {
+            return (await current()?.getArgumentCompletions?.(prefix) ?? []).map(({ value, label, description }) => ({ value, label, ...(description ? { description } : {}) }));
+          },
+          async run(args, dialogs) {
+            try { await current()?.handler(args, contextFor<ExtensionCommandContext>(source, undefined, dialogs)); }
+            catch (error) { dialogs.notify(`${source.name}: /${name}: ${errorText(error)}`, 'error'); }
+          },
+        };
+      });
+    },
+    async start(reason) {
+      const session = plan.session();
+      state = { type: 'live', session };
+      model = session.model;
+      thinking = session.thinking;
+      plan.agentServers.add(servers);
+      servers.setChangeListener(plan.serversChanged);
+      let started = () => {}, events = new Promise<void>(resolve => { started = resolve; });
+      unsubscribe = session.subscribe(event => {
+        if (event.type === 'entry') {
+          const { entry } = event;
+          if (!remember(entry)) return;
+          if (entry.type === 'compaction') compacted = entry;
+          if (entry.type === 'compaction' || (entry.type === 'message' && entry.message.role === 'assistant')) void refreshUsage(session).catch(() => {});
+        }
+        events = events.then(() => observe(event));
+      });
+      [providerSessionId] = await Promise.all([readProviderSession(session), readHistory(session), refreshUsage(session)]);
+      plugins = await instantiate();
+      greeted = true;
+      await emit({ type: 'session_start', reason }, undefined);
+      const systemPromptOptions: BuildSystemPromptOptions & { promptGuidelines: string[] } = { cwd: plan.cwd, selectedTools: [], hiddenTools: [], toolSnippets: {}, toolGuidelines: {}, promptGuidelines: [], appendSystemPrompt: '', sections: {}, contextFiles: [], skills: [] };
+      const others = structuredClone(systemPromptOptions);
+      const absent = (field: string) => { once(`An extension reads ${field} in before_agent_start. koa sends this event at the open of a session, before a prompt.`); return ''; };
+      await emit({ type: 'before_agent_start', messageType: 'user', get prompt() { return absent('prompt'); }, get systemPrompt() { return absent('systemPrompt'); }, systemPromptOptions }, undefined, (_result, source) => unsupported(source, 'the result of before_agent_start'));
+      guidelines = [...new Set(systemPromptOptions.promptGuidelines.map(rule => rule.trim()).filter(Boolean))];
+      if (!isDeepStrictEqual({ ...systemPromptOptions, promptGuidelines: [] }, others)) once('An extension changes the system prompt in before_agent_start. koa takes only its promptGuidelines.');
+      changed();
+      for (const { source, extension } of plugins) if (extension !== source.template) for (const text of refusedEvents(source.name, extension)) if (!source.problems.some(({ message }) => message === text)) once(text);
+      started();
+    },
+    async input(event) {
+      let { text, images } = event, handled = false;
+      const next = { type: 'input' as const, ...event };
+      await emit<InputEventResult>(next, undefined, result => {
+        if (result.action === 'handled') return handled = true;
+        if (result.action === 'transform') Object.assign(next, { text: text = result.text, images: images = result.images ?? images });
+      });
+      if (handled) return { action: 'handled' };
+      return text === event.text && images === event.images ? { action: 'continue' } : { action: 'transform', text, ...(images ? { images } : {}) };
+    },
+    async userBash(event) {
+      let answer: UserBashEventResult | undefined, refusal: unknown;
+      await emit<UserBashEventResult>({ type: 'user_bash', ...event }, undefined, (result, source) => {
+        if (!result.operations === !result.result) throw new Error(`${source.name} gave no valid result for user_bash.`);
+        answer = result;
+        return true;
+      }, (source, error) => { refusal = new Error(`${source.name}: ${errorText(error)}`); return true; });
+      if (refusal) throw refusal;
+      return answer;
+    },
+    async cacheWarming(event) {
+      let { action } = event;
+      await emit<CacheWarmingDecisionEventResult>({ ...event }, undefined, result => { action = result.action ?? action; });
+      return action;
+    },
+    annotate(markdown) {
+      if (state.type !== 'live') return undefined;
+      let answered: Promise<unknown[]> | undefined;
+      bus.emit('annotate-markdown', { markdown, answer(annotations: Promise<unknown[]>) { answered ??= annotations; } });
+      return answered;
+    },
+    async shutdown(reason) {
+      if (state.type !== 'live') return;
+      unsubscribe();
+      state = { type: 'closed' };
+      try { if (greeted) await Promise.race([emit({ type: 'session_shutdown', reason: SHUTDOWN[reason] }, undefined), timers.setTimeout(SHUTDOWN_MS, undefined, { ref: false })]); }
+      finally {
+        runs.end(providerSessionId);
+        servers.setChangeListener(undefined);
+        plan.agentServers.delete(servers);
+        plan.serversChanged();
+      }
+    },
+  };
+}
+
+function custom(customType: string, data: JsonValue, id: string): SessionEntry {
+  return { type: 'custom', customType, data, id, parentId: null, timestamp: new Date().toISOString() };
+}

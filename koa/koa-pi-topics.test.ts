@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import { loadSdk } from './koa-sdk.ts';
 import { sessionEntryToContextMessages, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
@@ -22,7 +21,7 @@ async function fixture(t: { after(hook: () => unknown): void }, replies: Reply[]
   const provider = await startProvider(replies);
   t.after(() => provider.close());
   await writeAgentDir(dir, provider.baseUrl, { compaction: { enabled: false, keepRecentTokens: 1 } });
-  const { pi } = await loadSdk(fileURLToPath(new URL('./node_modules/@earendil-works/pi-coding-agent', import.meta.url)));
+  const { pi } = await loadSdk();
   const manager = pi.SessionManager.inMemory(dir);
   const settingsManager = pi.SettingsManager.create(dir, dir);
   const resourceLoader = new pi.DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, extensionFactories: extension ? [extension] : [] });

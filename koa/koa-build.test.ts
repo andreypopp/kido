@@ -1,20 +1,89 @@
 import assert from 'node:assert/strict';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { access, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 import { appPlugin } from '../webview/app/build.ts';
 import { share } from './koa-build-fixture.ts';
+import { programName } from './koa-sdk.ts';
+import pkg from './package.json' with { type: 'json' };
+import { install } from './scripts/install.ts';
 
-test('koa installs only the launcher and bundle', async () => {
+const out = join(share, '../..');
+
+test('koa builds only the launcher and bundle', async () => {
   assert.deepEqual((await readdir(share)).sort(), ['build.json', 'index.html', 'server.js', 'server.js.map']);
-  assert.notEqual((await stat(join(share, '../../bin/koa'))).mode & 0o111, 0);
+  assert.notEqual((await stat(join(out, 'bin', programName))).mode & 0o111, 0);
 });
 test('the installed launcher attaches with both host variables', async () => {
   const { server } = JSON.parse(await readFile(join(share, 'build.json'), 'utf8'));
-  const launcher = await readFile(join(share, '../../bin/koa'), 'utf8');
-  assert.ok(launcher.includes(`exec ko webview attach --key "${server}:PI_CODING_AGENT_DIR=\${PI_CODING_AGENT_DIR-}:PI_OFFLINE=\${PI_OFFLINE-}" --host-env PI_CODING_AGENT_DIR --host-env PI_OFFLINE --program koa -- "$@"`));
+  const launcher = await readFile(join(out, 'bin', programName), 'utf8');
+  assert.ok(launcher.includes(`exec ko webview attach --key "${server}:PI_CODING_AGENT_DIR=\${PI_CODING_AGENT_DIR-}:PI_OFFLINE=\${PI_OFFLINE-}\${ko_generation:+:generation=$ko_generation}" --host-env PI_CODING_AGENT_DIR --host-env PI_OFFLINE --program ${programName} -- "$@"`));
+});
+test('an install keeps the files of a running host and removes unused builds later', async t => {
+  const dir = await realpath(await mkdtemp('/tmp/koa-install-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const prefix = join(dir, 'prefix'), builds = join(prefix, 'share', `${programName}-builds`);
+  async function installed(build: string, processes?: string) {
+    const from = join(dir, build), tree = join(from, 'share', programName);
+    await mkdir(tree, { recursive: true });
+    await mkdir(join(from, 'bin'));
+    await mkdir(join(from, 'node_modules/late'), { recursive: true });
+    await writeFile(join(from, 'bin', programName), '#!/bin/sh\n', { mode: 0o755 });
+    await writeFile(join(from, 'node_modules/late/package.json'), '{ "name": "late", "type": "module", "exports": "./index.js" }');
+    await writeFile(join(from, 'node_modules/late/index.js'), 'export default import.meta.url;');
+    await writeFile(join(tree, 'build.json'), JSON.stringify({ build, server: 'same' }));
+    await writeFile(join(tree, 'late.mjs'), `export default ${JSON.stringify(build)};`);
+    await writeFile(join(tree, 'server.js'), `console.log('ready'); process.stdin.once('data', async () => {
+      console.log((await import('./late.mjs')).default, (await import('late')).default); process.exit(); });`);
+    install(from, prefix, () => processes);
+  }
+  const names = async () => {
+    const [lock, ...rest] = await readdir(builds);
+    assert.deepEqual(rest, []);
+    return (await readdir(join(builds, lock))).filter(name => name !== 'node_modules').sort();
+  };
+  await mkdir(join(prefix, 'share/other'), { recursive: true });
+  await mkdir(join(prefix, 'bin'));
+  await writeFile(join(prefix, 'bin/other'), '');
+  await installed('a', '');
+  const program = join(prefix, 'share', programName, 'server.js');
+  const child = spawn(process.execPath, [program], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const closed = once(child, 'close'), lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  assert.equal((await lines.next()).value, 'ready');
+  await installed('b', `node ${program} --ko-host=/tmp/x`);
+  await installed('c');
+  assert.deepEqual(await names(), ['a', 'b', 'c']);
+  child.stdin.end('go');
+  assert.match(String((await lines.next()).value), new RegExp(`^a file://${builds}/[0-9a-f]+/node_modules/late/index.js$`));
+  await closed;
+  await mkdir(join(builds, 'unused/build'), { recursive: true });
+  await installed('d', '');
+  assert.deepEqual(await names(), ['c', 'd']);
+  install(join(dir, 'd'), prefix, () => '');
+  assert.deepEqual(await names(), ['c', 'd']);
+  assert.match(await readlink(join(prefix, 'share', programName)), /\/d$/);
+  await Promise.all(['share/other', 'bin/other'].map(path => access(join(prefix, path))));
+  assert.deepEqual((await readdir(join(prefix, 'bin'))).sort(), [programName, 'other'].sort());
+  await rm(join(prefix, 'share', programName));
+  await mkdir(join(prefix, 'share', programName));
+  assert.throws(() => install(join(dir, 'd'), prefix, () => ''), /is not a link/);
+});
+test('an installed tree has all packages that koa loads', async t => {
+  const dir = await realpath(await mkdtemp('/tmp/koa-installed-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  install(out, dir, () => '');
+  const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: join(dir, 'agent'), PI_OFFLINE: '1' };
+  const run = promisify(execFile);
+  assert.match((await run(join(dir, 'bin', programName), ['--help'], { env, cwd: dir })).stdout, /Usage/);
+  const probe = join(await realpath(join(dir, 'share', programName)), '../probe.mjs');
+  await build({ entryPoints: [fileURLToPath(new URL('./testdata/packages-probe.ts', import.meta.url))], outfile: probe, bundle: true, format: 'esm', platform: 'node', external: Object.keys(pkg.dependencies) });
+  assert.equal((await run(process.execPath, [probe, dir], { env, cwd: dir })).stdout, 'extension:tool codemode:42 mcp:function images:16x16,16x16 workers:2\n');
 });
 test('React and the shared UI stay within the page budget', async () => {
   const typescript = await import('typescript/unstable/sync');

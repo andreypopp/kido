@@ -89,17 +89,26 @@ the root's feed comes from that view, another view is gone, and
 every call but Start again is refused. The host needs Node 24 or later and an installed pi. The client that
 shows the page needs neither. `koa/koa-child.ts` finds pi's package
 from its executable, including Homebrew's wrapper layout.
-`koa/koa-sdk.ts` loads that package, not a second installed copy,
-and refuses a pi that is older than the one koa was built against
-(`checkPiVersion`): koa reads pi's private fields, so an older pi is
-a start failure with a message, not a later fault.
-The installed program has no `node_modules` and registers no resolve
-hook. It is one bundle (`server.js`) with its packages, such as
-`typebox` and `marked`; pi is never a value import of the bundle.
-The values of the selected pi's SDK come from `loadSdk` and reach
-the code that uses them as arguments, because a bundled import of
-pi would carry pi's CommonJS dependencies, and an external one would
-load before `loadSdk` can name the pi. Node's compile cache is enabled before the SDK loads.
+`loadSdk` of `koa/koa-sdk.ts` does not load that package. It loads
+the pi of koa's own `node_modules`, at an exact version, because koa
+reads modules and fields that pi does not export. It ignores
+`PI_PACKAGE_DIR`, which would point pi at the files of another copy.
+The installed program registers no resolve hook. It is one bundle
+(`server.js`), and Node finds the packages that stay outside it in
+the `node_modules` above the bundle: pi, pi-durable, chord and the
+other "dependencies" of `koa/package.json`. The values of the SDK
+come from `loadSdk` and reach the code that uses them as arguments,
+because an import of pi is slow and the page must answer before it.
+Node's compile cache is enabled before the SDK loads.
+
+`settings` of the SDK reads two files of the agent directory: the
+user's `settings.json`, and koa's own `koa-durable/settings.json`
+over it. A top-level key of koa's file replaces the whole key of the
+user's file, so koa can load other package versions than the
+installed pi. koa writes each change of a global setting to its own
+file and never to the user's file. The project's settings have one
+file, as in pi.
+
 The SDK boundary also imports pi modules that its public index does
 not export. A pi update must check these imports and the copied shell
 and session-directory rules, not only TypeScript types.
@@ -145,9 +154,8 @@ start a turn or ask a dialog; both must reach the page. The runtime's
 rebind hook is the only binding path. A second bind would emit a
 second `session_start`.
 
-A host has one pi model runtime for each pi installation that it
-loads (`koa/koa-sdk.ts`), and every tree, root and subagent of that
-installation uses it, as all sessions of one pi process do. Auth and
+A host has one pi model runtime (`koa/koa-sdk.ts`), and every tree,
+root and subagent uses it, as all sessions of one pi process do. Auth and
 the providers that extensions register are therefore shared by these
 trees: a registration merges its defined fields over the earlier
 one, and an extension that unregisters a provider removes it for
@@ -274,10 +282,28 @@ program.
 - If the page cannot be read, the old document stays, with a warning
   notice.
 
-`make -C koa install` is atomic for a running koa: it copies to
-`share/koa.new` and renames, so a read sees the old files, the new
-files or no files, never half of a file. A build publishes its
-manifest last (design-node-app.md, "The build").
+`make -C koa install` (`koa/scripts/install.ts`) keeps the files of a
+running koa, which can load a package late:
+
+```
+bin/koa-durable                                   the launcher
+share/koa-durable                                 link to LOCK/BUILD of koa-durable-builds
+share/koa-durable-builds/LOCK/node_modules/       LOCK: hash of the lockfile and the pruning script
+share/koa-durable-builds/LOCK/BUILD/server.js     BUILD: the build id of build.json
+```
+
+A directory gets its name by a rename when it is complete, and does
+not change after that. The install then renames the launcher into
+place and last the link. Node resolves the link when a process
+starts, so a running host keeps its own build and packages. If
+`share/koa-durable` is a directory, the install stops with an error.
+After the link changed, the install removes the builds that are not
+in use. It always keeps the new build and the one before it, because
+a host can start from the old link just before the change. Before
+each removal it reads the process list, and it stops when a
+command contains `/share/koa-durable/server.js` or when `ps` fails:
+the command of a host does not name its build. An install of the
+same build does not change the link and removes nothing.
 
 A process replacement is the only way to load new program code.
 Node's ESM cache has no eviction, and the state that must survive
@@ -296,7 +322,7 @@ reloads every pane's page.
 
 The new process comes from the runtime's `restart()`
 (design-node-app.md, "Run and the cache"). An installed koa runs the
-`koa` that koa's own `PATH` names at the restart, not the running
+`koa-durable` that koa's own `PATH` names at the restart, not the running
 bundle, so a `brew upgrade` or a `make install` takes effect. A koa
 from a checkout (`koa/koa`) runs `koapp run` again with the page and
 the flags of its cache stamp, which builds on a miss, so a program
@@ -429,8 +455,9 @@ React and react-dom are its only runtime dependencies, pinned to
 one exact version in its lockfile.
 
 Each program bundles the files that it imports with its own esbuild,
-with one React copy (the library's), so an installed program needs
-no `node_modules`, and ko and koa ship no copy of the library.
+with one React copy (the library's), so no installed program needs
+the library or React in a `node_modules`, and ko and koa ship no
+copy of the library.
 The rules keep it small and safe beside other renderers, because
 kodiff's bundle has a size cap and also holds Preact (inside
 `@pierre/trees`):
@@ -4336,8 +4363,8 @@ The page supplies browser quote keys, a lightbox and fallback colors.
 ## Release
 
 koa has its own Homebrew formula and release cadence. ko, ko-bin and
-Kido.app do not include it. The formula installs the architecture-free
-built launcher/share tarball and depends on Node and pi, not ko:
+Kido.app do not include it. The formula installs the built
+launcher/share tarball, whose native files cover each platform, and depends on Node and pi, not ko:
 Kido.app or a ko installation supplies the latter. A remote host or
 runtime can unpack the same tarball into a prefix on its PATH.
 
@@ -4368,9 +4395,8 @@ serves its trees until they end or until `/restart`.
 
 New panes resolve koa from the login PATH. Existing panes can reload
 extensions and the page in place with `/reload`; a changed koa
-program needs `/restart` ("Reload, restart and failure"). A restart
-also loads the installed pi SDK. A pi-only upgrade changes no file
-of koa's build, so `/reload` does not report it.
+program needs `/restart` ("Reload, restart and failure"). koa ships
+its pi, so an upgrade of the installed pi does not change koa.
 
 Undone work is tracked in `plans/koa.md`. It is not a description of
 current behavior.

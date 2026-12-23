@@ -77,9 +77,12 @@ koa/koa --ko-browser
 make -C koa install PREFIX=/path/to/prefix
 ```
 
-`make -C koa build` runs `koapp build`
+The program is named `koa-durable`: "name" in `koa/package.json` is
+the one source of the name, for `koa/Makefile` and for `programName`
+in `koa/koa-sdk.ts`. `make -C koa build` runs `koapp build`
 (design-node-app.md, "The build"). Its output in `build/koa/` is
-koapp's launcher and a share tree with the server bundle
+koapp's launcher `bin/koa-durable`, the packages in `node_modules/`
+and the tree `share/koa-durable/` with the server bundle
 `server.js` and its map, the document and the manifest
 `build.json`; the shell script, the skill and `package.json` are
 text and JSON imports inside the bundle. The build passes
@@ -90,8 +93,24 @@ process check of that flag. A host's log is `HEX.log` in the
 `ko-app` directory (protocol.md, section 16). The release
 ships this tree prebuilt, so an installed host runs no npm. The
 bundle is unminified for WebKit inspection and is not committed.
-`make -C koa install` copies the tree under `PREFIX`, default
-`~/.local`.
+
+The "dependencies" of `koa/package.json` stay outside the bundle
+(`--ko-external`, `EXTERNAL` in `koa/Makefile`), so the program and
+the extensions that it loads share one copy of each package. The
+"devDependencies" are the tools and the packages that the bundles
+contain. `koa/scripts/packages.ts` makes `build/koa/node_modules/`
+with `npm ci --omit=dev` and removes what the program does not load:
+source maps, types, tests, documents and esbuild. It keeps the
+licences, and pi's `README.md`, `docs/` and `examples/`, because the
+system prompt names them. The result has about 69 MB. The step runs
+again only when the lockfile or the script changes. A test of
+`koa/koa-build.test.ts` starts `koa/testdata/packages-probe.ts` in an
+installed tree under `/tmp`; add a call there for a package that
+starts a worker or loads a file by path.
+
+`make -C koa install` installs the build under `PREFIX`, default
+`~/.local` (design-koa.md, "Reload, restart and failure"). A test
+always gives a `PREFIX` under `/tmp`.
 
 `koa/koa` is the checkout's launcher, a shell script: it brings the
 three `node_modules` directories up to date through make, then runs
@@ -107,13 +126,11 @@ Node 24.19 or 26.5 or newer;
 an installed koa needs only Node 24. A warm start reuses the
 cached build; an edit rebuilds at the next start. The server bundle
 runs with source maps, so a stack names koa's sources. Run it in a
-pane for the native page. Outside a pane, use browser mode. Select
-a different pi executable with koa's pi option. The program loads
-that executable's package, so a development pi and the test pin
-need not be the same installation. It must not be older than the
-pin: koa refuses to start on a pi older than the `devDependencies`
-version of `koa/package.json` (`checkPiVersion` in
-`koa/koa-sdk.ts`).
+pane for the native page. Outside a pane, use browser mode.
+`loadSdk` of `koa/koa-sdk.ts` loads the pi of koa's `node_modules`,
+at the exact version of `koa/package.json`, in a checkout and in an
+installed tree. To use a different pi, change that version and the
+lockfile.
 
 For page work:
 
