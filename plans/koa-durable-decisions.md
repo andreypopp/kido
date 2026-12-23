@@ -1,0 +1,204 @@
+# Decisions for koa on pi-durable
+
+This file is for the user. It lists each decision, who took it, why,
+what else was possible, and how hard it is to change later. The plan
+is [koa-durable.md](koa-durable.md).
+
+"The top-level session" is the agent `ko`. "The plan's author" is the
+agent that wrote the plan. You can change each of their decisions.
+
+Last change: 2026-12-23, 02:06.
+
+## Your decisions
+
+### 1. Try koa on pi-durable now
+
+- **Why:** you use little of pi, and durable's fast large sessions and
+  its storage are what you want.
+- **Else:** wait, and take only some ideas. The evaluation advised
+  this.
+- **To change later:** easy until the merge. The work is on the branch
+  `koa-durable`, and `main` does not change before you approve the
+  demo.
+
+### 2. Copy only three old sessions
+
+`ko`, `kido-app-design` and `ios` are copied, without their subagents.
+
+- **Why:** these are the main sessions of the project. For the
+  subagents you said: "let's not worry about subagents please".
+- **Else:** copy all sessions, or none.
+- **To change later:** easy for another main session, because the
+  importer takes one file. Subagents need new code.
+
+### 3. After a crash or a restart, the turn continues by itself
+
+The page shows a notice.
+
+- **Why:** you chose it. The plan recommended it, because no work then
+  waits for you.
+- **Else:** stop and wait for your "continue".
+- **To change later:** easy.
+
+### 4. Daily use starts with memory and plugins
+
+- **Why:** you chose it. Your long sessions depend on the memory.
+- **Else:** start earlier, without them.
+- **To change later:** easy. It is only an order of work.
+
+### 5. koa's index is written together with durable's data
+
+The index has topics, messages and read state. It is in the session's
+file, and one transaction writes both.
+
+- **Why:** the index then cannot be behind the session. A test with
+  93 process exits found no difference.
+- **Else:** write it just after durable's data, or build it in memory
+  at each open, as today.
+- **To change later:** medium. The index can be deleted and built
+  again, so no data is lost, but the code that writes and reads it
+  changes.
+
+### 6. MCP stays
+
+- **Why:** you use `chrome-devtools`.
+- **Else:** leave MCP out.
+- **To change later:** easy.
+
+### 7. Reload most of the code while agents and jobs work
+
+- **Why:** you want to add, change and remove UI and extensions with
+  no stop of the work.
+- **Else:** as today: `/reload` refuses while an agent works, and
+  `/restart` ends the jobs.
+- **To change later:** hard. All parts are built for it: no state only
+  in memory, and commands outside koa's process.
+
+### 8. A long run of the bridge is not a condition
+
+- **Why:** "why bridge would fail, I'll test and see". You test it in
+  your own use. The adapter has its own tests.
+- **Else:** a run of many hours before the other work.
+- **To change later:** easy.
+
+### 9. All is finished at 10:55
+
+- **Why:** your deadline. So the packages are built at the same time.
+- **Else:** one unit after another.
+- **To change later:** easy.
+
+### 10. No feature is left out
+
+Runtimes, MCP and the reload are in this work.
+
+- **Why:** "Don't leave out features".
+- **Else:** a smaller first version. The plan had a list of what to
+  leave out when the work is late.
+- **To change later:** easy.
+
+### 11. No export, and no save in pi's format
+
+`/export` goes away. This is the one exception from decision 10.
+
+- **Why:** "No need for export why? Also no need to save in pi format".
+- **Else:** write a session as a pi file, for `/export` and as a way
+  back to pi.
+- **What it means:** work that you do in `koa-durable` cannot go back
+  to pi. The originals of the three copied sessions stay as they are.
+- **To change later:** medium. An exporter can be written at any time,
+  because the session file keeps the data.
+
+### 12. `pi-infer-questions` stays as it is
+
+koa asks it through the event that it has today.
+
+- **Why:** you chose it. The package then needs no change, and it still
+  works in pi.
+- **Else:** a new function `annotate()` in the package, which koa
+  calls directly.
+- **To change later:** easy.
+
+## Decisions of the top-level session
+
+### 13. One file for each agent
+
+- **Why:** a damaged file costs one agent, and an ended agent can be
+  started again from its own file.
+- **Else:** one file for an agent with all its subagents, or one for
+  each project.
+- **To change later:** hard. All session files must then be converted.
+
+### 14. Keep pi's package as a library
+
+koa uses it for login, models, settings, skills and the loading of
+extensions. It does not use pi's agent.
+
+- **Why:** your login and your plugins work with no change.
+- **Else:** write these parts again, about 3,000 lines.
+- **To change later:** medium. It can be done one part at a time.
+
+### 15. Eight managers work at the same time
+
+They are store, extensions, memory, runtimes, core, transcript, session
+and agent. Each has its own files, and one file of types is between
+them.
+
+- **Why:** the deadline.
+- **Else:** fewer managers, one after another.
+- **To change later:** easy. The risk is the time when the parts come
+  together.
+
+## Decisions of the plan's author
+
+### 16. A reload starts a new koa process
+
+The agents of a pane move to it together, each at the end of its
+present step. After 60 seconds the move cuts what still runs. An open
+dialog or editor holds the move with no limit.
+
+- **Why:** Node cannot remove old code from a process. One way then
+  serves koa's code, extensions, settings and the page.
+- **Else:** exchange only the extensions in the same process. This
+  needs less memory, but koa's own code stays old.
+- **What it costs:** about 200 MB for a second process while both run,
+  and MCP connections close, so a browser server loses its page.
+- **To change later:** hard.
+
+### 17. A small process watches each command
+
+- **Why:** a command or a job then survives a reload, a restart and a
+  crash of koa.
+- **Else:** one process for all commands, or ko itself.
+- **To change later:** medium.
+
+### 18. A separate program and store
+
+The program is `koa-durable`. Its sessions are in
+`~/.pi/agent/koa-durable`.
+
+- **Why:** the experiment cannot damage your pi sessions, and both
+  programs can run side by side.
+- **Else:** replace `koa` at once.
+- **To change later:** easy. The name goes away at a merge.
+
+### 19. An MCP server starts at its first use
+
+The agents of one pane share it. It ends after 10 minutes without a
+call.
+
+- **Why:** few sessions use one: 18 of 2,110.
+- **Else:** one server for each agent from its start, as today.
+- **To change later:** easy.
+
+### 20. Reports and messages of agents survive a Stop
+
+Your own waiting prompts go back to the editor, as today.
+
+- **Why:** in durable a Stop removes waiting messages, and a report was
+  lost in a test.
+- **Else:** durable's normal behaviour.
+- **To change later:** easy.
+
+## Open
+
+Nothing waits for your answer now.

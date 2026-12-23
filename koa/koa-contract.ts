@@ -1,4 +1,4 @@
-import type { SessionEntry, AgentSessionEvent, ModelRuntime } from '@earendil-works/pi-coding-agent';
+import type { SessionEntry, AgentSessionEvent, ExtensionUIContext, ModelRuntime, SessionStartEvent } from '@earendil-works/pi-coding-agent';
 import type { ImageContent, Model, Api } from '@earendil-works/pi-ai';
 import type { Extension, Harness, Storage } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
@@ -67,15 +67,24 @@ export type OpenSession = (plan: { store: Store; models: ModelRuntime; plugins: 
 
 // Plugins and models: koa/koa-extensions.ts, koa/koa-models.ts
 export type Problem = { path: string; message: string };
+export type Dialogs = Pick<ExtensionUIContext, 'select' | 'input' | 'confirm' | 'editor' | 'notify' | 'setStatus' | 'setEditorText'>;
+export type Command = { name: string; description: string; complete?(prefix: string): Promise<{ value: string; label: string; description?: string }[]>; run(args: string, ui: Dialogs): Promise<void> };
+export type Installed = { readonly extensions: readonly Extension[]; onExtension(listener: (extension: Extension) => void): () => void };   // a changed extension: install it again, by its name
 export type Plugins = {
   readonly models: ModelRuntime; readonly problems: readonly Problem[];
-  bind(session: { id: string; cwd: string; parent?: string; provider(): Promise<string>; notify(message: string, level: 'info' | 'warning' | 'error'): void; append: Session['append']; compact: Session['compact'] }): Promise<Bound>;
+  readonly memory: Memory | undefined;                  // the default export that a package names in "koa": { "extensions": [...] }
+  annotate(markdown: string): Promise<unknown[]> | undefined;   // docs/reply-annotations.md; undefined: no producer
+  bind(plan: { id: string; cwd: string; parent?: string; ui: Dialogs; session(): Session }): Bound;   // before Harness.open(); session() is called from start() on
 };
-export type Bound = { extensions: Extension[]; commands: { name: string; description: string; run(args: string): Promise<void> }[]; shutdown(): Promise<void> };
+export type Bound = Installed & {
+  readonly commands: readonly Command[];
+  start(reason: SessionStartEvent['reason']): Promise<void>;   // after Harness.open(), before resume()
+  shutdown(reason: CloseReason): Promise<void>;         // before Harness.close()
+};
 export type LoadPlugins = (plan: { agentDir: string; cwd: string; trusted: boolean }) => Promise<Plugins>;
 
 // MCP: koa/koa-mcp.ts, one for each tree
-export type LoadMcp = (plan: { agentDir: string; cwd: string; trusted: boolean }) => Promise<{ extensions: Extension[]; problems: Problem[]; close(): Promise<void> }>;
+export type LoadMcp = (plan: { agentDir: string; cwd: string; trusted: boolean; plugins: Plugins }) => Promise<Installed & { command: Command; problems: readonly Problem[]; close(): Promise<void> }>;
 
 // Memory: src/durable.ts of pi-observational-memory
 export type MemoryHost = {
@@ -84,7 +93,7 @@ export type MemoryHost = {
   ledger: Store['ledger']; since: Store['since']; entries: Store['entries']; onEntry(listener: (entry: SessionEntry) => void): () => void;
   append: Session['append']; compact: Session['compact']; usage: Session['usage'];
 };
-export type Memory = (host: MemoryHost) => Promise<Pick<Bound, 'extensions' | 'commands' | 'shutdown'>>;
+export type Memory = (host: MemoryHost) => Promise<{ extensions: Extension[]; commands: Command[]; shutdown(): Promise<void> }>;
 
 // Tree and reload: koa/koa-agents.ts, koa/koa-generation.ts
 export type AgentsDoc = { children: Record<string, { name: string; file: string; state: 'working' | 'reported' | 'ended'; report?: number; topic?: string; cause?: string }> };
