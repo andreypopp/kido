@@ -174,6 +174,68 @@ Measurements on copies of three real sessions [V]:
 SQLite does not make the files smaller, and nothing prunes them
 (#12460 is open).
 
+### Forks
+
+A fork is a copy of the file, and then durable's own fork inside the
+copy. One function in `koa/koa-agents.ts` does it for each way in:
+
+| Way in | Source | The copy |
+| --- | --- | --- |
+| `koa --fork=FILE`, New Agent (`KoaStart::Fork`), a top-level spawn with `fork` | The named file, also one that another process has open | A root in `sessions/`, made by the new koa |
+| `spawn_agent` with `fork` | The caller's own file, in the middle of its turn | A subagent in `agents/` |
+| `spawn_agent` with `resume_from` and `fork` | The file of that session, live or ended | A subagent, or a root with `toplevel` |
+
+The steps, on a temporary name beside the target:
+
+1. `VACUUM INTO` from a read-only connection, in a worker thread. It
+   takes no lock of koa and gives one consistent state of the source.
+2. Open the copy in a bare Harness: no models, no plugins, no tools.
+   Abort the copied work, background work too. This also withdraws
+   the copied queue.
+3. Fork the conversation at its newest entry. Store the new
+   conversation's id in a document of the file, `koa.self`, because
+   the agent of a forked file is not durable's root conversation. A
+   fork of a fork reads the same document.
+4. Close, rename to the target, and start the agent as usual.
+
+The new conversation shares the old entries in the file, so step 3
+adds no size. Each document says what a fork gets: `koa.topics`, the
+read state and the memory ledger are copied (`fork: "current"`);
+`koa.agents` starts empty (`fork: "initial"`), so the copy does not
+own the source's children, as today. Durable starts the queue, the
+live state, the usage and the provider's session id fresh [V].
+
+**A source in the middle of a turn** is not disturbed. In the copy an
+open tool call gets the result "was aborted", and a partial answer
+stays as an aborted entry. Then the task arrives as a message from
+the parent. Verified for a fork from inside the source's own tool,
+and from another process during a streamed answer with a queued
+prompt: the source finished its turn and its queue, and the copy ran
+neither [V].
+
+**The bridge's Claude Code session.** The bridge keys it by the
+provider's session id. The new conversation has a new id, so the
+bridge imports the history into a new Claude Code session [V]. The
+copy's first request reads only the system prompt from the cache and
+writes the conversation again [V]. Two orders are wrong, and each
+gets a test:
+
+- A plain copy that is just opened keeps the source's id and its
+  running turn. It continued the source's turn and wrote into the
+  source's Claude Code session [V].
+- An abort in step 2 with the plugins loaded reaches the adapter
+  under the source's id and ends the source's Claude Code child [V].
+
+Cost for the 496 MB session [V]: 2.3 s for the copy, in which the
+source made 348 commits, the slowest in 14 ms; 12 ms for steps 2 and
+3; 499 MB on disk; the model's context is equal to the source's. pi
+needs 3.0 s for the same fork today, writes the same size, and blocks
+all agents of the host in that time. Forks are rare: 17 of 4,060
+spawns [V].
+
+A fork at an earlier entry is not offered. koa has no command for it
+today.
+
 ### The transcript: the gain is not free
 
 Durable opens a large session fast, but koa today projects the whole
@@ -318,6 +380,7 @@ Worse:
 - pi cannot open these sessions, and there is no way back to a pi
   file. `grep` and `jq` do not read them.
 - Any pi extension outside the closed list does not work.
+- Tree navigation, `/export` and `context_edit` are gone.
 - Each durable release can break the build.
 
 ## Work order
@@ -368,8 +431,8 @@ the cost:
 - `koa/koa-transcript.test.ts` builds pi entries. One builder makes
   durable entries from the same data.
 - `koa/koa-pi-topics.test.ts` pins behaviour of pi. It is deleted.
-- New tests: an exit at each phase and a new process, the lock, and
-  one request id sent twice.
+- New tests: an exit at each phase and a new process, the lock,
+  one request id sent twice, and a fork of a source that runs.
 
 The 15-minute limit for test updates cannot hold for units 2, 4 and
 5. The top-level session must give these units their own limit.
@@ -424,7 +487,8 @@ In the order in which the work finds it:
 
 ## Decisions for the user
 
-1. **Session files.** A: one file for each agent (recommended).
+1. **Session files.** Decided by the top-level session: A.
+   A: one file for each agent.
    B: one for each root and its subagents: one commit for a spawn,
    but a resume elsewhere and a deletion are not possible today.
    C: one for each project: one lock for all koa hosts, and one
@@ -433,10 +497,11 @@ In the order in which the work finds it:
    session when the user wants it, about 100 lines, and the original
    is not changed (recommended). B: no import. C: import all, 8.6 GB,
    of which most is never opened.
-3. **`pi-coding-agent` as a library.** A: keep it for login, models,
-   settings, skills and the loader, with imports by path that an
-   update can break (recommended). B: write these parts in koa, about
-   3,000 lines, and the plugins need changes.
+3. **`pi-coding-agent` as a library.** Decided by the top-level
+   session: A. A: keep it for login, models, settings, skills and the
+   loader, with imports by path that an update can break. B: write
+   these parts in koa, about 3,000 lines, and the plugins need
+   changes.
 4. **After a crash or a restart in a turn.** A: the turn continues by
    itself, and the page shows a notice (recommended). B: koa waits,
    and the user presses Continue. B is safer after a tool with side
