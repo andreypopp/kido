@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pollUntil, ofType } from "./koa-agent-fixture.ts";
 import { manifest, share } from './koa-build-fixture.ts';
-import { copiedBuild, feedUrl, postTool, realFixture, rowFeed, upload, uploadOpen } from "./koa-program-fixture.ts";
+import { copiedBuild, feedUrl, postTool, realFixture, rowFeed, upload, uploadOpen, writeSession } from "./koa-program-fixture.ts";
 import { programName } from './koa-sdk.ts';
 import type { NoticeData } from './koa-records.ts';
 import { allNotices, sessionWithTopic, visibleRows, waitNotice, waitRunStep } from './testdata/row-assertions.ts';
@@ -269,4 +269,23 @@ for (const command of ['/reload', '/restart']) test(`a prompt sent right after $
   await waitRunStep(next, step => step.body?.text === 'an answer');
   await next.until(ofType('state', record => record.life.type === 'ready' && !record.turn));
   assert.equal(visibleRows(next.readRows()).filter(row => JSON.stringify(row).includes('straight after')).length, 1);
+});
+
+for (const command of ['/reload', '/restart']) test(`${command} stays in the directory of the session that the user resumed`, async t => {
+  const dir = await copiedBuild(t), token = 'directory-secret';
+  let other = '';
+  const app = await realFixture(t, {
+    replies: [], program: join(dir, 'server.js'), env: { ...onPath(dir), OSC7577_TOKEN: token },
+    setup: async ({ dir, sessions }) => { other = join(dir, 'other'); await mkdir(other); await writeSession(other, sessions, 1, 'other'); },
+  });
+  const now = (reader: Pick<App, 'records'>) => reader.records().findLast(ofType('state'));
+  const { path } = (await (await app.call('sessionsList', { scope: 'all' })).json()).rows.find((row: { name?: string }) => row.name === 'other');
+  assert.equal((await app.call('sessionsSwitch', { path })).status, 200);
+  await pollUntil(() => now(app)?.sessionFile === path && now(app)?.life.type === 'ready', 10000, 'the session of the other directory');
+  await updatePage(dir);
+  assert.equal((await app.call('prompt', { text: command, mode: 'prompt', attachments: [] })).status, 200);
+  const next = await app.next(manifest(dir).build);
+  await pollUntil(() => now(next)?.life.type === 'ready', 10000, 'the new koa');
+  assert.deepEqual([now(next)?.sessionFile, now(next)?.cwd], [path, other]);
+  await pollUntil(() => app.stdout().split(':cwd=').at(-1)?.startsWith(Buffer.from(other).toString('base64')) === true, 5000, 'the restore command of the other directory');
 });

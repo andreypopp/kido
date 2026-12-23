@@ -99,7 +99,7 @@ export function runPicker<K extends keyof PickerRpc>(name: K, scope: PickerScope
   return program(signalOf(args)).runPicker(name, scope, ...args);
 }
 
-export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS"], options: {
+export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD"], options: {
   resume: { type: "flag", short: "r", help: "Select a session" },
   continue: { type: "flag", short: "c", help: "Continue the latest session" },
   session: { type: "value", value: "FILE", help: "Open a session file" },
@@ -111,7 +111,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
   model: { type: "value", value: "MODEL", help: "provider/model-id[:thinking]" },
   runtime: { type: "value", value: "NAME", help: "Route tools to a runtime" },
 } }, async (args, ctx) => {
-  const { view, argv, env, cwd, pid, tty, write, taken, stop } = ctx;
+  const { view, argv, env, cwd: launch, pid, tty, write, taken, stop } = ctx, cwd = taken.KOA_CWD ?? launch;
   const resumeToken = taken.OSC7577_TOKEN;
   enableCompileCache();
   const terminalReporter = view.surface?.type !== 'page';
@@ -136,7 +136,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     : args.resume && id === undefined ? undefined
     : args.continue ? { type: 'continue' } : { type: 'new', id };
   const metricsMode = env.KOA_METRICS_MODE;
-  const metricsFile = args.metrics && resolve(cwd, args.metrics);
+  const metricsFile = args.metrics && resolve(launch, args.metrics);
   if (metricsMode !== undefined && metricsMode !== 'applied' && metricsMode !== 'frame' && metricsMode !== 'probe') throw new UsageError("KOA_METRICS_MODE requires applied, frame or probe");
   if (metricsMode && !metricsFile) throw new UsageError("KOA_METRICS_MODE requires --metrics");
   const metrics = metricsFile ? metricsMode ?? "frame" : undefined;
@@ -177,7 +177,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     const library = await loadSdk();
     lifetime.signal.throwIfAborted();
     const agentDir = library.pi.getAgentDir(), configured = env.PI_CODING_AGENT_SESSION_DIR;
-    const sessionDirectory = configured ? resolve(cwd, configured.replace(/^~(?=\/|$)/, homedir())) : library.settings({ agentDir, cwd, trusted: false }).getSessionDir();
+    const sessionDirectory = configured ? resolve(launch, configured.replace(/^~(?=\/|$)/, homedir())) : library.settings({ agentDir, cwd, trusted: false }).getSessionDir();
     const kit: Kit = {
       library, sandbox, openStore, listSessions, forkSession, importSession, resolveTrust, loadPlugins, loadMcp,
       openSession,
@@ -395,8 +395,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           }
           if (own.sessionFile && own.sessionFile !== reportedSession && terminalReporter) {
             const argv = [programName, ...restartArgs(own.sessionFile)];
-            if (argv.length <= 64 && [...argv, cwd].every(value => !/[\x00-\x1f\x7f-\x9f]/u.test(value))) {
-              reportResume(`argv=${argv.map(value => Buffer.from(value).toString('base64')).join(',')}:cwd=${Buffer.from(cwd).toString('base64')}`);
+            if (argv.length <= 64 && [...argv, own.cwd].every(value => !/[\x00-\x1f\x7f-\x9f]/u.test(value))) {
+              reportResume(`argv=${argv.map(value => Buffer.from(value).toString('base64')).join(',')}:cwd=${Buffer.from(own.cwd).toString('base64')}`);
               reportedSession = own.sessionFile;
             }
           }
@@ -1073,10 +1073,11 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       if (tty && facts.pane && facts.ko) { try { apiCallSync(facts, "PATCH", `/panes/${facts.pane}`, { close: "keep" }, 2000, facts.ko); } catch {} }
     }, restart: () => ({
       args: restartArgs(rootView.state.sessionFile),
-      env: { KOA_RELOAD: moving && !moving.cut ? 'reload' : 'restart', KOA_UPLOADS: uploadLifetime,
+      env: { KOA_RELOAD: moving && !moving.cut ? 'reload' : 'restart', KOA_UPLOADS: uploadLifetime, KOA_CWD: rootView.state.cwd,
         ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) },
     }) };
-}, async (args, { cwd }) => {
+}, async (args, { env, cwd: launch }) => {
+  const cwd = env.KOA_CWD ?? launch;
   const { pi } = await loadSdk(), agentDir = pi.getAgentDir();
   const trusted = await resolveTrust({ agentDir, cwd, ui: { select: async () => undefined } });
   const plugins = await loadPlugins({ agentDir, cwd, trusted }), mcp = await loadMcp({ agentDir, cwd, trusted, plugins });
