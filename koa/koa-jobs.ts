@@ -58,6 +58,7 @@ export type Jobs = {
   readonly jobs: ReadonlyMap<string, BackgroundJob>;
   readonly selectable: boolean;
   attach(session: Session): Promise<void>;
+  halt(reason: CloseReason): Promise<void>;   // stores and sends the stop of each command; the supervisor kills it also when koa is gone
   close(reason: CloseReason): Promise<void>;
   running(name: string): boolean;
   liveWork(): boolean;
@@ -83,6 +84,7 @@ const TAIL_BYTES = 4000;
 const HELD_BYTES = 64 * 1024;
 const READ_BYTES = 256 * 1024;
 const MAX_ENDED = 20;
+const QUIT_KILL_MS = 2000;                              // koa itself has 5 s for its end
 const KILLED_MS = 5000;                                 // a busy machine can take seconds to end a killed process
 const MAX_TITLE_BYTES = 192;
 const OPEN_WAIT_MS = 1000;
@@ -250,7 +252,8 @@ export function createJobs(options: JobsOptions): Jobs {
   const shells = new Map<string, Shell>();
   const claims = new Set<string>(), over = new AbortController();
   const retryMs = envMs(env, 'KO_JOB_RETRY_MS', 5000);
-  const killMs = envMs(env, 'KO_JOB_KILL_MS', 5000), interval = (): number => envMs(env, 'KO_STREAM_INTERVAL_MS', 5000);
+  let graceMs = envMs(env, 'KO_JOB_KILL_MS', 5000), halted = false, moves = false;   // moves: the next koa runs a call that failed at the close again
+  const interval = (): number => envMs(env, 'KO_STREAM_INTERVAL_MS', 5000);
   let session: Session | undefined, conversation: ConversationId | undefined, working = false, closing = false;
 
   let line = Promise.resolve();
@@ -297,7 +300,7 @@ export function createJobs(options: JobsOptions): Jobs {
   const announce = (): Promise<void> => serial(async () => {
     for (const job of [...jobs.values()]) {
       const sink = options.sink(), { end } = job;
-      if (closing || !sink) return;
+      if (closing || halted || !sink) return;
       if (end === undefined || job.announced) continue;
       if (job.stream) await sendStream(job, sink, job.logged);
       const tail = jobTail(job);
@@ -381,14 +384,15 @@ export function createJobs(options: JobsOptions): Jobs {
     jobs.set(id, job);
     watch(job, run, drain);
     changed(job);
+    if (halted) void stop(job).catch(options.warning);
     return job;
   };
   const stop = async (job: BackgroundJob): Promise<boolean> => {
     if (job.stop === undefined && job.end === undefined) await edit(job, record => { record.stop = { type: 'stopped' }; });
     const one = held.get(job.id);
     if (!one) return job.end !== undefined;
-    one.run.stop(killMs);
-    return within(one.closed, killMs + KILLED_MS);
+    one.run.stop(graceMs);
+    return within(one.closed, graceMs + KILLED_MS);
   };
 
   // A supervisor that does not answer says nothing about its command, so only the limit makes it lost.
@@ -410,7 +414,7 @@ export function createJobs(options: JobsOptions): Jobs {
     job.logged = Math.max(0, Math.min(size - HELD_BYTES, job.stream ? job.read : Infinity));
     const { present, drain } = follow(run, job, () => grown(job));
     watch(job, run, drain);
-    if (job.stop !== undefined) run.stop(killMs);
+    if (job.stop !== undefined) run.stop(graceMs);
     await present();
   };
 
@@ -437,8 +441,8 @@ export function createJobs(options: JobsOptions): Jobs {
   const giveUp = async (run: Run, { abortSignal }: Context): Promise<never> => {
     if (abortSignal && isClosing(abortSignal)) run.detach();
     else {
-      run.stop(killMs);
-      await within(run.ended, killMs + KILLED_MS);
+      run.stop(graceMs);
+      await within(run.ended, graceMs + KILLED_MS);
     }
     throw new Error('aborted');
   };
@@ -514,7 +518,7 @@ export function createJobs(options: JobsOptions): Jobs {
         return JSON.parse(JSON.stringify({ output: content, details, structuredOutput: structuredContent, isError }));
       } catch (error) {
         if (error instanceof Moved) return movedResult(error.job);
-        if (context.abortSignal?.aborted) throw error;
+        if (context.abortSignal?.aborted || moves) throw error;
         const { text } = api.retainedOutput();
         return refuse(error instanceof Interrupted && text ? `${text}\n\n${error.message}` : errorText(error));
       }
@@ -565,7 +569,7 @@ export function createJobs(options: JobsOptions): Jobs {
         if (topic) await sink.workStarted(topic);
         return started(job);
       } catch (error) {
-        if (context.abortSignal?.aborted) throw error;
+        if (context.abortSignal?.aborted || moves) throw error;
         return refuse(error instanceof Interrupted ? LOST : `could not start background command: ${errorText(error)}`);
       } finally { claims.delete(wanted); }
     },
@@ -615,6 +619,18 @@ export function createJobs(options: JobsOptions): Jobs {
     await run?.remove().catch(() => {});
   };
 
+  const begunShells = (): Shell[] => [...shells.values()].filter(shell => shell.run && !shell.seeking);
+  const halt = async (reason: CloseReason): Promise<void> => {
+    halted = true;
+    if (reason === 'quit') graceMs = Math.min(graceMs, envMs(env, 'KO_JOB_KILL_MS', QUIT_KILL_MS));
+    const begun = begunShells();
+    for (const { abort } of begun) abort.abort();
+    await Promise.all([
+      ...running().map(stop), ...begun.map(({ done }) => done),
+      ...[...shells].filter(([, shell]) => !begun.includes(shell)).map(async ([id, shell]) => { if (shell.seeking) await stopLater(id); shell.leave(); }),
+    ]);
+  };
+
   const extension = defineExtension({
     name: 'koa-jobs', tools: [...(options.bash ? [bash] : []), asyncBash, listAsyncBash, stopAsyncBash],
     hooks: [hook(GenerationTask, {
@@ -633,7 +649,7 @@ export function createJobs(options: JobsOptions): Jobs {
   });
 
   return {
-    extension, jobs, reference, stop,
+    extension, jobs, reference, stop, halt,
     selectable: options.view !== undefined,
     async attach(next) {
       session = next;
@@ -662,15 +678,10 @@ export function createJobs(options: JobsOptions): Jobs {
       options.changed();
     },
     async close(reason) {
-      const begun = [...shells.values()].filter(shell => shell.run && !shell.seeking), stops = reason !== 'reload' && reason !== 'lost';
-      for (const [id, shell] of shells) if (!begun.includes(shell)) {
-        if (shell.seeking && stops) await stopLater(id);
-        shell.leave();
-      }
-      if (stops) {
-        for (const { abort } of begun) abort.abort();
-        await Promise.all([...running().map(stop), ...begun.map(({ done }) => done)]);
-      }
+      const begun = begunShells();
+      moves = reason === 'reload' || reason === 'lost';
+      if (!moves) await halt(reason);
+      for (const shell of shells.values()) if (!begun.includes(shell)) shell.leave();
       closing = true;
       over.abort();
       for (const { run, timer } of held.values()) { clearTimeout(timer); run.detach(); }
@@ -715,7 +726,7 @@ export function createJobs(options: JobsOptions): Jobs {
         if (!run) return cut(LOST);
         const log: Log = { log: run.log, logged: 0, complete: 0, tail: Buffer.alloc(0) };
         const { drain } = follow(run, log, onData);
-        const kill = (): void => run.stop(killMs);
+        const kill = (): void => run.stop(graceMs);
         all.addEventListener('abort', kill, { once: true });
         if (all.aborted) kill();
         if (commands.get(id)?.stop) abort.abort();

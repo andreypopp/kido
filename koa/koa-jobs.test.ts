@@ -586,6 +586,17 @@ for (const between of ['nothing', 'a reload', 'a quit'] as const) test(`a stop o
   assert.deepEqual(await fx.custom('ko-notice'), []);
 });
 
+test('a quit stops a job whose start is not finished', async t => {
+  const filed = Promise.withResolvers<void>(), fx = await fixture(t, { sink: { fileJob: () => filed.promise } });
+  const { result } = await fx.call(['async_bash', { topic: 'work', command: 'while :; do :; done', name: 'build' }]);
+  await fx.when('command', () => fx.runs.runs.length);
+  await fx.jobs.close('quit');
+  filed.resolve();
+  await result();
+  await fx.when('stop', () => fx.job().end);
+  assert.deepEqual(fx.job().end, { type: 'stopped' });
+});
+
 test('a quit stops a job with no contact at the next start', async t => {
   const fx = await fixture(t, { env: { KO_JOB_RETRY_MS: '200' } });
   await fx.start('exec sleep 30');

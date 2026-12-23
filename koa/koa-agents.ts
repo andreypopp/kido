@@ -481,6 +481,11 @@ export function createTree(options: TreeOptions): Tree {
     agent.session = undefined;
   };
 
+  // koa has a limit for its own end, so each command and each run gets its stop before any close waits.
+  const halt = (agents: Member[], reason: CloseReason): void => {
+    for (const { jobs, session } of agents) for (const work of [jobs.halt(reason), session?.halt()]) work?.catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
+  };
+
   // ---- children ----
 
   const childStore = async ({ id, cwd, mode }: SpawnPlan, parent: Member): Promise<Store> => {
@@ -614,6 +619,7 @@ export function createTree(options: TreeOptions): Tree {
     for (const member of subtree) member.stopping = true;
     records.changed();
     options.beforeStop(agent);
+    halt(subtree, 'stop');
     const still: string[] = [];
     for (const member of subtree) still.push(await stopOne(member, cause, 'stop'));
     const text = still.filter(Boolean).join('\n');
@@ -841,6 +847,7 @@ export function createTree(options: TreeOptions): Tree {
       agent.view.cancelDialogs();
       if (handover) { agent.view.life = { type: 'reloading' }; agent.view.publish(); } else agent.stopping = true;
     }
+    if (!handover) halt(all(), reason);
     if (reason === 'reload') records.close(); else records.changed(true);
     await within(handover ? HANDOVER_STEP_MS : STOP_STEP_MS, Promise.allSettled([turn, options.commands.cancel(), ...opened()])).catch(() => {});
     const end = async (agent: Member): Promise<void> => {

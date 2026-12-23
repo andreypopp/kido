@@ -169,6 +169,36 @@ test('a root session that resumes as a subagent is refused a git write by the re
   assert.match((await results())[1] ?? '', /No git writes in this repo/);
 });
 
+for (const how of ['a quit', 'stop_agent'] as const) test(`${how} stops the runs and the jobs of ${how === 'a quit' ? 'the root' : 'a subagent'} also when a subagent below hangs`, async t => {
+  const hang = Promise.withResolvers<void>(), loop = 'while :; do :; done';
+  t.after(() => hang.resolve());
+  const { start, kit } = await treeFixture(t, { answer: ({ role, text }) => {
+    if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' });
+    if (text.includes('do the work')) return call('spawn_agent', { name: 'below', task: 'hang later' });
+    if (text === 'serve') return call('async_bash', { ...(how === 'a quit' ? { topic: 'Work' } : {}), name: 'server', command: loop, service: true });
+    return role === 'toolResult' && text.includes('started job') ? call('bash', { command: loop }) : 'waiting';
+  } });
+  const { loadPlugins } = kit;
+  kit.loadPlugins = async plan => {
+    const loaded = await loadPlugins(plan);
+    return { ...loaded, bind: agent => ({ ...loaded.bind(agent), shutdown: () => agent.parent && agent.parent !== tree.root.id ? hang.promise : Promise.resolve() }) };
+  };
+  const { tree } = await start();
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => children(tree).length === 2 && !open(kidOf(tree)).working, 'both subagents');
+  const agent = how === 'a quit' ? tree.root : kidOf(tree), session = open(agent);
+  await session.submit(prompt('serve'));
+  await eventually(async () => await texts(agent, 'started job'), 'the job');
+  await eventually(() => session.running, 'the command');
+  const [job] = agent.host.jobs.jobs.values();
+  let ended = false;
+  const end = (how === 'a quit' ? tree.close('quit') : tree.stop(agent, 'stopped')).then(() => { ended = true; });
+  await eventually(async () => job?.end && (await entriesOf(agent)).some(entry => entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolName === 'bash'), 'the end of the job and of the run');
+  assert.deepEqual([ended, job?.end], [false, { type: 'stopped' }]);
+  hang.resolve();
+  await end;
+});
+
 test('a stop of a subagent that starts its own subagent leaves neither of them open', async t => {
   const { start, kit } = await treeFixture(t, { answer: ({ text }) => {
     if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' });

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileGate, ofType, pollUntil } from './koa-agent-fixture.ts';
@@ -124,6 +124,47 @@ test('two reloads one after the other while a job runs: one start, one end and o
   assert.equal(notices.length, 1);
   assert.match(notices[0] ?? '', / exit 0\n[^]*data of job\n/);
   await runs.once('job');
+});
+
+for (const end of ['a /quit', 'a closed pane'] as const) test(`${end} ends each command of the tree, also with a subagent whose job ignores SIGTERM, and the next start runs none again`, async t => {
+  const beat = (name: string) => `trap '' TERM; while :; do echo ${name} >> beats; /bin/sleep 0.1; done`;
+  const app = await realFixture(t, { page: true, replies: [
+    { when: 'set up', tools: [{ name: 'async_bash', args: { topic: A, name: 'server', command: beat('service'), service: true } }, { name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'kid work' } }, postTool(A, 'Started')] }, { when: 'set up', text: '' },
+    { when: 'kid work', tools: [{ name: 'async_bash', args: { name: 'stubborn', command: beat('kid') } }] }, { when: 'kid work', text: 'waiting' },
+    { when: 'root work', tools: [{ name: 'bash', args: { command: beat('root') } }] },
+    ...spare,
+  ] }), beats = () => readFile(join(app.cwd, 'beats'), 'utf8').catch(() => '');
+  await finished(app, 'set up');
+  assert.equal((await send(app, 'root work')).status, 200);
+  await pollUntil(async () => { const text = await beats(); return ['service', 'kid', 'root'].every(name => text.includes(name)); }, WAIT_MS, 'the commands');
+  assert.deepEqual(await (await app.call('prompt', { topic: A, text: 'waiting question', mode: 'follow_up', attachments: [] })).json(), { disposition: 'queued' });
+  const panes = join(app.dir, 'panes.json'), row = await readFile(panes, 'utf8'), file = sessionFile(app), from = performance.now();
+  if (end === 'a /quit') assert.equal((await app.call('quit')).status, 200);
+  else { await writeFile(panes, '[]'); app.endStdin(); }
+  assert.deepEqual(await app.close, [0, null]);
+  const asked = app.provider.requests.length;
+  let last = '', since = performance.now();
+  await pollUntil(async () => {
+    const text = await beats();
+    if (text !== last) { last = text; since = performance.now(); }
+    return performance.now() - since > 1000;
+  }, WAIT_MS, 'the end of the commands');
+  assert.ok(since - from < 5000, `the last command ended after ${Math.round(since - from)} ms`);
+
+  await writeFile(panes, row);
+  // The fixture finds the page of a koa by the first socket in this log.
+  await rm(join(app.dir, 'ko-log'));
+  const next = await app.again(['--session', file]);
+  await next.until(ofType('state', record => record.life.type === 'ready'));
+  await settled(file, 'the prompt that waited', ({ users, answers }) => count(users, 'waiting question') > 0 && answers.at(-1) === 'noted');
+  await quiet(next);
+  const found = read(await savedEntries(file));
+  assert.equal(await beats(), last);
+  assert.deepEqual([count(found.users, 'root work'), count(found.users, 'waiting question')], [1, 1]);
+  assert.equal(found.results('bash').length, 1);
+  assert.match(found.results('bash')[0] ?? '', /abort/i);
+  assert.deepEqual(found.notices, []);
+  assert.deepEqual(app.provider.requests.slice(asked).filter(({ body }) => !JSON.stringify(body.messages).includes('set up')), [], 'the subagent does not go on');
 });
 
 test('a kill of koa directly after it accepted a prompt: the prompt is answered once', async t => {
