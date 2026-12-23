@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,6 +13,7 @@ import { programName, type Sdk } from './koa-sdk.ts';
 import { agentExtension, conversationOf, writeEdge, type AgentPart } from './koa-agent.ts';
 import { createJobs, endSessionRuns, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
 import { openInbox, type Inbox } from './koa-inbox.ts';
+import { sourceSession } from './koa-import.ts';
 import { sessionFile } from './koa-store.ts';
 import { activeTools } from './koa-tools.ts';
 import { setWorkTopics, type Small } from './koa-topics.ts';
@@ -648,7 +650,14 @@ export function createTree(options: TreeOptions): Tree {
         return openStore(target);
       }
       case 'import': {
-        const id = randomUUID(), target = newFile(id), { left } = await kit.importSession({ source: resolve(facts.cwd, selection.file), target, id });
+        const source = resolve(facts.cwd, selection.file), session = await sourceSession(source);
+        const copy = (await saved()).find(({ imported }) => imported && imported.session === session);
+        if (copy?.imported) {
+          const store = await openStore(copy.file), { at } = copy.imported, newer = (await stat(source)).mtimeMs > at;
+          notices.push(`This session was imported on ${new Date(at).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' })}. Opened that copy: ${copy.file}${newer ? '\nThe old file has changed since then; its newer messages are not in the copy. To import it again, delete the copy first.' : ''}`);
+          return store;
+        }
+        const id = randomUUID(), target = newFile(id), { left } = await kit.importSession({ source, target, id });
         if (left.length) notices.push(`Some parts of the file were not imported: ${left.map(notImported).join(', ')}.`);
         return openStore(target);
       }

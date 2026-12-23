@@ -276,6 +276,9 @@ and into a notice. Subagents are not imported: that entry has their
 names, and a message to one of them is refused, so no new agent appears
 under an old name (user decision). There is no way back into pi's
 format (user decision).
+A second `--import` of the same pi session opens the first copy, with a
+notice; `listSessions` finds it by the id of the pi session in
+`koa.import`. A fork of the copy does not count.
 
 ### The session
 

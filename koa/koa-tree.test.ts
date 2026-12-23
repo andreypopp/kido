@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStore } from './koa-store.ts';
@@ -172,4 +172,35 @@ test('a switch to a session whose directory is gone is refused before anything s
   await assert.rejects(f.start({ type: 'continue' }, {}, gone), { message: `The working directory of koa does not exist: ${gone}` });
   const here = (await f.start({ type: 'session', file })).tree;
   assert.equal(here.root.cwd, f.dir);
+});
+
+test('a second import of a file opens the first copy, not a newer fork of it, and imports again after the copy is deleted', async t => {
+  const f = await treeFixture(t, { answer: () => 'done' }), source = join(f.dir, 'old.jsonl'), moved = join(f.dir, 'moved.jsonl');
+  const line = (value: object) => `${JSON.stringify({ timestamp: '2026-01-01T00:00:00.000Z', ...value })}\n`;
+  await writeFile(source, line({ type: 'session', version: 3, id: 'old', cwd: f.dir }) + line({ type: 'message', id: 'a', parentId: null, message: { role: 'user', content: 'old question', timestamp: 1 } }));
+  await utimes(source, 1, 1);
+  const first = await f.start({ type: 'import', file: source }), { id, file = '' } = first.tree.root;
+  assert.deepEqual(first.notices, []);
+  await assert.rejects(f.start({ type: 'import', file: source }), /This session is open in another koa\./);
+  await open(first.tree.root).setName('renamed');
+  const idle = settled(open(first.tree.root));
+  await open(first.tree.root).submit(prompt('new question'));
+  await idle;
+  await first.tree.close('quit');
+  await (await f.start({ type: 'fork', file })).tree.close('quit');
+  await rename(source, moved);
+  const again = async () => {
+    const { tree, notices } = await f.start({ type: 'import', file: moved }), root = { id: tree.root.id, file: tree.root.file };
+    await tree.close('quit');
+    return { ...root, notices };
+  };
+  const second = await again();
+  assert.deepEqual([second.id, second.file, second.notices.length], [id, file, 1]);
+  assert.match(second.notices[0], new RegExp(`^This session was imported on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d\\. Opened that copy: ${file}$`));
+  await appendFile(moved, line({ type: 'message', id: 'b', parentId: 'a', message: { role: 'user', content: 'newer question', timestamp: 2 } }));
+  assert.match((await again()).notices.join(), /The old file has changed since then; its newer messages are not in the copy\. To import it again, delete the copy first\.$/);
+  await rm(file);
+  const third = await f.start({ type: 'import', file: moved });
+  assert.notEqual(third.tree.root.id, id);
+  assert.deepEqual([third.notices, JSON.stringify(await entriesOf(third.tree.root)).includes('newer question')], [[], true]);
 });

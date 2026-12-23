@@ -687,12 +687,13 @@ for (const reloads of [false, true]) test(`a question that gets no post is remin
 });
 
 test('an import names what it left out in one notice', async t => {
-  const { start } = await treeFixture(t, { answer: () => 'done', kit: { importSession: async ({ target, id }) => {
+  const { dir, start } = await treeFixture(t, { answer: () => 'done', kit: { importSession: async ({ target, id }) => {
     const store = await openStore(target, { id, cwd: '/tmp' });
     assert.ok(!('type' in store));
     await store.storage.close(BACKGROUND_CONTEXT);
     return { entries: 0, left: ['missing parent: 1', 'broken line: 2', 'note: 1', 'x: y: 3'] };
   } } });
+  await writeFile(join(dir, 'old.jsonl'), `${JSON.stringify({ type: 'session', version: 3, id: 'old', cwd: dir })}\n`);
   const { notices } = await start({ type: 'import', file: 'old.jsonl' });
   assert.deepEqual(notices, ['Some parts of the file were not imported: the history before a gap in the file, 2 lines that are not valid JSON, 1 entry of the type note, 3 entries of the type x: y.']);
 });
