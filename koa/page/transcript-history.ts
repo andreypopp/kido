@@ -5,19 +5,21 @@ import { rowScopeKey } from '../row-wire.ts';
 type PageCall = (request: Session & RowsRequest, signal: AbortSignal) => Promise<RowsPage | RowsTop>;
 type Request = { controller: AbortController; model: RowModel; spec: RowsRequest; id: number; done: Promise<void>; anchor?: number };
 
+// An anchor that is not in so many pages of older rows gives the nearest loaded row.
+export const ANCHOR_PAGES = 50;
 export function createTranscriptHistory(deps: {
   model(): RowModel; binding(): Session; scope(): RowScope | undefined; page: PageCall;
   viewport(): { scrollHeight: number; clientHeight: number; scrollTop: number };
   rendered(): Promise<void>; error(error: unknown): void; changed(): void; failed(generation: number): void;
 }) {
   const requests = new Set<Request>(), stopped = new WeakMap<object, 'failed' | 'stalled'>();
-  let failedTop = new WeakSet<object>();
+  let failedTop = new WeakSet<object>(), anchored = 0;
   const scopeEntry = (model: RowModel, scope: RowScope | undefined) => scope && model.scopes.get(rowScopeKey(scope));
   const entry = () => scopeEntry(deps.model(), deps.scope());
   const current = (mine: Request) => scopeEntry(mine.model, mine.spec.scope)?.pending?.id === mine.id;
   function cancel() {
     for (const mine of requests) { cancelPage(mine.model, mine.spec.scope, mine.id); mine.controller.abort(); }
-    requests.clear(); failedTop = new WeakSet(); deps.changed();
+    requests.clear(); failedTop = new WeakSet(); anchored = 0; deps.changed();
   }
   function update(model = deps.model(), binding = deps.binding(), changes: readonly ScopeHistory[] = []) {
     const shown = model === deps.model() ? deps.scope() : undefined;
@@ -109,9 +111,10 @@ export function createTranscriptHistory(deps: {
       const scope = entry(), model = deps.model();
       void earlier();
       const mine = scope && [...requests].find(mine => mine.model === model && mine.id === scope.pending?.id);
-      if (mine) mine.anchor = generation;
+      if (mine) { if (mine.anchor === undefined) anchored++; mine.anchor = generation; }
       else if (!scope?.pending) deps.failed(generation);
     },
+    get older() { const scope = entry(); return anchored < ANCHOR_PAGES && !!scope?.list.more && !stopped.has(scope); },
     unloaded(seq: number) { const scope = entry(); return !!scope?.list.more && !stopped.has(scope) && seq < scope.list.from; },
   };
 }

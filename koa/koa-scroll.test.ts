@@ -5,7 +5,7 @@ import { encodeRows, userRow } from "./row-wire.ts";
 import { applyRows, createRowModel } from "./row-client.ts";
 import { present, type View } from "./page/transcript/view.ts";
 import { arrange, type Height, type Layout } from "./page/transcript/layout.ts";
-import { anchorAt, place, reduce, remember, scopeKey, scrollInitial, type Geometry, type Scope, type Scroll, type ScrollInput } from "./page/transcript/scroll.ts";
+import { anchorAt, findMark, place, reduce, remember, scopeKey, scrollInitial, type Geometry, type Scope, type Scroll, type ScrollInput } from "./page/transcript/scroll.ts";
 import { markAnchor, resolveMark, walkMark } from './page/transcript/mark.ts';
 import { readable } from "./page/transcript/unread.ts";
 import { parseTopicId, type TopicId } from "./records.ts";
@@ -33,7 +33,7 @@ function rowView(items: WireItem[], scope: RowScope, line?: number) {
 }
 const viewport = 300, lead = 14;
 function geometry(w: World, top: number, extra: Partial<Geometry> = {}): Geometry {
-  return { top, viewport, lead, bottomInset: 0, origin: 0, end: w.layout.total - viewport, hold: 0, view: w.view, layout: w.layout, focused: true, settled: true, unloaded: () => false, ...extra };
+  return { top, viewport, lead, bottomInset: 0, origin: 0, end: w.layout.total - viewport, hold: 0, view: w.view, layout: w.layout, focused: true, settled: true, older: false, unloaded: () => false, ...extra };
 }
 const frame = (scroll: Scroll, w: World, top: number, inputs: ScrollInput[] = []) => reduce(scroll, inputs, { top, max: Math.max(0, w.layout.total - viewport), anchor: anchorAt(w.view, w.layout, top) });
 const following = (w: World) => place(scrollInitial(agent), geometry(w, 0)).scroll;
@@ -218,7 +218,7 @@ test('a landing writes its target until settled, then reads; the lead landing pu
   assert.equal(unsettled.top, w.layout.tops[at] - lead);
   assert.equal(unsettled.scroll.mode.kind, 'landing');
   scroll = place(scroll, geometry(w, 0)).scroll;
-  assert.deepEqual(scroll.mode, { kind: 'reader', anchor: { key: 'u4', seq: 4, offset: lead } });
+  assert.partialDeepStrictEqual(scroll.mode, { kind: 'reader', anchor: { key: 'u4', seq: 4, offset: lead } });
 });
 
 test('a landing at the end follows once settled, and an unloaded anchor asks for history and falls back on failure', () => {
@@ -425,9 +425,47 @@ test('after koa moved, a new document lands on the saved row, past unread rows a
   const topicA = root({ type: 'topic', topic: A }), topicB = root({ type: 'topic', topic: B }), all = root({ type: 'all' });
   for (const scope of [topicA, all]) {
     const memory = { positions: [scope, topicB].map(scope => ({ scope, anchor, epoch: 'old' })), again: true as const }, first = land(scrollInitial({ view: '', sessionId: undefined, type: 'view' }, memory), scope);
-    assert.deepEqual(first.anchor, { key: 't3.0', seq: 3, offset: -20 });
+    assert.partialDeepStrictEqual(first.anchor, { key: 't3.0', seq: 3, offset: -20 });
     assert.equal(land(first.scroll, topicB).anchor?.key, 't9.0');
     const plain = place(reduce(scrollInitial({ view: '', sessionId: undefined, type: 'view' }, { positions: memory.positions }), [{ type: 'scope', scope }, { type: 'reset', epoch: 'new' }], { top: 0, max: 0 }).scroll, geometry(w, 0, { unread }));
     assert.deepEqual(scope === all ? plain.top : plain.scroll.mode.kind === 'reader' && plain.scroll.mode.anchor?.key, scope === all ? 0 : 't9.0', 'a plain load of the page has the unread line and the start of the Inbox');
   }
+});
+
+test('an anchor of another koa finds its row by the mark, not by the number', () => {
+  const at = (items: WireItem[]) => items.map((item, index) => ({ ...item, at: index * 10 }));
+  const old = world(at(items(12))), top = old.layout.tops[5] + 20, saved = anchorAt(old.view, old.layout, top);
+  assert.deepEqual(saved, { key: 't5.0', seq: 5, offset: -20, mark: { kind: 'text', at: 50, index: 0, offset: -20 } });
+  // Two rows that only the old koa had are gone, so each later row has a number that is 2 less.
+  const next = world(at(items(12)).slice(2).map((item, seq) => ({ ...item, seq })));
+  const memory = { positions: [{ scope: agent, anchor: saved, epoch: 'old' }] };
+  const load = (epoch: string) => reduce(scrollInitial({ view: '', sessionId: undefined, type: 'view' }, memory), [{ type: 'scope', scope: agent }, { type: 'reset', epoch }], { top: 0, max: 0 }).scroll;
+  const landed = place(load('new'), geometry(next, 0));
+  assert.deepEqual([landed.scroll.mode.kind === 'reader' && landed.scroll.mode.anchor?.key, landed.top], ['t3.0', next.layout.tops[3] + 20]);
+  assert.equal(place(load('old'), geometry(next, 0)).top, next.layout.tops[5] + 20, 'the same koa keeps its numbers');
+
+  const few = world(at(items(12)).slice(8).map((item, seq) => ({ ...item, seq: seq + 6 })));
+  assert.equal(place(load('new'), geometry(few, 0, { older: true })).load, 5, 'a mark before the first row asks for older rows');
+  assert.equal(place(load('new'), geometry(few, 0)).top, few.layout.tops[1] + 20, 'without older rows the nearest text row takes its place');
+});
+
+test('a mark finds its row between rows of one answer, which have one time', () => {
+  const same = (count: number, seq = 0) => world(items(count).map((item, index) => ({ ...item, seq: index + seq, at: 7 })).filter(item => item.kind === 'assistant'));
+  const w = same(12), top = w.layout.tops[2] + 5, saved = anchorAt(w.view, w.layout, top)?.mark;
+  assert.deepEqual(saved, { kind: 'text', at: 7, index: 0, after: w.view.rows.filter(row => row.kind === 'text').length - 3, offset: -5 });
+  assert.ok(saved);
+  assert.equal(findMark(w.view.rows, saved), 2);
+  assert.equal(findMark(w.view.rows.slice(1), saved), 1, 'rows above it do not count');
+  assert.equal(findMark(w.view.rows.slice(4), saved), 'older', 'the row is not loaded yet');
+});
+
+test('a mark is the nearest user or text row, and a sending identity wins over a time', () => {
+  const prompt: WireItem = { ...user(2), at: 5, sendId: 'send' }, w = world([{ ...user(0), at: 1 }, { ...reply(1), at: 30 }, prompt]);
+  const run: View['rows'][number] = { kind: 'run', key: 'r3', seq: 3, parts: [], sends: [], summary: { failed: false, aborted: false } };
+  const rows = [...w.view.rows.filter(row => row.kind === 'user' || row.kind === 'text'), run], view = { ...w.view, rows, index: new Map(rows.map((row, at) => [row.key, at])) };
+  const layout = { tops: Float64Array.from([0, 40, 140, 180]), heights: Float64Array.from([40, 100, 40, 60]), total: 240 };
+  assert.deepEqual(anchorAt(view, layout, 190), { key: 'r3', seq: 3, offset: -10, mark: { kind: 'user', at: 5, sendId: 'send', offset: -50 } });
+  assert.equal(findMark(rows, { kind: 'user', at: 1, sendId: 'send', offset: 0 }), 2);
+  assert.equal(findMark(rows, { kind: 'text', at: 40, index: 0, offset: 0 }), undefined);
+  assert.equal(findMark(rows, { kind: 'text', at: 20, index: 0, offset: 0 }), 'older');
 });

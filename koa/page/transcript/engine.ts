@@ -8,8 +8,8 @@ import { present, refsOf, sendIds, sourceSeq, type InboxVisit, type LocalSend, t
   type Row, type RowKey, type View, type ViewScope } from './view.ts';
 import { isMarkStop, markAnchor, markOf, markOffset, pageStep, resolveMark, walkMark, type Mark, type MarkFrame } from './mark.ts';
 import { arrange, rowAt, span, type Height, type Layout, type Spacing } from './layout.ts';
-import { anchorAt, following, inbox, place, reduce, remember, scrollInitial, type Anchor, type Room, scopeKey, type Scope, type Scroll, type ScrollInput,
-  type ScrollMemory } from './scroll.ts';
+import { anchorAt, anchorOn, following, inbox, place, reduce, remember, scrollInitial, type Anchor, type Room, scopeKey, type Scope, type Scroll,
+  type ScrollInput, type ScrollMemory } from './scroll.ts';
 import { installRecord, isUnread, postTopic, readPosts, readThrough, readTimes, readable, rootLedger, type Ledger, type RootLedger,
   type Unread } from './unread.ts';
 import { element, firstTextBox, type Ctx, type Host, type RowView } from './dom.ts';
@@ -33,7 +33,7 @@ function threadAt(view: View, index: number) {
 type Env = Host & {
   scope(): Scope;
   rowScope(): ViewScope;
-  history: { readonly pending: boolean; unloaded(seq: number): boolean; fill(): void; anchor(generation: number): void };
+  history: { readonly pending: boolean; readonly older: boolean; unloaded(seq: number): boolean; fill(): void; anchor(generation: number): void };
   job: { rows(): ArrayLike<HTMLElement>; start(): number; earlier(): Promise<boolean> };
   settled(): boolean;
   attended(): boolean;
@@ -409,14 +409,16 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   const activeMark = () => document.activeElement === element('items') ? mark : undefined;
   function capture(top: number, viewport: number, origin: number, lead: number) {
     const active = inInbox() && !env.attended() ? undefined : activeMark();
-    return (active && markAnchor(view, layout, markFrame(top, viewport, origin, lead), active)) ?? anchorAt(view, layout, top - origin);
+    const marked = active && markAnchor(view, layout, markFrame(top, viewport, origin, lead), active), at = marked && view.index.get(marked.key);
+    if (marked) return at === undefined ? marked : { ...marked, ...anchorOn(view, layout, at, marked.offset, marked.seq) };
+    return anchorAt(view, layout, top - origin);
   }
   function edgeAnchor(prior: View, before: Layout, y: number, kept: Anchor | undefined): Anchor | undefined {
     for (let at = Math.max(0, rowAt(before, y)); at < prior.rows.length; at++) {
       const row = prior.rows[at];
       if (before.tops[at] + before.heights[at] <= y || !view.index.has(row.key)) continue;
       const offset = before.tops[at] - y, same = kept?.key === row.key && Math.abs(kept.offset - offset) <= 1;
-      return { key: row.key, seq: sourceSeq(row), offset: same ? kept.offset : offset, holdEnd: true };
+      return { ...anchorOn(prior, before, at, same ? kept.offset : offset), holdEnd: true };
     }
   }
   function clearMark() {
@@ -479,7 +481,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       for (let at = first; at <= end; at++) if (!heights.get(view.rows[at].key)?.exact) return false; return true; };
     return { top, viewport, lead, bottomInset: bottomInset(), origin, end, extent, hold: allowance ? allowance.held - allowance.base : 0,
       view, prior, layout, priorRoom: roomHeight,
-      focused: env.attended(), unread, sent, unloaded: env.history.unloaded,
+      focused: env.attended(), unread, sent, unloaded: env.history.unloaded, older: env.history.older,
       settled: env.settled() && !env.history.pending && exact(top - origin, top - origin + viewport) };
   }
 
@@ -719,7 +721,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const jobLayout: Layout = { tops, heights: sizes, total: scroller.scrollHeight }, max = Math.max(0, scroller.scrollHeight - viewport);
     scroll = reduce(scroll, inputs.splice(0), { top, max: Math.max(last?.max ?? 0, max), anchor: anchorAt(jobView, jobLayout, top) }).scroll;
     const placement = place(scroll, { top, viewport, lead: 0, bottomInset: 0, origin: 0, end: max, hold: 0,
-      view: jobView, layout: jobLayout, focused: env.attended(), unloaded: seq => seq < env.job.start(), settled: env.settled() });
+      view: jobView, layout: jobLayout, focused: env.attended(), unloaded: seq => seq < env.job.start(), older: false, settled: env.settled() });
     scroll = placement.scroll;
     if (placement.write) write(scroller, placement.top, placement.max);
     last = { top: scroller.scrollTop, max: placement.max, end: max, origin: 0, viewport, lead: 0 };

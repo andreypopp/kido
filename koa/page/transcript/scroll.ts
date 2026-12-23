@@ -1,9 +1,12 @@
 import { rowAt, type Layout } from './layout.ts';
 import { decoration } from '../../row-wire.ts';
-import { sourceSeq, type RowKey, type View } from './view.ts';
+import { sourceSeq, type Row, type RowKey, type View } from './view.ts';
 import type { RootSelection } from '../../records.ts';
 
-export type Anchor = { key: RowKey; seq?: number; offset: number; holdEnd?: true };
+// Another koa gives other row numbers and keys, so a mark names the user or text row that is at the anchor or nearest to it.
+// The posts of one answer have one time: `after` counts the rows like this one below it, because the newest rows are always loaded.
+type Mark = { kind: 'user' | 'text'; at: number; index?: number; sendId?: string; after?: number; offset: number };
+export type Anchor = { key: RowKey; seq?: number; offset: number; holdEnd?: true; mark?: Mark; moved?: true };
 export type Scope = { view: string; sessionId: string | undefined } & ({ type: 'root'; selection: RootSelection } | { type: 'view' });
 export type Room = { sendId: string; after: number };
 type Pending = { scope: Scope; room: Room; previous: Mode };
@@ -32,7 +35,7 @@ export type ScrollInput =
 type Frame = { top: number; max: number; anchor?: Anchor; policy?: 'hold-reader' };
 export type Geometry = {
   top: number; viewport: number; lead: number; bottomInset: number; origin: number; end: number; hold: number; extent?: number; priorRoom?: number;
-  view: View; prior?: View; layout: Layout; focused: boolean; settled: boolean; unread?: Anchor;
+  view: View; prior?: View; layout: Layout; focused: boolean; settled: boolean; older: boolean; unread?: Anchor;
   sent?: { at: number; exact: boolean }; reply?: { at: number; offset: number }; unloaded(seq: number): boolean;
 };
 type Placement = { scroll: Scroll; top: number; write: boolean; max: number; room: number; load?: number };
@@ -43,9 +46,57 @@ export const parseAnchor = (value: unknown): Anchor | undefined => {
   if (typeof value !== 'object' || value === null || !('key' in value) || !('offset' in value)) return;
   const { key, offset } = value, seq = 'seq' in value ? value.seq : undefined;
   if (typeof key !== 'string' || typeof offset !== 'number' || !Number.isFinite(offset)) return;
-  if (seq === undefined) return { key, offset };
-  if (typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0) return { key, seq, offset };
+  const mark = 'mark' in value ? parseMark(value.mark) : undefined, rest = { offset, ...(mark ? { mark } : {}) };
+  if (seq === undefined) return { key, ...rest };
+  if (typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0) return { key, seq, ...rest };
 };
+function parseMark(value: unknown): Mark | undefined {
+  if (typeof value !== 'object' || value === null || !('kind' in value) || !('at' in value) || !('offset' in value)) return;
+  const { kind, at, offset } = value, index = 'index' in value ? value.index : undefined, sendId = 'sendId' in value ? value.sendId : undefined;
+  const after = 'after' in value ? value.after : undefined;
+  if (kind !== 'user' && kind !== 'text' || typeof at !== 'number' || typeof offset !== 'number' || !Number.isFinite(offset)) return;
+  return { kind, at, offset, ...(typeof index === 'number' ? { index } : {}), ...(typeof sendId === 'string' ? { sendId } : {}),
+    ...(typeof after === 'number' && Number.isSafeInteger(after) && after > 0 ? { after } : {}) };
+}
+const fromOther = (anchor: Anchor): Anchor => anchor.mark ? { ...anchor, moved: true } : anchor;
+const otherTarget = (target: Target): Target => target.at === 'row' ? { ...target, anchor: fromOther(target.anchor) }
+  : target.at === 'unread' ? { ...target, otherwise: otherTarget(target.otherwise) } : target;
+
+const marks = (row: Row, mark: Mark) => row.kind === mark.kind && (row.kind === 'text' ? row.at === mark.at && row.index === mark.index
+  : row.kind === 'user' && (mark.sendId ? row.sendId === mark.sendId : row.at === mark.at));
+export function anchorOn(view: View, layout: Layout, at: number, offset: number, seq = sourceSeq(view.rows[at])): Anchor {
+  const anchor: Anchor = { key: view.rows[at].key, seq, offset };
+  if (view.rows[at].kind === 'title') return anchor;
+  for (let distance = 0; distance < view.rows.length; distance++) for (const near of distance ? [at - distance, at + distance] : [at]) {
+    const row = view.rows[near];
+    if (row?.kind !== 'user' && row?.kind !== 'text') continue;
+    const mark: Mark = { kind: row.kind, at: row.at, offset: offset + layout.tops[near] - layout.tops[at],
+      ...(row.kind === 'text' ? { index: row.index } : row.sendId ? { sendId: row.sendId } : {}) };
+    let after = 0;
+    for (let below = near + 1; below < view.rows.length; below++) {
+      const next = view.rows[below];
+      if (next.kind === 'text' && next.at > row.at) break;
+      if (marks(next, mark)) after++;
+    }
+    return { ...anchor, mark: after ? { ...mark, after } : mark };
+  }
+  return anchor;
+}
+
+// The place of a mark in the rows of another koa. A queued prompt has the time of its sending, so only the times of text rows rise.
+export function findMark(rows: readonly Row[], mark: Mark): number | 'older' | undefined {
+  const like = rows.flatMap((row, at) => marks(row, mark) ? [at] : []), found = like.at(-1 - (mark.after ?? 0));
+  if (found !== undefined) return found;
+  const first = rows.find(row => row.kind === 'text');
+  return !first || mark.at <= first.at ? 'older' : undefined;
+}
+function nearestMark(rows: readonly Row[], mark: Mark): number | undefined {
+  let nearest: number | undefined, distance = Infinity;
+  for (const [at, row] of rows.entries()) if (row.kind === mark.kind && (row.kind === 'user' || row.kind === 'text') && Math.abs(row.at - mark.at) < distance) {
+    nearest = at; distance = Math.abs(row.at - mark.at);
+  }
+  return nearest;
+}
 const anchorOf = (mode: Mode): Anchor | undefined => {
   if (mode.kind === 'reader') return mode.anchor;
   if (mode.kind !== 'landing') return;
@@ -72,7 +123,7 @@ export function anchorAt(view: View, layout: Layout, y: number): Anchor | undefi
     const row = view.rows[at];
     const seq = sourceSeq(row);
     if ((row.kind !== 'title' && seq === undefined) || row.kind === 'unread' || layout.tops[at] + layout.heights[at] <= y) continue;
-    return { key: row.key, seq, offset: layout.tops[at] - y };
+    return anchorOn(view, layout, at, layout.tops[at] - y);
   }
 }
 
@@ -119,7 +170,7 @@ export function reduce(previous: Scroll, inputs: readonly ScrollInput[], frame: 
       case 'restore': {
         const target: Target | undefined = !inbox(input.saved.scope) && input.saved.anchor && scopeKey(input.saved.scope) === scopeKey(scroll.scope)
           && mode.kind === 'landing'
-          ? { at: 'row', anchor: input.saved.anchor, align: 'anchor' } : undefined;
+          ? { at: 'row', anchor: fromOther(input.saved.anchor), align: 'anchor' } : undefined;
         scroll = { ...scroll, saved: new Map(scroll.saved).set(scopeKey(input.saved.scope), input.saved), ...(target ? { mode: { kind: 'landing',
           target: scroll.scope.type === 'root' ? { at: 'unread', otherwise: target } : target } } : {}) };
         break;
@@ -152,8 +203,9 @@ export function reduce(previous: Scroll, inputs: readonly ScrollInput[], frame: 
             .filter(([, send]) => send.scope.view !== scroll.scope.view || send.scope.sessionId !== scroll.scope.sessionId)),
           saved: new Map([...scroll.saved].filter(([, saved]) => saved.scope.view !== scroll.scope.view || saved.scope.sessionId !== scroll.scope.sessionId)) };
         const anchor = anchorOf(replaced ? scroll.pending?.get(scopeKey(scroll.scope))?.previous ?? mode : mode);
-        next.mode = mode.kind === 'landing' && !(replaced && mode.target.at === 'sent') ? mode : { kind: 'landing',
-          target: anchor ? { at: 'row', anchor, align: 'anchor' } : { at: inbox(scroll.scope) ? 'top' : 'end' } };
+        const landing = mode.kind === 'landing' && !(replaced && mode.target.at === 'sent') ? mode : undefined;
+        next.mode = landing ? replaced ? { kind: 'landing', target: otherTarget(landing.target) } : landing : { kind: 'landing',
+          target: anchor ? { at: 'row', anchor: replaced ? fromOther(anchor) : anchor, align: 'anchor' } : { at: inbox(scroll.scope) ? 'top' : 'end' } };
         scroll = next;
         break;
       }
@@ -232,9 +284,12 @@ export function place(scroll: Scroll, g: Geometry): Placement {
       top = Math.max(0, Math.min(max, rowTop(g.reply.at) - g.reply.offset));
       mode = { kind: 'reader', anchor: anchorAt(g.view, g.layout, top - g.origin) };
     } else {
-      const target = mode.kind === 'landing' && mode.target.at === 'row' ? mode.target : undefined, anchor = target?.anchor ?? anchorOf(mode);
-      const at = anchor && (target?.align === 'lead' && anchor.seq !== undefined && g.unloaded(anchor.seq)
-        ? 'unloaded' : locateAnchor(g, anchor, !!target));
+      const target = mode.kind === 'landing' && mode.target.at === 'row' ? mode.target : undefined, given = target?.anchor ?? anchorOf(mode);
+      const mark = given?.moved ? given.mark : undefined, marked = mark && findMark(g.view.rows, mark);
+      const place = marked === 'older' && g.older ? marked : typeof marked === 'number' ? marked : mark && nearestMark(g.view.rows, mark);
+      const anchor = given && mark && typeof place === 'number' ? { ...given, offset: mark.offset } : given;
+      const at = place === 'older' ? 'unloaded' : place ?? (anchor && (target?.align === 'lead' && anchor.seq !== undefined && g.unloaded(anchor.seq)
+        ? 'unloaded' : locateAnchor(g, anchor, !!target)));
       if (anchor && typeof at === 'number') {
         const align = target?.align ?? 'anchor';
         const offset = align === 'lead' ? g.lead : align === 'end' ? g.viewport - g.bottomInset - g.layout.heights[at] : anchor.offset;
@@ -245,7 +300,7 @@ export function place(scroll: Scroll, g: Geometry): Placement {
           let held = at;
           while (held < g.view.rows.length - 1 && decoration(g.view.rows[held])) held++;
           const row = g.view.rows[held];
-          mode = { kind: 'reader', anchor: anchor.holdEnd ? anchor : { key: row.key, seq: sourceSeq(row) ?? seq, offset: rowTop(held) - position } };
+          mode = { kind: 'reader', anchor: anchor.holdEnd ? anchor : anchorOn(g.view, g.layout, held, rowTop(held) - position, sourceSeq(row) ?? seq) };
         }
         else if (!target && key !== anchor.key) { top = undefined; mode = { kind: 'reader', anchor: { key, seq, offset: rowTop(at) - g.top } }; }
         else if (!target && seq !== anchor.seq) mode = { kind: 'reader', anchor: { ...anchor, seq } };

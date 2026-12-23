@@ -31,7 +31,7 @@ import type { Attachment, State, RootState, MovedTurn, RowFeedRecord, RowRecord,
 import { newTopicId, sameRootSelection, parseTopicId, parseRootSelection, type RootSelection, type TopicId } from '../records.ts';
 import { createTopicOrder, localDay, type TopicRow } from '../../webview/ui/topic-row.ts';
 import { createTopics, resolveSelection, topicKids } from './topics.ts';
-import { createTranscriptHistory } from './transcript-history.ts';
+import { ANCHOR_PAGES, createTranscriptHistory } from './transcript-history.ts';
 import { applyPage, applyRows, beginPage, cancelPage, createRowModel, workOf, type RowModel } from '../row-client.ts';
 import { rowScopeKey } from '../row-wire.ts';
 import { sendIds, type Row } from './transcript/view.ts';
@@ -44,7 +44,7 @@ import type { WorkLine } from './work.ts';
 import { createFind } from './transcript/find.ts';
 import { createCopy } from './transcript/copy.ts';
 import { isUnread, markSent, readTimes, seenReport } from './transcript/unread.ts';
-import { parseAnchor, scopeKey, type Anchor, type Room, type Scope, type ScrollMemory } from './transcript/scroll.ts';
+import { findMark, parseAnchor, scopeKey, type Anchor, type Room, type Scope, type ScrollMemory } from './transcript/scroll.ts';
 import type { Done, InboxTopic } from '../rows.ts';
 import { replyKey, userKey } from '../row-wire.ts';
 const activeTopic = () => { const selection = topics.shown(); return state.view.type === 'root' && selection.type === 'topic' ? selection.topic : undefined; };
@@ -295,7 +295,7 @@ const transcript = createTranscript({
   previewFile, unqueue, reply: renderReply, warning: seq => pathWarnings.get(seq), card: id => state.bash.find((card): card is Done => card.id === id && card.phase === 'completed'),
   scope: currentScope,
   rowScope: projectionScope,
-  history: { get pending() { return transcriptHistory.pending; }, unloaded: seq => transcriptHistory.unloaded(seq), fill: () => { if (state.sessionId) transcriptHistory.fill(); }, anchor: generation => transcriptHistory.anchor(generation) },
+  history: { get pending() { return transcriptHistory.pending; }, get older() { return transcriptHistory.older; }, unloaded: seq => transcriptHistory.unloaded(seq), fill: () => { if (state.sessionId) transcriptHistory.fill(); }, anchor: generation => transcriptHistory.anchor(generation) },
   job: { rows: () => job.rows(), start: () => job.start(), earlier: () => job.earlier() },
   settled: () => !switching && state.life.type !== 'switching' && (state.view.type === 'job' || !!transcript.epoch),
   attended,
@@ -771,11 +771,12 @@ async function prepareSwitch(pending: Switching, snapshot: NonNullable<Switching
     const selection = record.view.type === 'root' ? rootSwitchSelection(record) : undefined;
     const scope = selection?.type === 'topic' ? selection : !selection ? { type: 'agent' } as const : undefined;
     const key = scopeKey({ view: record.view.id, sessionId: record.sessionId, ...(selection ? { type: 'root', selection } as const : { type: 'view' } as const) });
-    const anchor = transcript.memory().positions.find(saved => scopeKey(saved.scope) === key)?.anchor;
+    const saved = transcript.memory().positions.find(saved => scopeKey(saved.scope) === key), anchor = saved?.anchor;
+    const mark = saved?.epoch === snapshot.epoch ? undefined : anchor?.mark;
     if (scope) {
       const read = () => staged.scopes.get(rowScopeKey(scope))?.list;
       let list = read();
-      while (list?.more && (anchor?.seq !== undefined && anchor.seq < list.from || list.rows.every(row => row.kind === 'waiting' || row.kind === 'card'))) {
+      for (let pages = 0; list?.more && pages < ANCHOR_PAGES && ((mark ? findMark(list.rows, mark) === 'older' : anchor?.seq !== undefined && anchor.seq < list.from) || list.rows.every(row => row.kind === 'waiting' || row.kind === 'card')); pages++) {
         const request = { type: 'page', scope, before: list.from } as const;
         const id = beginPage(staged, request);
         try {
