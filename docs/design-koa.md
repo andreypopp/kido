@@ -89,7 +89,7 @@ koa uses two packages of pi for two different things:
   the tools, the queue, compaction and storage.
 - `@earendil-works/pi-coding-agent` is a library for the user's files:
   models and credentials, settings, skills, prompt templates, context
-  files, project trust, packages and the loader of extensions. koa makes
+  files, project trust, packages and the loader of pi extensions. koa makes
   no `AgentSession` of it.
 
 The launcher that `koapp build` writes checks Node before it starts
@@ -109,8 +109,9 @@ the pi of koa's own `node_modules`, at an exact version, because koa
 reads modules and fields that pi does not export. An installed pi is not
 needed, and an update of it does not change koa. `loadSdk` ignores
 `PI_PACKAGE_DIR`, which would point pi at the files of another copy.
-The installed program registers no resolve hook. It is one bundle
-(`server.js`), and Node finds the packages that stay outside it in
+The installed program is one bundle (`server.js`). It registers a
+resolve hook only for extensions ("Extensions, memory and MCP"), and Node
+finds the packages that stay outside it in
 the `node_modules` above the bundle: pi, pi-durable, chord and the
 other "dependencies" of `koa/package.json`. The values of the SDK
 come from `loadSdk` and reach the code that uses them as arguments,
@@ -165,13 +166,21 @@ session's directory. koa does not change the process working directory.
 A child uses its own directory and resources; the root's
 command-line options are not inherited.
 
-Project trust uses pi's store and rules without a dialog: koa does not
-ask, so a project without a stored decision is not trusted, and its
-extensions, settings and MCP servers do not load. One warning says so,
-with the command that decides it: a project can have a guard as an
-extension, which must not go away in silence. A subagent of a
-trusted agent is trusted in each worktree of the same repository. The
-trust of its parent at each open counts ("Spawn, resume and peers").
+Project trust (`resolveTrust` in `koa/koa-context.ts`) is a decision in
+koa's own `trust.json`, in pi's format; the one of the nearest directory at
+or above counts. Each directory with `.koa/extensions` ("Extensions, memory
+and MCP") has its own. koa does not ask at a start. A project with
+`.koa/extensions` or with resources of `.pi/` and without a decision is not
+trusted, unless the setting `defaultProjectTrust` says `always`, and its
+extensions, settings and MCP servers do not load. One warning says so and
+names `/trust`: a project can have a guard as an extension, which must not
+go away in silence. `/trust` asks for the outermost directory without a
+decision and stores the answer, which counts from the next `/reload`. Only
+the page of the root runs it, so no agent can trust a project for the user.
+A subagent of a trusted agent is trusted in each worktree of the same
+repository, unless the user decided against that directory. A parent that
+had nothing to trust gives no trust. The trust of its parent at each open
+counts ("Spawn, resume and peers").
 
 ### The directories
 
@@ -187,14 +196,15 @@ XDG variable, else the default in the home directory.
   directory, so secrets and packages are beside the user's files. A
   repository of dotfiles must leave out `auth.json` and `mcp-auth.json`.
 - `~/.local/state/koa`: the sessions, the subagents, the commands and
-  their logs, `mcp.log` and the ko skill.
+  their logs, `mcp.log` and koa's skills.
 - `~/.cache/koa`: the model catalog, the tool lists of the MCP servers
-  and the stubs that load the extensions. All of it can be deleted.
+  and the stubs that load pi extensions. All of it can be deleted.
 
-`~/.agents/skills` and the `.pi/` directory of a project stay the
-places that koa and pi share. The launcher's generation file
-(design-node-app.md, "Generations") is in the directory of the program's
-name.
+`~/.agents/skills` and the `.pi/` directory of a project stay the places
+that koa and pi share. A project's extensions for koa are in
+`.koa/extensions`, because pi would load each file of `.pi/extensions`. The
+launcher's generation file (design-node-app.md, "Generations") is in the
+directory of the program's name.
 
 **`PI_CODING_AGENT_DIR`.** The plugins, and pi's own code in them, find
 the directory through this variable, so `loadSdk` sets it to
@@ -463,7 +473,97 @@ then apply.
 
 ### Extensions, memory and MCP
 
-`koa/koa-extensions.ts` runs pi's extensions without an `AgentSession`.
+**An extension of koa** is a TypeScript file whose default export is
+`extension(create, { providers })` of `koa:extension`
+(`koa/extension/index.ts` has the types). `create(koa)` returns parts of
+pi-durable without a name: tools, sections, hooks, wraps and tasks. koa
+adds commands, `annotate` and `close`. `koa/koa-native.ts` finds and loads
+the files, and `koa/extension/host.ts` makes the parts of one agent. The
+skill `koa/skills/koa-extension/` is the guide for an author, and its
+examples are the only ones.
+
+- **Places:** `extensions/` of koa's configuration directory, the
+  packages of the settings that have `"koa": { "extensions": [...] }`, and
+  `.koa/extensions/` of a trusted project. In such a directory a file
+  `NAME.ts` or a `NAME/index.ts` counts, but no `*.test.ts` and no
+  `*.d.ts`.
+- **A project** has each `.koa/extensions/` from the directory of the agent
+  up to the first one with a `.git` entry, or only that of the agent when
+  there is none. All of them count and not only the nearest, because an
+  empty nested directory would hide the guard of the repository.
+- **A subagent also gets the project extensions of its parent,** wherever it
+  starts, so that a child in `/tmp` cannot write to the repository with
+  `git -C`. The trust of the parent covers them, and an open makes them again
+  from the parent that is open. The same file loads once for one agent.
+  `koa.parent` is the parent in the running tree and not the one of the
+  session file, because a root session can go on as a subagent. In
+  another worktree of the same repository the child's own copy counts,
+  unless koa refuses it. In another repository an equal tool name makes koa
+  refuse the child's one.
+- **These guards stop a mistake and are not a sandbox:** an agent can write
+  a file, make a `.git` entry or hide a command from a text pattern.
+- **One module, many instances.** Node imports a file once for each host,
+  so the variables of a module are shared by all agents and panes of the
+  host. koa calls `create` once for each agent that opens, root or
+  subagent, with its own `koa` object, and installs the result only in the
+  registry of that agent. So a hook or a tool never acts for another
+  agent.
+- **`create` runs before `Harness.open()`,** because durable needs the tools
+  and tasks to continue stored work. It can read the entries, the settings,
+  the credentials and the models. A write rejects until the session is open,
+  and a `create` that takes more than 10 s is refused.
+- **One copy of each package.** `koa/extension/hooks.ts` resolves
+  `koa:extension` and each import of `@earendil-works/*` from outside
+  koa's tree to koa's own copy, so an extension and koa have the same
+  `ToolTask`. Node removes the types and compiles nothing, and it refuses
+  TypeScript below `node_modules`, so a package ships JavaScript.
+- **Names.** Durable replaces a tool of an equal name without a word. So koa
+  refuses a whole extension that has a tool, command, section, task or
+  provider with a name that exists. koa and MCP keep a name first, then the
+  memory, the extensions of the parent, the project from the outermost
+  directory inwards and its packages, the packages of the user and the
+  user's directory, so an extension of the user cannot turn off a guard of a
+  project. The names of the tools that can come late (MCP, code mode, tool
+  search) are always taken. A provider is shared by the host, so its name
+  counts at the load.
+- **The order of the install** is another one: the extensions of a project
+  come last, so a guard sees the arguments that the `beforeTool` of a
+  package or of the user changed. It does not see a change by `wrapTool`,
+  which runs inside the call, or by a project file whose name sorts
+  later.
+- **A guard never fails in silence.** An extension that does not load gives
+  a warning, and one of a project an error in each agent. This includes a
+  file or directory in `.koa/extensions` that koa does not take as an
+  extension, and a part or a hook with an unknown name. A project extension
+  whose provider exists already loads without the provider. A `beforeTool`
+  that throws blocks the call. A new error of the load makes `/reload`
+  refuse the new host; an error of `create` does not, because koa calls it
+  only for an open agent.
+- **The close** aborts `koa.signal`, then gives `close` 3 s, in which it can
+  still store data, and then closes the harness. At a quit the closes of all
+  agents run at once, because the runtime ends the whole teardown after 5 s.
+  While koa moves to a new host, the result of a safe tool, a hook, a
+  section or a task of an extension is not stored, whether it fails because
+  of the abort or returns: the next host runs it again. The result of an
+  unsafe tool and its `afterTool` is stored.
+- **`koa.append` with text for the model** ends when the text is in the
+  queue, because its entry comes only at the next step of the run, and a
+  tool that waited for that would wait for itself. `koa.compact` rejects
+  during a run for the same reason.
+- **No isolation.** An error that an extension does not catch in a timer
+  ends the host.
+- `koa:extension/test` (`koa/extension/test.ts`) runs an extension with a
+  scripted model and storage in memory, with the same `host.ts` as koa.
+
+`koa/koa-skills.ts` writes the skills to the state directory at each
+start, with a `tsconfig.json` that has the paths of the running build. It
+writes one into the `extensions/` of the configuration directory only when
+that directory has none.
+
+**Pi extensions.** `koa/koa-extensions.ts` is the adapter that runs a pi
+extension without an `AgentSession`. koa loads only pi-claude-bridge and
+the `.pi/extensions` of a trusted project with it, and shows one line for
+each other one. The adapter goes away (`plans/koa-extensions.md`).
 pi's loader gives the tools, handlers, commands and providers of an
 extension. koa makes durable tools and hooks of them and sends pi's
 events. An extension that asks for something that koa does not have gets
@@ -508,13 +608,9 @@ turn it off.
   the memory; it needs `koa.memory: false`. The line is a notice of
   `Plugins` and not a problem, because a new problem makes a `/reload`
   refuse the new host.
-- It is an extension of another form. A package can name a file in
-  `"koa": { "extensions": [...] }` of its `package.json`. koa takes its
-  default export as `Memory` (`koa/koa-contract.ts`) and does not load
-  the pi extension of that package. koa passes durable's API to it as an
-  argument, because a package outside koa's tree cannot import durable.
-  A package of the settings with another name and such an entry replaces
-  koa's memory.
+- It still has a form of its own: koa takes the default export of its
+  `koa` entry as `Memory` (`koa/koa-contract.ts`), loads it with pi's
+  loader and passes durable's API to it as an argument.
 
 The memory
 reads its records with `ledger`, writes them with `append`, and gives a
@@ -4426,11 +4522,12 @@ the model's text, such as `pi-infer-questions`, does not see it. The
 contract is in
 [reply-annotations.md](reply-annotations.md#the-function).
 
-The ko skill is a text import of the bundle; koa writes it to
-`skills/ko/SKILL.md` in its state directory, because the
-prompt names the path and a session can continue in another process. It
-is discovered only where the agent's host tools can use it. A routed session does not advertise the host skill path.
-The skill adds guidance, not a new tool or server route.
+koa's skills are files beside the bundle; koa writes them to `skills/` in
+its state directory, because the prompt names the path and a session can
+continue in another process. An agent whose tools work in a runtime gets
+none of them, because it cannot read the host's files. The ko skill is
+offered only inside ko, and the koa-extension skill also outside it. A
+skill adds guidance, not a new tool or server route.
 
 ### Addressing and messages
 
@@ -4556,26 +4653,25 @@ A fresh child defaults to the caller's model and thinking level.
 An explicit model must be a model of a configured provider. A resumed
 or copied session defaults to its own stored model and thinking level.
 
-The host creates a child's view before it binds the extensions,
-so startup dialogs can be answered. It then stores the task as the
-child's first input, before the parent's document names the child. The
-id of the session and of the task come from the tool's task, so a
-`spawn_agent` that runs again after a crash finds the same child. The tree enforces its depth limit. A child
-in the same trusted git common directory can receive a one-directory
-trust grant from its spawner; other directories use pi's trust rules.
-The parent's own directory needs no git. For another one, a git that
-ends without an exit code, or does not end in 10 s, gives no answer: the
-spawn fails, and an open again leaves the subagent failed with "Start
-again". When git answers with an error other than "not a git
-repository", or is not on `PATH`, the child gets no grant. If it has no
-trust by pi's rules either, one warning names it and the reason, and
-says that the project's extensions do not load. Subagents that open
-together share one git for each directory.
-The grant is not stored: koa makes it again from the trust of the open
-parent at each open. A tree reads the trust of a directory once, so a
-withdrawn trust ends at the next start of the tree, for the subagents
-too. The grant is not a
-security boundary against the agent that chose the directory.
+The host creates a child's view before it binds the extensions, so startup
+dialogs can be answered. It then stores the task as the child's first input,
+before the parent's document names the child. The id of the session and of
+the task come from the tool's task, so a `spawn_agent` that runs again after
+a crash finds the same child. The tree enforces its depth limit. A child in
+the same trusted git common directory can receive a one-directory trust
+grant from its spawner; for other directories the rules of `resolveTrust`
+count ("Startup and the SDK boundary"). The parent's own directory needs no
+git. For another one, a git that ends without an exit code, or does not end
+in 10 s, gives no answer: the spawn fails, and an open again leaves the
+subagent failed with "Start again". When git answers with an error other
+than "not a git repository", or is not on `PATH`, the child gets no grant.
+If it has no trust by pi's rules either, one warning names it and the
+reason, and says that the project's extensions do not load. Subagents that
+open together share one git for each directory. The grant is not stored: koa
+makes it again from the trust of the open parent at each open. A tree reads
+the trust of a directory once, so a withdrawn trust ends at the next start
+of the tree, for the subagents too. The grant is not a security boundary
+against the agent that chose the directory.
 
 An idle session refuses a user input when no model can answer it. A
 spawn then gives the reason to its caller, and a fresh or forked child

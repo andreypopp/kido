@@ -4,12 +4,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { scheduler } from 'node:timers/promises';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { SqliteDatabase, SqliteExecutor } from '@earendil-works/chord/sqlite';
-import type { Message } from '@earendil-works/pi-ai';
 import type { EntryId, EntryRecord } from '@earendil-works/pi-durable';
+import { ABORTED, BASH, CUSTOM, decodeBash, envelope, isKoaType, isTime, messageTime, object, SESSION, USER } from './extension/entries.ts';
 import type { IndexChange, ItemRow, SessionFacts, SessionRow, TopicRow } from './koa-contract.ts';
 import { agentDetails, agentRef, noticeDetails, streamDetails } from './koa-delivery.ts';
 import { decodeSeenTimes, SEEN, type SeenEdit } from './koa-seen.ts';
-import { ABORTED, AGENT, BASH, CUSTOM, JOB, MESSAGE, POST_ANNOTATIONS, SESSION, TOPIC, USER, type BashExecution, type TopicEdit } from './koa-topics.ts';
+import { AGENT, JOB, MESSAGE, POST_ANNOTATIONS, TOPIC, type TopicEdit } from './koa-topics.ts';
 import { normalizeTopicName, parseTopicId, parseTopicName, type AgentRef, type TopicId } from './records.ts';
 import { filingRole, isInputForm, jobFailed, terminalStop } from './runs.ts';
 import { contentText, errorText, isRecord } from './text.ts';
@@ -25,19 +25,8 @@ type Fact =
   | { kind: 'reply-annotations'; value: { at: number; block: number; length: number; annotations: JsonValue[] } }
   | { kind: 'koa.import'; value: { source: string; session: string; agents: { name: string; session: string }[]; left: Record<string, number> } };
 
-export const object = (value: JsonValue | undefined): { [key: string]: JsonValue } | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined;
 const isCount = (value: JsonValue | undefined): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const isTime = (value: JsonValue | undefined): value is number => typeof value === 'number' && Number.isFinite(value);
-// Durable stamps the message of an input when it places it; `data.at` is the time when it was sent.
-export function messageTime({ kind, data }: EntryRecord, message: Message): number {
-  const at = kind === USER || kind === CUSTOM ? object(data)?.at : undefined;
-  return isTime(at) ? at : message.timestamp;
-}
-export function envelope(data: JsonValue | undefined): { at: number; value: JsonValue } | undefined {
-  const facts = object(data);
-  return facts && isTime(facts.at) && facts.value !== undefined ? { at: facts.at, value: facts.value } : undefined;
-}
-export function decodeFact(kind: string, data: JsonValue): Fact | undefined {
+function decodeFact(kind: string, data: JsonValue): Fact | undefined {
   const value = object(data);
   if (!value) return;
   const topic = parseTopicId(value.topic);
@@ -89,15 +78,6 @@ export function decodeFact(kind: string, data: JsonValue): Fact | undefined {
       }), left: Object.fromEntries(Object.entries(left).flatMap(([type, count]) => isCount(count) ? [[type, count]] : [])) } };
     }
   }
-}
-export const isKoaType = (customType: string): boolean => /^(?:ko-|kido-|koa\.|branch_summary$)/.test(customType);
-export function decodeBash(data: JsonValue | undefined): BashExecution | undefined {
-  const value = object(data);
-  if (!value || typeof value.command !== 'string' || typeof value.output !== 'string' || !isTime(value.timestamp)) return;
-  return { role: 'bashExecution', command: value.command, output: value.output, exitCode: typeof value.exitCode === 'number' ? value.exitCode : undefined,
-    cancelled: value.cancelled === true, truncated: value.truncated === true, timestamp: value.timestamp,
-    ...(typeof value.fullOutputPath === 'string' && { fullOutputPath: value.fullOutputPath }), ...(typeof value.fullOutputError === 'string' && { fullOutputError: value.fullOutputError }),
-    ...(value.excludeFromContext === true && { excludeFromContext: true }) };
 }
 
 function peerCall(name: string, args: Record<string, unknown>): { tool: 'spawn' | 'message'; to: AgentRef } | undefined {

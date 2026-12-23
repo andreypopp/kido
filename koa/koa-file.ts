@@ -1,4 +1,4 @@
-import { constants, openAsBlob } from 'node:fs';
+import { constants, openAsBlob, readFileSync } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { imageInfo } from './koa-image.ts';
@@ -6,6 +6,8 @@ import { ATTACHMENT_LIMITS } from './koa-records.ts';
 
 const fileTypes: Record<string, string> = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', mp4: 'video/mp4', mov: 'video/quicktime', mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', zip: 'application/zip', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
 export const fileType = (name: string): string => fileTypes[extname(name).slice(1).toLowerCase()] ?? 'application/octet-stream';
+
+export const read = (file: string): string | undefined => { try { return readFileSync(file, 'utf8'); } catch { return undefined; } };
 
 export class FileError extends Error {
   constructor(kind: 'too_large' | 'unreadable', cause?: unknown) {

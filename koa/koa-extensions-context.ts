@@ -2,10 +2,10 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { ContextUsage, ExtensionCommandContext, ExtensionContext, ExtensionEvent, ExtensionFactory, ExtensionRuntime, ExtensionToolContext, ExtensionUIContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { ConversationId } from '@earendil-works/pi-durable';
+import { isKoaType } from './extension/entries.ts';
 import type { Dialogs, Plugins, Problem, Session } from './koa-contract.ts';
 import { isThinkingLevel, type ThinkingLevel } from './koa-records.ts';
 import type { Sdk } from './koa-sdk.ts';
-import { isKoaType } from './koa-index.ts';
 import { EDGE } from './koa-topics.ts';
 import { errorText, isRecord, mintId } from './text.ts';
 

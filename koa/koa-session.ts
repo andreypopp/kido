@@ -1,22 +1,24 @@
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
+import { customDraft, messageDraft, sessionEntry, ABORTED, CUSTOM, SESSION, USER } from './extension/entries.ts';
 import { clearIn } from './koa-drafts.ts';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { calculateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { clampThinkingLevel, getSupportedThinkingLevels, type Message, type Model, type Api, type ImageContent } from '@earendil-works/pi-ai';
 import type { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { AgentDoc, type AgentState, AssistantEntry, CompactionTask, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryId, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask, type Tx } from '@earendil-works/pi-durable';
+import { AgentDoc, type AgentState, AssistantEntry, CompactionTask, createRegistry, defineDoc, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, type Conversation, type ConversationView, type Cursor, type EntryDraft, type EntryId, type EntryRecord, type Extension, type HookApi, type InboxItem, type LiveState, type Report, type TaskGraph, type TaskId, type ToolHookCall, ToolTask, type Tx, type PromptSection, type SubmissionId, type ToolRegistration, type Wrap } from '@earendil-works/pi-durable';
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import type { CloseReason, Dirs, Drain, Input, LoadContext, Memory, OpenSession, PluginMessage, Session, SessionEvent, Usage } from './koa-contract.ts';
 import { idleCompactionDue, loadContext } from './koa-context.ts';
+import { commandCatalog } from './koa-commands.ts';
 import { liveEvents, lostToCompaction, nothingToCompact, settledEvent } from './koa-live.ts';
+import { closeNative, createNative } from './koa-native.ts';
 import { loadSdk, type Sdk } from './koa-sdk.ts';
 import { isThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from './koa-records.ts';
-import { bashDraft, conversationOf, customDraft, inputEntry, messageDraft, sessionEntry } from './koa-store.ts';
+import { bashDraft, conversationOf, inputEntry } from './koa-store.ts';
 import { summaryModels } from './koa-summary.ts';
 import { agentTools, codemodeInstaller, fromPi, promptExtension, type Switched } from './koa-tools.ts';
 import { cacheWarming, type CacheWarmerClass } from './koa-warm.ts';
-import { ABORTED, CUSTOM, SESSION, USER } from './koa-topics.ts';
 import { contentText, errorText, isRecord, isString } from './text.ts';
 
 type Guidance = typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/auth-guidance.js');
@@ -207,18 +209,42 @@ function createGates(compacts: (task: number, cancelled?: number) => void) {
       },
     }),
     start() { started = true; starting.resolve(); check(); },
-    // A second run of a safe tool passes no hook.
-    watch: (extension: Extension): Extension => !extension.tools ? extension : { ...extension, tools: extension.tools.map(tool => ({
-      ...tool, async execute(args, api, context) {
+    // A second run of a safe tool passes no hook. native: an extension of koa can also return a part of its result because koa.signal aborted.
+    watch(extension: Extension, native = false): Extension {
+      const watchTool = (tool: ToolRegistration): ToolRegistration => ({ ...tool, async execute(args, api, context) {
         tools.set(api.taskId, { name: tool.name, safe: tool.replay === 'safe' });
         if (context.abortSignal) signals.set(api.taskId, context.abortSignal);
         await begun(context.abortSignal);
         if (tool.replay !== 'safe') return tool.execute(args, api, context);
         // A failure can come from the host that closes for a move. The next host runs the call again, so it must not settle here.
         const moving = () => wait(context.abortSignal, () => moved || drains.size > 0, () => opened.promise);
-        try { return await tool.execute(args, api, context); } catch (error) { await moving(); throw error; }
-      },
-    })) },
+        let result: Awaited<ReturnType<typeof tool.execute>>;
+        try { result = await tool.execute(args, api, context); } catch (error) { await moving(); throw error; }
+        if (native) await wait(context.abortSignal, () => moved, () => opened.promise);
+        return result;
+      } });
+      // The same for the rest of an extension, whose last argument is the context.
+      const held = <A extends unknown[], R>(run: (...args: A) => R | Promise<R>, stays?: (args: A) => boolean) => async (...args: A): Promise<R> => {
+        const moving = async () => {
+          const at = args.at(-1), signal = isRecord(at) ? at.abortSignal : undefined;
+          if (signal instanceof AbortSignal && !stays?.(args)) await wait(signal, () => moved, () => opened.promise);
+        };
+        let result: R;
+        try { result = await run(...args); } catch (error) { await moving(); throw error; }
+        if (native) await moving();
+        return result;
+      };
+      // The next host does not run an unsafe tool again, so its result must not wait.
+      const ranUnsafe = (args: unknown[]): boolean => { const api = args.at(-2); return isRecord(api) && typeof api.taskId === 'number' && tools.get(api.taskId)?.safe === false; };
+      const each = (handlers: object): Record<string, unknown> => Object.fromEntries(Object.entries(handlers).map(([name, run]: [string, unknown]) => [name, typeof run === 'function' ? held((...args) => Reflect.apply(run, handlers, args), name === 'afterTool' ? ranUnsafe : undefined) : run]));
+      const watchSection = (section: PromptSection): PromptSection => ({ ...section, render: held((...args) => section.render(...args)) });
+      const { tools: own, sections, hooks, wraps, tasks } = extension;
+      return {
+        ...extension, ...(own && { tools: own.map(watchTool) }), ...(sections && { sections: sections.map(watchSection) }), ...(hooks && { hooks: hooks.map(({ task, handlers }) => ({ task, handlers: each(handlers) })) }),
+        ...(wraps && { wraps: wraps.map((one): Wrap => one.kind === 'tool' ? { ...one, wrap: (tool: ToolRegistration) => watchTool(one.wrap(tool)) } : { ...one, wrap: (section: PromptSection) => watchSection(one.wrap(section)) }) }),
+        ...(tasks && { tasks: tasks.map(({ definition }) => ({ definition: { ...definition, phases: each(definition.phases) } })) }),
+      };
+    },
     show(next: TaskGraph) {
       graph = next;
       for (const { id, kind, owner, abortRequested } of Object.values(graph.tasks)) if (kind === CompactionTask.definition.name && abortRequested) compacts(id, owner);
@@ -297,16 +323,29 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     void work.then(done, failed).finally(() => waits.delete(failed));
   });
 
-  let session: Session;
+  let session: Session, native: Awaited<ReturnType<typeof createNative>> = [];
   let bound: ReturnType<typeof plugins.bind> | undefined, warm: ReturnType<typeof cacheWarming> | undefined;
   const detach: (() => void)[] = [];
   let memory: Awaited<ReturnType<Memory>> | undefined, open: { harness: Harness; root?: Conversation; settle?(): Promise<void> } | undefined, failure: { error: unknown } | undefined;
+  let closed: Promise<void> | undefined;
+  const closes = () => closed ??= closeNative(native, { ui });
   const shut = async (reason: CloseReason, aborts: boolean) => {
     const failures: unknown[] = [];
     gates.close(aborts);
     if (aborts) stopped = true;
+    if (!aborts) void closes();
     for (const step of [
-      async () => { if (aborts && !failure && open?.root) { await open.root.abort(context, { background: true }); await open.settle?.(); } },
+      async () => {
+        if (!aborts || failure || !open?.root) return;
+        const aborted = open.root.abort(context, { background: true });
+        aborted.catch(() => {});
+        // The abort is stored with this commit, so what fails because of koa.signal stores nothing.
+        await open.harness.commit(async () => {}, context);
+        void closes();
+        await aborted;
+        await open.settle?.();
+      },
+      () => closes(),
       async () => { await memory?.shutdown(); },
       async () => { await warm?.close(); },
       async () => { await (open ? open.harness : store.storage).close(context); },
@@ -324,7 +363,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
   }
 
   async function start(): Promise<Session> {
-    const sdk = await loadSdk(), settings = sdk.settings({ dirs, cwd: facts.cwd, trusted }), plugin = plugins.bind({ id: facts.id, cwd: facts.cwd, ...(facts.parent ? { parent: facts.parent } : {}), ui, session: () => session, ...(plan.host ? { host: plan.host } : {}) });
+    const sdk = await loadSdk(), settings = sdk.settings({ dirs, cwd: facts.cwd, trusted }), plugin = plugins.bind({ id: facts.id, cwd: facts.cwd, ...(plan.parent ? { parent: plan.parent } : {}), ui, session: () => session, ...(plan.host ? { host: plan.host } : {}) });
     bound = plugin;
     // The model of the session and the Harness go by this view; the user's lists and the cache go by the plain runtime.
     const view = plugin.models;
@@ -348,6 +387,20 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       return undefined;
     } })] });
     for (const extension of [cutAnswers(message => ui.notify(message, 'warning')), gates.extension, followUps, prompt.extension, ...tools, ...plan.extensions, ...installed.flatMap(source => source.extensions), ...memory?.extensions ?? []]) install(gates.watch(extension));
+    let opened: ReturnType<Parameters<typeof createNative>[1]['session']>;
+    native = await createNative(plugins.native, {
+      id: facts.id, parent: plan.parent, cwd: facts.cwd, ui, models: view, model: () => opened && session.model, working: () => opened !== undefined && session.working, session: () => opened,
+      settings: key => { const all: unknown = settings.getGlobalSettings(), block = isRecord(all) ? all[key] : undefined; return block === undefined ? undefined : json(block); },
+      async entries(query) {
+        switch (query.type) {
+          case 'stored': return (await Promise.all([store.custom(), store.ledger()])).flat().sort((a, b) => Number(a.id) - Number(b.id));
+          case 'after': return store.since(query.entry);
+          case 'ids': return store.entries(query.ids);
+        }
+      },
+    }, { registry: registry.snapshot(), commands: [...commandCatalog(sdk.slashCommands).catalog, ...plugin.commands, ...memory?.commands ?? []].map(({ name }) => name).concat('mcp') });
+    // The guards of a project see the arguments that the others changed.
+    for (const guards of [false, true]) for (const { extension } of native.filter(one => one.guards === guards)) install(gates.watch(extension, true));
     const offerScripts = () => offer(installed.some(({ codemode }) => codemode));
     offerScripts();
     detach.push(...installed.map(source => source.onExtension(extension => { install(gates.watch(extension)); offerScripts(); })));
@@ -600,8 +653,18 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     // Only text for the model must wait for the next step of a run; durable's write also starts the scheduler.
     const write = (draft: EntryDraft, requestId?: string) => untilClosed(place(draft, requestId));
     const place = async (draft: EntryDraft, requestId: string | undefined) => {
+      const queued = await queue(draft, requestId);
+      if ('entry' in queued) return queued.entry;
+      const written = await harness.submission(queued.id, context);
+      if (!written) throw Error(`The entry ${draft.kind} is lost`);
+      const { entry, status } = await written.wait(context);
+      if (entry === undefined) throw Error(`The entry ${draft.kind} is ${status}`);
+      await settled();
+      return entry;
+    };
+    const queue = async (draft: EntryDraft, requestId?: string): Promise<{ entry: number } | { id: SubmissionId }> => {
       const [added] = requestId !== undefined || draft.model && (resumed || doc.live().run) ? [] : await add([draft]);
-      if (added !== undefined) return added;
+      if (added !== undefined) return { entry: added };
       const submission = { type: 'write' as const, entry: draft, ...(requestId === undefined ? {} : { requestId }) };
       // The next step of a run comes only after resume(), and that can wait for this write.
       let past = false;
@@ -630,12 +693,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       for (; id === undefined; id = await admit()) {
         if (halted) { await halted; past = true; } else await pump();
       }
-      const written = await harness.submission(id, context);
-      if (!written) throw Error(`The entry ${draft.kind} is lost`);
-      const { entry, status } = await written.wait(context);
-      if (entry === undefined) throw Error(`The entry ${draft.kind} is ${status}`);
-      await settled();
-      return entry;
+      return { id };
     };
     const readContext = async () => {
       const { head, entries, contributions, messages } = await root.context(context);
@@ -780,11 +838,16 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
 
     // Messages with images keep their order.
     let fitting: Promise<unknown> = Promise.resolve();
+    const textDraft = (customType: string, data: JsonValue, content: PluginMessage['content'], display = true): Promise<EntryDraft> => {
+      const at = Date.now(), fitted = fitting.then(() => fitContent(content));
+      fitting = fitted.catch(() => {});
+      return fitted.then(content => messageDraft({ customType, content, display, ...(data === null ? {} : { details: data }) }, at));
+    };
     // A run that goes on, also after an open and before resume().
     const running = () => ending || withheld || goesOn() || doc.live().run !== undefined;
 
     session = {
-      store, harness, models, commands: [...plugin.commands, ...memory?.commands ?? []],
+      store, harness, models, commands: [...plugin.commands, ...memory?.commands ?? [], ...native.flatMap(({ commands }) => commands)],
       get prompts() { return files.templates; },
       get skills() { return files.skills; },
       get running() { return running(); },
@@ -807,9 +870,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       append(customType, data, content, display = true) {
         if (content === undefined) return write(customDraft(customType, data, Date.now()));
         if (halted) return Promise.reject(Error(CLOSED));
-        const at = Date.now(), fitted = fitting.then(() => fitContent(content));
-        fitting = fitted.catch(() => {});
-        return untilClosed(fitted.then(content => place(messageDraft({ customType, content, display, ...(data === null ? {} : { details: data }) }, at), undefined)));
+        return untilClosed(textDraft(customType, data, content, display).then(draft => place(draft, undefined)));
       },
       recordCommand: ({ id, topic, sendId, ...message }) => write(bashDraft(message, { ...(topic === undefined ? {} : { topic }), ...(sendId === undefined ? {} : { sendId }) }), `bang:${id}`),
       async withdraw(ids) {
@@ -918,6 +979,10 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         harness.resume();
         void pump().catch(error => { if (!failure && !closing) ui.notify(errorText(error), 'error'); });
       },
+      annotate(markdown) {
+        const answers = [plugin.annotate(markdown), ...native.map(({ annotate }) => annotate?.(markdown))].flatMap(answer => answer ?? []);
+        return answers.length ? Promise.all(answers.map(answer => answer.catch((error): unknown[] => { process.stderr.write(`koa: ${errorText(error)}\n`); return []; }))).then(found => found.flat()) : undefined;
+      },
       drain: gates.drain,
       async halt() {
         if (halted || closing) return;
@@ -928,8 +993,17 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         halted.catch(error => { if (!closing) ui.notify(errorText(error), 'error'); });
         // Durable stores commits in their order, so the abort is stored with this one. The next open starts only an input that is held.
         await harness.commit(async tx => { hold((await tx.doc(InboxDoc, root.id)).items, pause, () => true); }, context);
+        // koa's own end has a limit, so the extensions of all agents close at once.
+        void closes();
       },
       close: reason => closing ??= shut(reason, ABORTS[reason]),
+    };
+
+    opened = {
+      commit: change => untilClosed(harness.commit(tx => change(tx, root.id), context)),
+      append: (type, data) => session.append(type, data),
+      queue: (type, data, text) => halted ? Promise.reject(Error(CLOSED)) : untilClosed(textDraft(type, data, text).then(async draft => { await queue(draft); })),
+      compact: instructions => untilClosed(session.compact(instructions)), usage: () => session.usage(),
     };
 
     // provider: of a login, after the open.

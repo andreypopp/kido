@@ -250,7 +250,7 @@ async function checkout(t: TestContext) {
   await mkdir(source);
   const modules = (await readdir(import.meta.dirname, { withFileTypes: true }))
     .filter(entry => entry.isFile() && /\.ts$/.test(entry.name) && !/(?:\.test|-fixture)\.ts$/.test(entry.name));
-  await Promise.all([...modules.map(entry => entry.name), 'package.json', 'tsconfig.json', 'koa-shell.sh', 'openapi.json', 'page', 'skills']
+  await Promise.all([...modules.map(entry => entry.name), 'package.json', 'tsconfig.json', 'koa-shell.sh', 'openapi.json', 'page', 'extension', 'skills']
     .map(name => cp(join(import.meta.dirname, name), join(source, name), { recursive: true })));
   await symlink(web, join(dir, 'webview'));
   await symlink(join(import.meta.dirname, 'node_modules'), join(source, 'node_modules'));
@@ -381,7 +381,7 @@ test('/reload checks the plugins of the directory of the session that the user r
   let plugins = '';
   const app = await realFixture(t, {
     replies: [], program: join(dir, 'server.js'), env: onPath(dir),
-    extensions: { 'trust.ts': `export default pi => { pi.on('project_trust', () => ({ trusted: 'yes' })); };\n` },
+    settings: { defaultProjectTrust: 'always' },
     setup: async ({ dir, sessions }) => {
       const other = join(dir, 'other');
       plugins = join(other, '.pi/extensions');

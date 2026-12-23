@@ -22,7 +22,7 @@ def lexical(text):
         return re.sub(r'[^\n]', ' ', token)
     return re.sub(pattern, mask, text), comments
 
-ts_sources = glob.glob('webview/ui/*.tsx') + glob.glob('webview/*.ts') + glob.glob('koa/*.ts') + glob.glob('koa/page/*.ts') + glob.glob('koa/page/transcript/*.ts') + glob.glob('koa/visual/*.ts') + glob.glob('kodiff/*.ts') + glob.glob('kodiff/page/*.ts') + glob.glob('kodiff/page/*.tsx') + glob.glob('kodiff/scripts/*.ts') + glob.glob('kodiff/scripts/*.mjs') + glob.glob('kodiff/visual/*.ts')
+ts_sources = glob.glob('webview/ui/*.tsx') + glob.glob('webview/*.ts') + glob.glob('koa/*.ts') + glob.glob('koa/extension/*.ts') + glob.glob('koa/skills/koa-extension/examples/*.ts') + glob.glob('.koa/extensions/*.ts') + glob.glob('koa/page/*.ts') + glob.glob('koa/page/transcript/*.ts') + glob.glob('koa/visual/*.ts') + glob.glob('kodiff/*.ts') + glob.glob('kodiff/page/*.ts') + glob.glob('kodiff/page/*.tsx') + glob.glob('kodiff/scripts/*.ts') + glob.glob('kodiff/scripts/*.mjs') + glob.glob('kodiff/visual/*.ts')
 for directory, children, files in os.walk('webview/app'):
     children[:] = [name for name in children if name not in {'node_modules', 'build'}]
     ts_sources.extend(os.path.join(directory, name) for name in files if name.endswith('.ts'))

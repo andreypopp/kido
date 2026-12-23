@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { SimpleStreamOptions } from '@earendil-works/pi-ai';
 import type { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
 import { recordUsage, type ConversationView, type Harness, type LiveState } from '@earendil-works/pi-durable';
-import { sessionEntry } from './koa-store.ts';
+import { sessionEntry } from './extension/entries.ts';
 import type { StoredEntry } from './koa-contract.ts';
 import { isRecord } from './text.ts';
 

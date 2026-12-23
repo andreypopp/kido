@@ -6,18 +6,15 @@ import { scheduler } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { copyJson, type JsonValue } from '@earendil-works/chord/json';
+import { copyJson } from '@earendil-works/chord/json';
 import type { SqliteDatabase } from '@earendil-works/chord/sqlite';
-import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { defineDoc, type Conversation, type ConversationId, type EntryDraft, type InputEntry } from '@earendil-works/pi-durable';
 import { CURRENT_SQLITE_SCHEMA_VERSION, SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite';
 import { openNodeSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/node';
-import type { Input, ListSessions, OpenStore, Problem, Session, SessionRow, StoredEntry, ToSessionEntry } from './koa-contract.ts';
-import { decodeBash, decodeFact, diskError, envelope, hasSession, indexDatabase, messageTime, object, readSession } from './koa-index.ts';
-import { ABORTED, BASH, CUSTOM, SESSION, USER, type BashExecution } from './koa-topics.ts';
-import { contentText, errorText, isRecord } from './text.ts';
-
-export const customDraft = (customType: string, data: JsonValue, at: number): EntryDraft => ({ kind: customType, data: { at, value: data } });
+import { BASH, CUSTOM, object, sessionEntry, USER, type BashExecution } from './extension/entries.ts';
+import type { Input, ListSessions, OpenStore, Problem, Session, SessionRow } from './koa-contract.ts';
+import { diskError, hasSession, indexDatabase, readSession } from './koa-index.ts';
+import { errorText, isRecord } from './text.ts';
 
 // pi's bashExecutionToText, which pi does not export.
 function bashText(message: BashExecution): string {
@@ -32,72 +29,12 @@ export const bashDraft = (message: BashExecution, owner: { topic?: string; sendI
   kind: BASH, data: copyJson({ ...message, ...owner }, { omitUndefinedProperties: true }),
   ...(!message.excludeFromContext && { model: [{ role: 'user', content: [{ type: 'text', text: bashText(message) }], timestamp: message.timestamp }] }),
 });
-export const messageDraft = ({ content, ...data }: { customType: string; content: string | (TextContent | ImageContent)[]; display: boolean; details?: JsonValue }, at: number): EntryDraft => ({
-  kind: CUSTOM, data: copyJson({ at, ...data }, { omitUndefinedProperties: true }), model: [{ role: 'user', content: typeof content === 'string' ? [{ type: 'text', text: content }] : content, timestamp: at }],
-});
 export function inputEntry(input: Input, modelText: string, at: number): InputEntry {
   const common = { at, id: input.id, topic: input.topic, line: input.line, sendId: input.sendId };
   return input.type === 'user'
     ? { kind: USER, data: copyJson({ ...common, text: input.text === modelText ? undefined : input.text, attachments: input.attachments }, { omitUndefinedProperties: true }) }
     : { kind: CUSTOM, data: copyJson({ ...common, customType: input.customType, display: input.display, details: input.details }, { omitUndefinedProperties: true }) };
 }
-
-export const COMPACTION_WRAPPER = ['The conversation history before this point was compacted into the following summary:\n\n<summary>\n', '\n</summary>'] as const;
-export const BRANCH_WRAPPER = ['The following is a summary of a branch that this conversation came back from:\n\n<summary>\n', '</summary>'] as const;
-const unwrapped = (text: string, [start, end]: typeof COMPACTION_WRAPPER | typeof BRANCH_WRAPPER) => text.startsWith(start) && text.endsWith(end) ? text.slice(start.length, -end.length) : text;
-const inputOf = (facts: { [key: string]: JsonValue } | undefined): Pick<StoredEntry, 'input'> => facts ? { input: {
-  ...(typeof facts.topic === 'string' && { topic: facts.topic }), ...(typeof facts.sendId === 'string' && { sendId: facts.sendId }),
-  ...(typeof facts.text === 'string' && { text: facts.text }), ...(facts.attachments !== undefined && { attachments: facts.attachments }) } } : {};
-export const sessionEntry: ToSessionEntry = entry => {
-  const { kind, data } = entry, message = entry.model?.[0], custom = envelope(data);
-  const base = (at: number) => ({ id: String(entry.id), parentId: null, timestamp: new Date(Math.abs(at) <= 8.64e15 ? at : 0).toISOString() });
-  switch (kind) {
-    case USER: {
-      if (!message) break;
-      const timestamp = messageTime(entry, message);
-      return { ...base(timestamp), type: 'message', message: { ...message, timestamp }, ...inputOf(object(data)) };
-    }
-    case 'pi.user': case 'pi.assistant': case 'pi.system':
-      if (message) return { ...base(message.timestamp), type: 'message', message };
-      break;
-    case 'pi.tool-result': {
-      if (message?.role !== 'toolResult') break;
-      const diagnostics = object(data)?.diagnostics, last = message.content.at(-1);
-      if (!Array.isArray(diagnostics) || !diagnostics.length || last?.type !== 'text' || !last.text.startsWith('<harness>\n') || !last.text.endsWith('\n</harness>')) return { ...base(message.timestamp), type: 'message', message };
-      return { ...base(message.timestamp), type: 'message', message: { ...message, content: [...message.content.slice(0, -1), ...diagnostics.flatMap(diagnostic => {
-        const text = object(diagnostic)?.message;
-        return typeof text === 'string' ? [{ type: 'text' as const, text }] : [];
-      })] } };
-    }
-    case ABORTED: {
-      const at = object(data)?.at;
-      if (typeof at === 'number') return { ...base(at), type: 'message', message: { role: 'assistant', content: [], api: '', provider: '', model: '', stopReason: 'aborted', timestamp: at,
-        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } };
-      break;
-    }
-    case BASH: {
-      const bash = decodeBash(data);
-      if (bash) return { ...base(bash.timestamp), type: 'message', message: bash };
-      break;
-    }
-    case CUSTOM: {
-      const facts = object(data);
-      if (message?.role === 'user' && facts?.customType === 'branch_summary') return { ...base(messageTime(entry, message)), type: 'branch_summary', fromId: 'root', summary: unwrapped(contentText(message.content), BRANCH_WRAPPER) };
-      if (message?.role === 'user' && typeof facts?.customType === 'string') return { ...base(messageTime(entry, message)), type: 'custom_message', customType: facts.customType,
-        content: typeof message.content === 'string' ? message.content : [...message.content], display: facts.display === true, ...(facts.details !== undefined && { details: facts.details }), ...inputOf(facts) };
-      break;
-    }
-    case 'pi.compaction': {
-      if (message?.role !== 'user') break;
-      return { ...base(message.timestamp), type: 'compaction', summary: unwrapped(contentText(message.content), COMPACTION_WRAPPER), firstKeptEntryId: String(entry.head ?? entry.id), tokensBefore: 0 };
-    }
-    case SESSION: {
-      const fact = custom && decodeFact(kind, custom.value);
-      if (custom && fact?.kind === SESSION) return { ...base(custom.at), type: 'session_info', ...(fact.value.name !== null && { name: fact.value.name }) };
-    }
-  }
-  return { ...base(custom?.at ?? 0), type: 'custom', customType: kind, data: custom ? custom.value : data };
-};
 
 export const Self = defineDoc<{ conversation: number }>({ kind: 'koa.self', version: 1, scope: 'session', initial: () => ({ conversation: 0 }), checkpointWhen: () => true });
 

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, join } from 'node:path';
+import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, join, relative } from 'node:path';
 import { createRequire } from 'node:module';
 import timers from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -11,39 +11,29 @@ import { createRuns } from './koa-bridge.ts';
 import type { Bound, CloseReason, Dirs, LoadPlugins, Memory, Plugins, Problem, Session } from './koa-contract.ts';
 import { createActions, createCommands } from './koa-extensions-commands.ts';
 import { createCompaction } from './koa-extensions-compaction.ts';
-import { createContexts, createHistory, createLink, createNotices, guarded, json, type AgentPlan, type Contexts, type Link, type Notices, type PiExtension, type Plugin, type Source } from './koa-extensions-context.ts';
+import { createContexts, createHistory, createLink, createNotices, guarded, json, type AgentPlan, type Contexts, type Link, type Notices, type Plugin, type Source } from './koa-extensions-context.ts';
 import { cancelled, createAnswers, createSessionEvents, refusedEvents } from './koa-extensions-events.ts';
 import { createPrompt, createRequests } from './koa-extensions-requests.ts';
 import { createTools, type StartServers, type Tools } from './koa-extensions-tools.ts';
+import { BRIDGE, koaEntries, loadNative, manifest, MEMORY, nativePlaces } from './koa-native.ts';
 import { registerRouter, routerKey } from './koa-requests.ts';
 import { koaSettings, loadSdk, piCommand, programName, shellCommand, type Sdk } from './koa-sdk.ts';
-import { errorText, isRecord, mintId } from './text.ts';
+import { errorText, mintId } from './text.ts';
 
 const SHUTDOWN_MS = 5000, SCOPE_MS = 15_000;
 const SHUTDOWN: Record<Exclude<CloseReason, 'switch'>, 'quit' | 'reload'> = { stop: 'quit', quit: 'quit', reload: 'reload', lost: 'reload' };
-const OWN = new Set(['pi-idle-compact', 'pi-minimalist']);
-const QUESTIONS = '@andreypopp/pi-infer-questions', MEMORY = 'pi-observational-memory';
 
 const runs = createRuns();
 const sources = new Map<string, Promise<Source | Problem>>();
 const imports = new Map<string, Promise<unknown>>();
 const streaming = new Set<string>();
 
-function manifest(directory: string): Record<string, unknown> | undefined {
-  const file = join(directory, 'package.json');
-  const parsed: unknown = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined;
-  return isRecord(parsed) ? parsed : undefined;
-}
-
-// The entries of a package for koa, or undefined.
-function koaEntries(directory: string): string[] | undefined {
-  const koa = manifest(directory)?.koa;
-  return isRecord(koa) && Array.isArray(koa.extensions) ? koa.extensions.map(entry => join(directory, String(entry))) : undefined;
-}
+// koa/koa-native.ts tells of a broken package.json.
+const readable = (directory: string): ReturnType<typeof manifest> => { try { return manifest(directory); } catch { return undefined; } };
 
 function packageOf(path: string): { name: string; version: string } | undefined {
   for (let directory = dirname(path); directory !== dirname(directory); directory = dirname(directory)) {
-    const found = manifest(directory);
+    const found = readable(directory);
     if (found) return found.pi && typeof found.name === 'string' ? { name: found.name, version: String(found.version) } : undefined;
   }
 }
@@ -99,8 +89,8 @@ async function providerActions(sdk: Sdk, providers: Set<string>): Promise<Pick<E
   };
 }
 
-async function loadSource(sdk: Sdk, path: string, { dirs, cwd }: Pick<Parameters<LoadPlugins>[0], 'dirs' | 'cwd'>, builtIn?: ExtensionFactory): Promise<Source | Problem> {
-  const name = nameOf(path), bus = sdk.pi.createEventBus(), channels = new Set<string>(), providers = new Set<string>(), virtual = new Set<string>();
+async function loadSource(sdk: Sdk, path: string, { dirs, cwd }: Pick<Parameters<LoadPlugins>[0], 'dirs' | 'cwd'>): Promise<Source | Problem> {
+  const name = nameOf(path), bus = sdk.pi.createEventBus(), providers = new Set<string>(), virtual = new Set<string>();
   const runtime = sdk.loader.createExtensionRuntime(), models = await sdk.modelRuntime();
   try {
     Object.assign(runtime, await providerActions(sdk, providers), {
@@ -109,16 +99,11 @@ async function loadSource(sdk: Sdk, path: string, { dirs, cwd }: Pick<Parameters
       registerVirtualModel(definition) { registerRouter(models, definition); virtual.add(routerKey(definition.provider, definition.id)); },
       unregisterVirtualModel(provider, id) { models.unregisterVirtualModel(provider, id); virtual.delete(routerKey(provider, id)); },
     } satisfies Partial<ExtensionRuntime>);
-    const factory = builtIn ?? await importDefault(sdk, path, dirs);
+    const factory = await importDefault(sdk, path, dirs);
     if (!isFunction<ExtensionFactory>(factory)) throw new Error('The file has no default export that is a function.');
-    const template = await sdk.loader.loadExtensionFromFactory(factory, cwd, {
-      emit: bus.emit,
-      on(channel, handler) { channels.add(channel); return bus.on(channel, handler); },
-    }, runtime, path);
+    const template = await sdk.loader.loadExtensionFromFactory(factory, cwd, bus, runtime, path);
     const problems = refusedEvents(name, template).map(message => ({ path, message }));
     if (template.shortcuts.size) problems.push({ path, message: `${name} registers a keyboard shortcut, which koa does not support.` });
-    const found = packageOf(path);
-    if (found?.name === QUESTIONS && !channels.has('annotate-markdown')) problems.push({ path, message: `pi-infer-questions ${found.version} does not find questions in posts. Version 0.1.8 or newer does.` });
     return { name, path, factory, template, runtime, problems, providers, virtual };
   } catch (error) { return { path, message: `${name}: ${errorText(error)}` }; }
 }
@@ -127,67 +112,67 @@ async function loadSource(sdk: Sdk, path: string, { dirs, cwd }: Pick<Parameters
 const toInstall = (dirs: Dirs, { source, scope }: { source: string; scope: 'user' | 'project' }): string =>
   /^(?:npm|git|https?|ssh):/.test(source) ? ` To install it: ${scope === 'project' ? piCommand(dirs, 'install', '-l', source) : shellCommand(programName, 'install', source)}` : '';
 
+const guarding = (found: { scope: string } | undefined): Pick<Problem, 'guards'> => found?.scope === 'project' ? { guards: true } : {};
+
 // For a source that is not installed, so it has no package.json that gives the name.
 const namesMemory = (source: string): boolean => /^npm:pi-observational-memory(@|$)|^(git|https?|ssh):.*[/:]pi-observational-memory(\.git)?\/?([@#]|$)/.test(source);
 const skipped = (what: string): string => `The memory is a part of koa, so koa does not load ${what}.`;
 const skippedPackage = ({ source, scope }: { source: string; scope: string }): string => scope === 'project' ? skipped(`${source} of the settings of this project`)
   : `${skipped(`${source} of your settings`)} To remove it: ${shellCommand(programName, 'remove', source)}`;
 
-async function loadSources(sdk: Sdk, plan: Parameters<LoadPlugins>[0]): Promise<{ loaded: Source[]; durable: string[]; problems: Problem[]; notices: string[] }> {
-  const { dirs, cwd } = plan, settings = sdk.settings(plan), problems: Problem[] = [], paths: string[] = [], durable = new Set<string>(), notices = new Set<string>();
-  const manager = new sdk.pi.DefaultPackageManager({ cwd, agentDir: dirs.config, settingsManager: settings, builtinExtensions: ['llama.cpp'] });
-  // The other built-in extensions of pi are in durable or in koa-mcp.ts.
-  const llama: unknown = sdk.builtInExtensions.find(({ name }) => name === 'llama.cpp');
+// For pi: only pi-claude-bridge and the extensions of the project load. The user hears once of each other one.
+async function loadSources(sdk: Sdk, plan: Parameters<LoadPlugins>[0], manager: InstanceType<Sdk['pi']['DefaultPackageManager']>): Promise<{ loaded: Source[]; problems: Problem[]; notices: string[] }> {
+  const { dirs } = plan, problems: Problem[] = [], paths: string[] = [], notices = new Set<string>();
   // pi does not ask about a local path, or about any package with PI_OFFLINE.
   const configured = manager.listConfiguredPackages(), absent = configured.filter(({ installedPath }) => !installedPath);
-  for (const found of absent) if (namesMemory(found.source)) notices.add(skippedPackage(found)); else problems.push({ path: found.source, message: `The package ${found.source} that the settings name is not installed. koa does not load it.${toInstall(dirs, found)}` });
+  for (const found of absent) if (namesMemory(found.source)) notices.add(skippedPackage(found)); else problems.push({ path: found.source, message: `The package ${found.source} that the settings name is not installed. koa does not load it.${toInstall(dirs, found)}`, ...guarding(found) });
   const { extensions } = await manager.resolve(async source => {
     const found = configured.find(one => one.source === source);
     if (found && namesMemory(source)) notices.add(skippedPackage(found));
-    else if (!absent.some(one => one.source === source)) problems.push({ path: source, message: `The version of ${source} that the settings name is not installed. koa does not load it.${found ? toInstall(dirs, found) : ''}` });
+    else if (!absent.some(one => one.source === source)) problems.push({ path: source, message: `The version of ${source} that the settings name is not installed. koa does not load it.${found ? toInstall(dirs, found) : ''}`, ...guarding(found) });
     return 'skip';
   });
   // With PI_OFFLINE, pi loads another version than the one that the settings name, and does not say so.
   if (sdk.offline()) for (const found of configured) {
-    const { source, installedPath } = found, wanted = /^npm:@?[^@]+@(\d[\w.+-]*)$/.exec(source)?.[1], version = installedPath && manifest(installedPath)?.version;
+    const { source, installedPath } = found, wanted = /^npm:@?[^@]+@(\d[\w.+-]*)$/.exec(source)?.[1], version = installedPath && readable(installedPath)?.version;
     if (!wanted || !version || version === wanted) continue;
-    if (namesMemory(source)) notices.add(skippedPackage(found)); else problems.push({ path: source, message: `The settings name ${source}, but version ${version} is installed. koa loads that version, because PI_OFFLINE is set.${toInstall(dirs, found)}` });
+    if (namesMemory(source)) notices.add(skippedPackage(found)); else problems.push({ path: source, message: `The settings name ${source}, but version ${version} is installed. koa loads that version, because PI_OFFLINE is set.${toInstall(dirs, found)}`, ...guarding(found) });
   }
-  for (const { path, enabled, metadata } of extensions) {
-    const name = nameOf(path), { packageRoot } = metadata, entries = packageRoot ? koaEntries(packageRoot) : undefined;
-    if (!enabled || OWN.has(name)) continue;
-    if ((packageRoot ? manifest(packageRoot)?.name : name) === MEMORY) notices.add(metadata.origin === 'package' ? skippedPackage(metadata) : skipped(path));
-    else if (entries) for (const entry of entries) durable.add(entry);
-    else paths.push(path);
+  for (const { path, enabled, metadata: { origin, scope, source, packageRoot } } of extensions) {
+    const own = packageRoot ? readable(packageRoot) : undefined, name = packageRoot ? own?.name : nameOf(path);
+    if (!enabled || packageRoot && !own) continue;
+    if (name === MEMORY) notices.add(origin === 'package' ? skippedPackage({ source, scope }) : skipped(path));
+    else if (name === BRIDGE || origin === 'top-level' && scope === 'project') paths.push(path);
+    else if (packageRoot && !koaEntries(packageRoot)) notices.add(`koa does not load ${source}: it is a package for pi. A package for koa has "koa": { "extensions": [...] } in its package.json.`);
+    // koa/koa-native.ts loads the files of this directory.
+    else if (!packageRoot && relative(join(dirs.config, 'extensions'), path).startsWith('..')) notices.add(`koa does not load ${path}: the settings name it as an extension for pi. The extensions of koa are in ${join(dirs.config, 'extensions')}.`);
   }
-  // The last one, so that a memory of the settings wins. It is beside pi: koapp runs a checkout from its cache, which has no node_modules.
-  if (koaSettings(settings).memory !== false) for (const entry of koaEntries(dirname(createRequire(join(sdk.pi.getPackageDir(), 'package.json')).resolve(`${MEMORY}/package.json`))) ?? []) durable.add(entry);
   const loaded: Source[] = [];
   for (const path of paths) {
-    const pending = sources.get(path) ?? loadSource(sdk, path, plan, path === 'builtin:llama.cpp' && isRecord(llama) && isFunction<ExtensionFactory>(llama.factory) ? llama.factory : undefined);
+    const pending = sources.get(path) ?? loadSource(sdk, path, plan);
     sources.set(path, pending);
     const source = await pending;
     if ('template' in source) { loaded.push(source); problems.push(...source.problems); } else problems.push(source);
   }
-  return { loaded, durable: [...durable], problems, notices: [...notices] };
+  return { loaded, problems, notices: [...notices] };
 }
 
-export async function userExtensions(sdk: Sdk, plan: { dirs: Dirs; cwd: string }): Promise<PiExtension[]> {
-  return (await loadSources(sdk, { ...plan, trusted: false })).loaded.map(({ template }) => template);
+// It is beside pi: koapp runs a checkout from its cache, which has no node_modules.
+async function loadMemory(sdk: Sdk, dirs: Dirs): Promise<Memory> {
+  const [entry = ''] = koaEntries(dirname(createRequire(join(sdk.pi.getPackageDir(), 'package.json')).resolve(`${MEMORY}/package.json`))) ?? [];
+  const value = await importDefault(sdk, entry, dirs);
+  if (!isFunction<Memory>(value)) throw new Error('The file has no default export that is a function.');
+  return value;
 }
 
 export async function loadPlugins(plan: Parameters<LoadPlugins>[0]): Promise<Plugins> {
-  const sdk = await loadSdk(), models = await sdk.modelRuntime(), modelRegistry = new sdk.pi.ModelRegistry(models), settings = sdk.settings(plan);
-  const { loaded, durable, problems, notices } = await loadSources(sdk, plan);
+  const { dirs, cwd } = plan, sdk = await loadSdk(), models = await sdk.modelRuntime(), modelRegistry = new sdk.pi.ModelRegistry(models), settings = sdk.settings(plan);
+  const manager = new sdk.pi.DefaultPackageManager({ cwd, agentDir: dirs.config, settingsManager: settings });
+  const { loaded, problems, notices } = await loadSources(sdk, plan, manager), native = await loadNative(sdk, models, nativePlaces({ ...plan, manager }));
+  problems.push(...native.problems);
+  notices.push(...native.notices);
   let memory: Memory | undefined;
-  for (const path of durable) {
-    if (memory) break;
-    try {
-      const value = await importDefault(sdk, path, plan.dirs);
-      if (!isFunction<Memory>(value)) throw new Error('The file has no default export that is a function.');
-      memory = value;
-    } catch (error) { problems.push({ path, message: `${nameOf(path)}: ${errorText(error)}` }); }
-  }
+  if (koaSettings(settings).memory !== false) try { memory = await loadMemory(sdk, dirs); } catch (error) { problems.push({ path: MEMORY, message: errorText(error) }); }
 
   const agentServers = new Set<ExtensionRuntime['mcpServers']>(), serverListeners = new Set<() => void>();
   const mcpList = () => [...new Map([...loaded.map(({ runtime }) => runtime.mcpServers), ...agentServers].flatMap(registry => registry.list()).map(server => [server.name, server])).values()];
@@ -200,7 +185,7 @@ export async function loadPlugins(plan: Parameters<LoadPlugins>[0]): Promise<Plu
   };
 
   return {
-    models, problems, notices, memory,
+    models, problems, notices, memory, native: native.sources,
     mcpServers: {
       list: () => listed,
       onChange(listener) { serverListeners.add(listener); return () => { serverListeners.delete(listener); }; },

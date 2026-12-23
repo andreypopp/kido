@@ -60,7 +60,7 @@ for (const changed of ['a plugin', 'koa'] as const) test(`/reload runs the new c
     await writeFile(server, `${await readFile(server, 'utf8')}\nprocess.stderr.write('new server code\\n');\n`);
     await writeFile(page, (await readFile(page, 'utf8')).replace(prior.build, build).replace('<title>koa</title>', '<title>NEW-PAGE</title>'));
     await writeFile(join(dir, 'build.json'), JSON.stringify({ ...prior, build }));
-  } else await writeFile(join(app.dirs.config, 'extensions', 'version.ts'), plugin('two'));
+  } else await writeFile(join(app.cwd, '.pi/extensions', 'version.ts'), plugin('two'));
 
   await prompt(app, '/reload');
   const next = await app.next(manifest(dir).build), state = await next.until(ofType('state', record => record.life.type === 'ready'));
@@ -91,7 +91,7 @@ test('the new code of a plugin waits for /reload, also at /new', async t => {
     program: join(dir, 'server.js'), setup: sessionWithTopic, env: onPath(dir), extensions: { 'version.ts': plugin('one') },
   });
   const { sessionId } = await app.until(ofType('state', record => record.life.type === 'ready'));
-  await writeFile(join(app.dirs.config, 'extensions', 'version.ts'), plugin('two'));
+  await writeFile(join(app.cwd, '.pi/extensions', 'version.ts'), plugin('two'));
   assert.equal((await app.call('sessionsNew')).status, 200);
   await app.until(ofType('state', record => record.sessionId !== sessionId && record.life.type === 'ready'));
   assert.equal(await version(app, app, 'version at new'), 'plugin one');

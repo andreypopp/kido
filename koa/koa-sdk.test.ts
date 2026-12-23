@@ -74,7 +74,7 @@ test('a start asks for the lists of the models, also after another refresh cut t
     await once(signal, 'abort');
     throw signal.reason;
   } });
-  const { models } = await loadPlugins({ dirs: sdk.dirs, cwd: home, trusted: false }), names = () => models.getAvailableSnapshot().flatMap(({ provider, id }) => provider === 'fake' ? [id] : []);
+  const { models } = await loadPlugins({ dirs: sdk.dirs, cwd: home, trusted: false, projects: [] }), names = () => models.getAvailableSnapshot().flatMap(({ provider, id }) => provider === 'fake' ? [id] : []);
   const refresh = t.mock.method(runtime, 'refresh', async (options: Parameters<typeof all>[0]) => { await all({ ...options, providers: ['fake'] }); throw Error('no network'); });
   t.after(() => { delete process.env.PI_OFFLINE; });
   process.env.PI_OFFLINE = '1';

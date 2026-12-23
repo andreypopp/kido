@@ -1,27 +1,34 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import type { SessionEntry, SettingsManager } from '@earendil-works/pi-coding-agent';
-import type { Dialogs, LoadContext, Problem, ResolveTrust, Store } from './koa-contract.ts';
-import { userExtensions } from './koa-extensions.ts';
-import { loadSdk, piCommand } from './koa-sdk.ts';
+import type { Dialogs, Dirs, LoadContext, Problem, ResolveTrust, Store, Trust } from './koa-contract.ts';
+import { projectExtensions } from './koa-native.ts';
+import { loadSdk } from './koa-sdk.ts';
 import { contentText, isRecord } from './text.ts';
 
-export async function resolveTrust({ dirs, cwd, granted, ui }: Parameters<ResolveTrust>[0] & { ui: Partial<Pick<Dialogs, 'notify'>> }): Promise<boolean> {
-  if (granted !== undefined && existsSync(granted) && realpathSync(granted) === realpathSync(cwd)) return true;
+export async function resolveTrust({ dirs, cwd, granted, ui }: Parameters<ResolveTrust>[0]): Promise<Trust> {
   const sdk = await loadSdk(), { ProjectTrustStore, hasTrustRequiringProjectResources } = sdk.pi;
-  const needed = hasTrustRequiringProjectResources(cwd), settingsManager = sdk.settings({ dirs, cwd, trusted: false }), defaultProjectTrust = settingsManager.getDefaultProjectTrust();
-  // pi asks the store only when no extension decided.
-  const decisions: (boolean | null)[] = [];
-  const trustStore = new class extends ProjectTrustStore {
-    override get(path: string) { const decision = super.get(path); decisions.push(decision); return decision; }
-  }(dirs.config);
-  const trusted = await sdk.resolveProjectTrusted({
-    cwd, trustStore, defaultProjectTrust,
-    extensionsResult: needed ? { extensions: await userExtensions(sdk, { dirs, cwd }) } : undefined,
-    projectTrustContext: sdk.createProjectTrustContext({ cwd, mode: 'rpc', settingsManager, hasUI: false }),
-    onExtensionError: (message: string) => ui.notify?.(message, 'error'),
-  });
-  if (!trusted && defaultProjectTrust !== 'never' && decisions.includes(null)) ui.notify?.(`koa does not load the .pi extensions, settings and MCP servers of ${cwd}, because you did not decide if you trust it. To decide, run this in that directory, then /reload: ${piCommand(dirs)}`, 'warning');
-  return trusted;
+  const store = new ProjectTrustStore(dirs.config), found = projectExtensions(cwd).map(({ directory }) => directory), own = store.get(cwd);
+  const given = granted !== undefined && existsSync(granted) && realpathSync(granted) === realpathSync(cwd), policy = sdk.settings({ dirs, cwd, trusted: false }).getDefaultProjectTrust();
+  // The user's own decision comes before the trust of a parent.
+  const decided = (decision: boolean | null): boolean => decision ?? (given || policy === 'always');
+  const resources = hasTrustRequiringProjectResources(cwd), needed = resources || found.length > 0;
+  if (!given && policy === 'ask') for (const directory of new Set([...found, ...resources ? [realpathSync(cwd)] : []])) if (store.get(directory) === null) {
+    ui?.notify(`koa does not load the extensions, settings, MCP servers, skills and prompts of ${directory} (.koa/extensions, .pi, .agents/skills), because you did not decide if you trust it. To decide, run /trust in a koa in ${cwd}, then /reload.`, 'warning');
+  }
+  const trusted = !needed && own === null || decided(own);
+  return { trusted, projects: found.filter(directory => decided(store.get(directory))), grants: trusted && (needed || given || own !== null) };
+}
+
+const TRUST = 'Trust', NO_TRUST = 'Do not trust';
+export async function askTrust({ dirs, cwd, ui }: { dirs: Dirs; cwd: string; ui: Pick<Dialogs, 'select' | 'notify'> }): Promise<void> {
+  const store = new (await loadSdk()).pi.ProjectTrustStore(dirs.config);
+  // The outermost one that waits for a decision, which then counts for the ones below it.
+  const directory = projectExtensions(cwd).find(({ directory }) => store.get(directory) === null)?.directory ?? cwd;
+  const answer = await ui.select(`Trust this project?\n${directory}\n\nWith your trust, koa runs the code in .koa/extensions and .pi/extensions, and loads the settings, MCP servers, skills and prompts of .pi and .agents/skills.`, [TRUST, NO_TRUST]);
+  if (answer === undefined) return;
+  const trusted = answer === TRUST;
+  store.set(directory, trusted);
+  ui.notify(`koa ${trusted ? 'trusts' : 'does not trust'} ${directory}. Run /reload to use this decision.`, 'info');
 }
 
 export async function loadContext({ dirs, cwd, trusted, skillPaths, promptPaths = [] }: Parameters<LoadContext>[0]): ReturnType<LoadContext> {

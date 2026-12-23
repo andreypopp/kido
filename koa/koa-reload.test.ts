@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import fs, { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { newProblems, reloadId, writeSkill } from './koa-reload.ts';
+import { newProblems, reloadId } from './koa-reload.ts';
+import { writeSkills } from './koa-skills.ts';
 import { koaDirs, loadSdk, programName } from './koa-sdk.ts';
 
 async function installed(t: { after(hook: () => unknown): void }) {
@@ -161,15 +163,62 @@ test('a reload with no change still gets a new id, and a checkout gets a random 
   assert.notEqual(await id(undefined, dir), await id(undefined, dir));
 });
 
-test('the ko skill has one path and is written only when it changed', async t => {
-  const { dirs } = await installed(t), skills = writeSkill(dirs.state), file = join(skills, 'ko', 'SKILL.md');
+test('the skills have one path and are written only when they changed, with the types for an extension', async t => {
+  const { dirs } = await installed(t), { pi } = await loadSdk(), own = join(dirs.config, 'extensions/tsconfig.json');
+  writeSkills(pi, dirs);
+  assert.equal(existsSync(own), false);
+  await mkdir(join(own, '..'));
+  const { ko, extension } = writeSkills(pi, dirs), file = join(ko, 'SKILL.md');
+  assert.deepEqual([ko, extension], [join(dirs.state, 'skills/ko'), join(dirs.state, 'skills/koa-extension')]);
   assert.match(await readFile(file, 'utf8'), /^---\nname: ko\n/);
+  await access(join(extension, 'examples/guard.ts'));
+  assert.deepEqual(JSON.parse(await readFile(own, 'utf8')), { extends: join(extension, 'tsconfig.json') });
   const { ino } = await stat(file);
-  assert.equal(writeSkill(dirs.state), skills);
-  assert.equal((await stat(file)).ino, ino);
+  await writeFile(own, '{}');
+  writeSkills(pi, dirs);
+  assert.deepEqual([(await stat(file)).ino, await readFile(own, 'utf8')], [ino, '{}']);
   await writeFile(file, 'old');
-  writeSkill(dirs.state);
+  writeSkills(pi, dirs);
   assert.match(await readFile(file, 'utf8'), /^---\nname: ko\n/);
+});
+
+test('nothing runs in or reads a project that the user does not trust', async t => {
+  const { dir, dirs, bin, id } = await installed(t), log = join(dir, 'git-log'), file = join(dir, '.koa/extensions/a.ts');
+  await writeFile(join(bin, 'git'), `#!/bin/sh\npwd >> '${log}'\nexit 1\n`); await chmod(join(bin, 'git'), 0o755);
+  await mkdir(join(dir, '.koa/extensions/.git'), { recursive: true });
+  await writeFile(file, '1');
+  const first = await id();
+  await writeFile(file, 'changed');
+  assert.deepEqual([existsSync(log), await id() === first], [false, true]);
+  const { pi } = await loadSdk();
+  new pi.ProjectTrustStore(dirs.config).set(dir, true);
+  const trusted = await id();
+  assert.notEqual(trusted, first);
+  await mkdir(join(dir, '.pi/extensions/guard'), { recursive: true });
+  await writeFile(join(dir, '.pi/extensions/guard/index.ts'), '');
+  const guarded = await id();
+  await writeFile(join(dir, '.pi/extensions/guard/policy.ts'), '');
+  assert.equal(new Set([trusted, guarded, await id()]).size, 3);
+});
+
+test('a broken package.json does not stop the check', async t => {
+  const { dirs, plugin, id } = await installed(t);
+  for (const dir of [plugin, join(dirs.config, 'extensions/one')]) { await mkdir(dir, { recursive: true }); await writeFile(join(dir, 'package.json'), '{'); }
+  assert.match(await id(), /^[0-9a-f]{40}$/);
+});
+
+test('a changed extension of koa gives another id', async t => {
+  const { dir, dirs, plugin, id } = await installed(t);
+  new (await loadSdk()).pi.ProjectTrustStore(dirs.config).set(dir, true);
+  const seen = new Set([await id()]);
+  await writeFile(join(plugin, 'package.json'), JSON.stringify({ name: 'plugin', koa: { extensions: ['./lib/inner.ts'] } }));
+  seen.add(await id());
+  for (const file of [join(dirs.config, 'extensions/a.ts'), join(dirs.config, 'extensions/b/index.ts'), join(dirs.config, 'extensions/b/part.ts'), join(dir, '.koa/extensions/c.ts'), join(dir, '.pi/extensions/guard/index.ts'), join(dir, '.pi/extensions/guard/policy.ts'), join(plugin, 'lib/inner.ts')]) {
+    await mkdir(join(file, '..'), { recursive: true });
+    await writeFile(file, 'changed');
+    seen.add(await id());
+  }
+  assert.equal(seen.size, 9);
 });
 
 test('a problem that the running host has does not stop a reload, and a new one does', () => {

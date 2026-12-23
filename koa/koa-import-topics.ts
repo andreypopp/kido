@@ -1,6 +1,7 @@
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
+import { BASH } from './extension/entries.ts';
 import { agentDetails } from './koa-delivery.ts';
-import { TOPIC_NOTICE, BASH, MESSAGE, TOPIC, topicLine } from './koa-topics.ts';
+import { TOPIC_NOTICE, MESSAGE, TOPIC, topicLine } from './koa-topics.ts';
 import { normalizeTopicName, parseTopicId, parseTopicName, type TopicId } from './records.ts';
 import { isInputForm } from './runs.ts';
 import { contentText, isRecord } from './text.ts';

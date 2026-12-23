@@ -71,15 +71,14 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
 
 test('each root can select a model from an extension that registers once per process', { timeout: 15000 }, async t => {
   const model = { provider: 'deferred', id: 'late-model' };
-  const fx = await sharedFixture(t, [], 6, async (_dir, config) => {
+  const fx = await sharedFixture(t, [], 6, async (dir, config) => {
     const modelsPath = join(config, 'models.json');
     const models = JSON.parse(await readFile(modelsPath, 'utf8'));
     models.providers.fake.models[0].reasoning = false;
     models.providers.deferred = { modelOverrides: { 'late-model': { name: 'Overridden name' } } };
     await writeFile(modelsPath, JSON.stringify(models));
-    const extensions = join(config, 'extensions');
-    await mkdir(extensions);
-    await writeFile(join(extensions, 'deferred.ts'), `
+    await writeFile(join(config, 'settings.json'), JSON.stringify({ defaultProjectTrust: 'always', koa: { topics: { model: 'off' } } }));
+    const source = `
       const active = Symbol.for('koa-test:deferred-provider');
       const config = (id) => ({
         baseUrl: 'http://127.0.0.1', apiKey: 'test-key', api: 'openai-completions',
@@ -104,7 +103,12 @@ test('each root can select a model from an extension that registers once per pro
           if (globalThis[active] === register) delete globalThis[active];
         });
       };
-    `);
+    `;
+    for (let tree = 1; tree <= 6; tree++) {
+      const extensions = join(dir, `tree-${tree}/cwd/.pi/extensions`);
+      await mkdir(extensions, { recursive: true });
+      await writeFile(join(extensions, 'deferred.ts'), source);
+    }
     return {};
   });
   const listModels = async (tree: Awaited<ReturnType<typeof fx.attach>>) => {

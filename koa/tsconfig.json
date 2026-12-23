@@ -12,6 +12,8 @@
     "erasableSyntaxOnly": true,
     "skipLibCheck": true,
     "paths": {
+      "koa:extension": ["./extension/index.ts"],
+      "koa:extension/test": ["./extension/test.ts"],
       "react": ["../webview/ui/node_modules/@types/react", "../webview/ui/node_modules/react"],
       "react/jsx-runtime": ["../webview/ui/node_modules/@types/react/jsx-runtime", "../webview/ui/node_modules/react/jsx-runtime"],
       "react-dom": ["../webview/ui/node_modules/@types/react-dom", "../webview/ui/node_modules/react-dom"],
@@ -20,5 +22,5 @@
       "@earendil-works/pi-agent-core": ["./node_modules/@earendil-works/pi-agent-core/dist/index.d.ts"]
     }
   },
-  "include": ["*.ts", "../webview/*.ts", "../webview/app/*.ts", "scripts/measure-feed.ts", "testdata/*.ts", "testdata/scenarios/*.ts", "visual/*.ts"]
+  "include": ["*.ts", "extension/*.ts", "skills/koa-extension/examples/*.ts", "../.koa/extensions/*.ts", "../webview/*.ts", "../webview/app/*.ts", "scripts/measure-feed.ts", "testdata/*.ts", "testdata/scenarios/*.ts", "visual/*.ts"]
 }

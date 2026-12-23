@@ -17,12 +17,14 @@ const unused: { reason: string; file?: RegExp; directory?: RegExp }[] = [
 ];
 
 // The system prompt names the paths of pi, and the agent reads them to write an extension. pi's jiti loads the memory from its TypeScript.
-const kept = /^(@earendil-works\/pi-coding-agent\/(README\.md|docs|examples)|pi-observational-memory\/dist)$/;
+const kept = /^(@earendil-works\/pi-(coding-agent\/(README\.md|docs|examples)|durable\/README\.md)|pi-observational-memory\/dist)$/;
+// For the type check of an extension of koa.
+const types = /^@earendil-works\/.*\.d\.ts$/;
 
 function prune(directory: string): void {
   for (const entry of readdirSync(join(stage, 'node_modules', directory), { withFileTypes: true })) {
     const path = directory ? `${directory}/${entry.name}` : entry.name;
-    if (kept.test(path)) continue;
+    if (kept.test(path) || types.test(path)) continue;
     if (unused.some(rule => entry.isDirectory() ? rule.directory?.test(path) : rule.file?.test(entry.name))) {
       rmSync(join(stage, 'node_modules', path), { recursive: true });
     } else if (entry.isDirectory()) prune(path);
@@ -33,8 +35,8 @@ function prune(directory: string): void {
 const loaded = [
   'pi-ai/dist/auth/oauth/*.js', 'pi-ai/dist/api/bedrock-converse-stream.js', 'pi-ai/dist/providers/all.js', 'pi-ai/dist/utils/{estimate,event-stream,streaming-json,transcript}.js', 'pi-tui/dist/index.js',
   `pi-coding-agent/dist/{${[
-    'cli/project-trust', 'core/auth-guidance', 'core/auth-storage', 'core/bash-executor', 'core/cache-warmer', 'core/compaction/utils', 'core/extensions/loader', 'core/extensions/pi-ai-extension-view', 'core/model-resolver', 'core/project-trust',
-    'core/prompt-templates', 'core/settings-manager', 'core/slash-commands', 'core/system-prompt', 'extensions/codemode/tool', 'extensions/index', 'extensions/mcp/config', 'extensions/mcp/resources',
+    'core/auth-guidance', 'core/auth-storage', 'core/bash-executor', 'core/cache-warmer', 'core/compaction/utils', 'core/extensions/loader', 'core/extensions/pi-ai-extension-view', 'core/model-resolver', 
+    'core/prompt-templates', 'core/settings-manager', 'core/slash-commands', 'core/system-prompt', 'extensions/codemode/tool', 'extensions/mcp/config', 'extensions/mcp/resources',
     'extensions/mcp/runtime', 'extensions/mcp/tools', 'modes/interactive/theme/theme', 'utils/image-process', 'utils/open-browser',
   ].join()}}.js`,
 ];
@@ -81,6 +83,7 @@ mkdirSync(stage, { recursive: true });
 for (const name of ['package.json', 'package-lock.json']) cpSync(join(root, name), join(stage, name));
 execFileSync('npm', ['ci', '--allow-git=root', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--silent'], { cwd: stage, stdio: 'inherit' });
 prune('');
+for (const name of ['@types/node', 'undici-types']) cpSync(join(root, 'node_modules', name), join(stage, 'node_modules', name), { recursive: true });
 await joinModules(realpathSync(join(stage, 'node_modules')));
 rmSync(target, { recursive: true, force: true });
 renameSync(join(stage, 'node_modules'), target);

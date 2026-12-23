@@ -7,10 +7,10 @@ import { createProvider } from '@earendil-works/pi-ai/models';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type AgentSessionEvent } from '@earendil-works/pi-coding-agent';
 import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage, type ConversationView, type EntryDraft, type InputEntry, type RunFailureReason, type TaskId } from '@earendil-works/pi-durable';
+import { sessionEntry } from './extension/entries.ts';
 import type { SessionEvent, StoredEntry } from './koa-contract.ts';
 import { liveEvents, settledEvent } from './koa-live.ts';
 import { gate, noPlugins, prompt, sessionFixture } from './koa-session-fixture.ts';
-import { sessionEntry } from './koa-store.ts';
 import { contentText } from './text.ts';
 
 const ctx = BACKGROUND_CONTEXT;

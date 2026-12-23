@@ -438,8 +438,10 @@ test("opening a child cannot change a delayed root request", async t => {
   assert.match(answer, /^HTTP\/1\.1 200/);
   assert.equal((await app.call('history', { sessionId: rootSession, topic: 'all' })).status, 200);
   assert.equal((await child.call('history')).status, 200);
-  assert.equal((await child.call('prompt', { text: '/new', mode: 'prompt', attachments: [] })).status, 200);
-  await child.untilRows(model => notice(model, "/new: only in @koa's view"));
+  for (const command of ['/new', '/trust']) {
+    assert.equal((await child.call('prompt', { text: command, mode: 'prompt', attachments: [] })).status, 200);
+    await child.untilRows(model => notice(model, `${command}: only in @koa's view`));
+  }
   assert.equal((await child.call('sessionsNew')).status, 500);
   assert.equal((await child.call('quit')).status, 500);
 });

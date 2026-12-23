@@ -51,7 +51,7 @@ export const bare = (): Bare => ({
 });
 
 export const noPlugins = (models: ModelRuntime): Plugins => ({
-  models, problems: [], notices: [], memory: undefined, mcpServers: { list: () => [], onChange: () => () => {}, onCall: () => () => {} },
+  models, problems: [], notices: [], memory: undefined, native: [], mcpServers: { list: () => [], onChange: () => () => {}, onCall: () => () => {} },
   bind: () => ({ models, ...bare() }),
 });
 

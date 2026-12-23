@@ -1,6 +1,6 @@
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { COMPACTION_WRAPPER } from './koa-store.ts';
+import { COMPACTION_WRAPPER } from './extension/entries.ts';
 import { fromPi } from './koa-tools.ts';
 import { contentText, isRecord, isString } from './text.ts';
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
@@ -85,6 +85,36 @@ test('/login with a key offers the models at once, /logout takes them away, and 
   await app.close;
   assert.deepEqual(await holders(key, typed), [join(app.dirs.config, 'auth.json')]);
   for (const output of [...bodies, app.stdout(), app.stderr()]) for (const secret of [key, typed]) assert.ok(!output.includes(secret));
+});
+
+test('/trust asks the user of the root, and /reload then loads the extensions of the project', async t => {
+  const dir = await copiedBuild(t);
+  const app = await realFixture(t, { panes: [selfPane()], replies: [{ text: 'only a text' }, { text: 'only a text' }, { text: 'only a text' }], program: join(dir, 'server.js'), env: { PATH: `${join(dir, '../../bin')}:${process.env.PATH}` }, setup: async paths => {
+    await mkdir(join(paths.cwd, '.koa/extensions'), { recursive: true });
+    await writeFile(join(paths.cwd, '.koa/extensions/local.ts'), "import { extension } from 'koa:extension'; export default extension(() => ({ commands: [{ name: 'local', description: '', run: async (_args, ui) => { ui.notify('it is loaded'); } }] }));");
+    return sessionWithTopic(paths);
+  } });
+  await waitNotice(app, row => text(row).includes(`of ${app.cwd} (.koa/extensions, .pi, .agents/skills), because you did not decide if you trust it. To decide, run /trust`));
+  // Another agent and `ko prompt` give a text for the model, not a command.
+  await app.feed({ id: 'trust-of-a-peer', kind: 'message', text: '/trust', from: { type: 'pane', pane: 'pane_2', session: 'other', name: 'other' } });
+  await app.feed({ id: 'trust-of-ko-prompt', kind: 'user', record: '', text: '/trust' });
+  await pollUntil(() => app.provider.requests.some(({ body }) => JSON.stringify(body.messages).split('/trust').length > 2), 5000, 'the requests of the model');
+  await app.until(ofType('state', record => !record.turn && record.life.type === 'ready'));
+  assert.ok(app.records().every(record => record.type !== 'state' || !record.dialogs.length));
+  assert.deepEqual(await send(app, '/trust'), HANDLED);
+  const dialog = await asked(app, 'select');
+  assert.ok(dialog.title.includes(app.cwd));
+  assert.equal((await app.call('dialog', { id: dialog.id, type: 'cancelled' })).status, 200);
+  assert.equal(existsSync(join(app.dirs.config, 'trust.json')), false);
+  const from = app.count();
+  await send(app, '/trust');
+  assert.equal((await app.call('dialog', { id: (await asked(app, 'select', from)).id, type: 'value', value: 'Trust' })).status, 200);
+  await waitNotice(app, row => text(row) === `koa trusts ${app.cwd}. Run /reload to use this decision.`);
+  await send(app, '/reload');
+  const next = await app.next();
+  await next.until(ofType('state', record => record.life.type === 'ready'));
+  await send(next, '/local');
+  await waitNotice(next, row => text(row) === 'it is loaded');
 });
 
 test('a login in a first start gives the session a model, and a prompt gets its answer with no /reload', async t => {

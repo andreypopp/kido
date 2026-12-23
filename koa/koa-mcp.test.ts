@@ -35,7 +35,7 @@ async function fixture(t: TestContext) {
   const configure = (servers: object, options: object = {}) => writeFile(join(dirs.config, 'mcp.json'), JSON.stringify({ ...options, mcpServers: servers }));
   async function tree(options: Parameters<typeof loadMcp>[1] = {}, mcpServers: Plugins['mcpServers'] = { list: () => [], onChange: () => () => {}, onCall: () => () => {} }, trusted = true) {
     const models = await pi.ModelRuntime.create({ authPath: join(dirs.config, 'auth.json'), modelsPath: join(dirs.config, 'models.json') });
-    const plugins: Plugins = { models, mcpServers, problems: [], notices: [], memory: undefined, bind() { throw Error('unused'); } };
+    const plugins: Plugins = { models, mcpServers, problems: [], notices: [], memory: undefined, native: [], bind() { throw Error('unused'); } };
     const mcp = await loadMcp({ dirs, cwd, trusted, plugins }, options);
     closers.push(() => mcp.close());
     return mcp;

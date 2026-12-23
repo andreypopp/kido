@@ -4,8 +4,9 @@ import * as durable from '@earendil-works/pi-durable';
 import { AssistantEntry, createRegistry, Harness, LiveDoc, MemoryStorage, type Conversation, type ConversationView, type EntryDraft, type EntryRecord, type Extension, type HarnessSettings } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
+import { customDraft, messageDraft, sessionEntry } from '../extension/entries.ts';
 import type { Bound, CloseReason, Dialogs, HostActions, Installed, PluginMessage, Plugins, Session, SessionEvent, SessionFacts, SessionTool, Store } from '../koa-contract.ts';
-import { customDraft, inputEntry, messageDraft, openStore, sessionEntry } from '../koa-store.ts';
+import { inputEntry, openStore } from '../koa-store.ts';
 import { contentText, isRecord } from '../text.ts';
 
 export type TestSession = {
@@ -104,6 +105,7 @@ export async function openTestSession(plan: {
     },
     append: (customType, data, text, display) => write(text === undefined ? customDraft(customType, data, Date.now()) : draft({ customType, content: text, display: display !== false, details: data })),
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    annotate: markdown => bound.annotate(markdown),
     async compact(instructions) { await harness.waitForTask(await conversation.compact(instructions, context), context); },
     async usage() { return { tokens: 1000, window: 10_000, cost: 0, total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, messages: { user: 0, assistant: 0, toolCalls: 0, toolResults: 0, total: 0 } }; },
     withdraw: missing, commit: missing, counts: missing, resume: () => harness.resume(), recordCommand: missing, drain: missing, setModel: async () => {}, setThinking: async () => {}, setName: async name => { Object.assign(facts, { name }); },

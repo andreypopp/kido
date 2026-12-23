@@ -2,10 +2,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { AgentDoc, createRegistry, Harness, type Conversation, type ConversationRecord, type EntryId, type SubmissionRecord } from '@earendil-works/pi-durable';
+import { customDraft, ABORTED, SESSION } from './extension/entries.ts';
 import type { ForkSession, SessionFacts, Store } from './koa-contract.ts';
 import { adoptSession, hideAfter, lastKept, type ForkPoint } from './koa-index.ts';
-import { buildSession, checkFile, copyFile, customDraft, openRead, openStore, Self } from './koa-store.ts';
-import { ABORTED, SESSION } from './koa-topics.ts';
+import { buildSession, checkFile, copyFile, openRead, openStore, Self } from './koa-store.ts';
 
 const context = BACKGROUND_CONTEXT, PAGE = 100;
 

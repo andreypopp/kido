@@ -1,6 +1,7 @@
 # koa: native extensions
 
-Status: proposal (2026-12-23). Nothing is built. It builds on
+Status: approved (2026-12-23). Section 1 and unit A
+(sections 2 to 4 and 8) are built; `docs/design-koa.md` has them. It builds on
 `plans/koa-config-dirs.md`, in its approved version (`Dirs`, CONFIG,
 STATE, `koa-durable install`). "(user)" marks the user's own decisions.
 `[V]` marks what a run in `/tmp` showed. All other facts come from the
@@ -12,6 +13,8 @@ code.
 - pi-claude-bridge stays a package that the user installs and updates,
   with the Claude Code binary of its SDK (user). It is the one pi
   extension that koa still loads at the end.
+- Other pi extensions do not have to keep working (user). There is no time
+  with both forms, and the adapter goes without a wait.
 
 ## 1. The bundled memory
 
@@ -184,12 +187,14 @@ export type KoaExtension = {
   function.
 
 **The import name is `koa:extension`**, as `ko:app` is
-(`docs/design-node-app.md`). koa resolves it with
-`module.registerHooks` to its own file, so an extension and koa have the
-same `ToolTask`, also from another directory `[V]`. The hook refuses an
-import of `@earendil-works/*` from an extension and names
-`koa:extension`. *Rejected:* `koa`, a package on npm; and
-`@earendil-works/pi-durable`, which can resolve to a second copy.
+(`docs/design-node-app.md`). koa resolves it with `module.registerHooks` to
+its own file, so an extension and koa have the same `ToolTask`, also from
+another directory `[V]`. It resolves `@earendil-works/*` from each file
+outside koa's tree to koa's own copy, so an extension or a package of it
+never brings a second one. *Rejected:* a refusal of such an import, because
+a package can be linked or come from git, so its place does not tell who
+wrote it; `koa`, a package on npm; and `@earendil-works/pi-durable`, which
+can resolve to a second copy.
 
 **Node loads the TypeScript itself**, with no jiti. So there are no
 enums and no parameter properties, and `tsconfig` has
@@ -208,9 +213,12 @@ through the stable link `share/koa-durable`.
 | --- | --- |
 | The module and its top-level variables | the host: shared by all panes of it |
 | What `create` makes | one open of one agent; each subagent has its own |
-| `koa.signal`, `close` | the same; `close` has 5 s and can still write |
+| `koa.signal`, `close` | the same; `close` has 3 s and can still write |
 | A document (`defineDoc`) or an entry (`append`) | the session file |
 
+- **Before the session is open,** `create` can call `entries`,
+  `settings`, `secret` and `models`. `commit`, `append`, `compact` and
+  `usage` reject with a message. There is no start part.
 - **Restart and `/reload`:** the documents stay. All else is made again
   in a new process, because Node cannot unload a module. `reloadId` sees
   a changed file, as today.
@@ -223,10 +231,13 @@ through the stable link `share/koa-durable`.
   wake, so it must have no effect of its own, or use `api.memo`.
 - **Names.** koa makes the name of the extension: `file:NAME`,
   `project:NAME` or `package:NAME`. Durable replaces an equal name
-  silently. So koa refuses the second extension that has a tool,
-  command, section, task or provider with a name that exists, also one
-  of koa's own, and gives a notice. To change a tool of koa, use
-  durable's `wrapTool`.
+  silently. So koa refuses the whole extension that has a tool,
+  command, section, task or provider with a name that exists, and gives a
+  notice. The first of this order keeps the name: koa and MCP, the
+  memory, the project, the packages, CONFIG. So an extension of the user
+  cannot turn off a guard of a project. The order of the install, which
+  counts for hooks and wraps, is a separate thing. To change a tool of
+  koa, use durable's `wrapTool`.
 - **Errors.** A failed import or `create` gives a notice, and the others
   load. A command or `close` that throws gives a notice. A `beforeTool`
   that throws blocks the call, so a guard fails closed. Durable reports
@@ -241,7 +252,21 @@ through the stable link `share/koa-durable`.
 1. CONFIG`/extensions/*.ts` and `*/index.ts`.
 2. The packages of `settings.json`, by `"koa": { "extensions": [...] }`
    in their `package.json`. `koa-durable install` puts them there.
-3. `.koa/extensions/` of a trusted project, in the same two forms.
+3. `.koa/extensions/` of a trusted project, in the same two forms: each
+   one from the directory of the agent up to the top of its git worktree
+   (the first directory with a `.git` entry). Without one, only the
+   directory of the agent counts. The outermost comes first in the order of
+   names, and each has its own trust. *Rejected:* only the nearest one,
+   because an empty nested directory would hide the guard of the
+   repository.
+4. For a subagent also the project extensions of its parent, wherever it
+   starts, so that a child in `/tmp` cannot commit with `git -C` (decided by
+   `ko`). The parent's trust covers them. The same file loads once
+   for one agent, and in another worktree of the same repository the
+   child's own copy counts.
+
+These guards stop mistakes and are not a sandbox: an agent can write a
+file or make a `.git` entry.
 
 The project directory is `.koa/` and not `.pi/`, because pi loads each
 file in `.pi/extensions` and would fail on `koa:extension`. Decision 10
@@ -251,15 +276,23 @@ patch of pi, does not apply, because koa finds these files itself.
 **Trust.** pi's `hasTrustRequiringProjectResources` does not know
 `.koa/`. A project that has only `.koa/extensions` would count as one
 that needs no trust. `resolveTrust` (`koa/koa-context.ts:8`) must
-therefore ask for a stored decision when `.koa/extensions` exists. The
-warning of decision 11 covers it.
+therefore need a stored decision when `.koa/extensions` exists. The
+warning of decision 11 names `/trust`.
+
+**`/trust`** (user) is a command of the page, as `/login` is. It shows the
+outermost directory that needs a decision and what a trust lets load
+(`.koa/extensions`, and the `.pi` extensions, settings and MCP servers), and
+asks. It writes the answer to koa's own `trust.json` through pi's store, and
+the notice then names `/reload`. Only the user can run it: no tool of an
+agent and no subagent. *Rejected:* a command in the terminal; pi's own
+`/trust`, because koa must not need pi.
 
 **The guard of this repository.** `.pi/extensions/no-git-writes` stays
 for pi and today's koa. A new `.koa/extensions/no-git-writes.ts` (the
 example above) uses the same `policy.ts`. Until the adapter goes,
-koa-durable loads both, and a double refusal does no harm. When
-koa-durable replaces koa, the pi entry stays only if the user still
-runs pi here.
+koa-durable loads both, and a double refusal does no harm, so the guard
+has no gap. When koa-durable replaces koa, the pi entry stays only if the
+user still runs pi here.
 
 ## 5. The bridge without the adapter
 
@@ -304,11 +337,13 @@ package. koa's build compiles nothing of the bridge.
 koa would wait for that author. If the package gets one, the host
 goes away.
 
-**The memory** changes its `src/durable.ts` to
-`extension(koa => …)`. `ledger`, `since` and `entries` become the one
-`entries(query)`. Its copy of `Memory` and `MemoryHost`
-(`src/durable-host.ts`) goes away. This is one more commit on the fork,
-a push that the user approves, and a new pin.
+**The memory** changes its `src/durable.ts` to `extension(koa => …)`.
+`ledger`, `since` and `entries` become the one `entries(query)`. Its copy of
+`Memory` and `MemoryHost` (`src/durable-host.ts`) goes away. Its build must
+write JavaScript, and `"koa"` must name that file, because Node refuses
+TypeScript below `node_modules`; its imports of the pi packages then resolve
+to koa's. This is one more commit on the fork, a push that the user
+approves, and a new pin.
 
 ## 6. The user's extensions
 
@@ -325,7 +360,7 @@ the edge of each file change; the search and fetch code is copied.
 
 ## 7. The general pi adapter goes away
 
-**Recommendation: delete it** when sections 5 and 6 work (see the question).
+The user decided it: delete it when section 5 works.
 
 - Code: `koa/koa-extensions-commands.ts`, `-compaction.ts`,
   `-context.ts`, `-events.ts`, `-requests.ts` and `-tools.ts` (997
@@ -377,21 +412,20 @@ them. So an example that does not compile fails `make -C koa lint`.
 
 ## 9. Order of work
 
-Each unit leaves the trial copy usable. Sizes are estimates of changed
-lines, without the lockfile.
+Sizes are estimates of changed lines, without the lockfile.
 
 | Unit | Content | Lines | Tests |
 | --- | --- | --- | --- |
-| 1 | Section 1: the bundled memory. After the directories work. | 100 | a source that names it is skipped with a notice; the switch; `koa/testdata/packages-probe.ts` loads it from an installed tree |
-| 2 | Sections 2 to 4: the form, the loader, packages and `.koa/extensions`, the guard, the skill. CONFIG`/extensions` still belongs to the adapter. | 700 | the three examples; a refused name; a failed import; a missing `replay`; `.koa` without trust; state after a restart and a fork; a guard that throws |
-| 3 | Section 6: the two web tools and `pi-infer-questions`. In the same step CONFIG`/extensions` changes to the native loader. | 300, and the copied code | each tool on the faux provider; annotations of a post |
-| 4 | Section 5: the bridge host and the memory in the new form. | 350 | the bridge's events, session id and run signal; an unknown member and an unknown event give a notice, and the models stay; TypeScript below `node_modules` loads; a compaction with the memory; `koa/scripts/durable-check.ts` with real models |
-| 5 | Section 7: delete the adapter. Docs: "Extensions, memory and MCP" in `docs/design-koa.md`, `docs/dev-koa.md`, `docs/reply-annotations.md`. | −2600 | the suite passes |
+| 1 (built) | Section 1: the bundled memory. | 100 | a source that names it is skipped with a notice; the switch; `koa/testdata/packages-probe.ts` loads it from an installed tree |
+| A (built) | Sections 2 to 4 and 8: the form, the loader for CONFIG`/extensions`, packages and `.koa/extensions`, trust, the guard, the skill. The adapter loads only the bridge and a project's `.pi/extensions`. | 700 | the three examples; two agents with one module; a refused name; a failed import; a missing `replay`; `.koa` without trust; state after a restart and a fork; a guard that throws |
+| C1 | Section 6: the two web tools and `pi-infer-questions`, and `annotate` in koa. | 300, and the copied code | each tool on the faux provider; annotations of a post and of a reply |
+| B | Section 5, the bridge host, and section 7, the deletion of the adapter. | −2300 | the bridge's events, session id and run signal; an unknown member and an unknown event give a notice, and the models stay; TypeScript below `node_modules` loads; `koa/scripts/durable-check.ts` with real models |
+| C2 | Section 5: the memory in the new form. | 100 | a compaction with the memory |
 
-Units 1 to 4 can go back one at a time. The bridge runs through the
-adapter until unit 4. At the merge kow drops its pin of the memory and
-keeps that of the bridge (`docs/kow.md`), which is 0.13.0 today. koa was
-not tested with it, so it moves to the tested version.
+C1 comes before B, because the user has no web tools between A and C1. The
+memory keeps its present entry until C2. At the merge kow drops its pin of
+the memory and keeps that of the bridge (`docs/kow.md`), which is 0.13.0
+today. koa was not tested with it, so it moves to the tested version.
 
 ## Risks
 
@@ -405,11 +439,5 @@ not tested with it, so it moves to the tested version.
 - **`koa:extension` exports all of durable.** An update of durable can
   break extensions. koa has no compatibility layer; the examples in the
   lint show the break first.
-- **Unit 3 changes the user's own files.** The originals stay in
+- **Unit C1 changes the user's own files.** The originals stay in
   `~/.pi/agent/extensions`, so an older build still has them.
-
-## Question
-
-May unit 5 delete the pi adapter, so that a pi package with no koa
-entry no longer runs in koa? Recommendation: yes, after unit 4 was in
-daily use for some days.

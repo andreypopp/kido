@@ -1,8 +1,8 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { SessionBeforeCompactResult, SessionEntry } from '@earendil-works/pi-coding-agent';
 import { CompactionEntry, CompactionTask, hook, InboxDoc, LiveDoc, type CompactionReason, type EntryId, type EntryRecord, type HookApi, type RunEndApi, type TaskId } from '@earendil-works/pi-durable';
+import { sessionEntry } from './extension/entries.ts';
 import { guarded, type Emit, type History, type Notices, type Plugin } from './koa-extensions-context.ts';
-import { sessionEntry } from './koa-store.ts';
 
 export type Compaction = ReturnType<typeof createCompaction>;
 

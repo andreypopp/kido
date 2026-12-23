@@ -300,7 +300,7 @@ test('a command that runs over a reload gives its result when its runtime is gon
 for (const kind of ['a new session', 'a fork into another place', 'an idle session in another place', 'a cut session in another place', 'a reload'] as const) test(`a turn that a plugin starts at session_start goes on in ${kind}`, async t => {
   const options: Partial<TreeOptions> = {}, asked: string[] = [], cut = kind === 'a cut session in another place';
   let command = '';
-  const { dir, dirs, said, kit, start } = await treeFixture(t, { options, answer: ({ text, role }) => { asked.push(text); return cut && text === 'hello' && role === 'user' ? call('bash', { command }) : 'done'; } });
+  const { dir, said, kit, start } = await treeFixture(t, { options, answer: ({ text, role }) => { asked.push(text); return cut && text === 'hello' && role === 'user' ? call('bash', { command }) : 'done'; } });
   const gate = join(dir, 'gate'), runs = join(dir, 'runs');
   command = `echo run >> '${runs}'; cat '${gate}'`;
   execFileSync('mkfifo', [gate]);
@@ -312,11 +312,11 @@ for (const kind of ['a new session', 'a fork into another place', 'an idle sessi
   if (cut) await open(first.root).submit({ type: 'user', id: 'old', sendId: 'old', mode: 'followUp', text: 'old', images: [] });
   await first.close('lost');
   asked.length = 0;
-  await mkdir(join(dirs.config, 'extensions'));
-  await writeFile(join(dirs.config, 'extensions/start.ts'), "export default pi => { pi.on('session_start', () => { pi.sendUserMessage('from the plugin'); }); };\n");
+  await mkdir(join(dir, '.pi/extensions'), { recursive: true });
+  await writeFile(join(dir, '.pi/extensions/start.ts'), "export default pi => { pi.on('session_start', () => { pi.sendUserMessage('from the plugin'); }); };\n");
   const faux = kit.loadPlugins;
   kit.loadPlugins = async plan => {
-    const { models } = await faux(plan), loaded = await loadPlugins(plan);
+    const { models } = await faux(plan), loaded = await loadPlugins({ ...plan, cwd: dir, trusted: true });
     return { ...loaded, models, bind: own => Object.assign(loaded.bind(own), { models }) };
   };
   if (kind.endsWith('another place')) options.runtime = 'box';

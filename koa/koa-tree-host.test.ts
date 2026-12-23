@@ -35,11 +35,11 @@ async function hosted(t: TestContext) {
     },
   }), faux = f.kit.loadPlugins;
   f.kit.loadPlugins = async plan => {
-    const loaded = await loadPlugins(plan), { models } = await faux(plan);
+    const loaded = await loadPlugins({ ...plan, cwd: f.dir, trusted: true }), { models } = await faux(plan);
     return { ...loaded, models, bind: own => Object.assign(loaded.bind(own), { models }) };
   };
-  await mkdir(join(f.dirs.config, 'extensions'));
-  await writeFile(join(f.dirs.config, 'extensions/host.ts'), plugin);
+  await mkdir(join(f.dir, '.pi/extensions'), { recursive: true });
+  await writeFile(join(f.dir, '.pi/extensions/host.ts'), plugin);
   const { tree } = await f.start({ type: 'new' });
   const run = async <T,>(agent: Agent, act: (ctx: Commands) => Promise<T>): Promise<T> => {
     let result: { value: T } | undefined;

@@ -3,12 +3,12 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { getCurrentSystemMessage, type ImageContent, type Message } from '@earendil-works/pi-ai';
 import type { BeforeAgentStartEventResult } from '@earendil-works/pi-coding-agent';
 import { GenerationTask, hook } from '@earendil-works/pi-durable';
+import { CUSTOM } from './extension/entries.ts';
 import type { PluginMessage, Plugins, Session } from './koa-contract.ts';
 import type { Compaction } from './koa-extensions-compaction.ts';
 import { json, type Emit, type History, type Link, type Notices, type Plugin, type Source } from './koa-extensions-context.ts';
 import type { Tools } from './koa-extensions-tools.ts';
 import { agentRequests } from './koa-requests.ts';
-import { CUSTOM } from './koa-topics.ts';
 import { contentText, errorText, isRecord } from './text.ts';
 
 // Store.custom() gives back the entries of this type.

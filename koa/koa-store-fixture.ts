@@ -9,8 +9,9 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { JsonValue } from '@earendil-works/chord/json';
 import { createModels, fauxProvider, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { createRegistry, defineExtension, defineTool, Harness, type EntryDraft } from '@earendil-works/pi-durable';
+import { customDraft } from './extension/entries.ts';
 import type { SessionFacts, Store } from './koa-contract.ts';
-import { customDraft, openStore } from './koa-store.ts';
+import { openStore } from './koa-store.ts';
 import { isRecord } from './text.ts';
 
 export const context = BACKGROUND_CONTEXT;

@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { defineDoc, ProviderDoc, UsageDoc } from '@earendil-works/pi-durable';
+import { customDraft } from './extension/entries.ts';
 import { forkSession } from './koa-fork.ts';
-import { buildSession, customDraft, openStore } from './koa-store.ts';
+import { buildSession, openStore } from './koa-store.ts';
 import { A, B, context, directory, dump, facts, fullStep, harness, isFull, open, sameAsNewBuild, topic } from './koa-store-fixture.ts';
 
 const Children = defineDoc<{ names: string[] }>({ kind: 'test.children', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ names: [] }), checkpointWhen: () => true });

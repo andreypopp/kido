@@ -49,14 +49,14 @@ export function settled(session: Session): Promise<void> {
 
 export const open = (agent: Agent): Session => { if (!agent.session) throw Error(`${agent.name} is not open`); return agent.session; };
 
-function treeView(name: string, cwd: string, dir: string, said: string[], models?: () => TopicModels | undefined): AgentView {
+function treeView(name: string, cwd: string, dir: string, said: string[], errors: string[], models?: () => TopicModels | undefined): AgentView {
   const view = createView({
     ...(models ? { root: models } : {}), dir: join(dir, 'views', randomUUID()), metrics: false, attached: attachments(() => dir), name, cwd, home: dir,
     compose: own => ({ ...own, jobs: [], agents: [], pathEditor: false, topics: [], merged: [], children: [], view: { type: 'root', id: '', path: [] } }),
     status() {}, title() {}, closed: () => false, abortCommand() {}, cancelEditor() {}, shutdown() {}, changed() {},
   });
   const { notify } = view.feed;
-  view.feed.notify = (message, ...rest) => { said.push(message); return notify(message, ...rest); };
+  view.feed.notify = (message, level, ...rest) => { said.push(message); if (level === 'error') errors.push(`${name}: ${message}`); return notify(message, level, ...rest); };
   return view;
 }
 
@@ -66,7 +66,7 @@ export async function treeFixture(t: { after(hook: () => unknown): void }, { ans
   t.after(async () => { await Promise.all(trees.map(tree => tree.close('quit'))); if (!given) await endRuns(dir); await rm(dir, { recursive: true, force: true }); });
   await mkdir(dirs.config, { recursive: true });
   await writeFile(join(dirs.config, 'settings.json'), JSON.stringify(fixtureSettings({ retry: { baseDelayMs: 1 }, koa: { topics: { model: 'off' } }, ...settings })));
-  const faux = createFauxCore(tokensPerSecond ? { tokensPerSecond } : {}), library = await loadSdk(), said: string[] = [];
+  const faux = createFauxCore(tokensPerSecond ? { tokensPerSecond } : {}), library = await loadSdk(), said: string[] = [], errors: string[] = [];
   faux.setResponses(Array.from({ length: 200 }, () => async (context: Context, call?: { signal?: AbortSignal }) => {
     const cut = new Promise<string>(resolve => { if (!deaf) call?.signal?.addEventListener('abort', () => { resolve('cut'); }, { once: true }); });
     const last = context.messages.findLast(({ role }) => role !== 'system'), reply = await Promise.race([answer({ text: last ? contentText(last.content, '') : '', role: last?.role ?? '', context }), cut]);
@@ -86,15 +86,15 @@ export async function treeFixture(t: { after(hook: () => unknown): void }, { ans
   const start = async (selection: RootStart = { type: 'continue' }, { KOA_RELOAD: reload, ...more }: NodeJS.ProcessEnv = {}, cwd = dir) => {
     let built: Tree | undefined;
     const tree: Tree = built = createTree({
-      kit, dirs, sessionDirectory: undefined, name: undefined, model: `${faux.models[0].provider}/${faux.models[0].id}`, runtime: undefined, browser: false, pathEditor: false, skillPath: '', reloaded: reload !== undefined,
-      facts: hostFacts({ PATH: process.env.PATH, HOME: dir, ...env, ...more }, cwd), rootView: treeView('', dir, dir, said, () => built?.topicModels), makeView: (_agent, name, cwd) => treeView(name, cwd, dir, said),
+      kit, dirs, sessionDirectory: undefined, name: undefined, model: `${faux.models[0].provider}/${faux.models[0].id}`, runtime: undefined, browser: false, pathEditor: false, skills: { ko: join(import.meta.dirname, 'skills/ko'), extension: join(import.meta.dirname, 'skills/koa-extension') }, reloaded: reload !== undefined,
+      facts: hostFacts({ PATH: process.env.PATH, HOME: dir, ...env, ...more }, cwd), rootView: treeView('', dir, dir, said, errors, () => built?.topicModels), makeView: (_agent, name, cwd) => treeView(name, cwd, dir, said, errors),
       jobOutput() {}, jobChanged() {}, editors: () => [], pageAsked: () => undefined, commands: { holds: () => [], settled: async () => {}, cancel: async () => {} }, beforeStop() {}, changed() {}, shutdown() {}, reload: async () => {}, resumed() {}, closeRoot: () => 'ack', ...options,
     });
     trees.push(tree);
     const { continued, notices } = await tree.start(selection, cwd);
     return { tree, continued, notices: notices.map(({ text }) => text), levels: notices.map(({ level }) => level) };
   };
-  return { dir, dirs, said, kit, start, trees };
+  return { dir, dirs, said, errors, kit, start, trees };
 }
 
 export const children = (tree: Tree): Agent[] => tree.all().filter(agent => agent.parent && agent.session);

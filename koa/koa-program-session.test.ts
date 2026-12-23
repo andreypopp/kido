@@ -163,8 +163,9 @@ test("reply annotations reach rows live and in a new page", async t => {
       { when: 'ask a question', gate: 'question', text: 'Should I proceed?' },
       { when: 'notice from kid', text: 'Report received' },
     ],
-    setup: async ({ config }) => {
-      const extensions = join(config, 'extensions'); await mkdir(extensions, { recursive: true });
+    settings: { defaultProjectTrust: 'always' },
+    setup: async ({ cwd }) => {
+      const extensions = join(cwd, '.pi/extensions'); await mkdir(extensions, { recursive: true });
       await writeFile(join(extensions, 'annotations.ts'), `export default function(pi) {
       pi.on('turn_end', event => { if(event.message.content.some(block => block.type === 'text' && block.text === 'Should I proceed?')) pi.appendEntry('reply-annotations', { reply: { at: event.message.timestamp, block: 0, length: 17 }, annotations: [{ type: 'question', kind: 'yes_no', range: [0, 17], options: [] }] }); });
     }`);
@@ -211,26 +212,22 @@ test("an extension command runs while a turn is busy and a template expands befo
   assert.match(JSON.stringify(app.provider.requests[2]?.body.messages.at(-1)), /Greet bob warmly/);
 });
 
-test("project trust: the startup context has no UI; an untrusted project does not load, a granted one does", async t => {
-  for (const decision of ["undecided", "yes"]) {
+test("an untrusted project does not load, a trusted one does and has a UI at its start", async t => {
+  for (const defaultProjectTrust of ["never", "always"]) {
     const app = await realFixture(t, {
-      replies: [],
-      extensions: { "trust.ts": `import { appendFileSync } from "node:fs"; export default function (pi) {
-        pi.on("project_trust", (_e, ctx) => { appendFileSync(process.env.TRUST_LOG, JSON.stringify({ event: "trust", mode: ctx.mode, hasUI: ctx.hasUI }) + "\\n"); return { trusted: ${JSON.stringify(decision)} }; });
-        pi.on("session_start", (_e, ctx) => { appendFileSync(process.env.TRUST_LOG, JSON.stringify({ event: "start", hasUI: ctx.hasUI }) + "\\n"); });
-      }\n` },
-      setup: async ({ dir, cwd }) => {
+      replies: [], settings: { defaultProjectTrust },
+      setup: async ({ cwd }) => {
         await mkdir(join(cwd, ".pi", "extensions"), { recursive: true });
-        await writeFile(join(cwd, ".pi", "extensions", "local.ts"), `export default function (pi) { pi.registerCommand("localcmd", { description: "local", handler: async () => {} }); }\n`);
-        await writeFile(join(dir, "trust.log"), "");
+        await writeFile(join(cwd, ".pi", "extensions", "local.ts"), `export default function (pi) {
+          pi.on("session_start", (_e, ctx) => { ctx.ui.setStatus("local", String(ctx.hasUI)); });
+          pi.registerCommand("localcmd", { description: "local", handler: async () => {} });
+        }\n`);
       },
-      env: { TRUST_LOG: `/tmp/koa-trust-${process.pid}-${decision}.log` },
     });
-    const lines = (await readFile(`/tmp/koa-trust-${process.pid}-${decision}.log`, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
-    assert.deepEqual(lines.find(line => line.event === "trust"), { event: "trust", mode: "rpc", hasUI: false });
-    assert.equal(lines.find(line => line.event === "start")?.hasUI, true);
+    const trusted = defaultProjectTrust === "always";
+    if (trusted) await app.until(ofType("state", record => record.statuses.local === "true"));
     const labels: string[] = (await (await app.call("complete", { text: "/local", pos: 6 })).json()).options.map((option: { label: string }) => option.label);
-    assert.equal(labels.includes("/localcmd"), decision === "yes");
+    assert.equal(labels.includes("/localcmd"), trusted);
   }
 });
 

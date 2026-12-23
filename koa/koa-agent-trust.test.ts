@@ -13,7 +13,7 @@ const noTrust = (dir: string, reason: string) => `subagent @kid does not get the
 async function trustFixture(t: TestContext) {
   let root: string | undefined;
   const trusts: string[] = [];
-  const s = await agentFixture(t, { kit: { resolveTrust: async ({ cwd, granted }) => { root ??= cwd; return granted !== undefined || cwd === root || trusts.includes(cwd); } } });
+  const s = await agentFixture(t, { kit: { resolveTrust: async ({ cwd, granted }) => { root ??= cwd; const trusted = granted !== undefined || cwd === root || trusts.includes(cwd); return { trusted, projects: [], grants: trusted }; } } });
   const PATH = process.env.PATH ?? '', real = which('git', PATH, s.dir), ko = which('ko', PATH, s.dir), bin = join(s.dir, 'git-bin'), log = join(s.dir, 'git-log'), tree = join(s.dir, 'tree'), notes: string[] = [];
   assert.ok(real && ko);
   const run = (...args: string[]) => execFileSync(real, ['-C', s.dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { env: { PATH, HOME: s.dir } });

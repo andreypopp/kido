@@ -10,7 +10,7 @@ const root = realpathSync(mkdtempSync('/tmp/koa-context-')), dirs = koaDirs({}, 
 // pi writes its model store in the background, also after the last test.
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 Object.assign(process.env, xdgEnv(root));
-const { idleCompactionDue, loadContext, resolveTrust } = await import('./koa-context.ts');
+const { askTrust, idleCompactionDue, loadContext, resolveTrust } = await import('./koa-context.ts');
 const { loadSdk } = await import('./koa-sdk.ts');
 
 function files(dir: string, contents: Record<string, string>): string {
@@ -42,42 +42,55 @@ test('context files, skills and templates; the project only when it is trusted; 
   assert.equal(existsSync(join(dirs.config, 'npm')), false);
 });
 
-test('trust: a grant, a handler, the store and the default, with no question', async () => {
-  process.env.PI_OFFLINE = '1';
-  const dir = join(root, 'trust');
-  files(dir, { 'extensions/trust.ts': `globalThis.trustLoads = (globalThis.trustLoads ?? 0) + 1;
-export default pi => pi.on('project_trust', ({ cwd }) => { if (cwd.endsWith('broken')) throw new Error('no idea'); return { trusted: cwd.endsWith('handled') ? 'yes' : cwd.endsWith('refused') ? 'no' : 'undecided' }; });` });
-  const project = (name: string) => files(join(root, name), { '.pi/extensions/x.ts': 'export default () => {};' });
-  const asked: string[] = [], errors: string[] = [];
-  const ui = { select: async (title: string) => { asked.push(title); return undefined; }, notify: (text: string) => { errors.push(text); } };
-  const trust = (cwd: string, granted?: string) => resolveTrust({ dirs: { ...dirs, config: dir }, cwd, ui, ...(granted ? { granted } : {}) });
-  const granted = project('granted');
+test('trust: a grant, the store and the default, also when a project has only .koa/extensions', async () => {
+  const dir = join(root, 'trust'), project = (name: string, file = '.pi/extensions/x.ts') => files(join(root, name), { [file]: '' }), warnings: string[] = [];
+  const resolved = (cwd: string, granted?: string) => resolveTrust({ dirs: { ...dirs, config: dir }, cwd, ui: { notify: text => { warnings.push(text); } }, ...(granted ? { granted } : {}) });
+  const trust = async (cwd: string, granted?: string) => {
+    const { trusted, projects } = await resolved(cwd, granted);
+    if (existsSync(join(cwd, '.koa'))) assert.deepEqual(projects, trusted ? [cwd] : []);
+    return trusted;
+  };
+  const { ProjectTrustStore } = (await loadSdk()).pi, granted = project('granted');
   symlinkSync(granted, join(root, 'link'));
   assert.equal(await trust(granted, join(root, 'link')), true);
-  const other = project('other'), undecided = () => errors.splice(0).filter(text => text.includes('you did not decide'));
-  assert.equal(await trust(other, join(root, 'gone')), false);
-  const [warning, ...more] = undecided();
-  assert.deepEqual([warning.includes(other), warning.includes(`pi --agent-dir ${dir}`), more], [true, true, []]);
-  for (const [defaultProjectTrust, trusted] of [['always', true], ['never', false], ['ask', false]] as const) {
-    files(dir, { 'settings.json': JSON.stringify({ defaultProjectTrust }) });
-    assert.equal(await trust(other), trusted);
-    assert.equal(undecided().length, defaultProjectTrust === 'ask' ? 1 : 0);
-    assert.equal(await trust(project('handled')), true);
-    assert.equal(await trust(project('refused')), false);
+  const other = project('other'), own = project('own', '.koa/extensions/x.ts');
+  for (const cwd of [other, own]) {
+    assert.equal(await trust(cwd, join(root, 'gone')), false);
+    const [warning, ...more] = warnings.splice(0);
+    assert.deepEqual([warning.includes(cwd), warning.includes('run /trust'), /\bpi --/.test(warning), more], [true, true, false, []]);
+    for (const [defaultProjectTrust, trusted] of [['always', true], ['never', false], ['ask', false]] as const) {
+      files(dir, { 'settings.json': JSON.stringify({ defaultProjectTrust }) });
+      assert.equal(await trust(cwd), trusted);
+      assert.equal(warnings.splice(0).length, defaultProjectTrust === 'ask' ? 1 : 0);
+    }
+    for (const decision of [false, true]) {
+      new ProjectTrustStore(dir).set(cwd, decision);
+      assert.equal(await trust(cwd, cwd), decision);
+    }
   }
+  // Only a decision, a grant or a policy for something that is there goes on to a subagent.
+  const nothing = files(join(root, 'nothing'), { 'a.txt': '' });
+  assert.deepEqual([(await resolved(nothing)).grants, (await resolved(nothing, nothing)).grants, (await resolved(own)).grants], [false, true, true]);
   assert.equal(await trust(files(join(root, 'empty'), { 'a.txt': '' })), true);
-  const { ProjectTrustStore } = (await loadSdk()).pi;
-  const no = project('no');
-  new ProjectTrustStore(dir).set(no, false);
-  assert.equal(await trust(no), false);
-  assert.deepEqual(undecided(), [], 'a decision gives no warning');
-  const broken = project('broken');
-  new ProjectTrustStore(dir).set(broken, true);
-  assert.equal(await trust(broken), true);
-  assert.deepEqual(asked, []);
-  assert.match(errors.join(), /trust\.ts.*no idea/);
-  assert.equal(new ProjectTrustStore(dir).get(granted), null);
-  assert.equal(Reflect.get(globalThis, 'trustLoads'), 1);
+  assert.deepEqual([warnings, new ProjectTrustStore(dir).get(granted)], [[], null]);
+});
+
+test('trust: each directory from the repository down has its own decision, and /trust asks for the outermost one', async t => {
+  const dir = join(root, 'nested-trust'), repository = realpathSync(files(join(root, 'nested'), { '.git/HEAD': '', '.koa/extensions/a.ts': '', 'sub/.koa/extensions/a.ts': '', 'sub/deep/a.txt': '' })), sub = join(repository, 'sub'), deep = join(sub, 'deep');
+  t.after(() => rmSync(repository, { recursive: true, force: true }));
+  const warnings: string[] = [], at = { ...dirs, config: dir }, trust = async (cwd = deep, granted?: string) => (await resolveTrust({ dirs: at, cwd, ui: { notify: text => { warnings.push(text); } }, ...(granted ? { granted } : {}) })).projects;
+  const store = new (await loadSdk()).pi.ProjectTrustStore(dir), asked: string[] = [], ask = (cwd: string) => askTrust({ dirs: at, cwd, ui: { select: async title => { asked.push(title.split('\n')[1]); return 'Trust'; }, notify() {} } });
+  mkdirSync(dir, { recursive: true });
+  assert.deepEqual([await trust(), warnings.splice(0).map(text => text.includes(`of ${sub} `))], [[], [false, true]]);
+  assert.deepEqual([await trust(deep, deep), warnings], [[repository, sub], []]);
+  store.set(sub, false);
+  assert.deepEqual([await trust(deep, deep), warnings], [[repository], []]);
+  await ask(deep);
+  assert.deepEqual([asked, await trust(), warnings], [[repository], [repository], []]);
+  symlinkSync(deep, join(root, 'nested-link'));
+  assert.deepEqual(await trust(join(root, 'nested-link')), [repository]);
+  await ask(deep);
+  assert.deepEqual([asked.at(-1), await trust()], [deep, [repository]]);
 });
 
 test('an idle session compacts when memory covers it, and reads the store only then', async () => {

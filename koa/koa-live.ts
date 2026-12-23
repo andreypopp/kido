@@ -1,7 +1,7 @@
 import type { AssistantMessage, AssistantMessageEvent, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
 import type { CompactionStatus, ConversationView, EntryRecord, InboxState, LiveState, RunFailure, RunFailureReason, ToolSlot } from '@earendil-works/pi-durable';
+import { ABORTED } from './extension/entries.ts';
 import type { SessionEvent, StoredEntry, ToSessionEntry } from './koa-contract.ts';
-import { ABORTED } from './koa-topics.ts';
 
 type Shown = Pick<ToolSlot, 'output' | 'details'>;
 type Call = { call: ToolCall } & ({ state: 'waiting' } | { state: 'running'; shown: Shown } | { state: 'done'; result?: ToolResultMessage });

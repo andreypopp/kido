@@ -404,7 +404,7 @@ test('/new while the session starts a subagent takes none into the new session',
 
 test('a reload keeps the name and the model of the session, and --model applies to the next new one', async t => {
   const { dir, dirs, start, kit } = await treeFixture(t, { answer: () => 'x', options: { name: 'first' } });
-  const { models } = await kit.loadPlugins({ dirs, cwd: dir, trusted: true }), [one] = await models.getAvailable();
+  const { models } = await kit.loadPlugins({ dirs, cwd: dir, trusted: true, projects: [] }), [one] = await models.getAvailable();
   assert.ok(one);
   const { reasoning, input, cost, contextWindow, maxTokens } = one;
   models.registerProvider('second', { api: one.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'x', streamSimple: () => { throw Error('no request is expected'); }, models: [{ id: 'chosen', name: 'chosen', reasoning, input, cost, contextWindow, maxTokens }] });
@@ -427,7 +427,7 @@ test('a reload keeps the name and the model of the session, and --model applies 
 test('/new keeps the plugins that the pane loaded', async t => {
   const { dirs, start, kit } = await treeFixture(t, { answer: () => 'x' }), faux = kit.loadPlugins, file = join(dirs.config, 'extensions/probe.ts');
   kit.loadPlugins = async plan => ({ ...await loadPlugins(plan), models: (await faux(plan)).models });
-  const plugin = (name: string) => writeFile(file, `export default pi => { pi.registerCommand('${name}', { description: '', handler: async () => {} }); };\n`);
+  const plugin = (name: string) => writeFile(file, `import { extension } from 'koa:extension';\nexport default extension(() => ({ commands: [{ name: '${name}', description: '', run: async () => {} }] }));\n`);
   await mkdir(join(dirs.config, 'extensions'));
   await plugin('before');
   const { tree } = await start({ type: 'new' });

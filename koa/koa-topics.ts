@@ -1,16 +1,14 @@
 import type { Context } from '@earendil-works/pi-ai';
-import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { IndexChange, ItemRow, SessionRow, Store, TopicRow } from './koa-contract.ts';
 import { newestActivityFirst, type Topic } from './koa-records.ts';
 import { parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { utf8Prefix } from './text.ts';
 import { adjustWeight, seek, setKey, type Order } from './seq-index.ts';
 
-export const MESSAGE = 'koa.message', TOPIC = 'koa.topic', BASH = 'koa.bash', AGENT = 'koa.agent', JOB = 'koa.job', POST_ANNOTATIONS = 'koa.annotations';
-export const USER = 'koa.user', CUSTOM = 'koa.custom', ABORTED = 'koa.aborted', SESSION = 'koa.session', EDGE = 'koa.edge', TOPIC_NOTICE = 'koa.topic-notice';
+export const MESSAGE = 'koa.message', TOPIC = 'koa.topic', AGENT = 'koa.agent', JOB = 'koa.job', POST_ANNOTATIONS = 'koa.annotations';
+export const EDGE = 'koa.edge', TOPIC_NOTICE = 'koa.topic-notice';
 export type JobTopic = { job: string; topic: TopicId };
 export type TopicEdit = { topic: TopicId; change: { type: 'made'; claimed?: number } | { type: 'dropped' } | { type: 'name'; name: TopicName; by: 'user' | 'model' | 'command' } | { type: 'archive'; archived: boolean } | { type: 'merge'; into: TopicId } };
-export type BashExecution = Extract<Extract<SessionEntry, { type: 'message' }>['message'], { role: 'bashExecution' }>;
 export type MessageKey = { type: 'entry'; entry: number } | { type: 'post'; call: string };
 export type TopicChange = { type: 'listing' | 'archive'; topic: TopicId } | { type: 'merge'; source: TopicId; target: TopicId };
 type TopicData = { id: TopicId; position: number; row: TopicRow; into?: TopicId };

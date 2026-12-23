@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { customDraft, messageDraft, sessionEntry } from './extension/entries.ts';
 import { DraftsDoc } from './koa-drafts.ts';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -13,7 +14,7 @@ import { fauxAssistantMessage, fauxThinking, fauxToolCall, type ImageContent, ty
 import { defineDoc, type EntryDraft, type JsonObject } from '@earendil-works/pi-durable';
 import type { IndexChange, ItemRow, SessionFacts, Store } from './koa-contract.ts';
 import { forkSession } from './koa-fork.ts';
-import { bashDraft, buildSession, checkFile, copyFile, customDraft, inputEntry, listSessions, messageDraft, openStore, sessionEntry, sessionFile } from './koa-store.ts';
+import { bashDraft, buildSession, checkFile, copyFile, inputEntry, listSessions, openStore, sessionFile } from './koa-store.ts';
 import { A, atPartial, B, C, D, context, directory, dump, facts, freeSpace, fullStep, harness, isFull, open, post, sameAsNewBuild, topic } from './koa-store-fixture.ts';
 
 function followed(store: Store) {

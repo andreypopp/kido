@@ -1,25 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync, type Dirent } from 'node:fs';
+import { realpathSync, type Dirent } from 'node:fs';
 import { lstat, opendir, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { which } from './koa-child.ts';
 import { output } from './koa-complete.ts';
+import { resolveTrust } from './koa-context.ts';
 import type { Dirs, Problem } from './koa-contract.ts';
+import { read } from './koa-file.ts';
+import { nativePlaces } from './koa-native.ts';
 import { programName, type Sdk } from './koa-sdk.ts';
-import koSkill from './skills/ko/SKILL.md' with { type: 'text' };
-
-const read = (file: string): string | undefined => { try { return readFileSync(file, 'utf8'); } catch { return undefined; } };
-
-export function writeSkill(state: string): string {
-  const skills = join(state, 'skills'), file = join(skills, 'ko', 'SKILL.md');
-  if (read(file) !== koSkill) {
-    mkdirSync(dirname(file), { recursive: true });
-    const temporary = `${file}.${randomUUID()}`;
-    writeFileSync(temporary, koSkill);
-    renameSync(temporary, file);
-  }
-  return skills;
-}
 
 export const newProblems = (found: readonly Problem[], present: readonly Problem[]): Problem[] => found.filter(({ path, message }) => !present.some(known => known.path === path && known.message === message));
 
@@ -97,11 +86,12 @@ export async function reloadId({ library, dirs, cwd, env, current }: { library: 
   const launcher = which(programName, env.PATH ?? '', cwd);
   const build = launcher && read(join(dirname(realpathSync(launcher)), '..', 'share', programName, 'build.json'));
   if (!build) return randomUUID();
-  const hash = createHash('sha256').update(build);
+  // Nothing of a project without trust is read: its git configuration can name a program.
+  const { trusted, projects } = await resolveTrust({ dirs, cwd }), hash = createHash('sha256').update(build).update(JSON.stringify([trusted, projects]));
   for (const file of ['settings.json', 'mcp.json', 'models.json'].map(name => join(dirs.config, name))) hash.update(`\0${file}\0${read(file) ?? ''}`);
-  const settingsManager = library.settings({ dirs, cwd, trusted: false });
-  const { extensions } = await new library.pi.DefaultPackageManager({ cwd, agentDir: dirs.config, settingsManager }).resolve(async () => 'skip');
-  const entries = Map.groupBy(extensions, ({ path, metadata }) => metadata.packageRoot ?? dirname(path));
+  const settingsManager = library.settings({ dirs, cwd, trusted });
+  const manager = new library.pi.DefaultPackageManager({ cwd, agentDir: dirs.config, settingsManager }), { extensions } = await manager.resolve(async () => 'skip');
+  const entries = Map.groupBy([...extensions.map(({ path, metadata }) => ({ path, root: metadata.packageRoot ?? dirname(path) })), ...nativePlaces({ manager, dirs, cwd, projects })], ({ root }) => root);
   const budget: Budget = { walked: 0, listed: 0, git: which('git', env.PATH ?? '', cwd), env, signal: AbortSignal.timeout(GIT_MS) };
   for (const [root, found] of entries) {
     const plugin = await stamps(root, found.map(({ path }) => path), budget);

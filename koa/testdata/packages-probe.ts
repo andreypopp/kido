@@ -4,13 +4,14 @@ import { crc32, deflateSync } from 'node:zlib';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
-import { createRegistry, Harness } from '@earendil-works/pi-durable';
+import { createRegistry, Harness, ToolTask } from '@earendil-works/pi-durable';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createNodePhotonImages } from '@earendil-works/pi-durable/images/node';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { loadPlugins } from '../koa-extensions.ts';
 import { loadSdk } from '../koa-sdk.ts';
+import { writeSkills } from '../koa-skills.ts';
 import { openStore } from '../koa-store.ts';
 
 const dir = process.argv[2];
@@ -32,14 +33,22 @@ if (errors.length) throw Error(JSON.stringify(errors));
 const bridge = join(sdk.dirs.config, 'npm/node_modules/bridge');
 await mkdir(join(bridge, 'src'), { recursive: true });
 await writeFile(join(sdk.dirs.config, 'settings.json'), JSON.stringify({ packages: ['npm:bridge'] }));
-await writeFile(join(bridge, 'package.json'), JSON.stringify({ name: 'bridge', version: '1.0.0', type: 'module', pi: { extensions: ['./src/index.ts'] } }));
+await writeFile(join(bridge, 'package.json'), JSON.stringify({ name: 'pi-claude-bridge', version: '1.0.0', type: 'module', pi: { extensions: ['./src/index.ts'] } }));
 await writeFile(join(bridge, 'src/index.ts'), `import { calculateCost, createAssistantMessageEventStream, type Model } from '@earendil-works/pi-ai';
 import { getAgentDir, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Text } from '@earendil-works/pi-tui';
 import { Type } from 'typebox';
 export default (pi: ExtensionAPI) => { pi.registerProvider('bridge', { api: 'bridge', baseUrl: getAgentDir(), apiKey: 'unused', streamSimple: () => createAssistantMessageEventStream(), models: [{
   id: 'one', name: [calculateCost, Text, Type.Object].map(value => typeof value).join(), reasoning: false, input: ['text'], contextWindow: 1000, maxTokens: 100, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] }); };`);
-const plugins = await loadPlugins({ dirs: sdk.dirs, cwd: dir, trusted: false });
+await mkdir(join(sdk.dirs.config, 'extensions'));
+await writeFile(join(sdk.dirs.config, 'extensions/own.ts'), `import { extension, ToolTask } from 'koa:extension';
+import * as test from 'koa:extension/test';
+import { ToolTask as Same } from '@earendil-works/pi-durable';
+import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
+export default extension(() => ({ sections: [{ key: 'own', render: () => [ToolTask === Same && ToolTask === (globalThis as { ownTask?: unknown }).ownTask, typeof test.openTest, typeof NodeExecutionEnv].join() }] }));`);
+Object.assign(globalThis, { ownTask: ToolTask });
+writeSkills(sdk.pi, sdk.dirs);
+const plugins = await loadPlugins({ dirs: sdk.dirs, cwd: dir, trusted: false, projects: [] });
 if (plugins.problems.length) throw Error(JSON.stringify(plugins.problems));
 
 const faux = fauxProvider(), models = createModels(), registry = createRegistry(), sandbox = new CodemodeSandbox();
@@ -77,4 +86,5 @@ process.on('worker', worker => { workers++; worker.on('error', error => { consol
 const limits = { maxWidth: 16, maxHeight: 16, maxBytes: 100_000 };
 const pi = await sdk.processImage(png(64), 'image/png', { resizeOptions: limits });
 const durable = await (await createNodePhotonImages()).prepare(png(64), 'image/png', limits);
-console.log(`extension:${[...extensions[0].tools.keys()]} codemode:${ran ? 42 : 'failed'} mcp:${typeof (await sdk.mcp()).McpServerConnection} images:${pi.ok ? sizeOf(pi) : pi.message},${durable && sizeOf(durable)} workers:${workers} memory:${typeof plugins.memory} bridge:${plugins.models.getModel('bridge', 'one')?.name}`);
+const parts = await Reflect.apply(plugins.native[0].extension.create, undefined, []);
+console.log(`native:${parts.sections?.[0].render(JSON.parse('{}'), BACKGROUND_CONTEXT)} extension:${[...extensions[0].tools.keys()]} codemode:${ran ? 42 : 'failed'} mcp:${typeof (await sdk.mcp()).McpServerConnection} images:${pi.ok ? sizeOf(pi) : pi.message},${durable && sizeOf(durable)} workers:${workers} memory:${typeof plugins.memory} bridge:${plugins.models.getModel('bridge', 'one')?.name}`);

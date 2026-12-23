@@ -22,6 +22,11 @@ Start at these owners rather than duplicating their contracts:
   files and trust, the user's extensions, the signals of a provider, and
   the MCP servers.
 - `koa/koa-login.ts`: `/login` and `/logout` on pi's model runtime.
+- `koa/koa-native.ts`, `koa/extension/`: the loader of koa's own
+  extensions, and what an extension imports. Node loads the files of
+  `koa/extension/` as they are, outside the bundle, and the bundle has its
+  own copy of `host.ts`, so no module there may hold state.
+- `koa/koa-skills.ts`, `koa/skills/`: the skills that koa gives its agents.
 - `koa/koa-extensions-*.ts`: the parts of the user's extensions for one
   agent. `context` has the session, the entries and the `ctx` of a
   plugin; `events`, `tools`, `commands`, `compaction` and `requests`
@@ -101,22 +106,22 @@ koa/koa --ko-browser
 make -C koa install PREFIX=/path/to/prefix
 ```
 
-The program is named `koa-durable`: "name" in `koa/package.json` is
-the one source of the name, for `koa/Makefile` and for `programName`
-in `koa/koa-sdk.ts`. `make -C koa build` runs `koapp build`
-(design-node-app.md, "The build"). Its output in `build/koa/` is
-koapp's launcher `bin/koa-durable`, the packages in `node_modules/`
-and the tree `share/koa-durable/` with the server bundle
-`server.js` and its map, the document and the manifest
-`build.json`; the shell script, the skill and `package.json` are
-text and JSON imports inside the bundle. The build passes
-`--ko-shared` and `--ko-host-file` (`SHARED` in `koa/Makefile`), so
-the installed launcher attaches a pane to its session's host
-(design-koa.md, "Ownership"); `make -C koa koapp-check` runs the
-process check of that flag. A host's log is `HEX.log` in the
-`ko-app` directory (protocol.md, section 16). The release
-ships this tree prebuilt, so an installed host runs no npm. The
-bundle is unminified for WebKit inspection and is not committed.
+The program is named `koa-durable`: "name" in `koa/package.json` is the one
+source of the name, for `koa/Makefile` and for `programName` in
+`koa/koa-sdk.ts`. `make -C koa build` runs `koapp build`
+(design-node-app.md, "The build"). Its output in `build/koa/` is koapp's
+launcher `bin/koa-durable`, the packages in `node_modules/` and the tree
+`share/koa-durable/` with the server bundle `server.js` and its map, the
+document and the manifest `build.json`; the shell script and `package.json`
+are text and JSON imports inside the bundle. `koa/scripts/ship.ts` then
+copies `koa/extension/` and `koa/skills/` beside `server.js` and adds their
+hash to the manifest, so an install sees a change of them. The build passes
+`--ko-shared` and `--ko-host-file` (`SHARED` in `koa/Makefile`), so the
+installed launcher attaches a pane to its session's host (design-koa.md,
+"Ownership"); `make -C koa koapp-check` runs the process check of that flag.
+A host's log is `HEX.log` in the `ko-app` directory (protocol.md, section
+16). The release ships this tree prebuilt, so an installed host runs no npm.
+The bundle is unminified for WebKit inspection and is not committed.
 
 The "dependencies" of `koa/package.json` stay outside the bundle
 (`--ko-external`, `EXTERNAL` in `koa/Makefile`), so the program and the
@@ -127,6 +132,8 @@ of koa imports it, and koapp cannot resolve a package without a main
 entry. koa finds it beside pi. `koa/scripts/packages.ts` makes
 `build/koa/node_modules/` with `npm ci --omit=dev` and removes what the
 program does not load: source maps, types, tests, documents and esbuild.
+It keeps the types that an extension needs in an editor, with
+`@types/node`, and the `README.md` of pi-durable, which the skill names.
 It keeps the licences, pi's `README.md`, `docs/` and `examples/`,
 because the system prompt names them, and the `dist/` of the memory,
 which is TypeScript that pi's loader loads. Then esbuild joins the
@@ -255,6 +262,8 @@ Write the narrowest test that observes the rule:
 - DOM presence, order and events: `koa/koa-dom.test.ts`, on the real
   page HTML without CSS layout. Do not assert geometry there.
 - The session file, the index and a fork: `koa/koa-store-fixture.ts`.
+- An extension of koa: `openTest` of `koa/extension/test.ts`. The loader,
+  the names and two agents: `koa/koa-native.test.ts`.
 - One session with the user's extensions, the queue, an abort and a
   reopen: `koa/koa-session-fixture.ts`, durable with a scripted model.
 - The tree, its subagents and a second open of it:

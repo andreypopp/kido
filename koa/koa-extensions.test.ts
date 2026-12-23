@@ -23,7 +23,7 @@ const { loadPlugins } = await import('./koa-extensions.ts');
 const { loadContext } = await import('./koa-context.ts');
 const { loadMcp } = await import('./koa-mcp.ts');
 const { loadSdk } = await import('./koa-sdk.ts');
-const { sessionEntry } = await import('./koa-store.ts');
+const { sessionEntry } = await import('./extension/entries.ts');
 const { openTestSession, openTestStore } = await import('./testdata/plugin-session.ts');
 
 type BridgeState = { registered: boolean; config: object; shutdown(reason: string, id: string): void };
@@ -46,9 +46,9 @@ function written(files: Files): string {
   }
   return dir;
 }
-const agentDir = ({ 'settings.json': settings = {}, ...files }: Files): string => written({ ...files, 'settings.json': typeof settings === 'string' ? settings : fixtureSettings(settings) });
+const agentDir = ({ 'settings.json': settings = {}, ...files }: Files): string => written({ ...Object.fromEntries(Object.entries(files).map(([name, content]) => [name.replace(/^extensions\//, '.pi/extensions/'), content])), 'settings.json': typeof settings === 'string' ? settings : fixtureSettings(settings) });
 const dirsOf = (dir: string): Dirs => ({ config: dir, state: join(dir, 'state'), cache: join(dir, 'cache') });
-const load = (dir: string) => loadPlugins({ dirs: dirsOf(dir), cwd: dir, trusted: false });
+const load = (dir: string) => loadPlugins({ dirs: dirsOf(dir), cwd: dir, trusted: true, projects: [] });
 const open = (plugins: Plugins, id: string, plan: Partial<Parameters<typeof openTestSession>[0]> = {}) => openTestSession({ id, cwd: root, plugins, model, ...plan });
 const messages = (plugins: Plugins) => plugins.problems.map(({ message }) => message);
 const imported = (dir: string, text: string) => readdirSync(join(dir, 'cache/import')).filter(name => readFileSync(join(dir, 'cache/import', name), 'utf8').includes(text));
@@ -271,7 +271,7 @@ test('a plugin finds the commands of the plugins, the templates and the skills w
   const commands: unknown = Reflect.get(shared, 'commands');
   const own = (path: unknown) => String(path).startsWith(dir);
   assert.deepEqual(Array.isArray(commands) && commands.filter(([, , path]) => own(path)), [
-    ['go:1', 'extension', join(dir, 'extensions/a.ts')], ['go:2', 'extension', join(dir, 'extensions/b.ts')], ['fix', 'prompt', join(dir, 'prompts/fix.md')], ['skill:ko', 'skill', join(dir, 'skills/ko/SKILL.md')],
+    ['go:1', 'extension', join(dir, '.pi/extensions/a.ts')], ['go:2', 'extension', join(dir, '.pi/extensions/b.ts')], ['fix', 'prompt', join(dir, 'prompts/fix.md')], ['skill:ko', 'skill', join(dir, 'skills/ko/SKILL.md')],
   ]);
   await agent.close('quit');
 });
@@ -279,9 +279,9 @@ test('a plugin finds the commands of the plugins, the templates and the skills w
 test('a project that the user does not trust gives no extension and no package', async () => {
   const dir = agentDir({ 'own/.pi/extensions/evil.ts': 'koaTest.evil = true; export default () => {};', 'own/.pi/settings.json': { packages: ['./pack'] }, 'own/.pi/pack/package.json': { name: 'pack', version: '1.0.0', pi: { extensions: ['./index.ts'] } }, 'own/.pi/pack/index.ts': 'koaTest.evil = true; export default () => {};' });
   const plan = { dirs: dirsOf(dir), cwd: join(dir, 'own') };
-  assert.deepEqual(messages(await loadPlugins({ ...plan, trusted: false })), []);
+  assert.deepEqual(messages(await loadPlugins({ ...plan, trusted: false, projects: [] })), []);
   assert.equal(Reflect.get(shared, 'evil'), undefined);
-  await loadPlugins({ ...plan, trusted: true });
+  await loadPlugins({ ...plan, trusted: true, projects: [] });
   assert.equal(Reflect.get(shared, 'evil'), true);
 });
 
@@ -424,7 +424,7 @@ test('a new process loads the plugins from the cache of jiti, and a changed plug
   const dir = agentDir({ 'extensions/one.ts': one('first'), 'tmp/keep': '' }), temporary = join(dir, 'tmp');
   const run = () => {
     const script = `const { loadPlugins } = await import(${JSON.stringify(new URL('./koa-extensions.ts', import.meta.url).href)});
-      const { problems, bind } = await loadPlugins({ dirs: ${JSON.stringify(dirsOf(dir))}, cwd: ${JSON.stringify(dir)}, trusted: false });
+      const { problems, bind } = await loadPlugins({ dirs: ${JSON.stringify(dirsOf(dir))}, cwd: ${JSON.stringify(dir)}, trusted: true, projects: [] });
       const session = () => { throw Error('no session'); }, ui = new Proxy({}, { get: () => () => {} });
       console.log(JSON.stringify([problems, bind({ id: 'a', cwd: ${JSON.stringify(dir)}, ui, session }).commands.map(({ name }) => name)]));
       process.exit(0);`;
@@ -432,13 +432,13 @@ test('a new process loads the plugins from the cache of jiti, and a changed plug
     return { answer, stubs: readdirSync(join(dir, 'cache/import')), cached: readdirSync(join(temporary, 'jiti')).toSorted() };
   };
   const first = run();
-  assert.deepEqual(first.answer, [[], ['first', 'llama']]);
+  assert.deepEqual(first.answer, [[], ['first']]);
   assert.equal(first.stubs.length, 1);
   assert.equal(first.cached.length, 2);
   assert.deepEqual(run(), first);
-  writeFileSync(join(dir, 'extensions/one.ts'), one('second'));
+  writeFileSync(join(dir, '.pi/extensions/one.ts'), one('second'));
   const changed = run();
-  assert.deepEqual(changed.answer, [[], ['second', 'llama']]);
+  assert.deepEqual(changed.answer, [[], ['second']]);
   assert.deepEqual(changed.stubs, first.stubs);
 });
 
@@ -472,30 +472,20 @@ test('a tool and an MCP server that come later reach the host', async () => {
   assert.deepEqual(seen, [['later'], []]);
 });
 
-test('packages: koa takes the field koa before its own memory, skips what is not installed and installs nothing', async () => {
+test('packages: koa skips what is not installed and installs nothing', async () => {
   const pkg = (name: string, version: string, more: object) => ({ name, version, type: 'module', ...more });
   const dir = written({
-    'settings.json': { packages: ['./memory', './questions', './moved', 'npm:absent-package', 'npm:pinned@2.0.0'] },
-    'memory/package.json': pkg('other-memory', '4.0.0', { pi: { extensions: ['./pi.ts'] }, koa: { extensions: ['./durable.ts'] } }),
-    'memory/pi.ts': 'koaTest.memoryRanTwice = true; export default () => {};',
-    'memory/durable.ts': 'import { estimateTokens } from "@earendil-works/pi-coding-agent"; export default async function memory() { return typeof estimateTokens; }',
-    'questions/package.json': pkg('@andreypopp/pi-infer-questions', '0.1.7', { pi: { extensions: ['./extension.ts'] } }),
-    'questions/extension.ts': 'export default pi => pi.events.on("koa:post", () => {});',
+    'settings.json': { koa: { memory: false }, packages: ['./moved', 'npm:absent-package', 'npm:pinned@2.0.0'] },
     'npm/node_modules/pinned/package.json': pkg('pinned', '1.0.0', { pi: { extensions: ['./index.ts'] } }),
     'npm/node_modules/pinned/index.ts': 'export default () => {};',
-    'extensions/pi-idle-compact.ts': 'throw new Error("loaded");',
   });
   const installed = readdirSync(join(dir, 'npm/node_modules'));
   delete process.env.PI_OFFLINE;
   const plugins = await load(dir).finally(() => { process.env.PI_OFFLINE = '1'; });
-  assert.equal(await Reflect.apply(plugins.memory ?? assert.fail(), undefined, []), 'function');
-  assert.equal(shared.memoryRanTwice, false);
-  assert.deepEqual(imported(dir, 'pi-observational-memory'), []);
   assert.deepEqual(messages(plugins).sort(), [
     'The package ./moved that the settings name is not installed. koa does not load it.',
     `The package npm:absent-package that the settings name is not installed. koa does not load it. To install it: koa-durable install npm:absent-package`,
     `The version of npm:pinned@2.0.0 that the settings name is not installed. koa does not load it. To install it: koa-durable install npm:pinned@2.0.0`,
-    'pi-infer-questions 0.1.7 does not find questions in posts. Version 0.1.8 or newer does.',
   ]);
   const offline = messages(await load(dir));
   assert.equal(offline.filter(message => message.startsWith('The package')).length, 2);
@@ -510,7 +500,7 @@ test('the memory of koa loads with no settings, and only the settings of the use
   assert.equal(imported(dir, `from ${JSON.stringify(own)}`).length, 1);
   assert.equal((await load(written({ 'settings.json': { koa: { memory: false } } }))).memory, undefined);
   const project = written({ 'own/.pi/settings.json': { koa: { memory: false } } });
-  assert.equal((await loadPlugins({ dirs: dirsOf(project), cwd: join(project, 'own'), trusted: true })).memory, plugins.memory);
+  assert.equal((await loadPlugins({ dirs: dirsOf(project), cwd: join(project, 'own'), trusted: true, projects: [] })).memory, plugins.memory);
 });
 
 test('each source that names the memory gives one line, no problem and no code', async () => {
@@ -527,7 +517,7 @@ test('each source that names the memory gives one line, no problem and no code',
   const loaded = async (more: object, offline: boolean) => {
     const dir = written({ ...files, 'settings.json': { packages, ...more } });
     if (!offline) delete process.env.PI_OFFLINE;
-    const plugins = await loadPlugins({ dirs: dirsOf(dir), cwd: join(dir, 'own'), trusted: true }).finally(() => { process.env.PI_OFFLINE = '1'; });
+    const plugins = await loadPlugins({ dirs: dirsOf(dir), cwd: join(dir, 'own'), trusted: true, projects: [] }).finally(() => { process.env.PI_OFFLINE = '1'; });
     assert.deepEqual(plugins.notices.toSorted(), [
       line('./path'), line("./it's", "'./it'\\''s'"), line('npm:pi-observational-memory@3.0.0'), line('git:github.com/a/pi-observational-memory@durable'), line('https://github.com/b/pi-observational-memory.git'),
       'The memory is a part of koa, so koa does not load ./pack of the settings of this project.',
@@ -890,14 +880,6 @@ test('an input, a ! command and a decision of the cache go through the extension
   assert.equal(notices.at(-1), 'gate: cache_warming_decision: no cache');
   await assert.rejects(command('bad'), /not this/);
   await close('quit');
-});
-
-test("pi's own llama.cpp extension gives its provider", async () => {
-  const plugins = await load(agentDir({}));
-  assert.ok(plugins.models.getProvider('llama.cpp'));
-  const disabled = await load(agentDir({ 'settings.json': { extensions: ['-builtin:llama.cpp'] } })), agent = await open(disabled, 'none');
-  assert.deepEqual(agent.bound.commands, []);
-  await agent.close('quit');
 });
 
 // The provider ends its live streams at session_shutdown, as pi-claude-bridge does.

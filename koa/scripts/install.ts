@@ -18,8 +18,8 @@ export function install(out: string, prefix: string, processes: () => string | u
   if (existing && !existing.isSymbolicLink()) throw Error(`${link} is not a link that an install of ${name} made; move it away and install again`);
   const before = existing && readlinkSync(link);
   const lock = createHash('sha256').update(readFileSync(join(root, 'package-lock.json'))).update(readFileSync(join(root, 'scripts/packages.ts'))).digest('hex').slice(0, 16);
-  const { build }: { build: string } = JSON.parse(readFileSync(join(out, 'share', name, 'build.json'), 'utf8'));
-  const now = join(`${name}-builds`, lock, build);
+  const { build, files }: { build: string; files: string } = JSON.parse(readFileSync(join(out, 'share', name, 'build.json'), 'utf8'));
+  const now = join(`${name}-builds`, lock, `${build}-${files}`);
   mkdirSync(builds, { recursive: true });
   mkdirSync(join(prefix, 'bin'), { recursive: true });
   if (!existsSync(join(builds, lock))) publish(join(builds, lock), path => cpSync(join(out, 'node_modules'), join(path, 'node_modules'), { recursive: true }));

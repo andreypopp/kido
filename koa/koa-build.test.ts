@@ -17,8 +17,8 @@ import { install } from './scripts/install.ts';
 
 const out = join(share, '../..');
 
-test('koa builds only the launcher and bundle', async () => {
-  assert.deepEqual((await readdir(share)).sort(), ['build.json', 'index.html', 'package.json', 'server.js', 'server.js.map', 'start.cjs']);
+test('koa builds only the launcher, the bundle, the files for extensions and the skills', async () => {
+  assert.deepEqual((await readdir(share)).sort(), ['build.json', 'extension', 'index.html', 'package.json', 'server.js', 'server.js.map', 'skills', 'start.cjs']);
   assert.notEqual((await stat(join(out, 'bin', programName))).mode & 0o111, 0);
 });
 test('the bundle has no copy of a package that pi loads too', async () => {
@@ -47,7 +47,7 @@ test('an install keeps the files of a running host and removes unused builds lat
     await writeFile(join(from, 'bin', programName), '#!/bin/sh\n', { mode: 0o755 });
     await writeFile(join(from, 'node_modules/late/package.json'), '{ "name": "late", "type": "module", "exports": "./index.js" }');
     await writeFile(join(from, 'node_modules/late/index.js'), 'export default import.meta.url;');
-    await writeFile(join(tree, 'build.json'), JSON.stringify({ build, server: 'same' }));
+    await writeFile(join(tree, 'build.json'), JSON.stringify({ build, server: 'same', files: 'f' }));
     await writeFile(join(tree, 'late.mjs'), `export default ${JSON.stringify(build)};`);
     await writeFile(join(tree, 'server.js'), `console.log('ready'); process.stdin.once('data', async () => {
       console.log((await import('./late.mjs')).default, (await import('late')).default); process.exit(); });`);
@@ -56,7 +56,7 @@ test('an install keeps the files of a running host and removes unused builds lat
   const names = async () => {
     const [lock, ...rest] = await readdir(builds);
     assert.deepEqual(rest, []);
-    return (await readdir(join(builds, lock))).filter(name => name !== 'node_modules').sort();
+    return (await readdir(join(builds, lock))).filter(name => name !== 'node_modules').map(name => name.replace(/-f$/, '')).sort();
   };
   await mkdir(join(prefix, 'share/other'), { recursive: true });
   await mkdir(join(prefix, 'bin'));
@@ -77,7 +77,7 @@ test('an install keeps the files of a running host and removes unused builds lat
   assert.deepEqual(await names(), ['c', 'd']);
   install(join(dir, 'd'), prefix, () => '');
   assert.deepEqual(await names(), ['c', 'd']);
-  assert.match(await readlink(join(prefix, 'share', programName)), /\/d$/);
+  assert.match(await readlink(join(prefix, 'share', programName)), /\/d-f$/);
   await Promise.all(['share/other', 'bin/other'].map(path => access(join(prefix, path))));
   assert.deepEqual((await readdir(join(prefix, 'bin'))).sort(), [programName, 'other'].sort());
   await rm(join(prefix, 'share', programName));
@@ -99,7 +99,7 @@ test('an installed tree has all packages that koa loads', async t => {
   const env = { PATH: process.env.PATH, HOME: dir, PI_OFFLINE: '1' };
   const run = promisify(execFile);
   assert.match((await run(join(dir, 'bin', programName), ['--help'], { env, cwd: dir })).stdout, /Usage/);
-  const probe = join(await realpath(join(dir, 'share', programName)), '../probe.mjs');
+  const probe = join(await realpath(join(dir, 'share', programName)), 'probe.mjs');
   await build({ entryPoints: [fileURLToPath(new URL('./testdata/packages-probe.ts', import.meta.url))], outfile: probe, bundle: true, format: 'esm', platform: 'node', external: Object.keys(pkg.dependencies) });
   const watch = join(dir, 'watch.mjs');
   await writeFile(watch, `import { registerHooks } from 'node:module';
@@ -109,8 +109,21 @@ if (isMainThread) registerHooks({ load(url, context, next) {
   if (/\\/(@earendil-works|typebox)\\//.test(url) && !String(loaded.source).startsWith('export * from')) console.log('a second copy: ' + url.split('node_modules/').slice(1).join());
   return loaded;
 } });`);
-  assert.equal((await run(process.execPath, ['--import', watch, probe, dir], { env, cwd: dir })).stdout, 'extension:tool codemode:42 mcp:function images:16x16,16x16 workers:2 memory:function bridge:function,function,function\n');
+  assert.equal((await run(process.execPath, ['--import', watch, probe, dir], { env, cwd: dir })).stdout, 'native:true,function,function extension:tool codemode:42 mcp:function images:16x16,16x16 workers:2 memory:function bridge:function,function,function\n');
   await access(join(await realpath(join(dir, 'share', programName)), '../node_modules/pi-observational-memory/LICENSE'));
+  // The probe wrote the skills and the extension. This is the test and the type check that the skill names.
+  const extensions = join(dir, '.config/koa/extensions'), examples = join(dir, '.local/state/koa/skills/koa-extension');
+  await writeFile(join(extensions, 'own.test.ts'), `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { call, openTest } from 'koa:extension/test';
+import count from '${examples}/examples/count-lines.ts';
+test('count', async () => { const own = await openTest(count, { cwd: import.meta.dirname, replies: [call('count_lines', { path: 'own.test.ts' }), 'done'] }); assert.equal(await own.prompt('go'), 'done'); await own.close(); });`);
+  await run(process.execPath, ['--import', join(dir, 'share', programName, 'extension/hooks.ts'), '--test', join(extensions, 'own.test.ts')], { env, cwd: dir });
+  const tsc = fileURLToPath(new URL('./node_modules/.bin/tsc', import.meta.url));
+  for (const project of [extensions, examples]) await run(tsc, ['-p', project], { env, cwd: dir }).catch(error => assert.fail(error.stdout));
+  const wrong = join(extensions, 'wrong.ts');
+  await writeFile(wrong, "import { defineTool, obj } from 'koa:extension'; defineTool({ name: 'a', description: '', parameters: obj({}), execute: async () => ({ output: [] }) });");
+  await assert.rejects(run(tsc, ['-p', extensions], { env, cwd: dir }), { stdout: /replay/ });
 });
 test('React and the shared UI stay within the page budget', async () => {
   const typescript = await import('typescript/unstable/sync');

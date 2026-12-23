@@ -1806,9 +1806,10 @@ test('a reload keeps a built-in tool off and an opened tool open, also for the r
 
 test('a real plugin routes a virtual model, adds a message to a prompt and switches a tool off', async t => {
   const dir = await mkdtemp('/tmp/koa-session-'), dirs = koaDirs({}, dir);
-  await mkdir(join(dirs.config, 'extensions'), { recursive: true });
+  await mkdir(dirs.config, { recursive: true });
+  await mkdir(join(dir, '.pi/extensions'), { recursive: true });
   await writeFile(join(dirs.config, 'settings.json'), '{"koa":{"memory":false}}');
-  await writeFile(join(dirs.config, 'extensions/plan.ts'), `export default pi => {
+  await writeFile(join(dir, '.pi/extensions/plan.ts'), `export default pi => {
     pi.registerVirtualModel({ provider: 'auto', id: 'pick', name: 'Pick', thinkingLevels: ['off'], route: (_request, ctx) => ({ model: ctx.modelRegistry.find('faux', 'faux-1'), thinkingLevel: 'off' }) });
     pi.on('before_agent_start', ({ prompt }) => ({ message: { customType: 'fact', content: 'about ' + prompt, display: true } }));
     pi.registerCommand('plan', { handler: async () => { pi.setActiveTools(pi.getActiveTools().filter(name => name !== 'write')); } });
@@ -1816,7 +1817,7 @@ test('a real plugin routes a virtual model, adds a message to a prompt and switc
   const { loadPlugins } = await import('./koa-extensions.ts'), { loadSdk } = await import('./koa-sdk.ts');
   const faux = fauxProvider(), offered: string[][] = [];
   (await (await loadSdk()).modelRuntime()).registerNativeProvider(faux.provider);
-  const plugins = await loadPlugins({ dirs, cwd: dir, trusted: false });
+  const plugins = await loadPlugins({ dirs, cwd: dir, trusted: true, projects: [] });
   assert.deepEqual(plugins.problems, []);
   const { session, store, until, notices, events } = await sessionFixture(t, { dir, plan: { plugins, models: plugins.models, model: 'auto/pick' } });
   assert.equal(session.model?.id, 'pick');

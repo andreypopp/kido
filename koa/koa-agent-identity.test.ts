@@ -19,7 +19,7 @@ async function systemPrompt(s: AgentFixture): Promise<string> {
 }
 
 for (const inside of [true, false]) test(`the ko skill and its guideline are ${inside ? "available inside ko" : "absent outside ko"}`, async t => {
-  const prompt = await systemPrompt(await agentFixture(t, { options: { skillPath }, ...(inside ? {} : { env: { KO_SOCKET: "" } }) }));
+  const prompt = await systemPrompt(await agentFixture(t, { options: { skills: { ko: join(skillPath, 'ko'), extension: join(skillPath, 'koa-extension') } }, ...(inside ? {} : { env: { KO_SOCKET: "" } }) }));
   assert.equal(prompt.includes(join(skillPath, "ko/SKILL.md")), inside);
   assert.equal(prompt.includes("The user runs the ko terminal multiplexer, and this pi runs in one of its panes."), inside);
 });
@@ -60,13 +60,13 @@ test("a subagent writes no pane variable and unsets none: only the pane's root n
 test("a grant of trust holds only for the real path of its directory", async t => {
   const s = await agentFixture(t), trusted = join(s.dir, "trusted"), other = join(s.dir, "other");
   for (const dir of [trusted, other]) mkdirSync(join(dir, ".pi", "extensions"), { recursive: true });
-  const ask = (cwd: string, granted?: string) => resolveTrust({ dirs: s.dirs, cwd, ui: { select: async () => undefined }, ...(granted ? { granted } : {}) });
+  const ask = async (cwd: string, granted?: string) => (await resolveTrust({ dirs: s.dirs, cwd, ...(granted ? { granted } : {}) })).trusted;
   assert.deepEqual([await ask(trusted, trusted), await ask(join(trusted, "..", "trusted"), trusted), await ask(other, trusted), await ask(trusted)], [true, true, false, false]);
 });
 
 test("a trusted root grants its trust to a child in another worktree of its repository, and to no other directory", async t => {
   const asked: { cwd: string; granted: string | undefined }[] = [];
-  const s = await agentFixture(t, { kit: { resolveTrust: async ({ cwd, granted }) => { asked.push({ cwd, granted }); return true; } } });
+  const s = await agentFixture(t, { kit: { resolveTrust: async ({ cwd, granted }) => { asked.push({ cwd, granted }); return { trusted: true, projects: [], grants: true }; } } });
   const git = (...args: string[]) => execFileSync("git", ["-C", s.dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { env: { PATH: process.env.PATH, HOME: s.dir } });
   const tree = join(s.dir, "tree"), other = join(s.dir, "other");
   git("init", "-q");

@@ -1,10 +1,12 @@
-import type { SessionEntry, BuildSystemPromptOptions, SessionBeforeForkEvent, SessionBeforeSwitchEvent, AgentSessionEvent, CacheWarmingDecisionEvent, ExtensionUIContext, InputEvent, InputEventResult, McpServerConfig, ModelRuntime, PromptTemplate, SessionStartEvent, Skill, UserBashEvent, UserBashEventResult } from '@earendil-works/pi-coding-agent';
+import type { BuildSystemPromptOptions, SessionBeforeForkEvent, SessionBeforeSwitchEvent, AgentSessionEvent, CacheWarmingDecisionEvent, ExtensionUIContext, InputEvent, InputEventResult, McpServerConfig, ModelRuntime, PromptTemplate, SessionStartEvent, Skill, UserBashEvent, UserBashEventResult } from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import type { ImageContent, TextContent, Model, Api } from '@earendil-works/pi-ai';
 import type { ConversationId, EntryRecord, Extension, Harness, JsonObject, RunFailureReason, Storage, Tx } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import type { JsonValue } from '@earendil-works/chord/json';
+import type { StoredEntry } from './extension/entries.ts';
+import type { KoaExtension } from './extension/index.ts';
 import type { AgentEnd, AgentRef, JobEnd } from './records.ts';
 
 // koa's own directories: koaDirs() in koa/koa-sdk.ts. config is also the agent directory of pi's library and of the plugins.
@@ -16,8 +18,7 @@ export type SessionRow = SessionFacts & { file: string; first: string; at: numbe
   empty?: true;                                         // of listSessions(): nobody used it; no message, command, job, topic, name or waiting input, and not imported
   imported?: { session: string; at: number };           // of listSessions(): the id of the pi session and the time of the import; a fork of the copy does not have it
 };
-export type InputData = { topic?: string; sendId?: string; text?: string; attachments?: JsonValue };   // what koa stores in the entry of an input
-export type StoredEntry = SessionEntry & { input?: InputData };
+export type { StoredEntry };
 export type ToSessionEntry = (record: EntryRecord) => StoredEntry;   // sessionEntry()
 export type ItemRow = {
   entry: number; part: number; kind: 'user' | 'assistant' | 'post' | 'agent' | 'job' | 'notice' | 'bash' | 'summary' | 'annotations'; role: 'input' | 'post' | 'joins' | 'work' | 'terminal' | 'inert';
@@ -109,12 +110,14 @@ export type Session = {
   interrupt(edit: (tx: Tx, conversation: ConversationId) => Promise<void>): Promise<boolean>;   // before resume(): the stored work ends as interrupted, and nothing starts until a new input of the user or one with `wakes`, also in the next process. The user's inputs in the queue wait for withdraw(). edit is in the first commit. false: there was nothing to stop
   readonly waits: boolean;                              // interrupt() still holds the session: nothing starts until an input wakes it; changes with a 'queue' event
   resume(): void;                                       // starts the work that the open found: call it when all agents of the tree are open
+  annotate(markdown: string): Promise<unknown[]> | undefined;   // of a post of this agent (docs/reply-annotations.md), by Bound.annotate() and the native extensions; undefined: no producer
   drain(): Drain;
   halt(): Promise<void>;                                // before a close that aborts: stores the end of the run at once, and no run for the queue follows
-  close(reason: CloseReason): Promise<void>;            // abort (not for reload, lost), Memory.shutdown(), Harness.close(), Bound.shutdown()
+  close(reason: CloseReason): Promise<void>;            // abort (not for reload, lost), close() of the native extensions, Memory.shutdown(), Harness.close(), Bound.shutdown()
 };
 export type OpenSession = (plan: {
   store: Store; models: ModelRuntime; plugins: Plugins; extensions: Extension[]; installed?: Installed[]; model?: string; root: boolean;
+  parent?: string;                                      // the id of the parent in the running tree; the one of the session file can be old
   dirs: Dirs; trusted: boolean; ui: Dialogs; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
   env: ExecutionEnv; routed?: Extension[];             // of OpenEnv
   host?: HostActions;                                   // for bind()
@@ -131,10 +134,12 @@ export type LoadContext = (plan: { dirs: Dirs; cwd: string; trusted: boolean; sk
   system?: string; append?: string;                     // the texts of SYSTEM.md and APPEND_SYSTEM.md
   expand(text: string): string;                         // a /template or /skill:name at the start
 }>;
-export type ResolveTrust = (plan: { dirs: Dirs; cwd: string; granted?: string; ui: Pick<Dialogs, 'select'> }) => Promise<boolean>;   // granted: the directory that the parent trusts
+// trusted: the resources of cwd itself, as .pi. projects: the directories whose .koa/extensions load. grants: a subagent of this agent gets the trust; not when there was only nothing to trust.
+export type Trust = { trusted: boolean; projects: string[]; grants: boolean };
+export type ResolveTrust = (plan: { dirs: Dirs; cwd: string; granted?: string; ui?: Pick<Dialogs, 'notify'> }) => Promise<Trust>;   // granted: the directory that the parent trusts
 
 // Plugins and models: koa/koa-extensions.ts
-export type Problem = { path: string; message: string };
+export type Problem = { path: string; message: string; guards?: true };   // guards: of an extension of the project, which can be a guard: an error in each agent
 export type Dialogs = Pick<ExtensionUIContext, 'select' | 'input' | 'confirm' | 'editor' | 'notify' | 'setStatus' | 'setEditorText'>;
 export type Command = { name: string; description: string; complete?(prefix: string): Promise<{ value: string; label: string; description?: string }[]>; run(args: string, ui: Dialogs): Promise<void> };
 export type Installed = {
@@ -142,10 +147,13 @@ export type Installed = {
   onExtension(listener: (extension: Extension) => void): () => void;   // a changed extension: install it again, by its name
   readonly codemode?: boolean;                          // MCP: a server needs code mode and mcp.json does not forbid it; read it again after onExtension
 };
+// koa/koa-native.ts
+export type NativeSource = { readonly name: string; readonly path: string; readonly guards: boolean; readonly extension: KoaExtension; readonly instead?: NativeSource };   // guards: as in Problem. instead: for an agent that this one refuses
 export type Plugins = {
+  readonly native: readonly NativeSource[];             // in the order in which they keep a name; the session creates them for each agent
   readonly models: ModelRuntime; readonly problems: readonly Problem[];
   readonly notices: readonly string[];                  // for the user of the root, as information; unlike problems they do not stop a reload
-  readonly memory: Memory | undefined;                  // the default export that a package names in "koa": { "extensions": [...] }: of a package of the settings, else of koa's own memory, which "koa": { "memory": false } in the user's settings turns off
+  readonly memory: Memory | undefined;                  // of koa's own copy of the package, which "koa": { "memory": false } in the user's settings turns off
   readonly mcpServers: { list(): readonly { name: string; config: McpServerConfig; extensionPath: string }[]; onChange(listener: () => void): () => void;
     onCall(start: (tool: string, signal?: AbortSignal) => Promise<void>): () => void };   // LoadMcp gives start; a plugin's executeTool() awaits it, so that a server which was never listed connects first
   bind(plan: { id: string; cwd: string; parent?: string; ui: Dialogs; session(): Session; host?: HostActions }): Bound;   // before Harness.open(); session() is called from start() on
@@ -173,7 +181,7 @@ export type Bound = Installed & {
   cacheWarming(event: CacheWarmingDecisionEvent): Promise<'warm' | 'stop'>;   // decide() of pi's CacheWarmer; event.action when no plugin answers
   annotate(markdown: string): Promise<unknown[]> | undefined;   // of a post of this agent (docs/reply-annotations.md); undefined: no producer
 };
-export type LoadPlugins = (plan: { dirs: Dirs; cwd: string; trusted: boolean }) => Promise<Plugins>;
+export type LoadPlugins = (plan: { dirs: Dirs; cwd: string } & Pick<Trust, 'trusted' | 'projects'>) => Promise<Plugins>;
 
 // MCP: koa/koa-mcp.ts, one for each tree
 export type LoadMcp = (plan: { dirs: Dirs; cwd: string; trusted: boolean; plugins: Plugins }) => Promise<Installed & { command: Command; problems: readonly Problem[]; close(): Promise<void> }>;

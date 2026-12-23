@@ -3,7 +3,8 @@ import type { TestContext } from 'node:test';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { Message } from '@earendil-works/pi-ai';
 import type { EntryDraft } from '@earendil-works/pi-durable';
-import type { IndexChange, InputData, Store, StoredEntry } from './koa-contract.ts';
+import type { InputData } from './extension/entries.ts';
+import type { IndexChange, Store, StoredEntry } from './koa-contract.ts';
 import { directory, harness, open } from './koa-store-fixture.ts';
 
 const kinds = { user: 'koa.user', assistant: 'pi.assistant', toolResult: 'pi.tool-result', system: 'pi.system' } as const;

@@ -54,7 +54,7 @@ models.registerNativeProvider(faux.provider);
 const HAIKU = { provider: 'claude-bridge', modelId: 'claude-haiku-5-5' }, FAUX = { provider: 'faux', modelId: 'faux-1' };
 const work = join(root, 'work');
 mkdirSync(work);
-const plugins = await loadPlugins({ dirs, cwd: work, trusted: false });
+const plugins = await loadPlugins({ dirs, cwd: work, trusted: false, projects: [] });
 const mcp = await loadMcp({ dirs, cwd: work, trusted: false, plugins });
 const sandbox = new CodemodeSandbox({ memoryLimitBytes: 256 * 1024 * 1024 });
 const extensions = [
@@ -215,9 +215,9 @@ const checks: Record<string, () => Promise<void>> = {
     execFileSync('git', ['-C', repo, 'init', '-q']);
     cpSync(fileURLToPath(new URL('../../.pi/extensions/no-git-writes', import.meta.url)), join(repo, '.pi/extensions/no-git-writes'), { recursive: true });
     const ui = { select: async () => undefined };
-    check(!await resolveTrust({ dirs, cwd: repo, ui }), 'the directory is trusted without a grant');
-    check(await resolveTrust({ dirs, cwd: repo, granted: repo, ui }), 'the grant does not count');
-    const guarded: Plugins = await loadPlugins({ dirs, cwd: repo, trusted: true });
+    check(!(await resolveTrust({ dirs, cwd: repo, ui })).trusted, 'the directory is trusted without a grant');
+    check((await resolveTrust({ dirs, cwd: repo, granted: repo, ui })).trusted, 'the grant does not count');
+    const guarded: Plugins = await loadPlugins({ dirs, cwd: repo, trusted: true, projects: [] });
     const child = await open({ plugins: guarded, cwd: repo, parent: 'mother', model: FAUX });
     const commit = 'git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x';
     await scripted(child, [fauxToolCall('bash', { command: commit })]);

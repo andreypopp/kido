@@ -1,6 +1,6 @@
 // The production run finds what only tests use; an export that its own file needs too is a seam for a test. The other run finds what nothing outside its file uses, also in the tests.
 export default ({ production }: { production: boolean }) => ({
-  entry: ['koa-main.ts!', 'koa-supervise.ts!', 'page/page.ts!', 'scripts/*.ts', '*.test.ts', 'testdata/**/*.{ts,mjs}', 'visual/*.ts'],
+  entry: ['koa-main.ts!', 'koa-supervise.ts!', 'page/page.ts!', 'extension/*.ts!', 'skills/koa-extension/examples/*.ts!', 'scripts/*.ts', '*.test.ts', 'testdata/**/*.{ts,mjs}', 'visual/*.ts'],
   project: ['**/*.{ts,tsx}!', '!*.test.ts!', '!*-fixture.ts!', '!koa-fake-provider.ts!', '!testdata/**!', '!visual/**!', '!scripts/**!'],
   paths: { 'ko:app': ['../webview/app/app.ts'] },
   ignoreExportsUsedInFile: production,

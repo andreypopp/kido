@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -43,9 +44,6 @@ export type Sdk = {
   findInitialModel: typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/model-resolver.js').findInitialModel;
   processImage: typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/utils/image-process.js').processImage;
   CacheWarmer: typeof import('./node_modules/@earendil-works/pi-coding-agent/dist/core/cache-warmer.js').CacheWarmer;
-  builtInExtensions: import('@earendil-works/pi-coding-agent').ExtensionFactory[];
-  resolveProjectTrusted(options: object): Promise<boolean>;
-  createProjectTrustContext(options: object): import('@earendil-works/pi-coding-agent').ProjectTrustContext;
   theme: import('@earendil-works/pi-coding-agent').ExtensionUIContext['theme'];
 };
 
@@ -61,6 +59,11 @@ export function koaDirs(env: NodeJS.ProcessEnv, home: string): Dirs {
 const quoted = (word: string): string => /^[\w@%+=:,./~-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 export const shellCommand = (...words: string[]): string => words.map(quoted).join(' ');
 export const piCommand = ({ config }: Dirs, ...args: string[]): string => shellCommand('pi', '--agent-dir', config, ...args);
+
+// The directory with extension/ and skills/. koapp runs a checkout from its cache, so then it is beside the packages.
+export function koaRoot(pi: Pick<Sdk['pi'], 'getPackageDir'>): string {
+  return existsSync(join(import.meta.dirname, 'extension')) ? import.meta.dirname : join(pi.getPackageDir(), '../../..');
+}
 
 const offline = (): boolean => /^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? '');
 
@@ -79,7 +82,7 @@ export async function loadSdk(): Promise<Sdk> {
   process.env.PI_CODING_AGENT_DIR = own.config;
   const pi = await import('@earendil-works/pi-coding-agent');
   const dist = (file: string) => pathToFileURL(join(pi.getPackageDir(), 'dist', file)).href;
-  const [loader, bash, prompts, slash, resolver, image, warmer, extensions, trust, cliTrust, theme] = await Promise.all(['core/extensions/loader.js', 'core/bash-executor.js', 'core/prompt-templates.js', 'core/slash-commands.js', 'core/model-resolver.js', 'utils/image-process.js', 'core/cache-warmer.js', 'extensions/index.js', 'core/project-trust.js', 'cli/project-trust.js', 'modes/interactive/theme/theme.js'].map(file => import(dist(file))));
+  const [loader, bash, prompts, slash, resolver, image, warmer, theme] = await Promise.all(['core/extensions/loader.js', 'core/bash-executor.js', 'core/prompt-templates.js', 'core/slash-commands.js', 'core/model-resolver.js', 'utils/image-process.js', 'core/cache-warmer.js', 'modes/interactive/theme/theme.js'].map(file => import(dist(file))));
   const runtime = () => modelRuntime ??= pi.ModelRuntime.create({
     authPath: join(own.config, 'auth.json'), modelsPath: join(own.config, 'models.json'), modelsStorePath: join(own.cache, 'models-store.json'), signal: AbortSignal.timeout(15_000),
   }).catch(error => {
@@ -95,8 +98,7 @@ export async function loadSdk(): Promise<Sdk> {
       const [config, runtime, resources, tools, auth, browser] = await Promise.all(['extensions/mcp/config.js', 'extensions/mcp/runtime.js', 'extensions/mcp/resources.js', 'extensions/mcp/tools.js', 'core/auth-storage.js', 'utils/open-browser.js'].map(file => import(dist(file))));
       return { ...config, ...runtime, ...resources, ...tools, ...auth, ...browser };
     },
-    builtInExtensions: extensions.builtInExtensions, resolveProjectTrusted: trust.resolveProjectTrusted,
-    createProjectTrustContext: cliTrust.createProjectTrustContext, theme: theme.theme,
+    theme: theme.theme,
     modelRuntime: runtime,
     refreshModels() {
       if (offline()) return;

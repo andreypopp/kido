@@ -37,9 +37,10 @@ import { attachRun, runDir, startRun } from "./koa-job-run.ts";
 import { loadPlugins } from "./koa-extensions.ts";
 import { loadMcp } from "./koa-mcp.ts";
 import { createLogins } from "./koa-login.ts";
-import { resolveTrust } from "./koa-context.ts";
+import { askTrust, resolveTrust } from "./koa-context.ts";
 import { createGenerations } from "./koa-generation.ts";
-import { newProblems, reloadId, writeSkill } from "./koa-reload.ts";
+import { newProblems, reloadId } from "./koa-reload.ts";
+import { writeSkills } from "./koa-skills.ts";
 import type { CloseReason, Move } from "./koa-contract.ts";
 import type { UserCommand } from "./koa-jobs.ts";
 import { chooseUserBash } from "./koa-user-bash.ts";
@@ -462,7 +463,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     };
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
     const buildTree = ({ kit, dirs, sessionDirectory }: Awaited<ReturnType<typeof loadLibrary>>) => createTree({
-      kit, dirs, sessionDirectory, name: args.name, model: args.model, runtime: args.runtime, reloaded: reloaded !== undefined, facts, browser, pathEditor, skillPath: writeSkill(dirs.state), rootView,
+      kit, dirs, sessionDirectory, name: args.name, model: args.model, runtime: args.runtime, reloaded: reloaded !== undefined, facts, browser, pathEditor, skills: writeSkills(kit.library.pi, dirs), rootView,
       makeView: (agent, name, cwd) => makeView({ type: 'child', agent, name, cwd }),
       jobOutput: job => feeds.get(job.id)?.feed.output(),
       jobChanged: (agent, job) => {
@@ -884,7 +885,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           return { disposition: 'handled', action: { type: 'none' }, row: true };
         }
         if (builtin) {
-          if (["new", "resume", "reload", "restart", "quit"].includes(builtin.command.name) && rootOnly(agent, builtin.command.name, topic, prompt.sendId)) {
+          if (["new", "resume", "reload", "restart", "quit", "trust"].includes(builtin.command.name) && rootOnly(agent, builtin.command.name, topic, prompt.sendId)) {
             return { disposition: 'handled', action: { type: 'none' }, row: true }; }
           let row = false;
           const action = await dispatchCommand(builtin, {
@@ -901,6 +902,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
             },
             setModel: async model => { await v.setModel(model); row = true; v.announce(topic, prompt.sendId); },
             login: (command, args) => v.background(active().logins.run(command, args, { ...v.hooks.login, notify: (text, level) => v.feed.notify(text, level ?? 'info', topic) }, AbortSignal.any([v.sessionStop, lifetime.signal]))),
+            trust: () => v.background(askTrust({ dirs: active().dirs, cwd: v.state.cwd, ui: { ...v.hooks.ui, notify: (text, level) => v.feed.notify(text, level ?? 'info', topic) } }).catch(error => v.feed.notify(`/trust: ${errorText(error)}`, 'error', topic))),
             compact: instructions => {
               if (v.compaction || v.compactRequest && !v.compactRequest.ended) return;
               row = true;
@@ -1143,8 +1145,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
 }, async (args, { taken, cwd: launch }) => {
   const cwd = taken.KOA_CWD ?? launch;
   const { dirs } = await loadSdk();
-  const trusted = await resolveTrust({ dirs, cwd, ui: { select: async () => undefined } });
-  const plugins = await loadPlugins({ dirs, cwd, trusted }), mcp = await loadMcp({ dirs, cwd, trusted, plugins });
+  const { trusted, projects } = await resolveTrust({ dirs, cwd });
+  const plugins = await loadPlugins({ dirs, cwd, trusted, projects }), mcp = await loadMcp({ dirs, cwd, trusted, plugins });
   const problems = [...plugins.problems, ...mcp.problems];
   await mcp.close();
   return args.session === undefined ? problems : [...problems, ...await checkFile(args.session)];

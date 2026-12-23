@@ -1,0 +1,223 @@
+---
+name: koa-extension
+description: Write, test and install an extension of koa - a tool for the model, a slash command, a hook that blocks or changes tool calls, text in the system prompt, or a model provider. Use when the user wants koa itself to do something new or to behave in another way, or when an extension of koa fails.
+---
+
+# An extension of koa
+
+An extension is one TypeScript file. koa finds it by its place:
+
+- `~/.config/koa/extensions/NAME.ts` or `NAME/index.ts`: for all projects
+  of the user (`$XDG_CONFIG_HOME/koa/extensions` when that is set).
+- `.koa/extensions/NAME.ts` or `NAME/index.ts` in a project: for each agent
+  that starts in that directory or below it in the same git repository, and
+  for their subagents wherever they start. Only when the user trusts the
+  project.
+- A package: `"koa": { "extensions": ["./dist/index.js"] }` in its
+  `package.json`, installed with `koa-durable install SOURCE`. It must be
+  JavaScript, because Node loads no TypeScript below `node_modules`.
+
+An extension for pi has another form, and koa does not load it.
+
+## The form
+
+```ts
+import { extension } from 'koa:extension';
+
+export default extension(koa => ({ tools: [], commands: [], hooks: [], sections: [] }));
+```
+
+koa calls the function once for each agent, and each subagent is an agent.
+It can be async. Every field of the result is optional. Start from the
+example that is nearest to the task:
+
+- [examples/count-lines.ts](examples/count-lines.ts): a tool.
+- [examples/todo.ts](examples/todo.ts): a command with a dialog, and state
+  that stays in the session.
+- [examples/guard.ts](examples/guard.ts): a hook that blocks a tool call.
+
+Import from `koa:extension` only: it has `defineTool`, `defineDoc`,
+`hook`, `section`, `wrapTool`, `ToolTask`, `GenerationTask`, the schema
+functions `obj`, `str`, `num`, `bool`, `arr`, `oneOf` and `opt`, and all
+types. The types are the reference: `tsconfig.json` beside this file has
+the path of `koa:extension` in `paths`. Read that file, and do not guess a
+field.
+
+## Rules
+
+- **Node removes the types and compiles nothing.** So no `enum`, no
+  `namespace` with code, no parameter properties (`constructor(private x)`),
+  and `import type` for a type. A relative import has its extension:
+  `./part.ts`.
+- **A variable at the top of the file is shared** by all agents and by all
+  panes of the koa process. Put what belongs to one agent inside the
+  function. `koa.parent` is the id of the parent of a subagent, and
+  `undefined` in the root.
+- **State that must stay** after a restart is a document or an entry
+  ("State"). All else is made again at `/reload` and at a restart.
+- **`create` runs before the session is open.** There, `koa.entries`,
+  `koa.settings`, `koa.secret` and `koa.models` work. `koa.commit`,
+  `koa.append`, `koa.compact` and `koa.usage` work only later, in a tool, a
+  hook or a command. `koa.compact` works only while the agent does not work,
+  so not in a tool. `create` has 10 seconds.
+- **Each tool says `replay`.** koa can stop in the middle of a call and
+  start again. `'safe'`: koa runs the call again, so a second run must do no
+  harm, as for a read. `'unsafe'`: the model gets an error instead. Without
+  `replay` koa does not load the extension.
+- **A hook can run again** for the same call, so it must have no effect of
+  its own.
+- **A `beforeTool` that throws blocks the call.** koa reports each other
+  hook that throws and goes on without it.
+- **Names.** A tool, command, section or task with a name that something
+  else has makes koa refuse the whole extension, and so does a provider in
+  an extension of the user. An unknown part or hook name does it too. The
+  type of an entry cannot start with `pi.`, `koa.`, `ko-` or `kido-`. To
+  change a tool of koa, use `wrapTool` in `wraps`.
+- **Only what is an extension goes into `.koa/extensions`.** koa reports
+  each other code file and each directory without `index.ts` there as an
+  error, because it could be a guard. Put a helper into the directory of its
+  extension: `NAME/index.ts` and `NAME/helper.ts`.
+- **A guard** must name each tool that it means: `bash` and `async_bash`
+  run commands, `write` and `edit` change files, and a script of `codemode`
+  calls the same tools. A pattern on the text of a command stops a mistake
+  and not an intent, because a shell has many ways to write one command.
+- **An error that nobody catches ends koa with all its panes.** This is an
+  error in a timer or an event handler, and a promise that nobody awaits.
+  Catch them there and call `koa.ui.notify(text, 'error')`.
+- **End what you start.** Stop timers, watchers and requests when
+  `koa.signal` aborts, or in `close`, which has 3 seconds and can still
+  store data, but no text for the model.
+- A tool gets `koa.cwd` as the working directory of the agent. The working
+  directory of the process is another one.
+- Never write a key into the file. `koa.secret('NAME')` gives the key of a
+  provider that the user signed in to with `/login`, and
+  `koa.settings('NAME')` gives the block `NAME` of
+  `~/.config/koa/settings.json`.
+
+## A tool
+
+`execute(args, api, context)` gets checked arguments and returns
+`{ output: [{ type: 'text', text }] }`. A throw gives the model an error
+with the message. Give `context.abortSignal` to a `fetch` or a child
+process, so that Stop works. `api.output(text)` shows output while the tool
+runs. `api.executeTool(name, args, context)` calls another tool.
+The description is all that the model knows: say when to use the tool and
+what it returns, and give each parameter a `description`.
+
+A schema can limit a value: `str({ minLength, maxLength, pattern })`,
+`num({ minimum, maximum })`. koa checks the arguments before `execute`.
+
+## State
+
+A document (`defineDoc`) is a JSON object in the session file of one agent.
+[examples/todo.ts](examples/todo.ts) has one. Copy its `version: 1`,
+`scope: 'conversation'`, `history: 'latest'` and `checkpointWhen`, which fit
+each small document, and choose `kind` (unique, `'NAME.what'`), `initial` and
+`fork`.
+
+- `fork: 'current'`: a fork of the session starts with the value of now.
+  `'initial'`: it starts with `initial()`. `'asOf'` gives the value at the
+  place of the fork, and needs `history: 'rewindable'`.
+- Read and change it with `koa.commit(async (tx, id) => { const doc = await
+  tx.doc(Doc, id); ... })`: change `doc` in place, and return copies and not
+  parts of it. Commits run one after another, so a check and a change in one
+  commit are safe. In the function use only `tx`: another call of `koa` can
+  wait for ever.
+- A new subagent starts with `initial()`; one that is a fork of its parent
+  starts as `fork` says.
+- `koa.append(type, data)` adds an entry that never changes, and
+  `koa.append(type, data, 'text')` one that the model reads too, at its next
+  step. The first gives the number of the entry, the second nothing.
+  `koa.entries({ type: 'stored' })` gives them back.
+
+## A command
+
+`{ name, description, complete?, run(args, ui) }` gives `/name`. `args` is
+the text after the name. `ui` has `notify(text, level)`, `select(title,
+options)`, `confirm(title, text)`, `input(title)` and `editor(title, text)`.
+A dialog gives `undefined` when the user closes it, and `confirm` gives
+`false`. `run` returns nothing; show the result with `ui.notify`. A throw
+shows its message to the user as an error. The user can also type a command
+in the page of a subagent, and then `koa` is that of the subagent.
+
+## More
+
+- A provider of models, with its login, goes beside the function:
+  `extension(create, { providers: { NAME: { ... } } })`. The type is
+  `ProviderConfig`.
+- `sections: [section('name', () => 'text')]` adds text to the system
+  prompt. The function can read a document, and with `undefined` the
+  section is left out:
+
+  ```ts
+  sections: [section('todo', async ({ conversationId, read }, context) =>
+    (await read.snapshot(Todo, conversationId, context))?.items.join('\n') || undefined)],
+  ```
+
+  `snapshot` gives `undefined` before the first change. Each change of the
+  text goes to the model again, so put no time in it.
+- `hook(GenerationTask, { ... })` sees requests and answers of the model.
+- For tools that wait for days, child tasks, signals and the other hooks,
+  read `README.md` of `@earendil-works/pi-durable`. `tsconfig.json` has the
+  path of that package. Its links to `test/examples` lead nowhere here.
+
+## Test it, then load it
+
+Write a test before you ask the user to try it. `koa:extension/test` runs
+the extension on a session in memory with a scripted model, so it needs no
+login:
+
+```ts
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { call, openTest } from 'koa:extension/test';
+import source from './count-lines.ts';
+
+test('it counts the lines of a file', async () => {
+  const one = await openTest(source, { replies: [call('count_lines', { path: import.meta.filename }), 'done'] });
+  assert.equal(await one.prompt('count'), 'done');
+  const result = (await one.entries()).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' ? [entry.message] : [])[0];
+  assert.equal(result?.isError, false);
+  assert.deepEqual(one.notices, []);
+  await one.close();
+});
+```
+
+- `replies` are the answers of the model, in order: a text, `call(tool,
+  args)`, or an `Error`. `prompt(text)` gives the last answer, and
+  `requests` has what the model got. `section(name)` gives the text of a
+  section of the system prompt in the last request.
+- `parent: 'ID'` makes the agent a subagent. `settings` is the content of
+  the user's `settings.json`. `dialogs` are the answers to the dialogs, in
+  order; `undefined` closes one.
+- `command(name, args)` runs a command. `reopen()` is a restart and
+  `fork()` a fork; both close this session and give the next one. The
+  replies and dialogs that are left, `requests` and `notices` go on there.
+- A tool of the extension can also call `read`, `write`, `edit` and `bash`
+  here. They work on the real files, in `cwd`.
+
+The test does not know each name that koa has, such as the tool
+`async_bash` or the command `/model`. koa checks the names at the load.
+
+Put the test beside the extension as `NAME.test.ts`; koa does not load a
+file with that ending. The path of `koa:extension` is that of the koa that
+wrote this skill:
+
+```sh
+SKILL=/the/directory/of/this/file
+HOOKS=$(node -p 'require(process.argv[1]).compilerOptions.paths["koa:extension"][0].replace(/index\.ts$/, "hooks.ts")' "$SKILL/tsconfig.json")
+node --import "$HOOKS" --test NAME.test.ts
+```
+
+Then type-check it, when a `tsc` is there (`tsc -p` on the `tsconfig.json`
+of the directory), and ask the user for `/reload`, because only the user can
+do that. In a project that the user has not decided to trust, ask for
+`/trust` first. koa loads new code only at `/reload` or `/restart`. An error
+of the load comes as a notice in koa. When `/reload` refuses, the running
+koa goes on with the old code, and the message names the file and the error.
+
+The directory of the extension needs a `tsconfig.json` for this and for an
+editor: `{ "extends": "/ABSOLUTE/PATH/koa-extension/tsconfig.json" }`, the
+file beside this one. koa writes it into `~/.config/koa/extensions` at a
+start when that directory is there; else write it yourself. In a project,
+leave it out of git, because the path is absolute.

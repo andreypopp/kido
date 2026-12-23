@@ -186,7 +186,7 @@ test("/reload reloads the extensions of the running agent", async t => {
   const app = await realFixture(t, { replies: [], extensions: { "probe.ts": source("first") }, setup: sessionWithTopic });
   const detail = async (at: Pick<typeof app, 'call'>) => (await (await at.call("complete", { text: "/pro", pos: 4 })).json()).options.find((option: { label: string }) => option.label === "/probe")?.detail;
   assert.equal(await detail(app), "first");
-  await writeFile(join(app.dirs.config, "extensions", "probe.ts"), source("second"));
+  await writeFile(join(app.cwd, ".pi/extensions", "probe.ts"), source("second"));
   await send(app, "/reload");
   const next = await app.next();
   await waitNotice(next, note("reloaded"));
