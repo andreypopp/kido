@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, statSync, utimesSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import fsPromises, { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -707,6 +708,23 @@ test('the cleanup of a test ends a command that started below another path of th
   await symlink(root, link);
   const run = await fx.runs.startRun({ dir: join(root, 's', '1'), argv: ['/bin/sh', '-c', 'exec /bin/sleep 30'], cwd: '/', env: {} });
   await endRuns(link);
+  assert.deepEqual(await run.ended, { type: 'signal', signal: 'SIGKILL' });
+});
+
+test('the cleanup of a test ends the commands when a directory goes away while it reads', async t => {
+  const fx = await fixture(t), root = join(fx.dir, 'runs'), session = join(root, 's'), gone = join(session, '1');
+  await mkdir(gone, { recursive: true });
+  const run = await fx.runs.startRun({ dir: join(session, '2'), argv: ['/bin/sh', '-c', 'exec /bin/sleep 30'], cwd: '/', env: {} });
+  const read = fsPromises.readdir;
+  t.mock.method(fsPromises, 'readdir', async (...args: Parameters<typeof read>) => {
+    const entries = await read(...args);
+    if (args[0] === session) await rm(gone, { recursive: true, force: true });
+    return entries;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  await endRuns(root);
+  assert.equal(existsSync(gone), false);
   assert.deepEqual(await run.ended, { type: 'signal', signal: 'SIGKILL' });
 });
 

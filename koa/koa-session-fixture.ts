@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createFauxCore, type AssistantMessage, type FauxModelDefinition, type FauxResponseFactory } from '@earendil-works/pi-ai';
 import { ModelRuntime, type SessionStartEvent } from '@earendil-works/pi-coding-agent';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
@@ -9,7 +9,7 @@ import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import type { Bridge, BridgeAgent } from './koa-bridge.ts';
 import { extension, type KoaExtension } from './extension/index.ts';
 import type { CloseReason, Dirs, Input, NativeSource, OpenSession, Plugins, Session, SessionEvent } from './koa-contract.ts';
-import { attachRun } from './koa-job-run.ts';
+import { endRuns } from './koa-run-fixture.ts';
 import { openSession, type SessionParts } from './koa-session.ts';
 import { openStore } from './koa-store.ts';
 import { xdgEnv } from './koa-fake-provider.ts';
@@ -45,26 +45,12 @@ export const nativeOf = (create: KoaExtension['create']): NativeSource => ({ nam
 
 export const noPlugins = (models: ModelRuntime): Plugins => ({ models, problems: [], notices: [], native: [] });
 
-// The commands that a failed test left. A run does not keep the process alive.
-async function stopRuns(root: string) {
-  if (!existsSync(root)) return;
-  const alive = setInterval(() => {}, 1000);
-  try {
-    for (const file of await readdir(root, { recursive: true })) {
-      if (basename(file) !== 'socket') continue;
-      const run = await attachRun(join(root, dirname(file)));
-      run?.stop(0);
-      await run?.ended;
-    }
-  } finally { clearInterval(alive); }
-}
-
 export async function sessionFixture(t: { after(hook: () => unknown): void }, options: FixtureOptions = {}) {
   const dir = options.dir ?? await mkdtemp('/tmp/koa-session-'), dirs = koaDirs({}, dir), file = options.file ?? join(dir, 'session.sqlite');
   const sessions: Session[] = [];
   t.after(async () => {
     try { for (const session of sessions) await session.close('quit'); }
-    finally { await stopRuns(dir); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); }
+    finally { if (existsSync(dir)) await endRuns(dir); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); }
   });
   await mkdir(dirs.config, { recursive: true });
   await writeFile(join(dirs.config, 'settings.json'), JSON.stringify({ retry: { baseDelayMs: 1 }, ...options.settings }));
