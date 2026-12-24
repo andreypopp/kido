@@ -524,11 +524,13 @@ import XCTest
         let (owner, dir) = try pageOwner()
         let view = try webview(owner), browser = view.browser, window = try XCTUnwrap(owner.window)
         let state = "JSON.stringify([field.value, document.activeElement.tagName, seen.toSorted().join()])"
-        _ = try javascript(browser, "window.seen = []; for (const type of ['mousedown','mouseup','keydown','keyup','input','wheel','contextmenu']) addEventListener(type, e => seen.push(e.type), true); window.field = document.getElementById('field')")
+        _ = try javascript(browser, "window.seen = []; for (const type of ['mousedown','mouseup','keydown','keyup','input','wheel','contextmenu']) addEventListener(type, e => seen.push(e.type), true); window.field = document.getElementById('field'); field.style.cssText = 'position:absolute;left:0;top:100px;height:20px'")
         makeKey(window)
         window.makeFirstResponder(view)
         XCTAssertTrue(window.firstResponder === browser)
-        let point = browser.convert(NSPoint(x: 100, y: 10), to: nil)
+        // In the title bar band, AppKit takes this test's clicks as one double click, which zooms the window and moves the field.
+        let point = browser.convert(NSPoint(x: 100, y: 110), to: nil)
+        XCTAssertTrue(window.contentLayoutRect.contains(point))
         func mouse(_ type: NSEvent.EventType) throws {
             window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
