@@ -129,3 +129,38 @@ export async function again(): Promise<void> { setImmediate(restart); }
   assert.equal(await ended, "user teardown");
   assert.equal(await child.closed, 0);
 });
+
+test("an end that comes while an app restarts runs the abandoned hook, and no next process comes", async t => {
+  const dir = await mkdtemp("/tmp/koapp-abandon-"), gate = join(dir, "gate");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const app = relative(await realpath(dir), join(import.meta.dirname, "app.ts"));
+  await writeFile(join(dir, "page.ts"), 'import { again } from "./server.ts"; void again;');
+  await writeFile(join(dir, "server.ts"), `"use server";
+import { existsSync } from "node:fs";
+import { onInit, restart } from ${JSON.stringify(app)};
+let teardowns = 0;
+onInit(async () => {
+  process.on("SIGHUP", () => process.stdout.write("hangup\\n"));
+  return {
+    restart: () => ({ args: [], env: {} }),
+    async stop(reason) {
+      teardowns++;
+      process.stdout.write(reason + " teardown\\n");
+      while (!existsSync(${JSON.stringify(gate)})) await new Promise(resolve => setImmediate(resolve));
+    },
+    abandoned() { process.stdout.write("abandoned after " + teardowns + "\\n"); },
+  };
+});
+export async function again(): Promise<void> { setImmediate(restart); }
+`);
+  await using child = browserChild(process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts"], { cwd: dir, env: { XDG_CACHE_HOME: dir } });
+  const url = await child.address(), build = buildId(await (await fetch(url)).text());
+  const restarting = child.stdout(/^restart teardown$/);
+  assert.equal((await fetch(`${url}@rpc/server/again`, { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": build }, body: "[]" })).status, 204);
+  await restarting;
+  const hangup = child.stdout(/^hangup$/), abandoned = child.stdout(/^abandoned after 1$/);
+  child.signal("SIGHUP");
+  await Promise.all([hangup, abandoned]);
+  await writeFile(gate, "");
+  assert.equal(await child.closed, 0);
+});

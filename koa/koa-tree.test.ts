@@ -6,10 +6,11 @@ import { appendFile, mkdir, mkdtemp, realpath, rename, rm, utimes, writeFile } f
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { conversationOf, openStore } from './koa-store.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { children, entriesOf, eventually, open, prompt, settled, shownReports, spawning, treeFixture } from './koa-tree-fixture.ts';
-import { isRecord } from './text.ts';
+import { call, children, entriesOf, eventually, open, prompt, settled, shownReports, spawning, treeFixture } from './koa-tree-fixture.ts';
+import { contentText, isRecord } from './text.ts';
 import { scheduler } from 'node:timers/promises';
 import { sessionRows, type Agent, type Tree } from './koa-agents.ts';
 
@@ -248,4 +249,87 @@ test('a repair of the index that leaves out entries gives one warning in the ses
   await answered;
   assert.ok(seen.at(-1)?.includes('and now'));
   assert.equal(seen.some(request => request.includes('could not be read')), false);
+});
+
+const FOREVER = 'tail -f /dev/null';
+const endedNotices = async (agent: Agent): Promise<string[]> => (await entriesOf(agent)).flatMap(entry => entry.type === 'custom_message' && entry.customType === 'koa.ended-at-quit' ? [contentText(entry.content)] : []);
+const running = (agent: Agent): string[] => [...agent.host.jobs.jobs.values()].filter(job => job.end === undefined).map(job => job.name);
+
+test('the open after a quit tells each agent once, with no request, which of its jobs and subagents ended with koa', async t => {
+  const asked: string[] = [];
+  const job = (name: string) => fauxToolCall('async_bash', { topic: 'Work', name, command: FOREVER });
+  const { start } = await treeFixture(t, { answer: ({ text, context }) => {
+    asked.push(JSON.stringify(context.messages));
+    if (text === 'go') return fauxAssistantMessage([job('victim'), job('server'), fauxToolCall('spawn_agent', { topic: 'Work', name: 'kid', task: 'do the work' })], { stopReason: 'toolUse' });
+    if (text === 'stop one') return call('stop_async_bash', { job: 'victim' });
+    if (text === 'do the work') return call('async_bash', { name: 'deep', command: FOREVER });
+    if (text === 'wake') return call('message_agent', { to: 'kid', message: 'more' });
+    return 'ok';
+  } });
+  let { tree } = await start();
+  const file = String(tree.root.file), idle = () => eventually(() => tree.all().every(agent => !open(agent).working && !open(agent).queued.length), 'the agents to be idle');
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => children(tree).length === 1 && running(child(tree)).includes('deep'), 'the jobs');
+  await idle();
+  await open(tree.root).submit(prompt('stop one'));
+  await eventually(() => running(tree.root).join() === 'server', 'the stop');
+  await idle();
+  await tree.close('quit');
+  const before = asked.length;
+  ({ tree } = await start({ type: 'session', file }));
+  const [told = '', ...more] = await endedNotices(tree.root);
+  assert.deepEqual(more, []);
+  assert.match(told, /job server: tail -f \/dev\/null/);
+  assert.match(told, /subagent @kid/);
+  assert.doesNotMatch(told, /victim|deep/);
+  assert.equal(asked.length, before);
+  await open(tree.root).submit(prompt('next'));
+  await idle();
+  assert.equal(asked.length, before + 1);
+  assert.match(asked.at(-1) ?? '', /job server: tail/);
+  await open(tree.root).submit(prompt('wake'));
+  await eventually(() => children(tree).length === 1, 'the subagent');
+  await idle();
+  const [kids = '', ...others] = await endedNotices(child(tree));
+  assert.deepEqual(others, []);
+  assert.match(kids, /job deep: tail/);
+  assert.doesNotMatch(kids, /server/);
+  await tree.close('quit');
+  ({ tree } = await start({ type: 'session', file }));
+  assert.equal((await endedNotices(tree.root)).length, 2);
+  await tree.close('quit');
+  ({ tree } = await start({ type: 'session', file }));
+  assert.equal((await endedNotices(tree.root)).length, 2);
+});
+
+test('a prompt that waited at a quit has the notice in its first request, and a reload, a crash and /new make none', async t => {
+  const asked: string[] = [];
+  const { start } = await treeFixture(t, { answer: ({ text, context }) => {
+    asked.push(JSON.stringify(context.messages));
+    if (text === 'go') return call('async_bash', { topic: 'Work', name: 'server', command: FOREVER });
+    if (text === 'block') return new Promise<string>(() => {});
+    return 'ok';
+  } });
+  let { tree } = await start();
+  const file = String(tree.root.file);
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => running(tree.root).length === 1 && !open(tree.root).working, 'the job');
+  await tree.close('reload');
+  ({ tree } = await start(undefined, { KOA_RELOAD: '1' }));
+  await tree.close('lost');
+  ({ tree } = await start({ type: 'session', file }));
+  await tree.newSession();
+  await tree.switchSession(file);
+  assert.deepEqual(await endedNotices(tree.root), []);
+  await open(tree.root).submit(prompt('go again', 'go'));
+  await eventually(() => running(tree.root).length === 1 && !open(tree.root).working, 'the second job');
+  await open(tree.root).submit(prompt('block'));
+  await eventually(() => asked.at(-1)?.includes('block'), 'the turn');
+  await open(tree.root).submit({ ...prompt('waiting question'), mode: 'followUp' });
+  await tree.close('quit');
+  const before = asked.length;
+  ({ tree } = await start({ type: 'session', file }));
+  await eventually(() => asked.length > before, 'the waiting prompt');
+  assert.match(asked[before] ?? '', /waiting question/);
+  assert.match(asked[before] ?? '', /job server: tail/);
 });

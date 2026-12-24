@@ -29,6 +29,8 @@ export type Lifecycle<T = unknown> = {
   restart?: () => { args: string[]; env: Record<string, string>; cwd?: string };
   exit?: () => void;
   fault?: () => void;
+  // The link of an app that stops for a restart ended, so no next process comes. stop() can still run.
+  abandoned?: () => void | Promise<void>;
   value?: T;
 };
 type Callback = (args: never, ctx: Init) => Promise<void | Lifecycle>;
@@ -46,6 +48,7 @@ type AppTree = RpcTree & {
   pending?: Promise<void>;
   view?: Promise<AppView>;
   state: { type: "running" } | { type: "stopping" | "expired"; reason: StopReason };
+  abandoned?: Promise<void>;
 };
 type CheckTree = {
   type: "check";
@@ -204,8 +207,25 @@ async function release(tree: CheckTree, status = 0, output?: string) {
   await finish(tree, status, "", output);
 }
 
+async function abandon(tree: AppTree) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    (async () => {
+      await tree.pending?.catch(() => {});
+      for (const { abandoned } of tree.results.toReversed()) {
+        try { await abandoned?.(); } catch (error) { report(error); }
+      }
+    })(),
+    new Promise<void>(resolve => { timer = setTimeout(() => { report(new Error("App teardown timed out")); resolve(); }, 5000); }),
+  ]);
+  clearTimeout(timer);
+}
+
 async function fell(tree: AppTree, halt: Halt) {
-  if (tree.state.type !== "running") return;
+  if (tree.state.type !== "running") {
+    if (tree.state.reason === "restart" && (halt.reason === "user" || halt.reason === "shutdown")) tree.abandoned ??= abandon(tree);
+    return;
+  }
   const { reason } = halt;
   tree.state = { type: "stopping", reason };
   const { binding, results } = tree;
@@ -250,6 +270,11 @@ async function fell(tree: AppTree, halt: Halt) {
   }
   if (halt.reason === "failed") return finish(tree, halt.code, binding.type === "own" ? "" : halt.message);
   if (!replacement || !answer) return finish(tree, 0, "");
+  if (replacement.type === "attached") await replacement.ready;
+  if (tree.abandoned) {
+    await tree.abandoned;
+    return finish(tree, 0, "");
+  }
   if (replacement.type === "own" && binding.type === "own") {
     for (const result of results.slice(initialized)) invoke(result.exit);
     const args = [...replacement.command, ...ownArgs(binding, answer.args)];
@@ -257,7 +282,6 @@ async function fell(tree: AppTree, halt: Halt) {
     try { process.execve!(args[0]!, args, answer.env); }
     catch (error) { await finish(tree, 1, message(error)); }
   } else if (replacement.type !== "own" && binding.type === "attached") {
-    if (replacement.type === "attached") await replacement.ready;
     const env: Record<string, string> = Object.create(null);
     for (const [name, value] of Object.entries(answer.env)) if (value !== undefined) env[name] = value;
     binding.link.send({ type: "restart", args: answer.args, env });

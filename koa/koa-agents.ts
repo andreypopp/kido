@@ -12,10 +12,11 @@ import { CLOSE_MS } from './extension/host.ts';
 import type { Command } from './extension/index.ts';
 import type { AttachRun, CloseReason, Dirs, Drain, ForkSession, ImportSession, Installed, ListSessions, LoadMcp, LoadPlugins, MovableTree, Notice, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, RootUi, Session, SessionFacts, StartRun, Store, Trust } from './koa-contract.ts';
 import { koaDirs, koaSettings, programName, type Sdk } from './koa-sdk.ts';
-import { agentExtension, gitCommonDir, writeEdge, type AgentPart } from './koa-agent.ts';
-import { createJobs, endSessionRuns, QUIT_KILL_MS, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
+import { agentExtension, gitCommonDir, quitChildren, writeEdge, type AgentPart } from './koa-agent.ts';
+import { createJobs, endSessionRuns, QUIT_KILL_MS, quitJobs, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
 import { openInbox, type Inbox } from './koa-inbox.ts';
 import { sourceSession } from './koa-import.ts';
+import { messageDraft } from './extension/entries.ts';
 import { withParent, type Guards } from './koa-native.ts';
 import { conversationOf, sessionFile } from './koa-store.ts';
 import { activeTools } from './koa-tools.ts';
@@ -468,6 +469,7 @@ export function createTree(options: TreeOptions): Tree {
         if (!model) throw Error(error ?? `unknown model ${plan.model}`);
       }
       running();
+      await tellEnded(session);
       const conversation = await conversationOf(session);
       if (!(await readPlace(session, conversation.id)).place) await session.harness.commit(tx => writePlace({ place: here })(tx, conversation.id), background);
       if (agent.parent) await writeEdge(session, conversation, { owner: own.id, parent: agent.parent.id, ...(plan.runtime ? { runtime: plan.runtime } : {}) });
@@ -495,6 +497,18 @@ export function createTree(options: TreeOptions): Tree {
       finally { if (session) await session.close('lost').catch(() => {}); else await store.storage.close(background).catch(() => {}); }
       throw error;
     }
+  };
+
+  // Before resume(): a prompt that waited starts there.
+  const tellEnded = async (session: Session): Promise<void> => {
+    const { id } = await conversationOf(session);
+    const marks = [await quitJobs(session, id), await quitChildren(session, id)], told = marks.flatMap(mark => mark.told);
+    if (!told.length) return;
+    const content = ['koa closed, and these ended with it. koa starts none of them again, so start what you still need.', ...told].join('\n');
+    await session.harness.commit(async tx => {
+      for (const mark of marks) await mark.clear(tx);
+      await tx.appendEntry(id, messageDraft({ customType: 'koa.ended-at-quit', content, display: false }, Date.now()));
+    }, background);
   };
 
   const resume = async (...agents: Member[]): Promise<void> => {
@@ -852,8 +866,13 @@ export function createTree(options: TreeOptions): Tree {
   };
   // The user ends koa while it closes for the next one, which then does not come. The stop must go out before the limit of koa's own end.
   const endRuns = async (closed: Promise<void>): Promise<void> => {
+    const stopAll = () => Promise.all(all().map(({ id }) => endSessionRuns(join(dirs.state, 'runs'), id, kit.attachRun, QUIT_KILL_MS)));
+    // ko kills a koa that is its own process 250 ms after the hangup, so the first stops do not wait for the close.
+    const first = stopAll();
+    first.catch(() => {});
     await within(HANDOVER_STEP_MS, closed).catch(() => {});
-    await Promise.all(all().map(({ id }) => endSessionRuns(join(dirs.state, 'runs'), id, kit.attachRun, QUIT_KILL_MS)));
+    // A command can have started during the close.
+    await Promise.all([first, stopAll()]);
     await closed;
   };
   const closeAll = async (reason: CloseReason): Promise<void> => {

@@ -23,7 +23,7 @@ const TOPIC = topic('00000000');
 
 // Counts the commands that start, and can report another end for every run.
 function supervisor(onStart: () => void) {
-  let deaf = 0, quiet = false, crash: PromiseWithResolvers<never> | undefined;
+  let deaf = 0, quiet = false, crash: PromiseWithResolvers<undefined> | undefined;
   const runs: Run[] = [], starts: string[] = [], other = Promise.withResolvers<RunEnd>();
   const known = (run: Run): Run => { runs.push(run); return { ...run, ended: Promise.race([run.ended, other.promise]), onLog: listener => quiet ? () => {} : run.onLog(listener) }; };
   const attachRun: AttachRun = async dir => { if (deaf-- > 0) throw new Error('the supervisor does not answer'); const run = await real.attachRun(dir); return run && known(run); };
@@ -34,7 +34,7 @@ function supervisor(onStart: () => void) {
     await crash?.promise;
     return run;
   };
-  return { startRun, attachRun, runs, starts, set deaf(next: number) { deaf = next; }, set quiet(next: boolean) { quiet = next; }, held: () => (crash ??= Promise.withResolvers()).promise, holdStart: () => { crash = Promise.withResolvers(); }, crash: () => { crash?.reject(new Error('the process ended')); crash = undefined; }, lose: () => other.resolve({ type: 'lost' }), fail: (message: string) => other.resolve({ type: 'failed', message }), end: () => { for (const run of runs) run.stop(0); } };
+  return { startRun, attachRun, runs, starts, set deaf(next: number) { deaf = next; }, set quiet(next: boolean) { quiet = next; }, held: () => (crash ??= Promise.withResolvers()).promise, holdStart: () => { crash = Promise.withResolvers(); }, release: () => { crash?.resolve(undefined); crash = undefined; }, crash: () => { crash?.reject(new Error('the process ended')); crash = undefined; }, lose: () => other.resolve({ type: 'lost' }), fail: (message: string) => other.resolve({ type: 'failed', message }), end: () => { for (const run of runs) run.stop(0); } };
 }
 
 type Call = [name: string, params: Record<string, string | number | boolean>];
@@ -736,4 +736,16 @@ test('streamBatch bounds batches and names the output log', () => {
   const batch = streamBatch(library.pi.truncateTail, Array.from({ length: 2100 }, (_, i) => `line ${i}`), '/tmp/output.log', 5).content.split('\n');
   assert.equal(batch[0], '... 105 lines omitted (log: /tmp/output.log)');
   assert.equal(batch.at(-1), 'line 2099');
+});
+
+test('a job that starts while a quit halts has the mark of the quit', async t => {
+  const fx = await fixture(t);
+  fx.runs.holdStart();
+  const started = fx.start('tail -f /dev/null');
+  await fx.when('start', () => fx.runs.starts.length === 1);
+  await fx.jobs.halt('quit');
+  fx.runs.release();
+  await started;
+  await fx.when('the end of the job', () => fx.job().end);
+  assert.equal(fx.job().quit, true);
 });

@@ -1,7 +1,7 @@
 import { enableCompileCache } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFile, rm, stat, writeFile } from "node:fs/promises";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 
 import { basename, join, resolve } from "node:path";
 import { unknownMentions } from "./token.ts";
@@ -27,8 +27,8 @@ import { stepSegments, FOLD, lowered, matchesIn } from './page/find.ts';
 import { shownInTopic } from './runs.ts';
 import { stepsForItem } from './steps.ts';
 import type { CommandAction, Step } from './koa-records.ts';
-import { loadSdk, programName } from "./koa-sdk.ts";
-import { checkFile, listSessions, openStore, storedPlace, type StoredPlace } from "./koa-store.ts";
+import { koaDirs, loadSdk, programName } from "./koa-sdk.ts";
+import { checkFile, listSessions, lockFile, openStore, storedPlace, type StoredPlace } from "./koa-store.ts";
 import { forkSession } from "./koa-fork.ts";
 import { importSession, sourceSession } from "./koa-import.ts";
 import { loggedIn, openSession } from "./koa-session.ts";
@@ -42,7 +42,7 @@ import { createGenerations } from "./koa-generation.ts";
 import { newProblems, reloadId } from "./koa-reload.ts";
 import { writeSkills } from "./koa-skills.ts";
 import type { CloseReason, Move } from "./koa-contract.ts";
-import type { UserCommand } from "./koa-jobs.ts";
+import { endSessionRuns, QUIT_KILL_MS, type UserCommand } from "./koa-jobs.ts";
 import { dropTopics, submitPrompt, takenBack } from "./koa-submit.ts";
 import { shellComplete } from "./koa-shell.ts";
 import schema from "./openapi.json" with { type: "json" };
@@ -53,7 +53,7 @@ import { bashCommand, slashCommand, storedText } from "./prompt.ts";
 import { koaEditor, openPathEditor, stepFileAt } from "./koa-editor.ts";
 import { displayPath, wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
-import { apiCall, apiCallSync, envMs } from "./runtime-exec.ts";
+import { apiCallSync, envMs } from "./runtime-exec.ts";
 import { jobView } from "./koa-job-view.ts";
 import { watchLoop } from "./koa-loop.ts";
 import { changeSignal, createVoice } from "./koa-voice.ts";
@@ -66,6 +66,16 @@ import { dropDraft, readDrafts, saveDrafts, sentFiles } from './koa-drafts.ts';
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
 import { setTimeout } from 'node:timers/promises';
 import { ATTACHMENT_LIMITS, type DraftSave, type PageRecord, type PromptMode, type State, type StateDraft, type ThinkingLevel, type Dialog, type DialogAnswer, type TopicChild, type Session, type Bash, type View, type Ref } from "./koa-records.ts";
+
+const CLOSE_REASONS: Record<StopReason, CloseReason> = { restart: 'reload', user: 'quit', shutdown: 'quit', failed: 'lost' };
+
+type MovedSession = { id: string; file: string };
+// KOA_TREE comes from the environment.
+function movedSessions(value = '[]'): MovedSession[] {
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { return []; }
+  return Array.isArray(parsed) ? parsed.flatMap(one => isRecord(one) && typeof one.id === 'string' && typeof one.file === 'string' ? [{ id: one.id, file: one.file }] : []) : [];
+}
 
 function dialogBody(answer: Parameters<Api['dialog']>[0], dialog: Dialog): DialogAnswer {
   if (answer.type === "cancelled") return answer;
@@ -89,7 +99,6 @@ const QUIT_REPLY_MS = 1000;
 const DRAIN_MS = 60_000;
 // The page ends a call after 30 s.
 const MOVE_ANSWER_MS = 25_000;
-const PANE_CHECK_MS = 1500;
 const EDITOR_CLOSE_MS = 10_000;
 const uploadsOf = (sessionFile: string) => `${sessionFile}.files`;
 
@@ -112,7 +121,7 @@ onVoice({
   request: (location, text, signal) => program(signal).voice.request(location, text, signal),
 });
 
-export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD"], commands: packageCommands, options: {
+export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD", "KOA_TREE"], commands: packageCommands, options: {
   resume: { type: "flag", short: "r", help: "Select a session" },
   continue: { type: "flag", short: "c", help: "Continue the latest session" },
   session: { type: "value", value: "FILE", help: "Open a session file" },
@@ -227,41 +236,34 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
   const lifetime = new AbortController();
   const sandbox = new CodemodeSandbox();
   const generations = createGenerations(ctx);
-  let quitting = false;
-  // ko refuses each call that carries the identity of a removed pane.
-  const { KO_PANE: _pane, KO_PANE_TOKEN: _token, ...userEnv } = facts.env;
-  const askKo = (path: string) => apiCall({ env: userEnv, cwd: launch }, 'GET', path, undefined, PANE_CHECK_MS);
-  const koInstance = async (): Promise<string | undefined> => {
-    const reply = await askKo('/version');
-    try {
-      const version: unknown = 'status' in reply && reply.status === 200 ? JSON.parse(reply.body) : undefined;
-      return isRecord(version) && typeof version.instance === 'string' ? version.instance : undefined;
-    } catch { return undefined; }
+  // A koa that holds the lock of a session has its commands, so they end only with the lock or when our own tree holds it.
+  const endMoved = async ({ id, file }: MovedSession, first: boolean): Promise<boolean> => {
+    const lock = lockFile(realpathSync(file));
+    if (!lock && !(first && loaded?.tree.all().some(agent => agent.id === id && agent.file !== undefined && agent.view.life.type !== 'failed'))) return false;
+    try { await endSessionRuns(join(koaDirs(env, homedir()).state, 'runs'), id, attachRun, QUIT_KILL_MS); }
+    finally { lock?.close(); }
+    return true;
   };
-  const firstInstance = facts.insideKo && facts.pane ? koInstance() : undefined;
+  const closeTree = async (why: CloseReason) => {
+    const closing = loaded?.tree.close(why);
+    // A koa that ends before its tree is open still owns the commands of the sessions that the koa before it had.
+    const moved = why === 'quit' && !started ? movedSessions(taken.KOA_TREE) : [];
+    const ends = await Promise.allSettled([closing, ...moved.map(async session => {
+      if (await endMoved(session, true)) return;
+      // Our own half-open tree can be the holder.
+      await closing?.catch(() => {});
+      await endMoved(session, false);
+    })]);
+    for (const end of ends) if (end.status === 'rejected') process.stderr.write(`koa: ${errorText(end.reason)}\n`);
+  };
   const stopping = () => lifetime.signal.aborted;
-  const closeReason = async (reason: StopReason): Promise<CloseReason> => {
-    switch (reason) {
-      case 'restart': return 'reload';
-      case 'user': return 'quit';
-      case 'failed': return 'lost';
-      case 'shutdown': {
-        if (quitting || !facts.insideKo || !facts.pane) return 'quit';
-        // A restarted ko also gives 404 until a client opens the session, so only the instance of the start, asked last, proves a closed pane.
-        const reply = await askKo(`/panes/${facts.pane}`), started = await firstInstance;
-        return 'status' in reply && reply.status === 404 && started !== undefined && await koInstance() === started ? 'quit' : 'lost';
-      }
-    }
-  };
   const shutdown = async (reason: StopReason) => {
     lifetime.abort();
     clearTimeout(pendingStop?.timer); pendingStop = undefined;
     if (reason === 'user') reportResume('clear=1');
-    const tree = loaded?.tree;
-    for (const agent of tree?.all() ?? []) agent.view.cancelDialogs();
-    const why = await closeReason(reason);
+    for (const agent of loaded?.tree.all() ?? []) agent.view.cancelDialogs();
     attached.close();
-    await tree?.close(why).catch(error => { process.stderr.write(`koa: ${errorText(error)}\n`); });
+    await closeTree(CLOSE_REASONS[reason]);
     await Promise.allSettled(teardown.reverse().map(async close => close()));
   };
   const background = (work: Promise<unknown>) => { void work.catch(error => { if (!stopping()) process.stderr.write(`koa: ${errorText(error)}\n`); }); };
@@ -493,7 +495,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
       editors: () => edit?.editor.busy() ? [nameOf(edit.agent)] : [],
       changed: invalidateRows,
       delivered: changes.fire,
-      shutdown: () => { quitting = true; stop('shutdown'); },
+      shutdown: () => stop('shutdown'),
       resumed: agent => continueWork(agent),
       closeRoot: () => {
         if (view.surface?.type !== "page") return "refuse";
@@ -1126,14 +1128,18 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
     teardown.push(() => view.off("supported", show));
     show(view.supported);
     background(startRoot());
-    return { value: { ...instance, voice }, stop: shutdown, exit() { loaded?.tree.exit(); removeDir(); }, fault() {
+    return { value: { ...instance, voice }, stop: shutdown, abandoned: () => closeTree('quit'), exit() { loaded?.tree.exit(); removeDir(); }, fault() {
       if (tty && facts.pane && facts.ko) { try { apiCallSync(facts, "PATCH", `/panes/${facts.pane}`, { close: "keep" }, 2000, facts.ko); } catch {} }
-    }, restart: () => ({
-      cwd: rootView.state.cwd,
-      args: restartArgs(rootView.state.sessionFile),
-      env: { KOA_RELOAD: moving && !moving.cut ? 'reload' : 'restart', KOA_UPLOADS: uploadLifetime, KOA_CWD: rootView.state.cwd,
-        ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}), ...(env.PI_CODING_AGENT_DIR === undefined ? {} : { PI_CODING_AGENT_DIR: env.PI_CODING_AGENT_DIR }) },
-    }) };
+    }, restart: () => {
+      const sessions = started ? JSON.stringify(loaded?.tree.all().flatMap(({ id, file }) => file ? [{ id, file }] : [])) : taken.KOA_TREE;
+      return {
+        cwd: rootView.state.cwd,
+        args: restartArgs(rootView.state.sessionFile),
+        env: { KOA_RELOAD: moving && !moving.cut ? 'reload' : 'restart', KOA_UPLOADS: uploadLifetime, KOA_CWD: rootView.state.cwd,
+          ...(sessions ? { KOA_TREE: sessions } : {}),
+          ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}), ...(env.PI_CODING_AGENT_DIR === undefined ? {} : { PI_CODING_AGENT_DIR: env.PI_CODING_AGENT_DIR }) },
+      };
+    } };
 }, async (args, { taken, cwd: launch }) => {
   const cwd = taken.KOA_CWD ?? launch;
   const { dirs } = await loadSdk();

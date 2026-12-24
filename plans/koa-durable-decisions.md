@@ -3,8 +3,8 @@
 This file is for the user. It lists each decision, who took it, why,
 what else was possible, and how hard it is to change later. The work is
 built and merges into `main` as `koa`; its design is in
-[docs/design-koa.md](../docs/design-koa.md). "Open" and "Before a release"
-hold what still needs you. "Today's koa" is the koa before the merge.
+[docs/design-koa.md](../docs/design-koa.md). "Before a release" holds what
+still needs you. "Today's koa" is the koa before the merge.
 
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
@@ -32,9 +32,10 @@ Last change: 2026-12-24.
 - **To change later:** easy for another main session, because the
   importer takes one file. Subagents need new code.
 
-### 3. After a crash or a restart, the turn continues by itself
+### 3. After a crash or a restart of koa, the turn continues by itself
 
-The page shows a notice.
+The page shows a notice. A stop or a restart of ko is not such a restart:
+it ends the turn (decision 42).
 
 - **Why:** you chose it. The plan recommended it, because no work then
   waits for you.
@@ -259,9 +260,10 @@ unfinished work in another place: with another runtime, or with
   start, goes out of the queue. Its text is in the notice, and for a
   subagent the agent that started it gets the text.
 
-A crash, a `/reload`, a `/restart` and a page that ko brings back stay in
-the same place, so there the work goes on. Decision 52 is the rule for
-the directory of such a page.
+A crash, a `/reload` and a `/restart` stay in the same place, so there the
+work goes on. A page that ko brings back is also in the same place. Its
+turn has ended (decision 42), and its waiting prompts go on. Decision 52
+is the rule for its directory.
 
 - **Why:** a command that was meant for a runtime must never run on your
   Mac by itself.
@@ -462,7 +464,7 @@ more.
 | 38. A tool call that a Stop cuts shows without its arguments: a stopped edit has no file path, and a stopped post has no topic and no mark that it failed. Today's koa shows the same after a reload in most cases, but keeps the arguments when the call was complete at the Stop | durable cannot tell a complete call from a cut one | Show the arguments that arrived, which can be cut | Hard without a change in durable |
 | 39. A message from another agent can show for a moment without its topic and then moves into it. Today this happens only when the small model chooses the topic | The message is stored before its topic is chosen, so it cannot get lost | Choose the topic first and then store | Medium |
 | 41. After `/new`, `/resume`, `/reload` and `/restart`, what you type before the new session is there goes into its field, with its files. Enter does not send in that time, so press it again. A file that you drop on the page in that moment is not taken, and only text, Backspace, Delete and Shift-Enter work | Today's koa can lose such a prompt. It gets the same fix later | Send at the first Enter | Medium |
-| 42. The jobs of an agent go on when ko restarts. Today koa stops them. When you close the pane they stop, as today ("Open" has the exception) | A restart of ko must not end work | Stop them | Easy |
+| 42. The jobs of a koa pane end whenever the pane goes away: you close it, ko stops or restarts, or its runtime visit ends. The turn and the subagents end too, as at a `/quit`. koa starts none of them again. At the next open the agent gets a hidden text that names what ended, and it starts what it still needs. Jobs go on over `/reload` and `/restart`, and after a crash of koa. One limit: if the pane goes in the short time in which the new koa of a `/reload` starts, the jobs can run on until you open the session again | You chose it: "When ko stops or restarts, everything that it runs ends" | Keep the jobs when ko restarts. koa must then ask ko why the pane went, and inside a runtime it cannot | Medium |
 | 43. When a subagent's session cannot open and you stop it, the commands of its own subagents can still run. The notice says so | Only the file that cannot open has their names | Keep the names in a second place | Medium |
 | 44. When koa starts again during a command and the small process that watches it (decision 17) does not answer for 10 seconds, the command can still run without a row in the job list. The agent is told to check. You may not be able to stop it from koa | koa cannot know if the command still runs | Wait longer, or start it again, which can run it twice | Medium |
 | 45. `bash` that an extension switched off stays off after a `/reload`. Today a `/reload` switches it on again | A reload continues the work as it was | Switch it on, as today | Easy |
@@ -491,24 +493,6 @@ exit 0:
   each time (measured by `durable-store`).
 - One write is larger than the space that is left, and more than 4 MiB
   is free.
-
-## Open
-
-**A small change in ko for jobs in a runtime?**
-
-- **Now:** when you close a pane, koa stops its jobs. When ko restarts,
-  the jobs go on, and koa finds them again. Today's koa stops them in
-  both cases.
-- **The gap:** when koa itself runs inside a runtime, it cannot tell a
-  closed pane from a restart of ko. It then keeps the jobs. After you
-  close such a pane, they run until they end or until you open the
-  session again. A server job can run on without your notice.
-- **Change ko:** ko remembers the panes that it removed and tells koa
-  that the pane is closed. The change is small and not written. koa then
-  stops the jobs there too.
-- **Leave it:** nothing to build. You stop such jobs before you close
-  the pane.
-- **To change later:** easy.
 
 ## Before a release
 

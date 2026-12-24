@@ -77,6 +77,7 @@ export function browserChild(command: string, args: string[], { cwd, env }: { cw
       await Promise.race([closed.promise, abort]);
     },
     pid: child.pid,
+    signal: (name: NodeJS.Signals) => child.kill(name),
     closed: closed.promise,
     address: () => line(stdout, /^http:\/\/127\.0\.0\.1:\d+\/$/),
     stdout: (match: RegExp) => line(stdout, match),

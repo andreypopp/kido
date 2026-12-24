@@ -221,7 +221,13 @@ deadline of 5 s for all, so a hung teardown cannot keep a pane's
 program alive. The reason is the teardown's argument and not state
 of the app, because it exists only at the stop. The close keeps
 webview mode only for `restart`, where the next process shows the
-same page. A second signal during a stop changes nothing.
+same page. A second signal during a stop changes nothing, except in a
+stop for `restart`: the pane can go away there, and then no next process
+comes. The runtime then runs the optional hook `abandoned` of each init at
+once, also while the teardowns still run, and ends the tree instead of
+the restart. It does not wait for the teardowns, because ko kills the
+program of a pane 250 ms after the hangup. An app whose work goes on over
+a restart ends that work in this hook.
 
 **Control-D** stops the tree with the reason `user` (user decision: the
 key ends each app from each screen, always). The runtime owns it and

@@ -65,19 +65,6 @@ fn text(row: &Value, key: &str) -> String {
     row[key].as_str().unwrap_or_default().to_owned()
 }
 
-// The instance, or the file with it, which a test changes to restart the server.
-fn instance() -> String {
-    let value = env("KO_FAKE_INSTANCE");
-    if value.starts_with('/') {
-        fs::read_to_string(value)
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    } else {
-        value
-    }
-}
-
 fn rows(name: &str) -> Vec<Value> {
     let path = env(name);
     match fs::read_to_string(path)
@@ -875,9 +862,9 @@ fn stream_client() -> ExitCode {
         return http_error(400, ErrorKind::Invalid, "invalid observer hello");
     }
     emit_message(&ClientEvent::Welcome(Welcome {
-        id_space: fixture(&json!(instance())),
+        id_space: fixture(&json!(env("KO_FAKE_INSTANCE"))),
         client: fixture(&json!("client_1")),
-        instance: fixture(&json!(instance())),
+        instance: fixture(&json!(env("KO_FAKE_INSTANCE"))),
         limits: Limits::of(
             frame::Limits {
                 scrollback: frame::Scrollback::Disabled,
@@ -1427,7 +1414,7 @@ fn api(argv: &[String]) -> ExitCode {
             println!("{}", protocol::json(&layout(&rows("KO_FAKE_PANES"))));
         }
         ("GET", ["", "version"]) => {
-            let instance = Some(instance()).filter(|text| !text.is_empty());
+            let instance = Some(env("KO_FAKE_INSTANCE")).filter(|text| !text.is_empty());
             let instance = instance.unwrap_or_else(|| "0".repeat(32));
             println!(
                 "{}",

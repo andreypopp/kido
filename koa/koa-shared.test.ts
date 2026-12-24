@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { ofType, pollUntil } from './koa-agent-fixture.ts';
 import { closePane, postTool, savedSession, writeSession } from './koa-program-fixture.ts';
@@ -243,25 +243,60 @@ test('detaching during a variable write does not start the peer client', { timeo
   await assert.rejects(stat(join(fx.dir, 'peer')), { code: 'ENOENT' });
 });
 
-for (const [name, listed] of [['a pane that closes stops its job', false], ['a lost link to ko leaves the job of its pane running, and the next koa announces its end once', true]] as const) test(name, { timeout: 25000 }, async t => {
-  const topic = newTopicId();
-  const command = `trap 'echo stopped > end; exit 1' TERM; mkfifo gate; : > ready; cat gate; echo done > end`;
-  const fx = await sharedFixture(t, [{ when: 'build', tools: [{ name: 'async_bash', args: { topic, name: 'build', command } }] }, { when: 'build', tools: [postTool(topic, 'started')] }, { when: 'build', text: '' }, { when: 'job "build"', text: 'read' }], 2);
-  await fx.attach(2);
-  const tree = await fx.attach(1, { topic }), end = () => readFile(join(tree.cwd, 'end'), 'utf8').catch(() => '');
-  assert.equal((await tree.call('prompt', prompt('build'))).status, 200);
+const waits = `trap 'echo stopped > end; exit 1' TERM; mkfifo gate; : > ready; cat gate; echo done > end`;
+const jobReplies = (topic: string, when: string) => [{ when, tools: [{ name: 'async_bash', args: { topic, name: 'build', command: waits } }] }, { when, tools: [postTool(topic, 'started')] }, { when, text: '' }];
+async function startJob(fx: Awaited<ReturnType<typeof sharedFixture>>, tree: Awaited<ReturnType<Awaited<ReturnType<typeof sharedFixture>>['attach']>>, text: string) {
+  const before = fx.provider.requests.length;
+  assert.equal((await tree.call('prompt', prompt(text))).status, 200);
   await pollUntil(() => stat(join(tree.cwd, 'ready')).then(() => true, () => false), 5000, 'the job');
-  await pollUntil(() => { const state = tree.state.records.findLast(record => record.type === 'state'); return state !== undefined && !state.turn && fx.provider.requests.length === 3; }, 5000, 'the end of the turn');
-  if (!listed) await closePane(fx.dir);
+  await pollUntil(() => !tree.state.records.findLast(record => record.type === 'state')?.turn && fx.provider.requests.length === before + 3, 5000, 'the end of the turn');
+}
+const jobEnd = (cwd: string) => readFile(join(cwd, 'end'), 'utf8').catch(() => '');
+
+for (const pane of ['closes', 'stays in ko and whose link ends'] as const) test(`a pane that ${pane} stops its job, and the job of another pane of the host goes on`, { timeout: 25000 }, async t => {
+  const topics = [newTopicId(), newTopicId()];
+  const fx = await sharedFixture(t, [...jobReplies(topics[0], 'build one'), ...jobReplies(topics[1], 'build two'), { when: 'job "build"', text: 'read' }], 2);
+  const other = await fx.attach(2, { topic: topics[1] }), tree = await fx.attach(1, { topic: topics[0] });
+  await startJob(fx, tree, 'build one');
+  await startJob(fx, other, 'build two');
+  if (pane === 'closes') await closePane(fx.dir);
   tree.close();
   await tree.closed;
-  if (!listed) { await pollUntil(async () => await end() === 'stopped\n', 5000, 'the stop of the job'); return; }
+  await pollUntil(async () => await jobEnd(tree.cwd) === 'stopped\n', 5000, 'the stop of the job');
+  assert.equal(await jobEnd(other.cwd), '');
+  await writeFile(join(other.cwd, 'gate'), 'go\n');
+  await pollUntil(async () => await jobEnd(other.cwd) === 'done\n', 5000, 'the end of the other job');
+});
+
+test('a koa that ends before it has its tree does not stop the job of the koa that holds that session', { timeout: 25000 }, async t => {
+  const topic = newTopicId();
+  const fx = await sharedFixture(t, [...jobReplies(topic, 'build'), { when: 'job "build"', text: 'read' }], 2);
+  const owner = await fx.attach(2, { topic });
+  await startJob(fx, owner, 'build');
+  const moved = [{ id: basename(owner.sessionFile, '.sqlite'), file: owner.sessionFile }];
+  const late = await fx.attach(1, { start: false, again: owner, env: { KOA_TREE: JSON.stringify(moved) } });
+  late.close();
+  await late.closed;
+  // The host closes the socket of a tree after its teardown.
+  await pollUntil(() => late.call('history').then(() => false, () => true), 5000, 'the teardown of the koa with no tree');
+  // A job that was stopped has no reader on its gate, so the write would not end.
+  assert.equal(await jobEnd(owner.cwd), '');
+  await writeFile(join(owner.cwd, 'gate'), 'go\n');
+  await pollUntil(async () => await jobEnd(owner.cwd) === 'done\n', 5000, 'the end of the job');
+});
+
+test('a crash of the shared host leaves the job running, and the next koa announces its end once', { timeout: 25000 }, async t => {
+  const topic = newTopicId();
+  const fx = await sharedFixture(t, [...jobReplies(topic, 'build'), { when: 'job "build"', text: 'read' }], 1);
+  const tree = await fx.attach(1, { topic });
+  await startJob(fx, tree, 'build');
+  await fx.crash();
   const next = await fx.attach(1, { topic, again: tree });
   await next.until(ofType('state', record => record.life.type === 'ready' && record.jobs.length === 1));
-  assert.deepEqual([await end(), fx.provider.requests.length], ['', 3]);
+  assert.deepEqual([await jobEnd(tree.cwd), fx.provider.requests.length], ['', 3]);
   await writeFile(join(tree.cwd, 'gate'), 'go\n');
   await next.until(ofType('state', record => !record.turn && fx.provider.requests.length === 4));
-  assert.equal(await end(), 'done\n');
+  assert.equal(await jobEnd(tree.cwd), 'done\n');
   const notices = fx.provider.requests[3]?.body.messages.filter(message => message.role === 'user' && JSON.stringify(message.content).includes('job \\"build\\"'));
   assert.equal(notices?.length, 1);
   assert.deepEqual(fx.provider.violations, []);

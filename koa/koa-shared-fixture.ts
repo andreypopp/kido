@@ -35,25 +35,35 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
   const tools = `${resolve(share, '../../bin')}:${process.env.PATH ?? ''}`;
   let next = 0;
   const env = { HOME: home, TMPDIR: dir, PATH: `${dir}:${tools}`, ...xdgEnv(dir), PI_OFFLINE: '1', ...await setup?.(dir, dirs.config) };
-  const child = spawn(process.execPath, ['--enable-source-maps', join(share, 'server.js'), `--ko-host=${socket}`], { env, cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] });
-  const closed = once(child, 'close');
-  scope.after(() => stopChild(child, closed));
-  let stderr = '';
-  child.stderr.setEncoding('utf8').on('data', text => { stderr += text; });
-  const deadline = AbortSignal.timeout(5000);
-  await pollUntil(async () => {
-    if (child.exitCode !== null) throw Error(`Shared host exited: ${stderr}`);
-    const probe = createConnection(socket);
-    try {
-      await once(probe, 'connect', { signal: deadline });
-      return true;
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ECONNREFUSED'))) throw error;
-      return false;
-    } finally {
-      probe.destroy();
-    }
-  }, 5000, 'shared host to listen');
+  async function boot() {
+    const child = spawn(process.execPath, ['--enable-source-maps', join(share, 'server.js'), `--ko-host=${socket}`], { env, cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] });
+    const closed = once(child, 'close');
+    scope.after(() => stopChild(child, closed));
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', text => { stderr += text; });
+    const deadline = AbortSignal.timeout(5000);
+    await pollUntil(async () => {
+      if (child.exitCode !== null) throw Error(`Shared host exited: ${stderr}`);
+      const probe = createConnection(socket);
+      try {
+        await once(probe, 'connect', { signal: deadline });
+        return true;
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ECONNREFUSED'))) throw error;
+        return false;
+      } finally {
+        probe.destroy();
+      }
+    }, 5000, 'shared host to listen');
+    return { child, closed, stderr: () => stderr };
+  }
+  let running = await boot();
+  async function crash() {
+    running.child.kill('SIGKILL');
+    await running.closed;
+    await rm(socket, { force: true });
+    running = await boot();
+  }
   async function attach(index: number, options: { terminal?: boolean; metrics?: string; topic?: TopicId; env?: Record<string, string>; start?: boolean; model?: string; savedModel?: { provider: string; id: string; thinking?: string }; again?: { cwd: string; sessions: string; sessionFile: string } } = {}) {
     const own = ++next, slot = join(dir, `tree-${own}`), { cwd, sessions } = options.again ?? { cwd: join(slot, 'cwd'), sessions: join(slot, 'sessions') };
     for (const path of [slot, cwd, sessions]) await mkdir(path, { recursive: true });
@@ -69,7 +79,7 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
       env: { ...env, PATH: `../..:${tools}`, KO_PANE: pane, KO_PANE_TOKEN: token, KO_SOCKET: join(dir, 'ko.sock'), KO_FAKE_PANES: panes, KO_FAKE_API_LOG: api,
         ...options.env, ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) } });
     const record = await link.read();
-    if (record?.type !== 'socket') throw Error(`Shared host did not send a socket: ${JSON.stringify(record)}\n${stderr}`);
+    if (record?.type !== 'socket') throw Error(`Shared host did not send a socket: ${JSON.stringify(record)}\n${running.stderr()}`);
     const socketPath = record.path;
     const surface: Surface = options.terminal ? { type: 'terminal' } : { type: 'page', serving: true, page: { path: '/' } };
     link.send({ type: 'surface', surface });
@@ -96,5 +106,5 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
     return { ...link, pane, token, pid, cwd, sessions, sessionFile, resumeToken, ...stream, call,
       api: () => apiCalls(api) };
   }
-  return { dir, socket, provider, child, closed, stderr: () => stderr, attach };
+  return { dir, socket, provider, ...running, attach, crash };
 }

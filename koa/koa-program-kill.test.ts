@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile, rm } from 'node:fs/promises';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileGate, ofType, pollUntil } from './koa-agent-fixture.ts';
+import { fileGate, ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
 import type { StoredEntry } from './koa-contract.ts';
 import type { Reply } from './koa-fake-provider.ts';
 import { closePane, postTool, realFixture, savedEntries } from './koa-program-fixture.ts';
@@ -165,6 +168,53 @@ for (const end of ['a /quit', 'a closed pane'] as const) test(`${end} ends each 
   assert.match(found.results('bash')[0] ?? '', /abort/i);
   assert.deepEqual(found.notices, []);
   assert.deepEqual(app.provider.requests.slice(asked).filter(({ body }) => !JSON.stringify(body.messages).includes('set up')), [], 'the subagent does not go on');
+});
+
+// The pane goes at a gated point of a /reload: in the close of the tree, after it, and before the next koa has the tree.
+const windows = ['while its tree closes', 'after its tree closed', 'before the next koa has its tree'] as const;
+for (const window of windows) test(`a pane that goes during a /reload, ${window}, ends the jobs of the tree`, async t => {
+  const dir = await mkdtemp('/tmp/koa-window-'), hold = join(dir, 'hold'), held = join(dir, 'held');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const block = `writeFileSync(${JSON.stringify(held)}, ''); while (existsSync(${JSON.stringify(hold)})) await new Promise(resolve => setImmediate(resolve));`;
+  const source = `import { existsSync, writeFileSync } from 'node:fs';
+import { extension } from 'koa:extension';
+${window === 'before the next koa has its tree' ? `if (!process.argv.includes('--ko-check') && existsSync(${JSON.stringify(hold)})) { ${block} }` : ''}
+export default extension(() => ({ ${window === 'while its tree closes' ? `close: async () => { ${block} },` : ''} }));`;
+  const waits = (name: string) => `trap 'echo ${name} >> ends; exit 1' TERM; echo '${name} start' >> log; ${fileGate(`gate-${name}`).wait}`;
+  const app = await realFixture(t, { panes: [selfPane()], extensions: { 'window.ts': source }, replies: [
+    { when: 'set up', tools: [{ name: 'async_bash', args: { topic: A, name: 'build', command: waits('root') } }, { name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'kid work' } }, postTool(A, 'Started')] }, { when: 'set up', text: '' },
+    { when: 'kid work', tools: [{ name: 'async_bash', args: { name: 'deep', command: waits('kid') } }] }, { when: 'kid work', text: 'waiting' },
+    ...spare,
+  ] }), runs = commands(() => app.cwd);
+  t.after(() => rm(hold, { force: true }));
+  const ends = async () => (await readFile(join(app.cwd, 'ends'), 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).toSorted();
+  await finished(app, 'set up');
+  await runs.started('root', 'kid');
+  await quiet(app);
+  const port = Number(new URL(app.base).port);
+  const open = createConnection(port, '127.0.0.1');
+  t.after(() => open.destroy());
+  let answered = false;
+  open.on('error', () => {}).on('close', () => { answered = true; }).resume();
+  await once(open, 'connect');
+  if (window === 'after its tree closed') open.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n');
+  else open.destroy();
+  await writeFile(hold, '');
+  assert.equal((await app.call('prompt', { topic: A, text: '/reload', mode: 'prompt', attachments: [] })).status, 200);
+  const listens = () => new Promise<boolean>(resolve => {
+    const probe = createConnection(port, '127.0.0.1');
+    probe.on('connect', () => { probe.destroy(); resolve(true); }).on('error', () => resolve(false));
+  });
+  if (window === 'after its tree closed') await pollUntil(async () => !await listens(), WAIT_MS, 'the close of the view');
+  else await pollUntil(() => existsSync(held), WAIT_MS, 'the gate');
+  await closePane(app.dir);
+  app.signal('SIGHUP');
+  await pollUntil(async () => (await ends()).length === 2, WAIT_MS, 'the end of the jobs');
+  assert.deepEqual(await ends(), ['kid', 'root']);
+  // koa still waits for the request that holds its view.
+  if (window === 'after its tree closed') assert.equal(answered, false);
+  await rm(hold);
+  assert.deepEqual(await app.close, [0, null]);
 });
 
 test('a kill of koa directly after it accepted a prompt: the prompt is answered once', async t => {

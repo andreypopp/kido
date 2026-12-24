@@ -7,14 +7,14 @@ import timers, { scheduler } from 'node:timers/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { Message } from '@earendil-works/pi-ai';
-import { AssistantEntry, defineDoc, defineTool, GenerationTask, hook, InboxDoc, LiveDoc, type Conversation, type EntryRecord, type Extension, type LiveState, type RunEnd, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
+import { AssistantEntry, defineDoc, defineTool, GenerationTask, hook, InboxDoc, LiveDoc, type Conversation, type ConversationId, type EntryRecord, type Extension, type LiveState, type RunEnd, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { Type, type Static, type TSchema } from 'typebox';
 import { envelope, customDraft, ABORTED, CUSTOM, USER } from './extension/entries.ts';
 import type { components } from '../webview/ko-api.d.ts';
 import { koaAgent, MIN_ID_PREFIX, parsePanes, peerPanes, placesOf, reconnectBackoff, runningRows, VAR_ACTIVITY, VAR_NAME, VAR_RUNTIME, VAR_SESSION, VAR_TASK, type AgentRow, type PaneInfo, type Where } from './agents.ts';
 import type { Agent, AgentExtension, AgentHost, SpawnPlan } from './koa-agents.ts';
 import { readPlace } from './koa-place.ts';
-import type { AgentsDoc, CloseReason, Input, Session, StoredEntry } from './koa-contract.ts';
+import type { AgentsDoc, CloseReason, Input, QuitMarks, Session, StoredEntry } from './koa-contract.ts';
 import { agentDetails } from './koa-delivery.ts';
 import { failureText, lostToCompaction, settledEvent } from './koa-live.ts';
 import { isThinkingLevel, THINKING_LEVELS } from './koa-records.ts';
@@ -196,6 +196,18 @@ function validateModelRows(argument: string, rows: ModelRow[]): string | null {
     .map((p) => `${p}/{${rows.filter((r) => r.provider === p).map((r) => r.model).join(",")}}`)
     .join(", ");
   return `model ${quote(argument)} is not a model of a configured provider; configured: ${configuredList}`;
+}
+
+export async function quitChildren(session: Session, conversation: ConversationId): Promise<QuitMarks> {
+  const doc = await session.harness.snapshot(Agents, conversation, background);
+  const found = Object.entries(doc?.children ?? {}).filter(([, child]) => child.quit);
+  return {
+    told: found.map(([, child]) => `subagent @${child.name}`),
+    async clear(tx) {
+      const { children } = await tx.doc(Agents, conversation);
+      for (const [id] of found) delete children[id]?.quit;
+    },
+  };
 }
 
 // dir: undefined when the directory is in no repository; problem: git's own error. A git that ended without an exit code gave no answer, so it throws.
@@ -1337,7 +1349,7 @@ export function agentExtension(host: AgentHost): AgentPart {
     childState: child => { const row = doc.children[child]; return row && { owes: row.owes, report: row.report, work: works.get(child) ?? 0 }; },
     childTopic, owedWork, settling, unanswered,
     receiveReport,
-    markEnded: (child, cause) => change(editChild(child, row => { row.ended = cause; })),
+    markEnded: (child, cause) => change(editChild(child, row => { row.ended = cause; if (cause === 'koa restarted') row.quit = true; })),
   };
 
   return {

@@ -168,6 +168,7 @@ export type AgentsDoc = {
     report?: number;                                    // the entry of its last report, in its own file
     reports?: number[];                                 // the koa.report entries in this file, oldest first; written with the entry in one commit
     ended?: AgentEnd;                                   // none: open it at a start
+    quit?: true;                                        // a quit of koa ended it, and the next open tells the owner
   }>;
   peers: Record<string, { name: string; cwd: string; runtime?: string }>;
 };
@@ -177,7 +178,11 @@ export type JobsDoc = { jobs: Record<string, {          // by job id
   read: number;                                         // the byte of the log up to which the stream is delivered
   stop?: JobEnd; end?: JobEnd;                          // stop: asked for, not ended yet
   announced: boolean;
+  quit?: true;                                          // a quit of koa stopped it, and the next open tells the owner
 }> };
+
+// What a quit of koa ended for one session. clear() goes in the commit that tells it.
+export type QuitMarks = { told: string[]; clear(tx: Tx): Promise<void> };
 
 // Reload: koa/koa-generation.ts
 export type MovableTree = {                             // Tree has these; close() replaces dispose()

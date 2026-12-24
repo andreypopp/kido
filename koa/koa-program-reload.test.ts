@@ -229,7 +229,7 @@ test("/restart runs koa on PATH even while a job runs", async t => {
   await app.until(ofType('state', record => record.name === 'renamed' && record.model?.id === 'second'));
   assert.equal((await app.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);
   await pollUntil(() => urls(app) === 2, 10000, "the restart with a running job");
-  const restarted = await (await app.next()).until(ofType('state', record => record.life.type === 'ready'));
+  const restarted = await (await app.next()).until(ofType('state', record => record.life.type === 'ready' && record.jobs.length === 1));
   assert.deepEqual([restarted.name, restarted.model?.id], ['renamed', 'second']);
   assert.equal(new Set(app.urls()).size, 1);
   assert.deepEqual(await opened(), app.urls().slice(0, 1));

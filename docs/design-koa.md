@@ -874,19 +874,56 @@ nothing was lost.
 
 | End | Work |
 | --- | --- |
-| `/quit`, `/new`, a session switch, `stop_agent`, a closed pane | Aborted. Nothing continues, and jobs stop |
+| `/quit`, `/new`, a session switch, `stop_agent` | Aborted. Nothing continues, and jobs stop |
+| The pane goes away: the user closes it, ko stops, restarts or crashes, or the pane's visit of a runtime ends | The same as `/quit` |
 | `/reload`, `/restart` | Continues in the new host |
-| ko stops or restarts, koa crashes | Continues at the next open. Jobs run on |
+| koa or its host crashes | Continues at the next open. Jobs run on |
 
-ko's end and a closed pane look the same to koa: its link ends. koa then
-asks ko for the pane and after that for ko's `instance`
-(`closeReason` in `koa/koa-main.ts`). The pane was closed only when it is
-gone and the instance is the one of koa's start: a restarted ko also
-does not know its panes until a client opens the session. The order
-matters, because a restart between the two questions would look like a
-close. The questions go without the pane's identity, because ko refuses
-every call with the identity of a removed pane. A koa inside a runtime
-has no other access to ko, so it cannot tell, and it keeps the jobs.
+**The pane goes away** (user decision: when ko stops or restarts,
+everything that it runs ends). A job goes on only where koa itself knows
+it: at its own move, and after a crash, which runs no code that could end
+it. Each other end is a quit (`CLOSE_REASONS` in `koa/koa-main.ts`), and
+koa asks ko nothing. It does not need to know why the pane went, because
+every way ends its program there: the end of stdin, `SIGHUP` or the end
+of ko's stream ends koa or its stub, and the end of the stub ends its link
+to the host. The kernel closes that link also for a stub that was killed.
+The same holds inside a runtime. A host with several panes ends only the
+tree of the link that ended. A sleep of the machine ends nothing, but a
+transport of a runtime that breaks after it ends the pane's program, and
+so the jobs. After a restart of ko the page comes back with its session
+and its waiting prompts, and the cut turn does not continue.
+
+**What the agent learns of a quit.** koa starts no ended job again; the
+agent starts what it still needs (user decision), so it must know what
+ended. A quit marks each job that it stops in `koa.jobs` and each subagent
+that it ends in the parent's row. The next open of that session gives the
+agent one hidden text that names them, and removes the marks. The text goes
+in before `resume()`, so a waiting prompt already has it, and it starts no
+turn. A stop by name, `/new` and `/resume` set no mark.
+
+The pane can also go during a move:
+
+- While the agents close, the tree stops their commands (`endRuns` in
+  `koa/koa-agents.ts`): at once, because ko kills a koa that is the pane's
+  own process 250 ms after the hangup, and again after the close, for a
+  command that started in between. The supervisor ends them also when koa
+  is dead.
+- In the teardown after that, the runtime calls the hook `abandoned`
+  instead of the restart (design-node-app.md, "Stop"), and koa does the
+  same there.
+- Before the new koa has opened its tree, it does not know the jobs. So
+  the restart answer gives it the sessions, and it stops the commands in
+  their run directories. It skips a session whose lock another koa holds:
+  after a failed start, the user can open that session in another pane.
+- **Limit:** from the `restart` record until the init of the new koa runs,
+  no koa can act for the pane. Before the first contact nobody can know
+  it: the stub's `exec` and its death look the same to the old host. After
+  the contact, a tree whose link ends before its init has nothing to tear
+  down. A koa that is the pane's own process, as from a checkout, also
+  does not see the end of stdin while its view closes for a restart; the
+  `SIGHUP` that ko sends with it is seen, but a killed ko sends none. When
+  the pane goes in that time, the jobs run until they end or until the
+  session opens again.
 
 The rule that pairs the page with the program is: one install is one
 build, and koa serves a page only beside the program that it was
@@ -942,9 +979,10 @@ where the host's login files do not apply.
 
 The `restart` of koa's `onInit` result gives the arguments and the
 environment that only the new process gets: `KOA_RELOAD`, which says
-that no crash was before this start, the id of `hello` and the resume
-token. The watcher's restart takes the same answer, so a server
-edit under `--ko-watch` keeps the root's session.
+that no crash was before this start, `KOA_TREE` with the ids and the
+files of the sessions, the id of `hello` and the resume token. The
+watcher's restart takes the same answer, so a server edit under
+`--ko-watch` keeps the root's session.
 
 A failed session start keeps the transcript and offers Start again.
 The root retries from its session file or else from its arguments; a
@@ -991,7 +1029,7 @@ Signals to koa's own helper groups go through `signalChild` in
 `koa/koa-child.ts`; the signals of commands and jobs belong to the
 command supervisor.
 In a page pane the end of stdin (the SDK's `end`) and for an attached
-tree the end of its stub's connection are the end of the link above.
+tree the end of its stub's connection show that the pane went away.
 The tree's teardown removes the pane's variables and replaces
 its record subtrees with empty ones, and the host continues. The
 synchronous cleanup at a process exit is the init's `exit` hook.
@@ -4905,8 +4943,9 @@ lost. A lost job gives a notice that the command can still run.
 - A move returns a result with the output so far, not a timeout failure.
   A timeout of the call follows the job as its deadline.
 - An abort stops a `bash` call. A job goes on: only its own stop and the
-  end of its agent end it. The close of a koa with the reasons `reload`
-  and `lost` only detaches ("Reload, restart and failure").
+  end of its agent or of the pane end it. The close of a koa with the
+  reasons `reload` and `lost` only detaches ("Reload, restart and
+  failure").
 
 **The ending notice.** An ordinary end gives one notice, with the ending
 and a bounded cleaned tail. A stop suppresses it. The notice is an

@@ -513,6 +513,11 @@ in reverse order with the reason (`StopReason` in `lifecycle.ts`).
 All teardowns together have 5 s. After that the app exits, also if a
 teardown has not ended.
 
+The pane can go away while the app stops for a restart. Then no new
+process starts, and the runtime calls `abandoned` of the callback's
+result at once, also while the teardowns still run. Use it only when
+work of the app goes on over a restart, and end that work there.
+
 **Control-D ends the app**, as it ends a shell. The runtime owns this
 key in each page. The app stops with the reason `user`, with no
 question, also when a text field has the focus or holds text, while

@@ -9,7 +9,7 @@ import type { BashOperations } from '@earendil-works/pi-coding-agent';
 import { defineDoc, defineExtension, defineTool, GenerationTask, hook, type ConversationId, type Extension, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { checkName, noticeHeader, NOT_THE_USER_RULE, quote, SUBAGENT_RESULT_RULE } from './koa-agent.ts';
-import type { AttachRun, CloseReason, Input, JobsDoc, Run, RunEnd, Session, StartRun } from './koa-contract.ts';
+import type { AttachRun, CloseReason, Input, JobsDoc, QuitMarks, Run, RunEnd, Session, StartRun } from './koa-contract.ts';
 import { runDir } from './koa-job-run.ts';
 import type { Sdk } from './koa-sdk.ts';
 import { isClosing } from './koa-session.ts';
@@ -88,6 +88,7 @@ const MAX_ENDED = 20;
 export const QUIT_KILL_MS = 2000;                              // koa itself has 5 s for its end
 const KILLED_MS = 5000;                                 // a busy machine can take seconds to end a killed process
 const MAX_TITLE_BYTES = 192;
+const MAX_TOLD_COMMAND_BYTES = 120;
 const OPEN_WAIT_MS = 1000;
 const READ_WAIT_MS = 2000;
 const RETRIES = [1, 2, 6, 12], RETRY_LIMIT = 120;         // times KO_JOB_RETRY_MS
@@ -252,7 +253,7 @@ export function createJobs(options: JobsOptions): Jobs {
   const shells = new Map<string, Shell>();
   const claims = new Set<string>(), over = new AbortController();
   const retryMs = envMs(env, 'KO_JOB_RETRY_MS', 5000);
-  let graceMs = envMs(env, 'KO_JOB_KILL_MS', 5000), halted = false, moves = false;   // moves: the next koa runs a call that failed at the close again
+  let graceMs = envMs(env, 'KO_JOB_KILL_MS', 5000), halted: CloseReason | undefined, moves = false;   // moves: the next koa runs a call that failed at the close again
   const interval = (): number => envMs(env, 'KO_STREAM_INTERVAL_MS', 5000);
   let session: Session | undefined, conversation: ConversationId | undefined, working = false, closing = false;
 
@@ -385,11 +386,11 @@ export function createJobs(options: JobsOptions): Jobs {
     jobs.set(id, job);
     watch(job, run, drain);
     changed(job);
-    if (halted) void stop(job).catch(options.warning);
+    if (halted) void stop(job, halted === 'quit').catch(options.warning);
     return job;
   };
-  const stop = async (job: BackgroundJob): Promise<boolean> => {
-    if (job.stop === undefined && job.end === undefined) await edit(job, record => { record.stop = { type: 'stopped' }; });
+  const stop = async (job: BackgroundJob, quit = false): Promise<boolean> => {
+    if (job.stop === undefined && job.end === undefined) await edit(job, record => { record.stop = { type: 'stopped' }; if (quit) record.quit = true; });
     const one = held.get(job.id);
     if (!one) return job.end !== undefined;
     one.run.stop(graceMs);
@@ -622,12 +623,12 @@ export function createJobs(options: JobsOptions): Jobs {
 
   const begunShells = (): Shell[] => [...shells.values()].filter(shell => shell.run && !shell.seeking);
   const halt = async (reason: CloseReason): Promise<void> => {
-    halted = true;
+    halted = reason;
     if (reason === 'quit') graceMs = Math.min(graceMs, envMs(env, 'KO_JOB_KILL_MS', QUIT_KILL_MS));
     const begun = begunShells();
     for (const { abort } of begun) abort.abort();
     await Promise.all([
-      ...running().map(stop), ...begun.map(({ done }) => done),
+      ...running().map(job => stop(job, reason === 'quit')), ...begun.map(({ done }) => done),
       ...[...shells].filter(([, shell]) => !begun.includes(shell)).map(async ([id, shell]) => { if (shell.seeking) await stopLater(id); shell.leave(); }),
     ]);
   };
@@ -748,6 +749,18 @@ export function createJobs(options: JobsOptions): Jobs {
       } finally { done.resolve(); }
     },
     commandDone,
+  };
+}
+
+export async function quitJobs(session: Session, conversation: ConversationId): Promise<QuitMarks> {
+  const state = await session.harness.snapshot(JobsState, conversation, BACKGROUND_CONTEXT);
+  const found = Object.entries(state?.jobs ?? {}).filter(([, job]) => job.quit);
+  return {
+    told: found.map(([, job]) => `job ${job.name}: ${cleanLine(job.command, MAX_TOLD_COMMAND_BYTES)}`),
+    async clear(tx) {
+      const { jobs } = await tx.doc(JobsState, conversation);
+      for (const [id] of found) delete jobs[id]?.quit;
+    },
   };
 }
 
