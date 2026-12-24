@@ -168,8 +168,9 @@ test('the skills have one path and are written only when they changed, with the 
   writeSkills(pi, dirs);
   assert.equal(existsSync(own), false);
   await mkdir(join(own, '..'));
-  const { ko, extension } = writeSkills(pi, dirs), file = join(ko, 'SKILL.md');
-  assert.deepEqual([ko, extension], [join(dirs.state, 'skills/ko'), join(dirs.state, 'skills/koa-extension')]);
+  const { ko, app, extension } = writeSkills(pi, dirs), file = join(ko, 'SKILL.md');
+  assert.deepEqual([ko, app, extension], [join(dirs.state, 'skills/ko'), join(dirs.state, 'skills/ko-app'), join(dirs.state, 'skills/koa-extension')]);
+  assert.match(await readFile(join(app, 'SKILL.md'), 'utf8'), /^---\nname: ko-app\n/);
   assert.match(await readFile(file, 'utf8'), /^---\nname: ko\n/);
   await access(join(extension, 'examples/guard.ts'));
   assert.deepEqual(JSON.parse(await readFile(own, 'utf8')), { extends: join(extension, 'tsconfig.json') });

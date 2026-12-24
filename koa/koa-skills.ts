@@ -26,7 +26,7 @@ function typesOf(root: string, packages: string): Record<string, string[]> {
 }
 
 // Gives the directory of each skill of koa. STATE is not the place of the build, which an install replaces.
-export function writeSkills(pi: Pick<Sdk['pi'], 'getPackageDir'>, dirs: Dirs): { ko: string; extension: string } {
+export function writeSkills(pi: Pick<Sdk['pi'], 'getPackageDir'>, dirs: Dirs): { ko: string; app: string; extension: string } {
   const root = koaRoot(pi), from = join(root, 'skills'), to = join(dirs.state, 'skills'), packages = join(pi.getPackageDir(), '../..');
   for (const entry of readdirSync(from, { recursive: true, withFileTypes: true })) if (entry.isFile()) {
     const file = join(entry.parentPath, entry.name);
@@ -38,5 +38,5 @@ export function writeSkills(pi: Pick<Sdk['pi'], 'getPackageDir'>, dirs: Dirs): {
     types: ['node'], typeRoots: [join(packages, '@types')], paths: typesOf(root, packages),
   } }, undefined, 2)}\n`);
   if (existsSync(own) && !existsSync(join(own, 'tsconfig.json'))) write(join(own, 'tsconfig.json'), `${JSON.stringify({ extends: config }, undefined, 2)}\n`);
-  return { ko: join(to, 'ko'), extension };
+  return { ko: join(to, 'ko'), app: join(to, 'ko-app'), extension };
 }

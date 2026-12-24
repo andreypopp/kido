@@ -4687,9 +4687,9 @@ since a starting root can be absent from status.
 koa's skills are files beside the bundle; koa writes them to `skills/` in
 its state directory, because the prompt names the path and a session can
 continue in another process. An agent whose tools work in a runtime gets
-none of them, because it cannot read the host's files. The ko skill is
-offered only inside ko, and the koa-extension skill also outside it. A
-skill adds guidance, not a new tool or server route.
+none of them, because it cannot read the host's files. The ko and ko-app
+skills are offered only inside ko, and the koa-extension skill also
+outside it. A skill adds guidance, not a new tool or server route.
 
 ### Addressing and messages
 

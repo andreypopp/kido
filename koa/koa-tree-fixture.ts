@@ -85,7 +85,7 @@ export async function treeFixture(t: { after(hook: () => unknown): void }, { ans
   const start = async (selection: RootStart = { type: 'continue' }, { KOA_RELOAD: reload, ...more }: NodeJS.ProcessEnv = {}, cwd = dir, model = `${faux.models[0].provider}/${faux.models[0].id}`) => {
     let built: Tree | undefined;
     const tree: Tree = built = createTree({
-      kit, dirs, sessionDirectory: undefined, name: undefined, model, runtime: undefined, browser: false, pathEditor: false, skills: { ko: join(import.meta.dirname, 'skills/ko'), extension: join(import.meta.dirname, 'skills/koa-extension') }, reloaded: reload !== undefined,
+      kit, dirs, sessionDirectory: undefined, name: undefined, model, runtime: undefined, browser: false, pathEditor: false, skills: { ko: join(import.meta.dirname, 'skills/ko'), app: join(import.meta.dirname, 'skills/ko-app'), extension: join(import.meta.dirname, 'skills/koa-extension') }, reloaded: reload !== undefined,
       facts: hostFacts({ PATH: process.env.PATH, HOME: dir, ...env, ...more }, cwd), rootView: treeView('', dir, dir, said, errors, () => built?.topicModels), makeView: (_agent, name, cwd) => treeView(name, cwd, dir, said, errors),
       jobOutput() {}, jobChanged() {}, editors: () => [], pageAsked: () => undefined, beforeStop() {}, changed() {}, delivered() {}, shutdown() {}, resumed() {}, closeRoot: () => 'ack', ...options,
     });

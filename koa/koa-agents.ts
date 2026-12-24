@@ -143,7 +143,7 @@ export type TreeOptions = {
   sessionDirectory: string | undefined; dirs: Dirs;
   namingDeadlineMs?: number;
   name: string | undefined; model: string | undefined; runtime: string | undefined;
-  browser: boolean; pathEditor: boolean; skills: { ko: string; extension: string };
+  browser: boolean; pathEditor: boolean; skills: { ko: string; app: string; extension: string };
   facts: HostFacts;
   reloaded: boolean;                                    // by /reload or /restart, not after a crash
   rootView: AgentView;
@@ -461,7 +461,7 @@ export function createTree(options: TreeOptions): Tree {
       session = await kit.openSession({
         opened: async session => { cut = await settle(agent, session, here, plan.reason); },
         store, models: loaded.models, plugins: { ...loaded, native }, extensions: [agent.part.extension, agent.jobs.extension], installed: [mcp.installed], ...(plan.model ? { model: plan.model } : {}), root: !agent.parent, ...(agent.parent ? { parent: agent.parent.id } : {}), rootUi,
-        dirs, trusted, ui: view.hooks.ui, reason: plan.reason, skillPaths: agent.routing.type !== 'host' ? [] : [...facts.insideKo ? [options.skills.ko] : [], options.skills.extension], sandbox: kit.sandbox,
+        dirs, trusted, ui: view.hooks.ui, reason: plan.reason, skillPaths: agent.routing.type !== 'host' ? [] : [...facts.insideKo ? [options.skills.ko, options.skills.app] : [], options.skills.extension], sandbox: kit.sandbox,
         env: place, routed, prompt: { guidelines: agent.part.guidelines, ...prompt },
       });
       if (plan.model) {

@@ -18,9 +18,10 @@ async function systemPrompt(s: AgentFixture): Promise<string> {
   return prompt;
 }
 
-for (const inside of [true, false]) test(`the ko skill and its guideline are ${inside ? "available inside ko" : "absent outside ko"}`, async t => {
-  const prompt = await systemPrompt(await agentFixture(t, { options: { skills: { ko: join(skillPath, 'ko'), extension: join(skillPath, 'koa-extension') } }, ...(inside ? {} : { env: { KO_SOCKET: "" } }) }));
+for (const inside of [true, false]) test(`the ko skills and the guideline are ${inside ? "available inside ko" : "absent outside ko"}`, async t => {
+  const prompt = await systemPrompt(await agentFixture(t, { options: { skills: { ko: join(skillPath, 'ko'), app: join(skillPath, 'ko-app'), extension: join(skillPath, 'koa-extension') } }, ...(inside ? {} : { env: { KO_SOCKET: "" } }) }));
   assert.equal(prompt.includes(join(skillPath, "ko/SKILL.md")), inside);
+  assert.equal(prompt.includes(join(skillPath, "ko-app/SKILL.md")), inside);
   assert.equal(prompt.includes("The user runs the ko terminal multiplexer, and this pi runs in one of its panes."), inside);
 });
 
