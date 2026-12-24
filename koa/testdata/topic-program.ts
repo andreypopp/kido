@@ -7,7 +7,7 @@ import { isRecord } from '../text.ts';
 export const A = 'aaaaaaaa', B = 'bbbbbbbb';
 export type App = Awaited<ReturnType<typeof realFixture>>;
 export const send = (app: App, text: string, topic = A) => app.call('prompt', { topic, text, mode: 'prompt', attachments: [] });
-export function state(app: App) {
+export function state(app: Pick<App, 'records'>) {
   const value = app.records().filter(ofType('state')).at(-1); assert.ok(value); return value;
 }
 export function branch(app: App) { const file = state(app).sessionFile; assert.ok(file); return savedEntries(file); }

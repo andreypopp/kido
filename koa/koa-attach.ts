@@ -1,14 +1,21 @@
 import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { mintId } from './text.ts';
+import { isMintId, mintId } from './text.ts';
 import { fileBlob, openFile, FileError } from './koa-file.ts';
 import { ATTACHMENT_LIMITS, type Attachment } from './koa-records.ts';
 import type { Upload } from '../webview/app/types.ts';
 import type { ImageContent } from '@earendil-works/pi-ai';
 
 type Entry = { type: 'uploading'; path: string; size: number } | { type: 'ready' | 'drafted' | 'queued' | 'used'; info: Attachment };   // drafted: a stored draft names it
+
+// The directory of the uploads of pi's koa. The text of an imported message names them.
+export const ATTACHMENTS = 'attachments';
+export const isAttachmentPath = (path: string): boolean => {
+  const entry = dirname(path);
+  return isAbsolute(path) && isMintId(basename(entry)) && basename(dirname(entry)) === ATTACHMENTS;
+};
 
 export function attachments(dir: () => string) {
   const entries = new Map<string, Entry>(), lifetime = new AbortController();
@@ -102,7 +109,7 @@ export function attachments(dir: () => string) {
     async find(ids: readonly string[]): Promise<Attachment[]> {
       const found: Attachment[] = [];
       for (const id of ids) {
-        if (entries.has(id) || !/^[\w-]{22}$/.test(id)) continue;
+        if (entries.has(id) || !isMintId(id)) continue;
         const [name, ...others] = await readdir(join(dir(), id)).catch(() => []);
         if (name === undefined || others.length) continue;
         const path = join(dir(), id, name), file = await openFile(path).catch(() => undefined);

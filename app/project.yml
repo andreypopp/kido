@@ -37,6 +37,8 @@ packages:
     path: Packages/KoClientKit
   KidoTheme:
     path: Packages/KidoTheme
+  VoiceLive:
+    path: Packages/VoiceLive
 targetTemplates:
   NativeRuntime:
     dependencies:
@@ -46,6 +48,7 @@ targetTemplates:
       - package: PromptMarkdown
       - package: KoModel
       - package: KoClientKit
+      - package: VoiceLive
       - framework: build/GhosttyKit.xcframework
         embed: false
       - sdk: Metal.framework
@@ -83,6 +86,7 @@ targets:
         CURRENT_PROJECT_VERSION: "0.1.0"
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
         INFOPLIST_KEY_CFBundleDisplayName: Kido
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Kido sends what you say to OpenAI while a voice chat runs.
         SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
         SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/App/Shm.h"
       configs:
@@ -121,6 +125,8 @@ targets:
         link: false
       - package: PromptMarkdown
         link: false
+      - package: VoiceLive
+        link: false
       - framework: build/GhosttyKit.xcframework
         embed: false
         link: false
@@ -146,6 +152,10 @@ targets:
       - package: KoModel
       - package: KidoTheme
       - package: KoClientKit
+        link: false
+      - package: SidebarFeed
+        link: false
+      - package: VoiceLive
         link: false
       - framework: build/GhosttyKit.xcframework
         embed: false

@@ -39,6 +39,7 @@ export function agentPath(agent: Agent): string {
   return `${agent.parent.parent ? agentPath(agent.parent) : prefix(agent)}/a/${statusKey(agent.id)}`;
 }
 export const jobRecord = (agent: Agent, job: BackgroundJob): string => `${agent.parent ? agentPath(agent) : prefix(agent, job)}/j/${job.id}`;
+export const isChildRecord = (record: string): boolean => /\/[aj]\//.test(record);
 
 type Entry = { owner: Agent; record: Api["StatusRecord"]; topic?: TopicId } & (
   { kind: "topic"; topic: TopicId } | ({ group: string; parent?: string } & ({ kind: "agent"; agent: Agent } | { kind: "job"; job: BackgroundJob }))

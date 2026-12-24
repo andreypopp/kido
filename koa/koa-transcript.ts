@@ -24,7 +24,7 @@ const DETAIL_ITEMS = 100;
 const HOT_ITEMS = 400;
 
 const samePeer = (a: AgentRef, b: AgentRef) => a.session && b.session ? a.session === b.session : !(a.pane && b.pane && a.pane !== b.pane) && a.name === b.name;
-const assistantText = (item: Assistant) => item.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n');
+export const assistantText = (item: Assistant, separator = '\n') => item.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join(separator);
 const rowKey = (row: Pick<ItemRow, 'entry' | 'part'>) => `${row.entry}:${row.part}`;
 
 // A slot with no row lives only in memory, so its body stays.
@@ -1108,16 +1108,35 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       }
       return { inbound, outbound };
     }),
-    recentTopicMessages: (topic: TopicId) => whole(() => {
+    recentTopicMessages: (topic: TopicId, count: number) => whole(() => {
       const messages: { role: 'user' | 'agent'; text: string }[] = [];
-      let count = 0;
+      let read = 0;
       for (const seq of history?.recentMessages(topic) ?? []) {
         const item = body(seq);
         if (item?.kind === 'user') messages.push({ role: 'user', text: item.text });
         if (item?.kind === 'assistant') messages.push({ role: 'agent', text: assistantText(item) });
-        if (++count === 3) break;
+        if (++read === count) break;
       }
       return messages.reverse();
+    }),
+    // For the voice: the rows after a prompt of the user, without the bodies of the posts that it has said.
+    after: (sendId: string, said: ReadonlySet<string>) => whole(() => {
+      flush();
+      const seq = slots.findLastIndex(({ row }) => row?.kind === 'user' && row.sendId === sendId);
+      if (seq < 0) return;
+      const later = slots.slice(seq + 1).map(({ fact }, index) => ({ fact, seq: seq + 1 + index }));
+      const read = (at: number | undefined): Assistant | undefined => { const item = at === undefined ? undefined : body(at); return item?.kind === 'assistant' ? item : undefined; };
+      return {
+        topic: topicOf(seq),
+        posts: later.flatMap(({ fact: { call, stored, topic }, seq }) => call !== undefined && stored && topic && !said.has(call) ? [{ call, topic: resolve(topic), item: read(seq) }] : []),
+        reply: root ? undefined : read(later.findLast(({ fact }) => fact.kind === 'assistant' && fact.counted)?.seq),
+        model: read(later.findLast(({ fact }) => fact.kind === 'assistant' && fact.call === undefined)?.seq),
+      };
+    }),
+    taskAndReply: (since: number) => whole(() => {
+      flush();
+      const task = slots.findIndex(({ fact: { kind, at } }) => at >= since && (kind === 'user' || kind === 'agent')), reply = slots.findLastIndex(({ fact }) => fact.at >= since && fact.kind === 'assistant' && fact.counted);
+      return { task: task < 0 ? undefined : body(task), reply: reply < 0 ? undefined : body(reply) };
     }),
     completeToolCall(call: string) { postOf(call).complete = true; flush(); },
     postAt(call: string) { flush(); const known = posts.get(call); return known?.seq === undefined ? known?.started : slots[known.seq].fact.at; },

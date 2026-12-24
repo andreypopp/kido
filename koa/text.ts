@@ -9,6 +9,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export const str = (value: unknown): string => typeof value === "string" ? value : "";
 
 export const mintId = (): string => randomBytes(16).toString("base64url");
+export const isMintId = (text: string): boolean => /^[\w-]{22}$/.test(text);
 
 export const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 

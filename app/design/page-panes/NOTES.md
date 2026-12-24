@@ -213,7 +213,7 @@ shadow). From the left:
   page runs again, and NAME's inspection ends."
 
 **Its place.** Centred on the pane's width, 8 pt under the content's
-top; in a float under the top padding, as find is. It is at most the
+top; in a float 8 pt under the float's top edge, as find is. It is at most the
 pane's width less 16 pt. It lies over the page and moves nothing:
 the web view keeps its frame.
 

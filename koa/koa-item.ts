@@ -196,7 +196,7 @@ export function itemOf(row: ItemRow, { seq, revision, root, entries, reply, cont
       switch (message.role) {
         case 'user': {
           const attachments = attachmentsOf(input?.attachments);
-          return { ...base, kind: 'user', index: row.index ?? 0, ...decodePrompt(input?.text ?? contentText(message.content), attachments), images: images(String(seq), message.content), attachments };
+          return { ...base, kind: 'user', index: row.index ?? 0, ...decodePrompt(input?.text ?? contentText(message.content), attachments), images: images(String(seq), message.content), attachments, ...(input?.spoken && { spoken: true as const }) };
         }
         case 'bashExecution': return { ...base, kind: 'bash', ...(topic && { topic }), command: message.command, excludeFromContext: message.excludeFromContext ?? false, result: bashResult(message) };
         case 'assistant': {

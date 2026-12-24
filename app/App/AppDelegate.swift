@@ -15,7 +15,7 @@ import SidebarFeed
             for owner in owners where owner.alive { owner.sidebar.filter = sidebarFilter }
         }
     }
-    private var runtime: GhosttyRuntime?
+    private(set) var runtime: GhosttyRuntime?
     private var lifecycleObservers: [NSObjectProtocol] = []
     private(set) var owners: [WindowOwner] = []
     private(set) var connections: [Connection] = []
@@ -35,6 +35,7 @@ import SidebarFeed
     #if KIDO_VISUAL || KIDO_STRESS
     private var rttDriver: RTTDriver?
     #endif
+    private(set) lazy var voice = VoiceController(app: self)
     private let menus = SessionMenus()
     private var editMenu: NSMenu?
     private var runtimesMenu: NSMenu?
@@ -78,7 +79,7 @@ import SidebarFeed
 
     #if KIDO_VISUAL
     var testConfigureConnection: (Connection) -> Void = { _ in }
-    var testStopAlert: ((NSAlert) -> NSApplication.ModalResponse)?
+    var testAlert: ((NSAlert) -> NSApplication.ModalResponse)?
     init(runtime: GhosttyRuntime? = nil, routes: WindowRoutes = WindowRoutes(), identities: IdentityStore? = nil, preferences: UserDefaults? = nil) {
         self.preferences = preferences
         sidebarFilter = SidebarFilter(preferences: preferences)
@@ -114,6 +115,7 @@ import SidebarFeed
         runtime.onConfigChange = { [weak self] in
             self?.owners.filter(\.alive).forEach { $0.updateColorScheme(); $0.updateAppearance() }
             self?.palettePanel?.palette.themeChanged()
+            self?.voice.chat?.card.updateAppearance()
         }
         runtime.onConfigReload = { [weak self] font in self?.owners.filter(\.alive).forEach { $0.reloadConfig(font: font) } }
     }
@@ -130,15 +132,19 @@ import SidebarFeed
         ] {
             lifecycleObservers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 note(label)
-                if name == NSWorkspace.didWakeNotification || name == NSWorkspace.screensDidWakeNotification {
-                    MainActor.assumeIsolated { self?.paths.wake() }
+                MainActor.assumeIsolated {
+                    if name == NSWorkspace.didWakeNotification || name == NSWorkspace.screensDidWakeNotification { self?.paths.wake() }
+                    self?.voice.system(name)
                 }
             })
         }
-        for (name, label) in [("com.apple.screenIsLocked", "screen locked"), ("com.apple.screenIsUnlocked", "screen unlocked")] {
-            lifecycleObservers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+        for (name, label) in [(Notification.Name.screenIsLocked, "screen locked"), (.screenIsUnlocked, "screen unlocked")] {
+            lifecycleObservers.append(DistributedNotificationCenter.default().addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 note(label)
-                if name == "com.apple.screenIsUnlocked" { MainActor.assumeIsolated { self?.paths.wake() } }
+                MainActor.assumeIsolated {
+                    if name == .screenIsUnlocked { self?.paths.wake() }
+                    self?.voice.system(name)
+                }
             })
         }
         Upload.sweepPromises(launch: true)
@@ -377,7 +383,9 @@ import SidebarFeed
             guard let self, let owner else { return }
             keyOwners.removeAll { $0 == owner.ownerID }
             keyOwners.insert(owner.ownerID, at: 0)
+            voice.changed()
         }
+        owner.pageMoved = { [weak self] in self?.voice.changed() }
         owner.paletteDestination = { [weak self, weak owner] position in
             guard let self, let owner else { return nil }
             guard let instance = owner.snapshot?.serverInstance else { return nil }
@@ -897,17 +905,17 @@ import SidebarFeed
                     alert.messageText = "Could not stop the ko server"
                     alert.informativeText = failure.message
                     alert.addButton(withTitle: "OK")
-                    _ = runStopAlert(alert)
+                    _ = runAlert(alert)
                 }
             }
         }
         if let owner { owner.prepareAlert(alert, respond: respond) }
-        else { respond(runStopAlert(alert)) }
+        else { respond(runAlert(alert)) }
     }
 
-    private func runStopAlert(_ alert: NSAlert) -> NSApplication.ModalResponse {
+    func runAlert(_ alert: NSAlert) -> NSApplication.ModalResponse {
         #if KIDO_VISUAL
-        if let testStopAlert { return testStopAlert(alert) }
+        if let testAlert { return testAlert(alert) }
         #endif
         NSApp.activate(ignoringOtherApps: true)
         return alert.runModal()
@@ -996,7 +1004,7 @@ import SidebarFeed
         edit.addItem(item("Copy Mode", #selector(PaneView.toggleCopyMode(_:)), "c", [.command, .shift]))
         edit.addItem(item("Reset Clipboard and Upload Permissions", #selector(resetClipboardPermissions), "", []))
         let bar = NSMenu()
-        for menu in [app, file, edit, view, menus.window, menus.session] {
+        for menu in [app, file, edit, view, voice.menu, menus.window, menus.session] {
             bar.addItem(withTitle: menu.title, action: nil, keyEquivalent: "").submenu = menu
         }
         bar.insertItem(PaneCommand.menu, at: 2)
@@ -1182,6 +1190,7 @@ import SidebarFeed
     }
 
     func paletteStateChanged() {
+        voice.changed()
         if let pendingPrompt, !pendingPrompt.source.valid { self.pendingPrompt = nil }
         guard let panel = palettePanel, !paletteBusy else { return }
         if case .prompt(let source) = panel.palette.mode {
@@ -1462,6 +1471,7 @@ import SidebarFeed
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         ImagePreview.shared.stop()
+        voice.quit()
         note("quitting: \(trigger ?? "NSApp.terminate")")
         Notifier.shared.withdrawAll()
         Upload.sweepPromises()

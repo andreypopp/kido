@@ -151,8 +151,7 @@ import XCTest
         try await runtimeSnapshot(dark, "float-toolbar")
     }
 
-    // The hover marks of a float: over the move band the pill and the corner mark, over the grid the corner mark alone.
-    func floatHandlesState(dark: Bool) async throws {
+    func floatChromeState(dark: Bool) async throws {
         let float = runtimePane(nil, "$ make checks\\r\\n")
         let tree = splitTree("h", [runtimePane(nil, "left\\r\\n"), runtimePane(nil, "right\\r\\n")])
         let floats = #"[{"pane":\#(String(float.dropFirst(8).dropLast())),"x":10,"y":4,"cols":34,"rows":8}]"#
@@ -174,17 +173,17 @@ import XCTest
         try await runtimeSnapshot(dark, "float-chrome-inactive")
         try focusFloat(pane)
         XCTAssertFalse(sidebarRows(koModel.flatMap { Snapshot(model: $0) }).contains { $0.target?.pane == pane })
-        try hover(CGPoint(x: chrome.midX, y: chrome.minY + 2))
-        try await wait("the pill and the mark show") { host.content.handles.visibleMarks == (true, true) }
-        try await settle()
-        try await runtimeSnapshot(dark, "float-handles-band")
         try hover(CGPoint(x: chrome.midX, y: chrome.midY))
-        try await wait("the mark alone shows") { host.content.handles.visibleMarks == (false, true) }
+        try await wait("the mark shows") { host.content.handles.marked }
         try await settle()
         try await runtimeSnapshot(dark, "float-handles-mark")
         let paneView = try XCTUnwrap(session.pane(pane))
         try await self.hover(paneView, true)
-        try await runtimeSnapshot(dark, "float-two-button-toolbar")
+        try await runtimeSnapshot(dark, "float-chrome-toolbar")
+        paneView.showFind()
+        paneView.layoutSubtreeIfNeeded()
+        try await runtimeSnapshot(dark, "float-chrome-find")
+        paneView.find?.close()
         try await self.hover(paneView, false)
         let terminal = try XCTUnwrap(terminal)
         let target = try XCTUnwrap(terminal.visualChromes.first { $0.pane == PaneID(number: 1) })
@@ -254,8 +253,8 @@ import XCTest
     func testRuntimeFailedDark() async throws { try await runtimeFailedState(dark: true) }
     func testRuntimeFloatLight() async throws { try await runtimeFloatState(dark: false) }
     func testRuntimeFloatDark() async throws { try await runtimeFloatState(dark: true) }
-    func testFloatHandlesLight() async throws { try await floatHandlesState(dark: false) }
-    func testFloatHandlesDark() async throws { try await floatHandlesState(dark: true) }
+    func testFloatChromeLight() async throws { try await floatChromeState(dark: false) }
+    func testFloatChromeDark() async throws { try await floatChromeState(dark: true) }
     func testRuntimeColourHashLight() async throws { try await runtimeColourState(dark: false, configured: false) }
     func testRuntimeColourHashDark() async throws { try await runtimeColourState(dark: true, configured: false) }
     func testRuntimeColourConfigLight() async throws { try await runtimeColourState(dark: false, configured: true) }

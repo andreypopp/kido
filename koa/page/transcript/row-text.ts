@@ -134,7 +134,7 @@ export function timeNode(at: number, text: string, className = 'ko-time'): HTMLT
   return Object.assign(node('time', text, className), dateAttributes(at));
 }
 
-export function messageTime(message: HTMLElement, at: number | HTMLElement, today: Date, column = false) {
+export function messageTime(message: HTMLElement, at: number | HTMLElement, today: Date, column = false, spoken = false) {
   let time = message.querySelector<HTMLElement>(column ? ':scope>.message-time' : '.message-time');
   if (!time) {
     if (at instanceof HTMLElement) { time = node('span', undefined, 'message-time'); time.append(at); }
@@ -143,9 +143,15 @@ export function messageTime(message: HTMLElement, at: number | HTMLElement, toda
       stamp.append(node('span', undefined, 'ko-time'));
       time = stamp;
     }
+    if (spoken) {
+      const mark = node('span', 'spoken', 'spoken');
+      mark.title = 'Spoken: this text is a transcript and can have wrong words.';
+      time.prepend(mark);
+    }
   }
-  if (typeof at === 'number' && time.firstElementChild instanceof HTMLElement) {
-    setText(time.firstElementChild, timestamp(at, today, column ? 'thread' : 'message'));
+  const clock = time.querySelector<HTMLElement>('.ko-time');
+  if (typeof at === 'number' && clock) {
+    setText(clock, timestamp(at, today, column ? 'thread' : 'message'));
     if (time.tagName === 'TIME' && Date.parse(time.getAttribute('datetime') ?? '') !== at) Object.assign(time, dateAttributes(at));
   }
   if (column) {

@@ -93,13 +93,13 @@ export function appPlugin({ root, build, typescript, tsconfig, found, ast: astAp
     name: "kido-app",
     setup(builder) {
       const isServer = builder.initialOptions.platform === "node";
-      builder.onResolve({ filter: /^ko:app$|\/(app|server|lifecycle|types)\.ts$/ }, ({ path, resolveDir, with: attributes }) => {
+      builder.onResolve({ filter: /^ko:app$|\/(app|server|lifecycle|types|voice)\.ts$/ }, ({ path, resolveDir, with: attributes }) => {
         if (attributes.type === "text") return;
         if (path === "ko:app") return { path: isServer ? app : client, external: isServer && runtime === "external" };
         if (!isServer) return;
         let absolute: string;
         try { absolute = realpathSync(resolve(resolveDir, path)); } catch { return; }
-        if (absolute === app || absolute === server || absolute === lifecycle || absolute === types) return { path: absolute, external: runtime === "external" };
+        if (runtimeModules.has(absolute)) return { path: absolute, external: runtime === "external" };
       });
       const importers = new Map<string, string>();
       const resolving = Symbol();
@@ -235,6 +235,7 @@ const client = join(runtime, "client.ts");
 const server = join(runtime, "server.ts");
 const lifecycle = join(runtime, "lifecycle.ts");
 const app = join(runtime, "app.ts");
+const runtimeModules = new Set([app, server, lifecycle, types, join(runtime, "voice.ts")]);
 const quote = JSON.stringify;
 const defaultHtml = '<!doctype html><html><head><meta charset="utf-8"><!-- style --></head><body><div id="root"></div><!-- script --></body></html>';
 
@@ -324,9 +325,8 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     const graph = new Map(Object.entries(node.metafile?.inputs ?? {}).map(([path, input]) => [resolve(root, path), input]));
     const sources = new Set<string>();
     const pending = modules.map(module => module.path);
-    const boundary = new Set([app, server, lifecycle, types]);
     for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
-      if (sources.has(path) || boundary.has(path)) continue;
+      if (sources.has(path) || runtimeModules.has(path)) continue;
       const input = graph.get(path);
       if (!input) continue;
       sources.add(path);
@@ -483,9 +483,10 @@ function serverProject(o: AppOptions) {
   return join(o.runtime === "external" ? join(o.dir, "check") : checkDir(o), "tsconfig.server.json");
 }
 
-export async function appSchema(o: AppOptions, { modules }: AppGraph, name: string) {
+export async function appSchema(o: AppOptions, { modules, serverInputs }: AppGraph, name: string) {
   const { schemaDocument } = await import("./schema.ts");
-  return withProject(o.root, serverProject(o), project => schemaDocument(project, o.root, modules, name));
+  const sources = serverInputs.filter(({ kind }) => kind === "app").map(({ path }) => path);
+  return withProject(o.root, serverProject(o), project => schemaDocument(project, o.root, modules, sources, name));
 }
 
 export async function checkApp(o: AppOptions, { modules, browserInputs, serverInputs, config, text }: AppGraph, signal?: AbortSignal): Promise<Diagnostic[]> {

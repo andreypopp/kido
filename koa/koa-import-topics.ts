@@ -7,7 +7,7 @@ import { isInputForm } from './runs.ts';
 import { contentText, isRecord } from './text.ts';
 
 export type MessageKey = { type: 'user' | 'delivery'; at: number; index: number } | { type: 'post'; call: string };
-type MessageTopic = (Extract<MessageKey, { index: number }> | { type: 'post'; call: string; message?: string }) & { topic: TopicId; at: number };
+type MessageTopic = (Extract<MessageKey, { index: number }> & { spoken?: true } | { type: 'post'; call: string; message?: string }) & { topic: TopicId; at: number };
 type Owner = { topic: TopicId; sendId?: string };
 type PiTopics = {
   firstEntry?: TopicId;
@@ -15,7 +15,7 @@ type PiTopics = {
   sessionName?: string;
   known: Map<TopicId, { dropped: boolean; name?: string }>;
   into: Map<TopicId, TopicId>;
-  messages: Map<string, { topic: TopicId; at: number }>;
+  messages: Map<string, { topic: TopicId; at: number; spoken?: true }>;
   counts: Map<TopicId, number>;
   markers: (Owner & { at: number; start?: number })[];
   executions: { entry: string; at: number }[];
@@ -25,9 +25,9 @@ export const noPiTopics = (): PiTopics => ({ known: new Map(), into: new Map(), 
 export const messageKey = (key: MessageKey) => key.type === 'post' ? `post:${key.call}` : `${key.type}:${key.at}:${key.index}`;
 export function messageTopicEntry(entry: SessionEntry): MessageTopic | undefined {
   if (entry.type !== 'custom' || entry.customType !== MESSAGE || !isRecord(entry.data)) return;
-  const { type, at, index, call, message } = entry.data, topic = parseTopicId(entry.data.topic);
+  const { type, at, index, call, message, spoken } = entry.data, topic = parseTopicId(entry.data.topic);
   if (!topic || typeof at !== 'number' || !Number.isFinite(at)) return;
-  if ((type === 'user' || type === 'delivery') && typeof index === 'number' && Number.isSafeInteger(index) && index >= 0) return { type, topic, at, index };
+  if ((type === 'user' || type === 'delivery') && typeof index === 'number' && Number.isSafeInteger(index) && index >= 0) return { type, topic, at, index, ...(type === 'user' && spoken === true && { spoken }) };
   if (type === 'post' && typeof call === 'string' && call) return { type, topic, at, call, ...(typeof message === 'string' && { message }) };
 }
 
@@ -41,11 +41,11 @@ function isListed(topics: PiTopics, topic: TopicId): boolean {
 
 // koa.topic-notice names its topic in its own text.
 export const detailsTopic = (customType: string, details: unknown) => customType !== TOPIC_NOTICE && isRecord(details) ? parseTopicId(details.topic) : undefined;
-export function messageLine(topics: PiTopics, key: MessageKey | undefined, own?: TopicId): { line?: string } {
-  const topic = own ?? (key && topics.messages.get(messageKey(key))?.topic);
+export function messageLine(topics: PiTopics, key: MessageKey | undefined, own?: TopicId): { line?: string; spoken?: true } {
+  const message = key && topics.messages.get(messageKey(key)), topic = own ?? message?.topic, spoken = message?.spoken;
   if (!topic) return {};
   const id = resolve(topics, topic), row = topics.known.get(id), { claim, sessionName } = topics;
-  return { line: topicLine({ id, name: row?.dropped ? undefined : row?.name ?? ((id === claim?.topic ? sessionName ?? claim.line : undefined) || undefined) }) };
+  return { ...(spoken && { spoken }), line: topicLine({ id, spoken, name: row?.dropped ? undefined : row?.name ?? ((id === claim?.topic ? sessionName ?? claim.line : undefined) || undefined) }) };
 }
 
 function claimed(entry: SessionEntry): { at: number; text?: string } | undefined {

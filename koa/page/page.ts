@@ -599,8 +599,8 @@ function restoreKey(view: string, topic: TopicId | undefined, sessionId = state.
   const resolved = topic && topics.resolveTopic(sessionId, topic);
   return draftKey(topic === undefined ? { type: 'agent', view } : resolved ? { type: 'topic', topic: resolved } : { type: 'new' }, view, sessionId);
 }
-function restoreQueued(entries: Pick<QueuedPrompt, 'text' | 'attachments'>[], key = draftKey(inputTarget())) {
-  const visible = !sessionSearching && key === draftKey(inputTarget()), text = joinTexts([visible ? activeBinding().editor.text() : draftText(key), ...entries.map(entry => entry.text)]);
+function restoreQueued(entries: Pick<QueuedPrompt, 'text' | 'attachments' | 'spoken'>[], key = draftKey(inputTarget())) {
+  const visible = !sessionSearching && key === draftKey(inputTarget()), text = joinTexts([visible ? activeBinding().editor.text() : draftText(key), ...entries.map(entry => entry.text)], new Set(entries.flatMap(entry => entry.spoken ? [entry.text] : [])));
   if (visible) activeBinding().editor.setText(text); else writeDraft(key, text);
   draft.restore(entries.flatMap(entry => entry.attachments), key);
   if (visible) { refreshComposer(); activeBinding().editor.focus(); }

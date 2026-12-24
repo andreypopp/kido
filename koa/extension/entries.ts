@@ -6,7 +6,7 @@ import type { EntryDraft, EntryRecord } from '@earendil-works/pi-durable';
 
 export const BASH = 'koa.bash', USER = 'koa.user', CUSTOM = 'koa.custom', ABORTED = 'koa.aborted', SESSION = 'koa.session';
 export type BashExecution = Extract<Extract<SessionEntry, { type: 'message' }>['message'], { role: 'bashExecution' }>;
-export type InputData = { topic?: string; sendId?: string; text?: string; attachments?: JsonValue };   // what koa stores in the entry of an input
+export type InputData = { topic?: string; sendId?: string; text?: string; attachments?: JsonValue; spoken?: true };   // what koa stores in the entry of an input
 export type StoredEntry = SessionEntry & { input?: InputData };
 
 export const isKoaType = (customType: string): boolean => /^(?:ko-|kido-|koa\.|branch_summary$)/.test(customType);
@@ -41,7 +41,7 @@ export const BRANCH_WRAPPER = ['The following is a summary of a branch that this
 const unwrapped = (text: string, [start, end]: typeof COMPACTION_WRAPPER | typeof BRANCH_WRAPPER) => text.startsWith(start) && text.endsWith(end) ? text.slice(start.length, -end.length) : text;
 const inputOf = (facts: { [key: string]: JsonValue } | undefined): Pick<StoredEntry, 'input'> => facts ? { input: {
   ...(typeof facts.topic === 'string' && { topic: facts.topic }), ...(typeof facts.sendId === 'string' && { sendId: facts.sendId }),
-  ...(typeof facts.text === 'string' && { text: facts.text }), ...(facts.attachments !== undefined && { attachments: facts.attachments }) } } : {};
+  ...(typeof facts.text === 'string' && { text: facts.text }), ...(facts.attachments !== undefined && { attachments: facts.attachments }), ...(facts.spoken === true && { spoken: true as const }) } } : {};
 export const sessionEntry = (entry: EntryRecord): StoredEntry => {
   const { kind, data } = entry, message = entry.model?.[0], custom = envelope(data);
   const base = (at: number) => ({ id: String(entry.id), parentId: null, timestamp: new Date(Math.abs(at) <= 8.64e15 ? at : 0).toISOString() });

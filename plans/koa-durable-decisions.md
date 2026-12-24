@@ -516,12 +516,14 @@ exit 0:
 None of this matters for the trial.
 
 - **Decide: the name of the program.** It is `koa-durable` now.
-  - *Keep `koa-durable`:* five places expect the name `koa` and must
-    change: `kow/kow:737` and `kow/kow:3319`, `scripts/release.sh:249`,
-    `website/shots/run.py:122` and
-    `app/VisualTests/WebviewPaneTests.swift:579`.
+  - *Keep `koa-durable`:* four places expect the name `koa` and must
+    change: `kow/kow:737` and `kow/kow:3319`, `scripts/release.sh:249`
+    and `website/shots/run.py:122`.
   - *Back to `koa`:* one line in `koa/package.json`, and these places
-    work again. But the old directory `share/koa` of an installed koa
+    work again. Three places expect `koa-durable` and must change:
+    `app/VisualTests/WebviewPaneTests.swift:579`,
+    `app/KoTests/VoiceTests.swift` (`testKoaAnswersASpokenRequest`) and
+    `.github/workflows/ci.yml:201`. Also the old directory `share/koa` of an installed koa
     must move away once, because the new koa puts a link in its place.
 - **Decide: old versions under Homebrew.** `brew cleanup` can remove an
   old version of koa while a host of that version still runs. The host

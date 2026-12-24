@@ -576,7 +576,7 @@ import PaneGeometry
     }
 
     private func koaStyle() throws -> String {
-        let html = try String(contentsOf: checkoutRoot.appendingPathComponent("build/koa/share/koa/index.html"), encoding: .utf8)
+        let html = try String(contentsOf: checkoutRoot.appendingPathComponent("build/koa/share/koa-durable/index.html"), encoding: .utf8)
         let start = try XCTUnwrap(html.range(of: "<style>")).upperBound
         let end = try XCTUnwrap(html.range(of: "</style>", range: start..<html.endIndex)).lowerBound
         return String(html[start..<end])
@@ -1841,6 +1841,7 @@ import PaneGeometry
         NSLog("webview ko: Notification permission=%@", notification)
         try await webviewEqual(web, "window.workerDenied", "true")
         XCTAssertEqual(board.changeCount, change)
+        try await webviewEqual(web, "typeof navigator.mediaDevices", "\"undefined\"")
         try await webviewEqual(web, "window.mediaDenied", "true")
         window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
         window.orderBack(nil)

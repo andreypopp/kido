@@ -17,7 +17,7 @@ import { send } from "./koa-feed.ts";
 
 import { bind, refuse, type Access, type Api, type PickerRpc, type PickerScope, type Program, type Rpc, type Scope } from "./koa-program.ts";
 import { packageCommands } from "./koa-packages.ts";
-import { onInit, UsageError, type StopReason } from "../webview/app/app.ts";
+import { onInit, onVoice, UsageError, type StopReason, type Voice } from "../webview/app/app.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { errorText, cleanLine, isRecord, replaceControlCharacters, utf8Prefix } from "./text.ts";
 import type { RootStatus } from "../webview/index.ts";
@@ -53,9 +53,10 @@ import { bashCommand, slashCommand, storedText } from "./prompt.ts";
 import { koaEditor, openPathEditor, stepFileAt } from "./koa-editor.ts";
 import { displayPath, wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
-import { apiCall, apiCallSync } from "./runtime-exec.ts";
+import { apiCall, apiCallSync, envMs } from "./runtime-exec.ts";
 import { jobView } from "./koa-job-view.ts";
 import { watchLoop } from "./koa-loop.ts";
+import { changeSignal, createVoice } from "./koa-voice.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
 import { createTree, hostFacts, missingDirectory, sessionRows, type Agent, type Kit, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
 import { jobRecord, liveRecords } from "./koa-status.ts";
@@ -64,7 +65,7 @@ import { parseDraftSave, parseDraftText } from './drafts.ts';
 import { dropDraft, readDrafts, saveDrafts, sentFiles } from './koa-drafts.ts';
 import { agentCompletionItems, reconnectBackoff } from "./agents.ts";
 import { setTimeout } from 'node:timers/promises';
-import { ATTACHMENT_LIMITS, type PageRecord, type State, type StateDraft, type ThinkingLevel, type Dialog, type DialogAnswer, type TopicChild, type Session, type Bash, type View, type Ref } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, type DraftSave, type PageRecord, type PromptMode, type State, type StateDraft, type ThinkingLevel, type Dialog, type DialogAnswer, type TopicChild, type Session, type Bash, type View, type Ref } from "./koa-records.ts";
 
 function dialogBody(answer: Parameters<Api['dialog']>[0], dialog: Dialog): DialogAnswer {
   if (answer.type === "cancelled") return answer;
@@ -106,7 +107,12 @@ export function runPicker<K extends keyof PickerRpc>(name: K, scope: PickerScope
   return program(signalOf(args)).runPicker(name, scope, ...args);
 }
 
-export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD"], commands: packageCommands, options: {
+onVoice({
+  context: (location, signal) => program(signal).voice.context(location, signal),
+  request: (location, text, signal) => program(signal).voice.request(location, text, signal),
+});
+
+export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD"], commands: packageCommands, options: {
   resume: { type: "flag", short: "r", help: "Select a session" },
   continue: { type: "flag", short: "c", help: "Continue the latest session" },
   session: { type: "value", value: "FILE", help: "Open a session file" },
@@ -281,6 +287,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
   };
   const asked = view.asked.then(() => { mark('asked'); });
   if (metricsFile) teardown.push(watchLoop(sample => background(appendMetric(metricsFile, sample))));
+    const changes = changeSignal();
     let reportedSession: string | undefined;
     let closeDialog: Extract<Dialog, { method: "close" }> | undefined;
     let rootReport: { state: "idle" | "working" | "done" | "error"; message: string; question?: string; title: string } = { state: "idle", message: "", title: "" };
@@ -438,7 +445,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
         abortCommand: () => { for (const { id, phase } of agentRef()?.view.state.bash ?? []) if (phase === 'cancelling') commands.get(id)?.abort(); },
         cancelEditor: () => { if (edit && edit.agent === agentRef()) void edit.editor.cancel(); },
         shutdown: () => { if (first) stop('user'); },
-        changed: () => { loaded?.tree.changed(); publishRoot("unread"); },
+        changed: () => { loaded?.tree.changed(); publishRoot("unread"); changes.fire(); },
       });
     };
     const rootView = makeView({ type: 'root' });
@@ -485,6 +492,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       pageAsked() { mark('rows'); return view.supported ? asked : undefined; },
       editors: () => edit?.editor.busy() ? [nameOf(edit.agent)] : [],
       changed: invalidateRows,
+      delivered: changes.fire,
       shutdown: () => { quitting = true; stop('shutdown'); },
       resumed: agent => continueWork(agent),
       closeRoot: () => {
@@ -655,6 +663,19 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       });
     };
     type Req = ResolvedView & { valid(): boolean };
+    const sendPrompt = async (req: Req, { text, mode, attachments, topic, sendId, draft, spoken }: { text: string; mode: PromptMode | 'steer'; attachments: string[]; topic?: TopicId; sendId?: string; draft?: DraftSave & { key: string }; spoken?: true }) => {
+      const { agent } = req, v = agent.view, owner = live(agent), files = await v.attached.prepare(attachments), warning = await unknownAgents(agent, text);
+      const id = sendId ?? randomUUID(), message = [text, ...files.paths].filter(Boolean).join('\n');
+      return v.serial(async () => {
+        owned(req, owner);
+        const disposition = await submitPrompt({ session: owner, view: v, topic, draft, taken: id => takenBack(owner, id), clear: draft => dropDraft(owner, draft), sent: () => { if (warning) v.feed.notify(warning, 'warning', topic); }, input: {
+          type: 'user', id, sendId: id, mode: mode === 'follow_up' ? 'followUp' : 'steer', text, images: files.images, ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
+          ...(files.files.length ? { attachments: JSON.parse(JSON.stringify(files.files)) } : {}), ...(spoken && { spoken, literal: true as const }),
+        } });
+        v.attached.consume(attachments, disposition === 'queued' ? 'queued' : 'used');
+        return disposition;
+      }).finally(changes.fire);
+    };
     type PickerReq = { type: 'picking'; library: NonNullable<typeof pendingLibrary> } | { type: 'agent'; agent: Agent };
     const topicRoute = (req: Req, handle: (view: AgentView) => ReturnType<AgentView['nameTopic']>) => {
       const { agent } = req, view = agent.view, owner = live(agent);
@@ -902,17 +923,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
           background(extension.run(typed?.[2] ?? '', v.hooks.ui).catch(error => v.feed.notify(`/${extension.name}: ${errorText(error)}`, 'error', topic, sendId)));
           return { disposition: 'handled', action: { type: 'none' }, row: false };
         }
-        const files = await v.attached.prepare(prompt.attachments), warning = await unknownAgents(agent, text);
-        const id = sendId ?? randomUUID(), message = [text, ...files.paths].filter(Boolean).join('\n');
-        return v.serial(async () => {
-          owned(req, owner);
-          const disposition = await submitPrompt({ session: owner, view: v, topic, draft: value.draft, taken: id => takenBack(owner, id), clear: draft => dropDraft(owner, draft), sent: () => { if (warning) v.feed.notify(warning, 'warning', topic); }, input: {
-            type: 'user', id, sendId: id, mode: prompt.mode === 'follow_up' ? 'followUp' : 'steer', text, images: files.images, ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
-            ...(files.files.length ? { attachments: JSON.parse(JSON.stringify(files.files)) } : {}),
-          } });
-          v.attached.consume(prompt.attachments, disposition === 'queued' ? 'queued' : 'used');
-          return { disposition };
-        });
+        return { disposition: await sendPrompt(req, { ...prompt, topic }) };
       },
       async abort(req, value) {
         owned(req, live(req.agent));
@@ -1049,6 +1060,12 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
       access(agent, scope.access, session.sessionId);
       return { ...target, valid };
     }
+    const voice = createVoice({
+      root: rootView, tree: () => active().tree, changes, noteMs: envMs(env, 'KOA_VOICE_NOTE_MS', 15_000), stopping, unavailable: () => ageError(rootView),
+      skill: text => active().kit.library.pi.parseSkillBlock(text),
+      send: async (agent, text, topic, sendId) => sendPrompt(enter({ sessionId: agent.view.state.sessionId, view: agent.id }, { scope: 'agent', access: 'session' }),
+        { text, mode: 'steer', attachments: [], topic, sendId, spoken: true }),
+    });
     const instance = bind<Req, PickerReq>({
       enter,
       picker: {
@@ -1109,7 +1126,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> = onInit(
     teardown.push(() => view.off("supported", show));
     show(view.supported);
     background(startRoot());
-    return { value: instance, stop: shutdown, exit() { loaded?.tree.exit(); removeDir(); }, fault() {
+    return { value: { ...instance, voice }, stop: shutdown, exit() { loaded?.tree.exit(); removeDir(); }, fault() {
       if (tty && facts.pane && facts.ko) { try { apiCallSync(facts, "PATCH", `/panes/${facts.pane}`, { close: "keep" }, 2000, facts.ko); } catch {} }
     }, restart: () => ({
       cwd: rootView.state.cwd,

@@ -143,11 +143,11 @@ function holdBehindSteer(items: InboxItem[], pause: Waiting): void {
 
 function inputOf(item: InboxItem): Input | undefined {
   if (item.mode === 'write' || !isRecord(item.entry?.data)) return undefined;
-  const { id, topic, sendId, text, attachments, customType, display, details } = item.entry.data, content = contentText(item.content, '');
+  const { id, topic, sendId, text, attachments, spoken, customType, display, details } = item.entry.data, content = contentText(item.content, '');
   if (!isString(id)) return undefined;
   const base = { id, mode: modeOf(item), ...(isString(topic) ? { topic } : {}), ...(isString(sendId) ? { sendId } : {}) };
   if (isString(customType)) return { ...base, type: 'custom', customType, content: isString(item.content) ? item.content : item.content.map(block => ({ ...block })), display: display === true, ...(details === undefined ? {} : { details: json(details) }) };
-  return { ...base, type: 'user', ...(isString(text) ? { text, modelText: content } : { text: content }), images: isString(item.content) ? [] : item.content.flatMap(block => block.type === 'image' ? [{ type: 'image', data: block.data, mimeType: block.mimeType }] : []), ...(attachments === undefined ? {} : { attachments: json(attachments) }) };
+  return { ...base, type: 'user', ...(isString(text) ? { text, modelText: content } : { text: content }), images: isString(item.content) ? [] : item.content.flatMap(block => block.type === 'image' ? [{ type: 'image', data: block.data, mimeType: block.mimeType }] : []), ...(attachments === undefined ? {} : { attachments: json(attachments) }), ...(spoken === true ? { spoken } : {}) };
 }
 
 // Holds the agent before its next model request or tool while a drain is open, and all work until start().

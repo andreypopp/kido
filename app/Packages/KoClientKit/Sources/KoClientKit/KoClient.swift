@@ -256,6 +256,7 @@ private final class UploadReader: @unchecked Sendable {
     private var user: Unmanaged<KoClient>?
     private var closed = false
     private var identitySigner: IdentitySigner?
+    var events: [UUID: (fetch: KoWebviewFetch, sink: AsyncThrowingStream<String, Error>.Continuation)] = [:]
 
     public init(endpoint: KoEndpoint, hello: KoHello = KoHello(), fetches: Int = 8, sink: @escaping (KoEvent) -> Void) throws {
         self.sink = sink
@@ -302,6 +303,8 @@ private final class UploadReader: @unchecked Sendable {
     public func close(then done: (@MainActor () -> Void)? = nil) {
         guard !closed else { return }
         closed = true
+        // A closed client drops the callbacks that would end them.
+        for id in Array(events.keys) { endEvents(id, .lost) }
         handle.beginClose()
         let handle = handle
         let signer = identitySigner

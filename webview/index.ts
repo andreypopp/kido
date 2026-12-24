@@ -249,6 +249,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
       if (status) { res.writeHead(status, { Connection: "close" }); res.end(); return; }
       const app = request({ socketPath, path: req.url, method: req.method, headers: headers(req), agent: false }, upstream => {
         res.writeHead(upstream.statusCode ?? 502, headers(upstream));
+        res.flushHeaders();
         upstream.pipe(res);
         upstream.on("error", () => res.destroy());
       });

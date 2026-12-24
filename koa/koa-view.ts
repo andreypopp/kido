@@ -91,7 +91,7 @@ export function createView(options: ViewOptions) {
     const steering: QueuedPrompt[] = [], followUp: QueuedPrompt[] = [];
     for (const { input } of queue) {
       const topic = inputTopic(input.topic);
-      (input.mode === 'steer' ? steering : followUp).push({ id: input.id, text: input.text, attachments: attachmentsOf(input.attachments), ...(topic && { topic }) });
+      (input.mode === 'steer' ? steering : followUp).push({ id: input.id, text: input.text, attachments: attachmentsOf(input.attachments), ...(topic && { topic }), ...(input.spoken && { spoken: input.spoken }) });
     }
     return { steering, followUp };
   };
@@ -108,6 +108,7 @@ export function createView(options: ViewOptions) {
     }
     return topicSnapshot(topics, activity);
   };
+  const recentTopics = (count: number) => listedTopics().topics.filter(row => !row.archived).sort((a, b) => newestActivityFirst(a.at, b.at)).slice(0, count);
   const naming = new Map<TopicId, AbortController>(), choosing = new Set<AbortController>();
   const cancelTopicModels = () => {
     for (const controller of [...naming.values(), ...choosing]) controller.abort();
@@ -132,7 +133,7 @@ export function createView(options: ViewOptions) {
   const state: Omit<Own, "life" | "queue"> = { bash: [], get compaction() { return compaction ? "running" : "idle"; }, get turn() { return agentTurn ?? compaction?.turn; }, aborted: false, name: options.name ?? "", levels: [], cwd: options.cwd, home: options.home, dialogs: [], statuses: {} };
   const own = (): Own => ({ ...state, queue: queueView(), life });
   let root: Root = { value: "idle", message: "" };
-  let lastText = "";
+  let lastText = "", failure: string | undefined;
   let bashTimer: NodeJS.Timeout | undefined;
   const composed = () => {
     const next = options.compose(own());
@@ -266,7 +267,7 @@ export function createView(options: ViewOptions) {
     try { return await run(); } finally { end(); }
   };
   const classify = async (owner: Bound, entry: number, at: number, text: string, from?: AgentRef & { relation?: Relation }) => {
-    const key = { type: 'entry', entry } as const, message = (topic: TopicId, name?: string): Edit => ({ type: MESSAGE, data: { ...key, topic, at, line: storedLine(topics, topic, name) } });
+    const key = { type: 'entry', entry } as const, message = (topic: TopicId, name?: string): Edit => ({ type: MESSAGE, data: { ...key, topic, at, line: storedLine(topics, topic, { name }) } });
     const place = async (destination: string, ref = resolveTopicRef(topics, destination)) => {
       const seq = feed.inputSeq(key), write = async () => {
         if (!current(owner)) return;
@@ -292,8 +293,8 @@ export function createView(options: ViewOptions) {
           if (topic && hasTopic(topics, topic)) { await place(topic); return; }
         }
         if (!small) { await placeFallback(); return; }
-        const candidates = listedTopics().topics.filter(row => !row.archived).sort((a, b) => newestActivityFirst(a.at, b.at)).slice(0, 30);
-        const rows = await Promise.all(candidates.map(async row => ({ name: row.name, messages: await feed.recentTopicMessages(row.id) })));
+        const candidates = recentTopics(30);
+        const rows = await Promise.all(candidates.map(async row => ({ name: row.name, messages: await feed.recentTopicMessages(row.id, 3) })));
         const context = from && await feed.peerContext(from);
         if (!current(owner)) return;
         const exchanges = context && from && {
@@ -371,7 +372,7 @@ export function createView(options: ViewOptions) {
   };
   const startTurn = (owner: Bound) => {
     agentTurn ??= owner.continues && feed.openTurn() || { since: Date.now(), from: feed.items().length };
-    owner.continues = false;
+    owner.continues = false; failure = undefined;
     status("working", lastText);
   };
   const dispatch = (owner: Bound, event: SessionEvent) => {
@@ -404,15 +405,16 @@ export function createView(options: ViewOptions) {
         feed.command({ type: "compaction", state: { type: "running" } }, compactRequest?.topic, compactRequest?.sendId); status("working", lastText); publish();
         break;
       case "agent_settled": {
-        const { failure } = event, value = event.aborted ? "idle" : failure ? "error" : "done";
+        const { failure: failed } = event, value = event.aborted ? "idle" : failed ? "error" : "done";
+        failure = failed?.text;
         agentTurn = undefined; owner.continues = false; state.aborted = event.aborted;
         if (compaction) compaction.value = value; else status(value, lastText);
         sampleContext(owner); publish();
-        if (failure) {
+        if (failed) {
           const items = feed.items(), input = items.findLastIndex(({ role }) => role.type === 'input');
           const answer = items.findLast(({ kind, call }, seq) => seq > input && kind === 'assistant' && call === undefined);
           // The errored answer or the card of the compaction can show the reason already.
-          if (!failure.compaction && (failure.reason !== 'model_error' || !answer?.error)) feed.notify(failure.text, 'error', options.root && items[input]?.topic);
+          if (!failed.compaction && (failed.reason !== 'model_error' || !answer?.error)) feed.notify(failed.text, 'error', options.root && items[input]?.topic);
         }
         break;
       }
@@ -508,7 +510,7 @@ export function createView(options: ViewOptions) {
     if (opening) { agentTurn = compaction = undefined; queue = []; status("idle", ""); return; }
     if (life.type !== 'switching') { kept = undefined; clearUnread(); feed.clear(); }
     topics = noTopics(); queue = [];
-    state.aborted = false; delete state.editor; delete state.context; delete state.model; delete state.thinking; state.levels = [];
+    state.aborted = false; failure = undefined; delete state.editor; delete state.context; delete state.model; delete state.thinking; state.levels = [];
     dropBash();
     agentTurn = compaction = undefined; lastText = ""; state.statuses = {};
     status("idle", ""); publish(true);
@@ -730,6 +732,8 @@ export function createView(options: ViewOptions) {
     }),
     get topics(): Topics { return topics; },
     topicsState: listedTopics,
+    recentTopics,
+    get failure() { return failure; },
     get life() { return life; },
     set life(next: Life) { setLife(next); },
     get root() { return root; },

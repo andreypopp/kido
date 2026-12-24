@@ -438,6 +438,7 @@ import XCTest
         try await edit(.float(KoSchema.EditFloat(cols: 35, pane: PaneID(number: 2), rows: 10, x: 5, y: 2)))
         try await wait("float for cursor priority") { self.session.floatLayer(of: PaneID(number: 2))?.hasFloats == true }
         try await settle()
+        try await hover(try XCTUnwrap(session.pane(PaneID(number: 2))), true)
         let floatRects = try XCTUnwrap(session.floatLayer(of: PaneID(number: 2))).floatCursorRects(PaneID(number: 2))
         XCTAssertTrue(floatRects.contains { $0.1 === NSCursor.openHand })
         for rects in [terminal.paneCursorRects, floatRects] {

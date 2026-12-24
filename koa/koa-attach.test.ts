@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdtemp, rm, appendFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { attachments } from './koa-attach.ts';
+import { ATTACHMENTS, attachments, isAttachmentPath } from './koa-attach.ts';
 import { fileBlob, openFile, snapshotFile } from './koa-file.ts';
 import { ATTACHMENT_LIMITS } from './koa-records.ts';
 
@@ -42,10 +42,10 @@ test('aborting a pending upload releases its reserved bytes', async t => {
 
 test('completed uploads count toward the attachment limit until detached', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'koa-upload-count-')); t.after(() => rm(dir, { recursive: true, force: true }));
-  const store = attachments(() => dir), signal = new AbortController().signal, input = new File([], 'empty');
+  const store = attachments(() => join(dir, ATTACHMENTS)), signal = new AbortController().signal, input = new File([], 'empty');
   const files = await Promise.all(Array.from({ length: ATTACHMENT_LIMITS.files }, () => store.add(input, signal)));
   await assert.rejects(store.add(input, signal), /too many/);
-  const [first] = files; assert.ok(first); store.remove(first.id);
+  const [first] = files; assert.ok(first && isAttachmentPath(first.path)); store.remove(first.id);
   await store.add(input, signal);
   await assert.rejects(store.add(input, signal), /too many/);
 });

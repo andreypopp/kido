@@ -42,6 +42,17 @@ test("the installed shelf lists, watches and transfers an image", async t => {
     const blob = await bytes(module, "image")(added.id);
     assert.equal(blob.type, "image/png");
     assert.deepEqual(Buffer.from(await blob.arrayBuffer()), png);
+    const context = sse(await fetch("/@rpc/@voice/context?location=/"));
+    try {
+      assert.equal(await context.frame(), 'data: "Images on the shelf: 1. one.png"');
+      const request = await fetch("/@rpc/@voice/request", { method: "POST", headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ location: "/", text: "Remove one.png" }) });
+      assert.equal(await request.text(), [
+        'data: {"type":"note","text":"The removal of one.png starts."}',
+        'data: {"type":"say","text":"one.png is removed."}', "event: end\ndata:", "",
+      ].join("\n\n"));
+      assert.equal(await context.frame(), 'data: "Images on the shelf: 0."');
+    } finally { await context.close(); }
   } finally { await stream.close(); }
   await appendFile(join(dir, `${shelf}/shelf.ts`), '\nconst count: number = "wrong";\n');
   await assert.rejects(cli(["check", `${shelf}/page.ts`]), { code: 1, stderr: /shelf\.ts.*Type 'string' is not assignable to type 'number'/ });

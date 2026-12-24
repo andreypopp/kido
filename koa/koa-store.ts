@@ -32,7 +32,7 @@ export const bashDraft = (message: BashExecution, owner: { topic?: string; sendI
 export function inputEntry(input: Input, modelText: string, at: number): InputEntry {
   const common = { at, id: input.id, topic: input.topic, line: input.line, sendId: input.sendId };
   return input.type === 'user'
-    ? { kind: USER, data: copyJson({ ...common, text: input.text === modelText ? undefined : input.text, attachments: input.attachments }, { omitUndefinedProperties: true }) }
+    ? { kind: USER, data: copyJson({ ...common, text: input.text === modelText ? undefined : input.text, attachments: input.attachments, spoken: input.spoken }, { omitUndefinedProperties: true }) }
     : { kind: CUSTOM, data: copyJson({ ...common, customType: input.customType, display: input.display, details: input.details }, { omitUndefinedProperties: true }) };
 }
 

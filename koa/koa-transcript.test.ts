@@ -341,7 +341,7 @@ test('an archived topic that comes back shows its cold preview', async t => {
   feed.rows();
   assert.equal(feed.model.threads.has(A), false);
   await s.add(edit(A, { type: 'archive', archived: false })); s.state();
-  await s.view.recentTopicMessages(A);
+  await s.view.recentTopicMessages(A, 3);
   feed.rows();
   assert.deepEqual(textRows(feed.model.threads.get(A)?.rows ?? []), ['Old in A']);
   assert.deepEqual(textRows((await s.reset()).threads.find(thread => thread.topic === A)?.rows ?? []), ['Old in A']);
@@ -1212,7 +1212,7 @@ test('agent tool cards keep full capped arguments and typed outcomes, and answer
     assert.deepEqual([blocks[0].agent?.text, blocks[0].agent?.to, blocks[1].agent?.outcome, blocks[2].agent?.outcome, blocks[3].job], [{ text: 'x'.repeat(16384), cut: 3616 }, peer, { ok: true }, { ok: false, failure: 'refused', message: 'Not now' }, job], phase);
     assert.deepEqual([s.view.lastPeerTopic(peer), s.view.lastPeerTopic({ name: 'other' })], [A, undefined], phase);
     assert.deepEqual(await s.view.peerContext(peer), { inbound: [{ topic: A, text: 'Reviewed' }], outbound: [{ topic: A, text: 'Review' }] }, phase);
-    assert.deepEqual(await s.view.recentTopicMessages(B), [{ role: 'user', text: 'Question 4' }], phase);
+    assert.deepEqual(await s.view.recentTopicMessages(B, 3), [{ role: 'user', text: 'Question 4' }], phase);
   }
 });
 

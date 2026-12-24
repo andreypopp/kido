@@ -281,13 +281,13 @@ test('a message with a topic keeps the line with the names at the end of the fil
   for (const named of [false, true]) {
     const s = session(), made = (topic: string) => s.custom('koa.topic', { topic, change: { type: 'made' } }, 11);
     const change = (topic: string, value: JsonValue) => s.custom('koa.topic', { topic, change: value }, 40);
-    const place = (type: string, at: number, topic: string) => s.custom('koa.message', { type, topic, at, index: 0 }, at);
+    const place = (type: string, at: number, topic: string, more: { spoken?: true } = {}) => s.custom('koa.message', { type, topic, at, index: 0, ...more }, at);
     const first = s.user('First line\nmore', 10);
     for (const topic of [A, B, C, D, E]) made(topic);
     for (const [topic, name] of [[A, 'Alpha'], [B, 'Beta'], [C, 'Gamma'], [D, 'Done']]) change(topic, { type: 'name', name, by: 'model' });
     place('user', 10, first);
-    for (const [at, text, topic] of [[20, 'renamed', A], [21, 'merged', C], [22, 'archived', D], [23, 'unnamed', E], [24, 'retagged', A]] as const) { place('user', at, topic); s.user(text, at); }
-    place('user', 24, B);
+    for (const [at, text, topic] of [[20, 'renamed', A], [21, 'merged', C], [22, 'archived', D], [23, 'unnamed', E], [24, 'retagged', A]] as const) { place('user', at, topic, at === 20 || at === 24 ? { spoken: true } : {}); s.user(text, at); }
+    place('user', 24, B, { spoken: true });
     const custom = (customType: string, content: string, at: number, display: boolean, details?: JsonValue) => s.add({ type: 'custom_message', customType, content, display, ...(details !== undefined && { details }) }, at);
     custom('ko-message', 'report', 25, true, { ...agent, inbound: { form: 'report', relation: 'child' }, topic: A });
     custom('ko-message', 'peer', 26, true, { ...agent, inbound: { form: 'message', relation: 'parent' } });
@@ -306,14 +306,15 @@ test('a message with a topic keeps the line with the names at the end of the fil
     await run();
     const store = await open(target), opened = await harness(store), built = await dump(store);
     const { items } = await opened.root.entries({ order: 'ascending' }, 100, undefined, context);
-    const messages = items.flatMap(({ kind, data, model }) => model?.[0].role === 'user' ? [{ kind, at: isRecord(data) ? data.at : undefined, text: contentText(model[0].content), line: isRecord(data) ? data.line : undefined }] : []);
+    const messages = items.flatMap(({ kind, data, model }) => model?.[0].role === 'user' ? [{ kind, at: isRecord(data) ? data.at : undefined, text: contentText(model[0].content), line: isRecord(data) ? data.line : undefined, ...(isRecord(data) && data.spoken !== undefined && { spoken: data.spoken }) }] : []);
+    assert.deepEqual(messages.flatMap(({ spoken, text }) => spoken === true ? [text] : []), ['renamed', 'retagged']);
     assert.deepEqual(messages.map(({ kind, at, text, line }) => [kind, at, text, line]), [
       ['koa.user', 10, 'First line\nmore', `[topic ${first}: ${named ? 'Session' : 'First line'}]`],
-      ['koa.user', 20, 'renamed', `[topic ${A}: Renamed]`],
+      ['koa.user', 20, 'renamed', `[topic ${A}: Renamed (spoken)]`],
       ['koa.user', 21, 'merged', `[topic ${B}: Beta]`],
       ['koa.user', 22, 'archived', `[topic ${D}: Done]`],
       ['koa.user', 23, 'unnamed', `[topic ${E}: New topic]`],
-      ['koa.user', 24, 'retagged', `[topic ${B}: Beta]`],
+      ['koa.user', 24, 'retagged', `[topic ${B}: Beta (spoken)]`],
       ['koa.custom', 25, 'report', `[topic ${A}: Renamed]`],
       ['koa.custom', 26, 'peer', `[topic ${B}: Beta]`],
       ['koa.custom', 27, 'hidden', `[topic ${B}: Beta]`],

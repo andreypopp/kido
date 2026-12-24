@@ -1611,17 +1611,13 @@ name and the hashed colour and shows no state.
 - **The stripe.** `PaneChrome` draws a 3pt band in the runtime's
   colour across the top of the chrome. It is at 55% in an unfocused pane, dashed (8pt on, 6pt at 35%
   of it, still) while the runtime starts, and at full colour when it
-  failed: the pane's screen shows the message. A float's band is the
-  bottom of its top padding (`PaneLayout.floatTop`, 22pt), directly above
-  the first row, below the move band's pill; a zoomed pane keeps its
-  band.
+  failed: the pane's screen shows the message. A float has the band at
+  the same place, under its round corners; a zoomed pane keeps its band.
 - **The label pill.** `RuntimePill`, in the COPY pill's family, at the
   chrome's top-right (8pt in, 22pt high): a 6pt swatch, the name, then
   ` · tools` for a routed pi, ` · starting` with a spinner, or
   ` · failed: <message>` in red with the whole message as its tooltip.
   It is at most 300pt wide; the state text truncates, never the name.
-  In a float it is measured from the content's top, below the padding,
-  as the COPY pill and Find are.
   It is at 70% in an unfocused pane. It hides while the hover toolbar
   or the find capsule shows, and in copy mode when it would meet the
   COPY pill. It is not in the toolbar's hot zone.
@@ -1631,7 +1627,8 @@ name and the hashed colour and shows no state.
   never covers a cell. The content frame, the chrome, the cell count
   and every coordinate conversion stay those of the grid, so a host
   pane's geometry is unchanged, and a runtime pane loses no row: the
-  shortfall comes from the padding below the grid.
+  shortfall comes from the padding below the grid. A float's grid moves
+  by the same rule.
 - **The colour** is the configured `color` as given, else the hue
   `FNV-1a-32(name) mod 360` with saturation 0.73 and brightness 0.66
   on a light terminal background, 0.47 and 0.84 on a dark one
@@ -1872,15 +1869,16 @@ zone: the toolbar frame plus 24pt to its left and below, clipped to the
 pane. It splits, zooms and closes through the same commands as the menus.
 The toolbar's layout is a function of the pane's kind (`PaneChrome.Kind`,
 `PaneToolbar.width(for:)`): a tiled pane's toolbar has the grip, the
-splits, zoom, Float Pane and close in 171pt; a float's has only Dock Pane
-and close in 67pt (design: `app/design/floats/NOTES.md`, section F), because a
-float never splits or zooms and moves by its padding. Each button has its
+splits, zoom, Float Pane and close in 171pt; a float's has the grip
+("Move pane"), Dock Pane and close in 93pt (design:
+`app/design/floats/NOTES.md`, section G), because a float never splits
+or zooms. Each button has its
 label as its tooltip; Float Pane's follows its title. A button that can do
 nothing is drawn disabled at 35%, never hidden (design:
 `app/design/pane-drag/NOTES.md`). While Find is open,
-the toolbar sits 48pt below the content's top, under the Find capsule; a
-float's toolbar otherwise rests at 8pt from the frame's top, in the move
-band, and Find stays in the content below the padding.
+the toolbar sits 48pt below the content's top, under the Find capsule. In
+a float, Find, the toolbar, the capsule of a paused page and the pills are
+measured from the float's edges, never from the content.
 The toolbar's grip drags a tiled pane: the target's outer quarters dock
 left, right, above or below; its centre swaps. A 22pt
 band inside the tiled area's outer edges takes precedence, docking across the whole
@@ -1917,8 +1915,8 @@ the pointer after 4pt of movement. Its size is the pane's size, limited to
 keeps its position relative to the grip. Option over a target or over the
 source shows the ghost instead of the bar. The drop sends a `float` edit
 with the ghost's cell geometry (PaneLayout's inverse), and the float becomes
-the active pane. The last tiled pane shows no ghost. A float has no grip.
-A drag by its move band or padding moves it, with no targets, so a float
+the active pane. The last tiled pane shows no ghost. A drag by a float's
+grip moves the float, with no targets, so a float
 moved over the main window does not dock by accident. Only Option docks
 by drag: while Option is held (read on each move, on a change of the
 modifiers and on the drop) and the pointer is over a tiled pane that a
@@ -1948,39 +1946,38 @@ window-edge test runs only for a tiled source, so a float's outer pane
 edges stay targets; a float never shows the pop-out
 ghost. `PaneDrag` names the float's gesture (move or resize). A move
 keeps its frame local and sends one `float` edit on the drop; a resize
-streams its edits. The band drag makes the float's content first
-responder, so Escape reaches it; Escape or a second click cancels and the
+streams its edits. The grip's drag makes the float's content first
+responder, and the float window refuses every other first responder until
+the gesture ends (the selection that the press sends focuses the pane
+when it comes back), so Escape reaches it; Escape or a second click cancels and the
 float returns to its starting position, and the end of every gesture
 gives the first responder back to the pane. While a dock waits
 (`awaitingDock`), the raise of the active float sends no z-order `float`
 edit: the client core applies a `float` edit for a tiled pane as a new
 float, so a late raise would float the docked pane again.
-The move band and padding move the float, starting
-after 4pt of movement; resize edges follow the pointer immediately. A press
+The grip is the only handle that moves a float (design:
+`app/design/floats/NOTES.md`, section G). The move starts after 4pt of
+movement, and the grip takes the first click, so a float that is not key
+moves with no click before; resize edges follow the pointer immediately. A press
 without movement makes the float the active pane, which raises it ([Float
-windows](#float-windows)). A float's top padding is `PaneLayout.floatTop` (22pt) of
-chrome above the grid (`floatFrame` and `floatGeometry` are the float's frame
-and its inverse): padding, not border, so the user drags paper and no frame
-of another colour shows. The move band is that padding and 6pt outside the
-frame's top edge, the full width; its pill (36×4pt) is centred in the
-padding. Draggable
-padding is inside the drawn frame but outside the Ghostty grid, including the
-fractional right/bottom remainder. `FloatContent.zones` gives the handles' hit
-rects (design: `app/design/floats/NOTES.md`, section C): their outside halves
+windows](#float-windows)). A float has the cell grid's own margin on all
+four sides (`PaneLayout.frame`, with `floatGeometry` as its inverse), and a
+click in a margin only selects. `FloatContent.zones` gives the resize
+handles' hit rects (design: `app/design/floats/NOTES.md`, section C): their outside halves
 lie in the float window's shadow margin, so they work past the main window's
 edge. Precedence is outside-in: the resize corners, the resize edges, the
-toolbar, the move band, the padding, then the terminal. The zones exclude
-the grid, so a click on a cell stays Ghostty's also where the padding is
-thinner than a zone's inside part. The cursor rects follow the same zones. Padding and the
-move band show an open hand. `FloatHandles`, an overlay that takes no hit,
-fades in the band's pill while the pointer is in the band and the corner mark
-while it is over the float. A moving or resizing float holds its gesture cursor, with the window's
+toolbar, then the content. The zones exclude
+the grid, so a click on a cell stays Ghostty's also where the margin is
+thinner than a zone's inside part. The cursor rects follow the same zones,
+and the grip shows an open hand. `FloatHandles`, an overlay over the
+content that takes no hit, draws the float's edge line and fades in the
+corner mark while the pointer is over the float. The line is not a border
+of the backing, because a page covers the backing to the float's edge. A moving or resizing float holds its gesture cursor, with the window's
 cursor rects disabled until release or cancellation. Disconnect, removal from the
 window, window resignation or closing, and app deactivation cancel the gesture.
 Placement requests no cursor invalidation during that gesture; release enables
 and invalidates the acquired window's rects once, so overlapping floats use their
-current frames immediately. Tiled padding
-still only selects. A gesture sends the float's rounded cell geometry as a
+current frames immediately. A gesture sends the float's rounded cell geometry as a
 `float` edit; [Float windows](#float-windows) gives the frame that the
 float keeps. PaneLayout owns the point-to-cell inverse and floating bounds.
 A changed placement cancels an active gesture. Nothing is persisted.
@@ -1996,8 +1993,8 @@ than assigning it again. Escape stops further edits, not edits that the server a
 applied. A refused edit shows a transient card.
 
 Option means "the other layer" in each pane drag: on a tiled grip it
-pops the pane out, on a float's band it docks the float. A drag that
-moves a pane starts only at the pane (the grip, a float's band); a
+pops the pane out, on a float's grip it docks the float. A drag that
+moves a pane starts only at the pane's grip; a
 drag that starts on a sidebar row or a tab changes the order of
 windows only. So the marks never mix: a line is "between" (a pane
 edge, a window's place in the order), a tint is "this region", an
@@ -2065,7 +2062,7 @@ drag on the sidebar's spring-load; a pop out after a spring-load
 commands of the relayout review (Swap with Next or Previous Pane,
 Equalize Panes, Move Window Left or Right).
 
-The commit drags (the grip and a float's move or Option dock) send one edit
+The commit drags (a tiled grip and a float's move or Option dock) send one edit
 on the drop, so a cancel restores the layout, the float's frame and the shown
 window of the press; a selection that the press made stays. The streamed
 drags are the one exception: a float's resize and a divider send their edits
@@ -2221,11 +2218,17 @@ that shrank, shows the float at its real size. A change of the app's cell
 size sends one `float` edit with the new `cell_px` for each float that
 this owner shows; a layout whose `cell_px` differs from this Mac's sends
 nothing, so two Macs on one server do not alternate. The one
-screen constraint (`FloatWindow.reachable`, `constrainFloats`) runs at
-a resize of the main window (not at a change of the sidebar's width), a
-change of the float's screen or of the screens, and an adoption, as a move
-of the least distance and never a resize: the move band and 60pt of the
-width stay inside the visible frame of the screen that holds the float.
+screen constraint (`FloatWindow.reachable`, `constrainFloats`) keeps the
+grip, the only handle, on the screen: the grip's place in the toolbar at
+rest, with 8pt around it and up to the float's top edge, stays inside the
+visible frame of the screen that holds the most of it. It runs after each
+placement of the floats, at the end of a move or a resize, when the edits
+settle, at a resize of the main window and at a change of the float's
+screen or of the screens, as a move of the least distance and never a
+resize. It changes only the local frame, not the cells that the gesture
+sent; a float with the layout's position that it moves gets a local frame.
+It leaves a float alone while the pointer drags it and while its dock
+waits.
 A pop out holds the ghost's frame until the float appears, and a dock
 holds the release frame until the layout shows the dock.
 
@@ -2401,7 +2404,10 @@ runs, and WebKit has no public switch for them. The app relies on
 WebKit's own gates, and `WebviewPaneTests` fails when one of them opens:
 `navigator.clipboard` reads and writes need a user gesture and reject
 without one, with the general pasteboard unchanged; `mediaDevices` is
-absent; geolocation reports `PERMISSION_DENIED` under the denying
+absent, because the app turns WebKit's private `_mediaDevicesEnabled` off
+(with the microphone text that the voice chat needs in `Info.plist`,
+WebKit would else ask macOS for the microphone before it asks the
+delegate); geolocation reports `PERMISSION_DENIED` under the denying
 delegate; `Notification.permission` is `denied`; a service worker
 registration on `ko:` is refused. An `https` fetch from the page stops
 at the CSP's `connect-src` before the content rule list sees it.
@@ -2550,9 +2556,8 @@ state) redraws asynchronously when it resumes, so the layer would show
 an old frame after `leave`.
 
 The page fills the pane's chrome, below the runtime stripe when the
-pane has one and below a float's move band,
-so the stripe and the band, which the chrome draws,
-are never under the page. The page does not keep the terminal's cell
+pane has one, so the stripe, which the chrome draws,
+is never under the page. A float's edge line is over the page. The page does not keep the terminal's cell
 grid: the grid's remainder at the chrome's edges would show as an empty
 strip beside the page. A focus change does not resize the page.
 Edit → Reload Page (⌘R) reloads the focused pane's page; it is enabled
@@ -4833,6 +4838,263 @@ baselines, suppression and acknowledgement, reposts, every withdrawal,
 exclusions, precedence and content; the hosted `NotificationTests` drive
 two owners and `route` on a private ko server against the recording
 poster.
+
+## Voice chat
+
+The user talks with GPT-Live, and a spoken request goes to the app or
+the agent of the pane in focus.
+
+GPT-Live fixes three things of the design. Its delegation event has an
+id and no text or argument, so the model cannot name a target and the
+focus is the only router. Its context is append-only, and it needs 1 to 3
+s to take in an append, so a context is short. It costs $0.05 for each
+minute, silence included.
+
+**The parts.** `app/Packages/VoiceLive` owns the talk: the model
+sessions, the audio, the captions and the requests. It imports nothing
+of Kido, AppKit or UIKit, so the iOS client can use it unchanged. Its
+two edges are protocols, `VoiceModel` (`GPTLive`) and `VoiceAudio`
+(`DeviceAudio`), and the tests use fakes of both. `VoiceTarget` in
+`SidebarFeed` says what takes a request, from the pane's row and the
+answer of its page. `VoiceApp` (`app/App/VoiceApp.swift`) talks with
+that page's server.
+`VoiceController` (`app/App/Voice.swift`) connects them to the windows,
+and `VoiceCard` shows the state. A `KIDO_VISUAL` build has no
+`DeviceAudio`, `GPTLive` or Keychain in the controller, so a test that
+injects no fake cannot open a microphone or a connection.
+
+**One life.** The user's wish (running, paused, stopped) is one enum,
+and one loop converges to it: it opens a model session, reads it to its
+end and decides. An expiry, a loss and a first connect without a
+network are thus one path: a new session at once, then after a backoff
+that doubles to 30 s. The backoff starts again after a session that was
+live for 60 s. A refusal ends the chat: a refused key, a
+safety stop, or the third HTTP 429 in a row, which can also mean that
+the account has no quota. No idle close and no time limit exist (user
+decision). System sleep, a screen lock and a switch of the macOS user
+pause the chat: they close the connection and the microphone.
+
+- A new session starts with the present context, the last captions and
+  the texts of the running requests, so that the model does not ask for
+  them again.
+- A request outlives its session. A delegation id does not, so a later
+  update goes in for the talk as a whole and names its source. An update
+  without a live session waits. A spoken result is given again in the
+  next session unless a stretch of speech that began after it has ended:
+  a result heard twice is better than a lost one. After a device
+  change it is given again in the same session.
+- The server ends a session that gets no audio after 30 s, with the same
+  reason as the expiry (measured). So the library sends silence for each
+  gap in the input, and 10 s without a chunk from the microphone end the
+  chat. A muted microphone sends silence, at the full price.
+
+**The devices.** The voice-processing unit starts only when its
+microphone side and its speaker side have one sample rate
+(`AVAudioIONode.h`), and the engine's own connection of the mixer can
+have another one: the first trial failed so at 48000 Hz. So
+`DeviceAudio` makes that connection itself, at the microphone's rate. A
+headset can change its rate when the microphone opens: the first start
+gets three tries, and restarts that fail or do not last end the chat
+after 6 s, before the 10 s without input would end it with no reason.
+The log has the rates of each start and the code of each failure, never
+a device's name.
+
+The server sends silence at real-time pace, so audio that is once ahead
+in the playback queue stays ahead, and each later answer starts late
+(up to 0.5 s in the second trial). So a chunk of silence is not queued
+while the queue is long, from 0.6 s after the voice's last sound. Its
+silence is digital zero (measured), and the start of a word never is, so
+no sound is lost. The queue keeps the 60 ms that cover the network's
+jitter.
+
+**The focus** is the selected pane of the key window, a float included.
+While another application is active the chat goes on and the last focus
+stays, because voice is of most use when the hands are elsewhere (user
+decision).
+
+**Which words, to which pane.** GPT-Live does not say what it wants, so
+the request is the transcript of the user, never of the voice, and a
+delegation without new words of the user sends nothing. The
+transcript stamps a first word up to 1.6 s after its sound (measured),
+so the start of an utterance is the start of the stretch of sound that
+the microphone gave, and the utterance belongs to the focus of that
+moment. A request takes the user's last utterance and reaches back over the
+earlier ones of the same focus, never past the last request; words that
+it does not take go to nobody. It stops at a completed reply of the
+voice, because that answered the words before it, unless the reply ends
+with a question: "Fix the test." "Which one?" "The one in koa." is one
+request. An interrupted reply and one without a caption do not stop it:
+too much text is a smaller fault than lost words. Rejected: the focus at
+the delegation event, which comes up to a second after the sentence and
+after a click; every word since the last request, which sends answered
+small talk with a task; and only the words after the last reply, which
+loses the task when the voice asks back. The new context waits
+while the user speaks, and then until the sentence is taken or answered,
+at most 2.5 s after its last word, because the model would else name the
+new pane for a request that goes to the old one. A click between two
+sentences separates them; a click in a sentence, also in its pause, does
+not.
+
+**Interruptions.** The model needs 1.4 to 2.3 s to yield (measured), so
+the client does not wait for it. Sustained sound from the
+echo-cancelled input empties the player and closes a gate. The gate
+opens when the user is quiet, and either the old speech has ended or
+2.5 s have passed; then it opens at the next pause, at most 1 s after
+the user's last word, so that no half word is heard. Sound counts from -40 dBFS and from 10 dB above the
+background, so that a steady noise is not a user who never stops. What arrives at a closed gate is lost. Known limits: a short
+sound of the user also cuts the voice, and in some interruptions the
+model speaks on without a caption (4 of 22 in the recorded runs), which only Silence
+stops. The captions cannot tell that speech from a good answer:
+no limit on the time without one separates them, and a good answer can
+start before its first caption (measured).
+
+**An app's request.** A page whose server registers `onVoice`
+(`webview/app/README.md`) gives the context and takes the requests of
+its pane. `KoClient.webviewEvents` reads both event streams.
+
+- The streams use the directory client of the connection, not the
+  client of a window, so a request outlives its window, a place switch
+  and a reload or a release of the page. A closed client drops its
+  callbacks, so it ends its open streams as lost itself.
+- The context stream is open only while a chat is live and the pane has
+  the focus. The model gets no context until the app has answered, at
+  most for 1 s. The app is asked again each 2 s after a loss, while it
+  is not ready, and after a 410, which an expired client gets after a
+  sleep.
+- A page that answers 404 has no voice, and its pane is what it is
+  without the page: an agent gets the prompt below, another pane takes
+  no request. The card says of each agent that is reached by a prompt
+  that it gives no spoken replies.
+- The location of the loaded page wins over the pane's row, which can be
+  behind it; while a page reloads, its last location stays.
+  A page that nobody has open, loaded only for an agent's inspection, has
+  no location for the voice, so it neither becomes nor changes the target.
+  `viewLocation` removes `at`, koa's scroll position: else a
+  scroll would be a change of focus, open the stream again and split a
+  request. koa can write its location 0.5 s late.
+- A request goes out once. A 404 or another refusal means that the app
+  did not get it. A loss says that the message may have arrived, because
+  the client cannot know.
+- A request keeps the connection, the server instance and the pane of
+  its focus, because a pane's number exists on each server. A window
+  that shows another server when the prompt is due sends nothing.
+- An update with an id reaches the model once for each pane in a chat,
+  because two requests in one topic both report its posts. After a
+  request from koa's Inbox, `location` sends the later requests of that
+  view to the new topic until the user sees another view.
+- "Stop listening" closes the stream of one request. The work goes on.
+- Several requests run at once, and a new one cancels none: a correction
+  is a new message, and the agent reads both. A result is spoken also
+  when the focus has left its source; it then names the source.
+
+The model takes at most 500 tokens in one append (measured), which the
+library cuts at 1400 bytes. The app's text has 800 of them and
+`VoiceTarget` caps the names before it, so the end of the app's text,
+which is koa's newest message, is never cut.
+
+**Context is data.** Context and results never go in as instructions, and
+the session's instructions say that only the user's speech asks for work.
+So a text in a page can at most make the model send words that the user
+spoke. No dialog is answered by voice, and a send has no confirmation
+(user decision): the card shows the sent text at once.
+
+**An agent's request** goes through the window's client to the pane's
+root record, once: a send whose answer is lost is never repeated. The
+voice then says that the agent finished, waits or failed, from the
+status of the pane. An agent that starts and ends between two models
+can end without that sentence.
+
+**Privacy.** OpenAI gets the sound of the microphone, and the title,
+window, server, program, directory and status of the pane in focus. It
+gets the outcome of a request, with ko's error text, and a new session
+gets the last captions and the running requests again. From an app it
+gets what the app gives: from koa the messages of the shown topic and
+the agent's posts (docs/design-koa.md, "What leaves the machine"). It
+gets no screen text of a terminal, which can hold secrets (user
+decision). The title and the window name of a pane can come
+from a command line, which can hold a secret, so `VoiceTarget` replaces
+them where they can.
+
+**Local sessions only.** Nothing of a remote session goes to OpenAI (user
+decision): the user's work key must stay on the remote host, so this key
+must get nothing from there. Local is each session of the app's local
+server, with the panes of its runtimes. A start in a window of a remote
+session is refused. When the focus moves to one during a chat, the model
+gets silence and a fixed sentence without a name, from the same turn of
+the main queue as the change; the page of a remote pane is not asked. The
+chat stays open, a request of a local pane still gives its result, and
+words that were said before the change still go to the local pane. The
+silence does not depend on the user's mute. After the return, sound that
+was recorded before it stays silent, with 0.2 s for the delay of the
+device (an estimate), so the first moment of speech can be lost. Known limit: a local pane that
+runs `ssh` is local, so its title, directory and status go to OpenAI as
+those of every local pane.
+
+**The key** is one Keychain item for each bundle identifier. The Voice
+menu, and so the palette, adds, replaces and removes it. A chat reads it
+before the microphone opens and keeps it in memory for its reconnects,
+because each read can ask the user. A replaced key counts from the next
+connection. A removed key ends a live chat, because it must not be used
+further. Rejected: short-lived credentials from a ko server, which Live
+does not have for a WebSocket. A key from a command in the ko server's
+settings was built and reverted as too complicated (user decision,
+4827c8ffb); it can come later, for remote sessions.
+
+**The log.** `VoiceTrace` has no text from the user, a pane or the key; a
+code from the server passes only if it looks like an identifier; its lines are the `voice:` lines of the log. They hold the levels
+of the input and the output, because the threshold for speech (-40
+dBFS) is a guess until a real microphone has been measured.
+
+**The keys** are Option-Command-V, -M and -Period, in the Voice menu,
+the palette and `MENU_OWNED` of `ko_config/src/keys.rs`. They are defined
+in `VoiceController.keys`, which the card's tooltips also read.
+
+**The card** is a floating panel at the top right of the screen
+(approved by the user, with its parts and measures in
+`app/design/voice/NOTES.md`). It never becomes key,
+so a click on it does not change the focus, and it stays over other
+applications, because the microphone is open and nothing else ends the
+chat. It always shows the last words of both sides, and the session's
+time but no money (user decision), and the sheet for the key has no
+price.
+
+- Speech never changes the card's height: a longer text loses its start.
+  Only a request or a problem changes it, and its top edge stays.
+- A problem that does not end the chat goes with the user's first
+  utterance that the model hears 5 s or more after it, or with a new
+  connection, because a chat can run for hours. The log keeps its code.
+- The two meters are the controls: a click on the microphone's mutes, a
+  click on the voice's silences, and only while the voice speaks.
+  "Silenced" is `VoiceLevels.silenced`, the state of the gate in
+  `Floor`. It ends when the user speaks or a result comes, so it has no
+  second click that ends it, and it does not look like a pressed button.
+- A press on a control acts when the button goes up; a drag from it
+  moves the card.
+- The panel is larger than the card, for the shadow. So the card
+  overrides AppKit's constraint to the screen, which would push it down
+  by that margin, and keeps itself on a screen when the screens change.
+- Its colours follow the terminal's configuration, not the system's
+  appearance, as a notice card's do.
+
+**Levels.** `VoiceSession.levels` answers with the last four samples of
+80 ms of each side, for the meters of a view. A view asks at its own
+pace, so without a view nothing runs. The output's samples are those
+that are heard now, not those that arrived: the queue and the device's
+latency are between them. The card asks each 80 ms, or each 250 ms with
+Reduce Motion, only while the chat is live and the card can be seen. The
+input's are those of the open
+microphone, flat while muted; outside `live` no model gets them, so a
+view shows them only then.
+
+**The microphone's permission** belongs to the process that macOS holds
+responsible, and a child of a shell is not that process. So
+`app/scripts/demo.sh` opens the bundle through LaunchServices. A demo
+build is ad-hoc signed: macOS can ask for the microphone and the
+Keychain item again after each build; "Always Allow" ends the
+Keychain's questions for that build. The
+demo's session `voice` has a
+koa of the checkout, in a clone, with the user's koa login
+(`~/.config/koa`).
 
 ## Testing
 

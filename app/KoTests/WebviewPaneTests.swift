@@ -226,6 +226,68 @@ import XCTest
         XCTAssertTrue(window.firstResponder === browser, "a page that has the focus keeps it through its reload")
     }
 
+    func testVoiceKeysAndTheCardLeaveThePageItsFocus() async throws {
+        let owner = try webviewOwner(page: focusingPage), app = AppDelegate(runtime: owner.runtime)
+        // A voice chat starts only for a window of its app.
+        let local = try XCTUnwrap(app.open(.local, start: false))
+        defer { local.close() }
+        let window = try await makeKey(owner)
+        let browser = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 1))?.webviewView?.browser)
+        await waitAsync("the page has the keyboard") { window.firstResponder === browser }
+        let menu = NSApp.mainMenu
+        NSApp.mainMenu = app.mainMenu()
+        defer { NSApp.mainMenu = menu; app.voice.quit() }
+        let fake = FakeVoice(app.voice)
+        XCTAssertTrue(window.performKeyEquivalent(with: try key("v", 9, [.command, .option], in: window)))
+        let session = try XCTUnwrap(app.voice.chat?.session)
+        await waitAsync("the session is live") { session.state == .live && fake.models.count == 1 }
+        XCTAssertTrue(window.performKeyEquivalent(with: try key("m", 46, [.command, .option], in: window)))
+        XCTAssertTrue(session.muted)
+        XCTAssertTrue(window.performKeyEquivalent(with: try key(".", 47, [.command, .option], in: window)))
+        let card = try XCTUnwrap(app.voice.chat?.card)
+        card.orderFrontRegardless()
+        card.contentView?.layoutSubtreeIfNeeded()
+        func buttons(_ view: NSView) -> [NSButton] { view.subviews.flatMap { ($0 as? NSButton).map { [$0] } ?? buttons($0) } }
+        let content = try XCTUnwrap(card.contentView)
+        let meters = buttons(content), microphone = try XCTUnwrap(meters.first { $0.accessibilityLabel() == "Microphone" })
+        let voice = try XCTUnwrap(meters.first { $0.accessibilityLabel() == "Voice" })
+        await waitAsync("the card shows both") { microphone.accessibilityValue() as? String == "Muted" && voice.accessibilityValue() as? String == "Silenced" }
+        XCTAssertEqual(microphone.toolTip, "Unmute (⌥⌘M)")
+        XCTAssertTrue(meters.allSatisfy { $0.acceptsFirstMouse(for: nil) && $0.refusesFirstResponder })
+        let point = microphone.convert(NSPoint(x: microphone.bounds.midX, y: microphone.bounds.midY), to: nil)
+        func mouse(_ type: NSEvent.EventType, _ dx: CGFloat = 0) throws {
+            card.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: point.x + dx, y: point.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                            windowNumber: card.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+        }
+        try mouse(.leftMouseDown)
+        XCTAssertTrue(session.muted, "the action comes at mouse up")
+        try mouse(.leftMouseDragged, 2)
+        try mouse(.leftMouseUp, 2)
+        XCTAssertFalse(session.muted, "the click reaches the meter")
+        try mouse(.leftMouseDown)
+        try mouse(.leftMouseDragged, 5)
+        try mouse(.leftMouseUp, 5)
+        XCTAssertFalse(session.muted, "a drag moves the card")
+        XCTAssertTrue(NSApp.keyWindow === window && window.firstResponder === browser)
+
+        func hit(_ x: CGFloat) -> Int { NSWindow.windowNumber(at: card.convertPoint(toScreen: NSPoint(x: x, y: card.frame.height / 2)), belowWindowWithWindowNumber: 0) }
+        await waitAsync("the card takes clicks") { hit(card.frame.width / 2) == card.windowNumber }
+        let screen = try XCTUnwrap(card.screen).visibleFrame, shown = card.frame.insetBy(dx: PaneCapsule.floatMargin, dy: PaneCapsule.floatMargin)
+        XCTAssertEqual(NSPoint(x: shown.maxX, y: shown.maxY), NSPoint(x: screen.maxX - 16, y: screen.maxY - 16))
+        XCTAssertNotEqual(hit(PaneCapsule.floatMargin - 3), card.windowNumber, "the shadow takes no click")
+        let under = card.convertPoint(toScreen: NSPoint(x: card.frame.width / 2, y: PaneCapsule.floatMargin - 3))
+        XCTAssertNotEqual(NSWindow.windowNumber(at: under, belowWindowWithWindowNumber: 0), card.windowNumber, "nor where it is dense")
+
+        await waitAsync("the meters run") { card.timer != nil }
+        app.voice.system(.screenIsLocked)
+        await waitAsync("a pause stops the meters") { card.timer == nil }
+        app.voice.system(.screenIsUnlocked)
+        await waitAsync("the meters run again") { card.timer != nil }
+        app.voice.toggle()
+        await waitAsync("the end stops the meters") { app.voice.chat == nil && card.timer == nil }
+        XCTAssertTrue(NSApp.keyWindow === window && window.firstResponder === browser)
+    }
+
     private var contextMenuOpened: XCTestExpectation?
     private var contextMenuMouseUp: NSEvent?
     private var contextMenuKey = false

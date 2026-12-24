@@ -16,6 +16,7 @@ the reasons.
 - [A walkthrough](#a-walkthrough)
 - [Server functions](#server-functions)
 - [The lifecycle](#the-lifecycle)
+- [Voice](#voice)
 - [Files and packages](#files-and-packages)
 - [Running, checking and building](#running-checking-and-building)
 
@@ -615,6 +616,50 @@ an app with its own reload command. It answers:
   build reloads at its next call or stream.
 - `server`: the server code also changed. Nothing changes; only a
   restart takes the new build.
+
+## Voice
+
+Kido.app can hold a voice chat with the user. While a pane has the
+focus, its app gives the voice model a short context and takes the
+user's spoken requests. An app joins with `onVoice` in a server
+module, at its top level, at most once:
+
+```ts
+import { onVoice } from "ko:app";
+
+onVoice({
+  async *context(location, signal) {
+    for await (const _ of changes(signal)) yield await summary(location, signal);
+  },
+  async *request(location, text, signal) {
+    yield { type: "note", text: "The search runs." };
+    yield { type: "say", text: await search(text, signal) };
+  },
+});
+```
+
+- `location` is the path and query that the client shows. It is the
+  only fact about the view that the server gets, so an app that wants
+  its selection in the context writes it into its location.
+- `context` yields plain text. Each value replaces the one before it.
+  Keep it short: Kido.app cuts it to 800 bytes of UTF-8.
+- `request` gets the words of the user, as a transcript that can have
+  wrong words. Its return is the end of the request; a throw tells
+  the user its message.
+- `voice.ts` defines the updates (`VoiceUpdate`): `say` is spoken, in
+  the words of the voice model; `note` is only known to it;
+  `location` names the place for later requests. Two open requests
+  that report the same event give it the same `id`, and the user
+  hears it once.
+- The texts go to the provider of the voice model. Give no secrets
+  and no content that the user did not ask for.
+- `signal` finds the app's state through the accessor of `onInit`.
+  Its abort means that nobody listens; it does not mean that the
+  user cancels the work. A generator that waits must watch it:
+  without that, a closed request holds the generator for ever.
+- The page has no part in this and gets no stub.
+
+`examples/shelf/shelf.ts` registers a voice.
 
 ## Files and packages
 

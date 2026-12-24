@@ -64,10 +64,14 @@ const owners = new WeakMap<AbortSignal, AppTree>();
 let stopListening: (() => Promise<void>) | undefined;
 let replacing = false;
 
+export function checkRegistering(name: "onInit" | "onVoice") {
+  if (!registering) throw new Error(`${name} must run while the server bundle evaluates`);
+}
+
 export function onInit<T>(run: (args: Args<{}>, ctx: Init) => Promise<void | Lifecycle<T>>): (signal: AbortSignal) => T;
 export function onInit<const S extends ArgSpec, T>(spec: S, run: (args: Args<S>, ctx: Init) => Promise<void | Lifecycle<T>>, check?: Check<S>): (signal: AbortSignal) => T;
 export function onInit(spec: ArgSpec | Callback, run?: Callback, check?: Check<never>): (signal: AbortSignal) => unknown {
-  if (!registering) throw new Error("onInit must run while the server bundle evaluates");
+  checkRegistering("onInit");
   const index = inits.length;
   inits.push(typeof spec === "function" ? { spec: {}, run: spec } : { spec, run: run!, check });
   return signal => {
@@ -303,7 +307,7 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
   const tree: AppTree = { type: "app", binding, generation: takeGeneration(env), env, cwd, argv: raw, admission: rpcAdmission(), results: [], state: { type: "running" },
     bindCall(signal) { owners.set(signal, tree); },
     restarting: () => tree.state.type !== "running" && tree.state.reason === "restart",
-    end() { stop("user"); } };
+    end() { stop("user"); }, voices: new Set() };
   trees.add(tree);
   for (const other of trees) if (other.type === "check" && other.state.type === "holding") void release(other);
   const stop = (reason: "user" | "shutdown") => { void fell(tree, { reason }); };

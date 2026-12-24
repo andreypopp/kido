@@ -73,7 +73,7 @@ export type AttachRun = (dir: string) => Promise<Run | undefined>;
 
 // One agent: koa/koa-session.ts
 export type Input = { id: string; mode: 'prompt' | 'steer' | 'followUp'; topic?: string; line?: string; sendId?: string }   // with a sendId, id is the same
-  & ({ type: 'user'; text: string; images: ImageContent[]; attachments?: JsonValue; modelText?: string; literal?: true } | { type: 'custom'; wakes?: true } & PluginMessage);   // text: as typed. modelText: for the model, when it differs. wakes: ends the wait after interrupt(), as a user's input does. literal: no template, no skill
+  & ({ type: 'user'; text: string; images: ImageContent[]; attachments?: JsonValue; modelText?: string; literal?: true; spoken?: true } | { type: 'custom'; wakes?: true } & PluginMessage);   // text: as typed. modelText: for the model, when it differs. wakes: ends the wait after interrupt(), as a user's input does. literal: no template, no skill. spoken: the text is a transcript of speech
 export type Edit = { type: string; data: JsonValue };
 export type SessionEvent = { type: 'entry'; entry: StoredEntry; live?: AgentMessage }   // live: the object that its message_end had
   | { type: 'queue'; inputs: readonly Input[] } | { type: 'failed'; message: string }

@@ -59,6 +59,7 @@ export function seenAt(topics: Topics, topic: TopicId): number | undefined {
 export function resolveTopic(topics: Topics, topic: TopicId): TopicId {
   return topics[state].rows.get(topic)?.into ?? topic;
 }
+export function namedByCommand(topics: Topics, topic: TopicId): boolean { return topics[state].rows.get(resolveTopic(topics, topic))?.row.by === 'command'; }
 const family = (data: Data, resolved: TopicId): TopicId[] => [resolved, ...data.members.get(resolved) ?? []];
 export function topicSnapshot(topics: Topics, queued: ReadonlyMap<TopicId, number> = new Map()) {
   const keep = new Set([...queued.keys()].map(id => resolveTopic(topics, id)));
@@ -260,18 +261,20 @@ export function fallbackTopic(topics: Topics, name: string): TopicRef {
   return first ? { type: 'known', topic: first.row.id } : ref;
 }
 // The model sees this line before a message. It stays as it is, so it does not say that the topic is archived.
-export const topicLine = ({ id, name = NEW_TOPIC }: { id: TopicId; name?: string }): string => `[topic ${id}: ${name}]`;
-export function parseLine(line: string): { topic: TopicId; name: string } | undefined {
+export const SPOKEN = ' (spoken)';
+export const topicLine = ({ id, name = NEW_TOPIC, spoken }: { id: TopicId; name?: string; spoken?: true }): string => `[topic ${id}: ${name}${spoken ? SPOKEN : ''}]`;
+// A name can end as the mark does, so both readings count.
+export function parseLine(line: string): { topic: TopicId; names: string[] } | undefined {
   const [, id, name] = /^\[topic (\S+): (.*)\]$/.exec(line) ?? [], topic = parseTopicId(id);
-  return topic && name !== undefined ? { topic, name } : undefined;
+  return topic && name !== undefined ? { topic, names: name.endsWith(SPOKEN) ? [name.slice(0, -SPOKEN.length), name] : [name] } : undefined;
 }
 export function topicLabel(topics: Topics, id: TopicId): string {
   const topic = resolveTopic(topics, id), row = topicRow(topics, topic);
   return `topic ${topic}: ${row?.name ?? NEW_TOPIC}${row?.archived ? ' (archived)' : ''}`;
 }
-export function storedLine(topics: Topics, id: TopicId, name?: string): string {
+export function storedLine(topics: Topics, id: TopicId, { name, spoken }: { name?: string; spoken?: true } = {}): string {
   const topic = resolveTopic(topics, id);
-  return topicLine({ id: topic, name: name ?? topicRow(topics, topic)?.name });
+  return topicLine({ id: topic, name: name ?? topicRow(topics, topic)?.name, spoken });
 }
 
 export type Small = { complete(context: Context, signal: AbortSignal): Promise<string> };

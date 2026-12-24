@@ -176,7 +176,7 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
       const convert = async (tx: Tx, entry: PiEntry): Promise<EntryId | undefined> => {
         const add = (draft: EntryDraft) => write(tx, draft), at = Date.parse(entry.timestamp);
         const covered = (id: string) => String(places.get(id)?.before ?? id);
-        const owned = async (type: MovedKey['type'], time: number, draft: (line: { line?: string }) => EntryDraft, topic?: TopicId) => {
+        const owned = async (type: MovedKey['type'], time: number, draft: (line: ReturnType<typeof messageLine>) => EntryDraft, topic?: TopicId) => {
           const count = `${type}:${time}`, index = counts.get(count) ?? 0, moved: MovedKey = { type, at: time, index }, key = messageKey(moved);
           counts.set(count, index + 1);
           const written = await add(draft(messageLine(plan.topics, moved, topic)));
@@ -203,7 +203,7 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
           }
           case 'custom_message': {
             const { customType, display, details } = entry, content = entry.content ?? [], topic = detailsTopic(customType, details);
-            const draft = (line: { line?: string }): EntryDraft => ({ kind: CUSTOM, data: { at, customType, display, ...(details !== undefined && { details }), ...line },
+            const draft = (line: ReturnType<typeof messageLine>): EntryDraft => ({ kind: CUSTOM, data: { at, customType, display, ...(details !== undefined && { details }), ...line },
               model: [typeof content === 'string' ? userText(content, at) : { role: 'user', content, timestamp: at }] });
             return display && agentDetails(details) ? owned('delivery', at, draft, topic) : add(draft(messageLine(plan.topics, undefined, topic)));
           }

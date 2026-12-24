@@ -644,7 +644,8 @@ import PaneGeometry
             XCTAssertEqual(noWindow.palette.shown.compactMap { row -> String? in
                 if case .command = row.entry.id { row.entry.title } else { nil }
             }, ["New Session", "Connect to Local Host", "Connect to Remote Host…", "Pair Server…",
-                "Show Windows from the Current Session", "Show Windows from the Current Location", "Show All Windows", "Theme…"])
+                "Show Windows from the Current Session", "Show Windows from the Current Location", "Show All Windows", "Theme…",
+                "Start Voice Chat", "Add OpenAI Key…"])
             image(noWindow.palette, "\(theme)-nowindow")
         }
     }
@@ -1603,7 +1604,8 @@ import PaneGeometry
         clear.sendEvent(try key(clear, "\u{7f}", code: 51))
         XCTAssertEqual(clear.palette.mode, .root)
         XCTAssertEqual(clear.palette.shown.map(\.entry.title), ["New Session", "Switch to Session…", "Connect to Local Host", "Connect to Remote Host…", "Pair Server…",
-                                                                "Show Windows from the Current Session", "Show Windows from the Current Location", "Show All Windows", "Theme…"])
+                                                                "Show Windows from the Current Session", "Show Windows from the Current Location", "Show All Windows", "Theme…",
+                                                                "Start Voice Chat", "Add OpenAI Key…"])
         clear.sendEvent(try key(clear, "\u{1b}", code: 53))
         XCTAssertNil(app.palettePanel)
     }

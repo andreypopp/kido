@@ -4,9 +4,9 @@ import type { Context } from '@earendil-works/pi-ai';
 import { defineExtension, GenerationTask, hook } from '@earendil-works/pi-durable';
 import { agentFixture, at, failing, get, hold, pollUntil, text, type AgentFixture } from './koa-agent-fixture.ts';
 import { deriveRecords, liveRecords } from './koa-status.ts';
-import { allTopics, MESSAGE, postMessage, TOPIC } from './koa-topics.ts';
-import { call } from './koa-tree-fixture.ts';
-import { parseTopicId, parseTopicName } from './records.ts';
+import { allTopics, MESSAGE, postMessage, storedLine, TOPIC } from './koa-topics.ts';
+import { call, open } from './koa-tree-fixture.ts';
+import { parseTopicId, parseTopicName, type TopicId } from './records.ts';
 import { contentText } from './text.ts';
 
 const reports = async (s: AgentFixture) => (await s.custom(s.root, 'ko-notice')).filter(({ details }) => get(details, 'inbound', 'form') === 'report');
@@ -165,6 +165,20 @@ test('a work or post for "New topic" goes to the topic of this run that had the 
   assert.deepEqual((await s.data(s.root, 'koa.job')).map(({ topic }) => topic), [A]);
   assert.equal(s.root.extension?.childTopic(s.agent('kid').id), A);
   assert.equal(count(s), 2);
+});
+
+test('"New topic (spoken)" from the line of a spoken message counts only in its run, and a topic with that name comes first', async t => {
+  const s = await agentFixture(t);
+  const ask = async (text: string, topic: TopicId, target: string) => {
+    s.on(text, call('post_message', { topic: target, message: 'Posted' }, text));
+    await s.root.view.ensureTopic(topic);
+    await open(s.root).submit({ type: 'user', id: text, mode: 'prompt', text, images: [], spoken: true, topic, line: storedLine(s.root.view.topics, topic, { spoken: true }) });
+    await s.idle(s.root);
+    return postMessage(s.root.view.topics, text)?.topic;
+  };
+  assert.deepEqual([await ask('first', B, 'New topic (spoken)'), await ask('second', A, 'New topic (spoken)')], [B, A]);
+  await rename(s, B, 'New topic (spoken)');
+  assert.equal(await ask('third', A, 'New topic (spoken)'), B);
 });
 
 test('"New topic" is an error with the ids when two chats of the run had the name, and an id still works', async t => {

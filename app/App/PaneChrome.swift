@@ -23,27 +23,30 @@ final class PaneChrome: NSView {
     let pane: PaneID
     let runtime: GhosttyRuntime
     var select: () -> Void = {}
-    var drag: ((NSEvent) -> Void)?
     var overlays: [CGRect] {
         subviews.filter { !$0.isHidden && ($0 is PaneScroller || $0.alphaValue > 0) }.map(\.frame)
     }
-    var padding: [CGRect] { bounds.insetBy(dx: 5, dy: 5).subtracting([content] + overlays) }
     var hover: (PaneChrome, NSPoint?) -> Void = { _, _ in }
     var content = CGRect.zero
     enum Treatment { case plain, overlay }
     var treatment = Treatment.plain { didSet { if treatment != oldValue { needsDisplay = true } } }
-    static let stripeBand: CGFloat = 3
-    var stripeTop: CGFloat = 0 { didSet { if stripeTop != oldValue { needsDisplay = true } } }
+    private static let stripeBand: CGFloat = 3
+    var stripe: CGFloat { runtimeMark == nil ? 0 : Self.stripeBand }
     var runtimeMark: RuntimeMark? { didSet { if runtimeMark != oldValue { needsDisplay = true } } }
     var runtimeFocused = true { didSet { if runtimeFocused != oldValue { needsDisplay = true } } }
     enum Kind { case tiled, floating }
     var kind = Kind.tiled
+    static func restingToolbar(_ kind: Kind, width: CGFloat) -> CGRect {
+        let toolbar = PaneToolbar.width(for: kind)
+        return CGRect(x: max(0, width - 8 - toolbar), y: 8, width: min(toolbar, width), height: 32)
+    }
     var toolbarFrame: CGRect {
-        let width = PaneToolbar.width(for: kind), find = subviews.contains { $0 is PaneFind }
-        var frame = NSRect(x: max(0, bounds.width - 8 - width), y: find ? content.minY + 48 : 8, width: min(width, bounds.width), height: 32)
+        let top = kind == .floating ? 0 : content.minY, find = subviews.contains { $0 is PaneFind }
+        var frame = Self.restingToolbar(kind, width: bounds.width)
+        if find { frame.origin.y = top + 48 }
         if let paused = subviews.lazy.compactMap({ $0 as? PausedCapsule }).first {
-            if find { if paused.row == .second { frame.origin.y = content.minY + 88 } }
-            else if frame.insetBy(dx: -8, dy: 0).intersects(paused.frame) { frame.origin.y = content.minY + 48 }
+            if find { if paused.row == .second { frame.origin.y = top + 88 } }
+            else if frame.insetBy(dx: -8, dy: 0).intersects(paused.frame) { frame.origin.y = top + 48 }
         }
         return frame
     }
@@ -75,7 +78,7 @@ final class PaneChrome: NSView {
     // A starting runtime's stripe is dashed: 8pt of colour and 6pt at a third of it, still.
     private func drawStripe(_ mark: RuntimeMark) {
         let tint = Chrome.runtimeStripe(Chrome.runtimeTint(mark, dark: runtime.background.isDark), focused: runtimeFocused)
-        let band = NSRect(x: 0, y: stripeTop, width: bounds.width, height: Self.stripeBand)
+        let band = NSRect(x: 0, y: 0, width: bounds.width, height: Self.stripeBand)
         guard mark.state == .starting else {
             tint.setFill()
             return band.fill()
@@ -83,10 +86,10 @@ final class PaneChrome: NSView {
         var x: CGFloat = 0
         while x < bounds.width {
             tint.setFill()
-            NSRect(x: x, y: stripeTop, width: min(8, bounds.width - x), height: Self.stripeBand).fill()
+            NSRect(x: x, y: 0, width: min(8, bounds.width - x), height: Self.stripeBand).fill()
             if x + 8 < bounds.width {
                 Chrome.runtimeStripeGap(tint).setFill()
-                NSRect(x: x + 8, y: stripeTop, width: min(6, bounds.width - x - 8), height: Self.stripeBand).fill()
+                NSRect(x: x + 8, y: 0, width: min(6, bounds.width - x - 8), height: Self.stripeBand).fill()
             }
             x += 14
         }
@@ -101,18 +104,7 @@ final class PaneChrome: NSView {
         if subviews.contains(where: { !$0.isHidden && $0.alphaValue > 0 && $0.frame.contains(local) }), let hit = super.hitTest(point), hit !== self { return hit }
         return bounds.contains(local) && !content.contains(local) ? self : nil
     }
-    override func mouseDown(with event: NSEvent) {
-        if let drag, padding.contains(where: { $0.contains(convert(event.locationInWindow, from: nil)) }) {
-            window?.makeFirstResponder(self)
-            drag(event)
-        } else { select() }
-    }
-    override func mouseDragged(with event: NSEvent) { drag?(event) }
-    override func mouseUp(with event: NSEvent) { drag?(event) }
-    override var acceptsFirstResponder: Bool { true }
-    override func keyDown(with event: NSEvent) {
-        if let drag, event.keyCode == 53 { drag(event) } else { super.keyDown(with: event) }
-    }
+    override func mouseDown(with event: NSEvent) { select() }
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
     override func mouseMoved(with event: NSEvent) { hover(self, convert(event.locationInWindow, from: nil)) }
     override func mouseExited(with event: NSEvent) { hover(self, nil) }
@@ -121,13 +113,12 @@ final class PaneChrome: NSView {
 final class PaneDropPreview: NSView {
     var rect: CGRect? { didSet { if rect != oldValue { needsDisplay = true } } }
     var ghost: CGRect? { didSet { if ghost != oldValue { needsDisplay = true } } }
-    var ghostRadius: CGFloat = 10
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
         if let ghost {
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                let path = NSBezierPath(roundedRect: ghost.insetBy(dx: 0.5, dy: 0.5), xRadius: ghostRadius, yRadius: ghostRadius)
+                let path = NSBezierPath(roundedRect: ghost.insetBy(dx: 0.5, dy: 0.5), xRadius: FloatWindow.radius, yRadius: FloatWindow.radius)
                 Chrome.dropGhostFill.setFill()
                 path.fill()
                 Chrome.dropGhostStroke.setStroke()
@@ -149,6 +140,8 @@ class PaneCapsule: NSView {
     // A label draws its text 2pt inside its frame on each side.
     static let labelInset: CGFloat = 2
     static let floatShadowOffset: CGFloat = 10
+    /// The room that the shadow needs in a window of its own.
+    static var floatMargin: CGFloat { ceil(2 * Chrome.floatShadow.blur + floatShadowOffset) }
     weak var pane: PaneView?
     let runtime: GhosttyRuntime
     private let radius: CGFloat
@@ -253,12 +246,13 @@ final class PaneToolbar: PaneCapsule {
         NSImage(systemSymbolName: $0, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
     }
 
-    static func width(for kind: PaneChrome.Kind) -> CGFloat { kind == .floating ? 67 : 171 }
+    static func width(for kind: PaneChrome.Kind) -> CGFloat { kind == .floating ? 93 : 171 }
+    static let gripFrame = CGRect(x: 3, y: 3, width: 26, height: 26)
 
     init(runtime: GhosttyRuntime) {
         super.init(runtime: runtime, radius: 12, separators: 1)
-        for (button, x) in [(grip, 3.0), (right, 29.0), (down, 55.0), (zoom, 81.0), (float, 107.0), (close, 142.0)] {
-            button.frame = NSRect(x: x, y: 3, width: 26, height: 26)
+        for (button, x) in [(grip, Self.gripFrame.minX), (right, 29.0), (down, 55.0), (zoom, 81.0), (float, 107.0), (close, 142.0)] {
+            button.frame = CGRect(origin: CGPoint(x: x, y: Self.gripFrame.minY), size: Self.gripFrame.size)
             button.acceptsFirstClick = button === grip
             addSubview(button)
         }
@@ -268,15 +262,20 @@ final class PaneToolbar: PaneCapsule {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     func update(command: @escaping (PaneCommand) -> Void, zoomed: Bool, canZoom: Bool, canDrag: Bool, floatState: PaneFloatState?, drag: @escaping (NSEvent) -> Void) {
         let floating = (superview as? PaneChrome)?.kind == .floating
-        for button in [grip, right, down, zoom] { button.isHidden = floating }
-        float.frame.origin.x = floating ? 3 : 107
-        close.frame.origin.x = floating ? 38 : 142
-        separatorX = [floating ? 33 : 137]
+        for button in [right, down, zoom] { button.isHidden = floating }
+        float.frame.origin.x = floating ? 29 : 107
+        close.frame.origin.x = floating ? 64 : 142
+        separatorX = [floating ? 59 : 137]
         float.isEnabled = floatState?.isEnabled == true
         float.image = Self.floatImages[floatState == .dock || floatState == .cannotDock ? 1 : 0]
         float.toolTip = floatState == .dock || floatState == .cannotDock ? "Dock pane" : "Float pane"
         float.setAccessibilityLabel(float.toolTip)
         float.invoke = { if floatState?.isEnabled == true { command(.float) } }
+        let label = floating ? "Move pane" : "Drag pane"
+        if grip.toolTip != label {
+            grip.toolTip = label
+            grip.setAccessibilityLabel(label)
+        }
         grip.isEnabled = canDrag
         grip.press = canDrag ? drag : nil
         right.invoke = { command(.split(.right)) }

@@ -32,7 +32,7 @@ export async function submitPrompt({ session, view, input, topic, draft, sent, t
     }
   });
   try {
-    const result = await session.submit(topic ? { ...input, line: storedLine(view.topics, topic) } : input, draft && { draft });
+    const result = await session.submit(topic ? { ...input, line: storedLine(view.topics, topic, input.type === 'user' ? { spoken: input.spoken } : {}) } : input, draft && { draft });
     if (result === 'duplicate') {
       stop();
       if (await taken(input.id)) throw refuse('This prompt was taken out of the queue. Send it again.', { kind: 'stale' });

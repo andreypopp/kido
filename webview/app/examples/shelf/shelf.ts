@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { onInit, restart, type Problem, type Upload } from "ko:app";
+import { onInit, onVoice, restart, type Problem, type Upload } from "ko:app";
 
 const shelf = onInit({ take: ["SHELF_DIR"] }, async (_args, { taken: { SHELF_DIR: configured }, argv, cwd, pid, generation }) => {
   const dir = configured ? resolve(cwd, configured) : await mkdtemp(join(tmpdir(), "kido-shelf-"));
@@ -25,6 +25,32 @@ const shelf = onInit({ take: ["SHELF_DIR"] }, async (_args, { taken: { SHELF_DIR
   const info = await stat(path).catch(() => undefined);
   return !info || info.isDirectory() ? [] : [{ path, message: "Not a directory" }];
 });
+
+onVoice({
+  async *context(_location, signal) {
+    for await (const _change of changes(signal)) {
+      const names = (await list(signal)).map(({ name }) => name);
+      yield `Images on the shelf: ${names.length}. ${names.join(", ")}`.trim();
+    }
+  },
+  async *request(_location, text, signal) {
+    const name = /^remove (.+)$/is.exec(text.trim())?.[1];
+    if (!name) {
+      yield { type: "say", text: "I can remove an image. Say “remove” and the name of the image." };
+      return;
+    }
+    const matches = (await list(signal)).filter(image => image.name.toLowerCase() === name.toLowerCase());
+    if (matches.length !== 1) {
+      yield { type: "say", text: `Images with the name ${name}: ${matches.length}. I removed nothing.` };
+      return;
+    }
+    const [image] = matches;
+    yield { type: "note", text: `The removal of ${image.name} starts.` };
+    await remove(image.id, signal);
+    yield { type: "say", text: `${image.name} is removed.` };
+  },
+});
+
 const validId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const imageType = /^image\/(?:png|jpeg|gif|webp|avif)$/;
 

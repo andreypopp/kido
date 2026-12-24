@@ -310,6 +310,7 @@ export function createJobs(options: JobsOptions): Jobs {
         details: { from: job.name, kind: 'job', job: { ...reference(job), end }, tail, ...topicOf(job) } satisfies NoticeDetails,
       });
       await edit(job, record => { record.announced = true; });
+      options.changed();
       const old = [...jobs.values()].filter(({ end, announced }) => end !== undefined && announced).slice(0, -MAX_ENDED);
       if (!old.length) continue;
       await commit(state => { for (const { id } of old) delete state.jobs[id]; });

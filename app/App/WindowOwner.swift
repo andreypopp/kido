@@ -112,6 +112,8 @@ class OwnerWindow: NSWindow {
         if previousWindow !== window {
             note("key window changed class=\(window.map { String(describing: type(of: $0)) } ?? "none") kido=\(inputWindow != nil)")
         }
+        // A sheet takes the keyboard without a word to the delegate of its window.
+        if previousInput !== inputWindow { (NSApp.delegate as? AppDelegate)?.voice.changed() }
         if previousInput !== inputWindow || inputWindow != nil && (previousWindow === previousInput) != (keyWindow === inputWindow) { repaintFocus() }
     }
     private static func repaintFocus() {
@@ -214,6 +216,7 @@ private class AlertEscape: NSView {
     private var initial: DispatchWorkItem?
     var menuChanged: () -> Void = {}
     var becameKey: () -> Void = {}
+    var pageMoved: () -> Void = {}
     var paletteDestination: (Snapshot.Position) -> WindowOwner? = { _ in nil }
     var initialDestination: (InitialTarget) -> WindowOwner? = { _ in nil }
     var onClose: () -> Void = {}
@@ -1361,6 +1364,7 @@ private class AlertEscape: NSView {
         view.host = host
         view.onURL = { [weak self] in self?.openLink($0) }
         view.surface = { [weak self] in self?.koModel?.pane($0)?.surface }
+        view.pageMoved = { [weak self] in self?.pageMoved() }
         view.recordReported = { [weak self] pane, record in
             guard let self, accepts(generation), let instance = snapshot?.serverInstance else { return }
             if let record {
@@ -1411,8 +1415,11 @@ private class AlertEscape: NSView {
         view.editSelecting = { [weak self] in self?.submitSelecting($0) }
         view.floatState = { [weak self] in self?.floatState($0) }
         view.canDrag = { [weak self] pane in
-            guard let location = self?.koModel?.layout.layout.locate(pane), case .tiled(let window) = location.place else { return false }
-            return location.session.canDrag(pane, in: window)
+            guard let location = self?.koModel?.layout.layout.locate(pane) else { return false }
+            return switch location.place {
+            case .tiled(let window): location.session.canDrag(pane, in: window)
+            case .float: true
+            }
         }
         view.zoomed = { [weak self] window in self?.koModel?.layout.layout.window(window)?.effectiveZoom != nil }
         view.canZoom = { [weak self] pane in
@@ -1853,6 +1860,8 @@ private class AlertEscape: NSView {
         stressModelReceived?()
         #endif
     }
+
+    func pageLocation(_ pane: PaneID) -> String? { session?.pane(pane)?.webviewView?.location }
 
     func shownRecords(_ target: SessionMenuRow.Target) -> [PaneID: ShownRecord] {
         guard target.place == connection.id, target.instance == snapshot?.serverInstance else { return [:] }

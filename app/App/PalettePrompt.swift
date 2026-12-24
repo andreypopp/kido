@@ -256,7 +256,7 @@ final class PalettePrompt: NSView, NSTextViewDelegate {
     private static func sendFailure(_ error: Error, target: KoSchema.Candidate) -> State {
         switch (error as? KoError)?.code {
         case KO_ERR_REFUSED: .refused(failureText(error))
-        case KO_ERR_UNKNOWN: .unknown(failureText(error))
+        case _ where mayHaveArrived(error): .unknown(failureText(error))
         case KO_ERR_INVALID where !target.target.record.isEmpty: .invalid("@\(target.title) is no longer running. Choose another agent.")
         default: .invalid(failureText(error))
         }

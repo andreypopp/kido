@@ -41,7 +41,7 @@ export type DraftText = {
 export type Drafts = Record<string, DraftText & DraftSave & { attachments: Attachment[] }>;
 export type DraftEdits = Record<string, { draft: DraftText & { attachments: string[] } | null; base?: DraftSave }>;   // base: the save that the page last had from koa
 
-export type QueuedPrompt = { id: string; text: string; attachments: Attachment[]; topic?: TopicId };
+export type QueuedPrompt = { id: string; text: string; attachments: Attachment[]; topic?: TopicId; spoken?: true };
 
 export type ImageRef = { id: string; revision: number; mimeType: string; bytes: number; width?: number; height?: number };
 export type AgentCall = { direction: "out"; to: AgentRef; text: Text; call: { tool: "spawn"; model?: string; fork: boolean; runtime?: string } | { tool: "message"; mode: "message" | "steer" | "interrupt-and-steer" }; outcome?: AgentOutcome };
@@ -51,7 +51,7 @@ export type PostTarget = { type: 'topic'; topic: TopicId } | { type: 'name'; nam
 export type Block = ((({ type: "text" } | { type: "output" } | { type: "thinking" }) & { text: string; redacted?: boolean; started?: number; ended?: number }) | { type: "tool"; id: string; name: string; args: Text; state: ToolState; started?: number; ended?: number; durationMs?: number; exit?: number; post?: PostTarget; agent?: AgentCall; job?: JobRef });
 export type Annotation = { type: "question"; range: [number, number] } & ({ kind: "choice"; options: [number, number][] } | { kind: "yes_no" } | { kind: "open" });
 export type Item = { seq: number; revision: number; at: number; final: boolean; sendId?: string } & (
-  { kind: "user"; index: number; text: string; images: ImageRef[]; attachments: Attachment[] } |
+  { kind: "user"; index: number; text: string; images: ImageRef[]; attachments: Attachment[]; spoken?: true } |
   { kind: "assistant"; post?: { call: string }; blocks: Block[]; stop: string; error: string; ended?: number; lifecycle: "streaming" | "ended" } |
   { kind: "agent"; index: number; direction: "in"; from: AgentRef; text: Text; inbound: Inbound; topic?: TopicId; starts?: true } |
   { kind: "job"; topic?: TopicId; starts?: true; job: JobRef; event: { type: "ended"; end: JobEnd; tail: Text } | { type: "stream"; batch: Text; omitted: number; cut: boolean } } |
@@ -106,7 +106,7 @@ type WireRunSummary = { time?: RunTime; failed: boolean; aborted: boolean };
 export type RunPart = { type: 'ref'; ref: Ref } | { type: 'step'; step: Step };
 export type WireRun = { key: string; seq: number; summary: WireRunSummary; parts: RunPart[]; sends: string[] };
 export type WireRow = { key: string; seq: number } & (
-  | { kind: 'user'; item: number; at: number; text: string; images: ImageRef[]; attachments: Attachment[]; topic?: TopicId; sendId?: string; counted: boolean }
+  | { kind: 'user'; item: number; at: number; text: string; images: ImageRef[]; attachments: Attachment[]; topic?: TopicId; sendId?: string; spoken?: true; counted: boolean }
   | { kind: 'waiting'; prompt: QueuedPrompt; mode: 'steer' | 'follow-up' }
   | { kind: 'text'; item: number; index: number; at: number; text: string; first: boolean; final: boolean; topic?: TopicId; post?: { at: number }; counted: boolean; annotations: Annotation[] }
   | (WireRun & { kind: 'run'; split?: { at: number; rows: [WireRun, WireRun]; live?: string } })

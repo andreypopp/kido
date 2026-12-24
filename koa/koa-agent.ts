@@ -20,7 +20,7 @@ import { failureText, lostToCompaction, settledEvent } from './koa-live.ts';
 import { isThinkingLevel, THINKING_LEVELS } from './koa-records.ts';
 import { programName } from './koa-sdk.ts';
 import { conversationOf, listedSession } from './koa-store.ts';
-import { EDGE, TOPIC_NOTICE, AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, topicLabel, storedLine } from './koa-topics.ts';
+import { EDGE, TOPIC_NOTICE, AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, SPOKEN, topicLabel, storedLine } from './koa-topics.ts';
 import { isAgentFailure, parseTopicId, type AgentOutcome, type AgentRef, type InProcessMessage, type MessageDetails, type NoticeDetails, type Relation, type SteerDetails, type TopicId } from './records.ts';
 import { apiCall, apiCallSync, envMs, KO_TIMEOUT_MS, lineReader, openStream, runCommand, type CommandEnv, type Reply } from './runtime-exec.ts';
 import { isRuntimeInfo } from './koa-env.ts';
@@ -140,7 +140,7 @@ const SUBAGENT_INSTRUCTION =
   "Reporting does not end this session: it stays alive until your parent ends it with stop_agent, and the parent can continue it with message_agent. You have no post_message tool, also when your history shows calls of it.";
 
 
-const TOPICS_RULE = 'You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A new input can arrive before it gets its topic. If it has no topic line yet, choose the topic of your answer. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. A post or work in an archived topic restores it. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. Put a question for the user at the end of a post, and make that post your last post of the turn. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.';
+const TOPICS_RULE = 'You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A new input can arrive before it gets its topic. If it has no topic line yet, choose the topic of your answer. A message marked (spoken) is a transcript of the user\'s speech and can have wrong words: when its meaning is not clear, or before an action that cannot be undone, ask first. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. A post or work in an archived topic restores it. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. Put a question for the user at the end of a post, and make that post your last post of the turn. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.';
 
 const NEVER_SLEEP_RULE =
   "Never run `sleep` in bash to wait for anything - an async job, a subagent, a message, or another agent's work settling. What you are waiting for arrives as a notice or message that wakes you after you end your turn; if a build breaks because of another agent's half-done work, report that rather than sleeping until it clears. Ending your turn while you wait is always safe: a running async job or subagent of yours keeps you alive, and its notice starts your next turn.";
@@ -753,6 +753,19 @@ export function agentExtension(host: AgentHost): AgentPart {
 
   const ownLiveWork = (): boolean => host.jobs.liveWork() || children().some(child => child.owes && !child.ended && host.find(child.session));
 
+  let requested = false, ends = 0;
+  const settling = (): boolean => requested || ends > 0;
+  const unanswered = (): 'aborted' | 'error' | undefined => ending && ending.value.type !== 'answer' ? ending.value.type : undefined;
+  const owedWork = (topic: TopicId | undefined): 'subagent' | 'background job' | undefined => {
+    const mine = (work: string | undefined): boolean => { const id = parseTopicId(work); return !isRoot() || !!id && resolveTopic(host.self.view.topics, id) === topic; };
+    const childOwes = ({ session, owes, ended }: ChildInfo): boolean => {
+      const agent = host.find(session);
+      return !!agent && !agent.stopping && agent.view.life.type !== 'failed' && (!!agent.extension?.settling() || owes && !ended && (!!agent.session?.working || !agent.extension?.unanswered()));
+    };
+    if (children().some(child => mine(child.topic) && childOwes(child))) return 'subagent';
+    if ([...host.jobs.jobs.values()].some(job => !job.service && !job.announced && mine(job.topic))) return 'background job';
+  };
+
   // The session's own view of its run can be older than the commit that ended it.
   const progress = async (): Promise<{ running: boolean; queued: QueuedEntry[] }> => {
     const { harness } = current(), at = conversation;
@@ -821,7 +834,7 @@ export function agentExtension(host: AgentHost): AgentPart {
     let reply: 'none' | 'needed' | 'posted' = 'none';
     for (const entry of run) {
       if (isUserEntry(entry) && entry.input?.topic !== undefined && entry.type === 'message' && entry.message.role === 'user') {
-        if (reply !== 'none' || !/^[!/]/.test((entry.input.text ?? contentText(entry.message.content, '')).trimStart())) reply = 'needed';
+        if (reply !== 'none' || entry.input.spoken || !/^[!/]/.test((entry.input.text ?? contentText(entry.message.content, '')).trimStart())) reply = 'needed';
       } else if (reply === 'needed' && isPostEntry(entry)) reply = 'posted';
     }
     if (reply !== 'needed') return;
@@ -829,9 +842,14 @@ export function agentExtension(host: AgentHost): AgentPart {
   };
 
   const resumed = async (): Promise<void> => {
-    if (isRoot() || !session || !conversation) return;
+    if (isRoot()) return;
+    ends++;
+    try { await storedEnd(); } finally { ends--; host.delivered(); }
+  };
+  const storedEnd = async (): Promise<void> => {
+    if (!session || !conversation) return;
     const { running, queued } = await progress();
-    if (running || queued.length) return;
+    if (running) return;
     const live = await session.harness.snapshot(LiveDoc, conversation.id, background);
     // Without its compaction the run goes on, or an abort ended it.
     if (live?.run || live && lostToCompaction(live) !== undefined) return;
@@ -841,11 +859,12 @@ export function agentExtension(host: AgentHost): AgentPart {
       do {
         const page = await conversation.entries({}, 50, cursor, background), answer = page.items.find(entry => entry.kind === ABORTED || AssistantEntry.is(entry));
         if (answer && (answer.kind === ABORTED || answer.model?.some(message => message.role === 'assistant' && message.stopReason === 'aborted'))) { setEnding({ type: 'aborted' }); break; }
-        if (answer) { setEnding({ type: 'answer', entry: answer.id, text: answerText(answer) }); break; }
+        if (answer) { if (!queued.length) setEnding({ type: 'answer', entry: answer.id, text: answerText(answer) }); break; }
         cursor = page.next;
       } while (cursor);
     }
-    await reportIfPending();
+    // A prompt that Stop left in the queue does not start, so the end before it counts.
+    if (!queued.length) await reportIfPending();
   };
 
   // ---- topic lines ----
@@ -885,15 +904,15 @@ export function agentExtension(host: AgentHost): AgentPart {
   };
   // The model can use a name that only a line has. "New topic" is the name of each topic without one, so it counts only in the messages of this run.
   const namedTopic = async (text: string): Promise<string> => {
-    const { topics } = host.self.view, name = nameKey(text), unnamed = name === nameKey(NEW_TOPIC);
-    if (!conversation || !unnamed && resolveTopicRef(topics, text).type !== 'new') return text;
+    const { topics } = host.self.view, name = nameKey(text), marked = name === nameKey(NEW_TOPIC + SPOKEN), unnamed = marked || name === nameKey(NEW_TOPIC);
+    if (!conversation || (marked || !unnamed) && resolveTopicRef(topics, text).type !== 'new') return text;
     const from = unnamed ? (await current().harness.snapshot(LiveDoc, conversation.id, background))?.run?.first ?? 0 : 0;
     const found = [...new Set((await topicLines()).flatMap(({ entry, line }) => {
       const parsed = line === undefined || entry < from ? undefined : parseLine(line);
-      return parsed && nameKey(parsed.name) === name ? [resolveTopic(topics, parsed.topic)] : [];
+      return parsed?.names.some(line => nameKey(line) === name) ? [resolveTopic(topics, parsed.topic)] : [];
     }))];
     if (found.length > 1) throw Error(`Ambiguous topic: ${text}. Give the ID of the topic:\n${found.map(topic => topicLabel(topics, topic)).join('\n')}`);
-    return found[0] ?? text;
+    return found[0] ?? (marked ? NEW_TOPIC : text);
   };
 
   // ---- saved sessions and new agents ----
@@ -1317,16 +1336,17 @@ export function agentExtension(host: AgentHost): AgentPart {
     paneScopeLive: () => paneScopeLive,
     markWork,
     childState: child => { const row = doc.children[child]; return row && { owes: row.owes, report: row.report, work: works.get(child) ?? 0 }; },
-    childTopic,
+    childTopic, owedWork, settling, unanswered,
     receiveReport,
     markEnded: (child, cause) => change(editChild(child, row => { row.ended = cause; })),
   };
 
   return {
     extension: { name: 'koa', tools, hooks: [hook(GenerationTask, {
-      async beforeRequest({ messages }) { return isRoot() ? { messages: await label(messages) } : undefined; },
+      async beforeRequest({ messages }, _api, context) { requested = !context.abortSignal?.aborted; return isRoot() ? { messages: await label(messages) } : undefined; },
       async onRunEnd(end, api, context) {
         if (closed) return;
+        requested = false; ends++;
         try {
           if (isRoot()) { await remind(end); return; }
           const work = host.self.parent?.extension?.childState(ownSessionId)?.work ?? 0;
@@ -1336,6 +1356,7 @@ export function agentExtension(host: AgentHost): AgentPart {
           ending = { value, work };
           await reportIfPending();
         } catch (error) { failed(error); }
+        finally { ends--; host.delivered(); }
       },
     })] },
     sink,

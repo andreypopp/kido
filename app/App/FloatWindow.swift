@@ -8,6 +8,7 @@ struct CellPoint: Equatable {
 }
 
 final class FloatWindow: OwnerWindow {
+    static let radius: CGFloat = 10
     static var margin: CGFloat { ceil(2 * Chrome.floatShadow.blur + abs(Chrome.floatShadow.offset)) }
 
     enum Position: Equatable {
@@ -46,6 +47,11 @@ final class FloatWindow: OwnerWindow {
         becameKey()
     }
 
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        if case .dragging = position, responder !== content { return false }
+        return super.makeFirstResponder(responder)
+    }
+
     @discardableResult
     func present(_ shown: Bool) -> Bool {
         guard content.isHidden == shown else { return false }
@@ -63,11 +69,24 @@ final class FloatWindow: OwnerWindow {
         if !content.isHidden { orderFront(nil) }
     }
 
-    static func reachable(_ frame: CGRect, in visible: CGRect) -> CGRect {
-        var result = frame
-        result.origin.x = min(max(frame.minX, visible.minX + min(60, frame.width) - frame.width), visible.maxX - min(60, frame.width))
-        result.origin.y = min(max(frame.minY, visible.minY + PaneLayout.floatTop - frame.height), visible.maxY - 6 - frame.height)
-        return result
+    private static func handle(_ frame: CGRect) -> CGRect {
+        let toolbar = PaneChrome.restingToolbar(.floating, width: frame.width)
+        let grip = PaneToolbar.gripFrame.offsetBy(dx: toolbar.minX, dy: toolbar.minY).insetBy(dx: -8, dy: -8)
+        let shown = CGRect(x: grip.minX, y: 0, width: grip.width, height: grip.maxY).intersection(CGRect(origin: .zero, size: frame.size))
+        return CGRect(x: frame.minX + shown.minX, y: frame.maxY - shown.maxY, width: shown.width, height: shown.height)
+    }
+
+    static func reachable(_ frame: CGRect, screens: [(frame: CGRect, visible: CGRect)], fallback: CGRect?) -> CGRect {
+        func most(_ rect: CGRect) -> CGRect? {
+            screens.filter { $0.frame.intersects(rect) }.max {
+                let a = rect.intersection($0.frame), b = rect.intersection($1.frame)
+                return a.width * a.height < b.width * b.height
+            }?.visible
+        }
+        let handle = handle(frame)
+        guard let visible = most(handle) ?? most(frame) ?? fallback else { return frame }
+        return frame.offsetBy(dx: min(max(handle.minX, visible.minX), visible.maxX - handle.width) - handle.minX,
+                              dy: min(max(handle.minY, visible.minY), visible.maxY - handle.height) - handle.minY)
     }
 
     func detach() {
@@ -80,11 +99,6 @@ final class FloatWindow: OwnerWindow {
 }
 
 final class FloatContent: NSView {
-    enum Zone: Equatable {
-        case resize(NSCursor.FrameResizePosition)
-        case move
-    }
-
     weak var logical: WindowView?
     var pane: PaneID?
     var chrome = CGRect.zero { didSet { handles.frame = chrome } }
@@ -96,54 +110,34 @@ final class FloatContent: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        addSubview(handles)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override func layout() {
-        super.layout()
-        handles.frame = chrome
-        if subviews.last !== handles { addSubview(handles) }
-    }
+    func show(_ views: [NSView]) { subviews = views + [handles] }
 
-    override func didAddSubview(_ subview: NSView) {
-        super.didAddSubview(subview)
-        if subview !== handles { needsLayout = true }
-    }
-
-    static func zones(_ r: CGRect) -> [(Zone, CGRect)] {
+    static func zones(_ r: CGRect) -> [(NSCursor.FrameResizePosition, CGRect)] {
         func square(_ x: CGFloat, _ y: CGFloat, in inside: CGFloat, out: CGFloat, _ dx: CGFloat, _ dy: CGFloat) -> CGRect {
             CGRect(x: dx > 0 ? x - inside : x - out, y: dy > 0 ? y - inside : y - out, width: inside + out, height: inside + out)
         }
-        let corners: [(Zone, CGRect)] = [
-            (.resize(.bottomRight), square(r.maxX, r.maxY, in: 12, out: 8, 1, 1)),
-            (.resize(.topLeft), square(r.minX, r.minY, in: 6, out: 6, -1, -1)),
-            (.resize(.topRight), square(r.maxX, r.minY, in: 6, out: 6, 1, -1)),
-            (.resize(.bottomLeft), square(r.minX, r.maxY, in: 6, out: 6, -1, 1)),
+        return [
+            (.bottomRight, square(r.maxX, r.maxY, in: 12, out: 8, 1, 1)),
+            (.topLeft, square(r.minX, r.minY, in: 6, out: 6, -1, -1)),
+            (.topRight, square(r.maxX, r.minY, in: 6, out: 6, 1, -1)),
+            (.bottomLeft, square(r.minX, r.maxY, in: 6, out: 6, -1, 1)),
+            (.top, CGRect(x: r.minX, y: r.minY - 4, width: r.width, height: 8)),
+            (.bottom, CGRect(x: r.minX, y: r.maxY - 4, width: r.width, height: 8)),
+            (.left, CGRect(x: r.minX - 4, y: r.minY, width: 8, height: r.height)),
+            (.right, CGRect(x: r.maxX - 4, y: r.minY, width: 8, height: r.height)),
         ]
-        let edges: [(Zone, CGRect)] = [
-            (.resize(.top), CGRect(x: r.minX, y: r.minY - 4, width: r.width, height: 8)),
-            (.resize(.bottom), CGRect(x: r.minX, y: r.maxY - 4, width: r.width, height: 8)),
-            (.resize(.left), CGRect(x: r.minX - 4, y: r.minY, width: 8, height: r.height)),
-            (.resize(.right), CGRect(x: r.maxX - 4, y: r.minY, width: 8, height: r.height)),
-        ]
-        return corners + edges + [(.move, CGRect(x: r.minX, y: r.minY - 6, width: r.width, height: PaneLayout.floatTop + 6))]
     }
 
-    static func zone(at point: NSPoint, in r: CGRect, grid: CGRect, toolbar: CGRect?) -> Zone? {
-        guard !grid.contains(point) else { return nil }
-        let zones = zones(r)
-        if let hit = zones.first(where: { $0.1.contains(point) && $0.0 != .move }) { return hit.0 }
-        if toolbar?.contains(point) == true { return nil }
-        return zones.first { $0.1.contains(point) }?.0
+    static func zone(at point: NSPoint, in r: CGRect, grid: CGRect) -> NSCursor.FrameResizePosition? {
+        grid.contains(point) ? nil : zones(r).first { $0.1.contains(point) }?.0
     }
 
-    private func toolbar() -> CGRect? { pane.flatMap { logical?.floatToolbar($0) } }
-
-    private func zone(_ point: NSPoint) -> Zone? {
-        guard logical != nil else { return nil }
-        return Self.zone(at: point, in: chrome, grid: grid, toolbar: toolbar())
+    private func zone(_ point: NSPoint) -> NSCursor.FrameResizePosition? {
+        logical == nil ? nil : Self.zone(at: point, in: chrome, grid: grid)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -156,20 +150,16 @@ final class FloatContent: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        guard let pane, let zone = zone(convert(event.locationInWindow, from: nil)) else { return }
-        switch zone {
-        case .resize(let edge): logical?.beginEdgeResize(pane, edge, event)
-        case .move: logical?.beginDrag(pane, event)
-        }
+        guard let pane, let edge = zone(convert(event.locationInWindow, from: nil)) else { return }
+        logical?.beginEdgeResize(pane, edge, event)
     }
     override func mouseDragged(with event: NSEvent) { logical?.continueDrag(event) }
     override func mouseUp(with event: NSEvent) { logical?.continueDrag(event) }
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
     override func mouseMoved(with event: NSEvent) {
-        let local = convert(event.locationInWindow, from: nil)
-        handles.show(float: chrome.insetBy(dx: -4, dy: -4).contains(local), band: Self.zones(chrome).contains { $0.0 == .move && $0.1.contains(local) } && toolbar()?.contains(local) != true)
+        handles.show(chrome.insetBy(dx: -4, dy: -4).contains(convert(event.locationInWindow, from: nil)))
     }
-    override func mouseExited(with event: NSEvent) { handles.show(float: false, band: false) }
+    override func mouseExited(with event: NSEvent) { handles.show(false) }
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53, logical?.cancelsDrag == true { logical?.cancelDrag() } else { super.keyDown(with: event) }
     }
@@ -181,9 +171,9 @@ final class FloatContent: NSView {
 }
 
 final class FloatHandles: NSView {
-    static let fade: TimeInterval = 0.12
+    private static let fade: TimeInterval = 0.12
     var foreground = NSColor.clear { didSet { needsLayout = true } }
-    private let pill = CALayer()
+    private let edge = CALayer()
     private let mark = CAShapeLayer()
 
     override var isFlipped: Bool { true }
@@ -192,47 +182,56 @@ final class FloatHandles: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        pill.cornerRadius = 2
-        pill.opacity = 0
+        edge.cornerRadius = FloatWindow.radius
         mark.opacity = 0
         mark.fillColor = nil
         mark.lineWidth = 1
-        layer?.addSublayer(pill)
+        layer?.addSublayer(edge)
         layer?.addSublayer(mark)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsLayout = true
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            pill.backgroundColor = Chrome.floatPill(foreground).cgColor
-            mark.strokeColor = Chrome.floatCornerMark(foreground).cgColor
-        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        pill.frame = CGRect(x: bounds.midX - 18, y: (PaneLayout.floatTop - 4) / 2, width: 36, height: 4)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            edge.borderColor = Chrome.hairline.cgColor
+            mark.strokeColor = Chrome.floatCornerMark(foreground).cgColor
+        }
+        edge.borderWidth = 1 / (window?.backingScaleFactor ?? 2)
+        edge.frame = bounds
         mark.frame = bounds
         let corner = CGPoint(x: bounds.maxX - 3, y: bounds.maxY - 3), path = CGMutablePath()
-        for (gap, length) in [(CGFloat(0), CGFloat(8)), (4, 4)] {
-            path.move(to: CGPoint(x: corner.x - gap, y: corner.y))
-            path.addLine(to: CGPoint(x: corner.x - gap - length, y: corner.y - length))
+        for length in [CGFloat(8), 4] {
+            path.move(to: CGPoint(x: corner.x - length, y: corner.y))
+            path.addLine(to: CGPoint(x: corner.x, y: corner.y - length))
         }
         mark.path = path
         CATransaction.commit()
     }
 
-    func show(float: Bool, band: Bool) {
-        for (layer, on) in [(pill as CALayer, band), (mark, float)] {
-            let target: Float = on ? 1 : 0
-            guard layer.opacity != target else { continue }
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = layer.presentation()?.opacity ?? layer.opacity
-            fade.toValue = target
-            fade.duration = Self.fade
-            layer.opacity = target
-            layer.add(fade, forKey: "fade")
-        }
+    func show(_ on: Bool) {
+        let target: Float = on ? 1 : 0
+        guard mark.opacity != target else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = mark.presentation()?.opacity ?? mark.opacity
+        fade.toValue = target
+        fade.duration = Self.fade
+        mark.opacity = target
+        mark.add(fade, forKey: "fade")
     }
 
-    var visibleMarks: (pill: Bool, mark: Bool) { (pill.opacity > 0, mark.opacity > 0) }
+    #if KIDO_VISUAL
+    var marked: Bool { mark.opacity > 0 }
+    #endif
 }

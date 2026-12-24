@@ -13,3 +13,5 @@ export type Upload = {
   readonly size: number;
   stream(): ReadableStream<Uint8Array>;
 };
+
+export const voicePaths = { context: "/@rpc/@voice/context", request: "/@rpc/@voice/request" };

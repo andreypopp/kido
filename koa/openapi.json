@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "page",
-    "version": "45ff1064496b78ce2a84debef6fee7f52ae5e3cd733d0423ee81c33e3a373755"
+    "version": "679775cce83362ddeda6d1894bef756bf27df85f0e1bd9698c398ed9dfe090cd"
   },
   "paths": {
     "/@rpc/koa-api/attach": {
@@ -2769,6 +2769,70 @@
               "Content-Range": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/@voice/context": {
+      "get": {
+        "parameters": [
+          {
+            "name": "location",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each data event",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/@voice/request": {
+      "post": {
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "location": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "location",
+                  "text"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Each data event",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceUpdate"
                 }
               }
             }
@@ -5575,6 +5639,9 @@
           },
           "topic": {
             "$ref": "#/components/schemas/TopicId"
+          },
+          "spoken": {
+            "const": true
           }
         },
         "required": [
@@ -7360,6 +7427,61 @@
           "type"
         ]
       },
+      "VoiceUpdate": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "say"
+              },
+              "text": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "note"
+              },
+              "text": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "text"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "location"
+              },
+              "location": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "location"
+            ]
+          }
+        ]
+      },
       "WireRow": {
         "oneOf": [
           {
@@ -7400,6 +7522,9 @@
               },
               "sendId": {
                 "type": "string"
+              },
+              "spoken": {
+                "const": true
               },
               "counted": {
                 "type": "boolean"

@@ -28,22 +28,16 @@ work. AGENTS.md holds the rules for every agent.
   install of it breaks nothing. A feature with several units lands
   on such a branch and merges into `main` whole, after the user
   approves its closing demo ("Demos").
-- **Models.** Name a model by its fully qualified name in every
-  `spawn_agent` call without `resume_from`: without `model`, the
-  agent takes the caller's model. A `resume_from`, also with `fork`,
-  and a `message_agent` that revives an ended agent keep the model
-  and thinking level of the saved session; name a model only to
-  change it.
-  - A manager: `claude-bridge/claude-opus-5-6`.
-  - An implementer, a builder, and investigation or reproduction
-    work: `openai-codex/gpt-6.2-sol:low`.
-  - Every reviewer (the four simplify reviewers, the correctness
-    reviewer and the modules reviewer):
-    `openai-codex/gpt-6.3-astra:medium`.
-  - The planner of a unit: `openai-codex/gpt-6.3-astra`.
-  - Design work (a plan in `plans/`, a design in `docs/`):
-    `claude-bridge/claude-fable-5-2`, never Sol. Fable also takes a
-    complex task or review when the user asks for it.
+- **Models.** Every agent runs on
+  `claude-bridge/claude-opus-5-6:medium`: managers, planners,
+  implementers, investigators, reviewers and design work (user
+  decision, to save credits). Another model or a higher thinking level
+  only when the user asks for it. Name the model with its level in
+  every `spawn_agent` call without `resume_from`: without `model`, the
+  agent takes the caller's model and level. A `resume_from`, also with
+  `fork`, and a `message_agent` that revives an ended agent keep those
+  of the saved session, so name the model when you resume an agent
+  that ran on another one.
 - **Size the process to what the change is for,** not to its line
   count. A finding outside the request (a defect seen on the way, a
   reviewer's idea) goes to the user as a follow-up item, not into the
@@ -69,8 +63,7 @@ work. AGENTS.md holds the rules for every agent.
     `scripts/checks.sh`, `ko-test` or the full visual stage; CI runs
     the rest.
   - The MVP track, only when the user asks for it by name: one
-    implementer on `claude-bridge/claude-opus-5-6` writes the code in
-    its own worktree, with no tests, no reviewers and no manager,
+    implementer writes the code in its own worktree, with no tests, no reviewers and no manager,
     runs one smoke test of the real flow and tells the user how to
     try it. An MVP is never merged. The user can promote it to a
     normal unit, which adds the reviews and the tests that it needs.

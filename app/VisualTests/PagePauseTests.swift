@@ -39,7 +39,7 @@ import XCTest
 
     // The window server never composites the page of a window that is not on the screen, so WebKit's own picture of
     // the page lies between the browser and the shield; the wash and the capsule over it are the app's real views.
-    private func state(_ pane: PaneView, _ name: String, by caller: String, dark: Bool, before: () async throws -> Void = {}) async throws {
+    private func state(_ pane: PaneView, _ name: String, by caller: String?, dark: Bool, before: () async throws -> Void = {}) async throws {
         let view = try XCTUnwrap(pane.webviewView)
         let image = try await WebviewCapture.page(view.browser)
         let overlay = NSImageView(frame: view.browser.frame)
@@ -47,7 +47,7 @@ import XCTest
         overlay.imageScaling = .scaleAxesIndependently
         view.addSubview(overlay, positioned: .above, relativeTo: view.browser)
         defer { overlay.removeFromSuperview() }
-        view.visualPause(by: caller)
+        if let caller { view.visualPause(by: caller) }
         try await before()
         let chrome = try XCTUnwrap(view.superview)
         let host = try XCTUnwrap(view.window)
@@ -56,6 +56,7 @@ import XCTest
         root.layoutSubtreeIfNeeded()
         pane.layoutSubtreeIfNeeded()
         root.superview?.layoutSubtreeIfNeeded()
+        root.displayIfNeeded()
         CATransaction.flush()
         let picture = familyImage(of: root, hosts: [])
         let title = name + (dark ? "-dark" : "-light")
@@ -108,7 +109,7 @@ import XCTest
         }
     }
 
-    func testAPausedFloat() async throws {
+    func testAFloat() async throws {
         let pane = try await page(float: true)
         for dark in [false, true] {
             if dark { try await darken() }
@@ -116,6 +117,12 @@ import XCTest
             pane.window?.makeFirstResponder(pane.inputResponder)
             (pane.window as? OwnerWindow)?.testInput(true)
             session.views.forEach { $0.updateFocusTreatment() }
+            try await state(pane, "9-float-rest", by: nil, dark: dark)
+            try await state(pane, "10-float-toolbar", by: nil, dark: dark) {
+                try await self.hover(pane, true)
+                XCTAssertTrue(try XCTUnwrap(pane.window as? FloatWindow).content.handles.marked)
+            }
+            try await hover(pane, false)
             try await state(pane, "5-float", by: "@ko", dark: dark)
             pane.webviewView?.visualRun()
         }

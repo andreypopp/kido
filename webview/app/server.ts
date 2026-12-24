@@ -12,10 +12,12 @@ import { webview, type Remote, type Webview } from "../index.ts";
 import type { Diagnostics } from "./dev-diagnostics.ts";
 import { findOnPath } from "./path.ts";
 import { keepUsed, readCurrent, readCurrentSync, treePath, treeSlot } from "./slot.ts";
-import { RpcError, type Upload } from "./types.ts";
+import { RpcError, voicePaths, type Upload } from "./types.ts";
+import type { Voice } from "./voice.ts";
 
 const MAX_TARGET = 8192;
 const MAX_BODY = 1024 * 1024;
+const eventStream = { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" };
 
 type Entry<T> = { run: (...args: never[]) => T; values: number };
 
@@ -73,7 +75,7 @@ function parameters(list: unknown, url: URL, values: number, signal: AbortSignal
   return list;
 }
 
-export type RpcTree = { admission: RpcAdmission; bindCall(signal: AbortSignal): void; restarting(): boolean; end(): void };
+export type RpcTree = { admission: RpcAdmission; bindCall(signal: AbortSignal): void; restarting(): boolean; end(): void; voices: Set<ServerResponse> };
 
 function routing(modules: Record<string, Module>, build: string, idleMs = 30_000, tree?: RpcTree) {
   const uploads = new Map<string, UploadCall>(), lifetime = new AbortController();
@@ -95,15 +97,15 @@ function routing(modules: Record<string, Module>, build: string, idleMs = 30_000
   };
 }
 
-export function dispatcher(modules: Record<string, Module>, build: string, idleMs?: number): (request: IncomingMessage, response: ServerResponse) => boolean {
-  return routing(modules, build, idleMs).handle;
+export function dispatcher(modules: Record<string, Module>, build: string, idleMs?: number, tree?: RpcTree): (request: IncomingMessage, response: ServerResponse) => boolean {
+  return routing(modules, build, idleMs, tree).handle;
 }
 
 async function dispatch(request: IncomingMessage, response: ServerResponse, target: string, modules: Record<string, Module>, build: string, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, tree?: RpcTree) {
   const url = new URL(target, "http://localhost");
   if (url.pathname === "/@rpc/@dev") {
     if (!development || request.method !== "GET") { response.writeHead(404).end(); return; }
-    response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    response.writeHead(200, eventStream);
     if (url.searchParams.get("b") !== build) { response.end(reload); return; }
     const { streams, diagnostic } = development;
     response.write(diagnosticsFrame(diagnostic));
@@ -126,6 +128,7 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
   }
   const uploadPath = /^\/@rpc\/@upload\/([^/]+)\/([^/]+)$/.exec(url.pathname);
   if (uploadPath) return runUploadRequest(request, response, uploadPath[1]!, uploadPath[2]!, url, build, uploads);
+  if (url.pathname === voicePaths.context || url.pathname === voicePaths.request) return runVoice(request, response, target, url, tree);
   let parts: string[];
   try { parts = url.pathname.slice("/@rpc/".length).split("/").map(decodeURIComponent); }
   catch { response.writeHead(400).end(); return; }
@@ -136,18 +139,22 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
   const stream = exports && Object.hasOwn(exports.streams, name) ? exports.streams[name] : undefined;
   const bytes = exports && Object.hasOwn(exports.bytes, name) ? exports.bytes[name] : undefined;
   if (!call && !stream && !bytes) { response.writeHead(404).end(); return; }
+  const signal = requestSignal(response, tree);
+  if (request.method === "POST" && call) return runCall(request, response, url, call, build, signal, uploads, idleMs, lifetime, tree);
+  if (request.method !== "GET" || (!stream && !bytes)) { response.writeHead(405).end(); return; }
+  if (Buffer.byteLength(target) > MAX_TARGET) { response.writeHead(414).end(); return; }
+  if (bytes) return runBytes(request, response, url, bytes, build, signal);
+  return runStream(response, url, stream!, build, signal);
+}
+
+function requestSignal(response: ServerResponse, tree?: RpcTree): AbortSignal {
   const abort = new AbortController();
   tree?.bindCall(abort.signal);
   response.once("close", () => abort.abort());
-  if (request.method === "POST" && call) return runCall(request, response, url, call, build, abort.signal, uploads, idleMs, lifetime, tree);
-  if (request.method !== "GET" || (!stream && !bytes)) { response.writeHead(405).end(); return; }
-  if (Buffer.byteLength(target) > MAX_TARGET) { response.writeHead(414).end(); return; }
-  if (bytes) return runBytes(request, response, url, bytes, build, abort.signal);
-  return runStream(response, url, stream!, build, abort.signal);
+  return abort.signal;
 }
 
-async function runCall(request: IncomingMessage, response: ServerResponse, url: URL, call: Module["calls"][string], build: string, signal: AbortSignal, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, tree?: RpcTree) {
-  if (!checkBuild(request, response, build)) return;
+async function readBody(request: IncomingMessage, response: ServerResponse): Promise<string | undefined> {
   let body = "";
   let bytes = 0;
   request.setEncoding("utf8");
@@ -156,6 +163,44 @@ async function runCall(request: IncomingMessage, response: ServerResponse, url: 
     if (bytes > MAX_BODY) { response.writeHead(413).end(); return; }
     body += chunk;
   }
+  return body;
+}
+
+async function runVoice(request: IncomingMessage, response: ServerResponse, target: string, url: URL, tree?: RpcTree) {
+  const reads = url.pathname === voicePaths.context;
+  if (!voice) { response.writeHead(404).end(); return; }
+  if (request.method !== (reads ? "GET" : "POST")) { response.writeHead(405).end(); return; }
+  const registered = voice;
+  const signal = requestSignal(response, tree);
+  let open: () => AsyncGenerator<unknown>;
+  if (reads) {
+    if (Buffer.byteLength(target) > MAX_TARGET) { response.writeHead(414).end(); return; }
+    const [location, ...rest] = url.searchParams.getAll("location");
+    if (!location || rest.length) { response.writeHead(400).end(); return; }
+    open = () => registered.context(location, signal);
+  } else {
+    if (request.headers["content-type"]?.split(";", 1)[0]!.trim().toLowerCase() !== "application/json") { response.writeHead(415).end(); return; }
+    const body = await readBody(request, response);
+    if (body === undefined) return;
+    const input = args(body);
+    if (!input || typeof input !== "object" || !("location" in input) || !("text" in input)
+      || typeof input.location !== "string" || !input.location || typeof input.text !== "string" || !input.text.trim()) {
+      response.writeHead(400).end(); return;
+    }
+    const { location, text } = input;
+    if (signal.aborted) return;
+    open = () => registered.request(location, text, signal);
+  }
+  tree?.voices.add(response);
+  response.once("close", () => tree?.voices.delete(response));
+  response.writeHead(200, eventStream);
+  return writeStream(response, signal, open);
+}
+
+async function runCall(request: IncomingMessage, response: ServerResponse, url: URL, call: Module["calls"][string], build: string, signal: AbortSignal, uploads: Map<string, UploadCall>, idleMs: number, lifetime: AbortSignal, tree?: RpcTree) {
+  if (!checkBuild(request, response, build)) return;
+  const body = await readBody(request, response);
+  if (body === undefined) return;
   const input = args(body);
   if (input === undefined) { response.writeHead(400).end(); return; }
   if (signal.aborted) return;
@@ -419,10 +464,14 @@ async function runBytes(request: IncomingMessage, response: ServerResponse, url:
 }
 
 async function runStream(response: ServerResponse, url: URL, { run, values }: Module["streams"][string], build: string, signal: AbortSignal) {
-  response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+  response.writeHead(200, eventStream);
   if (url.searchParams.get("b") !== build) { response.end("event: reload\ndata:\n\n"); return; }
   const list = parameters(args(url.searchParams.get("a") ?? ""), url, values, signal);
   if (!list) { response.end('event: fail\ndata: {"message":"Invalid RPC stream arguments"}\n\n'); return; }
+  return writeStream(response, signal, () => run(...list as never[]));
+}
+
+async function writeStream(response: ServerResponse, signal: AbortSignal, open: () => AsyncGenerator<unknown>) {
   response.flushHeaders();
   const limit = 16 * 1024;
   let body = "", size = 0, scheduled = false;
@@ -432,7 +481,7 @@ async function runStream(response: ServerResponse, url: URL, { run, values }: Mo
     size = 0;
   };
   try {
-    const it = run(...list as never[]);
+    const it = open();
     const stop = () => { void it.return(undefined).catch(() => {}); };
     signal.addEventListener("abort", stop, { once: true });
     try {
@@ -475,6 +524,12 @@ type Watching = { command(mode: RestartMode): string[]; stop(): Promise<void>; r
 type Install = { type: "bundle"; server: string; name: string } | { type: "source"; server: string }
   | { type: "watch"; server: string; watching: Watching } | { type: "placeholder"; build: string; watching: Watching };
 let app: { modules: Record<string, Module>; install: Install; document: URL } | undefined;
+let voice: Voice | undefined;
+
+export function registerVoice(registered: Voice) {
+  if (voice) throw new Error("onVoice is already registered");
+  voice = registered;
+}
 
 export function register(modules: Record<string, Module>, install: Install, document: URL) {
   app = { modules, install, document };
@@ -658,7 +713,11 @@ export async function serve({ target, port, tree, env, cwd }: {
     const view = await webview(server, { target, port, env, cwd });
     if (!view) throw new Error("Webview is not available");
     const close = view.close;
-    view.close = leave => { retire(); return close(leave); };
+    view.close = leave => {
+      retire();
+      for (const response of tree.voices) response.destroy();
+      return close(leave);
+    };
     if (install.type === "source") keepUsed(fileURLToPath(new URL("./", path)));
     if (view.surface?.type === "terminal") {
       view.on("supported", supported => { if (supported && !view.shown) void view.show(); });

@@ -14,8 +14,9 @@ export function storedText(text: string): string {
   return args && (name === 'login' || name === 'logout') ? `/${name} ` : text;
 }
 // After other text a /login is no command, so its key would stay; before other text it would take that text along.
-export function joinTexts(texts: readonly (string | undefined)[]): string {
-  const filled = texts.filter(text => !!text), prompts = filled.filter(text => !/^log(in|out)$/.test(slashCommand(text ?? '')?.[1] ?? ''));
+// A spoken text is no command.
+export function joinTexts(texts: readonly (string | undefined)[], spoken: ReadonlySet<string | undefined> = new Set()): string {
+  const filled = texts.filter(text => !!text), prompts = filled.filter(text => spoken.has(text) || !/^log(in|out)$/.test(slashCommand(text ?? '')?.[1] ?? ''));
   return (prompts.length ? prompts : filled.slice(-1)).join('\n\n');
 }
 

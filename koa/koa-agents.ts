@@ -83,6 +83,9 @@ export type AgentExtension = JobSink & {
   paneScopeLive(): boolean;
   markWork(child: string): Promise<void>;
   childState(child: string): { owes: boolean; report: number | undefined; work: number } | undefined;
+  owedWork(topic: TopicId | undefined): 'subagent' | 'background job' | undefined;
+  settling(): boolean;                                  // from the first request of a run to the end of what its end starts: a reminder, a report
+  unanswered(): 'aborted' | 'error' | undefined;        // how the newest run ended when it gave no answer, also over a restart
   childTopic(child: string): TopicId | undefined;
   receiveReport(child: { session: string; name: string }, text: string, facts: { interim: boolean; entry: number; work: number }): Promise<void>;
   markEnded(child: string, cause: AgentEnd): Promise<void>;
@@ -114,6 +117,7 @@ export type AgentHost = {
   annotate(markdown: string): Promise<unknown[]> | undefined;
   notify(message: string, level?: 'info' | 'warning' | 'error'): void;
   panesChanged(): void;
+  delivered(): void;
   scope(): Scoped[];
   find(id: string): Agent | undefined;
   reach(id: string): Promise<Agent | { error: string }> | undefined;
@@ -149,6 +153,7 @@ export type TreeOptions = {
   pageAsked(): Promise<void> | undefined;               // the first request of the page; undefined: no client shows pages
   beforeStop(agent: Agent): void;
   changed(): void;
+  delivered(): void;                                    // a report, a notice of a job or the end of a run reached its place: the owed work can be another
   shutdown(): void;
   resumed(agent: Agent): void;                          // after each resume, also of a new subagent
   closeRoot(): 'ack' | 'refuse';
@@ -254,7 +259,7 @@ export function createTree(options: TreeOptions): Tree {
   const makeJobs = (agent: Member, shellRun: Parameters<typeof createJobs>[0]['shellRun'], prefix: () => string | undefined, bash: boolean): Jobs => createJobs({
     library, root: !agent.parent, bash, env: facts.env, place: facts.place, runtime: agent.routing.type === 'runtime' ? agent.routing.env.name : undefined,
     startRun: kit.startRun, attachRun: kit.attachRun, runDir: id => runDirOf(agent, id), shellRun, commandPrefix: prefix, warning: error => agent.view.hooks.notify(errorText(error), 'warning'),
-    sink: () => { const { extension, ready } = agent; return extension && { ...extension, submit: async input => { await ready.promise; return extension.submit(input); } }; }, path: job => jobRecord(agent, job), changed: () => records?.changed(),
+    sink: () => { const { extension, ready } = agent; return extension && { ...extension, submit: async input => { await ready.promise; return extension.submit(input); } }; }, path: job => jobRecord(agent, job), changed: () => { records?.changed(); options.delivered(); },
     view: { output: job => options.jobOutput(job), changed: job => options.jobChanged(agent, job) },
   });
   const readiness = () => { const ready = Promise.withResolvers<void>(); ready.promise.catch(() => {}); return ready; };
@@ -271,7 +276,7 @@ export function createTree(options: TreeOptions): Tree {
       get records() { return records; }, get jobs() { return agent.jobs; }, exit: undefined,
       annotate: markdown => agent.session?.annotate(markdown),
       notify: (message, level = 'info') => agent.view.hooks.notify(message, level),
-      panesChanged: () => options.changed(), scope: () => scopeOf(agent), find, reach,
+      panesChanged: () => options.changed(), delivered: () => options.delivered(), scope: () => scopeOf(agent), find, reach,
       spawn: (next, opened) => spawn(agent, next, opened), stop: target => stop(target, 'stopped'),
     };
     const base = {
@@ -466,7 +471,9 @@ export function createTree(options: TreeOptions): Tree {
       const conversation = await conversationOf(session);
       if (!(await readPlace(session, conversation.id)).place) await session.harness.commit(tx => writePlace({ place: here })(tx, conversation.id), background);
       if (agent.parent) await writeEdge(session, conversation, { owner: own.id, parent: agent.parent.id, ...(plan.runtime ? { runtime: plan.runtime } : {}) });
-      const [first] = (await conversation.entries({ order: 'ascending' }, 1, undefined, background)).items;
+      // A fork begins after the entries that it copied.
+      const copied = (await store.storage.conversation(conversation.id, background))?.parent;
+      const [first] = (await conversation.entries({ order: 'ascending', ...(copied && { minEntryId: copied.at }) }, 1, undefined, background)).items;
       agent.started = first && isRecord(first.data) && typeof first.data.at === 'number' ? first.data.at : first?.model?.[0]?.timestamp ?? Date.now();
       agent.session = session;
       await agent.part.attach(session);

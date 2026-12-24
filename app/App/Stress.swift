@@ -452,9 +452,7 @@ typealias AppWindow = StressWindow
         let host = chrome.window ?? window
         let hot = screenPoint(chrome, NSPoint(x: chrome.toolbarFrame.minX + 16, y: chrome.toolbarFrame.midY))
         chrome.mouseMoved(with: event(.mouseMoved, screen: hot, in: host))
-        guard let button = visible(views(chrome), IconButton.self).first(where: {
-            $0.toolTip == "Drag pane" && $0.isEnabled
-        }), let press = button.press else { counts["drag-skipped", default: 0] += 1; return }
+        guard let button = visible(views(chrome), IconButton.self).first(where: { $0.press != nil }), let press = button.press else { counts["drag-skipped", default: 0] += 1; return }
         press(event(.leftMouseDown, screen: screenPoint(button, NSPoint(x: 13, y: 13)), in: host))
         let other = chromes.first { $0 !== chrome }
         var target = other.map {

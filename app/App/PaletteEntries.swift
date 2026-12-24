@@ -149,6 +149,7 @@ struct PaletteEntry {
         case splitRight, splitDown, closePane, forceClosePane, zoom, float, move
         case connectLocal, connectRemote, sidebar, focusSidebar, showCurrentSession, showCurrentLocation, showAllWindows, fullscreen
         case find, copyMode, prompt, resumePage, resetClipboard, themes
+        case voice, muteVoice, silenceVoice, saveVoiceKey, removeVoiceKey
     }
 
     @MainActor static func commands(_ menu: NSMenu, owner: WindowOwner?, responder: NSResponder?, path: [String] = []) -> [PaletteEntry] {
@@ -259,6 +260,11 @@ struct PaletteEntry {
         case #selector(PaneView.resumePage(_:)): (.resumePage, .pane)
         case #selector(AppDelegate.resetClipboardPermissions): (.resetClipboard, .window)
         case #selector(AppDelegate.showThemes): (.themes, .always)
+        case #selector(VoiceController.toggle): (.voice, .always)
+        case #selector(VoiceController.mute): (.muteVoice, .always)
+        case #selector(VoiceController.silence): (.silenceVoice, .always)
+        case #selector(VoiceController.saveKey): (.saveVoiceKey, .always)
+        case #selector(VoiceController.removeKey): (.removeVoiceKey, .always)
         default: nil
         }
     }

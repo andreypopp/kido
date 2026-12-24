@@ -108,7 +108,7 @@ push and PR: one `make verify` with the default stages, under
 the installed layout check (`make install PREFIX=$HOME/ko-install`,
 `ko version` from it, and the `ko` shim executable under its
 `share/ko/bin`), and koa's own install (`make -C koa install
-PREFIX=$HOME/koa-install`, then its `koa --help --pi /nonexistent`),
+PREFIX=$HOME/koa-install`, then its `koa-durable --help`),
 and kodiff's (`make -C kodiff install PREFIX=$HOME/kodiff-install`,
 then its `kodiff --help`). Its `app` job builds Kido.app and runs the app's
 `make test GUEST=0` and `make ko-test GUEST=0` on the runner (design-app.md, "Testing"), not `make

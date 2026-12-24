@@ -155,13 +155,13 @@ enum Chrome {
     }
     static var disabledIconAlpha: CGFloat { 0.35 }
     static var pickerRing: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.55) }
+    static func quietMeter(_ ink: NSColor) -> NSColor { ink.withAlphaComponent(ink.alphaComponent * 0.45) }
     static var codeFill: NSColor { NSColor.labelColor.withAlphaComponent(NSColor.labelColor.alphaComponent * 0.08) }
     static func capsuleSurface(dark: Bool) -> (fillMix: Double, edgeAlpha: CGFloat) { (0.08, dark ? 0.14 : 0.16) }
     static func cardSurface(dark: Bool) -> (fillMix: Double, edgeAlpha: CGFloat) { (0.07, 0.14) }
     static func capsuleEdge(_ foreground: NSColor, alpha: CGFloat) -> NSColor { foreground.withAlphaComponent(alpha) }
     static func bannerVeil(_ background: NSColor) -> NSColor { background.withAlphaComponent(0.85) }
     static func floatingOverlay(_ background: NSColor) -> NSColor { background.withAlphaComponent(0.45) }
-    static func floatPill(_ foreground: NSColor) -> NSColor { foreground.withAlphaComponent(0.25) }
     static func floatCornerMark(_ foreground: NSColor) -> NSColor { foreground.withAlphaComponent(0.30) }
     static func matchHighlight(_ foreground: NSColor) -> NSColor { foreground.withAlphaComponent(0.14) }
     // A runtime's colour: the configured one as given, else the hue of its name at the saturation and

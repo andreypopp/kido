@@ -7,7 +7,7 @@ VM_BIN = vm/.build/out/Products/Release/kido-vm
 GUEST ?= 1
 GUEST_EXEC = $(if $(filter 1,$(GUEST)),$(VM_BIN) exec --dir $(CURDIR) --) env KO_CHECKOUT=$(KO_ABS) $(foreach v,$(filter TEST_RUNNER_%,$(.VARIABLES)),'$(v)=$(subst ','"'"',$($(v)))') scripts/guest-test.sh
 GUEST_VM = $(if $(filter 1,$(GUEST)),vm)
-PACKAGES = KoModel KoClientKit KidoPairing PaneGeometry SidebarFeed PromptMarkdown
+PACKAGES = KoModel KoClientKit KidoPairing PaneGeometry SidebarFeed PromptMarkdown VoiceLive
 TIME_BUILD = t1=$$(date +%s); fmt build $$((t1 - t0))
 TIME_START = fmt() { echo "$@: $$1 $$(($$2 / 60))m$$(($$2 % 60))s" >&2; }; t0=$$(date +%s)
 TIME_END = while IFS= read -r line; do if test "$$line" = guest-test-start; then fmt 'vm wait' $$(($$(date +%s) - t1)); else printf '%s\n' "$$line"; fi; done; fmt total $$(($$(date +%s) - t0))
@@ -110,6 +110,7 @@ ko-test: DERIVED = build/xcode.noindex/derived-$@
 ko-test: project $(GUEST_VM)
 	$(MAKE) -C $(KO_ABS) cargo ARGS='build -p ko_e2e --bin ko-fake'
 	$(MAKE) -C $(KO_ABS)/kodiff build
+	$(MAKE) -C $(KO_ABS)/koa build
 	mkdir -p build/bundle/ko-tests/home build/bundle/ko-tests/state
 	@set -eo pipefail; $(TIME_START); \
 	server=/tmp/ko-test-$$(uuidgen); \
@@ -152,6 +153,7 @@ demo demo-debug demo-build: APP = $(DERIVED)/Build/Products/$(CONFIG)/KidoDev.ap
 demo demo-debug demo-build: XCODE_SETTINGS += PRODUCT_BUNDLE_IDENTIFIER=com.andreypopp.kido.dev KIDO_PRODUCT_NAME=KidoDev INFOPLIST_KEY_CFBundleDisplayName=KidoDev CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
 demo demo-debug demo-build: all
 demo demo-debug:
+	$(MAKE) -C ../koa deps
 	$(DEMO) scripts/demo.sh $(APP)/Contents/MacOS/KidoDev
 
 demo-stop:
