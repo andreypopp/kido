@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Else the tar of macOS adds a ._ file for each file with extended attributes.
+export COPYFILE_DISABLE=1
 dry=false
 ci=true
 product=
@@ -140,6 +142,7 @@ before=tuple(map(int,previous.split('.')))
 after=tuple(map(int,version.split('.')))
 if after<=before: sys.exit('VERSION must increase')
 if product=='kodiff': sys.exit(0)
+if product=='koa' and after<(0,8,0): sys.exit('VERSION must be 0.8.0 or later: a pane of koa 0.7 cannot take this koa with /reload')
 removed=names('old')-names('new')
 if removed:
     print('Removed commands/tools: '+', '.join(sorted(removed)))
@@ -197,12 +200,14 @@ else
   rm -rf "build/$product"
   make -C "$product" build
   archive="$work/$product-$version.tar.gz"
-  tar -czf "$archive" -C "build/$product" bin share
+  trees=(bin share)
+  if [[ $product == koa ]]; then trees+=(node_modules); fi
+  tar -czf "$archive" -C "build/$product" "${trees[@]}"
   digest=$(shasum -a 256 "$archive" | awk '{print $1}')
   action git tag -a "$product/$version" "$sha" -m "$product $version"
   action git push origin "$product/$version"
   notes="Install with brew install andreypopp/tap/$product."
-  if [[ $product == koa ]]; then notes+=' Update with brew upgrade koa, then /reload in each koa pane.'; fi
+  if [[ $product == koa ]]; then notes+=' Update with brew upgrade koa, then /reload in each koa pane. From a koa before 0.8, first type /quit in each koa pane, and read "Move from the old koa" in docs/dev-koa.md.'; fi
   action gh release create "$product/$version" "$archive" --repo andreypopp/kido --title "$product $version" --notes "$notes"
   if [[ $product == kodiff ]]; then
     formula_text=$(cat <<RUBY
@@ -233,10 +238,9 @@ class Koa < Formula
   sha256 "$digest"
   version "$version"
   depends_on "node"
-  depends_on "andreypopp/tap/pi-coding-agent"
 
   def install
-    prefix.install "bin", "share"
+    prefix.install "bin", "share", "node_modules"
   end
 
   def caveats
@@ -246,7 +250,7 @@ class Koa < Formula
   end
 
   test do
-    system bin/"koa", "--help", "--pi", "/nonexistent"
+    system bin/"koa", "--help"
   end
 end
 RUBY

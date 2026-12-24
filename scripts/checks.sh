@@ -86,7 +86,7 @@ koa/testdata/replay.ts koa/testdata/scenario.ts koa/testdata/scenario-parts.ts k
 webview/theme.css|build lint ts koa-visual kodiff-page kodiff-visual
 webview/ui/*|build lint ts koa-visual kodiff-page kodiff-visual
 webview/app/*|build lint ts kodiff-page
-koa/* webview/* .pi/* koa/scripts/* scripts/test-pi.sh|build lint ts
+koa/* webview/* .koa/* .pi/* koa/scripts/* scripts/test-pi.sh|build lint ts
 app/VisualTests/__Snapshots__/*/*|snapshot
 app/VisualTests/*.swift|swift
 app/VisualTests/*|visual

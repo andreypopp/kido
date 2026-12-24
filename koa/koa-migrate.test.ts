@@ -64,7 +64,7 @@ test('the dry run writes nothing, --apply makes the directories of koa, and a se
   assert.deepEqual(await treeOf(f.home), before);
   const applied = await f.migrate('--apply');
   assert.equal(applied.code, 0, applied.output);
-  assert.match(applied.output, /\nSign in with \/login in koa-durable\.\n$/);
+  assert.match(applied.output, /\nSign in with \/login in koa\.\n$/);
   assert.deepEqual(steps(dry.output), steps(applied.output));
   assert.deepEqual(await treeOf(f.koa.config), {
     'AGENTS.md': '644 agents', 'claude-bridge': '755', 'claude-bridge/sessions': '755', 'claude-bridge/sessions/1': '644 bridge session', 'claude-bridge.json': '644 bridge',

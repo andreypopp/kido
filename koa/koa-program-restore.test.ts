@@ -63,8 +63,7 @@ syncBuiltinESMExports();\n`);
   });
   replies.push({ tools: [{ name: 'bash', args: { command: command(bash) } }, { name: 'async_bash', args: { command: command(job), name: 'env', topic: 'aaaaaaaa' } }] }, { text: 'done' });
   await app.call('prompt', { topic: 'aaaaaaaa', text: 'check', mode: 'prompt', attachments: [] });
-  await pollUntil(async () => await readFile(job, 'utf8').catch(() => '') === 'absent\n', 10000, 'job environment');
-  assert.equal(await readFile(bash, 'utf8'), 'absent\n');
+  for (const file of [bash, job]) await pollUntil(async () => await readFile(file, 'utf8').catch(() => '') === 'absent\n', 10000, file);
   await app.call('prompt', { topic: 'aaaaaaaa', text: '!' + command(user), mode: 'prompt', attachments: [] });
   await pollUntil(async () => await readFile(user, 'utf8').catch(() => '') === 'absent\n', 5000, 'user command environment');
   await realFixture(t, { page: true, env, replies: [] });
@@ -231,6 +230,19 @@ for (const [name, own] of [['the file of its session', true], ['another file', f
   } });
   const now = app.records().findLast(ofType('state'));
   assert.deepEqual([now?.sessionFile, now?.cwd], [saved.file, own ? app.cwd : saved.other]);
+});
+
+for (const start of ['the address of the page', '--session FILE']) test(`a session of an older koa in ${start} names the command that brings it over, and does not change`, async t => {
+  const page = start === 'the address of the page', text = `${JSON.stringify({ type: 'session', version: 3, id: 'old', timestamp: '2026-01-01T00:00:00.000Z', cwd: '/' })}\n`;
+  let old = '';
+  const app = await realFixture(t, { page: true, start: false, replies: [], surfacePath: () => page ? '/?' + new URLSearchParams({ session: old }) : '/', setup: async ({ dir }) => {
+    await mkdir(join(dir, 'pi'));
+    await writeFile(old = join(dir, 'pi/old.jsonl'), text);
+    return page ? [] : [`--session=${old}`];
+  } });
+  const { life } = await app.until(ofType('state', record => record.life.type === 'failed'));
+  assert.equal(life.type === 'failed' && life.message, `${old} is a session of an older koa or of pi. To bring it over: koa --import ${old}`);
+  assert.deepEqual([await readFile(old, 'utf8'), await readdir(join(old, '..'))], [text, ['old.jsonl']]);
 });
 
 test('--import starts from a copy of a pi session and does not change the source', async t => {

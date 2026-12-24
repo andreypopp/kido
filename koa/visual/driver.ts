@@ -484,7 +484,7 @@ if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuck
     const marked = "document.querySelector('#items .ko-transcript-marked')?.dataset.key";
     held = (await order()).widget; next = await last();
     await prompt.press('Escape'); await web.keyboard.press('ArrowDown'); await web.keyboard.press('ArrowDown');
-    await context.until(web, `!!${marked}`);
+    await frames(); await context.until(web, `!!${marked}`);
     const markedKey = await js<string>(web, marked);
     await bump(next); await holds(held, 'The mark holds before the pane loses the focus');
     await leavePane(); await comes(next); await frames();
@@ -813,6 +813,8 @@ if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuck
     const size = async (width: number) => {
       await web.setViewportSize({ width, height: 800 });
       await context.until(web, `document.querySelector('#topics').dataset.form==='${width < 960 ? 'narrow' : 'wide'}'`);
+      // Rows reflow before the page moves them, and `ready` does not wait for a frame.
+      await context.until(web, "[...document.querySelectorAll('#items>.row')].every((row,at,rows)=>!at||row.getBoundingClientRect().top>=rows[at-1].getBoundingClientRect().bottom-1)");
       await ready(web);
     };
     const box = () => web.evaluate(() => {
@@ -1473,7 +1475,7 @@ if (context.fixture === 'ChildWidget') {
     check();return true;
   })()`);
   await select('@planner');
-  await context.until(web, "widgetStreams.length===2&&widgetStreams[0].view===null&&widgetStreams[0].states>0&&widgetStreams[1].view==='planner'&&widgetStreams[1].states===1&&document.querySelector('#scroll').inert"); await ready(web);
+  await context.until(web, "widgetStreams.length===2&&widgetStreams[0].view===null&&widgetStreams[0].states>0&&widgetStreams[1].view==='planner'&&widgetStreams[1].states===1&&document.querySelector('#items').inert"); await ready(web);
   equal(await js(web, "!!document.querySelector('#topics .ko-topic-current')&&!document.body.classList.contains('viewing')"), true, 'The child state cannot change the visible widget before its reset');
   await advanceReplay(web); await selected('@planner');
   equal(await web.getByRole('link', { name: 'Inbox', exact: true }).count(), 0, 'Child views have no Inbox link');
@@ -2641,7 +2643,7 @@ const followHelpers = `        const fixtureTopic=${fixtureTopicJSON},isRecord=$
         });
         const moveTo=value=>{window.koaFollowEnabled=false;s.dispatchEvent(new WheelEvent('wheel',{deltaY:value<s.scrollTop?-1:1,bubbles:true}));s.scrollTop=value;s.dispatchEvent(new Event('scroll'))};
         const root={id:'s1',name:'ko',type:'agent'};
-        const view=(node,path,extra={})=>({type:'state',view:{id:node.id,path,type:node.type==='agent'?(path.length===1?'root':'subagent'):node.type},...(node.type==='agent'&&path.length===1?{topics:[],merged:[]}:{}),agents:[],bash:[],compaction:'idle',life:{type:'ready'},aborted:false,name:'t',levels:[],cwd:'/w',home:'/h',statuses:{},queue:{steering:[],followUp:[]},dialogs:[],sessionId:'s1',...extra});
+        const view=(node,path,extra={})=>({type:'state',view:{id:node.id,path,type:node.type==='agent'?(path.length===1?'root':'subagent'):node.type},...(node.type==='agent'&&path.length===1?{topics:[],merged:[]}:{}),agents:[],bash:[],compaction:'idle',life:{type:'ready'},aborted:false,name:'t',levels:[],cwd:'/w',home:'/h',statuses:{},queue:{steering:[],followUp:[]},dialogs:[],sessionId:node.type==='agent'&&path.length>1?node.id:'s1',...extra});
         `;
 function pushFollow(web: Page, body: string) {
   return webviewJS(web, '(()=>{' + followHelpers + body + ';return true})()');
@@ -4000,13 +4002,13 @@ async function testKoaWebviewViewSwitchAtomic() {
           window.atomicFrames=[];window.atomicSampling=true;
           window.atomicSample=()=>{const root=document;const s=root.querySelector('#scroll'),dock=root.querySelector('#dock'),bar=root.querySelector('#path');const row=[...root.querySelectorAll('#items>[data-seq]')].find(row=>{const r=row.getBoundingClientRect();return r.bottom>0&&r.top<dock.getBoundingClientRect().top});return {scope:root.querySelector('[data-session-id]')?.getAttribute('data-session-id')??document.body.dataset.sessionId,row:row?.getAttribute('data-seq'),top:row?.getBoundingClientRect().top,bar:[bar.hidden,bar.getBoundingClientRect().height],dock:[dock.getBoundingClientRect().top,dock.getBoundingClientRect().height],text:row?.textContent}};
           window.atomicBefore=atomicSample();function frame(){atomicFrames.push(atomicSample());if(atomicSampling)requestAnimationFrame(frame)}requestAnimationFrame(frame);document.querySelector('#items a[data-view="00000000-0000-7000-8000-0000000000a1"]').click();return true})()`)
-        await webviewUntil(web, "document.querySelector('#scroll').inert")
+        await webviewUntil(web, "document.querySelector('#items').inert")
         await webviewJS(web, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
         const held = await webviewJS(web, "atomicFrames.every(frame=>JSON.stringify(frame)===JSON.stringify(atomicBefore))")
         if (!held) context.log('ViewSwitchAtomic held', await webviewJS(web, "JSON.stringify({before:atomicBefore,frames:atomicFrames.slice(0,3)})"))
         await webviewJS(web, "fetch('/replay/release',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'atomic-history'})}).then(r=>r.status)")
         equal(held, true, 'The held history keeps the complete old presentation')
-        await webviewJS(web, `new Promise((resolve,reject)=>{const end=performance.now()+5000;function sample(){if(!document.querySelector('#scroll').inert&&!document.querySelector('#path').hidden)resolve();else if(performance.now()>end)reject(Error('Switch commit deadline'));else requestAnimationFrame(sample)}sample()})`)
+        await webviewJS(web, `new Promise((resolve,reject)=>{const end=performance.now()+5000;function sample(){if(!document.querySelector('#items').inert&&!document.querySelector('#path').hidden)resolve();else if(performance.now()>end)reject(Error('Switch commit deadline'));else requestAnimationFrame(sample)}sample()})`)
         await webviewJS(web, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{atomicSampling=false;resolve()})))")
         const result = await webviewJS(web, `(()=>{const changed=atomicFrames.filter(frame=>frame.scope!==atomicBefore.scope);let changes=0,previous=atomicBefore.scope;for(const frame of atomicFrames){if(frame.scope!==previous)changes++;previous=frame.scope}return changes===1&&changed.length>0&&changed.every(frame=>frame.row===atomicAnchor.row&&Math.abs(frame.top-atomicAnchor.top)<=1)})()`)
         equal(result, true, 'Exactly one nonempty presentation change keeps the saved reader offset '+JSON.stringify(await webviewJS(web, '({anchor:atomicAnchor,before:atomicBefore,frames:atomicFrames.filter(frame=>frame.scope!==atomicBefore.scope)})')))
@@ -4760,7 +4762,7 @@ echo release
                 await capture(prefix + "empty")
                 await web.keyboard.press('Escape')
                 await webviewJS(web, `(()=>{void koaCall('sessionsSwitch',{sessionId:document.body.dataset.sessionId,path:${JSON.stringify(home + "/sessions/2026-11-10T09-00-00-000Z_00000000-0000-7000-8000-000000000002.jsonl")}});return true})()`)
-                await webviewUntil(web, "document.querySelector('#scroll').inert")
+                await webviewUntil(web, "document.querySelector('#items').inert")
                 equal(await webviewJS(web, "document.body.dataset.sessionId==='00000000-0000-7000-8000-000000000001'&&document.querySelector('#items').textContent.includes('Verify the sidebar unit')&&!document.querySelector('#items').textContent.includes('Agent cards render Markdown')"), true, 'A held session switch keeps the old session visible and uncommitted')
                 await release("session-switch")
                 await webviewUntil(web, `${koaIdle}&&document.body.dataset.sessionId==='00000000-0000-7000-8000-000000000002'&&document.querySelector('#items [data-key=r2] .transcript-run')`);

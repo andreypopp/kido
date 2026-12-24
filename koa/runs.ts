@@ -158,9 +158,10 @@ export function summarize(item: (seq: number) => WireItem | undefined, sources: 
     const row = item(source.seq);
     if (row?.kind === 'assistant' && row.blocks[source.index]?.started !== undefined) timed.add(source.seq);
   }
-  for (const source of sources) {
+  const work = sources.filter(source => !isInfoLine(item(source.seq)));
+  for (const source of work.length ? work : sources) {
     const row = item(source.seq);
-    if (!row || isInfoLine(row)) continue;
+    if (!row) continue;
     if (row.kind === 'work') {
       if (source.kind === 'item' && 'error' in row && row.error) {
         summary = combine(summary, { span: { start: row.at, end: row.at }, failed: true, aborted: false });

@@ -14,7 +14,7 @@ An extension is one TypeScript file. koa finds it by its place:
   for their subagents wherever they start. Only when the user trusts the
   project.
 - A package: `"koa": { "extensions": ["./dist/index.js"] }` in its
-  `package.json`, installed with `koa-durable install SOURCE`. It must be
+  `package.json`, installed with `koa install SOURCE`. It must be
   JavaScript, because Node loads no TypeScript below `node_modules`.
 
 An extension for pi has another form, and koa does not load it.

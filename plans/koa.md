@@ -11,11 +11,7 @@ own unit and decision before implementation.
    commands. Each addition to that set is a product decision.
 3. **View hierarchy keys.** The view bar, links and sidebar actions
    select views. Keyboard navigation of the hierarchy needs a design.
-4. **Queue take-back.** `clearPrompts` (`koa/koa-agents.ts`) clears
-   pi's queue and restores the entries that were not taken, through
-   pi's private queue fields. Replace it only when the selected pi API
-   preserves custom messages during user queue take-back.
-5. **Runtime file completion.** Consider querying files in the runtime
+4. **Runtime file completion.** Consider querying files in the runtime
    instead of on the host. This needs a latency and cancellation design;
    it is not scheduled.
 

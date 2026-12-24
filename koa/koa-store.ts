@@ -14,6 +14,7 @@ import { openNodeSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlit
 import { BASH, CUSTOM, object, sessionEntry, USER, type BashExecution } from './extension/entries.ts';
 import type { Input, ListSessions, OpenStore, Problem, Session, SessionRow } from './koa-contract.ts';
 import { diskError, hasSession, indexDatabase, readSession } from './koa-index.ts';
+import { programName, shellCommand } from './koa-sdk.ts';
 import { errorText, isRecord } from './text.ts';
 
 // pi's bashExecutionToText, which pi does not export.
@@ -79,7 +80,7 @@ async function piError(error: unknown, file: string): Promise<Error | undefined>
   try {
     await using source = await open(file);
     const { buffer, bytesRead } = await source.read(Buffer.alloc(64 << 10)), [line = ''] = buffer.toString('utf8', 0, bytesRead).split('\n', 1);
-    if (object(JSON.parse(line))?.type === 'session') return Error('This is a session of pi. Use --import FILE.');
+    if (object(JSON.parse(line))?.type === 'session') return Error(`${file} is a session of an older koa or of pi. To bring it over: ${shellCommand(programName, '--import', file)}`);
   } catch {}
 }
 
@@ -109,7 +110,10 @@ export async function storedPlace(file: string): Promise<StoredPlace> {
       const { id, cwd, imported } = (database = openRead(file)).prepare("SELECT id, cwd, (SELECT record ->> '$.data.value.session' FROM entries WHERE id = imported) AS imported FROM koa_session").get() ?? {};
       if (typeof id !== 'string' || typeof cwd !== 'string') throw Error(`The file ${file} is not a koa session`);
       return { id, cwd, imported: typeof imported === 'string' ? imported : undefined };
-    } catch (error) { if (!left) throw error; } finally { database?.close(); }
+    } catch (error) {
+      const pi = await piError(error, file);
+      if (pi || !left) throw pi ?? error;
+    } finally { database?.close(); }
     await scheduler.wait(100);
   }
 }
@@ -171,7 +175,7 @@ const openFile: OpenStore = async (file, create) => {
       ledger: async () => (await index.custom('ledger')).map(sessionEntry),
     };
   } catch (error) {
-    const pi = await piError(error, real), shown = pi ?? diskError(error, file);
+    const pi = await piError(error, file), shown = pi ?? diskError(error, file);
     await inner?.close().catch(() => {});
     await Promise.allSettled(made.map(path => rm(path, { force: true })));
     unlock();

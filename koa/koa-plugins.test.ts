@@ -51,7 +51,7 @@ test('each source that names the memory gives one line, no problem and no code',
     ...memory('extensions/om'), ...memory('own/.pi/pack', koa), 'own/.pi/settings.json': { packages: ['./pack'] },
   };
   const packages = ['./path', { source: "./it's" }, { source: './off', extensions: [] }, { source: 'npm:pi-observational-memory@3.0.0' }, 'git:github.com/a/pi-observational-memory@durable', 'https://github.com/b/pi-observational-memory.git'];
-  const line = (source: string, quoted = source) => `The memory is a part of koa, so koa does not load ${source} of your settings. To remove it: koa-durable remove ${quoted}`;
+  const line = (source: string, quoted = source) => `The memory is a part of koa, so koa does not load ${source} of your settings. To remove it: koa remove ${quoted}`;
   const loaded = async (more: object, offline: boolean) => {
     const dir = written({ ...files, 'settings.json': { packages, ...more } });
     if (!offline) delete process.env.PI_OFFLINE;
@@ -79,12 +79,12 @@ test('packages: koa skips what is not installed and installs nothing', async () 
   const plugins = await load(dir).finally(() => { process.env.PI_OFFLINE = '1'; });
   assert.deepEqual(messages(plugins).sort(), [
     'The package ./moved that the settings name is not installed. koa does not load it.',
-    `The package npm:absent-package that the settings name is not installed. koa does not load it. To install it: koa-durable install npm:absent-package`,
-    `The version of npm:pinned@2.0.0 that the settings name is not installed. koa does not load it. To install it: koa-durable install npm:pinned@2.0.0`,
+    `The package npm:absent-package that the settings name is not installed. koa does not load it. To install it: koa install npm:absent-package`,
+    `The version of npm:pinned@2.0.0 that the settings name is not installed. koa does not load it. To install it: koa install npm:pinned@2.0.0`,
   ]);
   const offline = messages(await load(dir));
   assert.equal(offline.filter(message => message.startsWith('The package')).length, 2);
-  assert.ok(offline.includes(`The settings name npm:pinned@2.0.0, but version 1.0.0 is installed. koa loads that version, because PI_OFFLINE is set. To install it: koa-durable install npm:pinned@2.0.0`));
+  assert.ok(offline.includes(`The settings name npm:pinned@2.0.0, but version 1.0.0 is installed. koa loads that version, because PI_OFFLINE is set. To install it: koa install npm:pinned@2.0.0`));
   assert.deepEqual(readdirSync(join(dir, 'npm/node_modules')), installed);
   assert.equal(existsSync(join(dir, 'npm/package.json')), false);
 });

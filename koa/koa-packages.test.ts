@@ -148,7 +148,7 @@ test('the built program runs the commands in the terminal, in and outside a pane
   for (const args of [['install'], ['install', '-l', 'x'], ['install', 'a', 'b'], ['remove'], ['update', '--all'], ['update', 'a', 'b'], ['list', 'x']]) {
     await assert.rejects(program(args), { code: 124, stdout: '', stderr: `Usage: ${packageCommands[args[0]!]!.usage}\n` });
   }
-  await assert.rejects(program(['remove', './none']), { code: 1, stderr: /^koa-durable: The settings name no package \.\/none/ });
+  await assert.rejects(program(['remove', './none']), { code: 1, stderr: /^koa: The settings name no package \.\/none/ });
   await writeFile(file, 'SECRET');
   await assert.rejects(program(['list']), { code: 1, stdout: '', stderr: `${programName}: ${file} is not a file of settings, and koa did not write it.\n` });
 });

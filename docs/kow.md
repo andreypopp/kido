@@ -203,26 +203,27 @@ Provisioning gives `me` what a Koa pane needs, and no credentials:
   `~/.local/share/ko-tools`, with `pi` and `claude` in `~/.local/bin`.
   npm checks every package against the lockfile's hash; Claude Code's
   native binary is one of those packages. A changed lockfile installs
-  again on the next run. The pi version is the one that kow's pinned
-  koa release needs. koa refuses to start on a pi that is older than
-  the one it was built against (`checkPiVersion` in
-  `koa/koa-sdk.ts`), and provisioning does not read what the
-  installed koa needs. So a koa from `--checkout` or `--koa` that
-  needs a newer pi does not start in a pane until you install that
-  pi by hand (`npm install` in `~/.local/share/ko-tools`); a later
-  provisioning run replaces it only when the payload's lockfile
-  changed.
+  again on the next run. koa needs neither to run: it ships its own
+  copy of pi's packages and checks no installed pi. `claude` gives the
+  login that pi-claude-bridge uses, and both are agents of their own
+  for a pane. A koa release before 0.8, which kow's pin or `--koa` can
+  still name, runs on this pi and refuses one that is older than it
+  needs.
 - Debian's `fd-find`, linked as `fd` in `~/.local/bin` (Debian names
   it `fdfind`), for Koa's @-file completion and pi's find tool.
 - `~/.pi/agent/settings.json` from the payload's
   `files/pi-settings.json`, only when the file does not exist: later
   runs never touch it. It names the pi packages, each pinned to a
-  commit or a version; pi installs them on its first start.
+  commit or a version; pi installs them on its first start. koa does
+  not read this file: its settings are in `~/.config/koa`
+  (design-koa.md, "The directories"), and provisioning writes none.
 
 Log in once on the server, in a login shell (`kow NAME ssh`; a
 command given to ssh runs without `~/.local/bin` on PATH): run
-`claude` once for Claude Code's login, which pi-claude-bridge uses,
-and `pi`, then `/login` for each provider that you use.
+`claude` once for Claude Code's login, which pi-claude-bridge uses.
+For koa, run `koa install npm:pi-claude-bridge`, then start a koa pane
+and use `/login` for each other provider. For pi, run `pi`, then its
+`/login`: pi and koa share no login.
 
 ## Devices
 

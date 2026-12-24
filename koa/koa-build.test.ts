@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { access, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -12,6 +14,7 @@ import { appPlugin } from '../webview/app/build.ts';
 import { share } from './koa-build-fixture.ts';
 import { packageCommands } from './koa-packages.ts';
 import { programName } from './koa-sdk.ts';
+import { lockFile } from './koa-store.ts';
 import pkg from './package.json' with { type: 'json' };
 import { install } from './scripts/install.ts';
 
@@ -62,6 +65,10 @@ test('an install keeps the files of a running host and removes unused builds lat
   await mkdir(join(prefix, 'bin'));
   await writeFile(join(prefix, 'bin/other'), '');
   await installed('a', '');
+  const tree = async () => (await readdir(prefix, { recursive: true })).sort(), before = await tree(), held = lockFile(builds);
+  assert.ok(held);
+  try { await assert.rejects(installed('refused', ''), /Another install of koa into .* runs\. Install again when it ends\./); } finally { held.close(); }
+  assert.deepEqual(await tree(), before);
   const program = join(prefix, 'share', programName, 'server.js');
   const child = spawn(process.execPath, [program], { stdio: ['pipe', 'pipe', 'inherit'] });
   const closed = once(child, 'close'), lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -84,6 +91,25 @@ test('an install keeps the files of a running host and removes unused builds lat
   await mkdir(join(prefix, 'share', programName));
   assert.throws(() => install(join(dir, 'd'), prefix, () => ''), /is not a link/);
 });
+test('an install that fails gives the directory of an old koa back', async t => {
+  const dir = await realpath(await mkdtemp('/tmp/koa-install-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const from = join(dir, 'out'), tree = join(from, 'share', programName), prefix = join(dir, 'prefix'), link = join(prefix, 'share', programName), launcher = join(prefix, 'bin', programName);
+  for (const path of [tree, join(from, 'bin'), join(from, 'node_modules'), link, join(prefix, 'bin')]) await mkdir(path, { recursive: true });
+  await writeFile(join(from, 'bin', programName), 'new');
+  await writeFile(join(tree, 'build.json'), '{ "build": "a", "files": "f" }');
+  await writeFile(join(link, 'server.js'), 'old server');
+  await writeFile(launcher, 'old launcher');
+  const { renameSync } = fs;
+  const { mock } = t.mock.method(fs, 'renameSync', (source: string, target: string) => {
+    if (target === link && source.endsWith('.new')) throw Error('no rename');
+    renameSync(source, target);
+  });
+  syncBuiltinESMExports();
+  try { assert.throws(() => install(from, prefix, () => ''), /no rename/); } finally { mock.restore(); syncBuiltinESMExports(); }
+  assert.deepEqual([await readFile(join(link, 'server.js'), 'utf8'), await readFile(launcher, 'utf8')], ['old server', 'old launcher']);
+  assert.deepEqual((await readdir(join(prefix, 'share'))).sort(), [programName, `${programName}-builds`, `${programName}-builds.lock`]);
+});
 test('each file of pi that koa loads by its path is a joined module', async () => {
   const root = fileURLToPath(new URL('.', import.meta.url)), named = new Set<string>();
   for (const file of (await readdir(root)).filter(name => /^koa-.*\.ts$/.test(name) && !/(test|fixture)\.ts$/.test(name))) {
@@ -92,12 +118,26 @@ test('each file of pi that koa loads by its path is a joined module', async () =
   assert.ok(named.size > 15);
   for (const path of named) assert.match(await readFile(join(out, 'node_modules/@earendil-works/pi-coding-agent/dist', path), 'utf8'), /^export \* from/, path);
 });
-test('an installed tree has all packages that koa loads', async t => {
+test('an install over an old koa keeps its files and has all packages that koa loads', async t => {
   const dir = await realpath(await mkdtemp('/tmp/koa-installed-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  install(out, dir, () => '');
   const env = { PATH: process.env.PATH, HOME: dir, PI_OFFLINE: '1' };
   const run = promisify(execFile);
+  const old = { 'build.json': '{"build":"old","server":"old"}', 'index.html': 'old page', 'server.js': 'old server', 'server.js.map': '{}' };
+  await mkdir(join(dir, 'share', programName), { recursive: true });
+  await mkdir(join(dir, 'bin'));
+  for (const [name, text] of Object.entries(old)) await writeFile(join(dir, 'share', programName, name), text);
+  await writeFile(join(dir, 'bin', programName), '#!/bin/sh\nexit 9\n', { mode: 0o755 });
+  const again = async () => (await run(process.execPath, [fileURLToPath(new URL('./scripts/install.ts', import.meta.url)), out, dir], { env })).stdout;
+  const [, moved] = /^The files of the old koa are now in (.*)\. You can delete this directory when no old koa runs\.\n$/.exec(await again()) ?? [];
+  assert.ok(moved);
+  const entries = await readdir(join(dir, 'share'));
+  assert.deepEqual(entries.sort(), [programName, `${programName}-builds`, `${programName}-builds.lock`, basename(moved)].sort());
+  assert.match(moved, new RegExp(`^${dir}/share/${programName}\\.old-[0-9a-f]{8}$`));
+  assert.deepEqual(Object.fromEntries(await Promise.all((await readdir(moved)).map(async name => [name, await readFile(join(moved, name), 'utf8')]))), old);
+  assert.match(await readlink(join(dir, 'share', programName)), new RegExp(`^${programName}-builds/`));
+  assert.equal(await again(), '');
+  assert.deepEqual((await readdir(join(dir, 'share'))).sort(), entries);
   assert.match((await run(join(dir, 'bin', programName), ['--help'], { env, cwd: dir })).stdout, /Usage/);
   const probe = join(await realpath(join(dir, 'share', programName)), 'probe.mjs');
   await build({ entryPoints: [fileURLToPath(new URL('./testdata/packages-probe.ts', import.meta.url))], outfile: probe, bundle: true, format: 'esm', platform: 'node', external: Object.keys(pkg.dependencies) });

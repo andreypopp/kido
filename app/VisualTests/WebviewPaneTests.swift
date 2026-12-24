@@ -576,7 +576,7 @@ import PaneGeometry
     }
 
     private func koaStyle() throws -> String {
-        let html = try String(contentsOf: checkoutRoot.appendingPathComponent("build/koa/share/koa-durable/index.html"), encoding: .utf8)
+        let html = try String(contentsOf: checkoutRoot.appendingPathComponent("build/koa/share/koa/index.html"), encoding: .utf8)
         let start = try XCTUnwrap(html.range(of: "<style>")).upperBound
         let end = try XCTUnwrap(html.range(of: "</style>", range: start..<html.endIndex)).lowerBound
         return String(html[start..<end])

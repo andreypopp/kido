@@ -6,7 +6,6 @@ import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { agentFixture, agentPane, at, get, jsonRows, pollUntil, selfPane, text, type AgentFixture } from "./koa-agent-fixture.ts";
-import { programName } from "./koa-sdk.ts";
 
 const ID = "0123456789abcdef";
 const peerPane = (more: Partial<Parameters<typeof agentPane>[0]> = {}) => agentPane({ pane: "pane_2", session: ID, name: "Peer", ...more });
@@ -46,7 +45,7 @@ test("peers observed only on /client can end and resume as independent peers", a
   const body = at(fx.posts("/panes"), 0);
   assert.deepEqual([body.session, body.parent, body.close, body.env], ["session_1", undefined, undefined, undefined]);
   assert.equal(body.cwd, s.dir, "resume uses the cwd of the session, not the observed peer cwd");
-  assert.deepEqual(body.command, { type: "argv", argv: [join(fx.dir, "bin/ko"), "shell", "--", programName, `--session=${file}`] });
+  assert.deepEqual(body.command, { type: "koa", start: { type: "resume", session: file }, browser: false });
   assert.equal(get(body.vars, "koa.task", "text"), "continue");
   fx.setPanes([selfPane()]);
   assert.match(text(await s.run(s.root, "spawn_agent", { topic: "work", name: "Peer", resume_from: ID, task: "again" })), /independent peer/);
@@ -85,7 +84,7 @@ test("peer discovery ignores a cwd change but refreshes a renamed link", async t
   assert.deepEqual(await links(), [{ id: ID, name: "Renamed", where: { type: "pane", pane: "pane_2", window: "window_2" } }]);
 });
 
-test("a restarted toplevel peer keeps its runtime", async t => {
+test("a restarted toplevel peer keeps its runtime, and does not start when its koa now runs inside it", async t => {
   const s = await agentFixture(t, { runtimes: { dev: { paths: [], koa: "host" } } });
   await pollUntil(() => s.fx.clientLayouts().length > 0, 2000, "client snapshot before spawning the peer");
   s.fx.setClientPanes([selfPane()]);
@@ -96,8 +95,12 @@ test("a restarted toplevel peer keeps its runtime", async t => {
   await recorded(s, id, peer => peer.name === "Renamed");
   s.fx.setClientPanes([selfPane()]);
   s.fx.setPanes([selfPane()]);
+  s.fx.setRuntimes({ dev: { paths: [], koa: "runtime" } });
+  assert.match(await message(s, id), /could not message .*a saved session is a file of this filesystem/);
+  assert.equal(s.fx.posts("/panes").length, 1);
+  s.fx.setRuntimes({ dev: { paths: [], koa: "host" } });
   assert.match(await message(s, id), /restarted/);
-  assert.match(JSON.stringify(at(s.fx.posts("/panes"), 1).command), /"--runtime=dev"/);
+  assert.equal(at(s.fx.posts("/panes"), 1).runtime, "dev");
 });
 
 test("spawn_agent resumes a recorded peer in its runtime unless explicitly changed", async t => {
@@ -109,7 +112,7 @@ test("spawn_agent resumes a recorded peer in its runtime unless explicitly chang
     s.fx.setPanes([selfPane()]);
     assert.match(await spawnPeer(s, { resume_from: id, ...(runtime ? { runtime } : {}) }), /^spawned/);
   }
-  assert.deepEqual(s.fx.posts("/panes").map(body => /"--runtime=(\w+)"/.exec(JSON.stringify(body.command))?.[1]), ["dev", "dev", "other"]);
+  assert.deepEqual(s.fx.posts("/panes").map(({ runtime }) => runtime), ["dev", "dev", "other"]);
 });
 
 test("an observed inside-runtime peer has no recorded tool route", async t => {

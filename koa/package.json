@@ -1,5 +1,5 @@
 {
-  "name": "koa-durable",
+  "name": "koa",
   "private": true,
   "type": "module",
   "dependencies": {

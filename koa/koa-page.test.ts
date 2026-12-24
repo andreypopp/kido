@@ -1205,7 +1205,7 @@ test('an info line gives no time to the run that it joins', () => {
   assert.deepEqual(times([...done, info(2, 900000)]), [[2, { start: 1000, end: 4500 }]]);
   assert.deepEqual(times([...done, info(2, 900000), { ...workUser(3), at: 900001 }, step(4, 900002, 900003)], 3), [[2, { start: 1000, end: 4500 }]], 'while a later turn works');
   assert.deepEqual(times([info(0, 0), step(1, 1000, 4000)]), [[2, { start: 1000, end: 4500 }]], 'above the first step');
-  assert.deepEqual(times([workUser(0), info(1, 900000)]), [[1, undefined]], 'alone');
+  assert.deepEqual(times([workUser(0), info(1, 900000)]), [[1, { start: 900000, end: 900000 }]], 'alone');
 });
 function shownView(items: readonly WireItem[], scope: RowScope, line?: number) {
   const projection = agentView(items, { scope, first: true });

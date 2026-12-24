@@ -150,7 +150,7 @@ async function steps() {
   // The copies can take minutes.
   if (apply && refuse('The copies are done, and nothing moved', await users())) return;
   for (const name of MOVED) await move(join(oldKoa, name), join(dirs.state, name));
-  if (!process.exitCode) say(`${apply ? '' : 'Nothing changed. Use --apply to do these steps.\n'}Sign in with /login in koa-durable.`);
+  if (!process.exitCode) say(`${apply ? '' : 'Nothing changed. Use --apply to do these steps.\n'}Sign in with /login in koa.`);
 }
 
 try {

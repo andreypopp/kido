@@ -3,7 +3,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ofType, pollUntil } from './koa-agent-fixture.ts';
-import { postTool, savedSession, writeSession } from './koa-program-fixture.ts';
+import { closePane, postTool, savedSession, writeSession } from './koa-program-fixture.ts';
 import { newTopicId } from './records.ts';
 import { sharedFixture } from './koa-shared-fixture.ts';
 
@@ -252,7 +252,7 @@ for (const [name, listed] of [['a pane that closes stops its job', false], ['a l
   assert.equal((await tree.call('prompt', prompt('build'))).status, 200);
   await pollUntil(() => stat(join(tree.cwd, 'ready')).then(() => true, () => false), 5000, 'the job');
   await pollUntil(() => { const state = tree.state.records.findLast(record => record.type === 'state'); return state !== undefined && !state.turn && fx.provider.requests.length === 3; }, 5000, 'the end of the turn');
-  if (!listed) await writeFile(join(fx.dir, 'panes.json'), '[]');
+  if (!listed) await closePane(fx.dir);
   tree.close();
   await tree.closed;
   if (!listed) { await pollUntil(async () => await end() === 'stopped\n', 5000, 'the stop of the job'); return; }

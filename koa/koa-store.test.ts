@@ -550,8 +550,9 @@ test('the check of a file neither writes it nor needs its lock', async t => {
   assert.match(JSON.stringify(await message(file)), /^\[\[true,".* has the format 99\. This koa reads up to \d+\."\]\]$/);
   assert.match(JSON.stringify(await message(other)), /no session file/);
   writeFileSync(other, '{"type":"session","version":3,"id":"old"}\n{"type":"message"}\n');
-  assert.match(JSON.stringify(await message(other)), /This is a session of pi\. Use --import FILE\./);
-  await assert.rejects(openStore(other), { message: 'This is a session of pi. Use --import FILE.' });
+  const old = `${other} is a session of an older koa or of pi. To bring it over: koa --import ${other}`;
+  assert.deepEqual(await message(other), [[true, old]]);
+  await assert.rejects(openStore(other), { message: old });
   assert.equal(existsSync(`${other}.lock`), false);
   writeFileSync(other, 'no database');
   assert.match(JSON.stringify(await message(other)), /cannot be read/);

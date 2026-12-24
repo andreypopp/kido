@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { fileGate, ofType, pollUntil } from './koa-agent-fixture.ts';
 import type { StoredEntry } from './koa-contract.ts';
 import type { Reply } from './koa-fake-provider.ts';
-import { postTool, realFixture, savedEntries } from './koa-program-fixture.ts';
+import { closePane, postTool, realFixture, savedEntries } from './koa-program-fixture.ts';
 import { A, finished, send, state, type App } from './testdata/topic-program.ts';
 import { contentText } from './text.ts';
 
@@ -140,7 +140,7 @@ for (const end of ['a /quit', 'a closed pane'] as const) test(`${end} ends each 
   assert.deepEqual(await (await app.call('prompt', { topic: A, text: 'waiting question', mode: 'follow_up', attachments: [] })).json(), { disposition: 'queued' });
   const panes = join(app.dir, 'panes.json'), row = await readFile(panes, 'utf8'), file = sessionFile(app), from = performance.now();
   if (end === 'a /quit') assert.equal((await app.call('quit')).status, 200);
-  else { await writeFile(panes, '[]'); app.endStdin(); }
+  else { await closePane(app.dir); app.endStdin(); }
   assert.deepEqual(await app.close, [0, null]);
   const asked = app.provider.requests.length;
   let last = '', since = performance.now();

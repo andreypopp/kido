@@ -18,7 +18,6 @@ import type { AgentsDoc, CloseReason, Input, Session, StoredEntry } from './koa-
 import { agentDetails } from './koa-delivery.ts';
 import { failureText, lostToCompaction, settledEvent } from './koa-live.ts';
 import { isThinkingLevel, THINKING_LEVELS } from './koa-records.ts';
-import { programName } from './koa-sdk.ts';
 import { conversationOf, listedSession } from './koa-store.ts';
 import { EDGE, TOPIC_NOTICE, AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, SPOKEN, topicLabel, storedLine } from './koa-topics.ts';
 import { isAgentFailure, parseTopicId, type AgentOutcome, type AgentRef, type InProcessMessage, type MessageDetails, type NoticeDetails, type Relation, type SteerDetails, type TopicId } from './records.ts';
@@ -43,6 +42,7 @@ function normalizeAddress(to: string): { wanted: string; mention: boolean } {
 }
 
 const PEER_RESULT_RULE = 'independent peer; no report or ending notice';
+const HOST_FILE = 'a saved session is a file of this filesystem: resume_from and fork need a runtime whose koa runs on the host';
 const OLD_AGENT = 'This agent stayed in the old koa. Start a new one.';
 const VAR_KO_RUNTIME = 'ko.runtime';
 const VAR_KEYS = [VAR_SESSION, VAR_NAME, VAR_ACTIVITY];
@@ -949,15 +949,11 @@ export function agentExtension(host: AgentHost): AgentPart {
   const taskVar = (task: string, id: string) => ({ text: task, id, from: { session: ownSessionId, name: nameOfAgent(host.self), pane } });
   const createPane = async (plan: PanePlan): Promise<{ placement: Api['Placement'] } | { error: string }> => {
     if (!ko) return { error: 'ko is not on PATH' };
-    const named = plan.name && plan.mode.kind !== 'continue' ? plan.name : undefined;
-    const command: Api['Command'] = { type: 'argv', argv: [
-      // ko refuses a relative program. In a runtime it starts the login shell itself.
-      ...(plan.runtime?.mode === 'inside' ? ['/usr/bin/env'] : [ko, 'shell', '--']), programName,
-      ...(plan.mode.kind === 'fresh' ? [`--session-id=${plan.session}`] : plan.mode.kind === 'copy' ? [`--fork=${plan.mode.file}`, `--session-id=${plan.session}`] : [`--session=${plan.mode.file}`]),
-      ...(named ? [`--name=${named}`] : []), ...(plan.model ? [`--model=${plan.model}`] : []), ...(plan.runtime?.mode === 'routed' ? [`--runtime=${plan.runtime.name}`] : []), ...(host.browser ? ['--ko-browser'] : [])] };
+    const { mode } = plan;
+    const start: Api['KoaStart'] = mode.kind === 'fresh' ? { type: 'new', session_id: plan.session } : mode.kind === 'copy' ? { type: 'fork', session: mode.file, session_id: plan.session } : { type: 'resume', session: mode.file };
     const body: Api['NewWindow'] = {
-      ...(plan.name ? { name: plan.name } : {}), cwd: plan.cwd, command, session: plan.koSession,
-      ...(plan.runtime?.mode === 'inside' ? { runtime: plan.runtime.name } : {}),
+      ...(plan.name ? { name: plan.name } : {}), cwd: plan.cwd, session: plan.koSession, ...(plan.runtime ? { runtime: plan.runtime.name } : {}),
+      command: { type: 'koa', start, ...(plan.name && mode.kind !== 'continue' ? { name: plan.name } : {}), ...(plan.model ? { model: plan.model } : {}), browser: host.browser },
       vars: { [VAR_SESSION]: plan.session, ...(plan.task ? { [VAR_TASK]: taskVar(plan.task, plan.taskId) } : {}) },
     };
     const answer = await apiCall(host.facts, 'POST', '/panes', body, envMs(env, 'KO_SPAWN_TIMEOUT_MS', 5000));
@@ -1016,6 +1012,9 @@ export function agentExtension(host: AgentHost): AgentPart {
     if (!file) return { error: `session file is missing for ${peer.session}` };
     const saved = readSaved(file.path);
     if ('error' in saved) return saved;
+    const info = peer.runtime ? await fetchRuntime(host.facts, peer.runtime) : undefined;
+    if (info && 'error' in info) return info;
+    if (info?.koa === 'runtime') return { error: HOST_FILE };
     const plan: PanePlan = { name: saved.name ?? peer.name, session: peer.session, cwd: saved.cwd, ...(peer.runtime ? { runtime: { name: peer.runtime, mode: 'routed' } } : {}), task, taskId, mode: { kind: 'continue', file: file.path }, koSession: snapshot.me?.session ?? '' };
     const made = await createPane(plan);
     if (!('error' in made)) await recordPane(plan, made.placement);
@@ -1312,7 +1311,7 @@ export function agentExtension(host: AgentHost): AgentPart {
       if (runtime.mode === 'inside' && !toplevel) return `runtime ${info.name} runs koa inside it: a subagent of this agent cannot go there; use toplevel: true`;
     } else if (host.refusal) return host.refusal;
     else if (host.runtime) runtime = { name: host.runtime.name, mode: 'routed' };
-    if (runtime?.mode === 'inside' && (params.resume_from || params.fork)) return 'a saved session is a file of this filesystem: resume_from and fork need a runtime whose koa runs on the host';
+    if (runtime?.mode === 'inside' && (params.resume_from || params.fork)) return HOST_FILE;
     const cwd = resolve(host.self.cwd, params.cwd ?? source?.cwd ?? host.self.cwd);
     if (mode.kind === 'continue' && source && cwd !== resolve(source.cwd)) return `a continued session runs in its recorded directory ${source.cwd}; fork copies it into another`;
     if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) return `cwd is not a directory: ${cwd}`;

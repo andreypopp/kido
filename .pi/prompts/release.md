@@ -29,7 +29,8 @@ it.
      when there is no koa formula yet. koa also releases when
      `webview/ko-api.d.ts` differs between that tag and the commit, and
      the notes say to upgrade ko and koa together. Its version: a patch,
-     unless a tool is removed or renamed; then a minor bump.
+     unless a tool is removed or renamed; then a minor bump. The first
+     release after 0.7 is 0.8.0, because a pane of 0.7 cannot move to it.
    - kodiff: the tap formula `homebrew-tap/Formula/kodiff.rb` and the
      tag `kodiff/<version>` mark it. kodiff releases when `git log
      kodiff/<version>..<commit> -- kodiff webview` is not empty, or when
@@ -69,6 +70,8 @@ it.
      VERSION`, then `scripts/release.sh kodiff VERSION`. It tags
      `kodiff/VERSION`, uploads the tarball and writes
      `Formula/kodiff.rb`. A kodiff release needs no other release.
+   - When kow first pins koa 0.8.0, the same commit removes pi from kow:
+     plans/koa-durable-decisions.md, "Before a release".
    - When kow releases, after the ko and koa releases: run `kow/kow
      --pin`, commit the changed pins ("kow pins ko X and koa Y"), push
      to main and wait for green CI. Then `scripts/release.sh --dry-run
@@ -81,7 +84,9 @@ it.
    - the versions and the tap commits
    - to run `brew upgrade ko` and update Kido.app
    - after a koa release, to run `brew upgrade koa` (`brew install
-     andreypopp/tap/koa` the first time) and `/reload` in a koa pane
+     andreypopp/tap/koa` the first time) and `/reload` in a koa pane.
+     For the first release after 0.7: `/quit` in each koa pane before the
+     upgrade, and docs/dev-koa.md, "Move from the old koa"
    - after a kodiff release, to run `brew upgrade kodiff` (`brew install
      andreypopp/tap/kodiff` the first time); a running kodiff keeps
      its version until it ends

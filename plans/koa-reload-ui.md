@@ -2,7 +2,7 @@
 
 Status: units 1 and 2 are built; their design is in docs/design-koa.md
 ("Reload, restart and failure", "One document, one process",
-"Views"). Two items are open, below.
+"Views"). One item is open, below.
 
 ## Open
 
@@ -13,12 +13,6 @@ A probe in Playwright's WebKit showed that `history.state` survives
 pane's custom scheme is not checked. If it does not, the fallback is
 a route of koa's own HTTP server that holds one memory record per
 instance in the program; decide then.
-
-### Drafts of views that are gone
-
-A draft of a view that no longer exists is not dropped when the page
-reads the memory, because the page has no full list of views: job
-views are missing from it.
 
 ## Later: UI extensions
 

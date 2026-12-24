@@ -22,7 +22,7 @@ import { xdgEnv } from '../koa-fake-provider.ts';
 import type { Agent } from '../koa-agents.ts';
 
 const BRIDGE = 'npm:pi-claude-bridge@0.13.4', { values: { install, files = '' }, positionals: only } = parseArgs({ allowPositionals: true, options: { install: { type: 'boolean', default: false }, files: { type: 'string' } } });
-const root = realpathSync(mkdtempSync('/tmp/koa-durable-check-')), user = koaDirs(process.env, homedir()), dirs = koaDirs({}, root);
+const root = realpathSync(mkdtempSync('/tmp/durable-check-')), user = koaDirs(process.env, homedir()), dirs = koaDirs({}, root);
 process.on('exit', () => rmSync(root, { recursive: true, force: true }));
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => process.exit(1));
 
@@ -67,7 +67,7 @@ const sdk = await loadSdk();
 
 if (install) await new sdk.pi.DefaultPackageManager({ cwd: root, agentDir: dirs.config, settingsManager: sdk.settings({ dirs, cwd: root, trusted: false }) }).install(BRIDGE);
 const bridgeFile = join(dirs.config, 'npm/node_modules/pi-claude-bridge/package.json');
-if (!existsSync(bridgeFile)) { console.log(`FAIL: koa has no pi-claude-bridge. Install it (koa-durable install ${BRIDGE}), or run this with --install.`); process.exit(1); }
+if (!existsSync(bridgeFile)) { console.log(`FAIL: koa has no pi-claude-bridge. Install it (koa install ${BRIDGE}), or run this with --install.`); process.exit(1); }
 console.log(`pi-claude-bridge ${JSON.parse(readFileSync(bridgeFile, 'utf8')).version}`);
 
 const { resolveTrust } = await import('../koa-context.ts');

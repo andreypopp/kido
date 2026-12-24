@@ -275,11 +275,11 @@ private final class VoicePageServer: @unchecked Sendable {
         XCTAssertTrue(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).contains("baseUrl"))
 
         _ = try server(at: dir)
-        let path = [tools.ko, node, checkout + "/build/koa/bin/koa-durable"].map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }.joined(separator: ":") + ":/usr/bin:/bin"
+        let path = [tools.ko, node, checkout + "/build/koa/bin/koa"].map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }.joined(separator: ":") + ":/usr/bin:/bin"
         // koa's shared host takes its PATH from the login files, not from the pane.
         for file in [".zprofile", ".profile"] { try "export PATH='\(path)'\n".write(toFile: dir + "/" + file, atomically: true, encoding: .utf8) }
         let argv = try String(decoding: JSONEncoder().encode(["/usr/bin/env", "PATH=" + path, "HOME=" + dir, "XDG_CONFIG_HOME=" + dir + "/.config", "XDG_STATE_HOME=" + dir + "/.local/state", "XDG_CACHE_HOME=" + dir + "/.cache", "PI_OFFLINE=1",
-                                                              checkout + "/build/koa/bin/koa-durable", "--import", session]), as: UTF8.self)
+                                                              checkout + "/build/koa/bin/koa", "--import", session]), as: UTF8.self)
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":{"new":{"cwd":"\#(dir)","command":{"type":"page","argv":\#(argv)}}}}}]}]}}"#, dir: dir)
         let (app, owner, fake) = try app(dir)
         wait("koa's page loads", within: 20) { owner.selectedPane?.webviewView?.location != nil }

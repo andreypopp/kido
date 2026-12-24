@@ -128,7 +128,16 @@ not export. A pi update must check these imports and the copied shell
 and session-directory rules, not only TypeScript types. An update of
 pi-durable must also pass the test that stores an input with the mode
 `held` ("The queue of the session"), which the types of durable do not
-name.
+name. All pi packages have one exact version, and an update of them is
+its own unit, because durable changes its API and its storage often.
+Three open issues of durable touch koa:
+
+- #12181: a progress write after the retry of a new process can make a
+  session unreadable. It needs two live processes on one file, and koa's
+  lock ("The session file") prevents that.
+- #12508: `(doc.x ??= {})[key] = value` in a commit is lost. koa writes
+  the empty object in a statement of its own.
+- #12460: nothing prunes a session file, so it only grows.
 
 koa's options are the spec of its `onInit` in `koa/koa-main.ts`;
 the runtime parses them (docs/design-node-app.md, "Arguments").
@@ -342,7 +351,9 @@ their entries. What it cannot convert goes into the entry `koa.import`
 and into a notice. Subagents are not imported: that entry has their
 names, and a message to one of them is refused, so no new agent appears
 under an old name (user decision). There is no way back into pi's
-format (user decision).
+format (user decision). An open of a pi session by `--session` or by the
+address of a page is refused with the command that imports it
+(`piError` in `koa/koa-store.ts`), and writes nothing.
 A second `--import` of the same pi session opens the first copy, with a
 notice; `listSessions` finds it by the id of the pi session in
 `koa.import`. A fork of the copy does not count. When the pi file is newer
@@ -605,6 +616,11 @@ warn about another one.
   to another root that is open.
 - When Claude Code is not logged in, koa names `claude auth login`, because
   its own `/login` does not do that.
+- The bridge starts the Claude Code of its own SDK, and koa does not point
+  it at the `claude` of `PATH` (user decision). Claude Code 2.1.355 told
+  the model after a reload at a tool call that it has no tools, with no
+  error. An `--mcp-config` flag that names the bridge's tool server cured
+  that.
 
 koa installs no package at a start. A package that the settings name and
 that is not there gives a notice. A tree reads the list of extensions once
@@ -831,7 +847,10 @@ The id of the new host is a hash of the installed build, the settings,
 `koa/koa-reload.ts`), so the reloads of two panes after one change meet
 in one host. When nothing changed, or when the files are too many to
 read, the id is random, because a host that already runs would keep its
-loaded modules. `/restart` always takes a random id.
+loaded modules. `/restart` always takes a random id. A limit: in a package
+that is a git checkout the hash does not see a file that git ignores,
+except an entry file. When only such a file changed, a pane can join a host
+that has the old code; a second `/reload` loads the new one.
 
 A move keeps the id of the feed's `hello`, so the page keeps its
 document, its drafts and its files when the page's build is the same. A page of
@@ -883,27 +902,33 @@ old program.
 running koa, which can load a package late:
 
 ```
-bin/koa-durable                                   the launcher
-share/koa-durable                                 link to LOCK/BUILD of koa-durable-builds
-share/koa-durable-builds/LOCK/node_modules/       LOCK: hash of the lockfile and the pruning script
-share/koa-durable-builds/LOCK/BUILD/server.js     BUILD: the build id of build.json
+bin/koa                                   the launcher
+share/koa                                 link to LOCK/BUILD of koa-builds
+share/koa-builds/LOCK/node_modules/       LOCK: hash of the lockfile and the pruning script
+share/koa-builds/LOCK/BUILD/server.js     BUILD: the build id of build.json
 ```
 
 A directory gets its name by a rename when it is complete, and does
-not change after that. The install then renames the launcher into
-place and last the link. Node resolves the link when a process
+not change after that. The install then renames the link into place and
+last the launcher. Node resolves the link when a process
 starts, so a running host keeps its own build and packages. If
-`share/koa-durable` is a directory, the install stops with an error.
-After the link changed, the install removes the builds that are not
+`share/koa` is a directory with a `server.js`, a koa before 0.8 installed
+it. The install renames it to `share/koa.old-ID` just before the link and
+says so. It never deletes that directory, because a host of the old koa can
+still run. When the link cannot get its name, the directory gets its own
+back. Another directory in that place stops the install with an error. After the link changed, the install removes the builds that are not
 in use. It always keeps the new build and the one before it, because
 a host can start from the old link just before the change. Before
 each removal it reads the process list, and it stops when a
-command contains `/share/koa-durable/server.js` or when `ps` fails:
+command contains `/share/koa/server.js` or when `ps` fails:
 the command of a host does not name its build. An install of the
-same build does not change the link and removes nothing.
+same build does not change the link and removes nothing. One install
+runs at a time: it holds the lock `share/koa-builds.lock`, and a second
+one stops with an error, because its cleanup could remove a build that
+the first has not linked yet.
 
 A move of an installed koa runs the
-`koa-durable` that koa's own `PATH` names at that time, not the running
+`koa` that koa's own `PATH` names at that time, not the running
 bundle, so a `brew upgrade` or a `make install` takes effect. A koa
 from a checkout (`koa/koa`) runs `koapp run` again with the page and
 the flags of its cache stamp, which builds on a miss, so a program
@@ -4816,11 +4841,9 @@ of a failed subagent ends its commands through their run directories. It
 cannot see the subagents of that agent, so the result says that their
 commands can still run.
 
-A top-level spawn creates a pane with the command
-`ko shell -- koa-durable`, so the login shell finds the program and the
-peer is of the same program as its spawner. ko's typed koa command
-starts only a peer whose session has pi's format.
-It has no parent edge, report obligation or subagent lifecycle. The
+A top-level spawn creates a pane with ko's typed koa command, so the
+login shell finds the program, and ko decides from the runtime where koa
+runs. It has no parent edge, report obligation or subagent lifecycle. The
 initial task is a pane variable that the new root consumes and removes.
 It takes its spawner's browser mode. It cannot convert an existing
 own child into a peer. Server-side launch and placement rules stay in
@@ -5255,14 +5278,26 @@ The page supplies browser quote keys, a lightbox and fallback colors.
 ## Release
 
 koa has its own Homebrew formula and release cadence. ko, ko-bin and
-Kido.app do not include it. The formula installs the built
-launcher/share tarball, whose native files cover each platform, and depends on Node and pi, not ko:
-Kido.app or a ko installation supplies the latter. A remote host or
-runtime can unpack the same tarball into a prefix on its PATH.
+Kido.app do not include it. The tarball has `bin/`, `share/koa/` and
+`node_modules/`, the packages that stay outside the bundle, as
+`make -C koa build` makes them ("Startup and the SDK boundary"): about
+18 MB, and 95 MB unpacked. The
+formula installs all three into its keg, and `server.js` finds the
+packages through its real path. The native files of the packages cover
+each platform. The formula depends on Node, not on pi, because koa ships
+its pi, and not on ko: Kido.app or a ko installation supplies that. A
+remote host or runtime can unpack the same tarball into a prefix on its
+PATH.
+
+A Homebrew upgrade has one directory for each version, and `brew cleanup`
+can remove the one that a running host still uses. That host then fails
+when it loads a package late; `/reload` moves its panes to the new
+version. `make -C koa install` keeps the build before the new one
+("Reload, restart and failure").
 
 After the commit is on origin/main with green CI, the top-level
 release session runs `scripts/release.sh koa VERSION`. The script
-checks the packed paths, compares the prompt snapshot's tool names
+refuses uncommitted changes in `koa/` and `webview/`, compares the prompt snapshot's tool names
 with the formula's release, rebuilds `build/koa/`, packs the tarball,
 creates the tag and GitHub release, and updates the tap formula.
 A removed or renamed tool requires a minor version increase.
@@ -5287,7 +5322,9 @@ serves its trees until they end or until their `/reload`.
 
 New panes resolve koa from the login PATH. Existing panes take a new
 program with `/reload` ("Reload, restart and failure"). koa ships
-its pi, so an upgrade of the installed pi does not change koa.
+its pi, so an upgrade of the installed pi does not change koa. A pane of
+a koa before 0.8 cannot take a new koa: dev-koa.md, "Move from the old
+koa", has the steps.
 
 Undone work is tracked in `plans/koa.md`. It is not a description of
 current behavior.

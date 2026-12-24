@@ -79,8 +79,9 @@ delegates as its brief says and does not write code.
   other agent: do not commit, push, reset, add, checkout or stash.
   Leave work uncommitted. Nobody uses `git stash`. In a subagent
   (its session has its own `koa.edge` entry),
-  `.koa/extensions/no-git-writes.ts` guards the commands in koa, and
-  `.pi/extensions/no-git-writes` does so in pi. The one
+  `.koa/extensions/no-git-writes.ts` guards the commands in koa. In plain
+  pi, `.pi/extensions/no-git-writes` refuses only `sleep` and signal
+  commands. The one
   exception is the Ghostty fork stack: `git -C` with the absolute
   path of a worktree's `third_party/ghostty` may rebase and commit
   there, but never push or tag.

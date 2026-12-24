@@ -92,7 +92,7 @@ KidoDev.app (`make -C app demo-build`) and of koa (`make -C koa
 build`) in this checkout, and `node`, `nvim`, `kitten`, `jq`, `git`,
 `swiftc` and `curl`. `shots/run.py check` checks these and opens no
 window. `shots/run.py` starts a private ko server with its home, its
-pi directory and the project `shots/project` in
+koa directories and the project `shots/project` in
 `/tmp/kido-shots-run`, and a fake model that answers from
 `shots/script.json`. It opens KidoDev windows on the screen, once in
 light and once in dark mode for each scene, so do not use the Mac

@@ -21,6 +21,7 @@ import { findOnPath } from "../../webview/app/path.ts";
 import { errorText, isRecord } from "../text.ts";
 import { calls } from "../koa-calls.ts";
 import type { Batch, Input, Scenarios } from "./scenario.ts";
+import { createDraftHost } from './draft-host.ts';
 import { createTopicHost } from './topic-host.ts';
 import { fixtureTopic, singleTopicScenario } from "./single-topic.ts";
 import { createRowHarness, type FixtureRecord } from './row-harness.ts';
@@ -61,7 +62,7 @@ const held = new Map<string, () => void>();
 const subscribers = new Map<Subscriber, { view: string | null; stream: 'events' | 'feed' }>();
 const views = new Map<string | null, { harness: ReturnType<typeof createRowHarness> }>();
 const eventRecord = (record: FixtureRecord): record is PageRecord | Extract<RowFeedRecord, { type: 'flush' }> => record.type !== 'reset' && record.type !== 'item' && record.type !== 'patch';
-const topicHost = createTopicHost();
+const topicHost = createTopicHost(), draftHost = createDraftHost(ids => attached.take(ids));
 
 const project = (target: string | null, record: FixtureRecord) => {
   let view = views.get(target);
@@ -170,8 +171,10 @@ const handle = async (request: IncomingMessage, response: ServerResponse) => {
   respond(response, 404, "{}");
 };
 
-async function call(fn: string, value: unknown, signal: AbortSignal, request?: RowsRequest) {
+async function call(fn: string, sent: unknown, signal: AbortSignal, request?: RowsRequest) {
+  const refuse = (text: string) => { mismatches++; last = text; return new Error(text); };
   const result = await serial(async () => {
+    const { draft, ...rest } = fn === 'prompt' && isRecord(sent) ? sent : { draft: undefined }, value = draft === undefined ? sent : rest;
     const topic = topicHost.request('/' + fn, value);
     if (topic) {
       if (topic.status === 409) throw new RpcError('pi session changed', { kind: 'stale' });
@@ -181,6 +184,15 @@ async function call(fn: string, value: unknown, signal: AbortSignal, request?: R
     }
     const target = isRecord(value) && typeof value.view === 'string' && value.view !== '' && value.view !== topicHost.root?.view.id ? value.view : null;
     const view = views.get(target), step = steps[index];
+    const state = target === null ? topicHost.root ?? view?.harness.state : view?.harness.state;
+    if (fn === 'drafts' || fn === 'draftsSave') {
+      const answer = draftHost.request(fn, value, state);
+      if (answer.type === 'invalid') throw refuse(`invalid ${fn} ${JSON.stringify(value)}`);
+      if (answer.type === 'stale') throw new RpcError('the session changed', { kind: 'stale' });
+      return { result: Promise.resolve(answer.json) };
+    }
+    const sentDraft = draftHost.named(draft, state);
+    if (draft !== undefined && !sentDraft) throw refuse(`invalid draft of a prompt ${JSON.stringify(draft)}`);
     if (view && request?.type === 'top') return { result: Promise.resolve(view.harness.rows(request)) };
     if (view && (!step || step.on === 'next' || step.on === 'events' || step.on.fn !== fn)) {
       if (fn === 'runs') return { result: Promise.resolve(view.harness.runs(value as RunsRequest)) };
@@ -190,8 +202,7 @@ async function call(fn: string, value: unknown, signal: AbortSignal, request?: R
       }
     }
     if (!step || step.on === 'next' || step.on === 'events' || step.on.fn !== fn || step.on.body && !step.on.body(value)) {
-      const text = `expected ${step ? describe(step) : "no request"}, got ${fn} ${JSON.stringify(value)}`;
-      mismatches++; last = text; throw new Error(text);
+      throw refuse(`expected ${step ? describe(step) : "no request"}, got ${fn} ${JSON.stringify(value)}`);
     }
     const queue = view?.harness.state?.queue, queued = queue ? [...queue.steering, ...queue.followUp] : [];
     const ids = isRecord(value) && Array.isArray(value.attachments) ? value.attachments.filter(id => typeof id === "string") : [];
@@ -212,8 +223,10 @@ async function call(fn: string, value: unknown, signal: AbortSignal, request?: R
       } else {
         const json = typeof reply.json === "function" ? reply.json(input) : reply.json;
         const disposition = 'disposition' in json ? json.disposition : undefined;
-        if (fn === "prompt" && (disposition === "started" || disposition === "queued")) attached.consume(ids, disposition === "queued" ? "queued" : "used");
-        else if (fn === "queueClear" || fn === "queueRemove") attached.restore(uploads);
+        if (fn === "prompt" && (disposition === "started" || disposition === "queued")) {
+          attached.consume(ids, disposition === "queued" ? "queued" : "used");
+          if (sentDraft && isRecord(value) && typeof value.sessionId === 'string') draftHost.clear(value.sessionId, sentDraft);
+        } else if (fn === "queueClear" || fn === "queueRemove") attached.restore(uploads);
         if (request?.type === 'page' && view && 'window' in json) {
           const answer = view.harness.rows(request, json.window);
           view.harness.history(json.window, request.scope);

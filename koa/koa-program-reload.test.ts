@@ -123,7 +123,7 @@ test("/reload starts the installed program, also when the settings name a memory
   const next = await app.next();
   await waitNotice(next, note("reloaded"));
   await waitNotice(next, ({ content }) => content.type === 'text' && content.text.startsWith('The memory is a part of koa'));
-  assert.deepEqual((await allNotices(next)).flatMap(({ level, content }) => content.type === 'text' && content.text !== 'reloaded' ? [[level, content.text]] : []), [[undefined, 'The memory is a part of koa, so koa does not load ./memory of your settings. To remove it: koa-durable remove ./memory']]);
+  assert.deepEqual((await allNotices(next)).flatMap(({ level, content }) => content.type === 'text' && content.text !== 'reloaded' ? [[level, content.text]] : []), [[undefined, 'The memory is a part of koa, so koa does not load ./memory of your settings. To remove it: koa remove ./memory']]);
   assert.match(app.stderr(), /installed later/);
 });
 

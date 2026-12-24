@@ -565,7 +565,6 @@ fn new_pane(body: &str) -> ExitCode {
                     KoaStart::Resume { session } => std::path::Path::new(session.as_str())
                         .file_stem()
                         .and_then(|stem| stem.to_str())
-                        .and_then(|stem| stem.rsplit('_').next())
                         .map(str::to_owned),
                 },
                 _ => None,

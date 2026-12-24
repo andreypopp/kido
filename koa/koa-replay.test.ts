@@ -169,6 +169,27 @@ test('topic side channels validate their scope without consuming replay steps', 
   assert.deepEqual((await app.status()).body, { step: 0, total: 2, mismatches: 0, pending: [] });
 });
 
+test('the replay keeps drafts as koa does and refuses what koa refuses', async t => {
+  const app = await start(t, 'queue'), feed = await app.feed();
+  await feed.until(record => record.type === 'state');
+  const draft = { text: 'Later', selection: { anchor: 5, head: 5 }, attachments: [] }, save = { sessionId: 's1', page: 'p1', revision: 1 };
+  const saved = async (body: object) => (await app.json('draftsSave', body)).status, mismatches = async () => (await app.status()).body.mismatches;
+  assert.deepEqual((await app.json('draftsSave', { ...save, sessionId: 'stale', drafts: {} })).body.data, { kind: 'stale' });
+  assert.equal(await mismatches(), 0);
+  for (const bad of [{ ...save, revision: -1, drafts: {} }, { ...save, drafts: { new: { draft: { text: 'Later' } } } }, { ...save, drafts: { agent: { draft } } }]) assert.equal(await saved(bad), 500);
+  const prompt = { topic: fixtureTopic, sessionId: 's1', text: 'Later', mode: 'prompt', attachments: [] };
+  assert.equal((await app.json('prompt', { ...prompt, draft: { key: 'agent', page: 'p1', revision: 1 } })).status, 500);
+  const status = (await app.status()).body;
+  assert.deepEqual([status.step, status.mismatches], [0, 4]);
+  assert.match(status.last, /invalid draft of a prompt/);
+  const stored = async () => (await app.json('drafts', { sessionId: 's1' })).body;
+  assert.deepEqual(await stored(), { drafts: {}, missing: [] });
+  assert.equal(await saved({ ...save, drafts: { [fixtureTopic]: { draft } } }), 200);
+  assert.deepEqual(await stored(), { drafts: { [fixtureTopic]: { ...draft, page: 'p1', revision: 1 } }, missing: [] });
+  assert.equal((await app.json('prompt', { ...prompt, draft: { key: fixtureTopic, page: 'p1', revision: 1 } })).status, 200);
+  assert.deepEqual(await stored(), { drafts: {}, missing: [] });
+});
+
 test('replay consumes a named subscription in order and sends its updates only to that view', async t => {
   const app = await start(t, 'SubagentView', 'views'), root = await app.events();
   const initial = await root.until(ofType('state'));

@@ -14,7 +14,7 @@ export const scenarios: Scenarios = {
   RevealTail: initial,
   UnreadGap: initial,
   WorkLine: initial,
-  Login: () => ({ ...initial(), steps: [{ on: { fn: 'drafts' }, reply: { json: { drafts: {}, missing: [] } } }] }),
+  Login: initial,
   Pending: initial,
   WorkedRun: initial,
   Transcript: initial,

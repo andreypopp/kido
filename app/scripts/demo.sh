@@ -1,11 +1,12 @@
 #!/bin/bash
 # KidoDev.app on a private ko server in $KIDO_DEMO_DIR, with a fixed layout: one real
-# koa of this checkout, which uses the user's koa login, and fake agents.
+# koa of this checkout, and fake agents. That koa uses the user's ~/.config/koa (login,
+# settings, extensions) and can write there.
 #   demo.sh <app binary>   start the server if needed, populate it, launch the app
 #   demo.sh stop           kill the demo server
 set -e
 D=${KIDO_DEMO_DIR:?}
-export XDG_STATE_HOME=$D/state
+export XDG_STATE_HOME=$D/state XDG_CACHE_HOME=$D/cache
 # The server gives its environment to each pane: nothing of the calling pane, agent or make goes in.
 unset $(compgen -e | grep -E '^(KOA?|PI|MAKE|MFLAGS|GNUMAKEFLAGS)(_|$|[A-Z])') KIDO_APP_SERVER
 CHECKOUT=$(cd "$(dirname "$0")/../.." && pwd)

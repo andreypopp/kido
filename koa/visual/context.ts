@@ -121,7 +121,7 @@ export class Context {
       const status: unknown = await response.json();
       require(typeof status === "object" && status !== null && "step" in status && "total" in status && "mismatches" in status && "pending" in status, "Invalid replay status");
       equal(status.step, status.total, "The script ran to its end");
-      equal(status.mismatches, 0, "No request left the script");
+      equal(status.mismatches, 0, `No request left the script${"last" in status ? ` (last: ${String(status.last)})` : ""}`);
       require(Array.isArray(status.pending) && status.pending.length === 0, "No reply stays held");
     });
     await page.goto(url, { timeout: 15000, waitUntil: "load" });

@@ -153,7 +153,7 @@ def koa_pane(name, agent, window_key):
 
 def location(pane, topic):
     sid = session(pane)
-    file = next((D / 'pi-sessions').rglob(f'*{sid}*.jsonl'))
+    file = next((D / 'state/koa/sessions').rglob(f'{sid}.sqlite'))
     return '/?' + urllib.parse.urlencode({'session': str(file), 'topic': topic, 'at': 'following'})
 
 
@@ -261,7 +261,7 @@ def prepare():
     if SERVER.exists():
         run(KO, 'kill-server', '--server', SERVER, env=ENV)
     shutil.rmtree(D, ignore_errors=True)
-    for d in ('bin', 'config/ko', 'home/src', 'tmp', 'pi', 'pi-sessions', 'state'):
+    for d in ('bin', 'config/ko', 'home/src', 'tmp', 'state'):
         (D / d).mkdir(parents=True, exist_ok=True)
     D.chmod(0o700)
     shutil.copy(KIT / 'config.yaml', D / 'config/ko/config.yaml')
@@ -295,8 +295,7 @@ def project():
 
 
 def start(stack):
-    agent_dir = D / 'pi'
-    provider = subprocess.Popen(['node', ROOT / 'koa/koa-fake-provider.ts', '@' + str(KIT / 'script.json'), agent_dir,
+    provider = subprocess.Popen(['node', ROOT / 'koa/koa-fake-provider.ts', '@' + str(KIT / 'script.json'), D / 'config/koa',
                                  '{"koa":{"topics":{"model":"off"}}}',
                                  '[{"provider":"anthropic","id":"claude-opus-5-5","name":"Claude Opus 5.5","contextWindow":200000}]'],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(D / 'provider.log', 'w'), text=True, cwd=D)
@@ -304,8 +303,7 @@ def start(stack):
     provider.stdout.readline()
     env = {'HOME': str(D / 'home'), 'USER': os.environ['USER'], 'LOGNAME': os.environ['USER'], 'SHELL': '/bin/zsh', 'LANG': 'en_US.UTF-8',
            'PATH': f'{D}/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', 'TMPDIR': str(D / 'tmp'), 'EDITOR': 'nvim',
-           'XDG_STATE_HOME': str(D / 'state'), 'XDG_CONFIG_HOME': str(D / 'config'),
-           'PI_CODING_AGENT_DIR': str(agent_dir), 'PI_CODING_AGENT_SESSION_DIR': str(D / 'pi-sessions'), 'PI_OFFLINE': '1', 'PI_SKIP_VERSION_CHECK': '1'}
+           'XDG_STATE_HOME': str(D / 'state'), 'XDG_CONFIG_HOME': str(D / 'config'), 'PI_OFFLINE': '1'}
     subprocess.Popen([KO, 'server', '--server', SERVER], env=env, stdout=open(D / 'server.log', 'w'), stderr=subprocess.STDOUT,
                      stdin=subprocess.DEVNULL, start_new_session=True)
     stack.append(lambda: run(KO, 'kill-server', '--server', SERVER, env=ENV))

@@ -1,13 +1,15 @@
 # Decisions for koa on pi-durable
 
 This file is for the user. It lists each decision, who took it, why,
-what else was possible, and how hard it is to change later. The plan
-is [koa-durable.md](koa-durable.md).
+what else was possible, and how hard it is to change later. The work is
+built and merges into `main` as `koa`; its design is in
+[docs/design-koa.md](../docs/design-koa.md). "Open" and "Before a release"
+hold what still needs you. "Today's koa" is the koa before the merge.
 
 "The top-level session" is the agent `ko`. "The plan's author" is the
 agent that wrote the plan. You can change each of their decisions.
 
-Last change: 2026-12-23, 06:43.
+Last change: 2026-12-24.
 
 ## Your decisions
 
@@ -17,9 +19,8 @@ Last change: 2026-12-23, 06:43.
   its storage are what you want.
 - **Else:** wait, and take only some ideas. The evaluation advised
   this.
-- **To change later:** easy until the merge. The work is on the branch
-  `koa-durable`, and `main` does not change before you approve the
-  demo.
+- **To change later:** hard after the merge of 2026-12-24. The old koa is
+  then only in the history of git.
 
 ### 2. Copy only three old sessions
 
@@ -103,7 +104,7 @@ Runtimes, MCP and the reload are in this work.
 - **Why:** "No need for export why? Also no need to save in pi format".
 - **Else:** write a session as a pi file, for `/export` and as a way
   back to pi.
-- **What it means:** work that you do in `koa-durable` cannot go back
+- **What it means:** work that you do in the new koa cannot go back
   to pi. The originals of the three copied sessions stay as they are.
 - **To change later:** medium. An exporter can be written at any time,
   because the session file keeps the data.
@@ -157,21 +158,19 @@ them.
 
 Settings, logins, packages and skills are in `~/.config/koa`, sessions
 and logs in `~/.local/state/koa`, caches in `~/.cache/koa`. koa reads
-nothing of pi and shares no login with it. The plan is
-[koa-config-dirs.md](koa-config-dirs.md).
+nothing of pi and shares no login with it.
 
-- **Why:** you use pi and today's koa beside it. A change in one must not
-  reach the other.
+- **Why:** you use pi beside it. A change in one must not reach the other.
 - **Before:** a second settings file over the one of pi.
 - **What it means:** you sign in once more with `/login`, and a change of
-  pi's settings or skills does not reach `koa-durable`.
+  pi's settings or skills does not reach koa.
 - **To change later:** hard. The files must move again.
 
-### 22. What pi extensions cannot do in `koa-durable`
+### 22. What pi extensions cannot do in koa
 
 **Replaced (2026-12-23, user):** koa runs no extension of pi but
-pi-claude-bridge. New extensions have koa's own form
-(`plans/koa-extensions.md`). What follows is the older decision.
+pi-claude-bridge. New extensions have koa's own form (docs/design-koa.md,
+"Extensions, memory and MCP"). What follows is the older decision.
 
 All that works for an extension in today's koa is built, because of
 decision 10. These are the exceptions. None of your plugins needs one of
@@ -218,7 +217,7 @@ Small print, for who writes extensions:
 - **Else:** change durable. koa then has its own copy of it to keep up
   to date.
 - **What it means for you:** the memory moves the cut in pi, but in
-  `koa-durable` it works another way: it first reads all up to durable's
+  koa it works another way: it first reads all up to durable's
   cut.
 - **To change later:** hard for messages and cuts. The images are only
   work on the page.
@@ -289,7 +288,7 @@ start koa counts only for the first start whose options name the session:
 
 - **Start again** uses the directory of the session that failed, and its
   unfinished turn goes on.
-- **A session that you choose in the list of `koa-durable --resume`**
+- **A session that you choose in the list of `koa --resume`**
   works in its stored directory, also after `/reload` and `/restart`.
 
 If the stored directory is gone, koa refuses the start, names the
@@ -348,15 +347,16 @@ only once.
   agent is told so.
 - **To change later:** medium.
 
-### 18. A separate program and store
+### 18. The program is `koa` again (your decision)
 
-The program is `koa-durable`. Its sessions are in
+During the trial it was `koa-durable`, beside today's koa. On `main`
+there is one koa, the one on pi-durable. Its sessions are in
 `~/.local/state/koa` (decision 21).
 
-- **Why:** the experiment cannot damage your pi sessions, and both
-  programs can run side by side.
-- **Else:** replace `koa` at once.
-- **To change later:** easy. The name goes away at a merge.
+- **Why:** ko starts `koa` for New Agent.
+- **What it means:** the old koa is gone after an update. Its sessions stay
+  as files of pi, and `koa --import FILE` brings one over.
+- **To change later:** easy.
 
 ### 19. An MCP server starts at its first use
 
@@ -395,13 +395,13 @@ notice. That an MCP server starts at its first use is decision 19.
 
 | Decision | Why | Else | To change later |
 | --- | --- | --- | --- |
-| 27. `/model` and the thinking level change only the session, as today. koa-durable writes no default by itself, not in your settings and not in its own file | As in today's koa | Store the choice as the new default | Easy |
+| 27. `/model` and the thinking level change only the session, as today. koa writes no default by itself, not in your settings and not in its own file | As in today's koa | Store the choice as the new default | Easy |
 | 28. koa never installs the package of an extension. If one is missing, you get a notice | pi keeps one version of each package, and an install could replace the one that your koa and pi use | Install it, as pi does | Easy |
 | 30. An extension cannot store anything when its session closes. It gets a notice if it tries | koa closes the session first. The other order lost an answer at a reload | Two orders, one for a reload and one for the rest | Medium |
 | 31. koa does not ask if you trust a project. A project that you have not decided on is not trusted: its own extensions, settings and MCP servers are not loaded | Today's koa does the same | A dialog on the page. That is a new feature | Easy |
 
-For decision 31: you decide about a project in pi, which asks when you
-start it there. koa reads the same answer. A subagent in another
+For decision 31: you decide about a project with `/trust` in koa. koa has
+its own `trust.json` and does not read the one of pi. A subagent in another
 worktree of a trusted project is trusted as today. koa works this out
 again from its parent each time the subagent opens. So a trust that you
 withdraw ends at the next `/reload` or `/restart`, for the subagents
@@ -449,9 +449,8 @@ These are smaller:
 
 ## Small changes against today's koa
 
-Taken by the managers of the packages. The full comparison is
-[koa-durable-parity.md](koa-durable-parity.md). Numbers 29 and 32 are not
-used any more.
+Taken by the managers of the packages. Numbers 29 and 32 are not used any
+more.
 
 | Change | Why | Else | To change later |
 | --- | --- | --- | --- |
@@ -471,7 +470,7 @@ used any more.
 | 50. When a send fails without an answer from koa and you send the same text again, koa runs it once. Today it can run twice. With files there is a limit: after koa moved or crashed, the files are gone. The second try then gives an error, or goes with the text only. koa refuses a second try of a prompt that was taken out of the queue before it ran (by a remove, a Stop or a second page): "This prompt was taken out of the queue. Send it again." The text stays in the field, and the next Enter sends it as a new prompt | koa can have the prompt although the page got no answer | Give each try a new id | Easy |
 | 51. When the disk has less than 4 MiB free while a command runs, a normal end of the command counts as failed, with "output can be missing" and its exit code. koa does not stop the command | The command writes its log itself, so koa cannot see that a write failed. It sees only the free space | Send the output through koa with a pipe. koa then sees each failed write, but a command that outlives koa would block or die | Medium |
 | 53. A new session that nobody used leaves a file of about 170 KB. It is not in the session list, and `--continue` does not open it. Used means a message, a `!` command, a job, a topic, a name or a waiting input | koa makes the file at the start, and a pane that ko brings back names it | Delete the file when koa closes | Easy |
-| 58. At a start koa shows the chat before it loads the plugins. In a large session it can then accept a prompt up to about 0.2 seconds later. This is a choice between two orders in `koa-durable`, not a comparison with today's koa | You can read the chat 0.5 to 0.6 seconds earlier: after about 0.8 and not 1.3 seconds in a small session, and after 0.9 and not 1.5 seconds in one of 80 MB. Measured with an HTTP client, not in Kido.app | Load the plugins first and then show the chat | Easy: no stored data depends on it |
+| 58. At a start koa shows the chat before it loads the plugins. In a large session it can then accept a prompt up to about 0.2 seconds later. This is a choice between two orders in the new koa, not a comparison with today's koa | You can read the chat 0.5 to 0.6 seconds earlier: after about 0.8 and not 1.3 seconds in a small session, and after 0.9 and not 1.5 seconds in one of 80 MB. Measured with an HTTP client, not in Kido.app | Load the plugins first and then show the chat | Easy: no stored data depends on it |
 
 More on 36:
 
@@ -495,7 +494,7 @@ exit 0:
 
 ## Open
 
-**After the demo: a small change in ko for jobs in a runtime?**
+**A small change in ko for jobs in a runtime?**
 
 - **Now:** when you close a pane, koa stops its jobs. When ko restarts,
   the jobs go on, and koa finds them again. Today's koa stops them in
@@ -513,46 +512,53 @@ exit 0:
 
 ## Before a release
 
-None of this matters for the trial.
+The merge into `main` needs none of these. The first release of the new koa
+does.
 
-- **Decide: the name of the program.** It is `koa-durable` now.
-  - *Keep `koa-durable`:* four places expect the name `koa` and must
-    change: `kow/kow:737` and `kow/kow:3319`, `scripts/release.sh:249`
-    and `website/shots/run.py:122`.
-  - *Back to `koa`:* one line in `koa/package.json`, and these places
-    work again. Three places expect `koa-durable` and must change:
-    `app/VisualTests/WebviewPaneTests.swift:579`,
-    `app/KoTests/VoiceTests.swift` (`testKoaAnswersASpokenRequest`) and
-    `.github/workflows/ci.yml:201`. Also the old directory `share/koa` of an installed koa
-    must move away once, because the new koa puts a link in its place.
-- **Decide: old versions under Homebrew.** `brew cleanup` can remove an
-  old version of koa while a host of that version still runs. The host
-  loads some of its files late, so it can then fail.
-- **To build, with each name: the packages.** koa now has its own
-  packages beside `server.js`. `scripts/release.sh` and `kow/kow` must
-  ship them too. With the name `koa-durable` they are in
-  `share/koa-durable-builds`, with a link to it.
-- **To correct: the text about pi's version** in `docs/kow.md:208`. koa
-  does not check the installed pi any more.
+- **Decide: old versions under Homebrew and on a kow server.**
+  - *The problem:* a running koa loads some of its files late. `brew cleanup`
+    removes the directory of an old version, and `kow NAME install` replaces
+    `/opt/koa` at once. A koa that runs from there can then fail until
+    `/reload`.
+  - *Leave it:* you type `/reload` in each pane after an update. This is what
+    the release notes already say.
+  - *Change it:* kow keeps the build before the new one, as `make install`
+    does. For Homebrew the cure is a load of all files at the start, which
+    makes each start slower.
+- **To do with the new pin: kow installs pi no more (your decision,
+  2026-12-24).** It cannot come before the pin of koa 0.8.0. The pinned koa
+  0.7.17 runs on that pi, and a changed lockfile makes the next `kow` run
+  remove pi from the server. In one commit with `kow/kow --pin`:
+  - remove pi from `tools/package.json` and its lockfile (`claude` stays),
+    and remove `files/pi-settings.json`;
+  - in `ME_SH`, remove the `pi` check, link and settings file, and remove the
+    old link `~/.local/bin/pi` when it points into `ko-tools`;
+  - remove pi from kow's tests and from docs/kow.md, "Agents on the server".
+    A server's own `~/.pi` stays.
+- **To do at the release: the version is 0.8.0 (your decision),** because an
+  old pane cannot take the new koa with `/reload`. The notes name docs/dev-koa.md,
+  "Move from the old koa". Then `kow/kow --pin`, as at each release.
 
 ## What you must do
 
-**To move to koa's own directories,** once on each machine
-(decision 21): `/quit` in each `koa-durable`, then
+**On each machine that has only the old koa:** docs/dev-koa.md, "Move from
+the old koa". Your Mac is migrated. The script `koa/scripts/migrate.ts` also
+moves the sessions of the trial. It can go away after the last machine.
 
-    node koa/scripts/migrate.ts            # shows the steps
-    node koa/scripts/migrate.ts --apply
+**The trial's `koa-durable` on your Mac.** It does not move to `koa` by
+itself: a `/reload` there finds `koa-durable` again. After you install the
+new koa:
 
-Start `koa-durable` and sign in with `/login`.
+1. `/quit` in each `koa-durable` pane.
+2. `koa --continue` in the same directory. The session is there, because
+   both programs use `~/.local/state/koa`.
+3. `rm ~/bin/koa-durable`, and delete `~/Workspace/koa-durable-trial`.
 
-**At the merge,** when the new koa replaces today's, two packages:
+**For pi, only if you still use these two packages there:**
 
-1. **The memory.** Push its branch `durable` from
-   `~/Workspace/om-durable` to your GitHub, into the branch
-   `feat/reflection-retirement` that your settings name. Then run
-   `pi update`. The package still works in pi.
-2. **`pi-infer-questions`.** Run
-   `pi install npm:@andreypopp/pi-infer-questions@0.1.8`.
-   Do it together with the new koa, not before: koa 0.7.18 sends an old
-   event that only 0.1.7 hears. With 0.1.8 its posts have no answer
-   buttons. Questions in normal replies work with both.
+1. **The memory.** The setting of your pi names the branch
+   `feat/reflection-retirement`. The version for koa is on the branch
+   `durable` of your GitHub, and koa brings it itself.
+2. **`pi-infer-questions`.** For koa, `koa install
+   npm:@andreypopp/pi-infer-questions@VERSION` needs a version with the
+   entry for koa. 0.1.8 has only the one for pi.

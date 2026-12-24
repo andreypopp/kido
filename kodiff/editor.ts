@@ -7,9 +7,9 @@ import { draftFile, editorCommand } from "../webview/editor-float.ts";
 import type { agentAccess } from "./agents.ts";
 import type { DraftEditorState, EditorOpen, EditorResult, FileOpen } from "./records.ts";
 
-function command(cwd: string, { PI_CODING_AGENT_DIR, EDITOR, VISUAL }: NodeJS.ProcessEnv) {
-  return editorCommand({ project: join(cwd, ".pi", "settings.json"), agent: join(PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "settings.json") }, { EDITOR, VISUAL }, path => readFile(path, "utf8"));
-}
+export const editorSettings = (cwd: string, { XDG_CONFIG_HOME }: NodeJS.ProcessEnv, home: string) =>
+  ({ project: join(cwd, ".pi/settings.json"), agent: join(XDG_CONFIG_HOME || join(home, ".config"), "koa/settings.json") });
+const command = (cwd: string, env: NodeJS.ProcessEnv) => editorCommand(editorSettings(cwd, env, homedir()), env, path => readFile(path, "utf8"));
 
 export function fileEditor(agent: ReturnType<typeof agentAccess>, env: NodeJS.ProcessEnv, now = Date.now) {
   const previews = new Map<string, { path: string; name: string; until: number }>();

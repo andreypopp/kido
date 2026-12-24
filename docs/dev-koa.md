@@ -96,7 +96,14 @@ Install the released harness with Homebrew:
 
 ```sh
 brew install andreypopp/tap/koa
+koa install npm:pi-claude-bridge   # the models of Claude Code, optional
 ```
+
+koa needs Node 24 or newer and no installed pi: it ships its own copy of
+pi's packages. Sign in to a provider with `/login` on the page. The
+models of pi-claude-bridge use the login of Claude Code
+(`claude auth login`). A user of a koa before 0.8 reads "Move from the
+old koa" first.
 
 A checkout needs Node 24 or newer with npm:
 
@@ -106,12 +113,12 @@ koa/koa --ko-browser
 make -C koa install PREFIX=/path/to/prefix
 ```
 
-The program is named `koa-durable`: "name" in `koa/package.json` is the one
+The program is named `koa`: "name" in `koa/package.json` is the one
 source of the name, for `koa/Makefile` and for `programName` in
 `koa/koa-sdk.ts`. `make -C koa build` runs `koapp build`
 (design-node-app.md, "The build"). Its output in `build/koa/` is koapp's
-launcher `bin/koa-durable`, the packages in `node_modules/` and the tree
-`share/koa-durable/` with the server bundle `server.js` and its map, the
+launcher `bin/koa`, the packages in `node_modules/` and the tree
+`share/koa/` with the server bundle `server.js` and its map, the
 document and the manifest `build.json`; the shell script and `package.json`
 are text and JSON imports inside the bundle. `koa/scripts/ship.ts` then
 copies `koa/extension/` and `koa/skills/` beside `server.js` and adds their
@@ -205,6 +212,42 @@ that, let `koa/package.json` and the lockfile name an `npm pack` of the
 copy. The shared fixtures of the tests set `koa.memory: false`, so a
 scripted model gets no request of the memory; a test of the memory turns
 it on.
+
+## Move from the old koa
+
+The koa before 0.8 ran on pi's agent. It kept its sessions, settings and
+logins in pi's directory `~/.pi/agent`. koa now has its own directories
+and its own session files (design-koa.md, "The directories", "The session
+file") and reads nothing of `~/.pi/agent`. Nothing there changes, so pi
+works as before.
+
+1. Type `/quit` in each pane of the old koa before the update. The new
+   program cannot continue a session of the old one, so a `/reload` in an
+   old pane does not move it.
+2. Install the new koa. koa's formula no longer brings pi, so Homebrew can
+   remove a pi that only koa needed. To keep pi, run
+   `brew install andreypopp/tap/pi-coding-agent`.
+3. In a checkout, `node koa/scripts/migrate.ts` prints what it would copy
+   from `~/.pi/agent` to `~/.config/koa`: the settings, `models.json`,
+   `mcp.json`, `trust.json`, `AGENTS.md`, the skills, the prompts, the
+   extensions and the npm packages. `--apply` does it. It deletes nothing,
+   does not replace a file that exists and does not open a login file.
+   This step is optional: without it koa starts with no settings. koa
+   names each copied extension or package that has only pi's form and does
+   not load it.
+4. Start `koa` and sign in with `/login`.
+5. `koa install npm:pi-claude-bridge` brings the models of Claude Code,
+   if step 3 did not bring that package.
+
+**An old session** is not continued by its id or its name. `koa --import
+FILE`, in the directory where the work goes on, makes a new session from
+a file of `~/.pi/agent/sessions`. It brings the messages, the topics, the
+read marks and the memory, and leaves the file as it is. It does not
+bring the subagents (design-koa.md, "Forks and imports").
+
+**What is different:** pi extensions do not run, except pi-claude-bridge,
+and an extension has koa's own form (the skill `koa-extension`). The
+memory (pi-observational-memory) is a part of koa. `/export` is gone.
 
 ## Checks
 

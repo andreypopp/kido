@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { draftFile, editorCommand, editorFloat } from "../webview/editor-float.ts";
 import type { components } from "../webview/ko-api.d.ts";
+import { editorSettings } from "./editor.ts";
 
 test("editor order is project, agent, VISUAL, EDITOR, then nano", async () => {
   const paths = { project: "/project/.pi/settings.json", agent: "/agent/settings.json" };
@@ -19,6 +20,12 @@ test("editor order is project, agent, VISUAL, EDITOR, then nano", async () => {
   assert.deepEqual(await editorCommand(paths, { VISUAL: "", EDITOR: "micro" }, read), ["micro"]);
   assert.deepEqual(await editorCommand(paths, {}, read), ["nano"]);
   assert.deepEqual(draftFile("koa", "pane_1"), { name: "koa-draft-pane_1.md", options: { mode: 0o600, flag: "wx" } });
+});
+
+test("the editor settings are those of the project and of koa", () => {
+  const project = "/project/.pi/settings.json";
+  assert.deepEqual(editorSettings("/project", { XDG_CONFIG_HOME: "/c" }, "/home/u"), { project, agent: "/c/koa/settings.json" });
+  assert.deepEqual(editorSettings("/project", { XDG_CONFIG_HOME: "" }, "/home/u"), { project, agent: "/home/u/.config/koa/settings.json" });
 });
 
 test("a child editor uses the parent's session, cell size, and centred rectangle", () => {

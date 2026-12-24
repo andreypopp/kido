@@ -7,9 +7,9 @@ Website: <https://kido.tools>
 Kido runs `ko`, its server and command-line client. ko holds the
 terminal of every terminal pane, collects the status of every agent and shell,
 and runs agents as subagents of each other. Kido.app is the native
-macOS client. koa is the pi harness: it shows a pi session as a page
-in a pane and adds subagents, messages between agents and an async
-bash tool. kodiff is a review page for a diff: comments on its lines
+macOS client. koa is Kido's own agent harness, built on pi's packages: it
+shows its session as a page in a pane and has subagents, messages between
+agents, background commands and a memory. It needs no installed pi. kodiff is a review page for a diff: comments on its lines
 go to an agent as one prompt.
 
 ## Install
@@ -24,7 +24,15 @@ Kido.app, the macOS client:
 brew install --cask andreypopp/tap/kido-app
 ```
 
-For koa installation and host requirements, see [docs/dev-koa.md](docs/dev-koa.md#build-install-and-run).
+koa, the agent harness (Node 24 or later):
+
+```sh
+brew install andreypopp/tap/koa
+```
+
+[docs/dev-koa.md](docs/dev-koa.md#build-install-and-run) has its first
+start, and the [move from the old koa](docs/dev-koa.md#move-from-the-old-koa)
+for a user of a koa before 0.8.
 
 kodiff, the review page for a diff (Node 24 or later):
 

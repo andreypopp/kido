@@ -1,7 +1,0 @@
-{
-  "packages": [
-    "npm:pi-claude-bridge",
-    "/Users/andrepopp/Workspace/pi-infer-questions",
-    "/Users/andrepopp/Workspace/om-durable"
-  ]
-}

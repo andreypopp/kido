@@ -476,8 +476,9 @@ setup or a cold build.
                         release.md, /release: Kido.app first, then ko, koa,
                         kodiff and kow
     .koa/extensions/    no-git-writes.ts, the spawned agent's guard in koa
-    .pi/extensions/     no-git-writes, the same guard for pi; its policy.ts
-                        serves both
+    .pi/extensions/     no-git-writes, the guard for pi; its policy.ts serves
+                        both. It refuses git writes only in a subagent of a
+                        koa before 0.8, because pi writes no koa.edge entry
     .pi/tests/          no-git-writes.test.ts, the guard's suite, which
                         scripts/test-pi.sh runs in the ts stage
     scripts/openapi/    package.json and its lockfile: openapi-typescript and

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { ofType, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
-import { eventsUrl, posted, realFixture, type Real } from "./koa-program-fixture.ts";
+import { closePane, eventsUrl, posted, realFixture, type Real } from "./koa-program-fixture.ts";
 
 test("page koa routes its root and title without terminal controls, and takes an idle close", async t => {
   const app = await realFixture(t, { page: true, replies: [] });
@@ -113,7 +113,7 @@ test("a closed pane shuts down a page koa and its live registry job's descendant
   const viewing = await job.until(ofType("state", record => record.view.type === "job" && record.dialogs[0]?.id === asking.dialogs[0].id));
   assert.equal(viewing.dialogs.length, 1);
   assert.equal((await job.call("dialog", { id: asking.dialogs[0].id, sessionId: "stale", type: 'cancelled' })).status, 200);
-  await writeFile(join(app.dir, 'panes.json'), '[]');
+  await closePane(app.dir);
   app.endStdin();
   assert.deepEqual(await app.close, [0, null]);
   await pollUntil(() => pids.every(pid => { const status = alive(pid); return !status || status.startsWith("Z"); }), 5000, "the descendant ends before fixture cleanup");
@@ -130,7 +130,7 @@ for (const pane of ['stays', 'a restarted ko does not have yet'] as const) test(
   await app.call('prompt', { text: 'start the job', mode: 'prompt', attachments: [] });
   await pollUntil(async () => !!await written('started'), 5000, 'the job');
   await app.until(ofType('state', record => !record.turn && app.provider.requests.length >= 2));
-  if (pane !== 'stays') { await writeFile(instance, 'b'.repeat(32)); await writeFile(join(app.dir, 'panes.json'), '[]'); }
+  if (pane !== 'stays') { await writeFile(instance, 'b'.repeat(32)); await closePane(app.dir); }
   app.endStdin();
   assert.deepEqual(await app.close, [0, null]);
   await writeFile(join(app.cwd, 'release-job'), '');
