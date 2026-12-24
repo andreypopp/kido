@@ -109,8 +109,12 @@ the installed layout check (`make install PREFIX=$HOME/ko-install`,
 `ko version` from it, and the `ko` shim executable under its
 `share/ko/bin`), and koa's own install (`make -C koa install
 PREFIX=$HOME/koa-install`, then its `koa --help`),
-and kodiff's (`make -C kodiff install PREFIX=$HOME/kodiff-install`,
-then its `kodiff --help`). Its `app` job builds Kido.app and runs the app's
+kodiff's (`make -C kodiff install PREFIX=$HOME/kodiff-install`,
+then its `kodiff --help`), and koapp's (`make -C webview/app install
+PREFIX=$HOME/koapp-install`, then its `koapp --version`, and `check`,
+`schema` and `run` with and without `--ko-watch` on its installed
+example, which together load each installed source and both native
+binaries). Its `app` job builds Kido.app and runs the app's
 `make test GUEST=0` and `make ko-test GUEST=0` on the runner (design-app.md, "Testing"), not `make
 visual` (known-issues-app.md, "Visual tests do not run in CI"). When
 `ko-test` fails there, the job uploads its `.xcresult`, which holds the

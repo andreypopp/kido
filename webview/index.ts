@@ -331,6 +331,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
         ended = true; cancelDeadline(); lines.close(); setSupported(false);
         if (!ready && initial) {
           if (code === 6 || error?.code === "ENOENT") resolve(false);
+          else if (code === 124) reject(new Error(`This ko is too old for this app. Upgrade ko.\n${stderr()}`));
           else reject(new Error(failure?.message || stderr() || error?.message || "ko webview serve exited before supported"));
         } else {
           if (!closed) pane.restart = setTimeout(() => { void start(false); }, 100);

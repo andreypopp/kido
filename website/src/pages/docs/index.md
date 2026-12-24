@@ -5,7 +5,7 @@ group: Start
 order: 1
 ---
 
-Kido has three parts, and each part is one Homebrew package. This page is a sample that shows each element of the documentation layout.
+Each part of Kido is one Homebrew package. This page is a sample that shows each element of the documentation layout.
 
 ## Packages
 
@@ -14,6 +14,7 @@ Kido has three parts, and each part is one Homebrew package. This page is a samp
 | ko | `brew install andreypopp/tap/ko` | The server and the terminal client |
 | Kido.app | `brew install --cask andreypopp/tap/kido-app` | The macOS client |
 | koa | `brew install andreypopp/tap/koa` | The agent harness, built on pi |
+| koapp | `brew install andreypopp/tap/koapp` | The tool that builds and runs a [webview app](../apps/) |
 
 > **Note.** A note is a band with a bar at its left edge. Use it for a fact that the reader must not miss.
 

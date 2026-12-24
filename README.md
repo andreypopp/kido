@@ -44,6 +44,13 @@ In a Kido.app pane, `kodiff` shows the uncommitted changes,
 `kodiff main...feature` a range, and `git diff | kodiff` a patch
 ([docs/design-kodiff.md](docs/design-kodiff.md)).
 
+koapp, the tool that builds and runs a TypeScript app in a pane (Node 24
+or later):
+
+```sh
+brew install andreypopp/tap/koapp
+```
+
 Every shell that ko starts (a Kido.app pane, `ko shell`, a runtime
 pane, `ko ssh` to a host with ko) completes `ko` in zsh and bash, with
 the live pane ids, runtime names and `ko api` paths, and needs no
@@ -199,8 +206,7 @@ shows its own HTML page in Kido.app, and `ko page`, with which an
 agent takes a picture of such a page and debugs it
 (docs/design-webview.md).
 
-`koapp` (`webview/app/bin/koapp`, a development tool of this
-checkout) builds and starts a TypeScript app whose page shows in a
+`koapp` builds and starts a TypeScript app whose page shows in a
 pane and calls its own Node functions; see
 [webview/app/README.md](webview/app/README.md).
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
@@ -24,9 +24,26 @@ test("koapp distinguishes usage errors, help and build errors", async () => {
   for (const flag of ["--help", "-h"]) {
     const { stdout, stderr } = await cli([flag]);
     assert.match(stdout, /^Usage: koapp/);
+    assert.ok(stdout.endsWith(`\nGuide: ${join(root, "README.md")}\n`));
     assert.equal(stderr, "");
   }
   await assert.rejects(cli(["build", "missing-page.ts", "--out", "unused"]), { code: 1 });
+  assert.match((await cli(["--version"])).stdout, /^koapp \d+\.\d+\.\d+\n$/);
+});
+
+test("check and build accept an app behind a symlinked directory", async t => {
+  const dir = await scratch(t), app = join(dir, "app"), link = join(dir, "link");
+  await mkdir(app);
+  await symlink(app, link);
+  await Promise.all([
+    writeFile(join(app, "package.json"), '{"type":"module"}'),
+    writeFile(join(app, "page.ts"), 'import { read } from "./clock.ts"; document.onclick = () => void read();'),
+    writeFile(join(app, "clock.ts"), '"use server"; export async function read() { return process.env.FIXTURE; }'),
+  ]);
+  const flags = [join(link, "page.ts"), "--ko-shared", `--ko-host-file=${join(link, "clock.ts")}`];
+  await cli(["check", ...flags]);
+  await cli(["build", ...flags, "--out", dir]);
+  await stat(join(dir, "bin/page"));
 });
 
 test("koapp applies ordered plugins and minification only to the browser bundle", async t => {

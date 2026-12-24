@@ -711,7 +711,9 @@ export async function serve({ target, port, tree, env, cwd }: {
   });
   try {
     const view = await webview(server, { target, port, env, cwd });
-    if (!view) throw new Error("Webview is not available");
+    if (!view) throw new Error(findOnPath("ko", env.PATH)
+      ? "ko webview serve found no pane identity: KO_PANE, KO_PANE_TOKEN and KO_SOCKET must be those of this pane"
+      : "ko was not found on PATH");
     const close = view.close;
     view.close = leave => {
       retire();

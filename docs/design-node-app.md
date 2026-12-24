@@ -38,7 +38,8 @@ a plain app with one process for each pane (docs/design-kodiff.md,
 ## The pieces
 
 The package is `webview/app/`, `ko:app`, beside the webview SDK
-(`webview/index.ts`), which it uses. It is not published.
+(`webview/index.ts`), which it uses. No npm package publishes it;
+`koapp` is a Homebrew package ("The installed koapp").
 
 - `client.ts`: the browser runtime: the stub factories, `url`,
   `onProgress` and `TransportError`.
@@ -142,8 +143,7 @@ the PATH and runs Node with
 it, without the sources and with paths relative to the app's root,
 so a stack names the source files and no path of the build host
 ships. The page has no map. ko, ko-bin and Kido.app ship no app
-and no `koapp`; `koapp` with esbuild and TypeScript is a development
-tool.
+and no `koapp`, which is a package of its own ("The installed koapp").
 
 The server half runs where ko starts the program: on the server's
 host, or inside a runtime when the command names one
@@ -466,7 +466,10 @@ the entry; no configuration file exists. The app's root, for the
 bundles' module ids, is the directory of the nearest `package.json`
 at or above the page, or the page's directory without one; koapp
 reads nothing from that file. The HTML file with the page's name
-beside it applies when it exists. The root's `tsconfig.json` is the
+beside it applies when it exists. A page given through a symlink is its
+real file, because esbuild and TypeScript name real paths: the root, the
+HTML file and the slot come from there. Only the default name of a
+built app is the given one. The root's `tsconfig.json` is the
 one configuration of both sides, the bundles and the check: the build
 parses it once and carries its `paths` and declaration files in the
 graph; koapp sets only the module options, `lib`, `types` and the
@@ -549,6 +552,46 @@ on the check.
 
 The measured start of koa through `koapp run`, to its first URL:
 639 ms cold, 186 ms warm.
+
+## The installed koapp
+
+`make -C webview/app install PREFIX=DIR` installs `bin/koapp` and
+`share/koapp/`; the formula ships the same tree (release.md, "koapp").
+`share/koapp/` has the relative layout of `webview/`: `app/` with its
+sources, its guide, its example and its packages, and beside it the
+files of the SDK that `ko:app` reaches (`index.ts`, `document.ts`,
+`ko-api.d.ts`) and `theme.css`, which the example imports.
+`webview/ui` is not in it, because only koa and kodiff use it.
+
+koa and kodiff ship bundles. koapp ships its TypeScript sources, and
+Node strips their types, which it does outside `node_modules`:
+
+- An app's bundles contain `ko:app` from these sources, and the check
+  reads their types, so the sources ship in each case.
+- Under `--ko-watch`, koapp and the app's server bundle must share one
+  runtime instance ("Watch"). A bundled koapp would have a second copy.
+
+The packages are esbuild, TypeScript and Node's types. The first two are
+native, so an install is for one platform. npm runs no install script,
+so no file depends on the build host.
+
+One launcher serves the checkout and the install: it follows the links
+to its own file and starts Node with the `start.cjs` of a built app
+("The start of Node"). koapp writes nothing into its install; its cache
+is the user's ("Run and the cache").
+
+An app under `koapp run` keeps the real path of its koapp, which has the
+version in a Homebrew keg. After an upgrade and `brew cleanup`, such an
+app runs on, but its `restart()` throws before anything stops, and a
+watch reports an error for each edit: start the app again. A built app does not have this limit.
+
+**ko's version.** An app uses only ko's command line: `ko webview
+serve`, `enter`, `leave` and `attach`, and `ko api` for the status and
+the messages. In a pane, `ko` on the PATH is the one of the pane's
+server, so ko checks its own versions. There is no handshake between
+koapp and ko. A pane without `ko` on its PATH, and a ko that does not
+know `ko webview serve`, each end the start with an error that says so. A browser needs no ko. `X-App-Build` ("The wire") is
+between a page and its own server and says nothing about ko.
 
 ## The static checks
 
@@ -963,4 +1006,4 @@ not measured.
 - Streamed request bodies in ko's proxy. With them, `Upload` uses one
   request in place of the chunks, with no change for an app.
 - The loopback WebSocket bridge, until an app needs it.
-- Publication of `ko:app` or `koapp` outside this repository.
+- Publication of `ko:app` as an npm package.

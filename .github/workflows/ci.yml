@@ -198,7 +198,7 @@ jobs:
 
       - name: Install
         timeout-minutes: 10
-        run: make install PREFIX=$HOME/ko-install && $HOME/ko-install/bin/ko version && test -x $HOME/ko-install/share/ko/bin/ko && make -C koa install PREFIX=$HOME/koa-install && $HOME/koa-install/bin/koa --help && make -C kodiff install PREFIX=$HOME/kodiff-install && $HOME/kodiff-install/bin/kodiff --help
+        run: make install PREFIX=$HOME/ko-install && $HOME/ko-install/bin/ko version && test -x $HOME/ko-install/share/ko/bin/ko && make -C koa install PREFIX=$HOME/koa-install && $HOME/koa-install/bin/koa --help && make -C kodiff install PREFIX=$HOME/kodiff-install && $HOME/kodiff-install/bin/kodiff --help && make -C webview/app install PREFIX=$HOME/koapp-install && $HOME/koapp-install/bin/koapp --version && $HOME/koapp-install/bin/koapp check $HOME/koapp-install/share/koapp/app/examples/shelf/page.ts && $HOME/koapp-install/bin/koapp schema $HOME/koapp-install/share/koapp/app/examples/shelf/page.ts >/dev/null && $HOME/koapp-install/bin/koapp run $HOME/koapp-install/share/koapp/app/examples/shelf/page.ts --help && $HOME/koapp-install/bin/koapp run $HOME/koapp-install/share/koapp/app/examples/shelf/page.ts --ko-watch --help
 
   # Visual snapshots depend on the display and backing scale, so they stay local.
   app:

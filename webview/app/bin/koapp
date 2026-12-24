@@ -1,2 +1,8 @@
 #!/bin/sh
-exec node "${0%/*}/../cli.ts" "$@"
+self=$(readlink -f -- "$0")
+app=${self%/bin/koapp}
+if ! command -v node >/dev/null 2>&1; then
+  echo 'koapp: node 24 or later is required on this host; none found on PATH' >&2
+  exit 127
+fi
+exec node --require "$app/start.cjs" "$app/cli.ts" "$@"

@@ -14,17 +14,14 @@ and no `package.json` are necessary.
 
 ## Where `koapp` is
 
-ko and Kido.app do not install `koapp` or its guide. Both are in a
-checkout of <https://github.com/andreypopp/kido>:
+Try `command -v koapp`. ko and Kido.app do not install it: else ask the
+user if you may run `brew install andreypopp/tap/koapp`. It needs Node 24
+or later. A checkout of <https://github.com/andreypopp/kido> has it as
+`webview/app/bin/koapp`, after one `npm ci` in `webview/app`.
 
-- `webview/app/bin/koapp`: the tool. It needs Node 24 or later, and one
-  `npm ci` in `webview/app`.
-- `webview/app/README.md`: the guide and the API. Read it before you write
-  more than the app below. `webview/app/examples/shelf/` uses every form
-  of the API.
-
-Try `command -v koapp`. Else ask the user where the checkout is, or if you
-may clone it. The commands below write `koapp`: use its full path.
+`koapp --help` prints the path of its guide, `README.md`, with the whole
+API. Read it before you write more than the app below. `examples/shelf/`
+beside it uses every form of the API.
 
 ## The smallest app
 
@@ -58,13 +55,14 @@ the right of your pane, never in a new window. This is the layout recipe
 of the ko skill with a command:
 
 ```sh
-APP=/ABSOLUTE/koapp PAGE_FILE=/ABSOLUTE/hello/page.ts
+APP=$(command -v koapp) PAGE_FILE=/ABSOLUTE/hello/page.ts
 PANE=$(ko api /layout | jq --arg p "$KO_PANE" --arg app "$APP" --arg page "$PAGE_FILE" '{revision, layout: (.layout | walk(if type == "object" and .pane? == $p and has("x") == false then {split: "h", children: [{pane: $p}, {pane: {new: {command: {type: "page", argv: [$app, "run", $page, "--ko-watch"]}}}}]} else . end))}' | ko api -X PUT /layout --input - | jq -r --arg p "$KO_PANE" '.layout | .. | objects | select(.children? | type == "array" and any(.pane? == $p)) | .children[].pane | select(. != $p)')
 echo "$PANE"
 ```
 
-The program has the environment of the ko server, not of your shell, so
-give absolute paths; `node` must be on the server's `PATH`. Close the pane
+With a checkout, `APP` is the absolute path of its `koapp`. The program
+has the environment of the ko server, not of your shell, so give absolute
+paths; `node` must be on the server's `PATH`. Close the pane
 that you made with `ko api -X DELETE /panes/$PANE`.
 
 Without `--ko-watch`, `koapp` runs a cached build and does no type check.
@@ -131,9 +129,6 @@ which ends the session.
   program's output, so run `koapp check` first.
 - You cannot read the server code's `console.log` in a page pane: write to
   a file when you must see it.
-- `koapp` refuses an absolute path through a symlink, such as `/tmp` on
-  macOS (`Server module outside app root`): give the real path,
-  `/private/tmp`.
 - Under `--ko-watch`, a change of the server code restarts the app and
   loses its state; a change of only the page loads the new document.
 - Put no `id` into a `ko page send` message: `ko` numbers the calls,

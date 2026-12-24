@@ -3,13 +3,14 @@
 This file describes the mechanics of a release. agent-workflow.md,
 "Releasing", holds the rules; `.pi/prompts/release.md` (`/release`)
 is the whole sequence for an agent: Kido.app first when the schemas
-or the Ghostty pin changed, then ko, koa and kodiff when they
+or the Ghostty pin changed, then ko, koa, kodiff and koapp when they
 changed, and kow last.
 
 Every product ships from `main`, each with its own formula in
 `andreypopp/homebrew-tap` and its own tags: `ko/<version>`,
-`koa/N.N.N`, `kodiff/N.N.N`, `kow/N.N.N` and `kido-app/N.N.N`. ko,
-ko-bin and Kido.app ship neither koa nor kodiff.
+`koa/N.N.N`, `kodiff/N.N.N`, `koapp/N.N.N`, `kow/N.N.N` and
+`kido-app/N.N.N`. ko, ko-bin and Kido.app ship none of koa, kodiff and
+koapp.
 
 ## ko
 
@@ -24,7 +25,8 @@ tag `ko/<version>`. Neither ships koa ("koa").
 After the change is on `main`, `scripts/release.sh ko VERSION` (or
 `make release PRODUCT=ko VERSION=x.y.z`) releases ko, and
 `scripts/release.sh koa VERSION` releases koa ("koa"),
-`scripts/release.sh kodiff VERSION` releases kodiff ("kodiff") and
+`scripts/release.sh kodiff VERSION` releases kodiff ("kodiff"),
+`scripts/release.sh koapp VERSION` releases koapp ("koapp") and
 `scripts/release.sh kow VERSION` releases kow ("kow"). The script
 requires HEAD equal to origin/main, a tree without changes in what it
 packs, and green CI for the commit; `--no-ci` skips the CI check,
@@ -73,6 +75,25 @@ koa. The version must increase over the formula's, and a first
 release has no formula. It has no removed-name check: a kodiff
 process serves one review and ends, so no running pane depends on
 the names of a release. kodiff follows no other product's release.
+
+## koapp
+
+koapp (design-node-app.md, "The installed koapp") has its own formula,
+`Formula/koapp.rb` in the same tap, and its own versions, tagged
+`koapp/X.Y.Z`. The version is in `webview/app/package.json`, where
+`koapp --version` reads it: commit the new version first, through the
+usual path. `scripts/release.sh koapp VERSION` refuses another version
+and changes in `webview/`.
+
+esbuild and TypeScript are native binaries, so koapp ships as ko-bin
+does: one tarball for each of `darwin-arm64`, `linux-arm64` and
+`linux-x86_64`, and the formula takes the one of the platform. npm
+gets the packages of a named platform, so any host builds all three.
+The formula installs `bin` and `share` and depends on Node only: koapp
+needs ko only to show an app in a pane. It has no removed-name check: a
+built app holds its runtime, so no other product depends on the names of
+an installed koapp. A checkout builds koa and kodiff with its own koapp,
+so koapp's release follows no other product's.
 
 ## kow
 

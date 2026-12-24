@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { UsageError } from "./args.ts";
 import type { AppInput } from "./build.ts";
@@ -7,9 +7,11 @@ import { formatCheck } from "./dev-diagnostics.ts";
 const flags = "[--ko-external PKG]… [--ko-shared[=VAR,…]] [--ko-host-file=PATH]… [--ko-plugin=PATH]…";
 const usage = `Usage: koapp build PAGE --out DIR [--name N] [--ko-command=NAME,…] ${flags}\n       koapp check PAGE ${flags}\n       koapp schema PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
 
+const real = (path: string) => existsSync(path) ? realpathSync(path) : path;
+
 function parseArgs([command, page, ...options]: string[]) {
   if ((command !== "build" && command !== "check" && command !== "schema" && command !== "run") || !page || page.startsWith("-") || !/\.tsx?$/.test(page)) throw new UsageError(usage);
-  const entry = resolve(page), pageDir = dirname(entry);
+  const given = resolve(page), entry = real(given), pageDir = dirname(entry);
   let root = pageDir;
   while (!existsSync(join(root, "package.json"))) {
     const parent = dirname(root);
@@ -48,7 +50,7 @@ function parseArgs([command, page, ...options]: string[]) {
       if (!commands?.every(value => /^[a-z][a-z0-9-]*$/.test(value))) throw new UsageError(usage);
     } else if (flag === "--ko-host-file") {
       if (!inline) throw new UsageError(usage);
-      hostFiles.push(resolve(inline));
+      hostFiles.push(real(resolve(inline)));
     } else if (flag === "--ko-plugin") {
       if (!inline) throw new UsageError(usage);
       plugins.push(resolve(inline));
@@ -59,8 +61,8 @@ function parseArgs([command, page, ...options]: string[]) {
       values.set(option, value);
     } else throw new UsageError(usage);
   }
-  const name = basename(entry, extname(entry));
-  const html = join(pageDir, `${name}.html`);
+  const name = basename(given, extname(given));
+  const html = join(pageDir, `${basename(entry, extname(entry))}.html`);
   if (!vars && hostFiles.length) throw new UsageError(usage);
   const app = { root, entry, html: existsSync(html) ? html : undefined, external, plugins, shared: vars && { vars, hostFiles } } satisfies AppInput;
   if (command === "run") {
@@ -85,7 +87,10 @@ function report(error: unknown): string {
 try {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    process.stdout.write(`${usage}\n`);
+    process.stdout.write(`${usage}\nGuide: ${join(import.meta.dirname, "README.md")}\n`);
+  } else if (args.length === 1 && args[0] === "--version") {
+    const { version } = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8")) as { version: string };
+    process.stdout.write(`koapp ${version}\n`);
   } else {
     const options = parseArgs(args);
     if (options.command === "run") {

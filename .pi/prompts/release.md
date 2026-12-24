@@ -1,7 +1,7 @@
 ---
-description: Release Kido.app, ko, koa, kodiff and kow, Kido.app first
+description: Release Kido.app, ko, koa, kodiff, koapp and kow, Kido.app first
 ---
-Release ko, and Kido.app, koa, kodiff and kow with it when they changed. $ARGUMENTS can name the commit to
+Release ko, and Kido.app, koa, kodiff, koapp and kow with it when they changed. $ARGUMENTS can name the commit to
 release. If it does not, release origin/main. The user approved the release
 when they typed this command. Each step needs the result of the step before
 it.
@@ -36,6 +36,16 @@ it.
      kodiff/<version>..<commit> -- kodiff webview` is not empty, or when
      there is no kodiff formula yet. Its version: a patch, unless the
      user names another; the script has no removed-name check.
+   - koapp: the tap formula `homebrew-tap/Formula/koapp.rb` and the
+     tag `koapp/<version>` mark it. koapp releases when `git log
+     koapp/<version>..<commit> -- webview/app webview/index.ts
+     webview/document.ts webview/ko-api.d.ts webview/theme.css` shows a change that is not
+     only in tests, or when there is no koapp formula yet. Its version: a
+     patch, unless an option, a command or a name of `ko:app` is removed
+     or renamed; then a minor bump. The version is in
+     `webview/app/package.json` and its lockfile: when it is not yet the
+     new one, commit it, push to main and wait for green CI first. The
+     first release is 0.1.0.
    - kow: the tap formula `homebrew-tap/Formula/kow.rb` and the tag
      `kow/<version>` mark it. kow releases when `git log
      kow/<version>..<commit> -- kow` is not empty, when there is no
@@ -70,6 +80,10 @@ it.
      VERSION`, then `scripts/release.sh kodiff VERSION`. It tags
      `kodiff/VERSION`, uploads the tarball and writes
      `Formula/kodiff.rb`. A kodiff release needs no other release.
+   - When koapp releases: `scripts/release.sh --dry-run koapp VERSION`,
+     then `scripts/release.sh koapp VERSION`. It tags `koapp/VERSION`,
+     uploads the three tarballs and writes `Formula/koapp.rb`. A koapp
+     release needs no other release.
    - When kow first pins koa 0.8.0, the same commit removes pi from kow:
      plans/koa-durable-decisions.md, "Before a release".
    - When kow releases, after the ko and koa releases: run `kow/kow
@@ -90,6 +104,9 @@ it.
    - after a kodiff release, to run `brew upgrade kodiff` (`brew install
      andreypopp/tap/kodiff` the first time); a running kodiff keeps
      its version until it ends
+   - after a koapp release, to run `brew upgrade koapp` (`brew install
+     andreypopp/tap/koapp` the first time); an app under `koapp run`
+     must be started again
    - after a kow release, to run `brew upgrade kow` (`brew install
      andreypopp/tap/kow` the first time) and `kow NAME install` for
      each remote server

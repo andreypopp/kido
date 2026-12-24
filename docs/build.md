@@ -471,10 +471,11 @@ setup or a cold build.
       ui/               the React component library of the webview pages, bundled
                         into each page (design-koa.md, "The component library")
       app/              the app runtime ko:app and its tool koapp
-                        (design-node-app.md), which builds koa; not installed with ko
+                        (design-node-app.md), which builds koa and kodiff; its own
+                        product (release.md, "koapp"), not installed with ko
     .pi/prompts/        gh-watch.md, /gh-watch: starts scripts/main-watch.sh streamed;
                         release.md, /release: Kido.app first, then ko, koa,
-                        kodiff and kow
+                        kodiff, koapp and kow
     .koa/extensions/    no-git-writes.ts, the spawned agent's guard in koa
     .pi/extensions/     no-git-writes, the guard for pi; its policy.ts serves
                         both. It refuses git writes only in a subagent of a
@@ -487,7 +488,7 @@ setup or a cold build.
                         from koa's TypeScript 7
     scripts/            verify.sh, scrubbed verification; checks.sh, the
                         checks of a unit's changed paths; release.sh, the
-                        Homebrew tap releases of ko, koa, kodiff and kow; lint.sh, the repository's
+                        Homebrew tap releases of ko, koa, kodiff, koapp and kow; lint.sh, the repository's
                         hygiene, signal calls, doc references and schemas, then
                         make -C koa lint; lint-docs.py and lint-names.py, its
                         doc and removed-name checks; test-pi.sh; main-watch.sh, CI for each observed main

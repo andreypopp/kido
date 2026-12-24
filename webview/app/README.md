@@ -7,7 +7,7 @@ functions.
 
 `koapp` builds, checks and starts an app. `ko:app` is the module that
 an app imports. This guide is for a person who writes an app.
-[docs/design-node-app.md](../../docs/design-node-app.md) is for a
+[docs/design-node-app.md](https://github.com/andreypopp/kido/blob/main/docs/design-node-app.md) is for a
 person who changes the runtime: it gives the transport, the wire and
 the reasons.
 
@@ -22,19 +22,22 @@ the reasons.
 
 ## Setup
 
-`koapp` is `webview/app/bin/koapp` in a checkout of this repository.
-It is a development tool and is not installed with ko or Kido.app.
-It needs:
+```sh
+brew install andreypopp/tap/koapp
+```
 
-- Node 24 or later on `PATH`.
-- Its packages, esbuild and TypeScript. Install them once:
+`koapp` is its own package: ko and Kido.app do not install it. It needs
+Node 24 or later on `PATH` and brings esbuild and TypeScript. To show
+an app in a pane, it needs the `ko` of Kido.app or of the ko package;
+in a browser it needs no ko.
 
-  ```sh
-  (cd webview/app && npm ci)
-  ```
+`koapp --version` prints the version, and `koapp --help` prints the
+path of this guide as installed. The files that this guide names, such
+as `build.ts` and `examples/shelf/`, are beside it.
 
-The examples below write `koapp` for that file. Put
-`webview/app/bin` on your `PATH`, or write the full path.
+In a checkout of the [repository](https://github.com/andreypopp/kido),
+`koapp` is `webview/app/bin/koapp`, after one `npm ci` in
+`webview/app`.
 
 ## What an app is
 
@@ -717,7 +720,7 @@ import is in both bundles. Each side has its own copy, so the module
 must not hold state, and it can use neither Node nor the DOM.
 
 **The sandbox.** The page runs in the sandbox of a pane
-([docs/design-webview.md](../../docs/design-webview.md), "Sandbox
+([docs/design-webview.md](https://github.com/andreypopp/kido/blob/main/docs/design-webview.md), "Sandbox
 boundary"), which gives it no general network access. Server
 functions do such work.
 
@@ -738,7 +741,7 @@ Where the page shows:
 - In a terminal pane of Kido.app, the page shows over the terminal
   while the app runs. When the app ends, the terminal is back.
 - As the program of a page pane
-  ([docs/design-webview.md](../../docs/design-webview.md), "Page
+  ([docs/design-webview.md](https://github.com/andreypopp/kido/blob/main/docs/design-webview.md), "Page
   panes"), the page is the whole pane.
 - Outside a pane, or with `--ko-browser`, the app opens the page in
   the system browser and prints its URL.

@@ -379,3 +379,18 @@ syncBuiltinESMExports();`);
   await assert.rejects(deleting.child, { code: 1, stderr: /Missing app input: .*rpc\.ts/ });
   assert.equal(await current(), previous);
 });
+
+test("run says why a pane cannot show the page", { timeout: 30000 }, async t => {
+  const dir = await scratch(t), bin = join(dir, "bin"), page = join(dir, "page.ts");
+  await mkdir(bin);
+  await writeFile(join(dir, "package.json"), '{"type":"module"}');
+  await writeFile(page, "");
+  const run = () => promisify(execFile)(process.execPath, [cli, "run", page],
+    { cwd: dir, env: { HOME: dir, XDG_CACHE_HOME: join(dir, "cache"), TMPDIR: dir, PATH: bin, KO_PANE: "pane_1" }, timeout: 8000 });
+  await assert.rejects(run(), { code: 1, stderr: /ko was not found on PATH/ });
+  const ko = async (body: string) => writeFile(join(bin, "ko"), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+  await ko(`echo "error: unrecognized subcommand 'webview'" >&2; exit 124`);
+  await assert.rejects(run(), { code: 1, stderr: /This ko is too old for this app\. Upgrade ko\.\nerror: unrecognized subcommand 'webview'/ });
+  await ko("exit 6");
+  await assert.rejects(run(), { code: 1, stderr: /no pane identity/ });
+});

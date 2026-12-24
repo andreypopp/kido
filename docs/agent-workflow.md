@@ -205,14 +205,14 @@ the agent that spawned it asks before it accepts the work.
 
 ## Releasing
 
-ko, koa, kodiff, kow and Kido.app ship from `main`, each with its own
+ko, koa, kodiff, koapp, kow and Kido.app ship from `main`, each with its own
 formula and tags (docs/release.md). ko, ko-bin and Kido.app do not
-ship koa or kodiff. `/release` (`.pi/prompts/release.md`) is the
+ship koa, kodiff or koapp. `/release` (`.pi/prompts/release.md`) is the
 whole sequence for an agent: Kido.app first when the schemas or the
-Ghostty pin changed, then ko, koa and kodiff when they changed, and
+Ghostty pin changed, then ko, koa, kodiff and koapp when they changed, and
 kow last, because kow pins the ko and koa releases that it installs.
 After the change is on `main`, run `scripts/release.sh
-ko|koa|kodiff|kow VERSION`; `--dry-run` inspects its actions. It
+ko|koa|kodiff|koapp|kow VERSION`; `--dry-run` inspects its actions. It
 requires HEAD equal to origin/main and green CI, and a removed or
 renamed command (ko) or tool (koa) requires a minor bump. It never
 runs `brew upgrade`.

@@ -32,7 +32,7 @@ visual: build
 	ONLY="$(ONLY)" RECORD="$(RECORD)" ./scripts/test.sh visual
 build: $(OUT)/.built
 
-$(OUT)/.built: $(WORKER) $(DEPS) $(filter-out %.test.ts,$(wildcard *.ts)) $(wildcard page/* ../webview/*.ts ../webview/app/*.ts ../webview/ui/*) ../webview/theme.css tsconfig.json scripts/build.ts Makefile
+$(OUT)/.built: $(WORKER) $(DEPS) $(filter-out %.test.ts,$(wildcard *.ts)) $(wildcard page/* ../webview/*.ts ../webview/app/*.ts ../webview/app/start.cjs ../webview/ui/*) ../webview/theme.css tsconfig.json scripts/build.ts Makefile
 	mkdir -p "$(OUT)"
 	rm -rf "$(SHARE)"
 	KODIFF_PAGE_META="$(abspath $(OUT))/page-meta.json" $(KOAPP) build page/page.ts --out "$(OUT)" --name kodiff $(PLUGIN)

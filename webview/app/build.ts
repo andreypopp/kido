@@ -413,13 +413,7 @@ export async function installApp({ out, name, shared, commands = [] }: { out: st
   if (!/^[\w-][\w.-]*$/.test(name)) throw new Error(`Invalid app name: ${name}`);
   const share = join(out, "share", name), bin = join(out, "bin");
   // Node loads this before the imports of server.js, which need the version and gain from the cache.
-  const start = `const major = Number(process.versions.node.split(".")[0]);
-if (major < 24) {
-  console.error("${name}: node 24 or later is required on this host; found " + process.version);
-  process.exit(127);
-}
-require("node:module").enableCompileCache();
-`;
+  const start = (await readFile(join(runtime, "start.cjs"), "utf8")).replace("koapp:", `${name}:`);
   const launcher = `#!/bin/sh
 share="\${0%/*}/../share/${name}"
 run() {

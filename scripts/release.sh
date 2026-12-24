@@ -11,12 +11,16 @@ for arg in "$@"; do
   case $arg in
     --dry-run) dry=true ;;
     --no-ci) ci=false ;;
-    ko|koa|kodiff|kow) [[ -z $product ]] || exit 1; product=$arg ;;
+    ko|koa|kodiff|koapp|kow) [[ -z $product ]] || exit 1; product=$arg ;;
     *) [[ -z $version && $arg != -* ]] || exit 1; version=$arg ;;
   esac
 done
-[[ -n $product && -n $version ]] || { echo 'usage: scripts/release.sh [--dry-run] [--no-ci] ko|koa|kodiff|kow VERSION' >&2; exit 1; }
+[[ -n $product && -n $version ]] || { echo 'usage: scripts/release.sh [--dry-run] [--no-ci] ko|koa|kodiff|koapp|kow VERSION' >&2; exit 1; }
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'VERSION must be major.minor.patch' >&2; exit 1; }
+if [[ $product == koapp ]]; then
+  committed=$(python3 -c 'import json; print(json.load(open("webview/app/package.json"))["version"])')
+  [[ $version == "$committed" ]] || { echo "VERSION is not the version of webview/app/package.json ($committed)" >&2; exit 1; }
+fi
 action() {
   printf '+'; printf ' %q' "$@"; printf '\n'
   if ! $dry; then "$@"; fi
@@ -33,6 +37,7 @@ fi
 if { [[ $product == kow ]] && [[ -n $(git status --porcelain -- kow scripts/release.sh) ]]; } ||
    { [[ $product == koa ]] && [[ -n $(git status --porcelain -- koa webview) ]]; } ||
    { [[ $product == kodiff ]] && [[ -n $(git status --porcelain -- kodiff webview) ]]; } ||
+   { [[ $product == koapp ]] && [[ -n $(git status --porcelain -- webview) ]]; } ||
    { [[ $product == ko ]] && [[ -n $(git status --porcelain) ]]; }; then
   echo "$product has uncommitted changes: the tarball and comparison would not match the release tag" >&2
   $dry || exit 1
@@ -141,7 +146,7 @@ def names(which):
 before=tuple(map(int,previous.split('.')))
 after=tuple(map(int,version.split('.')))
 if after<=before: sys.exit('VERSION must increase')
-if product=='kodiff': sys.exit(0)
+if product in ('kodiff','koapp'): sys.exit(0)
 if product=='koa' and after<(0,8,0): sys.exit('VERSION must be 0.8.0 or later: a pane of koa 0.7 cannot take this koa with /reload')
 removed=names('old')-names('new')
 if removed:
@@ -150,22 +155,28 @@ if removed:
     if after[:2]<=before[:2]: sys.exit('Removed or renamed commands/tools require a minor version bump')
 else: print('Patch release is sufficient')
 PY
-if [[ $product == ko ]]; then
+if [[ $product == ko || $product == koapp ]]; then
   archives=()
   digests=()
   for platform in darwin-arm64 linux-arm64 linux-x86_64; do
-    case $platform in
-      darwin-arm64) source="$work/darwin" ;;
-      linux-arm64) source=build/ko/share/ko/linux/aarch64 ;;
-      linux-x86_64) source=build/ko/share/ko/linux/x86_64 ;;
+    case $product-$platform in
+      ko-darwin-arm64) source="$work/darwin" ;;
+      ko-linux-arm64) source=build/ko/share/ko/linux/aarch64 ;;
+      ko-linux-x86_64) source=build/ko/share/ko/linux/x86_64 ;;
+      koapp-*)
+        source="$work/$platform"
+        cpu=${platform#*-}
+        make -C webview/app build OUT="$source" OS="${platform%-*}" CPU="${cpu/x86_64/x64}" ;;
     esac
-    archive="$work/ko-$version-$platform.tar.gz"
+    archive="$work/$product-$version-$platform.tar.gz"
     tar -czf "$archive" -C "$source" bin share
     digest=$(shasum -a 256 "$archive" | awk '{print $1}')
     printf '%s  %s\n' "$digest" "$archive"
     archives+=("$archive")
     digests+=("$digest")
   done
+fi
+if [[ $product == ko ]]; then
   python3 - "$tap" "$work" "$sha" "$version" "${archives[@]}" "${digests[@]}" <<'PY'
 import pathlib,re,sys
 tap,work,sha,version,*assets=sys.argv[1:]
@@ -197,18 +208,21 @@ PY
     fi
   done
 else
-  rm -rf "build/$product"
-  make -C "$product" build
-  archive="$work/$product-$version.tar.gz"
-  trees=(bin share)
-  if [[ $product == koa ]]; then trees+=(node_modules); fi
-  tar -czf "$archive" -C "build/$product" "${trees[@]}"
-  digest=$(shasum -a 256 "$archive" | awk '{print $1}')
+  if [[ $product != koapp ]]; then
+    rm -rf "build/$product"
+    make -C "$product" build
+    archive="$work/$product-$version.tar.gz"
+    trees=(bin share)
+    if [[ $product == koa ]]; then trees+=(node_modules); fi
+    tar -czf "$archive" -C "build/$product" "${trees[@]}"
+    digest=$(shasum -a 256 "$archive" | awk '{print $1}')
+    archives=("$archive")
+  fi
   action git tag -a "$product/$version" "$sha" -m "$product $version"
   action git push origin "$product/$version"
   notes="Install with brew install andreypopp/tap/$product."
   if [[ $product == koa ]]; then notes+=' Update with brew upgrade koa, then /reload in each koa pane. From a koa before 0.8, first type /quit in each koa pane, and read "Move from the old koa" in docs/dev-koa.md.'; fi
-  action gh release create "$product/$version" "$archive" --repo andreypopp/kido --title "$product $version" --notes "$notes"
+  action gh release create "$product/$version" "${archives[@]}" --repo andreypopp/kido --title "$product $version" --notes "$notes"
   if [[ $product == kodiff ]]; then
     formula_text=$(cat <<RUBY
 class Kodiff < Formula
@@ -225,6 +239,44 @@ class Kodiff < Formula
 
   test do
     system bin/"kodiff", "--help"
+  end
+end
+RUBY
+)
+  elif [[ $product == koapp ]]; then
+    url="https://github.com/andreypopp/kido/releases/download/koapp/$version/koapp-$version"
+    formula_text=$(cat <<RUBY
+class Koapp < Formula
+  desc "Build and run web apps in a ko pane"
+  homepage "https://github.com/andreypopp/kido"
+  version "$version"
+
+  on_macos do
+    on_arm do
+      url "$url-darwin-arm64.tar.gz"
+      sha256 "${digests[0]}"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "$url-linux-arm64.tar.gz"
+      sha256 "${digests[1]}"
+    end
+    on_intel do
+      url "$url-linux-x86_64.tar.gz"
+      sha256 "${digests[2]}"
+    end
+  end
+
+  depends_on "node"
+
+  def install
+    prefix.install "bin", "share"
+  end
+
+  test do
+    system bin/"koapp", "--version"
   end
 end
 RUBY
@@ -259,7 +311,7 @@ RUBY
   if $dry; then
     echo "+ write $formula"
     printf '%s\n' "$formula_text"
-    echo "+ tarball $archive"
+    printf '+ tarball %s\n' "${archives[@]}"
   else
     printf '%s\n' "$formula_text" > "$formula"
   fi
