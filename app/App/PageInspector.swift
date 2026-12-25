@@ -11,6 +11,11 @@ import WebKit
     @objc(_inspector) func inspector() -> NSObject?
 }
 
+@objc private protocol GesturelessScripts {
+    @objc(_callAsyncJavaScript:arguments:inFrame:inContentWorld:withUserGesture:completionHandler:)
+    func call(_ body: String, arguments: NSDictionary, frame: WKFrameInfo?, world: WKContentWorld, gesture: Bool, completion: @escaping @convention(block) (Any?, NSError?) -> Void)
+}
+
 @objc private protocol LocalInspector {
     func connect()
     func close()
@@ -36,7 +41,8 @@ import WebKit
 
     private static func check() -> KoSchema.Inspector {
         let inspector: AnyClass? = NSClassFromString("_WKInspector")
-        let selectors: [(AnyClass?, String)] = [(WKPreferences.self, "_setDeveloperExtrasEnabled:"), (WKWebView.self, "_inspector")]
+        let selectors: [(AnyClass?, String)] = [(WKPreferences.self, "_setDeveloperExtrasEnabled:"), (WKWebView.self, "_inspector"),
+            (WKWebView.self, "_callAsyncJavaScript:arguments:inFrame:inContentWorld:withUserGesture:completionHandler:")]
             + ["connect", "close", "isConnected", "isVisible", "inspectorWebView"].map { (inspector, $0) }
         let missing = selectors.first { target, name in
             #if KIDO_VISUAL
@@ -85,6 +91,7 @@ import WebKit
     private var state = State.idle
     private unowned let browser: WKWebView
     private weak var frontEnd: WKWebView?
+    private var holding = false
     private let handler = InspectorFrontEnd()
     private var session: Session? {
         switch state { case .attaching(let attach): attach.session; case .attached(let session): session; case .idle, .ending: nil }
@@ -128,6 +135,28 @@ import WebKit
         state = .attaching(attach)
     }
 
+    // macOS suspends a web content process that looks idle, also one with an inspector, and its replies stop.
+    // A script whose promise is pending keeps the process awake.
+    private func hold() {
+        holding = true
+        for view in [browser, frontEnd].compactMap({ $0 }) { run("return new Promise(done => { window.__koHold?.(); window.__koHold = done })", in: view) }
+    }
+
+    // WebKit refuses the script in a pause, so the view calls this again when the page runs.
+    func release() {
+        guard holding, session == nil else { return }
+        holding = false
+        run("window.__koHold?.()", in: browser)
+    }
+
+    private func run(_ script: String, in view: WKWebView) {
+        unsafeBitCast(view, to: GesturelessScripts.self).call(script, arguments: [:], frame: nil, world: .world(name: "koInspector"), gesture: false) { _, _ in }
+    }
+
+    func documentCommitted() {
+        if case .attached = state { hold() }
+    }
+
     private func attachFailed(_ cause: String) {
         let attach: Attach
         switch state {
@@ -143,7 +172,9 @@ import WebKit
         case .idle: return
         case .attaching(let attach): attach.deadline.cancel(); state = .ending(.opening, next: nil)
         case .ending(let ending, let next): next?.deadline.cancel(); state = .ending(ending, next: nil)
-        case .attached: close(next: nil)
+        case .attached(let session):
+            close(next: nil)
+            if session.pausedTargets.isEmpty { release() }
         }
     }
 
@@ -187,7 +218,7 @@ import WebKit
             case .attaching(let attach):
                 attach.deadline.cancel()
                 let error = body["error"] as? String
-                if error == nil { state = .attached(attach.session) } else { close(next: nil) }
+                if error == nil { state = .attached(attach.session); hold() } else { close(next: nil) }
                 attach.done(error.map(Self.unavailable) ?? .available)
             case .ending(.opening, let next): close(next: next)
             case .idle, .attached, .ending(.closed, _): break
@@ -199,7 +230,9 @@ import WebKit
         guard let method = body["method"] as? String, let target = body["target"] as? String else { return }
         let before = session.pausedTargets.isEmpty
         if method == "Debugger.paused" { session.pausedTargets.insert(target) } else { session.pausedTargets.remove(target) }
-        if session.pausedTargets.isEmpty != before { session.pauseChanged() }
+        guard session.pausedTargets.isEmpty != before else { return }
+        if session.pausedTargets.isEmpty { hold() }
+        session.pauseChanged()
     }
 
     // The host delivers the backend's first messages inside loaded(), before ready.

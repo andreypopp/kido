@@ -288,6 +288,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func showPause() {
+        if !pause.shielded { inspector.release() }
         (browser as? WebviewBrowser)?.shielded = pause.shielded
         if shield.isHidden == pause.shielded {
             // AppKit gives a drop to the front view that has the drop's type, so the shield has all of the browser's.
@@ -998,6 +999,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         refusalLogged = false
         composerAction = nil
         document = .loaded(pendingDocument.navigation, .committed)
+        inspector.documentCommitted()
         if ownsFocus { window?.makeFirstResponder(browser) }
         // The page can have committed with the user scripts of the theme before.
         let themeWaits = events.contains(where: \.isTheme)

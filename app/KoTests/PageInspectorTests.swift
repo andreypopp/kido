@@ -419,6 +419,28 @@ import XCTest
         XCTAssertEqual(caller.close, "1009 message exceeds 64 MiB")
     }
 
+    func testAnIdleSessionStillAnswers() throws {
+        var sessions: [PageCaller] = []
+        for shown in [false, true] {
+            let (owner, dir) = try pageOwner()
+            if shown { activate(owner.window) }
+            let caller = try inspect(dir, "debug")
+            if shown {
+                try webview(owner).reload()
+                wait("the page loads again") { (try? self.webview(owner).pageView.document) == .loaded }
+            }
+            _ = try reply(caller, "Console.enable")
+            _ = try evaluate(caller, "setTimeout(() => console.log('late'), 9000); 1")
+            sessions.append(caller)
+        }
+        // The idle time is the stimulus, not a bound: macOS suspends an idle web content process within it.
+        run(for: 12) {}
+        for caller in sessions {
+            wait("the console line of the idle page") { caller.events("Console.messageAdded").contains { ($0["message"] as? [String: Any])?["text"] as? String == "late" } }
+            XCTAssertEqual(try evaluate(caller, "1 + 1") as? Int, 2)
+        }
+    }
+
     func testAProcessEndClosesTheSessionAndTheUsersInspectorKeepsThePage() throws {
         let (owner, dir) = try pageOwner()
         let view = try webview(owner)

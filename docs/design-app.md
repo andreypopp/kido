@@ -2837,6 +2837,15 @@ sends its first messages, the page's target included, before the
 script reports that it is ready. The script reads a message only when
 it starts as one that starts or ends a pause.
 
+- macOS suspends a web content process that looks idle, the front
+  end's too, although a session is attached, and replies and events
+  stop. So while a session is attached, the app keeps one script with a
+  pending promise in the page and one in the front end, in its own
+  content world and with no user gesture. A new document loses the
+  page's, so the app takes it again at each commit. A pause refuses new
+  scripts: the hold from before the pause stays, and the app takes it
+  again at the resume. The end of the session resolves the page's, once
+  the page runs.
 - WebKit gives an inspector only to a view that had developer extras
   at its start, so each page view has them. They add Inspect Element
   to the page's menu; the app removes it unless `app.webview.inspector`
