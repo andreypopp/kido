@@ -1,15 +1,4 @@
-# Writing an app with `ko:app` and `koapp`
-
-An app is a small TypeScript program with a page. The page shows in
-a Kido.app pane, or in a browser. The app can also have server code,
-which runs in Node. The page calls the server code as plain async
-functions.
-
-`koapp` builds, checks and starts an app. `ko:app` is the module that
-an app imports. This guide is for a person who writes an app.
-[docs/design-node-app.md](https://github.com/andreypopp/kido/blob/main/docs/design-node-app.md) is for a
-person who changes the runtime: it gives the transport, the wire and
-the reasons.
+# Kido.app
 
 - [Setup](#setup)
 - [What an app is](#what-an-app-is)
@@ -21,16 +10,22 @@ the reasons.
 - [Files and packages](#files-and-packages)
 - [Running, checking and building](#running-checking-and-building)
 
+A webview app is a TypeScript program that runs in a browser-like runtime
+within Kido.app.
+
+An app renders directly inside a Kido.app pane and fully integrates into the
+layout and the sidebar. It can also have server code, which runs in Node.
+
+We provide an SDK to build webview apps:
+
+- The `koapp` command-line tool, which builds, checks and runs apps
+- The `ko:app` TypeScript module, which exposes the Kido.app webview runtime
+
 ## Setup
 
 ```sh
 brew install andreypopp/tap/koapp
 ```
-
-`koapp` is its own package: ko and Kido.app do not install it. It needs
-Node 24 or later on `PATH` and brings esbuild and TypeScript. To show
-an app in a pane, it needs the `ko` of Kido.app or of the ko package;
-in a browser it needs no ko.
 
 `koapp --version` prints the version, and `koapp --help` prints the
 path of this guide as installed. The files that this guide names, such
@@ -820,6 +815,42 @@ watches each file of the app and builds after each change:
   starts the app at the first good build.
 
 In a browser, a restart takes a new port, so the old tab is dead.
+
+### `koapp run PAGE --ko-browser`
+
+With `--ko-browser`, the app opens in your default browser instead of
+the pane:
+
+```sh
+koapp run hello/page.ts --ko-watch --ko-browser
+```
+
+`koapp` prints the URL, such as `http://127.0.0.1:52341/`, and keeps
+running in the terminal. End it with Control-C there. Outside a
+pane, you do not need the flag.
+
+Use it for these reasons:
+
+- **Developer tools.** The browser's own inspector, network panel and
+  profiler work on the page.
+- **Visible output.** In a terminal pane, the page covers the output
+  of the app. With `--ko-browser`, you see the page and the output
+  of the app at the same time.
+- **Browser automation.** A tool such as Playwright can open the
+  printed URL.
+- **No Kido.app.** The app also works where only Node and a browser
+  are installed.
+
+A browser is not a pane, so check the app in a pane too:
+
+- The page does not run in the pane's sandbox. A request to the
+  network can work in the browser and fail in the pane.
+- Nothing appears in the sidebar, the user cannot pick a record
+  there, and voice does not reach the app.
+- The page does not get the user's Kido.app theme.
+
+The page has its address only on this computer. The port changes at
+each start.
 
 ### `koapp check PAGE`
 
