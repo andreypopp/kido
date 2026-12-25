@@ -28,12 +28,8 @@ work. AGENTS.md holds the rules for every agent.
   install of it breaks nothing. A feature with several units lands
   on such a branch and merges into `main` whole, after the user
   approves its closing demo ("Demos").
-- **Models.** An implementer or a builder runs on
-  `claude-bridge/claude-sonnet-5-6:medium`. Every other agent runs on
-  `claude-bridge/claude-opus-5-6:medium`: managers, planners,
-  investigators, reviewers and design work (user decisions, to save
-  credits). Another model or a higher thinking level
-  only when the user asks for it. Name the model with its level in
+- **Models.** The user's instructions name the model and the thinking
+  level of each role. Name both in
   every `spawn_agent` call without `resume_from`: without `model`, the
   agent takes the caller's model and level. A `resume_from`, also with
   `fork`, and a `message_agent` that revives an ended agent keep those
