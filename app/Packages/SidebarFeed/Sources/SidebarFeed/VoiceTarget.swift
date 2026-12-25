@@ -9,10 +9,10 @@ public struct VoicePage: Equatable, Sendable {
     }
     public enum App: Equatable, Sendable { case asking, unknown, known(String) }
 
-    let shown: ShownRecord
+    let shown: ShownRecord?
     let answer: Answer
 
-    public init(location: String, answer: Answer) { (shown, self.answer) = (ShownRecord(location: location), answer) }
+    public init(shown: ShownRecord?, answer: Answer) { (self.shown, self.answer) = (shown, answer) }
 }
 
 /// What the user of a voice chat looks at, and what takes the user's words.
@@ -41,7 +41,11 @@ public enum VoiceTarget: Equatable, Sendable {
 
     public init(_ item: Item, window: String, server: String, page: VoicePage? = nil) {
         let agent = item.namedAgent
-        let record: String? = if case .record(let id)? = page?.shown { item.pane.status?.programStatus.records.first { $0.id == id }?.title } else { nil }
+        let record: String? = page?.shown.flatMap { shown in
+            if let published = item.pane.status?.programStatus.records.first(where: { $0.id == shown.id }) { return shown == .root ? nil : published.title }
+            if case .supplied(let supplied) = shown { return supplied.record.title }
+            return nil
+        }
         // A terminal's title can be its command line, which can hold a secret.
         let (row, title) = switch item.pane.surface {
         case .terminal where agent == nil: (String?.none, item.pane.fixedTitle ?? "Terminal")

@@ -16,7 +16,8 @@ import { join } from "node:path";
 import { imageInfo, imageExtensions } from "./koa-image.ts";
 import { pathArg, through, type Assistant, type Block, type CommandResult, type FullItem, type ImageRef, type Item, type MovedTurn, type NotifyLevel, type PageRecord, type PostTarget, type Ref, type RowCursor, type RowFeedRecord, type RowScope, type RowWorkScope, type State, type Text, type WireItem, type Work } from "./koa-records.ts";
 import { send, follow, expire, closeFeeds, broadcastRecord, type Subscriber, whenWritten } from "./koa-feed.ts";
-import { mintId, errorText, cleanLine, isRecord, type Content } from "./text.ts";
+import { cleanLine } from "./line.ts";
+import { mintId, errorText, isRecord, type Content } from "./text.ts";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
 const WINDOW_MESSAGES = 100, NAME_BYTES = 4 * 1024;

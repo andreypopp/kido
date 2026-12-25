@@ -19,7 +19,8 @@ import { bind, refuse, type Access, type Api, type PickerRpc, type PickerScope, 
 import { packageCommands } from "./koa-packages.ts";
 import { onInit, onVoice, UsageError, type StopReason, type Voice } from "../webview/app/app.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
-import { errorText, cleanLine, isRecord, replaceControlCharacters, utf8Prefix } from "./text.ts";
+import { cleanLine, replaceControlCharacters, utf8Prefix } from "./line.ts";
+import { errorText, isRecord } from "./text.ts";
 import type { RootStatus } from "../webview/index.ts";
 
 import { complete, findFd } from "./koa-complete.ts";
@@ -59,7 +60,7 @@ import { watchLoop } from "./koa-loop.ts";
 import { changeSignal, createVoice } from "./koa-voice.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
 import { createTree, hostFacts, missingDirectory, sessionRows, type Agent, type Kit, type ResolvedView, type RootStart, type Tree } from "./koa-agents.ts";
-import { jobRecord, liveRecords } from "./koa-status.ts";
+import { addressOf, jobRecord, liveRecords } from "./koa-status.ts";
 import { createView, type AgentView, type Own } from "./koa-view.ts";
 import { parseDraftSave, parseDraftText } from './drafts.ts';
 import { dropDraft, readDrafts, saveDrafts, sentFiles } from './koa-drafts.ts';
@@ -386,8 +387,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
     };
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
     const topicProjection = (agent: Agent) => {
-      const { children, topics, snapshot } = liveRecords(agent);
-      return { snapshot, topics, children: children.map((entry): TopicChild => {
+      const { children, snapshot } = liveRecords(agent);
+      return { snapshot, children: children.map((entry): TopicChild => {
         const topic = entry.topic;
         const started = entry.kind === 'job' ? entry.job.startedAt : entry.agent.started;
         return { id: entry.record.id, view: entry.kind === 'agent' ? entry.agent.id : entry.job.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(entry.parent ? { parent: entry.parent } : {}), ...(topic ? { topic } : {}), ...(started === undefined ? {} : { started }) };
@@ -399,8 +400,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
       const view = agentViewOf(agent);
       const common = { ...own, jobs: [...agent.host.jobs.jobs.values()].filter(job => job.end === undefined).map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === edit?.agent ? { edit: edit.editor.view() } : {}), agents: agentsFor(agent) };
       if (view.type !== 'root') return { ...common, view: { ...view, type: 'subagent' } };
-      const { children, topics, snapshot } = topicProjection(agent);
-      return { ...common, ...snapshot, topics: snapshot.topics.map(topic => ({ ...topic, record: topics.get(topic.id)?.record.id })), children, view: { ...view, type: 'root' } };
+      const { children, snapshot } = topicProjection(agent);
+      return { ...common, ...snapshot, topics: snapshot.topics.map(topic => ({ ...topic, record: addressOf(agent.view.topics, topic.id) })), children, view: { ...view, type: 'root' } };
     };
     const makeView = (place: { type: 'root' } | { type: 'child'; agent: () => Agent; name: string; cwd: string }): AgentView => {
       const first = place.type === 'root';

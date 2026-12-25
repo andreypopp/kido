@@ -42,7 +42,7 @@ The package is `webview/app/`, `ko:app`, beside the webview SDK
 `koapp` is a Homebrew package ("The installed koapp").
 
 - `client.ts`: the browser runtime: the stub factories, `url`,
-  `onProgress` and `TransportError`.
+  `onProgress`, `TransportError` and the page's selection (`ko`).
 - `server.ts`: the Node runtime: the dispatcher, the served page,
   `encoded`, and the registration and dev hooks of the
   runner.
@@ -766,6 +766,49 @@ img.src = url(image, id);
 - **`encoded(json)`** yields or returns a value that is already JSON
   text, which the dispatcher writes as it is. koa's feed encodes a
   record once for all subscribers and counts its bytes.
+
+### The selection of a page
+
+`ko` of `client.ts` is the page's side of the sidebar's record rows
+(design-app.md, "Sidebar"): the page says which status record of its
+pane it shows, and the app asks it to show another one. The page is the
+one source of what it shows; the app keeps what the page said last. A
+pick is only the app's request, and the page's answer is the selection.
+
+- `selected` is the record that the page shows. It is `undefined` when
+  the view has no record, and `{ id: "" }` for the root. At the start of
+  a document it is `{ id }` of the view that the app loads the document
+  for, and `undefined` when the app has none.
+- `select` takes an id, a record or `undefined`. It is synchronous. It
+  throws `TypeError` for a record that ko would not take: the names,
+  the limits and the id form are those of the status route (protocol.md,
+  section 6). It also refuses the fields that a page cannot promise:
+  `closeable` and `promptable` (an action of the program on an id that
+  the server does not have), `app` (the owner of the pane), `started` (a
+  fact of the server's set) and `selectable` (the selection implies it).
+- A record with more than an id draws a row under the pane while the
+  page selects it, only while the server has no record with that id. A
+  server record always wins, whole, also when it arrives later: a page's
+  change of it would be a second source. So a page can show a thing that
+  its program does not publish, such as an archived topic of koa, which
+  is state of one client. The page gives only the one record that it
+  shows, and no children, and there is no row while the pane has no root
+  record.
+- `onSelect` listeners run only for a pick of the app, with `selected`
+  already changed, also for a pick of the shown record. The pick is
+  complete when all their promises have settled; an error goes to
+  `reportError` and counts as settled. A pick with no listener is
+  refused, so a page that takes picks adds its listener before any
+  `await` of its module. A page calls no `select` between a pick and the
+  end of its switch: the app takes that as the page's other answer.
+
+In Kido.app the three members are part of `window.ko`, which the app
+sets in every page at document start, so a page without `koapp` has them
+too. `ko` is `window.ko` when that has `select`, else an object with
+state of its own: in a browser the page needs no second path. The
+runtime sets no `window.ko`, because its presence is the pages' test for
+the app. `ko` resolves at its first use, because `client.ts` also loads
+in Node. design-app.md, "The selection of a page", gives the transport.
 
 ## The wire
 

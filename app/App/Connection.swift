@@ -131,13 +131,13 @@ import SidebarFeed
         let pane: PaneID
     }
 
-    private var wanted: [PaneKey: ShownRecord] = [:]
+    private var wanted: [PaneKey: String] = [:]
 
-    func want(_ record: ShownRecord, instance: ServerInstance, pane: PaneID) {
+    func want(_ record: String, instance: ServerInstance, pane: PaneID) {
         wanted[PaneKey(instance: instance, pane: pane)] = record
     }
 
-    func wanted(instance: ServerInstance, pane: PaneID) -> ShownRecord? {
+    func wanted(instance: ServerInstance, pane: PaneID) -> String? {
         wanted[PaneKey(instance: instance, pane: pane)]
     }
 

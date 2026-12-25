@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn topic_addresses_fit_with_two_agents_and_a_job() {
-        let address = "topic/00000000-uERERERERQRGBEREREREREQ/a/AAAAAAAAQACAAAAAAAAAAQ/a/AAAAAAAAQACAAAAAAAAAAQ/j/j1234567";
+        let address = "topic/uERERERERQRGBEREREREREQ/a/AAAAAAAAQACAAAAAAAAAAQ/a/AAAAAAAAQACAAAAAAAAAAQ/j/j1234567";
         let id = StatusId::try_from(address.to_owned()).unwrap();
         assert_eq!(id.as_str(), address);
     }

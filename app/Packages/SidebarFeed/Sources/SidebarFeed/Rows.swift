@@ -318,13 +318,69 @@ extension Item {
     }
 }
 
+/// The record that a page says it shows.
 public enum ShownRecord: Equatable, Sendable {
-    case root, record(String), unnamed
+    case root, record(String), supplied(SuppliedRecord)
 
-    public init(location: String) {
-        guard let record = URLComponents(string: location)?.queryItems?.first(where: { $0.name == "record" }) else { self = .unnamed; return }
-        if let id = record.value, !id.isEmpty { self = .record(id) } else { self = .root }
+    public init(id: String) { self = id.isEmpty ? .root : .record(id) }
+
+    public var id: String {
+        switch self {
+        case .root: ""
+        case .record(let id): id
+        case .supplied(let supplied): supplied.record.id
+        }
     }
+
+    /// Nil for what a page may not say: a field or a limit that no server record has, or a field that only a server gives.
+    public init?(json: String) {
+        let data = Data(json.utf8)
+        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              ["app", "started", "selectable", "closeable", "promptable"].allSatisfy({ object[$0] == nil }) else { return nil }
+        if object["state"] == nil { object["state"] = "idle" }
+        object["selectable"] = true
+        guard let body = try? JSONSerialization.data(withJSONObject: object),
+              let record = try? JSONDecoder().decode(KoSchema.ProgramRecord.self, from: body),
+              let limits = try? JSONDecoder().decode(RecordLimits.self, from: body),
+              limits.progress.map({ 0...100 ~= $0 }) != false,
+              isStatusText(limits.title, 192), isStatusText(limits.msg, 2048), isStatusText(limits.label, 16),
+              isStatusID(record.id) else { return nil }
+        if record.id.isEmpty { self = .root; return }
+        let bare = if case .idle = record { record.title == nil && record.msg == nil && record.label == nil && record.colour == nil } else { false }
+        self = bare ? .record(record.id) : .supplied(SuppliedRecord(record: record))
+    }
+}
+
+/// A page's record with fields, which draws a row while the server has none with its id.
+public struct SuppliedRecord: Equatable, Sendable {
+    let record: KoSchema.ProgramRecord
+}
+
+// What the generated decoder of a record does not check.
+private struct RecordLimits: Decodable {
+    let title, msg, label: String?
+    let progress: Int?
+    let kind: KoSchema.ProgramKind?
+}
+
+// The limits of ko_wire/src/ids.rs.
+private func isStatusID(_ id: String) -> Bool {
+    guard !id.isEmpty else { return true }
+    let names = id.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+    return id.utf8.count <= 128 && names.count <= 8 && names.allSatisfy { name in
+        1...32 ~= name.count && name.allSatisfy { byte in
+            switch byte {
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "0")...UInt8(ascii: "9"),
+                 UInt8(ascii: "_"), UInt8(ascii: "."), UInt8(ascii: "+"), UInt8(ascii: "-"): true
+            default: false
+            }
+        }
+    }
+}
+
+private func isStatusText(_ text: String?, _ limit: Int) -> Bool {
+    guard let text else { return true }
+    return !text.isEmpty && text.utf8.count <= limit && !text.unicodeScalars.contains { $0.properties.generalCategory == .control }
 }
 
 /// The path and query of a page without `at`, koa's scroll position.
@@ -360,16 +416,20 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
             case .selected(_, let pane): isClient = target == pane
             case .unselected: isClient = false
             }
-            let records = (item.pane.status?.programStatus.records ?? []).filter { !$0.id.isEmpty }
+            var records = (item.pane.status?.programStatus.records ?? []).filter { !$0.id.isEmpty }
             let shown = shown[item.id]
-            let markedRecord: String? = if isClient, case .record(let id)? = shown, records.contains(where: { $0.id == id }) { id } else { nil }
+            let recordIDs = Set(records.map { Data($0.id.utf8) })
+            // After `recordIDs`, so no record nests under the page's one.
+            if case .supplied(let supplied)? = shown, item.pane.rootRecord != nil, !recordIDs.contains(Data(supplied.record.id.utf8)) {
+                records.append(supplied.record)
+            }
+            let markedRecord: String? = if isClient, let id = shown?.id, records.contains(where: { $0.id == id }) { id } else { nil }
             let row = SidebarRow(id: .pane(session, item.id), kind: .pane(target, shown != .root && item.pane.inbox == true ? .record : .pane), indent: 0,
                                  title: item.rowTitle, label: item.pane.rootRecord?.label, second: item.second,
                                  runtime: item.runtime,
                                  status: status, indicatorDescription: description, focus: isClient ? (markedRecord == nil ? .selected : .within) : .none,
                                  quietShell: item.quietShell, root: root,
                                  started: { if case .live = item.lifecycle, item.pane.parent != nil { item.pane.started } else { nil } }())
-            let recordIDs = Set(records.map { Data($0.id.utf8) })
             var byParent: [Data?: [KoSchema.ProgramRecord]] = [:]
             for record in records {
                 var prefix = Data(record.id.utf8)

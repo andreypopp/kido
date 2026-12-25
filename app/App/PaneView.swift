@@ -92,9 +92,10 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     nonisolated private let callbackContext: CallbackContext
     nonisolated var host: Host { callbackContext.host }
     var onURL: (String) -> Void = { _ in }
-    var recordReported: (ShownRecord?) -> Void = { _ in }
+    var recordSelected: (String) -> Void = { _ in }
+    var recordChanged: () -> Void = {}
     var pageMoved: () -> Void = {}
-    var wantedRecord: () -> ShownRecord? = { nil }
+    var wantedRecord: () -> String? = { nil }
     var recordPick: () -> WebviewPaneView.RecordPick? = { nil }
     var pageChanged: () -> Void = {}
     var onSelect: () -> Void = {}

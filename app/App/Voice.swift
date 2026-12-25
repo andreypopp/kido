@@ -347,7 +347,7 @@ struct VoiceKey: Sendable {
         guard !isRemote(owner), owner?.alive == true || chat?.session.focus.isHeard != false else { return .remote }
         guard let pane, let item = item(owner, pane) else { return .noPane }
         let window = owner?.projection.placements[pane].flatMap { owner?.windowName($0.window) } ?? ""
-        return VoiceTarget(item, window: window, server: owner?.host.label ?? "", page: page.map { .init(location: $0.place.location, answer: $0.answer) })
+        return VoiceTarget(item, window: window, server: owner?.host.label ?? "", page: page.map { .init(shown: owner?.pageSelection(pane), answer: $0.answer) })
     }
 
     private func item(_ owner: WindowOwner?, _ pane: PaneID) -> Item? {

@@ -501,10 +501,10 @@ import WebKit
         list.captionDelay = 0
         window.contentView = list
         let pane = SidebarRow.ID.pane(.init(number: 0), .init(number: 2000))
-        let stop = "topic/00000000-uEREREREREREREREREREREQ"
-        let docs = "topic/00000001-uIiIiIiIiIiIiIiIiIiIiIg"
-        let release = "topic/00000002-uMzMzMzMzMzMzMzMzMzMzMw"
-        let flake = "topic/00000003-uRERERERERERERERERERERA"
+        let stop = "topic/uEREREREREREREREREREREQ"
+        let docs = "topic/uIiIiIiIiIiIiIiIiIiIiIg"
+        let release = "topic/uMzMzMzMzMzMzMzMzMzMzMw"
+        let flake = "topic/uRERERERERERERERERERERA"
         let stopRow = SidebarRow.ID.program(.init(number: 0), .init(number: 2000), Data(stop.utf8))
         let board = NSPasteboard(name: .init("koa-topics-" + UUID().uuidString))
         defer { board.releaseGlobally() }

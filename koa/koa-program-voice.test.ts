@@ -11,7 +11,6 @@ import { agentFixture, gatedCommand, hold, ofType, pollUntil, selfPane } from '.
 import type { Agent, Tree } from './koa-agents.ts';
 import { attachments } from './koa-attach.ts';
 import type { Dialog, QueuedPrompt, RowsPage, WireRow } from './koa-records.ts';
-import { liveRecords } from './koa-status.ts';
 import { MESSAGE, TOPIC } from './koa-topics.ts';
 import { open } from './koa-tree-fixture.ts';
 import { createView, type AgentView } from './koa-view.ts';
@@ -42,7 +41,7 @@ async function events<T>(response: Response) {
 }
 type Host = Pick<App, 'base' | 'call' | 'records'>;
 function place(app: Host, change: Record<string, string> = {}) {
-  return '/?' + new URLSearchParams({ session: state(app).sessionFile ?? '', topic: A, at: 'following', record: '', ...change });
+  return '/?' + new URLSearchParams({ session: state(app).sessionFile ?? '', topic: A, at: 'following', ...change });
 }
 async function ask(t: After, app: Host, text: string, location = place(app)) {
   const controller = new AbortController();
@@ -117,12 +116,12 @@ test('an Inbox request makes a topic and names it; its listener follows a rename
   ] });
   const inbox = await watch(t, app, place(app, { topic: 'all' }));
   await inbox.until('the Inbox', text => /^The Inbox of ".*"\. The agent is idle\.\nTopic "(Alpha|Beta)"/.test(text));
-  const request = await ask(t, app, 'New work', place(app, { topic: 'all' }));
+  const request = await ask(t, app, 'New work', place(app, { topic: 'all', view: '' }));
   await request.until('the location', update => update.type === 'location');
   const [location] = request.values; assert.equal(location.type, 'location');
   const query = new URL(location.location, 'http://koa').searchParams, topic = query.get('topic') ?? '';
   assert.match(topic, /^[0-9a-f]{8}$/);
-  assert.deepEqual([query.get('session'), query.has('record'), query.has('at')], [state(app).sessionFile, false, false]);
+  assert.deepEqual([query.get('session'), query.has('view'), query.has('at')], [state(app).sessionFile, false, false]);
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'the first model request');
   assert.equal((await app.call('topicsName', { topic, name: 'Named' })).status, 200);
   assert.equal((await app.call('topicsArchive', { topic, archived: true })).status, 200);
@@ -206,7 +205,7 @@ test('a request waits for the subagent and the job of its topic; their views hav
   assert.equal(request.ending(), undefined);
   const root = state(app); assert.ok('topics' in root);
   const kid = root.children?.find(child => child.kind === 'agent'); assert.ok(kid);
-  const child = await watch(t, app, place(app, { record: kid.id }));
+  const child = await watch(t, app, place(app, { view: kid.view }));
   await child.until('the subagent', text => text === 'Subagent "kid". It works.\nTask: kidwork');
   app.provider.release('kid');
   assert.equal(await request.ended(), 'end');
@@ -215,7 +214,7 @@ test('a request waits for the subagent and the job of its topic; their views hav
   await topic.until('only the messages', text => text === 'Topic "Alpha". The agent is idle.\nUser: Old Alpha\nUser: delegate\nAgent: Started\nAgent: The kid is done');
   await child.until('its reply', text => text === 'Subagent "kid". It is idle.\nTask: kidwork\nLast reply: Kid result');
   assert.ok(!child.values.some(text => /delegate|old work/.test(text)), JSON.stringify(child.values));
-  const direct = await ask(t, app, 'kid question', place(app, { record: kid.id }));
+  const direct = await ask(t, app, 'kid question', place(app, { view: kid.view }));
   assert.equal(await direct.ended(), 'end');
   assert.deepEqual(says(direct.values), ['Kid reply']);
   assert.ok(direct.values.every(update => update.type !== 'location'));
@@ -224,15 +223,15 @@ test('a request waits for the subagent and the job of its topic; their views hav
   const job = await ask(t, app, 'background');
   await job.until('the job note', noted('The agent waits for a background job.'));
   const working = state(app); assert.ok('topics' in working);
-  const record = working.children?.find(child => child.kind === 'job')?.id ?? '';
-  const shown = await watch(t, app, place(app, { record }));
+  const kidView = working.children?.find(child => child.kind === 'job')?.view ?? '';
+  const shown = await watch(t, app, place(app, { view: kidView }));
   await shown.until('the job', text => text === 'Background job "builder". It runs.');
-  assert.deepEqual(await (await ask(t, app, 'to a job', place(app, { record }))).ended(), { fail: 'A job takes no request.' });
+  assert.deepEqual(await (await ask(t, app, 'to a job', place(app, { view: kidView }))).ended(), { fail: 'A job takes no request.' });
   await writeFile(join(app.cwd, 'job-gate'), '');
   assert.equal(await job.ended(), 'end');
   assert.deepEqual(says(job.values), ['Job started', 'The job is done']);
   await shown.until('its end', text => text === 'Background job "builder". It ended: exit 0.');
-  assert.deepEqual(await (await ask(t, app, 'gone', place(app, { record }))).ended(), { fail: 'That view is gone' });
+  assert.deepEqual(await (await ask(t, app, 'gone', place(app, { view: kidView }))).ended(), { fail: 'That view is gone' });
 });
 
 test('a topic context is short and has only messages; another session fails; a restart ends a stream with no end', async t => {
@@ -291,9 +290,9 @@ test('each context fits in 800 bytes in every script', async t => {
   const inbox = await read('the Inbox', { topic: 'all' }, text => text.startsWith('The Inbox'));
   assert.ok(inbox.split('\n').length > 4 && inbox.split('\n').slice(1).every(row => /^Topic "\d (имя )+имя"$/.test(row)), inbox);
   await ask(t, app, 'delegate', place(app, { topic: topics[0] }));
-  let record: string | undefined;
-  await pollUntil(() => { const root = state(app); record = 'topics' in root ? root.children?.find(child => child.kind === 'agent')?.id : undefined; return !!record; }, 5000, 'the subagent');
-  await read('the subagent', { record: record ?? '' }, text => /\nTask: kidwork (слово )+\S*…\nLast reply: Ответ (слово )+\S*…$/.test(text));
+  let kidView: string | undefined;
+  await pollUntil(() => { const root = state(app); kidView = 'topics' in root ? root.children?.find(child => child.kind === 'agent')?.view : undefined; return !!kidView; }, 5000, 'the subagent');
+  await read('the subagent', { view: kidView ?? '' }, text => /\nTask: kidwork (слово )+\S*…\nLast reply: Ответ (слово )+\S*…$/.test(text));
 });
 
 test('a request outlasts a turn that starts, and tells of a dialog and of a running tool', async t => {
@@ -398,7 +397,7 @@ for (const how of ['abort', 'error'] as const) test(`a request ends after a /rel
   await pollUntil(() => app.provider.requests.length === 3, 5000, 'the subagent');
   const root = state(app); assert.ok('topics' in root);
   const kid = root.children?.find(child => child.kind === 'agent'); assert.ok(kid?.kind === 'agent');
-  const view = await app.subscribe(kid.view), record = kid.id;
+  const view = await app.subscribe(kid.view);
   await view.until(ofType('state'));
   if (how === 'abort') assert.equal((await view.call('abort', { target: 'turn' })).status, 200);
   else { app.provider.release('kid'); await pollUntil(() => app.provider.requests.length === 4, 5000, 'the notice'); }
@@ -408,7 +407,7 @@ for (const how of ['abort', 'error'] as const) test(`a request ends after a /rel
   const next = await app.next();
   await next.until(ofType('state', state => state.life.type === 'ready'));
   const shown = how === 'error' ? 'stopped on an error' : 'is idle';
-  await (await watch(t, next, place(next, { record }))).until('its state', text => text === `Subagent "kid". It ${shown}.\nTask: kidwork`);
+  await (await watch(t, next, place(next, { view: kid.view }))).until('its state', text => text === `Subagent "kid". It ${shown}.\nTask: kidwork`);
   const request = await ask(t, next, 'after');
   assert.equal(await request.ended(), 'end');
   assert.deepEqual(says(request.values), ['After answer']);
@@ -425,7 +424,7 @@ test('a request to a subagent whose session fails ends with the reason, and its 
     await open(agent).submit({ type: 'user', id: sendId, sendId, mode: 'steer', text, images: [], spoken: true, literal: true });
     return 'started';
   } });
-  const record = liveRecords(s.root).children[0]?.record.id ?? '', location = '/?' + new URLSearchParams({ record }), topic = s.root.extension?.childTopic(kid.id);
+  const location = '/?' + new URLSearchParams({ view: kid.id }), topic = s.root.extension?.childTopic(kid.id);
   assert.equal(s.root.extension?.owedWork(topic), 'subagent');
   const request = (async () => { for await (const _ of voice.request(location, 'hello', stop.signal)); })();
   const failed = assert.rejects(request, { message: 'disk full' });

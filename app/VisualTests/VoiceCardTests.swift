@@ -91,7 +91,7 @@ private struct CardAudio: VoiceAudio {
     func testStates() async throws {
         let session = try await session()
         try snapshot(session, "no-pane", target: .noPane, time: "0:07")
-        try snapshot(session, "agent", target: koa("@Worker", location: "/"))
+        try snapshot(session, "agent", target: koa("@Worker", shown: nil))
         try snapshot(session, "no-requests", target: VoiceTarget(fixtureItem(1, "zsh", shellLifecycle()), window: "", server: ""))
         try snapshot(session, "no-spoken-replies", target: agent("make the parser accept a comment after the last item of a list"))
         models[0].sink.yield(.problem("The server dropped an update of the context, because the session had too many of them in one minute.", VoiceCode("p")))
@@ -119,10 +119,10 @@ private struct CardAudio: VoiceAudio {
         VoiceTarget(fixtureItem(1, title, agentLifecycle(.idle(.init()))), window: "", server: "")
     }
 
-    private func koa(_ title: String, location: String) -> VoiceTarget {
+    private func koa(_ title: String, shown: ShownRecord?) -> VoiceTarget {
         var item = fixtureItem(1, title, agentLifecycle(.idle(.init()), name: "koa"), records: [.idle(.init(id: "topic/a", title: "Release checks"))])
         item.pane.surface = .page(.init(page: .init(path: "/"), serving: true))
-        return VoiceTarget(item, window: "", server: "", page: .init(location: location, answer: .app(.unknown)))
+        return VoiceTarget(item, window: "", server: "", page: .init(shown: shown, answer: .app(.unknown)))
     }
 
     private func cards(_ session: VoiceSession, target: VoiceTarget? = nil, time: String = "12:34", input: [Double]? = nil, output: [Double]? = nil,
@@ -137,7 +137,7 @@ private struct CardAudio: VoiceAudio {
             let levels = VoiceLevels(input: input ?? quiet, output: output ?? flat, silenced: silenced)
             let card = VoiceCard(runtime: runtime, levels: { levels }, mute: {}, silence: {}, stop: {}, unlisten: { _ in })
             defer { card.close() }
-            var content = VoiceCard.Content(session, target: target ?? koa("@koa reference", location: "/?record=topic%2Fa"))
+            var content = VoiceCard.Content(session, target: target ?? koa("@koa reference", shown: .record("topic/a")))
             (content.time, content.speaks) = (time, speaks)
             card.show(content)
             card.contentView?.layoutSubtreeIfNeeded()

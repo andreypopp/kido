@@ -321,6 +321,10 @@ Write the narrowest test that observes the rule:
   `koa/testdata/tree-exit.ts`), and `koa/koa-program-kill.test.ts` kills
   a whole koa. A change of an order of commits needs such a test.
 - Page appearance and browser geometry: a visual case in `koa/visual/`.
+- The page's selection and the picks of Kido.app: `fakeApp` in
+  `koa/testdata/app-bridge.ts`, the one fake of the app's side, which
+  the DOM tests and the visual pages use. A change of the contract
+  (design-app.md, "The selection of a page") changes it too.
 - Native behaviour (focus, menus, floats, the bridge): the app's
   tests, not koa's. Browser mode does not replace them.
 

@@ -2,7 +2,7 @@ import type { Context } from '@earendil-works/pi-ai';
 import type { IndexChange, ItemRow, SessionRow, Store, TopicRow } from './koa-contract.ts';
 import { newestActivityFirst, type Topic } from './koa-records.ts';
 import { parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
-import { utf8Prefix } from './text.ts';
+import { utf8Prefix } from './line.ts';
 import { adjustWeight, seek, setKey, type Order } from './seq-index.ts';
 
 export const MESSAGE = 'koa.message', TOPIC = 'koa.topic', AGENT = 'koa.agent', JOB = 'koa.job', POST_ANNOTATIONS = 'koa.annotations';
@@ -99,10 +99,6 @@ const liveRow = (data: Data, resolved: TopicId): TopicData | undefined => {
   const topic = data.rows.get(resolved);
   return topic && !topic.row.dropped && !topic.into ? topic : undefined;
 };
-export function liveTopicPosition(topics: Topics, id: TopicId): number | undefined {
-  const topic = liveRow(topics[state], id);
-  if (topic && !topic.row.archived) return topic.position;
-}
 const COLOURS = [0, 1, 2, 3, 4, 5] as const;
 export function topicRow(topics: Topics, resolved: TopicId): Topic | undefined {
   const data = topics[state], topic = liveRow(data, resolved);

@@ -34,14 +34,14 @@ for (const mode of ['one', 'empty', 'choose', 'off', 'timeout', 'failure', 'inva
   if (mode === 'choose') {
     await pollUntil(() => prompts.length === 1, 2000, 'classifier request');
     assert.equal(topic(), A);
-    assert.match(record(), new RegExp(`^topic/[0-9a-f]{8}-${A}/j/`));
+    assert.match(record(), new RegExp(`^topic/${A}/j/`));
     assert.match(at(prompts, 0), /Start in Alpha.*A post in Beta/);
     assert.match(at(prompts, 0), /shell command runs in the background/);
     await view.archiveTopic(B, true);
     chosen.resolve('2');
     await pollUntil(() => topic() === B, 2000, 'chosen job topic');
     await pollUntil(() => allTopics(view.topics).find(row => row.id === B)?.archived === false, 2000, 'the topic to leave the archive');
-    assert.match(record(), new RegExp(`^topic/[0-9a-f]{8}-${B}/j/`));
+    assert.match(record(), new RegExp(`^topic/${B}/j/`));
   } else {
     if (mode === 'timeout' || mode === 'failure' || mode === 'invalid') await pollUntil(() => s.warnings.length === 1, 2000, 'classifier warning');
     else assert.deepEqual(prompts, []);

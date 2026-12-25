@@ -6,6 +6,7 @@ import { js, ready, type Insets } from "./capture.ts";
 import { image } from "./images.ts";
 import { decode, encode, type Pixels } from "./pixels.ts";
 import { oldReleaseRecord } from '../testdata/scenarios/topics-widget.ts';
+import { visualApp } from '../testdata/app-bridge.ts';
 import { fixtures } from "./cases.ts";
 import { shellParts } from "./shell-parts.ts";
 import { catalogue } from "./catalogue.ts";
@@ -1512,7 +1513,7 @@ if (context.fixture === 'ArchivedTopics') {
       for (const [id, timer] of pending) if (timer.at <= now) { pending.delete(id); timer.run(); }
     };
   })();`;
-  const web = await context.start(browser, 'topics-widget', 'archived', context.replayRoot(), { width: 1080, height: 800 }, [topicClock, revealClock]);
+  const web = await context.start(browser, 'topics-widget', 'archived', context.replayRoot(), { width: 1080, height: 800 }, [topicClock, revealClock, visualApp()]);
   const wide = web.locator('#topics > .ko-topics'), popup = web.locator('#topics .ko-popup .ko-topics');
   const control = (list: typeof wide, name: string) => list.getByRole('button', { name, exact: true });
   const key = (key: string) => wide.dispatchEvent('keydown', { key, bubbles: true });
@@ -1564,7 +1565,7 @@ if (context.fixture === 'ArchivedTopics') {
   await key(' '); await mark('show 3 more');
   await wide.dispatchEvent('focusout', { relatedTarget: null });
   await web.locator('#prompt .cm-content').focus();
-  await js(web, `window.__koSelect(${JSON.stringify(oldReleaseRecord)})`);
+  await js(web, `(window.koaPick(${JSON.stringify(oldReleaseRecord)}),true)`);
   await wide.locator('.ko-topic-current.ko-topic-archived', { hasText: 'Old release' }).waitFor();
   await control(wide, 'show 2 more').waitFor();
   equal(await wide.locator('.ko-topic-archive-control.ko-topic-marked').count(), 0);
@@ -4134,13 +4135,13 @@ async function testKoaWebviewPaintRestore() {
     'Only the requested topic at its saved anchor may paint: ' + JSON.stringify(frames));
 }
 async function testKoaWebviewPaintAtomic() {
-  const web = await scrollPage('scroll-follow', 'PaintAtomic');
+  const web = await scrollPage('scroll-follow', 'PaintAtomic', '', false, visualApp());
   await web.setViewportSize({ width: 1080, height: 620 });
   const faults = await webviewJS<string[]>(web, '(async()=>{' + followHelpers + `
     const faults=[],frames=async sample=>{const values=[];for(let n=0;n<5;n++)values.push(await new Promise(resolve=>requestAnimationFrame(()=>resolve(sample()))));return values};
     const check=(name,samples,bad,ready=()=>true)=>{if(samples.some(bad)||!samples.some(ready))faults.push(name+': '+JSON.stringify(samples))};
-    const a='aaaaaaaa',b='bbbbbbbb',topics=[{id:a,record:'topic/00000000-aaaaaaaa',name:'Alpha',colour:0,archived:false},{id:b,record:'topic/00000001-bbbbbbbb',name:'Beta',colour:1,archived:false}];
-    const choose=colour=>window.__koSelect(colour==='all'?'':topics[Number(colour)].record);
+    const a='aaaaaaaa',b='bbbbbbbb',topics=[{id:a,record:'topic/aaaaaaaa',name:'Alpha',colour:0,archived:false},{id:b,record:'topic/bbbbbbbb',name:'Beta',colour:1,archived:false}];
+    const choose=colour=>void window.koaPick(colour==='all'?'':topics[Number(colour)].record);
     const rows=Array.from({length:64},(_,seq)=>({kind:'user',seq,revision:0,at:1,final:true,topic:seq>=42?b:a,text:'Row '+seq,images:[],attachments:[]}));
     const reset=more=>push({type:'reset',epoch:'paint-audit',items:rows,more});
     push(view(root,[root],{topics}));reset(false);await frames(gap);choose('0');

@@ -2,11 +2,12 @@ import { spawnSync } from "node:child_process";
 import type { components } from "../webview/ko-api.d.ts";
 import type { Agent } from "./koa-agents.ts";
 import type { BackgroundJob } from "./koa-jobs.ts";
-import { resolveTopic, liveTopicPosition, type Topics } from "./koa-topics.ts";
-import { parseTopicId, type TopicId } from "./records.ts";
+import { resolveTopic, topicRow, type Topics } from "./koa-topics.ts";
+import { parseTopicId, topicTitle, unreadLabel, type TopicId } from "./records.ts";
 import { newestActivityFirst } from "./koa-records.ts";
 import { apiArgs, apiCall, type Reply } from "./runtime-exec.ts";
-import { cleanLine, errorText, utf8Prefix } from "./text.ts";
+import { cleanLine } from "./line.ts";
+import { errorText } from "./text.ts";
 
 type Api = components["schemas"];
 type Replacement = Extract<Api["StatusReport"], { type: "replace_subtrees" }>;
@@ -16,12 +17,11 @@ function statusKey(id: string): string {
   if (!/^[0-9a-f]{32}$/i.test(hex)) throw Error("invalid status identity");
   return Buffer.from(hex, "hex").toString("base64url");
 }
-function addressOf(topics: Topics, id: TopicId): string | undefined {
-  const position = liveTopicPosition(topics, id);
-  if (position === undefined) return;
+export function addressOf(topics: Topics, id: TopicId): string | undefined {
+  if (!topicRow(topics, id)) return;
   const hex = id.replaceAll("-", "");
-  const key = /^[0-9a-f]{32}$/i.test(hex) ? `u${statusKey(id)}` : id.length <= 23 ? id : undefined;
-  if (key !== undefined) return `topic/${position.toString(16).padStart(8, "0")}-${key}`;
+  const key = /^[0-9a-f]{32}$/i.test(hex) ? `u${statusKey(id)}` : id.length <= 32 ? id : undefined;
+  if (key !== undefined) return `topic/${key}`;
 }
 function childTopic(agent: Agent, job?: BackgroundJob): TopicId | undefined {
   const root = rootOf(agent);
@@ -31,20 +31,18 @@ function childTopic(agent: Agent, job?: BackgroundJob): TopicId | undefined {
   return topic && resolveTopic(root.view.topics, topic);
 }
 function prefix(agent: Agent, job?: BackgroundJob): string {
-  const topic = childTopic(agent, job);
-  return topic ? addressOf(rootOf(agent).view.topics, topic) ?? "z" : "z";
+  const topic = childTopic(agent, job), topics = rootOf(agent).view.topics;
+  return topic && !topicRow(topics, topic)?.archived ? addressOf(topics, topic) ?? "z" : "z";
 }
 export function agentPath(agent: Agent): string {
   if (!agent.parent) return "";
   return `${agent.parent.parent ? agentPath(agent.parent) : prefix(agent)}/a/${statusKey(agent.id)}`;
 }
 export const jobRecord = (agent: Agent, job: BackgroundJob): string => `${agent.parent ? agentPath(agent) : prefix(agent, job)}/j/${job.id}`;
-export const isChildRecord = (record: string): boolean => /\/[aj]\//.test(record);
 
 type Entry = { owner: Agent; record: Api["StatusRecord"]; topic?: TopicId } & (
   { kind: "topic"; topic: TopicId } | ({ group: string; parent?: string } & ({ kind: "agent"; agent: Agent } | { kind: "job"; job: BackgroundJob }))
 );
-const unreadLabel = (count: number): string | undefined => count > 99 ? "99+" : count ? String(count) : undefined;
 type LiveWork = { topic?: TopicId; top?: Agent } & ({ kind: 'agent'; agent: Agent; owner: Agent } | { kind: 'job'; job: BackgroundJob; owner: Agent });
 function* liveWork(agent: Agent, top?: Agent): Generator<LiveWork> {
   if (agent.stopping) return;
@@ -81,11 +79,11 @@ export function liveRecords(root: Agent) {
   let total = 0;
   for (const topic of [...snapshot.topics].sort((a, b) => newestActivityFirst(a.at, b.at))) {
     const address = addressOf(root.view.topics, topic.id);
-    if (!address) continue;
+    if (!address || topic.archived) continue;
     const unread = counts.get(topic.id) ?? 0;
     total += unread;
     const label = unreadLabel(unread);
-    topics.set(topic.id, { kind: "topic", owner: root, topic: topic.id, record: { id: address, state: "idle", title: utf8Prefix(topic.name ?? "New topic", 192), colour: topic.colour, ...selection, ...(label ? { label } : {}) } });
+    topics.set(topic.id, { kind: "topic", owner: root, topic: topic.id, record: { id: address, state: "idle", title: topicTitle(topic.name), colour: topic.colour, ...selection, ...(label ? { label } : {}) } });
   }
   return { children, topics, snapshot, totalLabel: unreadLabel(total) };
 }

@@ -237,20 +237,17 @@ final class WebviewToy: @unchecked Sendable {
     .card{border:1px solid var(--ko-color-8);padding:24px;border-radius:8px;max-width:420px}code{font-family:var(--ko-font-family)}
     </style><body><div class="card"><h1>HTML pane</h1><p>A page from this pane's program.<br>The terminal stays below the page.</p><input id="input" placeholder="Type here"><p><code id="theme"></code></p></div>
     <script>
+    const query=new URLSearchParams(location.search);
+    if(location.pathname==='/held' && query.has('view')){
+      window.selectCalls=[];window.seed=window.ko.selected?.id;
+      if(!query.has('deaf'))window.ko.onSelect(record=>{selectCalls.push(record.id);return window.switching});
+      if(window.ko.selected===undefined)window.ko.select(query.get('view'));
+    }
+    </script>
+    <script>
     const solid=new URLSearchParams(location.search).get('solid');
     if(solid){document.querySelector('.card').style.display='none';document.body.style.cssText='margin:0;padding:0;min-height:100vh;background:#'+solid}
     window.themeEvents=0;window.keys=[];window.ready=false;window.documentToken=Math.random();
-    if(location.pathname==='/held' && new URLSearchParams(location.search).has('record')){
-      window.selectCalls=[];
-      window.reportSelection=id=>{history.replaceState(null,'','?record='+encodeURIComponent(id));};
-      window.initialRecord=window.ko?.initialRecord ?? new URLSearchParams(location.search).get('record');
-      if(window.ko?.initialRecord!==undefined) reportSelection(window.initialRecord);
-      window.__koSelect=id=>{
-        if(!['','x','y'].includes(id))return;
-        selectCalls.push(id);
-        reportSelection(id);
-      };
-    }
     window.httpsPolicy=new Promise(resolve=>addEventListener('securitypolicyviolation',e=>{if(e.blockedURI.startsWith('https://example.invalid'))resolve(e.violatedDirective)}));
     window.initialActivation=navigator.userActivation.isActive;
     if(new URLSearchParams(location.search).has('gates')){

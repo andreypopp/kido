@@ -292,7 +292,7 @@ private final class VoicePageServer: @unchecked Sendable {
         let pick = try XCTUnwrap(topic()?.pick)
         owner.sidebar.list.setExpanded(.pane(pick.pane.session, pick.pane.pane), true)
         owner.sidebar.list.press(try XCTUnwrap(topic()).id)
-        wait("the page shows the topic", within: 10) { shows("topic=aaaaaaaa") && shows("record=topic") }
+        wait("the page shows the topic", within: 10) { shows("topic=aaaaaaaa") && owner.selectedPane?.webviewView?.selectedRecord?.id.hasPrefix("topic/") == true }
         app.voice.toggle()
         let chat = try XCTUnwrap(app.voice.chat?.session)
         wait("the topic is the context", within: 10) { chat.state == .live && chat.focus.context?.contains("Topic \"Alpha\". The agent is idle.") == true }

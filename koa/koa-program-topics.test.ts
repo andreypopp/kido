@@ -187,6 +187,7 @@ test('archive notices enter context without a turn or a page row', async t => {
   assert.equal((await notices()).length, 2);
 
   const archived = await peer.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === A && row.archived)));
+  assert.equal('topics' in archived && archived.topics.find(row => row.id === A)?.record, address, 'an archived topic keeps its record');
   await finished(app, 'Next request', A, true);
   const after = state(app); assert.ok('topics' in after);
   assert.ok(after.view.type === 'root');

@@ -4,16 +4,6 @@ import WebKit
 import KoModel
 import SidebarFeed
 
-private extension ShownRecord {
-    var hookArgument: String? {
-        switch self {
-        case .root: ""
-        case .record(let id): id
-        case .unnamed: nil
-        }
-    }
-}
-
 @MainActor private final class WebviewBridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
     weak var owner: WebviewPaneView?
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
@@ -121,6 +111,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }, changed: { [weak self] in
         self?.showPause()
         self?.deliver()
+        self?.retryPick()
     })
     private struct PendingDocument {
         let navigation: WKNavigation
@@ -150,7 +141,32 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
     }
     private var page: String?
-    private var initialRecord: ShownRecord?
+    /// What the page said last. It goes with the view, not with the document.
+    private var selection: ShownRecord?
+    private var oldFields = false
+    private var fieldsEnd: DispatchWorkItem?
+    /// The count of the picks that the view got.
+    private(set) var serial = 0
+    private var counted: RecordPick?
+    /// The place's memory, for a document that started without it.
+    private var firstShow: RecordPick?
+    private enum RefusedCall { case waiting, calling }
+    // `end` stays armed through each retry, so no pick outlives `deadline`.
+    private var refused: (serial: Int, id: String, deadline: DispatchTime, end: DispatchWorkItem, call: RefusedCall)?
+    private var logged: Int?
+    /// The serial of the last pick that ended.
+    private var ended: Int?
+    private var rootless = false
+    private var opened = false
+    private var refusalLogged = false
+    private var recordQueued = false
+    #if KIDO_VISUAL
+    static var pickLimit: TimeInterval = 1
+    static var fieldsLimit: TimeInterval = 1
+    #else
+    private static let pickLimit: TimeInterval = 1
+    private static let fieldsLimit: TimeInterval = 1
+    #endif
     private var serving = false
     private var ready = false
     private var stopped = false
@@ -171,10 +187,9 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
     private var theme = ""
     private enum Reshow {
-        struct Pick { let record: ShownRecord; let timeout: DispatchWorkItem }
-        case shown, unhidden, resizing(DispatchWorkItem), picking(Pick), resizingAndPicking(DispatchWorkItem, Pick)
+        case shown, unhidden, resizing(DispatchWorkItem), picking(DispatchWorkItem), resizingAndPicking(DispatchWorkItem, DispatchWorkItem)
 
-        var waits: (resize: DispatchWorkItem?, pick: Pick?) {
+        var waits: (resize: DispatchWorkItem?, pick: DispatchWorkItem?) {
             switch self {
             case .shown, .unhidden: (nil, nil)
             case .resizing(let resize): (resize, nil)
@@ -220,9 +235,9 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     struct RecordPick {
-        enum Delivery { case document, sent, failed }
-        let record: ShownRecord
-        let delivery: (Delivery) -> Void
+        let id: UUID
+        let record: String
+        let end: () -> Void
     }
 
     private(set) var answers: [PageAnswer] = []
@@ -303,15 +318,8 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     #endif
 
     // A page that lives only for an inspection shows the user no record.
-    var reportedRecord: ShownRecord? { presented ? pageRecord : nil }
+    var selectedRecord: ShownRecord? { presented ? selection : nil }
     private(set) var presented = false
-    private var pageRecord: ShownRecord? {
-        didSet {
-            let (resize, pick) = reshow.waits
-            if let pick, pageRecord == pick.record { cover(resize: resize, pick: nil, signalled: true) }
-            if presented, pageRecord != nil || oldValue != nil { pane?.recordReported(pageRecord) }
-        }
-    }
     /// Of the last loaded page, while the user has it open. The pane's row can be behind it, and in a terminal pane it does not follow.
     var location: String? { presented ? pageLocation : nil }
     private var pageLocation: String?
@@ -319,12 +327,187 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     // The first show does for the user what the load for an inspection left out.
     func present(_ shown: Bool) {
         guard shown != presented else { return }
-        let wanted: ShownRecord? = if shown, case .loaded(_, .finished) = document, pane?.recordPick() == nil { pane?.wantedRecord() } else { nil }
+        // A document that exists can have started without the memory.
+        let wanted: String? = switch document {
+        case .loading, .loaded: shown && pane?.recordPick() == nil ? pane?.wantedRecord() : nil
+        case .waiting, .failed: nil
+        }
+        if shown, !opened {
+            opened = true
+            // A page that no user saw and that has no document now: its selection is not the user's.
+            switch document {
+            case .waiting, .failed:
+                keepFields()
+                selection = nil
+            case .loading, .loaded: break
+            }
+        }
         presented = shown
-        if pageRecord != nil { pane?.recordReported(reportedRecord) }
+        if let selection {
+            if presented { pane?.recordSelected(selection.id) }
+            queueRecordChange()
+        }
         if pageLocation != nil { pane?.pageMoved() }
         reportLocation()
-        if let wanted, wanted != pageRecord { select(wanted, pick: nil) }
+        guard let wanted, wanted != selection?.id else { return }
+        let pick = RecordPick(id: UUID(), record: wanted, end: {})
+        firstShow = pick
+        if case .loaded(_, .finished) = document { callPick(serial: serial(of: pick), id: wanted) }
+        else { installScripts() }
+    }
+
+    private var pick: RecordPick? { pane?.recordPick() ?? firstShow }
+
+    private func serial(of pick: RecordPick) -> Int {
+        if pick.id != firstShow?.id { firstShow = nil }
+        if counted?.id != pick.id {
+            serial += 1
+            counted = pick
+        }
+        return serial
+    }
+
+    // The record that a document starts in.
+    private func seed() -> String? {
+        if let pick {
+            _ = serial(of: pick)
+            return pick.record
+        }
+        guard presented else { return nil }
+        return selection?.id ?? pane?.wantedRecord()
+    }
+
+    private func takeSeed() {
+        if pick == nil, selection == nil, let id = seed() { setSelection(ShownRecord(id: id)) }
+    }
+
+    private func setSelection(_ next: ShownRecord?) {
+        guard next != selection else { return }
+        selection = next
+        guard presented else { return }
+        if let next { pane?.recordSelected(next.id) }
+        pane?.pageMoved()
+        queueRecordChange()
+    }
+
+    private func queueRecordChange() {
+        guard !recordQueued else { return }
+        recordQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            recordQueued = false
+            pane?.recordChanged()
+        }
+    }
+
+    private func keepFields() {
+        oldFields = false
+        fieldsEnd?.cancel()
+        fieldsEnd = nil
+    }
+
+    private func dropOldFields() {
+        guard oldFields, let selection else { return }
+        keepFields()
+        setSelection(ShownRecord(id: selection.id))
+    }
+
+    // The fields of a gone document do not outlive the root record that they were under.
+    func modelChanged(rooted: Bool) {
+        rootless = !rooted
+        if rootless { dropOldFields() }
+    }
+
+    private func refuseRecord() {
+        guard !refusalLogged, let pane else { return }
+        refusalLogged = true
+        note("webview record refused pane=\(pane.pane)")
+    }
+
+    func receive(after: Int, selected json: String?) {
+        defer { retryPick() }
+        let held = pick
+        if let held, after < serial(of: held) { return }
+        let next = json.flatMap(ShownRecord.init(json:))
+        if json != nil, next == nil { return refuseRecord() }
+        keepFields()
+        setSelection(next)
+        if let held, after == serial { end(held) }
+    }
+
+    private func end(_ pick: RecordPick) {
+        dropRefused()
+        ended = serial
+        if firstShow?.id == pick.id { firstShow = nil }
+        let waits = reshow.waits
+        if waits.pick != nil { cover(resize: waits.resize, pick: nil, signalled: true) }
+        pick.end()
+    }
+
+    private func dropRefused() {
+        refused?.end.cancel()
+        refused = nil
+    }
+
+    private func callPick(serial: Int, id: String) {
+        guard let pane, !stopped else { return }
+        let generation = generation
+        if logged != serial {
+            logged = serial
+            note("webview record pick pane=\(pane.pane) record=\(id) serial=\(serial)")
+        }
+        browser.callAsyncJavaScript("return JSON.stringify(await window.__koPick(generation, serial, id))",
+                                    arguments: ["generation": generation, "serial": serial, "id": id], in: nil, in: .page) { [weak self] result in
+            guard let self, !stopped, generation == self.generation, serial == self.serial else { return }
+            switch result {
+            case .success(let value): picked(value as? String)
+            case .failure(let error): pickFailed(serial: serial, id: id, error: error)
+            }
+        }
+    }
+
+    private func picked(_ json: String?) {
+        let next = json.flatMap(ShownRecord.init(json:))
+        if json != nil, next == nil { refuseRecord() }
+        // A document that holds only the id keeps the old fields until `fieldsEnd`.
+        if !oldFields || next != selection.map({ ShownRecord(id: $0.id) }) {
+            keepFields()
+            setSelection(next)
+        }
+        dropRefused()
+        if let counted { end(counted) }
+    }
+
+    private func pickFailed(serial: Int, id: String, error: any Error) {
+        // With no finished document the finish calls again.
+        guard case .loaded(_, .finished) = document, serial != ended, let pane else { return }
+        // WebKit gives its refusal for a paused page the code of an exception; only the message differs.
+        let thrown = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String
+        // The page's own answer: it runs, and it gave no record.
+        if (error as? WKError)?.code == .javaScriptExceptionOccurred, thrown != "Cannot execute JavaScript in this document" {
+            note("webview record pick no answer pane=\(pane.pane) record=\(id)")
+            if let counted { end(counted) }
+            return
+        }
+        if refused?.serial == serial {
+            refused?.call = .waiting
+            return
+        }
+        refused?.end.cancel()
+        let deadline = DispatchTime.now() + Self.pickLimit
+        let limit = DispatchWorkItem { [weak self] in
+            guard let self, !stopped, serial == self.serial else { return }
+            note("webview record pick not delivered pane=\(pane.pane) record=\(id)")
+            if let counted { end(counted) }
+        }
+        refused = (serial, id, deadline, limit, .waiting)
+        DispatchQueue.main.asyncAfter(deadline: deadline, execute: limit)
+    }
+
+    private func retryPick() {
+        guard !held, let refused, refused.call == .waiting, refused.serial == serial, .now() < refused.deadline else { return }
+        self.refused?.call = .calling
+        callPick(serial: refused.serial, id: refused.id)
     }
 
     private func reportLocation() {
@@ -361,7 +544,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         config.userContentController.add(bridge, contentWorld: .page, name: "koSocket")
         config.userContentController.add(bridge, contentWorld: .page, name: "koPreview")
         config.userContentController.add(bridge, contentWorld: .page, name: "koFocus")
-        config.userContentController.add(bridge, contentWorld: .page, name: "koRecord")
+        config.userContentController.add(bridge, contentWorld: .page, name: "koSelect")
         config.userContentController.add(bridge, contentWorld: .page, name: "koComposer")
         browser = WebviewBrowser(frame: .zero, configuration: config)
         inspector = PageInspector(browser)
@@ -374,7 +557,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         locationObservation = browser.observe(\.url, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated {
                 guard let self, !self.stopped else { return }
-                if case .loaded(_, .finished) = self.document { self.reportShownRecord() }
+                if case .loaded(_, .finished) = self.document { self.readLocation() }
                 self.reportLocation()
             }
         }
@@ -445,10 +628,10 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         cover(resize: nil, pick: nil)
     }
 
-    private func cover(resize: DispatchWorkItem?, pick: Reshow.Pick?, signalled: Bool = false) {
+    private func cover(resize: DispatchWorkItem?, pick: DispatchWorkItem?, signalled: Bool = false) {
         let old = reshow.waits
         if old.resize !== resize { old.resize?.cancel() }
-        if old.pick?.timeout !== pick?.timeout { old.pick?.timeout.cancel() }
+        if old.pick !== pick { old.pick?.cancel() }
         switch (resize, pick) {
         case (let resize?, let pick?): reshow = .resizingAndPicking(resize, pick)
         case (let resize?, nil): reshow = .resizing(resize)
@@ -516,15 +699,8 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     private func load() {
         guard ready, !stopped, serving, let pane, let page,
               let url = URL(string: "ko://\(pane.pane)\(page)") else { return }
-        let pick = pane.recordPick()
-        if pick?.record != initialRecord {
-            initialRecord = pick?.record
-            installScripts()
-        }
-        if let pick {
-            pick.delivery(.document)
-            note("webview record pick pane=\(pane.pane) record=\(pick.record) delivery=document")
-        }
+        takeSeed()
+        installScripts()
         browser.load(URLRequest(url: url))
     }
 
@@ -599,7 +775,13 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         answers.forEach { $0.end(.released) }
         pause.close()
         stopped = true
-        pageRecord = nil
+        keepFields()
+        dropRefused()
+        firstShow = nil
+        if selection != nil {
+            selection = nil
+            pane?.recordChanged()
+        }
         locationObservation?.invalidate()
         locationObservation = nil
         locationReport?.cancel()
@@ -618,7 +800,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koSocket", contentWorld: .page)
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koPreview", contentWorld: .page)
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koFocus", contentWorld: .page)
-        browser.configuration.userContentController.removeScriptMessageHandler(forName: "koRecord", contentWorld: .page)
+        browser.configuration.userContentController.removeScriptMessageHandler(forName: "koSelect", contentWorld: .page)
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koComposer", contentWorld: .page)
         browser.navigationDelegate = nil
         browser.uiDelegate = nil
@@ -741,64 +923,51 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard case .loaded(let active, .committed) = document, active === navigation else { return }
         document = .loaded(active, .finished)
-        let pick = pane?.recordPick()
-        let command: ShownRecord? = if let pick { pick.record == initialRecord ? nil : pick.record } else { initialRecord == nil && presented ? pane?.wantedRecord() : nil }
-        if initialRecord != nil {
-            initialRecord = nil
-            installScripts()
+        readLocation()
+        if oldFields {
+            let limit = DispatchWorkItem { [weak self] in
+                guard let self, !stopped else { return }
+                dropOldFields()
+            }
+            fieldsEnd = limit
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.fieldsLimit, execute: limit)
         }
-        reportShownRecord()
-        if let command { select(command, pick: pick) }
-        else { pick?.delivery(.sent) }
+        if let id = seed() { callPick(serial: serial, id: id) }
         #if KIDO_VISUAL
         visualDocuments += 1
         #endif
     }
 
-    private func reportShownRecord() {
+    private func readLocation() {
         guard let url = browser.url, allowed(url) else { return }
         pageLocation = url.absoluteString
-        pageRecord = ShownRecord(location: url.absoluteString)
         if presented { pane?.pageMoved() }
     }
 
-    func applyRecordPick(_ record: ShownRecord, revealTimeout: TimeInterval) -> Bool {
-        guard !stopped, case .loaded(_, .finished) = document else { return false }
-        let matches = pageRecord == record
-        let (resize, pick) = reshow.waits
-        if matches {
-            if pick != nil { cover(resize: resize, pick: nil, signalled: true) }
-        } else if pick != nil || isHiddenOrHasHiddenAncestor || window?.isVisible != true {
+    func applyRecordPick(_ pick: RecordPick, revealTimeout: TimeInterval) {
+        guard !stopped else { return }
+        let serial = serial(of: pick)
+        guard case .loaded(_, .finished) = document else { return installScripts() }
+        let (resize, covered) = reshow.waits
+        if selection?.id == pick.record {
+            if covered != nil { cover(resize: resize, pick: nil, signalled: true) }
+        } else if covered != nil || isHiddenOrHasHiddenAncestor || window?.isVisible != true {
             let timeout = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 cover(resize: reshow.waits.resize, pick: nil)
             }
-            cover(resize: resize, pick: .init(record: record, timeout: timeout))
+            cover(resize: resize, pick: timeout)
             DispatchQueue.main.asyncAfter(deadline: .now() + revealTimeout, execute: timeout)
         }
         whenRunning { [weak self] in
-            guard let self, !stopped else { return }
-            select(record, pick: pane?.recordPick())
-        }
-        return matches
-    }
-
-    private func select(_ record: ShownRecord, pick: RecordPick?) {
-        guard let pane, let id = record.hookArgument else { return }
-        let paneID = pane.pane, generation = generation
-        pick?.delivery(.sent)
-        note("webview record pick pane=\(paneID) record=\(id) delivery=hook")
-        browser.callAsyncJavaScript("if (!window.__koSelect) return false; window.__koSelect(id); return true",
-                                    arguments: ["id": id], in: nil, in: .page) { [weak self] result in
-            guard (try? result.get() as? Bool) != true else { return }
-            note("webview record pick not delivered pane=\(paneID) record=\(id)")
-            if let self, !stopped, self.generation == generation { pick?.delivery(.failed) }
+            guard let self, serial == self.serial else { return }
+            callPick(serial: serial, id: pick.record)
         }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard !stopped else { return }
-        pageRecord = nil
+        dropRefused()
         dropSockets()
         document = .waiting(.retained)
         load()
@@ -814,6 +983,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
             if case .page = fetch.target { continue }
             tasks.removeValue(forKey: id); pending.removeAll { $0 == id }; fetch.transfer?.cancel()
         }
+        takeSeed()
         installScripts()
         drain()
     }
@@ -821,7 +991,11 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard let pendingDocument, pendingDocument.navigation === navigation else { return }
         generation = pendingDocument.generation
-        pageRecord = nil
+        keepFields()
+        if case .supplied = selection { oldFields = true }
+        if rootless { dropOldFields() }
+        dropRefused()
+        refusalLogged = false
         composerAction = nil
         document = .loaded(pendingDocument.navigation, .committed)
         if ownsFocus { window?.makeFirstResponder(browser) }
@@ -933,10 +1107,11 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         #endif
         controller.addUserScript(WKUserScript(source: Self.socketScript.replacingOccurrences(of: "__KO_DOCUMENT__", with: pendingDocument?.generation ?? generation), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
         controller.addUserScript(WKUserScript(source: themeScript(), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
-        if let id = initialRecord?.hookArgument, let data = try? JSONEncoder().encode(id) {
-            let id = String(decoding: data, as: UTF8.self)
-            controller.addUserScript(WKUserScript(source: "window.ko.initialRecord=\(id)", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
-        }
+        let start = seed().map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) } ?? "null"
+        // The seed goes in last, because an id can read as another placeholder.
+        let script = Self.selectionScript.replacingOccurrences(of: "__KO_DOCUMENT__", with: pendingDocument?.generation ?? generation)
+            .replacingOccurrences(of: "__KO_SERIAL__", with: String(serial)).replacingOccurrences(of: "__KO_SEED__", with: start)
+        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
     }
 
     @objc func updateTheme() {
@@ -1051,13 +1226,9 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
               let data = message.body as? [String: Any], data["document"] as? String == generation else { return }
         if message.name == "koPreview" { preview(data); return }
         if message.name == "koFocus" { focusPane(data); return }
-        if message.name == "koRecord" {
-            guard case .loaded(_, let phase) = document else { return }
-            if case .committed = phase {
-                guard let pick = pane?.recordPick(), pick.record == initialRecord else { return }
-                pick.delivery(.sent)
-            }
-            reportShownRecord()
+        if message.name == "koSelect" {
+            guard let after = data["after"] as? Int, data["selected"] is String || data["selected"] is NSNull else { return }
+            receive(after: after, selected: data["selected"] as? String)
             return
         }
         if message.name == "koComposer" {
@@ -1122,12 +1293,59 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    // The limits are those of ko_wire/src/ids.rs, as `ShownRecord(json:)` has them.
+    private static let selectionScript = #"""
+    (()=>{
+      const bridge=window.webkit.messageHandlers.koSelect,generation='__KO_DOCUMENT__',seed=__KO_SEED__,listeners=new Set();
+      let serial=__KO_SERIAL__,selected=seed===null?undefined:{id:seed},given=false;
+      const checked=record=>{
+        const refuse=field=>{throw new TypeError(`Invalid record ${field}`)};
+        for(const field of ['app','started','selectable','closeable','promptable'])if(record[field]!==undefined)refuse(field);
+        const {id,state,kind,progress,colour}=record;
+        if(typeof id!=='string'||id!==''&&(id.length>128||!/^[\w.+-]{1,32}(\/[\w.+-]{1,32}){0,7}$/.test(id)))refuse('id');
+        for(const [field,max] of [['title',192],['msg',2048],['label',16]]){
+          const text=record[field];
+          if(text!==undefined&&(typeof text!=='string'||!text||!text.isWellFormed()||/\p{Cc}/u.test(text)||new TextEncoder().encode(text).length>max))refuse(field);
+        }
+        const within=(number,max)=>number===undefined||Number.isInteger(number)&&number>=0&&number<=max;
+        if(!within(colour,5))refuse('colour');
+        if(!within(progress,100))refuse('progress');
+        if(state!==undefined&&!['idle','working','done','blocked','error'].includes(state))refuse('state');
+        if(kind!==undefined&&!['permission','question','auth'].includes(kind))refuse('kind');
+        return record;
+      };
+      Object.defineProperties(window.ko??={},{
+        selected:{configurable:true,get:()=>selected},
+        select:{configurable:true,value(target){
+          const next=target===undefined?undefined:checked(typeof target==='string'?{id:target}:{...target});
+          const json=next===undefined?null:JSON.stringify(next);
+          if(json===undefined)throw new TypeError('Invalid record');
+          selected=next;
+          given=true;
+          bridge.postMessage({document:generation,after:serial,selected:json});
+        }},
+        onSelect:{configurable:true,value(listener){listeners.add(listener);return()=>{listeners.delete(listener)}}}
+      });
+      window.__koPick=async(document,pick,id)=>{
+        if(document!==generation)return;
+        const repeated=pick<=serial;
+        if(!repeated)serial=pick;
+        if(!listeners.size){if(!given)selected=undefined}
+        else if(!repeated){
+          if(selected?.id!==id){selected={id};given=false}
+          const shown=selected;
+          await Promise.all([...listeners].map(listener=>new Promise(resolve=>resolve(listener(shown))).catch(error=>reportError(error))));
+        }
+        return selected;
+      };
+    })();
+    """#
+
     private static let socketScript = #"""
     (()=>{
       const bridge=window.webkit.messageHandlers.koSocket, sockets=new Map();let serial=0;
       const documentID='__KO_DOCUMENT__',MAX_PENDING_BYTES=1048576,MAX_PENDING_SENDS=256;
       window.__koFocus=(pane)=>window.webkit.messageHandlers.koFocus.postMessage({document:documentID,pane:String(pane)});
-      window.__koReportRecord=()=>window.webkit.messageHandlers.koRecord.postMessage({document:documentID});
       window.__koComposer=(state)=>window.webkit.messageHandlers.koComposer.postMessage({document:documentID,state});
       window.__koPreview=(url)=>window.webkit.messageHandlers.koPreview.postMessage({document:documentID,url});
       const post=(s,action,args={})=>bridge.postMessage({document:documentID,id:s._id,action,...args});

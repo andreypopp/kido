@@ -6,6 +6,7 @@ import { listKey } from '../webview/ui/list-key.ts';
 import { readFile } from "node:fs/promises";
 import { sessionOf, type Session, type JobCursor, type RowCursor, type WireItem } from './koa-records.ts';
 import { test } from "node:test";
+import { scheduler } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { calls } from './koa-calls.ts';
 import { attachment, image, stepFile, pathPreview, jobLog } from './koa-files.ts';
@@ -29,9 +30,10 @@ import { promptHistory } from './page/history.ts';
 import { webcrypto } from 'node:crypto';
 import { ATTACHMENT_LIMITS, pathArg, toolArgs, through, type FullItem } from "./koa-records.ts";
 import { stepsForItem } from './steps.ts';
-import { jobEndText, sameRootSelection, newTopicId, parseTopicId, parseRootSelection, relationWords } from "./records.ts";
+import { jobEndText, sameRootSelection, newTopicId, parseTopicId, parseRootSelection, relationWords, type TopicId, topicTitle, unreadLabel } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
 import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
+import { fakeApp } from './testdata/app-bridge.ts';
 import { createTopicHost } from './testdata/topic-host.ts';
 import { createRowHarness, itemAnswer, itemRequest, type FixtureRecord } from './testdata/row-harness.ts';
 type PageRecord = FixtureRecord;
@@ -1050,7 +1052,7 @@ function createKoaDrafts() {
   };
 }
 
-async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', fontsReady = true, storage = new Map<string, string>(), hostProcess: string | null = 'koa', initialRecord?: string) {
+async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', fontsReady = true, storage = new Map<string, string>(), hostProcess: string | null = 'koa', seed?: string) {
   const koa = koaDrafts(storage);
   const localStorage = { get length() { return storage.size; }, key: (index: number) => [...storage.keys()][index] ?? null, getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) };
   const source = pageSource('page/page.ts').replace("const fieldHost = node('div', undefined, 'ko-draft')", "const fieldHost = element('field')").replace("const promptHost = node('div')", "const promptHost = element('prompt')").replace("const attachmentHost = node('div', undefined, 'chips')", "const attachmentHost = element('attachments')");
@@ -1189,7 +1191,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown, _slot: unknown, _inbox: unknown, order: ReturnType<typeof createTopicOrder>) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, focusList() { if (!Reflect.get(context.window, 'topicsShown')) return false; const list = document.getElementById('test-topic-list'); document.getElementById('topics').append(list); list.setAttribute('role', 'listbox'); list.focus(); return true; }, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) { order.setArchiveOpen(true); model.rows = order.rows(model.rows, undefined, undefined, undefined, model.now instanceof Date ? model.now : undefined).shown.map(({ row }) => row); topicOrder = ['all', ...order.ids()]; } Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
   const context = { A, B, canArchive, dateAttributes, dateLabel, localDay, createTopicOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, joinTexts, slashCommand, storedText, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, toolArgs, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (path?: string): Promise<unknown> => path === '/history' ? { entries: [] } : {} };
-  Object.assign(context.window.ko, { initialRecord });
+  const native = fakeApp(Object.assign(context.window, { reportError: (error: unknown) => { throw error; } }), seed);
+  Object.assign(context, { ko: context.window.ko, pick: native.pick, topicTitle, unreadLabel });
 
   const upload = { add: async (_file: File, _signal: AbortSignal): Promise<Attachment> => { throw Error('Unexpected upload'); }, remove: async (_id: string): Promise<void> => {} };
   Object.assign(context, {
@@ -1468,7 +1471,7 @@ transcript.ctx.details=ref=> cachedDetails(ref) ?? fixtureDetails(harness, activ
     + '\n' + findSource + '\nconst WheelEvent = { DOM_DELTA_PIXEL: 0 };\n' + pageSource('page/topic-swipe.ts').replace(/^export /gm, '');
   const body = modules + source.replace(/^import [^;]*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction put(item) { item=fixtureRecord({type:'item',item}).item; const old=harness.store.items.get(item.seq); if(old && (item.revision===undefined || old.revision===item.revision)) item={...item,revision:old.revision+1}; accept(item); renderDirty(); return rowOf(item.seq); }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:(harness.store.items.get(seq)?.revision??-1)+1,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});renderDirty();const step=sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});openRun(transcript.ctx.openers.get(runFold(runKey(runOwnerOfKey(step)))).view);return transcript.ctx.openers.get(step).view;}";
   const hello = hostProcess === null ? '' : "\nreceive(rootStream,{type:'hello',process:" + JSON.stringify(hostProcess) + "});\n";
-  return { koa, upload, feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + hello + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, replyHandlers: () => replyHandlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + hello + "\n" + code + "\n}", context) };
+  return { koa, native, upload, feeds, observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + hello + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, replyHandlers: () => replyHandlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + hello + "\n" + code + "\n}", context) };
 }
 
 
@@ -1538,14 +1541,116 @@ for (const start of ['horizontal', 'short', 'vertical', 'scroller', 'zero over s
   });
 }
 
-test('the native selection hook switches root topics locally and subscribes only to the child view', async () => {
+const childState = `const {topics, merged, ...common} = records[0];
+  const child = {...common, sessionId:'child', view:{id:'agent',type:'subagent',path:[...common.view.path,{id:'agent',type:'agent',name:'child'}]}}`;
+const lastSelect = (app: Awaited<ReturnType<typeof page>>) => app.native.selects.at(-1);
+const shownRecord = (records: FixtureRecord[], id: TopicId) => {
+  const root = records[0];
+  assert.ok(root?.type === 'state' && 'topics' in root);
+  const topic = root.topics.find(row => row.id === id);
+  assert.ok(topic);
+  return { id: 'topic/' + id, title: topicTitle(topic.name), colour: topic.colour };
+};
+
+test('each view calls select with its record and writes no record=', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  Object.assign(app.context, { records });
+  evaluate(`const [root, reset] = records; apply({...root, sessionFile:'/saved'}); apply(reset); renderDirty()`);
+  assert.deepEqual(lastSelect(app), { id: '' });
+  evaluate("showTopic('bbbbbbbb'); renderDirty()");
+  assert.deepEqual(lastSelect(app), shownRecord(records, B));
+  assert.equal(app.context.location.searchParams.get('record'), null);
+  evaluate(childState + `; viewTo('agent'); childStream.source.take(child); childStream.source.take({type:'reset',epoch:'child',items:[],more:false}); renderDirty()`);
+  assert.deepEqual(lastSelect(app), { id: 'topic/bbbbbbbb/a/child' });
+  assert.equal(app.context.location.searchParams.get('view'), 'agent');
+  evaluate(`hiddenRoot({...records[0], sessionFile:'/saved', children: []}); renderDirty()`);
+  assert.equal(lastSelect(app), undefined);
+  assert.equal(app.native.selects.length, 4);
+  evaluate(`const {topics, merged, ...common} = records[0];
+    applyState({...common, view:{id:'job',type:'job',record:'job-record',path:records[0].view.path,job:{id:'job',name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/job',state:{type:'running'}}}}); renderDirty()`);
+  assert.deepEqual(lastSelect(app), { id: 'job-record' });
+  assert.equal(app.context.location.searchParams.get('view'), 'job');
+  assert.equal(app.context.location.searchParams.get('record'), null);
+});
+
+test('a shown archived topic is selected with its id, title, colour and unread label, and a new post changes the label', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  const archived = records.map(record => record.type === 'state' && 'topics' in record
+    ? { ...record, sessionFile: '/saved', topics: record.topics.map(row => row.id === B ? { ...row, archived: true } : row) } : record);
+  Object.assign(app.context, { records: archived });
+  evaluate(`for (const record of records) apply(record);
+    apply({type:'unread',epoch:harness.store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:2,first:3,newest:3}]});
+    showTopic('bbbbbbbb'); renderDirty()`);
+  assert.deepEqual(lastSelect(app), { ...shownRecord(records, B), label: '2' });
+  evaluate(`apply({type:'unread',epoch:harness.store.epoch,topics:[{topic:'bbbbbbbb',at:0,count:3,first:3,newest:4}]}); renderDirty()`);
+  assert.deepEqual(lastSelect(app), { ...shownRecord(records, B), label: '3' });
+});
+
+test('a topic name with a control character is selected with its clean title', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  const records = addressedTopicRecords().map(record => record.type === 'state' && 'topics' in record
+    ? { ...record, topics: record.topics.map(row => row.id === B ? { ...row, name: 'fix\tx\r' } : row) } : record);
+  Object.assign(app.context, { records });
+  evaluate("apply(records[0]); apply(records[1]); showTopic('bbbbbbbb'); renderDirty()");
+  assert.equal(lastSelect(app)?.title, 'fix x');
+});
+
+test('a pick in a failed session selects and settles', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  Object.assign(app.context, { records });
+  evaluate("apply(records[0]); apply(records[1]); showTopic(A); renderDirty(); apply({...records[0], life:{type:'failed',at:1,message:'x'}}); renderDirty()");
+  let settled = false;
+  void app.native.pick('topic/bbbbbbbb').then(() => { settled = true; });
+  evaluate('renderDirty()');
+  await scheduler.yield();
+  assert.deepEqual(lastSelect(app), shownRecord(records, B));
+  assert.equal(settled, true);
+});
+
+test('a session switch selects undefined while the new session starts', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  Object.assign(app.context, { records });
+  evaluate(`connect(); window.ready = {...records[0], sessionFile:undefined}; rootStream.source.take(window.ready);
+    rootStream.source.take(records[1]); showTopic(A); renderDirty()`);
+  assert.deepEqual(lastSelect(app), shownRecord(records, A));
+  evaluate("rootStream.source.take({...window.ready, sessionId:'next-session', life:{type:'starting'}, topics:[], children:[]}); rootStream.source.take({type:'reset', epoch:'next', items:[], more:false}); renderDirty()");
+  assert.equal(evaluate('state.sessionId'), 'next-session');
+  assert.equal(lastSelect(app), undefined);
+});
+
+test('a return from a child selects the topic only when its older rows show, also in a hidden document', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  const records = addressedTopicRecords().map(record => record.type === 'reset' ? { ...record, more: true, items: record.items.map(item => ({ ...item, seq: item.seq + 200, ...(item.kind === 'work' && { through: item.through + 200 }) })) } : record);
+  let release: ((value: object) => void) | undefined;
+  Object.assign(app.context, { records });
+  app.context.rpc = (path?: string) => path === '/items' ? new Promise(resolve => { release = resolve; }) : Promise.resolve({});
+  evaluate("apply(records[0]); apply(records[1]); showTopic(A); renderDirty(); pick('topic/bbbbbbbb/a/child')");
+  evaluate(childState + `; childStream.source.take(child); childStream.source.take({type:'reset',epoch:'child',items:[],more:false}); renderDirty();
+    transcript.restore({scope:{view:records[0].view.id, sessionId:records[0].sessionId, type:'root', selection:{type:'topic',topic:B}}, anchor:{key:'u100',seq:100,offset:0}})`);
+  assert.equal(evaluate('state.view.id'), 'agent');
+  const count = app.native.selects.length;
+  let settled = false;
+  const picked = app.native.pick('topic/bbbbbbbb').then(record => { settled = true; return record; });
+  app.context.document.hidden = true;
+  evaluate('renderDirty()');
+  await scheduler.yield();
+  assert.equal(evaluate("element('transcript').style.visibility"), 'hidden');
+  assert.equal(app.native.selects.length, count);
+  assert.equal(settled, false);
+  assert.ok(release);
+  release({ epoch: evaluate('transcript.epoch'), from: 0, more: false, items: [{ kind: 'user', seq: 100, revision: 0, at: 1, final: true, topic: B, text: 'Old', images: [], attachments: [] }] });
+  assert.deepEqual(await picked, shownRecord(records, B));
+  assert.equal(evaluate("element('transcript').style.visibility"), '');
+});
+
+test('a pick switches root topics locally and subscribes only to the child view', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
   const result = evaluate(`stateRecord(records[0]);const requests=[];
     callApi=async(path,body)=>{requests.push([path,body]);return {}};
-    window.__koSelect('topic/bbbbbbbb');const picked=activeTopic();
-    window.__koSelect('');const cleared=topics.shown().type;
-    window.__koSelect('topic/bbbbbbbb/a/child');
+    pick('topic/bbbbbbbb');const picked=activeTopic();
+    pick('');const cleared=topics.shown().type;
+    pick('topic/bbbbbbbb/a/child');
     JSON.stringify({picked,cleared,requests,views:feeds.map(source=>source.view)})`);
   assert.deepEqual(JSON.parse(String(result)), {
     picked: B, cleared: 'all', requests: [], views: ['agent'],
@@ -1553,71 +1658,78 @@ test('the native selection hook switches root topics locally and subscribes only
 });
 
 test('a live root switch keeps the previous record until the next view commits', async () => {
-  const app = await page(null, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: addressedTopicRecords() });
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  Object.assign(app.context, { records });
   evaluate(`connect(); window.ready = {...records[0], sessionFile:undefined}; rootStream.source.take(window.ready);
-    rootStream.source.take(records[1]); window.__koSelect('topic/bbbbbbbb'); renderDirty()`);
-  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb');
-  evaluate("rootStream.source.take({...window.ready, life:{type:'switching'}})");
-  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb');
-  evaluate("rootStream.source.take({...window.ready, sessionId:'next-session'}); rootStream.source.take({type:'reset', epoch:'next', items:[], more:false});");
-  assert.equal(app.context.location.searchParams.get('record'), '');
+    rootStream.source.take(records[1]); pick('topic/bbbbbbbb'); renderDirty()`);
+  assert.deepEqual(lastSelect(app), shownRecord(records, B));
+  const count = app.native.selects.length;
+  evaluate("rootStream.source.take({...window.ready, life:{type:'switching'}}); renderDirty()");
+  assert.equal(app.native.selects.length, count);
+  evaluate("rootStream.source.take({...window.ready, sessionId:'next-session'}); rootStream.source.take({type:'reset', epoch:'next', items:[], more:false}); renderDirty()");
+  assert.deepEqual(lastSelect(app), { id: '' });
 });
 
-test('a native topic pick reports the new record only with its painted transcript', async () => {
-  const app = await page(null, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: addressedTopicRecords() });
+test('a pick switches the view and its promise settles when the view shows', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  Object.assign(app.context, { records });
   evaluate("for (const record of records) apply(record); showTopic(A); renderDirty()");
-  const painted = () => ({ record: app.context.location.searchParams.get('record'),
+  const painted = () => ({ record: lastSelect(app)?.id,
     alpha: evaluate("!!transcript.rowEl('u6')?.isConnected"), beta: evaluate("!!transcript.rowEl('u3')?.isConnected") });
   assert.deepEqual(painted(), { record: 'topic/aaaaaaaa', alpha: true, beta: false });
-  evaluate("window.__koSelect('topic/bbbbbbbb')");
+  let settled = false;
+  const picked = app.native.pick('topic/bbbbbbbb').then(record => { settled = true; return record; });
+  await scheduler.yield();
   assert.deepEqual(painted(), { record: 'topic/aaaaaaaa', alpha: true, beta: false });
+  assert.equal(settled, false);
   evaluate('renderDirty()');
   assert.deepEqual(painted(), { record: 'topic/bbbbbbbb', alpha: false, beta: true });
+  assert.deepEqual(await picked, shownRecord(records, B));
 });
 
 test('a topic frame reports its record while history keeps the anchor landing', async () => {
-  const app = await page(null, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: addressedTopicRecords() });
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  Object.assign(app.context, { records });
   evaluate(`apply({...records[0],sessionFile:'/saved'}); apply(records[1]); showTopic(A); renderDirty()`);
-  let timer: (() => void) | undefined, requested: string | null = null;
-  const { setTimeout, clearTimeout } = app.context;
+  let requested: string | null = null;
   Object.assign(app.context, {
-    setTimeout(callback: () => void, delay: number) {
-      if (callback.name !== 'flushLocation') return setTimeout(callback, delay);
-      timer = callback; return 42;
-    },
-    clearTimeout(id: number) { if (id === 42) timer = undefined; else clearTimeout(id); },
     rpc(_path: string, init?: { body?: string }) {
       requested = JSON.parse(init?.body ?? '{}').topic;
       return new Promise(() => {});
     },
   });
-  evaluate(`const url = new URLSearchParams(location.search); url.set('at','old-anchor');
-    history.replaceState(history.state,'','/?'+url); writeLocation(true)`);
-  assert.ok(timer);
   evaluate(`element('scroll').scrollTop=0;
     const beta=transcript.model.scopes.get(B);
     beta.list={...beta.list,more:true};
-    window.__koSelect('topic/bbbbbbbb'); renderDirty()`);
+    pick('topic/bbbbbbbb'); renderDirty()`);
   assert.equal(requested, B);
   assert.equal(evaluate('transcript.scroll.mode.kind'), 'landing');
   assert.equal(evaluate("element('transcript').style.visibility"), '');
   assert.equal(evaluate("!!transcript.rowEl('u3')?.isConnected"), true);
-  timer?.();
-  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb');
-  assert.equal(timer, undefined);
+  assert.deepEqual(lastSelect(app), shownRecord(records, B));
 });
 
-test('record changes write the location in their frame but anchor changes wait', async () => {
+test('a topic switch writes topic= before its select, with no wait', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  const { setTimeout } = app.context;
+  app.context.setTimeout = (callback, delay) => callback.name === 'flushLocation' ? undefined : setTimeout(callback, delay);
+  evaluate(`apply({...records[0],sessionFile:'/saved'}); apply(records[1]); renderDirty()`);
+  const written: (string | null)[] = [], push = app.native.selects.push.bind(app.native.selects);
+  app.native.selects.push = (...records) => { written.push(app.context.location.searchParams.get('topic')); return push(...records); };
+  evaluate("showTopic('bbbbbbbb'); renderDirty()");
+  evaluate("showTopic('all'); renderDirty()");
+  assert.deepEqual(written, [B, 'all']);
+});
+
+test('topic changes write the location in their frame but anchor changes wait', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
   evaluate(`const root = {...records[0], sessionFile:'/saved'}; apply(root); apply(records[1]);
-    window.__koSelect('topic/bbbbbbbb'); renderDirty()`);
-  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb', 'the native pick reaches the URL before the timer');
+    pick('topic/bbbbbbbb'); renderDirty()`);
+  assert.equal(app.context.location.searchParams.get('topic'), B, 'the pick reaches the URL before the timer');
   evaluate("showTopic('all'); renderDirty()");
-  assert.equal(app.context.location.searchParams.get('record'), '');
+  assert.equal(app.context.location.searchParams.get('topic'), 'all');
 
   let pending: (() => void) | undefined;
   const setTimeout = app.context.setTimeout;
@@ -1636,13 +1748,13 @@ test('record changes write the location in their frame but anchor changes wait',
   assert.equal(app.context.location.searchParams.get('at'), '{"key":"title:aaaaaaaa","offset":0}');
 });
 
-test('the held native topic pick wins over the saved selection at the first ready state', async () => {
+test('the held early pick wins over the saved selection at the first ready state', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw');
   const evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
   const result = evaluate(`const ready=records[0];const requests=[];
     callApi=async(path,body)=>{requests.push([path,body]);return {}};
-    window.__koSelect('topic/aaaaaaaa');window.__koSelect('topic/bbbbbbbb');
+    pick('topic/aaaaaaaa');pick('topic/bbbbbbbb');
     const early=requests.splice(0);
     stateRecord({...ready,life:{type:'starting'}});
     const starting=requests.splice(0);
@@ -1653,109 +1765,129 @@ test('the held native topic pick wins over the saved selection at the first read
   assert.deepEqual(app.feeds.map(feed => feed.view), []);
 });
 
-test('an early native topic pick survives a ready state that does not list it yet', async () => {
-  const app = await page(null, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: addressedTopicRecords() });
+test('an early pick survives a ready state that does not list it yet', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  Object.assign(app.context, { records });
   evaluate(`const ready = {...records[0], sessionFile:'/saved'};
-    window.__koSelect('topic/bbbbbbbb');
-    apply({...ready, topics:ready.topics.filter(row => row.id !== 'bbbbbbbb'), children:[]});
-    apply(ready); flushLocation()`);
-  assert.equal(new URLSearchParams(app.context.location.search).get('record'), 'topic/bbbbbbbb');
+    pick('topic/bbbbbbbb');
+    apply({...ready, topics:ready.topics.filter(row => row.id !== 'bbbbbbbb'), children:[]}); renderDirty()`);
+  assert.deepEqual(app.native.selects, []);
+  evaluate(`apply({...records[0], sessionFile:'/saved'}); renderDirty()`);
+  assert.deepEqual(app.native.selects, [shownRecord(records, B)]);
 });
 
-test('a native document pick does not publish a saved topic while it waits for its listing', async () => {
+test('a seeded page does not select a saved topic while it waits for its listing', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw', true, undefined, undefined, 'topic/bbbbbbbb');
-  const [root] = addressedTopicRecords();
+  const records = addressedTopicRecords(), [root] = records;
   Object.assign(app.context, { ready: { ...root, sessionFile: '/saved' } });
   const evaluate = app.repl();
-  evaluate("apply({...ready, life:{type:'starting'}}); flushLocation()");
-  assert.equal(app.context.location.searchParams.get('record'), null);
-  evaluate(`apply({...ready, topics:ready.topics.filter(row => row.id !== 'bbbbbbbb'), children:[]}); flushLocation()`);
-  assert.equal(app.context.location.searchParams.get('record'), null);
-  evaluate('apply(ready); flushLocation()');
-  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb');
+  evaluate("apply({...ready, life:{type:'starting'}}); renderDirty()");
+  assert.deepEqual(app.native.selects, []);
+  evaluate(`apply({...ready, topics:ready.topics.filter(row => row.id !== 'bbbbbbbb'), children:[]}); renderDirty()`);
+  assert.deepEqual(app.native.selects, []);
+  evaluate('apply(ready); renderDirty()');
+  assert.deepEqual(app.native.selects, [shownRecord(records, B)]);
 });
 
-test('the first ready root shows the native document topic instead of All topics', async () => {
-  const app = await page(null, 'raw', true, undefined, undefined, 'topic/bbbbbbbb');
-  Object.assign(app.context, { records: addressedTopicRecords() });
-  app.repl()('apply(records[0])');
-  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb');
+test('the page starts in ko.selected', async () => {
+  const app = await page(null, 'raw', true, undefined, undefined, 'topic/bbbbbbbb'), records = addressedTopicRecords();
+  Object.assign(app.context, { records });
+  const evaluate = app.repl();
+  evaluate('apply(records[0]); renderDirty()');
+  assert.equal(evaluate('activeTopic()'), B);
+  assert.deepEqual(app.native.selects, [shownRecord(records, B)]);
 });
 
-test('a pending native topic pick applies when the hidden root lists it', async () => {
-  const app = await page(null, 'raw'), evaluate = app.repl();
+test('an unlisted seed selects nothing', async () => {
+  const app = await page(null, 'raw', true, undefined, undefined, 'topic/unlisted');
   Object.assign(app.context, { records: addressedTopicRecords() });
+  const evaluate = app.repl();
+  evaluate('apply(records[0]); apply(records[1]); renderDirty()');
+  assert.equal(evaluate('topics.shown().type'), 'all');
+  assert.deepEqual(app.native.selects, []);
+  evaluate("showTopic('all'); renderDirty()");
+  assert.deepEqual(app.native.selects, [{ id: '' }]);
+});
+
+test('a pending pick applies when the hidden root lists it', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  Object.assign(app.context, { records });
   evaluate(`const [root, reset] = records, {topics, merged, ...common} = root;
     connect(); const source = rootStream.source;
     const deliver = (source, record) => source.take(record);
     deliver(source, {...root, topics:topics.filter(row => row.id !== 'aaaaaaaa')});
     deliver(source, reset);
-    window.__koSelect('topic/bbbbbbbb/a/child');
+    pick('topic/bbbbbbbb/a/child');
     const child = {...common, sessionId:'child', view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',type:'agent',name:'child'}]}};
     deliver(childStream.source, child);
     deliver(childStream.source, {type:'reset',epoch:'child',items:[],more:false});
-    window.__koSelect('topic/aaaaaaaa');`);
+    pick('topic/aaaaaaaa');`);
   assert.equal(evaluate('state.view.id'), 'agent');
-  evaluate('rootStream.source.take(records[0])');
-  assert.equal(app.context.location.searchParams.get('record'), 'topic/aaaaaaaa');
+  evaluate('rootStream.source.take(records[0]); renderDirty()');
+  assert.deepEqual(lastSelect(app), shownRecord(records, A));
 });
 
-test('the user\'s own topic switch cancels a pending native pick', async () => {
+test('a held pick\'s cancel selects the shown view', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: addressedTopicRecords() });
+  evaluate("apply(records[0]); renderDirty()");
+  const before = app.context.location.href;
+  evaluate("pick('topic/unlisted'); renderDirty()");
+  assert.deepEqual(app.native.selects, [{ id: '' }]);
+  evaluate("showTopic('all'); renderDirty()");
+  assert.deepEqual(app.native.selects, [{ id: '' }, { id: '' }]);
+  assert.equal(app.context.location.href, before);
+});
+
+test('the user\'s own topic switch cancels a pending pick', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
   const result = evaluate(`const ready = records[0];
-    window.__koSelect('topic/bbbbbbbb');
+    pick('topic/bbbbbbbb');
     apply({...ready, topics:ready.topics.filter(row => row.id !== 'bbbbbbbb'), children:[]});
     showTopic('all'); apply(ready); activeTopic()`);
   assert.notEqual(result, B);
 });
 
-test('canceling an unlisted pick reports the unchanged All topics selection', async () => {
-  const app = await page(null, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: addressedTopicRecords() });
-  evaluate('apply(records[0]); flushLocation()');
-  assert.equal(app.context.location.searchParams.get('record'), '');
-  const before = app.context.location.href;
-  const reports: string[] = [];
-  Object.assign(app.context.window.ko, { reportRecord: () => reports.push(app.context.location.href) });
-  evaluate("window.__koSelect('topic/unlisted')");
-  assert.equal(app.context.location.href, before);
-  assert.deepEqual(reports, []);
-  evaluate("showTopic('all'); flushLocation()");
-  assert.deepEqual(reports, [before], 'canceling the pick reports All topics again');
-  assert.equal(app.context.location.href, before);
-  assert.equal(app.context.location.searchParams.get('record'), '');
+test('a title change during a held pick or a pending switch calls no select', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  Object.assign(app.context, { records });
+  evaluate("apply(records[0]); apply(records[1]); showTopic(A); renderDirty()");
+  assert.deepEqual(lastSelect(app), shownRecord(records, A));
+  const count = app.native.selects.length;
+  evaluate(`window.renamed = {...records[0], topics: records[0].topics.map(row => ({...row, name: 'Renamed'}))};
+    pick('topic/unlisted'); apply(window.renamed); renderDirty()`);
+  assert.equal(app.native.selects.length, count);
+  evaluate("pick('topic/bbbbbbbb/a/child'); apply({...window.renamed, dialogs: []}); renderDirty()");
+  assert.equal(app.native.selects.length, count);
 });
 
-test('a second native pick does not report the old view while its child loads', async () => {
+test('a second pick does not select the old view while its child loads', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
-  evaluate('apply(records[0]); flushLocation()');
-  const before = app.context.location.href;
-  const reports: string[] = [];
-  Object.assign(app.context.window.ko, { reportRecord: () => reports.push(app.context.location.href) });
-  evaluate("window.__koSelect('topic/unlisted'); window.__koSelect('topic/bbbbbbbb/a/child'); writeLocation(true); flushLocation()");
-  assert.equal(app.context.location.href, before);
-  assert.deepEqual(reports, [], 'the old view must not report during the child switch');
-  evaluate(`const {topics, merged, ...common} = records[0];
-    viewRecord({...common, type:'state', sessionId:'child', view:{id:'agent',type:'subagent',path:[...common.view.path,{id:'agent',type:'agent',name:'child'}]}});
-    viewRecord({type:'reset',epoch:'child',items:[],more:false});`);
-  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb/a/child');
-  assert.deepEqual(reports, [app.context.location.href]);
+  evaluate('apply(records[0]); renderDirty()');
+  const count = app.native.selects.length;
+  evaluate("pick('topic/unlisted')");
+  const picked = app.native.pick('topic/bbbbbbbb/a/child');
+  evaluate('writeLocation(true); flushLocation(); renderDirty()');
+  assert.equal(app.native.selects.length, count, 'the old view must not be selected during the child switch');
+  evaluate(childState + `; viewRecord(child); viewRecord({type:'reset',epoch:'child',items:[],more:false}); renderDirty()`);
+  assert.deepEqual(await picked, { id: 'topic/bbbbbbbb/a/child' });
+  assert.equal(app.context.location.searchParams.get('view'), 'agent');
 });
 
-test('ending a hold reports after writing a different record to the URL', async () => {
-  const app = await page(null, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: addressedTopicRecords() });
-  evaluate('apply(records[0]); flushLocation()');
-  const reports: (string | null)[] = [];
-  Object.assign(app.context.window.ko, { reportRecord: () => reports.push(app.context.location.searchParams.get('record')) });
-  evaluate("apply(records[1]); window.__koSelect('topic/unlisted'); showTopic('aaaaaaaa'); renderDirty()");
-  assert.deepEqual(reports, ['topic/aaaaaaaa']);
+test('ending a hold selects after writing the new topic to the URL', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  Object.assign(app.context, { records });
+  evaluate("apply({...records[0],sessionFile:'/saved'}); renderDirty()");
+  const written: (string | null)[] = [], push = app.native.selects.push.bind(app.native.selects);
+  app.native.selects.push = (...selects) => { written.push(app.context.location.searchParams.get('topic')); return push(...selects); };
+  evaluate("apply(records[1]); pick('topic/unlisted'); showTopic('aaaaaaaa'); renderDirty()");
+  assert.deepEqual(lastSelect(app), shownRecord(records, A));
+  assert.deepEqual(written, [A]);
 });
 
-test('a child visit that supersedes a document pick does not restore the saved topic on return', async () => {
+test('a child visit that supersedes a seed does not restore the saved topic on return', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw', true, undefined, undefined, 'topic/unlisted');
   const evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
@@ -1767,33 +1899,35 @@ test('a child visit that supersedes a document pick does not restore the saved t
   assert.equal(evaluate('topics.shown().type'), 'all');
 });
 
-test('the hidden root canceling a pick reports the visible job', async () => {
+test('the hidden root canceling a pick selects the visible job', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
   evaluate(`const [root] = records;
-    apply(root); window.__koSelect('topic/unlisted');
+    apply(root); renderDirty(); pick('topic/unlisted');
     const {topics, merged, ...common} = root;
-    applyState({...common, view:{id:'job',type:'job',record:'job-record',path:root.view.path,job:{id:'job',name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/job',state:{type:'running'}}}});`);
-  assert.equal(app.context.location.searchParams.get('record'), '');
-  evaluate("hiddenRoot({...records[0],sessionId:'new-session'}); flushLocation()");
-  assert.equal(app.context.location.searchParams.get('record'), 'job-record');
+    applyState({...common, view:{id:'job',type:'job',record:'job-record',path:root.view.path,job:{id:'job',name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/job',state:{type:'running'}}}}); renderDirty()`);
+  assert.deepEqual(app.native.selects, [{ id: '' }]);
+  assert.equal(app.context.location.searchParams.get('view'), null);
+  evaluate("hiddenRoot({...records[0],sessionId:'new-session'}); flushLocation(); renderDirty()");
+  assert.deepEqual(lastSelect(app), { id: 'job-record' });
+  assert.equal(app.context.location.searchParams.get('view'), 'job');
 });
 
-test('a canceled native pick cannot open a child in a new root session', async () => {
+test('a canceled pick cannot open a child in a new root session', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: addressedTopicRecords() });
   evaluate(`const [root] = records;
-    window.__koSelect('topic/bbbbbbbb/a/child');
+    pick('topic/bbbbbbbb/a/child');
     apply({...root,children:[]}); apply({...root,sessionId:'new-session'});`);
   assert.deepEqual(app.feeds.map(source => source.view), []);
 });
 
-test('the last early native pick wins over a saved child and runs once', async () => {
+test('the last early pick wins over a saved child and runs once', async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw');
-  app.context.location.search = '?record=stale';
+  app.context.location.search = '?view=stale';
   Object.assign(app.context, { records: addressedTopicRecords() });
   const evaluate = app.repl();
-  evaluate(`window.__koSelect('');window.__koSelect('topic/bbbbbbbb/a/child');
+  evaluate(`pick('');pick('topic/bbbbbbbb/a/child');
     const [root, reset]=records;
     connect(); const source=rootStream.source;
     source.take({...root,life:{type:'starting'}});
@@ -1804,54 +1938,59 @@ test('the last early native pick wins over a saved child and runs once', async (
   assert.equal(evaluate('topics.shown().type'), 'all');
 });
 
-test('a pending native pick wins over a ?record child', async () => {
+test('a pending pick wins over a view= child', async () => {
   const app = await page(null, 'raw');
-  app.context.location.search = '?record=topic/bbbbbbbb/a/child';
+  app.context.location.search = '?view=agent';
   Object.assign(app.context, { records: addressedTopicRecords() });
   const evaluate = app.repl();
   evaluate(`const ready = records[0];
-    window.__koSelect('topic/bbbbbbbb');
+    pick('topic/bbbbbbbb');
     apply({...ready, topics:ready.topics.filter(row => row.id !== 'bbbbbbbb')}); apply(ready)`);
   assert.equal(evaluate('activeTopic()'), B);
 });
 
-test('picking the shown record cancels an uncommitted child', async () => {
-  const app = await page(null, 'raw'), evaluate = app.repl();
-  Object.assign(app.context, { records: addressedTopicRecords() });
-  evaluate(`apply(records[0]);apply(records[1]);window.__koSelect('topic/bbbbbbbb');
-    window.__koSelect('topic/bbbbbbbb/a/child');window.__koSelect('topic/bbbbbbbb');`);
+test('a pick of the shown topic cancels a switch to a child', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  Object.assign(app.context, { records });
+  evaluate(`apply(records[0]);apply(records[1]);pick('topic/bbbbbbbb');renderDirty();
+    pick('topic/bbbbbbbb/a/child');`);
+  const picked = app.native.pick('topic/bbbbbbbb');
+  evaluate('renderDirty()');
   assert.deepEqual(app.feeds.map(source => source.closed), [true]);
   assert.equal(evaluate('switching'), undefined);
   assert.equal(evaluate('activeTopic()'), B);
+  assert.deepEqual(await picked, shownRecord(records, B));
 });
 
-for (const saved of [true, false] as const) test(`record restoration opens a live child with memory=${saved}`, async () => {
-  const app = await page(saved ? { scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] } : null, 'raw');
-  app.context.location.search = '?record=topic/bbbbbbbb/a/child';
-  Object.assign(app.context, { records: addressedTopicRecords() });
+for (const saved of [true, false] as const) test(`a child view restores from view= with memory=${saved}`, async () => {
+  const app = await page(saved ? { scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] } : null, 'raw'), records = addressedTopicRecords();
+  app.context.location.search = '?view=agent';
+  Object.assign(app.context, { records });
   const evaluate = app.repl();
-  evaluate(`const [root, reset]=records;apply({...root,sessionFile:'/saved'});apply(reset);frame();flushLocation();`);
-  assert.equal(app.context.location.searchParams.get('record'), 'topic/bbbbbbbb/a/child');
-  evaluate(`const [root]=records, {topics,merged,...common}=root;
-    const child={...common,sessionId:'child',view:{id:'agent',type:'subagent',path:[...root.view.path,{id:'agent',type:'agent',name:'child'}]}};
-    childStream.source.take(child);
+  evaluate(`const [root, reset]=records;apply({...root,sessionFile:'/saved'});apply(reset);frame();flushLocation();renderDirty();`);
+  assert.equal(app.context.location.searchParams.get('view'), 'agent');
+  assert.deepEqual(app.native.selects, []);
+  evaluate(childState + `; childStream.source.take(child);
     childStream.source.take({type:'reset',epoch:'child',items:[],more:false});
-    flushLocation();`);
+    flushLocation(); renderDirty();`);
   assert.equal(evaluate('state.view.id'), 'agent');
-  assert.equal(new URLSearchParams(app.context.location.search).get('record'), 'topic/bbbbbbbb/a/child');
-  evaluate('returnToRoot();flushLocation()');
-  assert.equal(new URLSearchParams(app.context.location.search).get('record'), saved ? 'topic/bbbbbbbb' : '');
+  assert.equal(app.context.location.searchParams.get('view'), 'agent');
+  assert.deepEqual(app.native.selects, [{ id: 'topic/bbbbbbbb/a/child' }]);
+  evaluate('returnToRoot();flushLocation();renderDirty()');
+  assert.equal(app.context.location.searchParams.get('view'), null);
+  assert.deepEqual(lastSelect(app), saved ? shownRecord(records, B) : { id: '' });
 });
 
-test('an unknown saved record starts on All', async () => {
+test('an unknown saved view starts on All', async () => {
   const app = await page(null, 'raw');
-  app.context.location.search = '?record=missing';
+  app.context.location.search = '?view=missing';
   Object.assign(app.context, { records: addressedTopicRecords() });
   const evaluate = app.repl();
-  evaluate(`apply({...records[0],sessionFile:'/saved'});flushLocation()`);
+  evaluate(`apply({...records[0],sessionFile:'/saved'});flushLocation();renderDirty()`);
   assert.equal(app.feeds.length, 0);
   assert.equal(evaluate('topics.shown().type'), 'all');
-  assert.equal(new URLSearchParams(app.context.location.search).get('record'), '');
+  assert.equal(app.context.location.searchParams.get('view'), null);
+  assert.deepEqual(app.native.selects, [{ id: '' }]);
 });
 
 test('root session and shown topic are written to the location without replacing memory', async () => {
@@ -2062,7 +2201,7 @@ test('removing a local queued prompt before its queue report clears it while par
   };
   await evaluate(`const [initial]=records, root={...initial,turn:{since:1,from:0,topics:[]}};
     for(const record of records)apply(record);apply(root);renderDirty();
-    window.__koSelect('aaaaaaaa');bottomEditor.setText('discard this');send(activeBinding())`);
+    pick('aaaaaaaa');bottomEditor.setText('discard this');send(activeBinding())`);
   evaluate(`renderDirty();element('items').querySelector('.waiting-remove').onclick();
     window.removed=[...transcript.ctx.removals.values()][0];
     openView({...state,sessionId:'child',view:{id:'agent',type:'subagent',path:[...state.view.path,{id:'agent',name:'agent',type:'agent'}]}});
@@ -7063,7 +7202,7 @@ async function jobPage() {
   } });
   const b64 = (text: string) => Buffer.from(text).toString('base64');
   const job = (id: string, state: object = { type: 'running' }) => ({ name: 'build', command: 'make', service: false, startedAt: 1700000000000, place: { type: 'mac' }, log: '/tmp/koa/' + id + '.log', state });
-  const open = (id: string, state?: object, extra = '') => page.evaluate(`openView({...state,type:'state',sessionId:'s',life:{type:'ready'},view:{id:'${id}',type:'job',path:[{id:'r',name:'ko',type:'agent'},{id:'${id}',name:'build',type:'job'}],job:${JSON.stringify(job(id, state))}}});${extra}`);
+  const open = (id: string, state?: object, extra = '') => page.evaluate(`openView({...state,type:'state',sessionId:'s',life:{type:'ready'},view:{id:'${id}',type:'job',record:'z/j/${id}',path:[{id:'r',name:'ko',type:'agent'},{id:'${id}',name:'build',type:'job'}],job:${JSON.stringify(job(id, state))}}});${extra}`);
   const reset = (id: string, text: string, start = 0) => page.evaluate(`viewRecord({type:'job-reset',view:'${id}',epoch:'e${id}',start:${start},end:${start + Buffer.byteLength(text)},data:'${b64(text)}'})`);
   const append = (id: string, start: number, text: string) => page.evaluate(`viewRecord({type:'job-append',view:'${id}',epoch:'e${id}',start:${start},data:'${b64(text)}'})`);
   const lines = () => page.evaluate("element('jobv').children[2].children.map(row => row.children.map(span => span.textContent).join(''))");

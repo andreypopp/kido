@@ -813,3 +813,52 @@ test('byte calls serve a file and ranges, and cancel a closed reader', { timeout
   req.destroy();
   await cancelled.promise;
 });
+
+const client = (name: string): Promise<typeof import("./client.ts")> => import(new URL(`./client.ts?${name}`, import.meta.url).href);
+
+test("ko holds its own selection with no selection of the app", async t => {
+  Reflect.set(globalThis, "window", { ko: { pane: "pane_1" } });
+  t.after(() => Reflect.deleteProperty(globalThis, "window"));
+  const { ko } = await client("local");
+  assert.equal(ko.selected, undefined);
+  ko.select("topic/a");
+  assert.deepEqual(ko.selected, { id: "topic/a" });
+  ko.onSelect(() => assert.fail("no app picks"))();
+  ko.select({ id: "topic/b", title: "B", colour: 1, label: "3" });
+  assert.deepEqual(ko.selected, { id: "topic/b", title: "B", colour: 1, label: "3" });
+  ko.select(undefined);
+  assert.equal(ko.selected, undefined);
+  assert.equal(Reflect.get(globalThis, "window").ko?.select, undefined);
+});
+
+test("ko is the app's selection when window.ko has select", async t => {
+  const calls: unknown[] = [], remove = () => {}, listener = () => {};
+  Reflect.set(globalThis, "window", { ko: { selected: { id: "seed" }, select: (target: unknown) => { calls.push(["select", target]); },
+    onSelect: (added: unknown) => { calls.push(["onSelect", added]); return remove; } } });
+  t.after(() => Reflect.deleteProperty(globalThis, "window"));
+  const { ko } = await client("app");
+  assert.deepEqual(ko.selected, { id: "seed" });
+  ko.select("topic/a");
+  assert.equal(ko.onSelect(listener), remove);
+  assert.deepEqual(calls, [["select", "topic/a"], ["onSelect", listener]]);
+});
+
+test("select refuses a field of the program and a field outside the limits of a record", async () => {
+  const { ko } = await client("limits");
+  const segment = "a".repeat(32);
+  const widest = { id: [segment, segment, segment, "a".repeat(29)].join("/"), state: "blocked", kind: "auth", progress: 100,
+    title: "é".repeat(96), msg: "x".repeat(2048), label: "é".repeat(8), colour: 5 } as const;
+  assert.equal(widest.id.length, 128);
+  ko.select(widest);
+  assert.deepEqual(ko.selected, widest);
+  const refused: unknown[] = [
+    ...["app", "started", "selectable", "closeable", "promptable"].map(field => ({ id: "a", [field]: true })),
+    "a b", "a//b", "a".repeat(33), Array(9).fill("a").join("/"), widest.id + "a", { title: "no id" },
+    { id: "a", title: "" }, { id: "a", title: "é".repeat(96) + "x" }, { id: "a", title: "a\nb" }, { id: "a", msg: "x".repeat(2049) },
+    { id: "a", msg: "a\u0085" }, { id: "a", label: "" }, { id: "a", label: "x".repeat(17) }, { id: "a", colour: 6 }, { id: "a", colour: -1 },
+    { id: "a", colour: 1.5 }, { id: "a", state: "working", progress: 101 }, { id: "a", state: "ended" }, { id: "a", state: "blocked", kind: "other" },
+    { id: "a", title: "a\ud83d" }, { id: "a", msg: "\udc00" }, { id: "a", label: "\ud83d" },
+  ];
+  for (const target of refused) assert.throws(() => Reflect.apply(ko.select, ko, [target]), TypeError, JSON.stringify(target));
+  assert.deepEqual(ko.selected, widest);
+});

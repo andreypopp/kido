@@ -571,7 +571,7 @@ import XCTest
     func testTheUsersActionsEndAPause() throws {
         let (owner, dir) = try pageOwner()
         let view = try webview(owner), pane = try XCTUnwrap(view.pane)
-        _ = try javascript(view.browser, "window.picks = []; window.__koSelect = id => picks.push(id)")
+        _ = try javascript(view.browser, "window.picks = []; window.ko.onSelect(record => { picks.push(record.id) })")
         var prompts = 0
         pane.canPrompt = { true }
         pane.onPrompt = { _, _, _ in prompts += 1 }
@@ -601,7 +601,7 @@ import XCTest
         pane.find?.close()
         try ended("Command-O") { pane.promptSelectionItem(nil) }
         wait("the prompt opens") { prompts == 1 }
-        try ended("a record pick") { _ = view.applyRecordPick(.record("x"), revealTimeout: 1) }
+        try ended("a record pick") { view.applyRecordPick(.init(id: UUID(), record: "x", end: {}), revealTimeout: 1) }
         wait("the pick reaches the page") { (try? self.javascript(view.browser, "return picks.join()")) as? String == "x" }
         try ended("the close") {
             owner.paneCommand(.close, self.pane)
@@ -785,7 +785,7 @@ import XCTest
         let caller = try inspect(dir, "look", pane: far)
         let page = try XCTUnwrap(session.webview(far))
         XCTAssertEqual(page.pageView.document, .loaded)
-        XCTAssertNil(page.reportedRecord)
+        XCTAssertNil(page.selectedRecord)
         XCTAssertEqual(try evaluate(caller, "document.visibilityState + document.hasFocus()") as? String, "hiddenfalse")
         XCTAssertEqual(facts(), before)
         caller.end()
@@ -1018,23 +1018,100 @@ import XCTest
         XCTAssertEqual(try evaluate(try inspect(dir, "look"), "document.title") as? String, "Inspected")
     }
 
+    private static let listening = page + "<script>window.picks = []; window.ko.onSelect(record => { picks.push(record.id) })</script>"
+
     func testALoadForAnInspectionKeepsThePanesLocation() throws {
-        let hooks = "<script>window.picks = []; window.__koSelect = id => picks.push(id); history.replaceState(null, '', '?record=mine')</script>"
-        let (owner, session, dir) = try farOwner(Self.page + hooks)
-        owner.connection.want(.record("wanted"), instance: ServerInstance(try XCTUnwrap(owner.testModel).instance), pane: far)
+        var document: DocumentServer?
+        let hooks = "<script>history.replaceState(null, '', '?view=mine'); if (!window.ko.selected) window.ko.select('mine')</script>"
+        let (owner, session, dir) = try farOwner(Self.listening + hooks, twoPages: true) { document = $0 }
+        let instance = ServerInstance(try XCTUnwrap(owner.testModel).instance)
+        owner.connection.want("wanted", instance: instance, pane: far)
         func row() throws -> String { try output(["api", "/panes/\(far)"], dir: dir) }
         let before = try row()
         let caller = try inspect(dir, "look", pane: far)
-        XCTAssertEqual(try evaluate(caller, "location.search + picks.join()") as? String, "?record=mine")
+        XCTAssertEqual(try evaluate(caller, "location.search + picks.join()") as? String, "?view=mine")
         mainQueueDrained()
         XCTAssertEqual(try row(), before)
         try jump(owner, far)
-        wait("the shown page reports its location") { (try? row())?.contains("record=mine") == true }
+        wait("the shown page reports its location") { (try? row())?.contains("view=mine") == true }
         let page = try XCTUnwrap(session.webview(far))
         wait("the shown page selects the wanted record") { (try? self.javascript(page.browser, "return picks.join()")) as? String == "wanted" }
         try jump(owner, pane)
         try jump(owner, far)
         XCTAssertEqual(try javascript(page.browser, "return picks.join()") as? String, "wanted")
+
+        try jump(owner, pane)
+        let loading = PaneID(number: 3)
+        owner.connection.want("late", instance: instance, pane: loading)
+        try XCTUnwrap(document).reply = .held
+        let second = try PageCaller(dir, "session=look", pane: loading)
+        addTeardownBlock { second.stop() }
+        wait("the second page waits for its document") { session.webview(loading) != nil && document?.heldCount == 1 }
+        try jump(owner, loading)
+        try XCTUnwrap(document).release()
+        // Its document starts in the record, or lost the race with the scripts and gets it at its finish.
+        wait("the page that loaded at its first show has the wanted record") {
+            session.webview(loading).flatMap { try? self.javascript($0.browser, "return window.ko.selected?.id") } as? String == "late"
+        }
+    }
+
+    func testAPickThatAPauseRefusesArrivesWhenThePageRuns() throws {
+        PagePause.limit = 30
+        WebviewPaneView.pickLimit = 30
+        defer { PagePause.limit = 1; WebviewPaneView.pickLimit = 1 }
+        let (owner, session, dir) = try farOwner(Self.listening)
+        owner.connection.want("wanted", instance: ServerInstance(try XCTUnwrap(owner.testModel).instance), pane: far)
+        let caller = try inspect(dir, "debug", pane: far)
+        let view = try XCTUnwrap(session.webview(far))
+        try pause(caller)
+        wait("the view is paused") { view.pageView.paused }
+        try jump(owner, far)
+        view.visualHoldsProbe = true
+        try XCTUnwrap(view.answers.first).end(.released)
+        wait("the session closes") { caller.close != nil }
+        wait("the page runs a script, and the app does not know it") { (try? self.javascript(view.browser, "return picks.join()")) as? String == "" }
+        view.visualHoldsProbe = false
+        wait("the pick arrives when the page runs") { (try? self.javascript(view.browser, "return picks.join()")) as? String == "wanted" }
+    }
+
+    func testAFirstShowOfAFailedPageKeepsTheMemory() throws {
+        var document: DocumentServer?
+        let (owner, session, dir) = try farOwner(Self.listening + "<script>if (!window.ko.selected) window.ko.select('mine')</script>") { document = $0 }
+        let instance = ServerInstance(try XCTUnwrap(owner.testModel).instance)
+        owner.connection.want("wanted", instance: instance, pane: far)
+        let caller = try inspect(dir, "look", pane: far)
+        let view = try XCTUnwrap(session.webview(far))
+        XCTAssertEqual(try evaluate(caller, "window.ko.selected.id") as? String, "mine")
+        caller.end()
+        try XCTUnwrap(document).reply = .http
+        view.reload()
+        wait("the page fails") { if case .failed = view.pageView.document { true } else { false } }
+        try jump(owner, far)
+        XCTAssertEqual(owner.connection.wanted(instance: instance, pane: far), "wanted")
+        try XCTUnwrap(document).reply = .success
+        view.reload()
+        wait("the page starts in the memory") { (try? self.javascript(view.browser, "return window.ko.selected?.id")) as? String == "wanted" }
+    }
+
+    func testAPickThatAPauseRefusesEndsAtItsLimit() throws {
+        PagePause.limit = 0.001
+        WebviewPaneView.pickLimit = 0.05
+        defer { PagePause.limit = 1; WebviewPaneView.pickLimit = 1 }
+        let (owner, session, dir) = try farOwner(Self.listening)
+        try jump(owner, far)
+        let view = try XCTUnwrap(session.webview(far))
+        wait("the page loads") { view.pageView.document == .loaded }
+        let caller = try inspect(dir, "debug", pane: far)
+        try pause(caller)
+        wait("the view is paused") { view.pageView.paused }
+        view.visualHoldsProbe = true
+        let instance = ServerInstance(try XCTUnwrap(owner.testModel).instance)
+        let position = try XCTUnwrap(owner.projection.placements[far])
+        let target = SessionMenuRow.Target(place: owner.connection.id, instance: instance, session: position.session)
+        owner.sidebar.list.activateDestination(.init(target: target, selection: .pane(position, record: .record("wanted"))), .pane)
+        wait("the pick marks the pane") { owner.shownRecords(target)[self.far] == .record("wanted") }
+        wait("the mark goes back to the selection") { owner.shownRecords(target)[self.far] == nil }
+        wait("the page runs, and it got no pick") { (try? self.javascript(view.browser, "return picks.join()")) as? String == "" }
     }
 
     func testAnAskKeepsTheUsersHiddenPage() throws {
@@ -1102,13 +1179,13 @@ import XCTest
         var moves = 0
         owner.pageMoved = { moves += 1 }
         let caller = try inspect(dir, "look", pane: far), page = try XCTUnwrap(session.webview(far))
-        XCTAssertEqual(try evaluate(caller, "history.replaceState(null, '', '?record=mine'); location.search") as? String, "?record=mine")
-        wait("the view has the new location") { page.browser.url?.query == "record=mine" }
+        XCTAssertEqual(try evaluate(caller, "history.replaceState(null, '', '?view=mine'); location.search") as? String, "?view=mine")
+        wait("the view has the new location") { page.browser.url?.query == "view=mine" }
         mainQueueDrained()
         XCTAssertNil(owner.pageLocation(far))
         XCTAssertEqual(moves, 0)
         try jump(owner, far)
-        wait("the opened page has its location") { moves > 0 && owner.pageLocation(self.far)?.hasSuffix("?record=mine") == true }
+        wait("the opened page has its location") { moves > 0 && owner.pageLocation(self.far)?.hasSuffix("?view=mine") == true }
         moves = 0
         page.present(false)
         XCTAssertNil(owner.pageLocation(far))

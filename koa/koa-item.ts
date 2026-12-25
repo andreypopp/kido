@@ -6,7 +6,8 @@ import { assistantRange, rowRange, type RangeFact } from './koa-run-feed.ts';
 import { decodePrompt } from './prompt.ts';
 import { isAgentFailure, parseTopicId, type AgentOutcome, type AgentRef, type JobRef, type TopicId } from './records.ts';
 import { countedMessage, filingRole, firstRunPart, type Role } from './runs.ts';
-import { contentText, isRecord, utf8Prefix, type Content } from './text.ts';
+import { utf8Prefix } from './line.ts';
+import { contentText, isRecord, type Content } from './text.ts';
 
 const MAX_ARGS_BYTES = 4 * 1024;
 const MAX_RESULT_BYTES = 16 * 1024;

@@ -358,19 +358,12 @@ private class AlertEscape: NSView {
     }
     private var initialSelection = InitialSelection.automatic
     private struct PendingRecordPick {
-        enum Mark { case awaitingDelivery, awaitingReport, page }
         let id = UUID()
         let key: Connection.PaneKey
-        let record: ShownRecord
-        var mark = Mark.awaitingDelivery
-        var markedRecord: ShownRecord? { mark == .page ? nil : record }
+        let record: String
     }
     private var pendingRecordPick: PendingRecordPick? {
-        didSet {
-            if oldValue?.key != pendingRecordPick?.key || oldValue?.markedRecord != pendingRecordPick?.markedRecord {
-                sidebar.list.shownRecordsChanged()
-            }
-        }
+        didSet { if oldValue?.id != pendingRecordPick?.id { sidebar.list.shownRecordsChanged() } }
     }
     private(set) var openingSessions = SessionOpening()
     static let openingFailureBody = "The reason is in the server's log."
@@ -1365,21 +1358,12 @@ private class AlertEscape: NSView {
         view.onURL = { [weak self] in self?.openLink($0) }
         view.surface = { [weak self] in self?.koModel?.pane($0)?.surface }
         view.pageMoved = { [weak self] in self?.pageMoved() }
-        view.recordReported = { [weak self] pane, record in
+        view.recordSelected = { [weak self] pane, record in
             guard let self, accepts(generation), let instance = snapshot?.serverInstance else { return }
-            if let record {
-                let pick = pendingRecordPick.flatMap { $0.key == .init(instance: instance, pane: pane) ? $0 : nil }
-                if let pick, pick.mark == .awaitingDelivery, pick.record != record { return }
-                note("webview record reported pane=\(pane) record=\(record)")
-                switch record {
-                case .root, .record: connection.want(record, instance: instance, pane: pane)
-                case .unnamed: break
-                }
-                if let pick {
-                    if pick.record == record { pendingRecordPick = nil; return }
-                    if pick.mark == .awaitingReport { pendingRecordPick?.mark = .page; return }
-                }
-            }
+            connection.want(record, instance: instance, pane: pane)
+        }
+        view.recordChanged = { [weak self] in
+            guard let self, accepts(generation) else { return }
             sidebar.list.shownRecordsChanged()
         }
         view.wantedRecord = { [weak self] pane in
@@ -1389,13 +1373,8 @@ private class AlertEscape: NSView {
         view.recordPick = { [weak self] pane in
             guard let self, accepts(generation), let instance = snapshot?.serverInstance,
                   let pick = pendingRecordPick, pick.key == .init(instance: instance, pane: pane) else { return nil }
-            return .init(record: pick.record) { [weak self] delivery in
-                guard let self, let current = pendingRecordPick, current.id == pick.id, current.mark != .page else { return }
-                switch delivery {
-                case .document: pendingRecordPick?.mark = .awaitingDelivery
-                case .sent: pendingRecordPick?.mark = .awaitingReport
-                case .failed: if current.mark == .awaitingReport { pendingRecordPick?.mark = .page }
-                }
+            return .init(id: pick.id, record: pick.record) { [weak self] in
+                if self?.pendingRecordPick?.id == pick.id { self?.pendingRecordPick = nil }
             }
         }
         view.paneTitle = { [weak self] in self?.koModel?.pane($0)?.label ?? "" }
@@ -1813,10 +1792,8 @@ private class AlertEscape: NSView {
             pendingRecordPick = nil
         }
         if let target = completedInitial?.target, case .pane(let position, let record?, _) = target.intent {
-            pendingRecordPick = .init(key: .init(instance: target.instance, pane: position.pane), record: record)
-            if session?.webview(position.pane)?.applyRecordPick(record, revealTimeout: 1) == true {
-                pendingRecordPick = nil
-            }
+            pendingRecordPick = .init(key: .init(instance: target.instance, pane: position.pane), record: record.id)
+            if let page = session?.webview(position.pane), let pick = page.pane?.recordPick() { page.applyRecordPick(pick, revealTimeout: 1) }
         }
         session?.updateWebview()
         let selectedSession: Bool = if case .session = completedInitial?.target.intent { true } else { false }
@@ -1841,6 +1818,7 @@ private class AlertEscape: NSView {
             menuChanged()
             return
         }
+        for pane in session?.retainedPanes ?? [] { pane.webviewView?.modelChanged(rooted: ko.pane(pane.pane)?.rootRecord != nil) }
         adopt(snapshot)
         if let completedInitial {
             if completedInitial.cause == .user { history.push(snapshot.client) }
@@ -1863,13 +1841,16 @@ private class AlertEscape: NSView {
 
     func pageLocation(_ pane: PaneID) -> String? { session?.pane(pane)?.webviewView?.location }
 
+    func pageSelection(_ pane: PaneID) -> ShownRecord? { session?.pane(pane)?.webviewView?.selectedRecord }
+
     func shownRecords(_ target: SessionMenuRow.Target) -> [PaneID: ShownRecord] {
         guard target.place == connection.id, target.instance == snapshot?.serverInstance else { return [:] }
         var shown = Dictionary(uniqueKeysWithValues: (session?.retainedPanes ?? []).compactMap { pane in
-            pane.webviewView?.reportedRecord.map { (pane.pane, $0) }
+            pane.webviewView?.selectedRecord.map { (pane.pane, $0) }
         })
-        if let pick = pendingRecordPick, pick.key.instance == target.instance, let record = pick.markedRecord {
-            shown[pick.key.pane] = record
+        // A pick of the selection's id keeps the page's fields.
+        if let pick = pendingRecordPick, pick.key.instance == target.instance, shown[pick.key.pane]?.id != pick.record {
+            shown[pick.key.pane] = ShownRecord(id: pick.record)
         }
         return shown
     }

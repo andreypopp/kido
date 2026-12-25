@@ -39,7 +39,7 @@ export const scenarios: Scenarios = {
     const archives: Topic[] = ['Socket cleanup', 'Menu layout', 'Shell status', 'Window titles', 'Build notes', 'Test plan', 'Old release'].map((name, index) => {
       const id = parseTopicId(`ddddddd${index}`);
       if (!id) throw Error(name);
-      return { id, ...(index === 6 ? { record: oldReleaseRecord } : {}), name, colour: index % 6 as Topic['colour'], archived: true, at: 1700000000000 - index * 10000 };
+      return { id, record: index === 6 ? oldReleaseRecord : `topic/${id}`, name, colour: index % 6 as Topic['colour'], archived: true, at: 1700000000000 - index * 10000 };
     });
     const six = { ...state, topics: [...state.topics, ...archives.slice(0, 5)] };
     const eight = { ...six, topics: [...state.topics, ...archives] };

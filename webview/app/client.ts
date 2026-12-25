@@ -1,9 +1,67 @@
+import type { components } from "../ko-api.d.ts";
 import { RpcError } from "./types.ts";
 
 export { RpcError, type Upload } from "./types.ts";
 
 declare const __APP_BUILD__: string;
-declare global { interface Window { __koKeepsControlD?: boolean; __koBeforeStop?: () => Promise<void> } }
+declare global { interface Window { __koKeepsControlD?: boolean; __koBeforeStop?: () => Promise<void>; ko?: Ko } }
+
+type Wire = components["schemas"]["ProgramRecord"];
+type Refused = "app" | "started" | "selectable" | "closeable" | "promptable";
+type Display<R> = R extends { state: "idle" } ? Omit<R, Refused | "state"> & { state?: "idle" }
+  : R extends unknown ? Omit<R, Refused> : never;
+/** A status record id of the pane. The empty id is the root record. */
+export type RecordId = Wire["id"];
+/** The display part of a status record: id, state (kind, progress), title, msg, colour, label. */
+export type ShownRecord = Display<Wire>;
+export type Selection = {
+  readonly selected: ShownRecord | undefined;
+  select(target: RecordId | ShownRecord | undefined): void;
+  onSelect(listener: (selected: ShownRecord) => void | Promise<void>): () => void;
+};
+type Ko = Selection & {
+  pane?: string;
+  theme?: Record<string, string>;
+  cell?: { width: number; height: number };
+  preview?: (url: string) => void;
+  focus?: (pane: string) => void;
+};
+
+function checked(record: ShownRecord): ShownRecord {
+  const value: Record<string, unknown> = record;
+  const refuse = (field: string) => { throw new TypeError(`Invalid record ${field}`); };
+  for (const field of ["app", "started", "selectable", "closeable", "promptable"]) if (value[field] !== undefined) refuse(field);
+  const { id, state, kind, progress, colour } = value;
+  if (typeof id !== "string" || id !== "" && (id.length > 128 || !/^[\w.+-]{1,32}(\/[\w.+-]{1,32}){0,7}$/.test(id))) refuse("id");
+  for (const [field, max] of [["title", 192], ["msg", 2048], ["label", 16]] as const) {
+    const text = value[field];
+    if (text !== undefined && (typeof text !== "string" || !text || !text.isWellFormed() || /\p{Cc}/u.test(text) || new TextEncoder().encode(text).length > max)) refuse(field);
+  }
+  const within = (number: unknown, max: number) => number === undefined || typeof number === "number" && Number.isInteger(number) && number >= 0 && number <= max;
+  if (!within(colour, 5)) refuse("colour");
+  if (!within(progress, 100)) refuse("progress");
+  if (state !== undefined && !["idle", "working", "done", "blocked", "error"].includes(state as string)) refuse("state");
+  if (kind !== undefined && !["permission", "question", "auth"].includes(kind as string)) refuse("kind");
+  return record;
+}
+
+function localSelection(): Selection {
+  let selected: ShownRecord | undefined;
+  return {
+    get selected() { return selected; },
+    select(target) { selected = target === undefined ? undefined : checked(typeof target === "string" ? { id: target } : { ...target }); },
+    onSelect: () => () => {},
+  };
+}
+
+let selection: Selection | undefined;
+const resolve = () => selection ??= typeof window !== "undefined" && typeof window.ko?.select === "function" ? window.ko : localSelection();
+
+export const ko: Selection = {
+  get selected() { return resolve().selected; },
+  select: target => resolve().select(target),
+  onSelect: listener => resolve().onSelect(listener),
+};
 
 /** The page handles Control-D itself. Without this call the key ends the app. */
 export function keepControlD(): void { window.__koKeepsControlD = true; }

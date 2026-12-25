@@ -17,7 +17,7 @@ import { createDraftStore, type DraftPlace } from './drafts.ts';
 import { isRecord, joinDrafts } from '../drafts.ts';
 import { closeLightbox, preview, previewKey } from './preview.ts';
 import { callSignal, refusal } from './call.ts';
-import { beforeStop, TransportError, url } from '../../webview/app/client.ts';
+import { beforeStop, ko, TransportError, url, type ShownRecord } from '../../webview/app/client.ts';
 import { jobLog, pathPreview } from '../koa-files.ts';
 import { calls } from '../koa-calls.ts';
 
@@ -30,7 +30,7 @@ import { createJobPage } from './job.ts';
 import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS } from '../koa-records.ts';
 import type { Attachment, DraftText, State, RootState, MovedTurn, RowFeedRecord, RowRecord, QueuedPrompt, PageRecord, MetricsMode, MetricsSample, Stages, PromptMode, SessionRow, SessionScope } from '../koa-records.ts';
-import { newTopicId, sameRootSelection, parseTopicId, parseRootSelection, type RootSelection, type TopicId } from '../records.ts';
+import { newTopicId, sameRootSelection, parseTopicId, parseRootSelection, topicTitle, unreadLabel, type RootSelection, type TopicId } from '../records.ts';
 import { createTopicOrder, localDay, type TopicRow } from '../../webview/ui/topic-row.ts';
 import { createTopics, resolveSelection, topicKids } from './topics.ts';
 import { ANCHOR_PAGES, createTranscriptHistory } from './transcript-history.ts';
@@ -63,7 +63,6 @@ declare global {
     koaFocused?: boolean;
     __koFind?: (query: string, backwards: boolean) => Promise<{ index: number; count: number; loading: boolean } | { cancelled: true } | null>;
     __koFindCancel?: () => void;
-    __koSelect?: (id: string) => void;
     __koQuoteSelection?: () => { record: string; quote?: string } | undefined;
     __koComposer?: (state: { type: 'focus' | 'quote' } | { type: 'prompt' | 'prompt_quote'; record: string }) => void;
     koaMetrics?: { flush(): Promise<void>; timeHistory(): Promise<number[]>; readonly after: number; readonly count: number };
@@ -296,6 +295,7 @@ function afterFrame() {
   }
   reportSeen();
   renderWork();
+  reportSelection();
   for (const waiter of metrics?.waiting.splice(0) ?? []) waiter();
 }
 function previewFile(label: HTMLElement, source: () => string) {
@@ -307,18 +307,20 @@ function previewFile(label: HTMLElement, source: () => string) {
 let selected: [string, string] | undefined;
 const finder = createFind(transcript, { cwd: () => displayPath(state.cwd, state.home), topicName, job: () => state.view.type === 'job', history: { get more() { return transcriptHistory.more; }, get stopped() { return transcriptHistory.stopped; }, get pending() { return transcriptHistory.pending; }, get covered() { return transcriptHistory.covered; }, earlier: () => transcriptHistory.earlier() } });
 const copier = createCopy(transcript, { items: () => element('items'), prompt: () => element('prompt'), text: () => finder.text() });
-let nativeSelection: { type: 'waiting'; id?: string } | { type: 'pending'; id: string; session: string } | { type: 'ready' } | { type: 'reporting'; after: 'hold' | 'switch' } = { type: 'waiting' };
+let nativeSelection: { type: 'waiting'; id?: string } | { type: 'pending'; id: string; session: string } | { type: 'ready' } = { type: 'waiting', id: ko.selected?.id };
+const picksShown: (() => void)[] = [];
+ko.onSelect(({ id }) => new Promise<void>(resolve => {
+  picksShown.push(resolve);
+  if (nativeSelection.type === 'waiting') nativeSelection.id = id;
+  else {
+    selectRecord(id);
+    if (widgetRoot?.sessionId && !listed(id, widgetRoot)) nativeSelection = { type: 'pending', id, session: widgetRoot.sessionId };
+  }
+  schedule();
+}));
 if (window.ko) {
-  nativeSelection.id = window.ko.initialRecord;
   window.__koFind = (query, backwards) => finder.find(query, backwards);
   window.__koFindCancel = () => finder.cancel();
-  window.__koSelect = id => {
-    if (nativeSelection.type === 'waiting') { nativeSelection.id = id; return; }
-    selectRecord(id);
-    if (widgetRoot?.sessionId && !listed(id, widgetRoot)) {
-      nativeSelection = { type: 'pending', id, session: widgetRoot.sessionId };
-    }
-  };
 }
 function rescope() {
   transcript.scope(currentScope());
@@ -838,7 +840,7 @@ function moveDrafts(moves: readonly { from: TopicId; to: TopicId | undefined }[]
 let wantedSearch: string | undefined;
 let locationTimer: ReturnType<typeof setTimeout> | undefined;
 function locationHeld() {
-  return topicLocationPending || holdingNativePick() || nativeSelection.type === 'reporting' && nativeSelection.after === 'switch' && switching !== undefined;
+  return topicLocationPending || holdingNativePick();
 }
 function flushLocation() {
   clearTimeout(locationTimer); locationTimer = undefined;
@@ -857,22 +859,37 @@ function writeLocation(live = false) {
     params = new URLSearchParams({ session: state.sessionFile, topic: selection.type === 'all' ? 'all' : selection.topic, at: anchor ? JSON.stringify(anchor) : 'following' });
   } else params = new URLSearchParams(wantedSearch ?? location.search);
   if (!restoringChild) {
-    let record: string | undefined;
-    switch (view.type) {
-      case 'root': if (state.life.type === 'ready') record = topics.shown().type === 'all' ? '' : shownTopicRow()?.record; break;
-      case 'job': record = view.record; break;
-      case 'subagent': record = widgetRoot?.children?.find(child => child.view === view.id)?.id; break;
-    }
-    if (record === undefined) params.delete('record'); else params.set('record', record);
+    if (view.type === 'root') params.delete('view'); else params.set('view', view.id);
   }
   wantedSearch = params.size ? '?' + params : '';
   if (restoringChild) return;
-  if (nativeSelection.type === 'reporting') {
-    nativeSelection = { type: 'ready' };
-    flushLocation();
-    window.ko?.reportRecord?.();
-  } else if (params.get('record') !== new URLSearchParams(location.search).get('record')) flushLocation();
+  const written = new URLSearchParams(location.search);
+  if (params.get('topic') !== written.get('topic') || params.get('view') !== written.get('view')) flushLocation();
   else if (locationTimer === undefined && '/' + wantedSearch !== location.pathname + location.search) locationTimer = setTimeout(flushLocation, 500);
+}
+// The app takes a select as the end of its pick, so none goes out before the picked view shows.
+function reportSelection() {
+  if (holdingNativePick() || switching || restoringChild || topicLocationPending) return;
+  const view = state.view;
+  if (view.type === 'root' && element('transcript').style.visibility === 'hidden') return;
+  let shown: ShownRecord | undefined;
+  if (state.life.type !== 'starting' && state.life.type !== 'picking') switch (view.type) {
+    case 'root': {
+      if (topics.shown().type === 'all') shown = { id: '' };
+      else {
+        const row = shownTopicRow();
+        if (row?.record !== undefined) shown = { id: row.record, title: topicTitle(row.name), colour: row.colour, label: unreadLabel(topicUnread().get(row.id) ?? 0) };
+      }
+      break;
+    }
+    case 'job': shown = { id: view.record }; break;
+    case 'subagent': {
+      const id = widgetRoot?.children?.find(child => child.view === view.id)?.id;
+      if (id !== undefined) shown = { id };
+    }
+  }
+  if (JSON.stringify(shown) !== JSON.stringify(ko.selected)) ko.select(shown);
+  for (const resolve of picksShown.splice(0)) resolve();
 }
 function saveBottomDraft(key = draftKey(bottomTarget())) {
   if (!sessionSearching) writeDraft(key, bottomEditor.text(), bottomEditor.selection());
@@ -920,8 +937,8 @@ function applyState(record: State, requestedRoot?: RootSelection) {
   if (root?.life.type === 'ready' && root.sessionId && (nativeSelection.type === 'waiting' || nativeSelection.type === 'pending')) {
     const held = holdingNativePick();
     nativePick = takeNativePick(root);
-    const id = nativePick ?? (held ? undefined : query.get('record'));
-    restoreChild = root.children?.find(child => child.id === id)?.view;
+    const view = nativePick === undefined && !held ? query.get('view') : undefined;
+    restoreChild = root.children?.find(child => view === undefined ? child.id === nativePick : child.view === view)?.view;
     if (restoreChild) restoringChild = true;
   }
   const bottomKey = draftKey(bottomTarget()), provisional = activeTopic();
@@ -1132,15 +1149,17 @@ function tickClocks() {
   kidTick = clocks.length ? setTimeout(tickClocks, 1000) : undefined;
 }
 const noUnread = new Map<TopicId, number>();
-let unreadMemo: { topics: RootState['topics']; record: object; pending: string; threads?: RowModel['threads']; counts: ReadonlyMap<TopicId, number> } | undefined;
+let unreadMemo: { topics: RootState['topics']; record: object; pending: string; threads?: RowModel['threads']; shown?: TopicId; counts: ReadonlyMap<TopicId, number> } | undefined;
 function topicUnread(): ReadonlyMap<TopicId, number> {
   const root = widgetRoot, saved = transcript.root, ledger = saved?.ledger, loaded = saved?.model;
   if (!root || !ledger || !loaded || ledger.view !== root.view.id || ledger.sessionId !== root.sessionId
     || !ledger.record || ledger.record.epoch !== loaded.epoch) return noUnread;
   const pending = ledger.pending.size ? JSON.stringify(readTimes(ledger)) : '', threads = pending ? loaded.threads : undefined;
-  if (unreadMemo?.topics === root.topics && unreadMemo.record === ledger.record && unreadMemo.pending === pending && unreadMemo.threads === threads)
+  const shown = activeTopic();
+  if (unreadMemo?.topics === root.topics && unreadMemo.record === ledger.record && unreadMemo.pending === pending && unreadMemo.threads === threads && unreadMemo.shown === shown)
     return unreadMemo.counts;
   const counts = new Map<TopicId, number>(), live = liveTopics(root), local = new Set<TopicId>();
+  if (shown !== undefined) live.add(shown);
   for (const row of ledger.record.topics.values()) {
     if (!live.has(row.topic)) continue;
     if ((ledger.pending.get(row.topic)?.at ?? row.at) > row.at) local.add(row.topic);
@@ -1151,7 +1170,7 @@ function topicUnread(): ReadonlyMap<TopicId, number> {
     for (const row of candidates) if (row.kind === 'text' && isUnread(ledger, loaded.epoch ?? '', row)) unread.add(row.item);
     counts.set(topic, unread.size);
   }
-  unreadMemo = { topics: root.topics, record: ledger.record, pending, threads, counts };
+  unreadMemo = { topics: root.topics, record: ledger.record, pending, threads, shown, counts };
   return counts;
 }
 let inboxCache: { ids: readonly string[]; unread: ReadonlyMap<TopicId, number>; rows: InboxTopic[] } | undefined;
@@ -1273,19 +1292,18 @@ function listed(id: string, root: RootState) {
 function holdingNativePick() {
   return nativeSelection.type === 'pending' || nativeSelection.type === 'waiting' && nativeSelection.id !== undefined;
 }
-function cancelNativePick(): boolean {
-  if (nativeSelection.type !== 'pending') return false;
+function cancelNativePick() {
+  if (nativeSelection.type !== 'pending') return;
   restoredSelections.add(nativeSelection.session);
   queryRestore = false;
-  nativeSelection = { type: 'reporting', after: 'hold' };
-  return true;
+  nativeSelection = { type: 'ready' };
 }
 function takeNativePick(root: RootState): string | undefined {
   if (root.life.type !== 'ready' || !root.sessionId || (nativeSelection.type !== 'waiting' && nativeSelection.type !== 'pending')) return;
   const { id } = nativeSelection;
-  if (nativeSelection.type === 'pending' && nativeSelection.session !== root.sessionId) nativeSelection = { type: 'reporting', after: 'hold' };
+  if (nativeSelection.type === 'pending' && nativeSelection.session !== root.sessionId) nativeSelection = { type: 'ready' };
   else if (id !== undefined && !listed(id, root)) nativeSelection = { type: 'pending', id, session: root.sessionId };
-  else { nativeSelection = id === undefined ? { type: 'ready' } : { type: 'reporting', after: 'hold' }; return id; }
+  else { nativeSelection = { type: 'ready' }; return id; }
 }
 function selectRecord(id: string) {
   const selection = recordTopic(id, widgetRoot);
@@ -1323,7 +1341,6 @@ function returnToRoot(selection?: RootSelection, minted = false) {
 }
 function viewTo(id: string) {
   cancelNativePick();
-  if (nativeSelection.type === 'reporting') nativeSelection.after = id === state.view.id ? 'hold' : 'switch';
   pathRow.closeMenu(); topicsView.closeMenu(); cancelTopicSend();
   if (id === widgetRoot?.view.id) { returnToRoot(); return; }
   if (id !== childStream?.view) {
@@ -1333,7 +1350,6 @@ function viewTo(id: string) {
     else beginSwitch(childStream);
     connect(childStream);
   }
-  if (nativeSelection.type === 'reporting' && nativeSelection.after === 'hold') writeLocation();
 }
 function renderBar() {
   const path = state.view.path, shown = path.length > 1;
@@ -1402,7 +1418,7 @@ function hiddenRoot(record: RootRecord) {
     invalidateTopics();
     const pick = nativeSelection.type === 'pending' ? takeNativePick(root) : undefined;
     if (pick !== undefined) selectRecord(pick);
-    if (nativeSelection.type === 'reporting' || state.view.type === 'subagent') writeLocation();
+    writeLocation();
     return;
   }
   transcript.updateHiddenRoot(record);

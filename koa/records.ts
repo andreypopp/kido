@@ -1,4 +1,5 @@
 import type { components } from "../webview/ko-api.d.ts";
+import { cleanLine } from "./line.ts";
 
 declare const topicName: unique symbol;
 export type TopicName = string & { readonly [topicName]: true };
@@ -19,6 +20,9 @@ export function newTopicId(): TopicId {
   if (!isTopicId(id)) throw Error('Invalid minted topic id');
   return id;
 }
+
+export const topicTitle = (name = ''): string => cleanLine(name, 192) || 'New topic';
+export const unreadLabel = (count: number): string | undefined => count > 99 ? '99+' : count ? String(count) : undefined;
 
 export type RootSelection = { type: 'all' } | { type: 'topic'; topic: TopicId };
 export const sameRootSelection = (a: RootSelection, b: RootSelection): boolean => a.type === 'all' ? b.type === 'all' : b.type === 'topic' && a.topic === b.topic;

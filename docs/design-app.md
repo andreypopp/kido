@@ -2621,8 +2621,8 @@ first. WebKit does not run animation frames for an offscreen page, so
 the timer bounds that wait. A page that never matches shows after
 0.5 s. A new size while covered starts the cover again. A first load
 and a resize of a visible page are not covered; a pick of another
-record covers a hidden page until its report ("An activation is a
-command to the page" under the sidebar's shown records). A
+record covers a hidden page until the pick ends ("The selection of a
+page"). A
 released page loads again when its pane shows, in the same layout
 pass that adds it, so no frame shows its terminal, and until WebKit
 paints, the page shows the pane's paper.
@@ -2684,6 +2684,121 @@ Option alternate of Close Pane (Option-Command-W), a palette entry
 and an Option-click on a close control. It always asks, because the
 program can hold a draft that the app cannot see, then sends the
 delete.
+
+### The selection of a page
+
+design-node-app.md, "The selection of a page", gives `ko.selected`,
+`ko.select` and `ko.onSelect` as a page sees them. This section gives
+the app's half: `WebviewPaneView` holds the selection of its page and
+the serial, the count of the picks that the view got; `WindowOwner`
+holds the window's one pick. The selection goes with the view, not with
+the document. The location of a page is not part of this: the app reads
+no parameter of it.
+
+**The transport.** A document-start script for the main frame only
+(`WebviewPaneView.selectionScript`) carries the document's generation,
+the serial and the seed, the id that the document starts in. The app
+writes the scripts at the start of each navigation, and again for a pick
+that comes while a document loads.
+
+- *Page to app.* `select` checks the record, stores it and posts the
+  generation, the serial that the document knows and the record as JSON
+  text to the handler `koSelect`. The handler passes the guards of
+  `koPreview` that name the sender (not stopped, main frame, allowed
+  URL, generation) and no other: a selection moves no focus, so it
+  counts from a hidden page and in each phase of the document. A page can post to
+  the handler without the script, so the parser of `ShownRecord` is the
+  guard: the generated decoder of a server record, the limits that it
+  does not have, and the refusal of the five fields that a page may not
+  give. `app.log` gets one line for each document that sends a refused
+  record. A message with a serial older than the held pick is dropped,
+  because the page sent it before it saw the pick. The app applies a
+  message at once; only the sidebar waits, with one update for each turn
+  of the main queue, so a flood costs one parse for each message.
+- *App to page.* The app calls `window.__koPick(generation, serial,
+  id)`. It runs the listeners and waits for their promises, and returns
+  the page's selection, so the return is the end of the pick and the
+  answer, with no second message. For a serial that the document already
+  has it runs no listener, so a second call is safe. A page with no
+  listener refuses: a selection that it did not make itself goes.
+
+**A pick** is a click or Return on a row, a command to the page. The
+clicked record is the only selection from the click on (user decision):
+the window marks it while it holds the pick, and a cold page starts in
+it without a restore. The record travels with the selection
+(`WindowOwner.InitialTarget`) to the window that presents the pane after
+the activation's routing (in All Sessions, the window that already shows
+the session, not the window that was clicked). Each click is a new pick,
+also on the marked row: a page can then drop a switch that it has
+started. A document that starts to load gets the pick as its seed; a
+document that already loads gets it at its finish, or as its seed when
+the scripts come before its commit; a finished document gets the call at
+once. The window holds the pick across a release of the webview and a
+reconnect to the same server instance, because a cold page can go before
+it applies it. The pick ends when the call returns, when the page selects
+something with the pick's serial (it answers otherwise), at a newer
+selection by the user, at another place or server instance, and when the
+pane goes. Then the view's selection has the mark, so no state says who
+owns the mark.
+
+The window that shows the pane appears in the same layout update as the
+click, and the page switches later. So a finished page that is not on
+screen and has another selection is covered with the pane's paper, as
+after a resize ("Hidden pages"), until the pick ends, at most 1 s, so a
+slow page cannot leave the pane blank. A page whose size also changed
+waits for both. A later pick moves the cover.
+
+**A page that does not run.** WebKit refuses a script in a paused page,
+and the call fails. The app calls again when `PagePause` says that the
+page runs, or when a message of the page arrives, which shows the same.
+A pick that no call delivered ends 1 s after its first call that failed,
+with a line in `app.log`; no call follows it. The time does not start at
+the click, because the wait for the end of a pause has its own limit of
+1 s. An exception of the page's own `__koPick` is an answer of a page
+that runs, so it ends the pick at once, and a page cannot make the app
+call in a loop. WebKit gives both failures one error code, so the app
+compares the message of its refusal (`pickFailed` in
+`app/App/WebviewPaneView.swift`). A call that fails because its document
+goes ends nothing: the finish of the next document calls again. A call that
+WebKit took has no limit: the page can wait for its server.
+
+**The seed** of a document is the first of: the pick that the window
+holds for the pane, the id of the view's selection, the memory of the
+place. So a reload, koa's `/reload` and `/restart` and the end of the
+web content process start in the view's own selection. The memory
+(`Connection.wanted`) keeps, for each server instance and pane, the id
+of the last selection of a view that the user opened, and not "no
+record"; an entry of a gone pane goes at the next directory model. A new
+view starts in it: after the release of a hidden page, a place switch or
+a reconnect. After a relaunch of the app there is no seed, and the page
+restores its view from its own location. A seed, a pick and the memory
+are only ids: the page supplies the fields again. When a document with a
+seed finishes, the app calls `__koPick` with the serial of its seed. A
+document that started in it runs no listener and returns what it shows;
+a page with no listener returns nothing and loses the mark.
+
+**The fields across a reload.** The selection stays at the commit of a
+new document, with the fields of the old one, so the row and the mark do
+not go and come back. The old fields end when the new document selects,
+when the finish call returns no record or another id, when the pane has
+no root record, so that they never show under the root of another
+program, and 1 s after the finish: a page that holds the id and shows
+another view keeps an old row only for this time.
+
+**A page that lives only for an inspection** ("Page inspection") gets no
+seed, and its selection reaches no sidebar and no memory. At its first
+show the memory of the place is a pick without a cover, which `retryPick`
+delivers also when the page was paused. A selection of a page that has no
+document at that time is dropped, so the page starts in the memory.
+
+**Security.** A page is untrusted. It can draw at most one row, under
+its own pane, in the window of its view, with fields that the program of
+the pane can publish already. It selects no pane, window or session.
+
+**Two versions.** koa and Kido.app have their own releases. An older koa
+in this app has no listener, so a click on a record row is refused and
+no record row has the mark. This koa in an older app keeps the selection
+for itself, and a pick does nothing. The page works in both.
 
 ### Page inspection
 
@@ -2802,8 +2917,6 @@ picture, although it is correct on the screen. The picture's
   is not on the screen and then answers no script, so the messages
   would gather with no bound.
 - A key that is down when the pause starts gives the page no keyup.
-- A page that is paused when the user first shows it does not get the
-  record that the user wanted, because WebKit refuses the script.
 - A page that the user saw and that is then parked counts as never
   seen, so `keep_hidden` releases it early.
 
@@ -3202,7 +3315,7 @@ the server's published order (design-program-status.md, "The record set");
 the app does not sort them. A record row is indented one level
 under its pane, plus one level for each ancestor id (a slash prefix) that is
 present among the pane's non-root records. Thus
-koa's topic rows (`topic/<topic>`), which have no `topic` record, are
+koa's topic rows (`topic/<key>`), which have no `topic` record, are
 one level under the pane, and a child under a topic one level more. Each record is mapped to a program
 row (title or full id, message as the second line, state mapped
 working→running, blocked→waiting, error→failed, done→done, idle after the
@@ -3220,90 +3333,37 @@ client of that pane; it sends no message to the program.
 
 The shown record is client state of the app, not of the program:
 another client of the same koa pane, such as a phone, shows its own
-view. The page is the one source of it. A window marks a pane from the
-last report of the webview that this window keeps for the pane, shown
-or hidden ("Hidden pages"), and from nothing else
-(`WindowOwner.shownRecords`; `ShownRecord` in `SidebarFeed/Rows.swift`:
-the root, a record id, or no record). Two windows of one place hold
-two pages, so each marks its own; a shared mark could disagree with
-one of them. A pane without a report (no webview in this window, a
-document that has not finished loading) is drawn as the root. While
-the pane is the focused pane and its report names one of its records,
-that record row is the focused row and the pane row is not; otherwise
-the pane row is, as for every pane, and the path to the marked record
-shows ([Folded children](#folded-children)). The pane stays the
-focused pane: the tab and the title do not change. While the pane has
-no report or its report is not the root, and the pane's `inbox` is
-open, a click or Return on the pane row picks the root: a cold page
-then opens the root, not its saved topic.
+view. The page says what it shows, and the app keeps what the page said
+last, its selection ("The selection of a page"). A window marks a pane
+from its held pick, else from the selection of the webview that this
+window keeps for the pane, shown or hidden ("Hidden pages"), and from
+nothing else (`WindowOwner.shownRecords`; `ShownRecord` in
+`SidebarFeed/Rows.swift`). Two windows of one place hold two pages, so
+each marks its own; a shared mark could disagree with one of them. A
+pane without a selection (no webview in this window, a page that shows
+no record) is drawn as the root. While the pane is the focused pane and
+its selection has a record row, that row is the focused row and the pane
+row is not; otherwise the pane row is, as for every pane, and the path
+to the marked record shows ([Folded children](#folded-children)). The
+pane stays the focused pane: the tab and the title do not change. While
+the pane has no selection or its selection is not the root, and the
+pane's `inbox` is open, a click or Return on the pane row picks the
+root: a cold page then opens the root, not its saved topic.
 
-A page reports the record of its view in its location (`record=`,
-docs/design-koa.md, "Views"): absent is no record, the empty id is
-the root. `WebviewPaneView` reads it when the document has finished
-loading and on each later change of its URL; every read is a report,
-including the first. A commit of a new document, a close and a
-termination of the web content process clear the report; the
-termination also loads the page again. A retained hidden webview
-keeps its report, because its page stays live.
-
-An activation is a command to the page, and the clicked record is the
-only selection from the click on (user decision): the window marks it
-while it holds the pick, and the page starts in it without a restore
-(design-koa.md, "Kido.app and browser embedding"). The record travels with the selection
-(`WindowOwner.InitialTarget`) to the window that presents the pane
-after the activation's routing (in All Sessions, the window that
-already shows the session, not the window that was clicked). That
-window keeps it as its one pending pick when the pane is selected,
-apart from the reports of pages, so a report of another page or
-another window cannot replace it. The pick goes to the pane's page
-by the state of its document: a document that starts to load gets it
-at document start (`window.ko.initialRecord`, which koa applies as
-its first held selection), a document that is already loading gets
-it through the hook `window.__koSelect` when it finishes, and a
-finished document gets the hook at once. The hook switches the view
-asynchronously, and the window that shows the pane appears in the same
-layout update, so a finished page that is not on screen and reports
-another record is covered with the pane's paper, as after a resize
-("Hidden pages"), until it reports the pick. After 1 s the page shows
-without that report, so a page that refuses the pick, has no hook or
-is slow cannot leave the pane blank. A page whose size also changed
-waits for both its report and its size. A later pick moves the cover to the new record,
-and a pick of the reported record ends it. The pick stays across a
-release of the webview and a reconnect to the same server instance,
-because a cold page can go before it applies it. The page's report
-of that record, a newer selection by the user, another place or
-server instance and the removal of the pane end it. The hook returns
-nothing; the app logs each delivery and a hook call that finds no
-hook.
-
-While the window holds the pick, its sidebar marks the picked record
-for the pane (`WindowOwner.shownRecords`), also while the webview is
-released, a new document commits or another window's page reports.
-Until the pick is sent, a report that is not the pick neither marks
-nor is remembered: the URL that a document has when it finishes is
-the load's, not a view the page chose. After the pick is sent (the
-hook call, or the end of the load that carried
-`window.ko.initialRecord`), the page's next report takes the mark: the
-pick ends if the report names it, and otherwise the page has refused
-or given up the pick and the mark shows its report, while the pick
-stays for a later document. A hook call that finds no hook gives the
-mark to the page's report at once. A page that ends a held pick
-without a switch to another view calls `window.ko.reportRecord()`, which posts the document's generation to
-the script message handler `koRecord`, which drops a message of
-another frame or document;
-the app then reads the URL as at a URL change, so the URL stays the
-one source of the report.
-
-The place also remembers the last view that each page reported, for
-each server instance and pane (`Connection.wanted`); an entry of a
-gone pane goes at the next directory model. A document without a
-pick that finishes loading (a place switch, a released hidden page,
-koa's `/restart` or `/reload`, a reconnect, the Reload menu) gets
-that view through the hook, because the URL at the load is not
-always the view that the page restores. The app reads the remembered
-view before the document's first report, which replaces it, then
-reports the URL and sends the view that it read. A page that cannot
-apply it keeps its own view, and the mark shows that view.
+A page can give the fields of the record that it selects. While the
+pane has a root record and no server record with that id, the sidebar
+draws a row for it, from the same code as the row of a server record: it
+nests by its id and shows its path when it is marked. It is the last of
+its siblings and always a leaf, because only server records are
+parents. The server record always wins, whole, so a page cannot change
+what its program published; when a server record with the id arrives or
+goes, the row keeps its identity and only its content changes. The row
+is a selection, so its one action is Show, and it has no clock and no
+close. Its state makes no outcome, pane mark or notification, because
+the server makes those from its own set; it draws quiet when the pane's
+outcome is seen. `sidebarRows` derives the row from the selection and
+the snapshot, and nothing stores it. koa uses this for an archived topic
+(design-koa.md, "Kido.app and browser embedding").
 
 A record with `closeable` on a pane whose `inbox` is open has the pane
 row's close button: hovering its status-indicator slot replaces the
@@ -4967,11 +5027,15 @@ its pane. `KoClient.webviewEvents` reads both event streams.
   that it gives no spoken replies.
 - The location of the loaded page wins over the pane's row, which can be
   behind it; while a page reloads, its last location stays.
+- What the user looks at is the page's selection ("The selection of a
+  page"), not a held pick, which the page does not show yet. The title is
+  that of the server's record, else the one that the page gave. A new
+  selection is a page move for the voice.
   A page that nobody has open, loaded only for an agent's inspection, has
   no location for the voice, so it neither becomes nor changes the target.
   `viewLocation` removes `at`, koa's scroll position: else a
   scroll would be a change of focus, open the stream again and split a
-  request. koa can write its location 0.5 s late.
+  request.
 - A request goes out once. A 404 or another refusal means that the app
   did not get it. A loss says that the message may have arrived, because
   the client cannot know.

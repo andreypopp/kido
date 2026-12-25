@@ -27,10 +27,10 @@ test('only visible topics get sidebar records', () => {
   Object.assign(root, { extension: { childTopic: () => parent } });
   const topicIds = () => deriveRecords(root, 20).records.filter(record => !record.id.includes('/a/')).map(record => record.id);
   setWorkTopics(topics, [parent]);
-  assert.deepEqual(topicIds(), ['topic/00000001-00000001', 'topic/00000002-00000002']);
+  assert.deepEqual(topicIds(), ['topic/00000001', 'topic/00000002']);
   child.stopping = true;
   setWorkTopics(topics, []);
-  assert.deepEqual(topicIds(), ['topic/00000001-00000001']);
+  assert.deepEqual(topicIds(), ['topic/00000001']);
 });
 
 test('the total unread label counts only listed topics and caps their sum', () => {
@@ -57,8 +57,8 @@ test('topic records are offered, retain unread labels and have stable child addr
   Object.assign(root, { extension: { childTopic: () => first } });
   Object.assign(child, { id: '00000000-0000-4000-8000-000000000001' });
   const records = deriveRecords(root, 200).records;
-  const prefix = 'topic/00000000-uERERERERQRGBEREREREREQ';
-  assert.deepEqual(records.filter(record => !record.id.includes('/a/')).map(record => [record.id, record.state, record.colour, record.label, record.selectable]), [[prefix, 'idle', 0, '99+', true], ['topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg', 'idle', 1, '3', true]]);
+  const prefix = 'topic/uERERERERQRGBEREREREREQ';
+  assert.deepEqual(records.filter(record => !record.id.includes('/a/')).map(record => [record.id, record.state, record.colour, record.label, record.selectable]), [[prefix, 'idle', 0, '99+', true], ['topic/uIiIiIiIiQiKCIiIiIiIiIg', 'idle', 1, '3', true]]);
   assert.equal(agentPath(child), `${prefix}/a/AAAAAAAAQACAAAAAAAAAAQ`);
   assert.ok(records.some(record => record.id === agentPath(child)));
   const grandchild = member('grandchild', child);
@@ -79,14 +79,34 @@ test('topic records are offered, retain unread labels and have stable child addr
   const change = (next: Partial<TopicRow>) => edit(topics, first, next);
   change({ archived: true });
   assert.ok(agentPath(child).startsWith('z/a/')); assert.ok(agentPath(grandchild).startsWith(agentPath(child) + '/a/'));
+  assert.ok(!deriveRecords(root, 200).records.some(record => record.id === prefix), 'an archived topic has no record');
+  assert.equal(liveRecords(root).topics.has(first), false);
   change({ archived: false }); assert.ok(agentPath(child).startsWith(prefix + '/a/'));
-  change({ into: second }); assert.ok(agentPath(child).startsWith('topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg/a/'));
+  assert.ok(deriveRecords(root, 200).records.some(record => record.id === prefix), 'a restored topic has its old id');
+  change({ into: second }); assert.ok(agentPath(child).startsWith('topic/uIiIiIiIiQiKCIiIiIiIiIg/a/'));
   assert.ok(!deriveRecords(root, 200).records.some(record => record.id === prefix));
-  const unsupported = parseTopicId('cccccccccccccccccccccccc'); assert.ok(unsupported);
+  const unsupported = parseTopicId('c'.repeat(33)); assert.ok(unsupported);
   edit(topics, unsupported, {});
   Object.assign(root, { extension: { childTopic: () => unsupported } });
   assert.ok(agentPath(child).startsWith('z/a/'));
   assert.ok(!deriveRecords(root, 200).records.some(record => record.id.includes(unsupported)));
+});
+
+test('a topic of 32 characters that is no UUID has its id as the key', () => {
+  const topics = noTopics(), root = member(''), long = parseTopicId('c'.repeat(31) + '-');
+  assert.ok(long);
+  edit(topics, long, {});
+  Object.assign(root.view, { topics, topicsState: () => topicSnapshot(topics, new Map([[long, 100]])) });
+  assert.deepEqual(deriveRecords(root, 20).records.map(record => record.id), [`topic/${long}`]);
+});
+
+test('a topic record has its name without control characters', () => {
+  const topics = noTopics(), root = member(''), tabbed = parseTopicId('00000000'), blank = parseTopicId('00000001');
+  assert.ok(tabbed && blank);
+  edit(topics, tabbed, { name: 'fix\tx\ud83d\r' });
+  edit(topics, blank, { name: '\t' });
+  Object.assign(root.view, { topics, topicsState: () => topicSnapshot(topics, new Map([[tabbed, 200], [blank, 100]])) });
+  assert.deepEqual(deriveRecords(root, 20).records.map(record => record.title), ['fix x\ufffd', 'New topic']);
 });
 
 test('topic records follow settled activity while child addresses stay fixed', () => {
@@ -99,7 +119,7 @@ test('topic records follow settled activity while child addresses stay fixed', (
   Object.assign(root, { extension: { childTopic: () => second } });
   job(root, 'unfiled');
   const records = deriveRecords(root, 200).records;
-  const firstAddress = 'topic/00000000-uERERERERQRGBEREREREREQ', secondAddress = 'topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg';
+  const firstAddress = 'topic/uERERERERQRGBEREREREREQ', secondAddress = 'topic/uIiIiIiIiQiKCIiIiIiIiIg';
   assert.deepEqual(records.map(record => record.id), [secondAddress, agentPath(child), firstAddress, 'z/j/unfiled']);
   firstAt = 30;
   assert.deepEqual(deriveRecords(root, 200).records.map(record => record.id), [firstAddress, secondAddress, agentPath(child), 'z/j/unfiled']);

@@ -37,39 +37,43 @@ private func target(_ node: Node) -> VoiceTarget { VoiceTarget(node.items[0], wi
     #expect(named.context?.contains("secret") == false && named.context?.contains("window \"unnamed\"") == true)
 }
 
-@Test func aPageThatServesVoiceSpeaksForItsPane() {
+@Test func aPageThatServesVoiceSpeaksForItsPane() throws {
     let record = KoSchema.ProgramRecord.idle(.init(id: "agents/a", title: "review"))
     let koa = pane(1, title: "Worker", cwd: "/work", lifecycle: koaAgent(), records: [record]).items[0]
-    func target(_ location: String, _ answer: VoicePage.Answer, _ item: Item) -> VoiceTarget {
-        VoiceTarget(item, window: "main", server: "Local", page: .init(location: location, answer: answer))
+    func target(_ shown: ShownRecord?, _ answer: VoicePage.Answer, _ item: Item) -> VoiceTarget {
+        VoiceTarget(item, window: "main", server: "Local", page: .init(shown: shown, answer: answer))
     }
-    #expect(target("/?topic=t", .app(.asking), koa).context == nil)
-    #expect(target("/?record=agents%2Fa", .app(.known("Subagent.")), koa).label == "koa · review")
-    #expect(target("/?topic=t", .app(.known("Topic \"Fix\".")), koa).context == """
+    #expect(target(nil, .app(.asking), koa).context == nil)
+    #expect(target(.record("agents/a"), .app(.known("Subagent.")), koa).label == "koa · review")
+    #expect(target(nil, .app(.known("Topic \"Fix\".")), koa).context == """
         Pane "@Worker", window "main", server Local. App: koa.
         This is a coding agent. It takes requests: it gets the user's own words as its prompt, works in the user's files and runs commands.
         Topic "Fix".
         """)
     func names(_ target: VoiceTarget) -> [String?] { if case .pane(let pane, _) = target { [pane.row, pane.title] } else { [] } }
-    #expect(names(target("/?record=agents%2Fa", .app(.unknown), koa)) == ["@Worker", "review"])
-    #expect(names(target("/", .app(.unknown), koa)) == [nil, "@Worker"])
-    #expect(target("/", .absent, koa) == VoiceTarget(koa, window: "main", server: "Local"))
+    #expect(names(target(.record("agents/a"), .app(.unknown), koa)) == ["@Worker", "review"])
+    #expect(names(target(.root, .app(.unknown), koa)) == [nil, "@Worker"])
+    let supplied = try #require(ShownRecord(json: #"{"id":"topic/old","title":"Old topic"}"#))
+    #expect(names(target(supplied, .app(.unknown), koa)) == ["@Worker", "Old topic"])
+    let shadowed = try #require(ShownRecord(json: #"{"id":"agents/a","title":"Mine"}"#))
+    #expect(names(target(shadowed, .app(.unknown), koa)) == ["@Worker", "review"])
+    #expect(target(nil, .absent, koa) == VoiceTarget(koa, window: "main", server: "Local"))
 
     var kodiff = pane(1, title: "kodiff", lifecycle: .live(.host(.init(pane: .program(.init()))))).items[0]
     kodiff.pane.surface = .page(.init(page: .init(path: "/"), serving: true))
-    #expect(target("/", .app(.unknown), kodiff).label == "kodiff")
-    #expect(target("/", .app(.unknown), kodiff).context == """
+    #expect(target(nil, .app(.unknown), kodiff).label == "kodiff")
+    #expect(target(nil, .app(.unknown), kodiff).context == """
         Pane "kodiff", window "main", server Local. App: a page.
         This app takes requests: it gets the user's own words.
         """)
-    guard case .pane(_, .nobody) = target("/", .absent, kodiff) else { Issue.record("a page without voice"); return }
+    guard case .pane(_, .nobody) = target(nil, .absent, kodiff) else { Issue.record("a page without voice"); return }
 }
 
 @Test func theLongestNamesLeaveTheAppItsText() throws {
     let name = String(repeating: "漢я", count: 100)
     let item = pane(1, title: name, lifecycle: agent(name: name)).items[0]
     func target(_ text: String) -> VoiceTarget {
-        VoiceTarget(item, window: name, server: name, page: .init(location: "/", answer: .app(.known(text))))
+        VoiceTarget(item, window: name, server: name, page: .init(shown: nil, answer: .app(.known(text))))
     }
     let fits = target(String(repeating: "я", count: 398) + "end!")
     let context = try #require(fits.context)
@@ -79,11 +83,8 @@ private func target(_ node: Node) -> VoiceTarget { VoiceTarget(node.items[0], wi
 }
 
 @Test func aScrollIsNoNewLocation() {
-    #expect(viewLocation("ko://pane_1/?session=%2Fa%2Bb&topic=t&at=following&record=#x") == "/?session=%2Fa%2Bb&topic=t&record=")
+    #expect(viewLocation("ko://pane_1/?session=%2Fa%2Bb&topic=t&at=following&view=#x") == "/?session=%2Fa%2Bb&topic=t&view=")
     #expect(viewLocation("/?at=3") == "/" && viewLocation("/") == "/")
-    for (query, expected) in [("topic=other", ShownRecord.unnamed), ("record=", .root), ("record=agent%2Fx%2By%26z", .record("agent/x+y&z"))] {
-        #expect(ShownRecord(location: "ko://pane_1/?" + query) == expected)
-    }
 }
 
 private func item(_ state: KoSchema.AgentState?) -> Item {

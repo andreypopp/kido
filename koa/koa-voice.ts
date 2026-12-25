@@ -3,14 +3,14 @@ import type { Voice, VoiceUpdate } from '../webview/app/app.ts';
 import { isAttachmentPath } from './koa-attach.ts';
 import type { Agent, ResolvedView, Tree } from './koa-agents.ts';
 import type { Assistant } from './koa-records.ts';
-import { isChildRecord } from './koa-status.ts';
 import { submissionOf } from './koa-submit.ts';
 import { namedByCommand, resolveTopic, topicRow } from './koa-topics.ts';
 import { assistantText } from './koa-transcript.ts';
 import type { AgentView } from './koa-view.ts';
 import { jobEndText, newTopicId, parseRootSelection, type TopicId } from './records.ts';
 import { cut, speech } from './speech.ts';
-import { errorText, utf8Prefix } from './text.ts';
+import { utf8Prefix } from './line.ts';
+import { errorText } from './text.ts';
 
 const SAY_LIMIT = 600, NAME_LIMIT = 60, MESSAGE_BYTES = 250, CONTEXT_BYTES = 800;
 
@@ -44,19 +44,19 @@ type Options = {
   skill(text: string): { name: string; userMessage?: string } | null;
   send(agent: Agent, text: string, topic: TopicId | undefined, sendId: string): Promise<'started' | 'queued'>;
 };
-type Place = { session?: string; scope: { type: 'root'; topic?: TopicId } | { type: 'record'; id: string } };
+type Place = { session?: string; scope: { type: 'root'; topic?: TopicId } | { type: 'view'; id: string } };
 type Target = { type: 'root'; topic?: TopicId } | ResolvedView;
 
 function placeOf(location: string): Place {
-  const query = new URL(location, 'http://koa').searchParams, record = query.get('record') ?? '';
+  const query = new URL(location, 'http://koa').searchParams, view = query.get('view');
   const selection = parseRootSelection(query.get('topic'));
-  return { session: query.get('session') ?? undefined, scope: isChildRecord(record) ? { type: 'record', id: record }
+  return { session: query.get('session') ?? undefined, scope: view ? { type: 'view', id: view }
     : { type: 'root', ...(selection?.type === 'topic' && { topic: selection.topic }) } };
 }
 
 function topicLocation(location: string, topic: TopicId): string {
   const url = new URL(location, 'http://koa');
-  url.searchParams.set('topic', topic); url.searchParams.delete('record'); url.searchParams.delete('at');
+  url.searchParams.set('topic', topic); url.searchParams.delete('view'); url.searchParams.delete('at');
   return url.pathname + url.search;
 }
 

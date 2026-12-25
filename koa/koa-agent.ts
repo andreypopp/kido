@@ -23,7 +23,8 @@ import { EDGE, TOPIC_NOTICE, AGENT, allTopics, MESSAGE, messageTopic, nameKey, N
 import { isAgentFailure, parseTopicId, type AgentOutcome, type AgentRef, type InProcessMessage, type MessageDetails, type NoticeDetails, type Relation, type SteerDetails, type TopicId } from './records.ts';
 import { apiCall, apiCallSync, envMs, KO_TIMEOUT_MS, lineReader, openStream, runCommand, type CommandEnv, type Reply } from './runtime-exec.ts';
 import { isRuntimeInfo } from './koa-env.ts';
-import { contentText, errorText, isRecord, isString, str, utf8Prefix } from './text.ts';
+import { utf8Prefix } from './line.ts';
+import { contentText, errorText, isRecord, isString, str } from './text.ts';
 
 const background = BACKGROUND_CONTEXT;
 type Api = components['schemas'];

@@ -52,7 +52,7 @@ import PaneGeometry
             + ["x", "y"].map { id in
                 "echo '{\"type\":\"set\",\"id\":\"\(id)\",\"state\":\"idle\",\"selectable\":true}' | \(ko) api --input - \"/panes/$KO_PANE/status\" >/dev/null; "
             }.joined()
-            + "\(ko) webview enter --path '/held?record=\(initial)'; exec \(ko) webview serve --socket '\(toy.path)'"
+            + "\(ko) webview enter --path '/held?view=\(initial)'; exec \(ko) webview serve --socket '\(toy.path)'"
         return koPane(script)
     }
 
@@ -95,15 +95,15 @@ import PaneGeometry
             toy.releaseDocuments()
             try await wait("the first document finishes") { host.visualDocuments == 1 }
             list.press(x)
-            try await wait("the first document reports x") { host.reportedRecord == .record("x") }
+            try await wait("the first document reports x") { host.selectedRecord == .record("x") }
             XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
             host.reload()
             try await wait("the replacement request reaches the server") { toy.heldDocumentCount == 1 }
-            toy.releaseDocuments(append: "<script>window.__koSelect=()=>{};reportSelection('')</script>")
+            toy.releaseDocuments(append: "<script>window.ko.select('')</script>")
             try await wait("the replacement document finishes") { host.visualDocuments == 2 }
             let instance = try XCTUnwrap(owner.snapshot?.serverInstance)
             XCTAssertEqual(owner.shownRecords(.init(place: owner.connection.id, instance: instance, session: position.session))[position.pane], .root)
-            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, .pane(position.session, position.pane))
+            try await wait("the root marks the pane") { list.visualRows.first { $0.focused }?.id == .pane(position.session, position.pane) }
         }
     }
 
@@ -113,57 +113,14 @@ import PaneGeometry
             let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
             let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
             toy.releaseDocuments()
-            try await wait("the page reports root") { host.reportedRecord == .root }
-            _ = try await webviewJS(host.browser, "(window.__koSelect=id=>{selectCalls.push(id)},true)")
+            try await wait("the page reports root") { host.selectedRecord == .root }
+            _ = try await webviewJS(host.browser, "(window.switching=new Promise(done=>window.switched=done),true)")
             list.press(x)
             try await webviewUntil(host.browser, "selectCalls.length === 1")
             XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
-            _ = try await webviewJS(host.browser, "(reportSelection('y'),true)")
-            try await wait("the page reports y") { host.reportedRecord == .record("y") }
-            let y = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "y" }).id
-            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, y)
-        }
-    }
-
-    func testDocumentPickMarksUntilThePageWritesItsFallback() async throws {
-        try await recordPage(initial: "") { owner, toy in
-            let list = owner.sidebar.list
-            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
-            let position = try XCTUnwrap(owner.snapshot?.client)
-            let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
-            list.press(x)
-            try await wait("the pending pick marks x") { list.visualRows.first { $0.focused }?.id == x }
-            host.reload()
-            try await wait("the document with the initial pick reaches the server") { toy.heldDocumentCount == 2 }
-            toy.releaseDocuments(append: "<script>reportSelection('')</script>")
-            try await wait("the new document finishes at root") { host.visualDocuments == 1 && host.reportedRecord == .root }
-            try await webviewEqual(host.browser, "window.initialRecord", "\"x\"")
-            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
-            _ = try await webviewJS(host.browser, "(history.replaceState(null,'','?record=&fallback'),true)")
-            let pane = SidebarRow.ID.pane(position.session, position.pane)
-            try await wait("the page's own root report marks the pane") { list.visualRows.first { $0.focused }?.id == pane }
-        }
-    }
-
-    func testPickCanHandOffToAnUnchangedLocation() async throws {
-        try await recordPage(initial: "") { owner, toy in
-            let list = owner.sidebar.list
-            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
-            let position = try XCTUnwrap(owner.snapshot?.client)
-            let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
-            toy.releaseDocuments()
-            try await wait("the page reports root") { host.reportedRecord == .root }
-            _ = try await webviewJS(host.browser, "(window.__koSelect=id=>{selectCalls.push(id)},true)")
-            list.press(x)
-            try await webviewUntil(host.browser, "selectCalls.length === 1")
-            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
-            let url = host.browser.url
-            let posted = try await webviewJS(host.browser, "(window.ko.reportRecord?.(), typeof window.ko.reportRecord === 'function')")
-            XCTAssertEqual(posted, "true")
-            guard posted == "true" else { return }
-            let pane = SidebarRow.ID.pane(position.session, position.pane)
-            try await wait("the unchanged root report marks the pane") { list.visualRows.first { $0.focused }?.id == pane }
-            XCTAssertEqual(host.browser.url, url)
+            _ = try await webviewJS(host.browser, "(window.ko.select('y'),true)")
+            try await wait("the page reports y") { host.selectedRecord == .record("y") }
+            try await wait("the page's answer marks y") { list.visualRows.first { $0.focused }?.pick?.record == "y" }
         }
     }
 
@@ -185,18 +142,295 @@ import PaneGeometry
             try await wait("the pending pick marks x") { list.visualRows.first { $0.focused }?.id == x }
             host.reload()
             try await wait("the document with the initial pick reaches the server") { toy.heldDocumentCount == 2 }
-            toy.releaseDocuments(append: #"<script>reportSelection('')</script><img src="/images/held">"#)
+            toy.releaseDocuments(append: #"<img src="/images/held">"#)
             try await wait("the new document commits with an image held") { toy.previews.contains("/images/held") }
-            try await webviewEqual(host.browser, "window.initialRecord", "\"x\"")
+            try await webviewEqual(host.browser, "window.seed", "\"x\"")
             XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
-            XCTAssertNil(host.reportedRecord)
-            let url = host.browser.url
-            _ = try await webviewJS(host.browser, "(reportSelection('\(record)'),window.ko.reportRecord(),true)")
+            XCTAssertNil(host.selectedRecord)
+            _ = try await webviewJS(host.browser, "(window.ko.select('\(record)'),true)")
             let row = if record.isEmpty { SidebarRow.ID.pane(position.session, position.pane) }
                 else { try XCTUnwrap(list.visualRows.first { $0.pick?.record == record }).id }
             try await wait("the report marks the page's actual view") { list.visualRows.first { $0.focused }?.id == row }
-            XCTAssertEqual(host.browser.url == url, record.isEmpty)
             XCTAssertEqual(host.visualDocuments, 0)
+        }
+    }
+
+    private func focusedTitle(_ list: SidebarView) -> String? { list.visualRows.first { $0.focused }?.title }
+
+    func testASuppliedRecordHasARowWhileItsPageSelectsIt() async throws {
+        try await recordPage(initial: "") { owner, toy in
+            let list = owner.sidebar.list
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            let position = try XCTUnwrap(owner.snapshot?.client)
+            let pane = SidebarRow.ID.pane(position.session, position.pane)
+            func supplied() -> SidebarRow? { list.visualRows.first { ["Old", "Older"].contains($0.title) } }
+            toy.releaseDocuments()
+            try await wait("the first document finishes") { host.visualDocuments == 1 }
+            _ = try await webviewJS(host.browser, "(window.ko.select({id:'old',title:'Old',label:'2',colour:1}),true)")
+            try await wait("the supplied row is marked") { self.focusedTitle(list) == "Old" }
+            XCTAssertEqual(supplied()?.label, "2")
+            _ = try await webviewJS(host.browser, "(window.ko.select('x'),true)")
+            try await wait("the row goes with the selection") { list.visualRows.first { $0.focused }?.pick?.record == "x" && supplied() == nil }
+            _ = try await webviewJS(host.browser, "(window.ko.select(undefined),true)")
+            try await wait("no record marks the pane") { list.visualRows.first { $0.focused }?.id == pane }
+            _ = try await webviewJS(host.browser, "(window.ko.select({id:'old',title:'Old'}),true)")
+            try await wait("the supplied row is back") { self.focusedTitle(list) == "Old" }
+
+            host.reload()
+            try await wait("the replacement request reaches the server") { toy.heldDocumentCount == 1 }
+            XCTAssertEqual(focusedTitle(list), "Old")
+            func held() -> Int { toy.previews.filter { $0 == "/images/held" }.count }
+            toy.releaseDocuments(append: #"<img src="/images/held">"#)
+            try await wait("the new document commits with an image held") { held() == 1 }
+            _ = try await webviewJS(host.browser, "true")
+            XCTAssertEqual(host.visualDocuments, 1)
+            XCTAssertEqual(focusedTitle(list), "Old")
+            _ = try await webviewJS(host.browser, "(window.ko.select({id:'old',title:'Older'}),true)")
+            toy.releasePreviews()
+            try await wait("the new document's fields") { host.visualDocuments == 2 && self.focusedTitle(list) == "Older" }
+
+            host.webViewWebContentProcessDidTerminate(host.browser)
+            try await wait("the request after the process ended") { toy.heldDocumentCount == 1 }
+            toy.releaseDocuments(append: #"<img src="/images/held">"#)
+            try await wait("the next document commits with an image held") { held() == 2 }
+            _ = try await webviewJS(host.browser, "true")
+            XCTAssertEqual(host.visualDocuments, 2)
+            XCTAssertEqual(focusedTitle(list), "Older")
+            toy.releasePreviews()
+            try await wait("its document finishes") { host.visualDocuments == 3 }
+
+            WebviewPaneView.fieldsLimit = 0.05
+            defer { WebviewPaneView.fieldsLimit = 1 }
+            host.reload()
+            try await wait("the next request reaches the server") { toy.heldDocumentCount == 1 }
+            XCTAssertEqual(focusedTitle(list), "Older")
+            toy.releaseDocuments()
+            try await wait("a document that selects nothing loses the row") {
+                host.visualDocuments == 4 && supplied() == nil && list.visualRows.first { $0.focused }?.id == pane
+            }
+        }
+    }
+
+    func testAPickWithNoListenerLeavesTheMarkWithThePage() async throws {
+        try await recordPage(initial: "&deaf") { owner, toy in
+            let list = owner.sidebar.list
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            let position = try XCTUnwrap(owner.snapshot?.client)
+            let pane = SidebarRow.ID.pane(position.session, position.pane)
+            let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
+            list.press(x)
+            try await wait("the pick marks x before the load") { list.visualRows.first { $0.focused }?.id == x }
+            toy.releaseDocuments()
+            try await wait("the page refuses the pick before the load") {
+                host.visualDocuments == 1 && list.visualRows.first { $0.focused }?.id == pane
+            }
+            _ = try await webviewJS(host.browser, "(window.ko.select('y'),true)")
+            try await wait("the page shows y") { list.visualRows.first { $0.focused }?.pick?.record == "y" }
+            let before = host.serial
+            list.press(x)
+            // The mark is on x from the pick's count to its end.
+            try await wait("the finished page keeps its own view") { host.serial == before + 1 && list.visualRows.first { $0.focused }?.pick?.record == "y" }
+        }
+    }
+
+    func testEachPickRunsTheListeners() async throws {
+        try await recordPage(initial: "") { owner, toy in
+            let list = owner.sidebar.list
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            toy.releaseDocuments()
+            try await wait("the first document finishes") { host.visualDocuments == 1 }
+            _ = try await webviewJS(host.browser, "(window.ko.select({id:'y',title:'Mine'}),window.ko.select({id:'old',title:'Old'}),true)")
+            try await wait("the supplied row is marked") { self.focusedTitle(list) == "Old" }
+            list.press(try XCTUnwrap(list.visualRows.first { $0.title == "Old" }).id)
+            try await webviewUntil(host.browser, "selectCalls.join() === 'old'")
+            XCTAssertEqual(focusedTitle(list), "Old")
+            _ = try await webviewJS(host.browser, "(window.switching=new Promise(done=>window.switched=done),true)")
+            let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
+            list.press(x)
+            try await webviewUntil(host.browser, "selectCalls.join() === 'old,x'")
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
+            list.press(x)
+            try await webviewUntil(host.browser, "selectCalls.join() === 'old,x,x'")
+            _ = try await webviewJS(host.browser, "(window.switched(),window.switching=undefined,true)")
+            try await wait("the supplied row goes with the selection") { !list.visualRows.contains { $0.title == "Old" } }
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
+            list.press(x)
+            try await webviewUntil(host.browser, "selectCalls.join() === 'old,x,x,x'")
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
+        }
+    }
+
+    func testTheMemoryOfAPlaceKeepsNoSuppliedFields() async throws {
+        try await recordPage(initial: "") { owner, toy in
+            let list = owner.sidebar.list
+            let pane = try XCTUnwrap(owner.testSession?.activePane)
+            let first = try XCTUnwrap(pane.webviewView)
+            let position = try XCTUnwrap(owner.snapshot?.client)
+            toy.releaseDocuments()
+            try await wait("the first document finishes") { first.visualDocuments == 1 }
+            _ = try await webviewJS(first.browser, "(window.ko.select({id:'old',title:'Old'}),true)")
+            try await wait("the supplied row is marked") { self.focusedTitle(list) == "Old" }
+            let surface = try XCTUnwrap(owner.connection.model?.pane(position.pane)?.surface)
+            pane.releaseWebview()
+            pane.updateSurface(surface)
+            let host = try XCTUnwrap(pane.webviewView)
+            XCTAssertFalse(host === first)
+            try await wait("the replacement requests its document") { toy.heldDocumentCount == 1 }
+            toy.releaseDocuments()
+            try await wait("the replacement finishes") { host.visualDocuments == 1 }
+            try await webviewEqual(host.browser, "window.seed", "\"old\"")
+            XCTAssertFalse(list.visualRows.contains { $0.title == "Old" })
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, .pane(position.session, position.pane))
+        }
+    }
+
+    func testASelectFromBeforeAPickIsDropped() async throws {
+        try await recordPage(initial: "") { owner, toy in
+            let list = owner.sidebar.list
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            toy.releaseDocuments()
+            try await wait("the page shows root") { host.selectedRecord == .root }
+            _ = try await webviewJS(host.browser, "(window.switching=new Promise(done=>window.switched=done),true)")
+            let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
+            let before = host.serial
+            list.press(x)
+            try await webviewUntil(host.browser, "selectCalls.join() === 'x'")
+            XCTAssertEqual(host.serial, before + 1)
+            host.receive(after: before, selected: #"{"id":"y"}"#)
+            XCTAssertEqual(host.selectedRecord, .root)
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
+            host.receive(after: host.serial, selected: #"{"id":"y"}"#)
+            XCTAssertEqual(host.selectedRecord, .record("y"))
+            try await wait("the answer ends the pick") { list.visualRows.first { $0.focused }?.pick?.record == "y" }
+        }
+    }
+
+    func testSelectsOfOneTurnUpdateTheSidebarOnce() async throws {
+        try await recordPage(initial: "") { owner, toy in
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            let pane = try XCTUnwrap(host.pane)
+            toy.releaseDocuments()
+            try await wait("the page shows root") { host.selectedRecord == .root && host.visualDocuments == 1 }
+            // The reply to this comes after the reply to the finish call.
+            _ = try await webviewJS(host.browser, "true")
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            var updates = 0
+            let forward = pane.recordChanged
+            pane.recordChanged = {
+                updates += 1
+                forward()
+            }
+            defer { pane.recordChanged = forward }
+            for label in 1...5 { host.receive(after: host.serial, selected: #"{"id":"old","title":"Old","label":"\#(label)"}"#) }
+            XCTAssertEqual(updates, 0)
+            try await wait("the sidebar shows the last label") { owner.sidebar.list.visualRows.first { $0.title == "Old" }?.label == "5" }
+            XCTAssertEqual(updates, 1)
+        }
+    }
+
+    func testTheScriptRefusesWhatTheParserRefuses() async throws {
+        try await recordPage(initial: "") { owner, toy in
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            toy.releaseDocuments()
+            try await wait("the first document finishes") { host.visualDocuments == 1 }
+            let taken = try await webviewJS(host.browser, """
+                (()=>{
+                  window.ko.select({id:'keep',title:'Keep'});
+                  let before=window.ko.selected;const long=count=>'a'.repeat(count);
+                  const fields=[{app:'koa'},{started:1},{selectable:true},{closeable:false},{promptable:false},
+                    {title:''},{title:long(193)},{title:'a\\nb'},{title:1},{title:'\\ud800'},{msg:''},{msg:long(2049)},{msg:'a\\udc00'},
+                    {label:''},{label:long(17)},{label:'\\ud800'},{colour:6},{colour:-1},{colour:1.5},{progress:101},{progress:-1},
+                    {state:'x'},{kind:'x'},{extra:1n},{toJSON:()=>undefined}];
+                  const refused=fields.map(field=>({id:'a',...field})).concat([{},{id:1},{id:long(33)},{id:'a b'},{id:'a//b'},
+                    {id:Array(9).fill('a').join('/')},{id:[long(32),long(32),long(32),long(30)].join('/')},null,5]);
+                  return refused.flatMap((record,index)=>{
+                    try{window.ko.select(record)}catch(error){if(error instanceof TypeError&&window.ko.selected===before)return[]}
+                    window.ko.select(before);before=window.ko.selected;
+                    return[index];
+                  });
+                })()
+                """)
+            XCTAssertEqual(taken, "[]")
+        }
+    }
+
+    func testAPickThatThePageRejectsEndsAtOnce() async throws {
+        WebviewPaneView.pickLimit = 30
+        defer { WebviewPaneView.pickLimit = 1 }
+        try await recordPage(initial: "") { owner, toy in
+            let list = owner.sidebar.list
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            let position = try XCTUnwrap(owner.snapshot?.client)
+            toy.releaseDocuments()
+            try await wait("the first document finishes") { host.visualDocuments == 1 }
+            _ = try await webviewJS(host.browser, "(window.calls=0,window.__koPick=()=>{calls++;return Promise.reject(Error('no'))},true)")
+            list.press(try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id)
+            try await webviewUntil(host.browser, "calls === 1")
+            try await wait("the pick ends", within: 5) { list.visualRows.first { $0.focused }?.id == .pane(position.session, position.pane) }
+            for _ in 1...3 { host.receive(after: host.serial, selected: #"{"id":""}"#) }
+            try await webviewEqual(host.browser, "window.calls", "1")
+        }
+    }
+
+    func testACallThatFailsWhileThePageLoadsAgainKeepsThePick() async throws {
+        WebviewPaneView.pickLimit = 0
+        defer { WebviewPaneView.pickLimit = 1 }
+        try await recordPage(initial: "") { owner, toy in
+            let list = owner.sidebar.list
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            toy.releaseDocuments()
+            try await wait("the first document finishes") { host.visualDocuments == 1 }
+            _ = try await webviewJS(host.browser, "(window.__koPick=()=>new Promise((_,reject)=>window.reject=reject),true)")
+            let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
+            list.press(x)
+            try await webviewUntil(host.browser, "typeof window.reject === 'function'")
+            host.webViewWebContentProcessDidTerminate(host.browser)
+            try await wait("the page loads again") { toy.heldDocumentCount == 1 }
+            _ = try await webviewJS(host.browser, "(window.reject(Error('gone')),true)")
+            _ = try await webviewJS(host.browser, "true")
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
+            toy.releaseDocuments()
+            try await wait("the new document has the pick") { host.visualDocuments == 2 && host.selectedRecord == .record("x") }
+        }
+    }
+
+    func testAPaneWithNoRootRecordEndsTheOldFields() async throws {
+        try await recordPage(initial: "") { owner, toy in
+            let list = owner.sidebar.list
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            let position = try XCTUnwrap(owner.snapshot?.client)
+            @MainActor func status(_ report: String) async throws {
+                let file = directory.appendingPathComponent("status.json")
+                try report.write(to: file, atomically: true, encoding: .utf8)
+                _ = try await ko(["api", "--input", file.path, "/panes/\(position.pane)/status"], dir: directory.path)
+            }
+            @MainActor func restoreRoot(_ record: String) async throws {
+                try await status(#"{"type":"set","id":"","state":"idle","app":"koa"}"#)
+                try await status(#"{"type":"set","id":"\#(record)","state":"idle","selectable":true}"#)
+                list.setExpanded(.pane(position.session, position.pane), true)
+                try await wait("the pane has a root again") { list.visualRows.contains { $0.title == record } }
+            }
+            @MainActor func dropRoot() async throws {
+                try await status(#"{"type":"clear","id":""}"#)
+                try await wait("the records go") { !list.visualRows.contains { $0.pick != nil } }
+            }
+            toy.releaseDocuments()
+            try await wait("the first document finishes") { host.visualDocuments == 1 }
+            _ = try await webviewJS(host.browser, "(window.ko.select({id:'old',title:'Old'}),true)")
+            try await wait("the supplied row is marked") { self.focusedTitle(list) == "Old" }
+            try await dropRoot()
+            try await restoreRoot("own")
+            XCTAssertTrue(list.visualRows.contains { $0.title == "Old" }, "the document's own fields stay")
+
+            host.reload()
+            try await wait("the replacement request reaches the server") { toy.heldDocumentCount == 1 }
+            toy.releaseDocuments(append: #"<img src="/images/held">"#)
+            try await wait("the new document commits with an image held") { toy.previews.contains("/images/held") }
+            _ = try await webviewJS(host.browser, "true")
+            try await dropRoot()
+            try await restoreRoot("other")
+            XCTAssertFalse(list.visualRows.contains { $0.title == "Old" }, "the old document's fields are gone")
+            XCTAssertEqual(host.selectedRecord, .record("old"))
         }
     }
 
@@ -215,7 +449,7 @@ import PaneGeometry
             toy.releaseDocuments()
             try await wait("both pages finish") { a.visualDocuments == 1 && b.visualDocuments == 1 }
             _ = try await webviewJS(b.browser, "(selectCalls.length=0,true)")
-            _ = try await webviewJS(a.browser, "(reportSelection('y'),true)")
+            _ = try await webviewJS(a.browser, "(window.ko.select('y'),true)")
             try await wait("the first sidebar marks y") { owner.sidebar.list.visualRows.first { $0.focused }?.pick?.record == "y" }
             XCTAssertEqual(second.visualRows.first { $0.focused }?.id, .pane(position.session, position.pane))
             try await webviewEqual(b.browser, "selectCalls", "[]")
@@ -302,8 +536,8 @@ import PaneGeometry
         toy.releaseDocuments()
         let siblingPage = try XCTUnwrap(sibling.testSession?.activePane?.webviewView)
         try await wait("the sibling document finishes") { siblingPage.visualDocuments == 1 }
-        _ = try await webviewJS(siblingPage.browser, "(reportSelection('y'), true)")
-        try await wait("the sibling shows y") { siblingPage.reportedRecord == .record("y") }
+        _ = try await webviewJS(siblingPage.browser, "(window.ko.select('y'), true)")
+        try await wait("the sibling shows y") { siblingPage.selectedRecord == .record("y") }
 
         list.press(x)
         try await wait("the sidebar click selects the cold pane in its own window") {
@@ -312,20 +546,20 @@ import PaneGeometry
         XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
         let pane = try XCTUnwrap(owner.testSession?.activePane)
         let first = try XCTUnwrap(pane.webviewView)
-        var reports: [ShownRecord] = []
-        let forwardReport = pane.recordReported
-        pane.recordReported = { record in
-            if let record { reports.append(record) }
+        var reports: [String] = []
+        let forwardReport = pane.recordSelected
+        pane.recordSelected = { record in
+            reports.append(record)
             forwardReport(record)
         }
-        defer { pane.recordReported = forwardReport }
+        defer { pane.recordSelected = forwardReport }
         toy.releaseDocuments(append: #"<img src="/images/held">"#)
         try await wait("the cold document commits but does not finish") { toy.previews.contains("/images/held") }
         XCTAssertEqual(first.visualDocuments, 0)
-        XCTAssertNil(first.reportedRecord)
+        XCTAssertNil(first.selectedRecord)
         XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
-        _ = try await webviewJS(siblingPage.browser, "(reportSelection(''), true)")
-        try await wait("the sibling reports All topics before the cold page finishes") { siblingPage.reportedRecord == .root }
+        _ = try await webviewJS(siblingPage.browser, "(window.ko.select(''), true)")
+        try await wait("the sibling reports All topics before the cold page finishes") { siblingPage.selectedRecord == .root }
         XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
         let surface = try XCTUnwrap(owner.connection.model?.pane(position.pane)?.surface)
         pane.releaseWebview()
@@ -337,33 +571,30 @@ import PaneGeometry
         XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
         toy.releaseDocuments()
         try await wait("the cold document finishes") { host.visualDocuments == 1 }
-        try await webviewUntil(host.browser, "selectCalls.length > 0 || new URLSearchParams(location.search).get('record') === 'x'")
-        try await webviewEqual(host.browser, "new URLSearchParams(location.search).get('record')", "\"x\"")
-        try await wait("the replacement reports x") { host.reportedRecord == .record("x") }
+        try await webviewEqual(host.browser, "[window.seed,selectCalls]", "[\"x\",[]]")
+        try await wait("the replacement has x") { host.selectedRecord == .record("x") }
         XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
         XCTAssertFalse(reports.isEmpty)
-        XCTAssertEqual(reports.filter { $0 != .record("x") }, [])
+        XCTAssertEqual(reports.filter { $0 != "x" }, [])
     }
 
     func testCommittedDocumentIsUnknownUntilItReports() async throws {
         try await recordPage(initial: "x") { owner, toy in
             let list = owner.sidebar.list
             let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
-            let position = try XCTUnwrap(owner.snapshot?.client)
             toy.releaseDocuments()
             try await wait("the sidebar marks x") { list.visualRows.first { $0.focused }?.pick?.record == "x" }
             host.reload()
             try await wait("the replacement request reaches the server") { toy.heldDocumentCount == 1 }
             toy.releaseDocuments(append: #"<img src="/images/held">"#)
-            try await wait("the replacement document commits with an image held") {
-                host.reportedRecord == nil && toy.previews.contains("/images/held")
-            }
+            try await wait("the replacement document commits with an image held") { toy.previews.contains("/images/held") }
             XCTAssertEqual(host.visualDocuments, 1)
-            let instance = try XCTUnwrap(owner.snapshot?.serverInstance)
-            XCTAssertNil(owner.shownRecords(.init(place: owner.connection.id, instance: instance, session: position.session))[position.pane])
-            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, .pane(position.session, position.pane))
+            XCTAssertEqual(host.selectedRecord, .record("x"))
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.pick?.record, "x")
+            try await webviewEqual(host.browser, "window.seed", "\"x\"")
             toy.releasePreviews()
-            try await wait("the replacement document reports x") { host.visualDocuments == 2 && host.reportedRecord == .record("x") }
+            try await wait("the replacement document finishes") { host.visualDocuments == 2 }
+            XCTAssertEqual(host.selectedRecord, .record("x"))
         }
     }
 
@@ -372,12 +603,11 @@ import PaneGeometry
             let session = try XCTUnwrap(owner.testSession)
             let pane = try XCTUnwrap(session.activePane)
             let host = try XCTUnwrap(pane.webviewView)
-            let position = try XCTUnwrap(owner.snapshot?.client)
             let list = owner.sidebar.list
             let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
             toy.releaseDocuments()
             try await wait("the first document finishes") { host.visualDocuments == 1 }
-            _ = try await webviewJS(host.browser, "(reportSelection('x'),true)")
+            _ = try await webviewJS(host.browser, "(window.ko.select('x'),true)")
             try await wait("the sidebar marks x") { list.visualRows.first { $0.focused }?.id == x }
             let surface = try XCTUnwrap(owner.connection.model?.pane(pane.pane)?.surface)
             pane.isHidden = true
@@ -388,12 +618,11 @@ import PaneGeometry
             let replacement = try XCTUnwrap(pane.webviewView)
             XCTAssertFalse(replacement === host)
             try await wait("the replacement requests a document") { toy.heldDocumentCount == 1 }
-            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, .pane(position.session, position.pane))
+            try await wait("the seed marks x") { list.visualRows.first { $0.focused }?.id == x }
             toy.releaseDocuments()
             try await wait("the replacement document finishes") { replacement.visualDocuments == 1 }
-            try await webviewUntil(replacement.browser, "window.selectCalls?.length === 1")
-            try await webviewEqual(replacement.browser, "selectCalls", "[\"x\"]")
-            try await wait("the replacement reports x") { replacement.reportedRecord == .record("x") }
+            try await webviewEqual(replacement.browser, "[window.seed,selectCalls]", "[\"x\",[]]")
+            XCTAssertEqual(replacement.selectedRecord, .record("x"))
             XCTAssertEqual(list.visualRows.first { $0.focused }?.id, x)
         }
     }
@@ -407,8 +636,8 @@ import PaneGeometry
             let y = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "y" }).id
             let shell = try XCTUnwrap(owner.testModel?.layout.layout.windows.first { $0.name == "shell" }?.id)
             toy.releaseDocuments()
-            try await wait("the page shows x") { page.reportedRecord == .record("x") && page.browser.alphaValue == 1 }
-            _ = try await webviewJS(page.browser, "(window.__koSelect=id=>selectCalls.push(id),true)")
+            try await wait("the page shows x") { page.selectedRecord == .record("x") && page.browser.alphaValue == 1 }
+            _ = try await webviewJS(page.browser, "(window.switching=new Promise(done=>window.switched=done),true)")
             try XCTUnwrap(owner.testClient).select(KO_SELECT_WINDOW, shell)
             owner.showWindow(shell)
             try await wait("the loaded record pane is hidden") { pane.isHiddenOrHasHiddenAncestor && pane.webviewView === page }
@@ -423,27 +652,31 @@ import PaneGeometry
             XCTAssertEqual(alphaAtShow, 0, "The retained page must not show x when its window appears")
             XCTAssertEqual(list.visualRows.first { $0.focused }?.id, y)
             try await webviewUntil(page.browser, "selectCalls[0] === 'y'")
-            XCTAssertEqual(page.reportedRecord, .record("x"))
-            XCTAssertEqual(page.browser.alphaValue, 0, "The page must stay covered before the report of y")
-            _ = try await webviewJS(page.browser, "(reportSelection(selectCalls[0]),true)")
-            try await wait("the page shows y") { page.reportedRecord == .record("y") && page.browser.alphaValue == 1 }
-            XCTAssertEqual(liftedBySignal, true, "The report of y must lift the cover, not the timeout")
+            XCTAssertEqual(page.selectedRecord, .record("x"))
+            XCTAssertEqual(page.browser.alphaValue, 0, "The page must stay covered until the pick ends")
+            _ = try await webviewJS(page.browser, "(window.switched(),true)")
+            try await wait("the page shows y") { page.selectedRecord == .record("y") && page.browser.alphaValue == 1 }
+            XCTAssertEqual(liftedBySignal, true, "The return must lift the cover, not the timeout")
         }
     }
 
     func testRecordPicksReachAnUnloadedAndALoadedPage() async throws {
         try await recordPage(initial: "") { owner, toy in
             let list = owner.sidebar.list
-            list.press(try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id)
+            let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
+            list.press(x)
             let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            // The app has the pick, so the document that is released starts in it.
+            try await wait("the pick marks x") { list.visualRows.first { $0.focused }?.id == x }
             toy.releaseDocuments()
             try await wait("the record document loaded") { host.visualDocuments == 1 }
             let web = host.browser
-            try await webviewUntil(web, "window.selectCalls?.length === 1")
-            try await webviewEqual(web, "window.selectCalls", "[\"x\"]")
-            try await wait("the load pick is reported") { host.reportedRecord == .record("x") }
-            _ = try await webviewJS(web, "(history.replaceState(null,'','?record=y'),true)")
+            try await webviewEqual(web, "[window.seed,selectCalls]", "[\"x\",[]]")
+            try await wait("the load pick ends") { host.selectedRecord == .record("x") }
+            _ = try await webviewJS(web, "(window.ko.select('y'),true)")
             try await wait("the sidebar follows the page") { list.visualRows.first { $0.focused }?.pick?.record == "y" }
+            list.press(try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id)
+            try await webviewUntil(web, "window.selectCalls?.length === 1")
             list.press(try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id)
             try await webviewUntil(web, "window.selectCalls?.length === 2")
             try await webviewEqual(web, "window.selectCalls", "[\"x\",\"x\"]")
@@ -469,10 +702,8 @@ import PaneGeometry
             list.press(x)
             toy.releaseDocuments()
             try await wait("the record document loaded") { host.visualDocuments == 1 }
-            try await webviewUntil(host.browser, "window.selectCalls?.length === 1")
-            _ = try await webviewJS(host.browser, "(reportSelection(''),true)")
-            try await wait("the page reports All topics") { host.reportedRecord == .root }
-            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, root, "The first URL change after a matching load pick must reach the sidebar")
+            _ = try await webviewJS(host.browser, "(window.ko.select(''),true)")
+            try await wait("the page shows All topics") { host.selectedRecord == .root && list.visualRows.first { $0.focused }?.id == root }
         }
     }
 

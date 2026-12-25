@@ -16,7 +16,8 @@ import { isClosing } from './koa-session.ts';
 import { conversationOf } from './koa-store.ts';
 import { jobEndText, parseTopicId, type JobEnd, type JobPlace, type JobRef, type JobSnapshot, type NoticeDetails, type StreamDetails, type TopicId } from './records.ts';
 import { envMs } from './runtime-exec.ts';
-import { cleanLine, errorText, utf8Suffix } from './text.ts';
+import { cleanLine } from './line.ts';
+import { errorText, utf8Suffix } from './text.ts';
 
 type JobRecord = JobsDoc['jobs'][string] & {
   batch?: number;                                       // the end of the stream batch that is being sent

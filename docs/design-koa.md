@@ -1403,7 +1403,7 @@ another. Every request and every event stream names its view with
 the root. `Tree.resolveView` in `koa/koa-agents.ts` resolves a view
 id or a live status record id; a topic's record is not a view. The
 host has no route that changes a view. The page switches by opening
-streams (below); sidebar record actions (through Kido.app's hook),
+streams (below); sidebar record actions (a pick of Kido.app),
 page links and the view bar use that switch. The root's topic (the
 Inbox or one topic) is client state too: the root state names none.
 In the page, `koa/page/topics.ts` owns it, and a topic switch is one
@@ -1599,29 +1599,20 @@ for them, and it is not private enough for a draft. The drafts come
 from the session ("Drafts live in the session"). A restore loses the
 positions; koa keeps no file of its own for them.
 
-The location also names the status record of the shown view
-(`record=`) for Kido.app ("Kido.app and browser embedding"): the
-empty id for the Inbox, the shown topic's record, or the record of
-the subagent or job. A subagent or job view writes only `record=` and
-keeps the root's session, selection and position. A shown view with
-no record (a topic without one, "Status records and signals", or a
-subagent that the root's state does not list yet) has no `record=`,
-so the app highlights no row. A change of `record=` writes the
-location at once; a write that keeps the record (a settled position)
-waits 500 ms, so a fast series of positions writes once. The app
-reads the record from the location, and a delayed write could skip a
-switch that returns to the URL's record before it, or name a view
-that a later pick has replaced. `record=` follows the shown view in
-every state, so an old record never outlives a session switch: while
-the root is not ready, the location keeps its other parameters and
-drops `record=` (no view); a ready root without a session file still
-writes the record of its view. Nothing is written
-while a restore is pending, including the root's view of a child
-restore. A restore reads `record=` once: when the first ready root
-state lists that subagent or job among its children, the page opens
-its view, with the root's saved topic kept for the return; else it
-shows the root. The location is the one source of the view to
-restore; `history.state` does not hold it.
+In a subagent's or a job's view the location also has `view=` with
+the view's id, the name that koa's requests use, and it keeps the
+root's session, selection and position. A change of `topic=` or
+`view=` writes the location at once, before the page's `ko.select`
+("Kido.app and browser embedding"), because the voice sends the spoken
+words to the location; a write that keeps both (a settled position)
+waits 500 ms, so a fast series of positions writes once. Nothing is
+written while a restore or a pick is pending, including the root's
+view of a child restore. A restore reads `view=` once: when the first
+ready root state lists that subagent or job among its children, the
+page opens its view, with the root's saved topic kept for the return;
+else it shows the root. The location is the one source of the view to
+restore; `history.state` does not hold it. Kido.app reads no parameter
+of it.
 
 Agent feeds live with their agents. A job feed lives while a stream
 subscribes it; several clients share one feed and its epoch, and the
@@ -5035,15 +5026,15 @@ The sidebar uses the widget's topic list and gives each non-archived
 entry one idle record with its name (or "New topic") and colour. The
 pane's own row is the Inbox (`app/design/sidebar/topic-rows.html`,
 form 1). `addressOf` in `koa/koa-status.ts` defines its address,
-from the topic's place in the order of creation and a key of the
-topic's id. The place never changes on an archive, a restore or a new
-activity, so a selection, a close or a prompt that names a record
-survives a reorder. The replacement's array gives the
+`topic/<key>`, from the topic's id alone (user decision): the key is
+the id, or a short form of it for a UUID. So a selection, a close or a
+prompt that names a record survives an archive, a restore and a
+reorder. No client reads the form of an id. The replacement's array gives the
 sidebar's order (design-program-status.md, "The record set"): the
 topics in the widget's order, newest activity first, without the
 widget's holds, each topic followed by its children in id order, then
-the `z` records. A topic whose id has no key (an id that is neither
-koa's own nor a short imported entry id) has no record. A topic
+the `z` records. A topic whose id has no key (not a UUID, and longer
+than a segment of an id) has no record. A topic
 record is selectable, not promptable or closeable. No topic is
 the pane's shown topic, because each client shows its own. A client maps a pick of it to its own topic
 switch; the host does not resolve it to a view. The label is the
@@ -5061,7 +5052,9 @@ wait. A terminal pane's root comes from OSC 7501, which has no label,
 so it shows no total (user decision). Each topic row of the root's state
 carries its record id (`record`), as each child carries its own, so
 the page can name the shown topic's record without the address
-formula.
+formula. An archived topic's row has it too, although the host
+publishes no record for it: a client that asks if a topic is archived
+reads `archived`, not a missing `record`.
 
 A subagent's record is `/a/<session key>` under its parent's record,
 or under its topic's record for a child of the root; a job's is
@@ -5264,44 +5257,54 @@ light/dark fallback otherwise. The native app owns menu key routing.
 The page's find and quote hooks let native actions work with a
 virtualized transcript without giving the app a second transcript
 model. A background page cannot use the focus bridge to select a pane.
-The selection hook `window.__koSelect(id)` takes a status record id
-(a topic, a subagent or a job, or the empty id for the Inbox) and
-runs the page's own switch to that view, as a link in the page does;
-the id of the shown record and an id that names no live view change
-nothing. It returns nothing: the hook is a command, and the page is
-the one writer of its view. The page reports the record of its shown
-view in its location (`record=`, "Views"), so the app reads what the
-page shows from the URL that it observes.
-The empty id and a topic's record switch the root's topic in the
-page, also from a child's view; a subagent's or a job's record opens
-its view's stream. No hook call sends a request that changes a view.
-A call is held until the page has applied a ready root state with
-the root's topic rows; the last id wins. The app calls the hook when
-its document has loaded, which can be before the page shows a
-session. For a document that the app loads for a pick, the app sets
-the id as `window.ko.initialRecord` at document start, and the page
-holds it as if the hook had been called first, so a first ready
-root state that lists the record shows that view and not the Inbox. A held id replaces the restore from `history.state`, the
-URL and `record=` (user decision: the clicked row is the only
-selection from the click on): a topic or the empty id applies in the
-frame of the first ready root state, and a child's record opens that
-child. The page restores no saved or query topic for that session,
-only the saved position inside the held view. A held or later id that
-the ready root state does not list yet stays pending for that
-session: the app's status can list a record before the page's state
-does. While an id is held or pending, the page writes no location,
-so it reports no other view before it shows the held one. The first later root state of the session that lists it
-applies it, also while a child's view is shown. A newer hook call, the user's own switch in the page and
-a switch to another session cancel it; no timer does, because a
-record id is not reused, so an id that never appears never applies.
-A cancel by a switch to another view reports nothing at once: the
-switch writes the location when it shows the view. At any other
-cancel, the page writes the location of the view that it shows and
-then calls `window.ko.reportRecord()`, so the app reads the URL also
-when the location did not change or the document has not finished
-loading. A cancel by the user's own switch
-also ends the restore of that session, so a later return to the root
-does not restore the saved or query topic.
+
+**The selection.** The page tells the app which status record it shows
+with `ko.select`, and takes the user's picks in the sidebar with one
+`ko.onSelect` listener (design-node-app.md, "The selection of a page").
+`reportSelection` in `koa/page/page.ts` is the one place that calls
+`select`. The Inbox is the empty id, a subagent or a job is its id, and
+a view with no record (a new topic that the state does not list yet, a
+subagent that the root's state does not list yet, a root that starts or
+shows the session picker) is `undefined`, so the app marks the pane's
+row and an old record never outlives a session switch. A topic, live or archived, is always the
+whole record: the id, the title, the colour and the label of its unread
+replies, with the title and the count formatted as the host does
+(`topicTitle` and `unreadLabel` in `koa/records.ts`). A topic's name can
+be the first line of a prompt, so `topicTitle` also removes its control
+characters, which neither ko nor `ko.select` takes. So an archived
+topic, which the host does not publish, has a row in the sidebar while
+the page shows it; for a live topic the published record wins. The page
+selects again when a field changes, and never when the record is equal.
+
+A pick is the id of a topic, a subagent or a job, or the empty id for
+the Inbox. The page runs its own switch to that view, as a link in the
+page does, also from a child's view; no pick sends a request that
+changes a view. The app takes a `select` of the page during a pick as
+the end of the pick, so the page calls none while it holds a pick or
+while a switch is pending or the root's transcript is still hidden for
+its placement; the listener's promise settles when the page
+shows its view and has selected it. A pick of the shown record cancels a
+pending switch to another view.
+
+The page starts in `ko.selected`, which is the pick or the view that
+the app loads the document for, as in a pick that came first. A pick
+that comes before the page has applied a ready root state with the
+root's topic rows is held; the last id wins. A held id replaces the
+restore from `history.state` and the URL (user decision: the clicked
+row is the only selection from the click on): a topic or the empty id
+applies in the frame of the first ready root state, so that state shows
+the view and not the Inbox, and a child's record opens that child. The
+page restores no saved or query topic for that session, only the saved
+position inside the held view. An id that the ready root state does not
+list stays pending for that session: the app's status can list a record
+before the page's state does. The first later root state of the session
+that lists it applies it, also while a child's view is shown. A newer
+pick, the user's own switch in the page and a switch to another session
+cancel it, and the page then selects the view that it shows; no timer
+cancels it, because a record id is not reused, so an id that never
+appears never applies. A cancel by the user's own switch also ends the
+restore of that session, so a later return to the root does not restore
+the saved or query topic.
 
 A released hidden webview reloads from koa. Durable session and job
 state therefore belongs to the host, not the page. Folds, drafts

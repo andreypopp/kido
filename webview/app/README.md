@@ -16,6 +16,7 @@ the reasons.
 - [A walkthrough](#a-walkthrough)
 - [Server functions](#server-functions)
 - [The lifecycle](#the-lifecycle)
+- [The sidebar](#the-sidebar)
 - [Voice](#voice)
 - [Files and packages](#files-and-packages)
 - [Running, checking and building](#running-checking-and-building)
@@ -85,8 +86,8 @@ Both sides import the runtime under the one name `ko:app`. The build
 gives each side its own half:
 
 - In the page, `ko:app` is `client.ts`: `url`, `onProgress`,
-  `keepControlD`, `beforeStop`, `RpcError`, `TransportError` and the
-  type `Upload`.
+  `keepControlD`, `beforeStop`, `ko`, `RpcError`, `TransportError` and
+  the types `Upload`, `RecordId`, `ShownRecord` and `Selection`.
 - In a server module, `ko:app` is `app.ts`, which lists every name
   that server code can import.
 
@@ -624,6 +625,49 @@ an app with its own reload command. It answers:
   build reloads at its next call or stream.
 - `server`: the server code also changed. Nothing changes; only a
   restart takes the new build.
+
+## The sidebar
+
+Kido.app draws the status records of a pane as rows under the pane's
+row. `ko` connects the page to these rows: the page says which record it
+shows, and gets the user's clicks.
+
+```ts
+// page
+import { ko } from "ko:app";
+
+ko.onSelect(async ({ id }) => { await show(id); });
+if (ko.selected) await show(ko.selected.id);
+
+async function show(id: string): Promise<void> {
+  await open(id);
+  ko.select({ id, title: titleOf(id) });
+}
+```
+
+- `ko.select(id)` marks the row of that record. The empty id is the
+  pane's own row. `ko.select(undefined)` says that the page shows no
+  record.
+- `ko.select(record)` also gives the fields of the record
+  (`ShownRecord`: `id`, `title`, `msg`, `colour`, `label` and the state).
+  When the server has no record with that id, the app draws a row for it
+  while the page selects it. When the server has one, its fields win.
+  The row needs a root record of the pane (`view.status`). Call `select`
+  again when a field changes.
+- `select` throws a `TypeError` for a bad id, for a text that is too long
+  or empty or has a control character, and for a field that only the
+  program can give (`closeable`, `promptable`, `app`, `started`,
+  `selectable`).
+- `ko.selected` is what the page shows. When the app loads a page for a
+  view, it has the id from the start.
+- `ko.onSelect(listener)` runs the listener when the user picks a row,
+  and returns the function that removes it. The app marks the picked row
+  until the listener's promise settles. If the page cannot show the
+  record, it calls `select` with what it shows. Add the listener
+  before the first `await` of the page: a pick without a listener is
+  refused.
+
+Outside Kido.app `ko` keeps `selected` for the page, and no pick comes.
 
 ## Voice
 

@@ -118,6 +118,25 @@ To end the session, stop the background job: the breakpoints go and the
 page runs again. The user sees a paused page as paused and can resume it,
 which ends the session.
 
+## The sidebar
+
+`ko` of `ko:app` connects the page to the rows of the pane's status
+records in Kido.app:
+
+```ts
+import { ko } from "ko:app";
+
+ko.onSelect(async ({ id }) => { await show(id); });  // the user picked a row
+ko.select({ id: "notes/7", title: "Shopping" });     // the page shows this record
+```
+
+`select` takes an id (the empty id is the pane's row), a record or
+`undefined`. A record that the server does not have gets a row while the
+page selects it; a record of the server always wins. Add the listener
+before the first `await` of the page, else a pick is refused. There is no
+row while the pane has no root record: call `view.status` in the server
+code. In a page without `koapp`, the same members are in `window.ko`.
+
 ## Traps
 
 - A hidden page gets no `requestAnimationFrame` and slower timers, so a
