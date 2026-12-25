@@ -1,4 +1,4 @@
-# Kido.app
+# Webview apps
 
 - [Setup](#setup)
 - [What an app is](#what-an-app-is)
