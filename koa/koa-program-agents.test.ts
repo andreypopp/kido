@@ -602,3 +602,18 @@ test("a topic's time is its latest message or the latest start of root work file
   const ready = await page.until(ofType('state', record => record.life.type === 'ready'));
   assert.deepEqual(filed.map(name => [name, (shown(ready, name) ?? 0) >= (kept.get(name) ?? Infinity)]), filed.map(name => [name, true]), 'a restart, which ends the work, keeps each start time');
 });
+
+test("noticesRead in a subagent's view reads the list of the subagent and not the list of the root", async t => {
+  const app = await realFixture(t, { panes: [selfPane()], replies: kidScript, extensions: { 'probe.ts': "import { extension } from 'koa:extension';\nexport default extension(koa => { koa.ui.notify('look here', 'warning'); return {}; });\n" } });
+  await app.call('prompt', { text: 'spawn', mode: 'prompt', attachments: [] });
+  const listed = await app.until(ofType('state', record => 'children' in record && !!record.children?.length));
+  assert.ok('children' in listed && listed.children);
+  const child = await app.subscribe(listed.children[0].view);
+  const own = await child.until(ofType('notices', record => record.reset && record.notices.length > 0));
+  const before = own.notices[own.notices.length - 1].id + 1;
+  assert.equal((await child.call('noticesRead', { epoch: own.epoch, before })).status, 200);
+  await child.until(ofType('notices', record => record.read === before));
+  const root = await app.subscribe('');
+  const whole = await root.until(ofType('notices', record => record.reset && record.notices.length > 0));
+  assert.equal(whole.read, 0);
+});

@@ -25,7 +25,7 @@ export type Dock = {
   editing: string | undefined;
 };
 type DockActions = { scope(scope: SessionScope): void; latest(): void; pick(kind: 'model' | 'thinking'): void; editorPane(): void; job(): void };
-type DockSlots = { draft: HTMLElement; attachments: HTMLElement; question: HTMLElement; exit: HTMLElement; work: HTMLElement };
+type DockSlots = { draft: HTMLElement; attachments: HTMLElement; question: HTMLElement; exit: HTMLElement; work: HTMLElement; notices: HTMLElement };
 
 export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActions): ((dock: Dock) => void) & { job(job: JobFoot | undefined): void } {
   const root = createRoot(host);
@@ -42,10 +42,11 @@ export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActi
   const questionSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.question); };
   const exitSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.exit); };
   const workSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.work); };
+  const noticesSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.notices); };
   return Object.assign((dock: Dock) => { const { foot } = dock; flushSync(() => root.render(
     <div className="koa-dock" title={dock.editing ? 'Editing in ' + dock.editing : undefined} onMouseDown={event => { if (dock.editing) event.preventDefault(); }} onClickCapture={event => { if (dock.editing) { event.preventDefault(); event.stopPropagation(); actions.editorPane(); } }}>
       {dock.chips && <><div className="koa-dock-edge ko-scroll-shadow" data-on={dock.chips.latest ? true : undefined} />
-        <div className="koa-chips"><div className="koa-work-slot" ref={workSlot} />{dock.chips.latest && <LatestChip key={dock.view} unread={dock.chips.latest.unread} onClick={actions.latest} />}</div></>}
+        <div className="koa-chips"><div className="koa-work-slot" ref={workSlot} />{dock.chips.latest && <LatestChip key={dock.view} unread={dock.chips.latest.unread} onClick={actions.latest} />}<div className="koa-notices-slot" ref={noticesSlot} /></div></>}
       <Band tint="none" bar={dock.bar} width="measure" off={dock.editing !== undefined}>
         {dock.sessions && <div className="koa-session-controls" onMouseDown={event => event.preventDefault()}><span>{dock.sessions.shown} of {dock.sessions.total} sessions</span><ToggleWords words={[{ value: 'current', label: 'this folder' }, { value: 'all', label: 'all' }]} value={dock.sessions.scope} onChange={actions.scope} /></div>}
         <div ref={questionSlot} />

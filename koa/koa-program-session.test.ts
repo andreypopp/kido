@@ -284,4 +284,7 @@ test('noticesRead reads the list for each page, and only that of its epoch', asy
   assert.equal((await app.call('noticesRead', { epoch, before })).status, 200);
   await other.until(ofType('notices', record => record.read === before), from);
   assert.deepEqual(other.records().slice(from).filter(ofType('notices')).map(({ read }) => read), [before]);
+  const listCommand = await app.call('prompt', { text: '/messages', mode: 'prompt', attachments: [] });
+  const answer = await listCommand.json();
+  assert.deepEqual([listCommand.status, answer.disposition, answer.action], [200, 'handled', { type: 'messages' }]);
 });

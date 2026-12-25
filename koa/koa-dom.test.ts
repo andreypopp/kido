@@ -35,6 +35,10 @@ import type { PromptMode } from "./koa-records.ts";
 import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
 import { fakeApp } from './testdata/app-bridge.ts';
 import { createTopicHost } from './testdata/topic-host.ts';
+import { createNotices, type NoticesActions, type NoticesModel } from './page/notice-state.ts';
+type Notices = ReturnType<typeof createNotices>;
+import type { NoticesRecord } from './koa-records.ts';
+import type { TestContext } from 'node:test';
 import { createRowHarness, itemAnswer, itemRequest, type FixtureRecord } from './testdata/row-harness.ts';
 type PageRecord = FixtureRecord;
 import { applyPage, applyRows, beginPage, cancelPage, createRowModel, threadRows, workOf } from './row-client.ts';
@@ -1180,6 +1184,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   let historyCalls: number[] = [];
   const history: { state: unknown; replaceState(state: unknown, title?: string, url?: string): void } = { state: stored !== null && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored, ...(mode === 'single' && !('topics' in stored) ? { topics: [] } : {}), ...(!('since' in stored) ? { since: [] } : {}) } : stored, replaceState(state, _title, url) { const now = context.performance.now(); historyCalls = historyCalls.filter(at => now - at < 10000); historyCalls.push(now); if (historyCalls.length > 100) throw Error('SecurityError: too many history writes'); this.state = state; if (url) location.href = new URL(url, location).href; } };
   const mountWork = (host: { hidden: boolean }) => { host.hidden = true; return { render(work: { steps(): unknown } | undefined) { host.hidden = !work; Reflect.set(context.window, 'workShown', work && { ...work, steps: work.steps() }); }, tick() {}, close: () => false, isOpen: () => false }; };
+  const mountNotices = (host: unknown, actions: NoticesActions) => { const notices = createNotices(actions, model => { Reflect.set(context.window, 'noticesShown', model); }); Object.assign(context.window, { notices, noticesHost: host }); return notices; };
   const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return Object.assign((dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }, { job: (job: unknown) => { Reflect.get(context.window, 'dockShown').job = job; } }); };
   const mountPicker = (_host: unknown, choose: unknown, close: unknown) => { Object.assign(context.window, { pickerChoose: choose, pickerClose: close }); return (picker: unknown) => { Reflect.set(context.window, 'pickerShown', picker); }; };
   const mountSessions = (_host: unknown, actions: unknown) => { Reflect.set(context.window, 'sessionActions', actions); return (sessions: unknown, name?: string) => { Object.assign(context.window, { sessionsShown: sessions, sessionHead: name }); }; };
@@ -1190,7 +1195,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single', f
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown, _slot: unknown, _inbox: unknown, order: ReturnType<typeof createTopicOrder>) => ({ openInbox() {}, placeInboxMarks() {}, row() {}, archive() {}, focusList() { if (!Reflect.get(context.window, 'topicsShown')) return false; const list = document.getElementById('test-topic-list'); document.getElementById('topics').append(list); list.setAttribute('role', 'listbox'); list.focus(); return true; }, order: () => topicOrder, current: () => Reflect.get(context.window, 'topicsShown')?.current, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) { order.setArchiveOpen(true); model.rows = order.rows(model.rows, undefined, undefined, undefined, model.now instanceof Date ? model.now : undefined).shown.map(({ row }) => row); topicOrder = ['all', ...order.ids()]; } Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { A, B, canArchive, dateAttributes, dateLabel, localDay, createTopicOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, joinTexts, slashCommand, storedText, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, toolArgs, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (path?: string): Promise<unknown> => path === '/history' ? { entries: [] } : {} };
+  const context = { A, B, canArchive, dateAttributes, dateLabel, localDay, createTopicOrder, location, localStorage, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, resolveSelection, topicKids, createTopicHost, decodeSeenTimes, fixtureMode: mode, crypto: webcrypto, newTopicId, parseTopicId, parseRootSelection, sameRootSelection, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, mountWork, mountNotices, history, ResizeObserver, matchMedia: (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, joinTexts, slashCommand, storedText, displayPath, pathToken, ATTACHMENT_LIMITS, pathArg, toolArgs, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, rpc: async (path?: string): Promise<unknown> => path === '/history' ? { entries: [] } : {} };
   const native = fakeApp(Object.assign(context.window, { reportError: (error: unknown) => { throw error; } }), seed);
   Object.assign(context, { ko: context.window.ko, pick: native.pick, topicTitle, unreadLabel });
 
@@ -1425,7 +1430,7 @@ const applyRecord=apply;apply=(record,...args)=>{if(feeding||'version' in record
   if(fixture&&record.type==='state'&&state.view.type==='root'&&activeTopic()!==fixtureTopic){topics.show({type:'topic',topic:fixtureTopic});draft.view(draftKey(inputTarget()));editor.setText(draftText(draftKey(inputTarget()))??'');rescope()}renderTopics()};
 const dispatch = receive;
 receive = (stream, record) => {
-  if ('version' in record) { dispatch(stream,record); return; }
+  if ('version' in record || record.type === 'notices') { dispatch(stream,record); return; }
   if (!streams.has(stream)) streams.set(stream,{harness:stream === rootStream ? (widgetRoot ? harnessFor(widgetRoot.view.id,widgetRoot.sessionId) : harness) : createRowHarness(), fixture:fixture && singleTopicTypedFixture()});
   const source = streams.get(stream);
   const normalized = source.fixture?.records([record])[0] ?? record;
@@ -8822,3 +8827,233 @@ test('find navigates to the text block that holds the match, not the first prose
   assert.equal(page.where().text, 'closing needle');
 });
 
+
+const note = (id: number, text: string, level?: 'warning' | 'error', source = 'koa') => ({ id, at: 1700000000000 + id, source, text: { text, cut: 0 }, ...(level ? { level } : {}) });
+const noticesRecord = (extra: Partial<NoticesRecord> = {}): NoticesRecord => ({ type: 'notices', epoch: 'n1', reset: false, read: 0, notices: [], gone: [], ...extra });
+async function noticePage(t: TestContext) {
+  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
+  const reads: { view?: string; epoch: string; before: number }[] = [];
+  Object.assign(app.context, { records: idleTopicRecords() });
+  Object.assign(app.context.window, { noticeReads: reads });
+  evaluate(`for(const record of records)apply(record);renderDirty();
+    const prior=callApi;callApi=(path,body,signal)=>path==='/noticesRead'?(window.noticeReads.push(JSON.parse(JSON.stringify(body))),window.readFailure?Promise.reject(window.readFailure):Promise.resolve({})):prior(path,body,signal)`);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const notices = (): Notices => Reflect.get(app.context.window, 'notices');
+  const shown = (): NoticesModel => Reflect.get(app.context.window, 'noticesShown');
+  return {
+    app, evaluate, reads, notices, shown,
+    feed(record: NoticesRecord, stream = 'rootStream') { Object.assign(app.context.window, { fed: record }); evaluate(`receive(${stream},window.fed)`); },
+    fresh: () => shown().fresh.filter(chip => !chip.leaving).map(({ notice }) => notice.text.text),
+    openChild: () => evaluate(`openView({...state,type:'state',sessionId:'child',turn:undefined,view:{id:'child',type:'subagent',path:[{id:state.view.id,name:'root',type:'agent'},{id:'child',name:'child',type:'agent'}]}});
+      viewRecord({type:'reset',epoch:'child',items:[],more:false});renderDirty()`),
+    listed: () => shown().list?.map(({ notice }) => notice.text.text),
+    escape: () => app.captures.get('keydown')?.({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {}, composedPath: () => [] }),
+  };
+}
+test('a new notice is fresh for its time, held by a hidden document and the pointer, and then counted', async t => {
+  const { app, feed, fresh, shown, notices } = await noticePage(t);
+  feed(noticesRecord({ notices: [note(0, 'info'), note(1, 'careful', 'warning')] }));
+  assert.deepEqual(fresh(), ['info', 'careful']);
+  t.mock.timers.tick(4999);
+  assert.deepEqual(fresh(), ['info', 'careful']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(fresh(), ['careful']);
+  app.context.document.hidden = true;
+  app.listeners.get('visibilitychange')?.({});
+  t.mock.timers.tick(60000);
+  assert.deepEqual(fresh(), ['careful']);
+  app.context.document.hidden = false;
+  app.listeners.get('visibilitychange')?.({});
+  t.mock.timers.tick(4000);
+  notices().hold(true);
+  feed(noticesRecord({ notices: [note(2, 'waits')] }));
+  t.mock.timers.tick(60000);
+  assert.deepEqual(fresh(), ['careful']);
+  assert.equal(shown().chip?.count, 3);
+  notices().hold(false);
+  assert.deepEqual(fresh(), ['careful', 'waits']);
+  t.mock.timers.tick(999);
+  assert.deepEqual(fresh(), ['careful', 'waits']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(fresh(), ['waits']);
+  t.mock.timers.tick(5000);
+  assert.deepEqual(fresh(), []);
+  assert.deepEqual(shown().chip, { level: 'warning', count: 3, expanded: false });
+});
+test('an unread warning of the first record is fresh and a load does not show it twice', async t => {
+  const { feed, fresh, shown } = await noticePage(t);
+  feed(noticesRecord({ reset: true, read: 1, notices: [note(0, 'old', 'error'), note(1, 'info'), note(2, 'start', 'warning')] }));
+  assert.deepEqual(fresh(), ['start']);
+  t.mock.timers.tick(10000);
+  feed(noticesRecord({ reset: true, epoch: 'n2', read: 0, notices: [{ ...note(2, 'start', 'warning'), id: 0 }] }));
+  assert.deepEqual(fresh(), []);
+  assert.deepEqual(shown().chip, { level: 'warning', count: 1, expanded: false });
+});
+test('an equal notice takes the place of the fresh one and keeps its timer', async t => {
+  const { feed, fresh, shown } = await noticePage(t);
+  feed(noticesRecord({ notices: [note(0, 'again', 'warning')] }));
+  t.mock.timers.tick(6000);
+  feed(noticesRecord({ notices: [note(1, 'again', 'warning')], gone: [0] }));
+  assert.deepEqual([fresh(), shown().fresh[0].notice.id, shown().chip?.count], [['again'], 1, 1]);
+  t.mock.timers.tick(4000);
+  assert.deepEqual(fresh(), []);
+});
+test('a fourth fresh notice takes away the oldest of the lowest level', async t => {
+  const { feed, fresh } = await noticePage(t);
+  feed(noticesRecord({ notices: [note(0, 'broken', 'error'), note(1, 'one'), note(2, 'two')] }));
+  feed(noticesRecord({ notices: [note(3, 'three')] }));
+  assert.deepEqual(fresh(), ['broken', 'two', 'three']);
+});
+test('the chip stays while the list is open, and its second click closes it', async t => {
+  const { feed, fresh, listed, shown, notices, reads } = await noticePage(t);
+  feed(noticesRecord({ notices: [note(0, 'careful', 'warning')] }));
+  notices().toggle();
+  assert.deepEqual([listed(), fresh(), reads.map(({ epoch, before }) => [epoch, before])], [['careful'], [], [['n1', 1]]]);
+  feed(noticesRecord({ read: 1 }));
+  assert.deepEqual(shown().chip, { level: 'warning', count: 0, expanded: true });
+  feed(noticesRecord({ read: 1, notices: [note(1, 'more')] }));
+  assert.deepEqual([listed(), fresh(), reads.at(-1)?.before], [['careful', 'more'], [], 2]);
+  feed(noticesRecord({ read: 2 }));
+  notices().toggle();
+  assert.deepEqual([listed(), shown().chip], [undefined, undefined]);
+});
+test('a new epoch while the list is open is read with its epoch and keeps the open row', async t => {
+  const { feed, listed, shown, notices, reads } = await noticePage(t);
+  feed(noticesRecord({ notices: [note(0, 'careful', 'warning')] }));
+  notices().toggle();
+  notices().toggleRow(shown().list?.[0].key ?? '');
+  feed(noticesRecord({ reset: true, epoch: 'n2', notices: [note(5, 'earlier'), { ...note(0, 'careful', 'warning'), id: 6 }] }));
+  assert.deepEqual([reads.at(-1)?.epoch, reads.at(-1)?.before], ['n2', 7]);
+  assert.deepEqual([listed(), shown().list?.map(row => row.open)], [['earlier', 'careful'], [false, true]]);
+});
+test('a selection of text does not close its row', async t => {
+  const { app, feed, shown, notices } = await noticePage(t);
+  feed(noticesRecord({ notices: [note(0, 'long text')] }));
+  notices().toggle();
+  const key = shown().list?.[0].key ?? '';
+  notices().toggleRow(key);
+  Object.assign(app.context.window, { getSelection: () => ({ isCollapsed: false }) });
+  notices().toggleRow(key);
+  assert.equal(shown().list?.[0].open, true);
+  Object.assign(app.context.window, { getSelection: () => null });
+  notices().toggleRow(key);
+  assert.equal(shown().list?.[0].open, false);
+});
+test('an open list that is not attended reads nothing until it is', async t => {
+  const { app, feed, notices, reads } = await noticePage(t);
+  Object.assign(app.context.window, { koaFocused: false });
+  feed(noticesRecord({ notices: [note(0, 'careful', 'warning')] }));
+  notices().toggle();
+  feed(noticesRecord({ notices: [note(1, 'more')] }));
+  assert.equal(reads.length, 0);
+  Object.assign(app.context.window, { koaFocused: true });
+  app.windowListeners.get('focus')?.();
+  assert.deepEqual(reads.map(({ before }) => before), [2]);
+});
+test('a fresh chip and /messages open the list, and Escape closes it before all other uses', async t => {
+  const { app, evaluate, feed, fresh, listed, shown, notices, reads, escape } = await noticePage(t);
+  const prompts: { text: string; topic?: string }[] = [];
+  Object.assign(app.context.window, { prompts });
+  evaluate(`const before=callApi;callApi=(path,body,signal)=>path==='/prompt'?(window.prompts.push(JSON.parse(JSON.stringify(body))),Promise.resolve({disposition:'handled',action:{type:'messages'},row:false,token:''})):before(path,body,signal)`);
+  feed(noticesRecord({ notices: [note(0, 'one'), note(1, 'two')] }));
+  notices().open(shown().fresh[1].key);
+  assert.deepEqual([listed(), shown().list?.map(row => row.open), fresh(), reads.length], [['one', 'two'], [false, true], [], 1]);
+  escape();
+  assert.equal(listed(), undefined);
+  evaluate("showTopic('all');renderDirty()");
+  assert.equal(Reflect.get(app.context.window, 'noticesHost').parent, app.elements.get('floor'));
+  feed(noticesRecord({ reset: true, epoch: 'n2' }));
+  evaluate("editor.setText('/messages')");
+  await evaluate('send(activeBinding())');
+  evaluate('renderDirty()');
+  assert.deepEqual([listed(), prompts.map(({ text, topic }) => [text, topic]), evaluate('allTopics()'), evaluate("editor.text()")], [[], [['/messages', undefined]], true, '']);
+  assert.equal(evaluate("transcript.view.rows.some(row=>row.kind==='waiting'||row.kind==='local-user')"), false);
+  escape();
+  assert.deepEqual([listed(), evaluate('allTopics()')], [undefined, true]);
+});
+test('a child view shows the list of the child, and the return shows the list of the root', async t => {
+  const { evaluate, feed, fresh, listed, shown, notices, reads } = await noticePage(t);
+  feed(noticesRecord({ notices: [note(0, 'root broke', 'error')] }));
+  t.mock.timers.tick(10000);
+  notices().toggle();
+  reads.length = 0;
+  evaluate(`openView({...state,type:'state',sessionId:'child',turn:undefined,view:{id:'child',type:'subagent',path:[{id:state.view.id,name:'root',type:'agent'},{id:'child',name:'child',type:'agent'}]}});
+    viewRecord({type:'reset',epoch:'child',items:[],more:false});renderDirty()`);
+  assert.deepEqual([listed(), shown().chip], [undefined, undefined]);
+  feed(noticesRecord({ reset: true, epoch: 'c1', notices: [note(0, 'child warns', 'warning')] }), 'childStream');
+  assert.deepEqual([fresh(), shown().chip?.level], [['child warns'], 'warning']);
+  feed(noticesRecord({ notices: [note(1, 'root info')] }));
+  assert.deepEqual(fresh(), ['child warns']);
+  notices().toggle();
+  assert.deepEqual([listed(), reads.map(({ view, epoch }) => [view, epoch])], [['child warns'], [['child', 'c1']]]);
+  evaluate('returnToRoot();renderDirty()');
+  assert.deepEqual([listed(), fresh(), shown().chip?.count], [undefined, ['root broke'], 2]);
+});
+test('a repeat of a notice keeps its open row and its chip, also in a hold', async t => {
+  const { feed, fresh, shown, notices } = await noticePage(t);
+  feed(noticesRecord({ notices: [note(0, 'again', 'warning')] }));
+  const key = shown().fresh[0].key;
+  notices().hold(true);
+  feed(noticesRecord({ notices: [note(1, 'again', 'warning')], gone: [0] }));
+  assert.deepEqual([fresh(), shown().fresh[0].notice.id, shown().fresh[0].key], [['again'], 1, key]);
+  notices().open(key);
+  assert.deepEqual(shown().list?.map(row => row.open), [true]);
+  feed(noticesRecord({ notices: [note(2, 'again', 'warning')], gone: [1] }));
+  assert.deepEqual(shown().list?.map(row => [row.notice.id, row.open]), [[2, true]]);
+});
+test('a refused read of an old view writes no error line', async t => {
+  const { app, evaluate, feed, notices, reads } = await noticePage(t);
+  Object.assign(app.context.window, { readFailure: rpcFailure({ message: 'The view changed', data: { kind: 'stale' } }) });
+  feed(noticesRecord({ notices: [note(0, 'careful', 'warning')] }));
+  notices().toggle();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([reads.length, evaluate('alertText')], [1, '']);
+});
+test('a load keeps a fresh chip only while its notice is unread', async t => {
+  const { feed, fresh } = await noticePage(t);
+  feed(noticesRecord({ notices: [note(0, 'seen elsewhere', 'warning'), note(1, 'unread', 'warning')] }));
+  feed(noticesRecord({ reset: true, epoch: 'n2', read: 1, notices: [note(0, 'seen elsewhere', 'warning'), note(1, 'unread', 'warning')] }));
+  assert.deepEqual(fresh(), ['unread']);
+});
+test('the list of a child goes when its stream closes', async t => {
+  const { evaluate, feed, shown, openChild } = await noticePage(t);
+  openChild();
+  feed(noticesRecord({ reset: true, epoch: 'c1', notices: [note(0, 'child warns', 'warning')] }), 'childStream');
+  assert.equal(shown().chip?.count, 1);
+  evaluate('returnToRoot();renderDirty()');
+  openChild();
+  assert.equal(shown().chip, undefined);
+});
+test('a second /messages changes nothing in an open list', async t => {
+  const { feed, shown, notices } = await noticePage(t);
+  feed(noticesRecord({ notices: [note(0, 'careful', 'warning')] }));
+  notices().toggle();
+  notices().toggleRow(shown().list?.[0].key ?? '');
+  feed(noticesRecord({ read: 1 }));
+  notices().open();
+  assert.deepEqual([shown().list?.map(row => row.open), shown().chip?.level], [[true], 'warning']);
+});
+test('a fresh chip fades out, except when it must go at once', async t => {
+  const { app, feed, shown, notices } = await noticePage(t);
+  const chips = () => shown().fresh.map(({ notice, leaving }) => [notice.text.text, !!leaving]);
+  Object.assign(app.context, { matchMedia: () => ({ matches: false, addEventListener() {} }) });
+  feed(noticesRecord({ notices: [note(0, 'one')] }));
+  t.mock.timers.tick(5000);
+  assert.deepEqual(chips(), [['one', true]]);
+  notices().hold(true);
+  t.mock.timers.tick(160);
+  assert.deepEqual(chips(), []);
+  notices().hold(false);
+  feed(noticesRecord({ notices: [note(1, 'two')] }));
+  t.mock.timers.tick(5000);
+  feed(noticesRecord({ notices: [note(2, 'three'), note(3, 'four'), note(4, 'five')] }));
+  assert.deepEqual(chips(), [['three', false], ['four', false], ['five', false]]);
+  t.mock.timers.tick(5000);
+  notices().toggle();
+  assert.deepEqual(chips(), []);
+  notices().toggle();
+  Object.assign(app.context, { matchMedia: () => ({ matches: true, addEventListener() {} }) });
+  feed(noticesRecord({ notices: [note(5, 'still')] }));
+  t.mock.timers.tick(5000);
+  assert.deepEqual(chips(), []);
+});

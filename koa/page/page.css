@@ -50,7 +50,7 @@ button,textarea,input,select{font:inherit;color:inherit}button{appearance:none;c
 .ko-ui{--px:calc(var(--koa-font-size,var(--ko-font-size)) / 13);--h-title:var(--ko-header-height);--code:var(--koa-font-family,var(--ko-font-family));font-size:var(--koa-font-size,var(--ko-font-size))}
 body::before{content:'';position:fixed;inset:0 0 auto;height:var(--ko-inset-top,0px);background:var(--ko-bg);z-index:5;pointer-events:none}
 #topics{position:fixed;inset:0;z-index:6;pointer-events:none}
-body:has(#topics[data-form=narrow])>:is(#scroll,#topics,#dock,#path-bar){--measure:100%;--side:round(calc(var(--px) * 20),1px)}
+body:has(#topics[data-form=narrow])>:is(#scroll,#topics,#dock,#path-bar,#floor){--measure:100%;--side:round(calc(var(--px) * 20),1px)}
 body:has(#topics[data-form=narrow])>#scroll{scrollbar-gutter:auto}
 body:has(#topics[data-form=narrow]) #items :is(.ko-band-width-measure,.ko-topic-group){max-width:none}
 body:has(#topics[data-form=narrow]) .ko-topic-group>button:not(.ko-title-act){text-align:start}

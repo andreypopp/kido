@@ -488,7 +488,11 @@ The layers for a topic rule:
   one, and the gap) and `NarrowChatWidth` (the narrow chat's edges)
   and `WideHeaderEdge` (the faded right end of a wide head) and
   `TranscriptArchive` and `InboxArchive` (the archive control and an
-  archived thread's removal) and `TopicChevrons` (the popup's
+  archived thread's removal) and `Notices` (the fresh
+  chips, the small chip and the list, wide and narrow, with geometry
+  checks: no box of the composer or a row moves, the list stays in a
+  short pane, and a hold ends when the pointer's chip moves away; the
+  driver holds the chips' timer) and `TopicChevrons` (the popup's
   chevron) and `KoaDateLabels` (dates in prose, their column and
   baseline) and `InboxPopupToggle` and `InboxTopicPopupToggle` (the
   popup's toggles and their glyph's ink) and `ArchiveTitleBaselines`

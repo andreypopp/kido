@@ -92,7 +92,7 @@ export const fixtures: { name: string; captures: Record<string, Policy> }[] = [
   {"name": "ComposerStateGeometryNarrow", "captures": {"geometry": "geometry"}},
   {"name": "CommandsNarrow", "captures": {"narrow-commands-session": "both", "narrow-commands-compacting": "geometry", "narrow-commands-compact-failed": "light", "narrow-commands-export-open": "light", "narrow-commands-export": "geometry", "narrow-commands-refused": "geometry", "narrow-commands-compacted-open": "geometry", "narrow-commands-compact-cancelled": "geometry", "narrow-commands-popup": "geometry"}},
   {"name": "MockupStates", "captures": {"user-well": "both", "stream": "both", "lines": "light", "details": "both"}},
-  {"name": "Notices", "captures": {"notices-closed": "light", "notices-open": "light", "narrow-notices-closed": "geometry", "narrow-notices-open": "geometry"}},
+  {"name": "Notices", "captures": {"notices-closed": "light", "notices-open": "light", "narrow-notices-closed": "geometry", "narrow-notices-open": "geometry", "fresh": "both", "list": "both", "chip-warning": "light", "chip-neutral": "light", "list-open": "both", "inbox-chip": "light", "child-chip": "light", "narrow-fresh": "light", "narrow-list": "light", "short-list": "geometry"}},
   {"name": "Latest", "captures": {"latest-reader": "light", "latest-new": "both", "narrow-latest-reader": "geometry", "narrow-latest-new": "geometry"}},
   {"name": "ErrorState", "captures": {"error": "light"}},
   {"name": "ShortStates", "captures": {"idle": "light", "composer-multi": "light", "composer-working": "light", "run-running": "light", "run-done": "light"}},

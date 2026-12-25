@@ -42,6 +42,7 @@ import { timestamp } from './transcript/row-text.ts';
 import { createTranscript } from './transcript/engine.ts';
 import { rescopeImages } from './transcript/row-run.ts';
 import { mountWork } from './work-view.tsx';
+import { mountNotices } from './notices.tsx';
 import type { WorkLine } from './work.ts';
 import { createFind } from './transcript/find.ts';
 import { createCopy } from './transcript/copy.ts';
@@ -252,7 +253,7 @@ const transcript = createTranscript({
   settled: () => !switching && state.life.type !== 'switching' && (state.view.type === 'job' || !!transcript.epoch),
   attended,
   dock: () => dockHeight,
-  sendEdge: () => (document.querySelector('.koa-chips:has(.koa-chip-work,.koa-chip-latest)') ?? element('dock')).getBoundingClientRect().top,
+  sendEdge: () => (document.querySelector('#dock .koa-chips:has(.koa-chip-work,.koa-chip-latest,.koa-chip-notices)') ?? element('dock')).getBoundingClientRect().top,
   heldSend: () => heldSendId(),
   latest(show, count) { latestShown = show ? { unread: count } : undefined; renderDock(dockModel()); },
   moved() { element('topics').classList.toggle('ko-topics-scrolled', element('scroll').scrollTop > 0); locationPending = true; },
@@ -363,6 +364,13 @@ let editorOpening = false;
 const questionHost = node('div'); questionHost.id = 'dialogs';
 const workHost = node('div'); workHost.id = 'work';
 const work = mountWork(workHost);
+const noticesHost = node('div'); noticesHost.id = 'notices';
+const notices = mountNotices(noticesHost, {
+  attended: () => attended(), hidden: () => document.hidden, selecting: () => getSelection()?.isCollapsed === false,
+  still: () => matchMedia('(prefers-reduced-motion: reduce)').matches,
+  read(epoch, before) { void calls.noticesRead({ ...sessionOf(state), epoch, before }, callSignal()).catch(error => { if (refusal(error)?.kind !== 'stale') reportError(error); }); },
+});
+let noticesParent: Node | null = null;
 const dockView = () => JSON.stringify([state.sessionId, state.view.id, topics.shown()]);
 const dockChips = () => !allTopics() && state.view.type !== 'job' && !sessionsOpen();
 let workKey: unknown[] = [];
@@ -390,6 +398,15 @@ function renderWork() {
     return steps.sort((a, b) => a.start - b.start);
   } };
   work.render(compacting ? { type: 'compaction', ...timing } : { type: state.turn ? 'turn' : 'command', topics: ids.map(id => ({ id, name: topicName(id), colour: topicColour(id) })), ...timing }, view);
+}
+function renderNotices() {
+  const inbox = allTopics() && !sessionsOpen();
+  element('floor').classList.toggle('koa-chips', inbox);
+  // A second append restarts the fade and loses the scroll position of the list.
+  if (inbox && noticesHost.parentElement !== element('floor')) element('floor').append(noticesHost);
+  // A chip that moves from under the pointer gets no pointerleave.
+  if (noticesParent !== noticesHost.parentNode) { noticesParent = noticesHost.parentNode; notices.hold(false); }
+  notices.show(inbox || dockChips() ? { key: state.view.type === 'root' ? '' : state.view.id, session: state.sessionId } : undefined);
 }
 const exitHost = node('div'); exitHost.id = 'exited'; exitHost.hidden = true;
 const fieldHost = node('div', undefined, 'ko-draft'); fieldHost.id = 'field';
@@ -1314,7 +1331,7 @@ function selectRecord(id: string) {
   }
 }
 function returnToRoot(selection?: RootSelection, minted = false) {
-  disconnect(childStream); childStream = undefined;
+  dropChild(); childStream = undefined;
   if (switching?.stream !== rootStream) { dropSwitchPage(switching); switching = undefined; }
   holdRows(!!switching);
   restoringChild = false;
@@ -1344,7 +1361,7 @@ function viewTo(id: string) {
   pathRow.closeMenu(); topicsView.closeMenu(); cancelTopicSend();
   if (id === widgetRoot?.view.id) { returnToRoot(); return; }
   if (id !== childStream?.view) {
-    disconnect(childStream);
+    dropChild();
     childStream = { view: id, delay: 200 };
     if (state.view.id === id) { dropSwitchPage(switching); switching = undefined; holdRows(false); }
     else beginSwitch(childStream);
@@ -1433,6 +1450,10 @@ function disconnect(stream?: Stream) {
   stream.source?.close(); stream.source = undefined;
   clearTimeout(stream.retry); stream.retry = undefined;
 }
+function dropChild() {
+  disconnect(childStream);
+  if (childStream?.view !== undefined) notices.drop(childStream.view);
+}
 // The dock can be among the rows, and an inert parent would take the keys from its field.
 function holdRows(held: boolean) { for (const id of ['older', 'items', 'jobv']) element(id).inert = held; }
 function beginSwitch(stream: Stream, next?: State) {
@@ -1468,6 +1489,7 @@ function receive(stream: Stream, record: RowFeedRecord) {
   if (record.type === 'reload' || record.type === 'hello' && hostProcess !== undefined && record.process !== hostProcess) {
     location.reload(); disconnect(rootStream); disconnect(childStream); return;
   }
+  if (record.type === 'notices') { notices.record(stream.view ?? '', record); return; }
   if (record.type === 'hello') {
     if (hostProcess !== undefined) return;
     hostProcess = record.process;
@@ -1639,14 +1661,14 @@ function dockModel(): Dock {
     job: state.view.type === 'job' ? jobFoot : undefined, alert: alertText, drop, editing: state.edit?.editor,
   };
 }
-const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: attachmentHost, question: questionHost, exit: exitHost, work: workHost }, {
+const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: attachmentHost, question: questionHost, exit: exitHost, work: workHost, notices: noticesHost }, {
   latest: () => transcript.input({ type: 'latest' }),
   scope: scope => { void openSessions(scope); },
   pick: kind => { void picker(kind); },
   editorPane: () => { if (state.edit?.pane) window.ko?.focus?.(state.edit.pane); },
   job: () => { if (state.view.type === 'job') void calls.jobStop({ ...sessionOf(state), id: state.view.id }, callSignal()).catch(reportError); },
 });
-function renderDock(dock: Dock) { if (!localTopicPaint) { topicPresentation(); commitDock(dock); renderWork(); } }
+function renderDock(dock: Dock) { if (!localTopicPaint) { topicPresentation(); commitDock(dock); renderWork(); renderNotices(); } }
 renderDock(dockModel());
 function cancelSessions() {
   if (state.life.type === 'picking') void chooseSession({ type: 'new' });
@@ -1961,6 +1983,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
         case 'session': await sessionCommand(result.action.kind); break;
         case 'reload': reloading = true; setAlert('Reloading…'); refreshComposer(); break;
         case 'warning': if (!refused) notice(result.action.text); break;
+        case 'messages': notices.open(); break;
         case 'copy': case 'none': case 'quit': break;
       }
     }
@@ -2003,7 +2026,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
 }
 element('older').onclick = () => { void transcriptHistory.earlier(); };
 for (const type of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'beforeinput', 'drop', 'paste', 'dragenter', 'dragover', 'dragleave']) document.addEventListener(type, event => {
-  if (type === 'keydown' && 'key' in event && event.key === 'Escape' && work.close()) { event.preventDefault(); event.stopPropagation(); return; }
+  if (type === 'keydown' && 'key' in event && event.key === 'Escape' && (notices.close() || work.close())) { event.preventDefault(); event.stopPropagation(); return; }
   if (!switching) {
     if ((type === 'beforeinput' || type === 'paste') && rowMode()) event.preventDefault();
     return;
@@ -2064,6 +2087,7 @@ function composerFocus() { renderDock(dockModel()); }
 function focusComposer() { composerFocus(); if (composerReceivesKeys() && !pickerModel && (sessionPicker === 'closed' || sessionsOpen()) && (!isControl(document.activeElement) || activeBinding().editor.hasFocus())) activeBinding().editor.focus(); }
 window.addEventListener('focus', () => {
   checkDay();
+  notices.attention();
   if (bodyActive() && fieldHost.hasAttribute('tabindex')) fieldHost.focus({ preventScroll: true });
   else if (!(bodyActive() || rowsActive()) || !transcript.focusMark()) focusComposer();
   schedule();
@@ -2087,6 +2111,7 @@ window.addEventListener('pagehide', () => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { transcript.endSlide(); writeLocation(true); flushLocation(); }
   else checkDay();
+  notices.attention();
   transcript.cancel(); schedule();
 });
 document.addEventListener('focusin', event => {

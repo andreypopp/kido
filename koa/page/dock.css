@@ -112,3 +112,51 @@
 .koa-work-name, .koa-work-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .koa-work-summary { flex: 1; color: var(--faint-text); }
 .koa-work-step.failed .koa-work-name, .koa-work-step.failed .koa-work-summary { color: var(--error); }
+.koa-notices-slot, #notices { display: contents; }
+#floor { position: fixed; inset: auto 0 0; }
+.koa-chip-notices { flex: none; margin-inline: auto var(--chip-inset); pointer-events: auto; font-variant-numeric: tabular-nums; }
+.koa-chips > .koa-chip-latest:has(~ .koa-notices-slot .koa-chip-notices) { margin-inline-end: 0; }
+.koa-chips > .koa-chip-latest ~ .koa-notices-slot .koa-chip-notices { margin-inline-start: 0; }
+.koa-fresh-stack {
+  position: absolute;
+  inset: auto 0 calc(var(--h-row) + var(--chips-gap) + var(--s-2));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--s-2);
+  padding: 0 var(--chip-inset);
+}
+.koa-fresh { display: flex; justify-content: flex-end; max-width: 100%; animation: koa-fresh-in 160ms ease-out; }
+@keyframes koa-fresh-in { from { opacity: 0; } }
+.koa-fresh[data-leaving] { opacity: 0; transition: opacity 160ms ease-in; }
+.koa-fresh[data-leaving], .koa-fresh[data-leaving] * { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .koa-fresh { animation: none; } }
+.koa-chip-fresh { max-width: 100%; pointer-events: auto; color: var(--ko-fg); }
+.koa-fresh-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.koa-level-warning .koa-fresh-text, .koa-level-warning.koa-msg .koa-msg-text { color: var(--warning); }
+.koa-level-error .koa-fresh-text, .koa-level-error.koa-msg .koa-msg-text { color: var(--error); }
+.koa-notices-list { position: absolute; inset: auto var(--chip-inset) calc(var(--h-row) + var(--chips-gap) + var(--popup-gap)) auto; z-index: 1; width: round(calc(var(--px) * 440), 1px); max-width: calc(100% - 2 * var(--popup-inset)); }
+.koa-notices-list > .ko-popup {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: static;
+  margin: 0;
+  max-width: none;
+  max-height: min(calc(8 * var(--h-row) + 2 * var(--s-2) + 2px), calc(100dvh - var(--dock-h, 0px) - var(--h-row) - var(--chips-gap) - var(--popup-gap) - var(--popup-inset) - var(--ko-inset-top, 0px)));
+  text-indent: 0;
+  pointer-events: auto;
+}
+#floor .koa-notices-list > .ko-popup { --dock-h: 0px; }
+.koa-notices-list .ko-popup-content { display: flex; flex-direction: column; min-height: 0; }
+.koa-notices-viewport { display: flex; flex-direction: column-reverse; min-height: 0; overflow: auto; }
+.koa-notices-viewport > div { flex: none; min-width: 0; }
+.koa-msg { display: flex; align-items: baseline; gap: var(--s-4); min-height: var(--h-row); box-sizing: border-box; padding: 0 var(--popup-row-inset); font: var(--fs-small)/var(--h-row) var(--prose); color: var(--secondary); cursor: default; }
+.koa-msg > .ko-dot { align-self: flex-start; margin-top: calc((var(--h-row) - 6px) / 2); }
+.koa-msg-text { flex: 1; min-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.koa-msg[data-open] { padding-block: var(--s-1); }
+.koa-msg[data-open] .koa-msg-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--lh-ui); padding-block: calc((var(--h-row) - var(--lh-ui)) / 2); }
+.koa-msg-source { flex: 0 1 auto; min-width: 0; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint-text); }
+.koa-msg > .ko-time { flex: none; }
+.koa-msg-cut { display: block; color: var(--faint-text); }
+.koa-notices-viewport .koa-msg:hover { border-radius: var(--r-chip); background: color-mix(in srgb, var(--ko-fg) var(--marked), var(--ko-bg)); }

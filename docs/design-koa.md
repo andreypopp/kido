@@ -2898,6 +2898,11 @@ the newest counted assistant message of the feed that the command's
 topic shows: in a root, the topic's newest post. The result
 is a page-local notice, not a transcript entry.
 
+**`/messages`** opens the notices list ("The chips line") in each view
+with a composer, also in the Inbox. It needs no topic and makes none,
+and with no notices the list says "No notices". It is the only way to
+the list when all notices are read (user decision).
+
 **`/login` and `/logout`** (`koa/koa-login.ts`). pi's model runtime has
 the login flows and stores the credential in `auth.json`; koa only
 shows what a flow asks and tells. The runtime is one for the host, so
@@ -3178,8 +3183,8 @@ stops (user decision); the widget has their actions.
 
 **Escape**, the first match wins: the lightbox; a dialog, a picker,
 the session picker or the rename field, each with its own Escape;
-the steps popup, which closes before the composer sees the key
-("The chips line"); an open completion; the topics popup or the
+the notices list and then the steps popup, which close before the
+composer sees the key ("The chips line"); an open completion; the topics popup or the
 path popup, which close;
 the widget or row mode, which give the focus to the main composer;
 else composer mode, which leaves to row mode with the mark on that
@@ -3212,7 +3217,41 @@ Tab stop, and a click on it
 leaves the focus in the composer. The dock's model has the line
 (`Dock.chips`) only in a topic view and a subagent's view, so one
 rule says where it is: the Inbox (its composer is at the top) and a
-job's view have no line, and so no edge and no Latest.
+job's view have no line, and so no edge and no Latest. The notices
+chip is right of Latest. In the Inbox its host node moves to `#floor`
+at the pane's lower edge, so the chip is in the same place there.
+
+**The notices chip** has a circle in the colour of the highest unread
+level and the count of unread notices of the view on show ("Session
+notices"). It goes when all are read, and `/messages` then opens the
+list. A job's view and the session picker have none. The look is in
+"Session notices: a chip and a list" in `app/design/koa2/NOTES.md`,
+the logic in `koa/page/notice-state.ts` and the parts in
+`koa/page/notices.tsx`.
+
+A new notice is first a chip on a line of its own over the chips'
+line, out of flow, so nothing moves: for 5 s, and a warning or error
+for 10 s. The time stops while the page is hidden or the pointer is
+over these chips, and a notice that comes under the pointer waits, so
+no chip moves there. At most three show; a fourth takes away the
+oldest of the lowest level, so an info line does not hide an error.
+An equal notice keeps the time of the one that shows, so a loop
+cannot hold a chip for ever. The end of the time reads nothing.
+A chip fades in and out by its opacity, 160 ms, and takes no click
+while it goes. It goes at once when the list opens, when a newer one
+pushes it out and with Reduce Motion (designer's ruling).
+An unread warning or error also shows when the page connects after
+it, and that of the root again at the return from a child. The page
+remembers what it showed by time, source and text, because a load
+gives new ids.
+
+The list is a popup over the chip, newest at the bottom, eight rows
+high at most. A click on a row opens its whole text. It closes as
+the steps popup does, and it takes no focus; its rows are no stops of
+the keyboard. The page tells the host that notices are read only
+while the list is open and the pane is attended. The chip stays while
+the list is open, also with no count, so a second click finds it and
+Latest does not move.
 
 The working chip's source is the state that runs now: the turn
 (`state.turn`, with its start time and the feed length at its

@@ -2599,6 +2599,14 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
     case "sessions/sessions-loading":
     case "sessions/sessions-400":
       return undefined;
+    case "notices/fresh":
+    case "notices/list":
+    case "notices/chip-warning":
+    case "notices/chip-neutral":
+    case "notices/list-open":
+    case "notices/inbox-chip":
+    case "notices/child-chip":
+      return undefined;
     case "transcript/user-well":
       return { selector: "#items > .user[data-seq=\"0\"]", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "transcript/lines":
@@ -2727,14 +2735,15 @@ async function prepareCapture(name: string, scenario: Scenario, measured: boolea
         equal(viewportHeight, viewport().height, `The page fills the native webview at capture ${name}`)
         const viewportWidth = await webviewJS(web, "innerWidth")
         equal(viewportWidth, viewport().width, `The page fills the native webview width at capture ${name}`)
-        const initialScroll = top || aboveBottom ? "0" : scenario == "latest" ? "scroll.scrollTop" : "scroll.scrollHeight"
+        const scrolledUp = scenario == "latest" || name.endsWith("fresh") // for Latest
+        const initialScroll = top || aboveBottom ? "0" : scrolledUp ? "scroll.scrollTop" : "scroll.scrollHeight"
         const stopFollowing = top || aboveBottom
         await webviewJS(web, `(()=>{if(!document.querySelector('.lightbox')&&!document.querySelector('.koa-question')&&!document.querySelector('#exited:not([hidden])')&&document.querySelector('#picker').hidden)window.composer.focus();const scroll=document.querySelector('#scroll');if(${stopFollowing}){window.koaFollowEnabled=false;scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}));}scroll.scrollTop=${initialScroll};if(${ordered})document.querySelectorAll('.assistant')[1].scrollIntoView({block:'start'});return true})()`)
         await webviewUntil(web, "(()=>{const dock=document.querySelector('#dock'),height=dock.getBoundingClientRect().height;return height>0&&Number.parseFloat(getComputedStyle(document.body).getPropertyValue('--dock-h'))===(dock.parentElement.id==='transcript'?0:height)})()")
         const latestAtTop = top || scenario == "latest" && name.endsWith("new")
-        const scrollPosition = latestAtTop ? "0" : scenario == "latest" ? "scroll.scrollTop" : aboveBottom ? "0" : "scroll.scrollHeight"
+        const scrollPosition = latestAtTop ? "0" : scrolledUp ? "scroll.scrollTop" : aboveBottom ? "0" : "scroll.scrollHeight"
         const dispatchScroll = scenario == "latest" || aboveBottom ? "scroll.dispatchEvent(new Event('scroll'));" : ""
-        const scrollReady = latestAtTop ? "scroll.scrollTop===0" : scenario == "latest" ? "true" : aboveBottom ? "scroll.scrollTop===0&&scroll.scrollHeight>scroll.clientHeight" : "scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<1"
+        const scrollReady = latestAtTop ? "scroll.scrollTop===0" : scrolledUp ? "true" : aboveBottom ? "scroll.scrollTop===0&&scroll.scrollHeight>scroll.clientHeight" : "scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<1"
         if (scenario == "latest" && name.endsWith("reader")) {
             await webviewJS(web, "(()=>{const scroll=document.querySelector('#scroll'),dock=document.querySelector('#dock'),second=document.querySelector('[data-seq=\"13\"]'),third=document.querySelector('[data-seq=\"14\"]');if(!second||!third)throw Error('Missing latest arrivals');const edge=(second.getBoundingClientRect().top+third.getBoundingClientRect().top)/2;scroll.scrollTop+=edge-dock.getBoundingClientRect().top;scroll.dispatchEvent(new Event('scroll'));return true})()")
         }
@@ -2748,7 +2757,7 @@ async function prepareCapture(name: string, scenario: Scenario, measured: boolea
         const latestLabel = JSON.stringify(latestText)
         const contentReady = scenario == "latest" ? `document.querySelector('.koa-chip-latest')?.getAttribute('aria-label')===${latestLabel}` : scenario == "jobs" ? "document.querySelectorAll('#jobv .ln').length>0&&!document.querySelector('.koa-chip-latest')" : "true"
         await webviewUntil(web, `(()=>{const scroll=document.querySelector('#scroll');if(${ordered}){document.querySelectorAll('.assistant')[1].scrollIntoView({block:'start'});return true}scroll.scrollTop=${scrollPosition};${dispatchScroll}return ${scrollReady}})()&&${contentReady}`)
-        if (!top && scenario != "latest") {
+        if (!top && !scrolledUp) {
             const separated = await webviewJS(web, `(()=>{const dock=document.querySelector('#dock'),items=document.querySelector('#items');
                 if(dock.parentElement.id==='transcript')return dock.getBoundingClientRect().bottom<=items.getBoundingClientRect().top;
                 const last=items.lastElementChild;return !last||last.getBoundingClientRect().bottom<=dock.getBoundingClientRect().top})()`)
@@ -4331,6 +4340,119 @@ async function koaBangCompletion(web: Page, width: number, pairedWidths: boolean
             const stale = await webviewJS(web, "window.composer.text()==='!git checkout other'&&tabRequests===4")
             equal(stale, true)
     }
+async function driveNoticeList(web: Page, width: number, height: number, now: number, capture: (name: string) => Promise<void>) {
+  const push = pushFollow.bind(undefined, web);
+  const note = (id: number, text: string, level?: 'warning' | 'error', source = 'koa') => ({ id, at: now - (10 - id) * 180_000, source, text: { text, cut: 0 }, ...(level ? { level } : {}) });
+  const mcp = note(0, 'Reconnected to MCP server linear.');
+  const pi = note(1, 'koa does not load the extensions of this project for pi: guard, tool, user. If one is a guard, it does not guard koa. To use one in koa, write it as .koa/extensions/NAME.ts.', 'warning');
+  const models = note(2, 'models.json error: Unexpected token } in JSON at position 412', 'error');
+  const compacted = note(3, 'compacted · The user works on the spring-load of window rows in the sidebar', undefined, 'compaction');
+  const listed = (epoch: string, notices: object[], reset = true) => push(`push(${JSON.stringify({ type: 'notices', epoch, reset, read: 0, gone: [], notices })})`);
+  const state = (turn?: object) => push(`push({...window.koaFixtureState,turn:${turn ? JSON.stringify(turn) : 'undefined'}})`);
+  const items = Array.from({ length: 12 }, (_, turn) => 2 * turn).flatMap(seq => [
+    { seq, revision: 0, at: now - 70000 + seq, kind: 'user', final: true, text: 'Does the release build still pass with it?', images: [], attachments: [] },
+    { seq: seq + 1, revision: 0, at: now - 65000 + seq, kind: 'assistant', final: true, stop: 'stop', error: '', blocks: [{ type: 'text', text: 'The floating sidebar used the same timer, so the fix covers it. I added one case to the test: a drag that enters the floating card from the terminal and rests on a window row.' }] },
+  ]);
+  const chip = web.locator('.koa-chip-notices');
+  // No capture shows a hover.
+  const shot = async (name: string) => { await web.mouse.move(width - 1, height - 1); await capture(name); };
+  const attribute = (selector: string, name: string) => webviewJS<string | null>(web, `document.querySelector(${JSON.stringify(selector)})?.getAttribute(${JSON.stringify(name)})??null`);
+  const boxes = () => webviewJS<number[]>(web, "(()=>{const rows=[...document.querySelectorAll('#items>.row')].filter(row=>row.id!=='tail-slot'&&row.getBoundingClientRect().height>0);return [document.querySelector('.koa-dock > .ko-band'),rows.at(-1)].flatMap(node=>{const box=node.getBoundingClientRect();return [box.left,box.top,box.width,box.height]})})()");
+  const inside = () => webviewJS<boolean>(web, "[...document.querySelectorAll('.koa-chip-fresh,.koa-chip-notices,.koa-notices-list .ko-popup')].every(node=>{const box=node.getBoundingClientRect();return box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight})");
+  await webviewJS(web, "(()=>{window.koaFocused=false;for(const style of document.querySelectorAll('style'))if(style.textContent.startsWith('.koa-chip-latest{display:none'))style.remove();return true})()");
+  await push(`push({type:'reset',epoch:'notice-list',more:false,items:${JSON.stringify(items)}})`);
+  await state({ since: now - 62000, from: 0, topics: [fixtureTopic] });
+  await push('moveTo(0)');
+  await webviewUntil(web, "!!document.querySelector('.koa-chip-latest')&&!!document.querySelector('.koa-chip-work')&&!document.querySelector('#presentation')");
+
+  const before = await boxes();
+  await listed('list', [mcp, pi, models], false);
+  await webviewUntil(web, "document.querySelectorAll('.koa-chip-fresh').length===3");
+  equal(await boxes(), before, 'Fresh chips do not move the composer or a row');
+  require(await inside(), 'The fresh chips are in the pane');
+  require((await attribute('.koa-level-error.koa-chip-fresh', 'aria-label'))?.startsWith('Error: ') === true, 'The fresh chip names its level');
+  require((await attribute('.koa-chip-notices', 'aria-label')) === '3 new notices, error', 'The small chip names its level');
+  require(await webviewJS(web, "(()=>{const chip=document.querySelector('.koa-fresh');chip.dataset.leaving='true';const out=getComputedStyle(chip.firstElementChild).pointerEvents==='none'&&getComputedStyle(chip).transitionDuration==='0.16s';delete chip.dataset.leaving;return out})()"), 'A chip that fades out takes no click');
+  await shot('fresh');
+  await resizeKoa(web, 448, height);
+  await webviewUntil(web, "document.querySelectorAll('.koa-chip-fresh').length===3");
+  require(await inside(), 'The narrow fresh chips are in the pane');
+  equal(await webviewJS(web, "(()=>{const text=document.querySelector('.koa-level-warning .koa-fresh-text');return text.scrollWidth>text.clientWidth})()"), true, 'A long fresh notice is cut');
+  await resizeKoa(web, width, height);
+
+  const all = [note(-6, 'This session was imported on 12/24/2026, 6:02:11 PM.'), note(-5, '@worker is stopped. It did not end its turn.', undefined, '@worker'),
+    note(-4, 'Sign-in failed: the server refused the code.', 'error'), note(-3, 'The observer did not finish.', 'warning', 'observational-memory-with-a-very-long-name'),
+    note(-2, 'compacted · The user works on the drag targets', undefined, 'compaction'), note(-1, 'Reconnected to MCP server docs.'), mcp, pi, models, compacted];
+  await state();
+  await push('moveTo(s.scrollHeight)');
+  await webviewUntil(web, "!document.querySelector('.koa-chip-latest')");
+  await listed('full', all);
+  await chip.click();
+  await webviewUntil(web, "document.querySelectorAll('.koa-msg').length===10&&!document.querySelector('.koa-chip-fresh')");
+  const rows = await webviewJS<{ popup: number; last: number; source: boolean; scrolls: boolean }>(web, "(()=>{const popup=document.querySelector('.koa-notices-list .ko-popup'),view=popup.querySelector('.koa-notices-viewport'),box=view.getBoundingClientRect(),last=view.querySelector('.koa-msg:last-child').getBoundingClientRect(),source=[...view.querySelectorAll('.koa-msg-source')].find(node=>node.textContent.startsWith('observational-memory'));return {popup:popup.getBoundingClientRect().height,last:last.bottom-box.bottom,source:source.scrollWidth>source.clientWidth&&getComputedStyle(source).textOverflow==='ellipsis',scrolls:view.scrollHeight>view.clientHeight}})()");
+  near(rows.popup, 186, .5, 'Eight rows of 22px plus padding and border');
+  near(rows.last, 0, 1, 'The newest notice is in view');
+  require(rows.source && rows.scrolls, 'A long source is cut and the list scrolls: ' + JSON.stringify(rows));
+  require(await inside(), 'The list is in the pane');
+  require(await webviewJS(web, "[...document.querySelectorAll('.koa-msg')].every(row=>row.getAttribute('role')==='button'&&row.getAttribute('aria-expanded')==='false'&&!row.hasAttribute('tabindex'))"), 'A row is a button that Tab does not reach');
+  require((await attribute('.koa-msg.koa-level-error', 'aria-label'))?.startsWith('Error: ') === true, 'A row names its level');
+  await resizeKoa(web, 448, height);
+  require(await webviewJS(web, "[...document.querySelectorAll('.koa-msg')].every(row=>row.querySelector('.koa-msg-text').getBoundingClientRect().width>=(row.clientWidth-parseFloat(getComputedStyle(row).paddingLeft)-parseFloat(getComputedStyle(row).paddingRight))/2-1)"), 'The text keeps half of its row');
+  await resizeKoa(web, width, height);
+  const read = (epoch: string) => push(`push(${JSON.stringify({ type: 'notices', epoch, reset: false, read: 4, gone: [], notices: [] })})`);
+  await read('full');
+  await webviewUntil(web, "document.querySelector('.koa-chip-notices').textContent===''");
+  await shot('list');
+  await resizeKoa(web, 448, height);
+  require(await inside(), 'The narrow list is in the pane');
+  await resizeKoa(web, width, height);
+  await web.locator('.koa-msg', { hasText: 'does not load the extensions' }).click();
+  await webviewUntil(web, "!!document.querySelector('.koa-msg[data-open]')");
+  await shot('list-open');
+  await resizeKoa(web, width, 240);
+  await webviewUntil(web, "(()=>{const box=document.querySelector('.koa-notices-list .ko-popup').getBoundingClientRect();return box.height<186&&box.top>=0&&box.bottom<=document.querySelector('.koa-dock').getBoundingClientRect().top})()");
+  await shot('short-list');
+  await resizeKoa(web, width, height);
+  await chip.click();
+  await webviewUntil(web, "!document.querySelector('.koa-notices-list')");
+
+  await listed('warning', [mcp, pi]);
+  await webviewUntil(web, "!!document.querySelector('.koa-chip-notices .ko-dot-waiting')&&!document.querySelector('.koa-chip-fresh')");
+  await shot('chip-warning');
+  await listed('neutral', [compacted]);
+  await webviewUntil(web, "!!document.querySelector('.koa-chip-notices')&&!document.querySelector('.koa-chip-notices .ko-dot-waiting')");
+  await shot('chip-neutral');
+  await web.keyboard.press('Meta+Shift+N');
+  await webviewUntil(web, "!!document.querySelector('#floor .koa-chip-notices')&&!!document.querySelector('#transcript > #dock')");
+  await shot('inbox-chip');
+  await chip.click();
+  await webviewUntil(web, "!!document.querySelector('#floor .koa-notices-list')");
+  require(await inside(), 'The list of the Inbox is in the pane');
+  await chip.click();
+  await webviewUntil(web, "!document.querySelector('.koa-notices-list')");
+  await web.keyboard.press('Control+Tab');
+  await webviewUntil(web, "!!document.querySelector('#dock .koa-chip-notices')");
+
+  await listed('held', [{ ...note(0, 'The list of files is long', 'warning'), text: { text: 'The list of files is long', cut: 120 } }], false);
+  await web.locator('.koa-chip-fresh').click();
+  await webviewUntil(web, "!!document.querySelector('.koa-msg[data-open]')");
+  require(await webviewJS(web, "document.querySelector('.koa-msg[data-open]').textContent.includes('120 bytes omitted')"), 'An open row says how much is cut');
+  await chip.click();
+  await webviewUntil(web, "!document.querySelector('.koa-notices-list')");
+  await listed('held', [note(1, 'The pointer rests here', 'warning')], false);
+  await web.locator('.koa-chip-fresh').last().hover();
+  await web.keyboard.press('Meta+Shift+N');
+  await webviewUntil(web, "!!document.querySelector('#floor .koa-chip-notices')");
+  await push(`push(${JSON.stringify({ type: 'notices', epoch: 'held', reset: false, read: 0, gone: [], notices: [note(2, 'A notice after the move', 'warning')] })})`);
+  await webviewJS(web, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))");
+  require(await webviewJS(web, "[...document.querySelectorAll('.koa-chip-fresh')].some(node=>node.textContent==='A notice after the move')"), 'A host that moves leaves no hold');
+  await web.keyboard.press('Control+Tab');
+  await webviewUntil(web, "!!document.querySelector('#dock .koa-chip-notices')");
+  await push(`const top=window.koaFixtureState,{topics,merged,...common}=top;push({...common,sessionId:'pending-child',view:{id:'pending-child',type:'subagent',path:[...top.view.path,{id:'pending-child',name:'worker',type:'agent'}]}});push({type:'reset',epoch:'child',more:false,items:${JSON.stringify(items)}})`);
+  await listed('child', [note(0, 'The child needs a sign-in.', 'warning')]);
+  await webviewUntil(web, "!!document.querySelector('#path .ko-path-crumb')&&!!document.querySelector('.koa-chip-notices .ko-dot-waiting')");
+  await shot('child-chip');
+}
 async function koaWebview(key: string, width: number, height: number, scenario: Scenario = "transcript", pairedWidths = false, phases: string[] = []) {
         const captures = fixture.captures
         const state = phases[0] ?? ""
@@ -4356,7 +4478,8 @@ async function koaWebview(key: string, width: number, height: number, scenario: 
         }
         const measurementClock = `window.koaPaintFrame=requestAnimationFrame.bind(window);const ClockDate=Date;window.Date=class extends ClockDate{constructor(...args){super(...(args.length?args:[${stamp + 12000}]))}static now(){return ${stamp + 12000}}};`
         let initialScript = measurementClock
-        if (scenario === 'notices') initialScript += fixtureStateSource;
+        // The fresh notice chips stay: the capture does not race their time.
+        if (scenario === 'notices') initialScript += fixtureStateSource + "(()=>{const timer=window.setTimeout;window.setTimeout=(fn,...args)=>fn.name==='noticeEnd'?0:timer(fn,...args)})();";
         
         if (measured) {
             initialScript = measurementClock + "window.koaPendingFrames=new Set();window.requestAnimationFrame=callback=>{const id=setTimeout(()=>{koaPendingFrames.delete(id);callback(performance.now())},0);koaPendingFrames.add(id);return id};window.cancelAnimationFrame=id=>{koaPendingFrames.delete(id);clearTimeout(id)};"
@@ -4453,7 +4576,7 @@ echo release
             const reveal = scenario === 'reveal';
             await webviewUntil(web, reveal ? `(koaStep(0),${idle})` : idle, 10, reveal ? 16 : 'raf')
         }
-        await webviewJS(web, `(()=>{const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[${stamp + 12000}]))}static now(){return ${stamp + 12000}}};const style=document.createElement('style');style.textContent='.caret,.dot.on,.cm-cursorLayer${scenario == "reveal" ? "" : ",.grow"}{animation:none!important}${scenario == "reveal" ? ".grow{animation-play-state:paused!important;animation-delay:-110ms!important}" : ""}.info .ko-run-mark{transition:none!important}#transcript{transform:none!important}';document.head.append(style);return true})()`)
+        await webviewJS(web, `(()=>{const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[${stamp + 12000}]))}static now(){return ${stamp + 12000}}};const style=document.createElement('style');style.textContent='.caret,.dot.on,.koa-fresh,.cm-cursorLayer${scenario == "reveal" ? "" : ",.grow"}{animation:none!important}${scenario == "reveal" ? ".grow{animation-play-state:paused!important;animation-delay:-110ms!important}" : ""}.info .ko-run-mark{transition:none!important}#transcript{transform:none!important}';document.head.append(style);return true})()`)
         if (scenario == "reveal") {
             await webviewJS(web, "(()=>{koaStep(0);return true})()")
             await webviewUntil(web, "document.querySelector('.ko-more')?.textContent==='Show 5 more lines'")
@@ -4580,6 +4703,7 @@ echo release
             await webviewUntil(web, "document.querySelectorAll('.user').length===3&&document.querySelectorAll('.assistant table').length===2");
             await assertMessageTime(web);
             equal(await webviewJS(web, "getComputedStyle(document.querySelectorAll('.assistant table')[1]).overflowX"), 'auto', 'A later assistant table scrolls within the text measure');
+            await driveNoticeList(web, width, height, stamp + 12000, capture)
             return
         }
         if (scenario == "latest") {
