@@ -269,3 +269,19 @@ for (const switching of ['new', 'switch'] as const) test(`a prompt with the old 
   await pollUntil(asked, 5000, 'the request of the new session');
   assert.equal((await app.untilRows(model => { const rows = visibleRows(model).filter(row => row.kind === 'user' && row.text === 'mulberry'); return rows.length ? rows : undefined; })).length, 1);
 });
+
+test('noticesRead reads the list for each page, and only that of its epoch', async t => {
+  const app = await realFixture(t, { replies: [], extensions: { 'probe.ts': "import { extension } from 'koa:extension';\nexport default extension(koa => { koa.ui.notify('look here', 'warning'); return {}; });\n" } });
+  await app.until(ofType('state', record => record.life.type === 'ready'));
+  const other = await app.subscribe('');
+  // The load of an open session starts the epoch of the list, and the page has it before the state 'ready'.
+  const whole = app.records().findLast(ofType('notices', record => record.reset));
+  assert.deepEqual(whole?.notices.map(({ source, level, text }) => [source, level, text.text]), [['probe', 'warning', 'look here']]);
+  const { epoch } = whole, before = whole.notices[0].id + 1;
+  assert.equal((await app.call('noticesRead', { epoch: 'another', before })).status, 200);
+  assert.equal((await app.call('noticesRead', { epoch, before: -1 })).status, 500);
+  const from = other.records().length;
+  assert.equal((await app.call('noticesRead', { epoch, before })).status, 200);
+  await other.until(ofType('notices', record => record.read === before), from);
+  assert.deepEqual(other.records().slice(from).filter(ofType('notices')).map(({ read }) => read), [before]);
+});

@@ -1,6 +1,6 @@
-import { attach, detach, prompt, drafts, draftsSave, complete, history, rows, runs, sessionsList, sessionsSwitch, sessionsNew, models, model, thinking, abort, dialog, editorPath, editorOpen, editorAck, seen, topicsName, topicsArchive, topicsMerge, topicsTurn, queueClear, queueRemove, agentStart, quit, leave, jobEarlier, jobStop, metrics } from './koa-api.ts';
+import { attach, detach, prompt, drafts, draftsSave, complete, history, rows, runs, sessionsList, sessionsSwitch, sessionsNew, models, model, thinking, abort, dialog, editorPath, editorOpen, editorAck, seen, noticesRead, topicsName, topicsArchive, topicsMerge, topicsTurn, queueClear, queueRemove, agentStart, quit, leave, jobEarlier, jobStop, metrics } from './koa-api.ts';
 
 import type { Api } from './koa-program.ts';
 
 
-export const calls = { attach, detach, prompt, drafts, draftsSave, complete, history, rows, runs, sessionsList, sessionsSwitch, sessionsNew, models, model, thinking, abort, dialog, editorPath, editorOpen, editorAck, seen, topicsName, topicsArchive, topicsMerge, topicsTurn, queueClear, queueRemove, agentStart, quit, leave, jobEarlier, jobStop, metrics } satisfies Api;
+export const calls = { attach, detach, prompt, drafts, draftsSave, complete, history, rows, runs, sessionsList, sessionsSwitch, sessionsNew, models, model, thinking, abort, dialog, editorPath, editorOpen, editorAck, seen, noticesRead, topicsName, topicsArchive, topicsMerge, topicsTurn, queueClear, queueRemove, agentStart, quit, leave, jobEarlier, jobStop, metrics } satisfies Api;

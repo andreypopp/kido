@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "page",
-    "version": "679775cce83362ddeda6d1894bef756bf27df85f0e1bd9698c398ed9dfe090cd"
+    "version": "d2abeac4eebb991afe2c88a2437ceae2b27a8313675ecef0ce34834a1285717c"
   },
   "paths": {
     "/@rpc/koa-api/attach": {
@@ -1523,6 +1523,67 @@
                     "required": [
                       "sessionId",
                       "topics"
+                    ]
+                  }
+                ],
+                "minItems": 1,
+                "items": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Empty"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/@rpc/koa-api/noticesRead": {
+      "post": {
+        "parameters": [
+          {
+            "name": "X-App-Build",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "view": {
+                        "type": "string"
+                      },
+                      "epoch": {
+                        "type": "string"
+                      },
+                      "before": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "epoch",
+                      "before"
                     ]
                   }
                 ],
@@ -4298,6 +4359,35 @@
           "seq"
         ]
       },
+      "Notice": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number"
+          },
+          "at": {
+            "type": "number"
+          },
+          "level": {
+            "enum": [
+              "warning",
+              "error"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "text": {
+            "$ref": "#/components/schemas/Text"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "source",
+          "text"
+        ]
+      },
       "NoticeData": {
         "type": "object",
         "properties": {
@@ -4403,6 +4493,43 @@
           "content"
         ]
       },
+      "NoticesRecord": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "notices"
+          },
+          "epoch": {
+            "type": "string"
+          },
+          "reset": {
+            "type": "boolean"
+          },
+          "read": {
+            "type": "number"
+          },
+          "notices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Notice"
+            }
+          },
+          "gone": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "required": [
+          "type",
+          "epoch",
+          "reset",
+          "read",
+          "notices",
+          "gone"
+        ]
+      },
       "Observation": {
         "oneOf": [
           {
@@ -4448,6 +4575,9 @@
                     "type": "number"
                   },
                   "apply:job-reset": {
+                    "type": "number"
+                  },
+                  "apply:notices": {
                     "type": "number"
                   },
                   "apply:patch": {
@@ -4541,6 +4671,9 @@
                     "type": "number"
                   },
                   "apply:job-reset": {
+                    "type": "number"
+                  },
+                  "apply:notices": {
                     "type": "number"
                   },
                   "apply:patch": {
@@ -4680,6 +4813,9 @@
       },
       "PageRecord": {
         "oneOf": [
+          {
+            "$ref": "#/components/schemas/NoticesRecord"
+          },
           {
             "type": "object",
             "properties": {
@@ -5527,6 +5663,7 @@
               "hello",
               "job-append",
               "job-reset",
+              "notices",
               "reload",
               "state",
               "unread",
@@ -7943,6 +8080,7 @@
               "apply:item",
               "apply:job-append",
               "apply:job-reset",
+              "apply:notices",
               "apply:patch",
               "apply:reload",
               "apply:reset",

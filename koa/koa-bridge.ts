@@ -129,7 +129,7 @@ export async function loadBridge(sdk: Pick<Sdk, 'pi' | 'loader' | 'modelRuntime'
       cwd: plan.cwd, hasUI: true, get model() { return plan.model(); },
       modelRegistry: part('ctx.modelRegistry', { getProvider: (id: string) => models.getProvider(id) }),
       sessionManager: part('ctx.sessionManager', { getSessionId: () => sessionId }),
-      ui: part('ctx.ui', { notify: (...said: Parameters<Dialogs['notify']>) => say(plan, ...said) }),
+      ui: part('ctx.ui', { notify: (message: string, type?: 'info' | 'warning' | 'error') => say(plan, message, type, BRIDGE) }),
     });
     const call = (run: Handler, event: Event): unknown => {
       const before = calling;

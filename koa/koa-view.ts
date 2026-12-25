@@ -7,6 +7,7 @@ import { copyJson } from '@earendil-works/chord/json';
 import { transcript } from "./koa-transcript.ts";
 import { appendBashOutput, attachmentsOf } from "./koa-item.ts";
 import { attachments } from "./koa-attach.ts";
+import { openNotices } from './koa-notices.ts';
 import type { Dialogs, Edit, IndexChange, Input, Session, SessionEvent, Store, StoredEntry, Usage } from './koa-contract.ts';
 import type { LoginDialogs } from './koa-login.ts';
 import { later } from "./koa-timer.ts";
@@ -150,8 +151,8 @@ export function createView(options: ViewOptions) {
     feed.state(kept ? { ...kept.state, life, dialogs: state.dialogs } : composed());
   };
   const notices: (() => void)[] = [];
-  const notify = (message: string, level: 'info' | 'warning' | 'error') => {
-    if (kept) notices.push(() => feed.notify(message, level)); else feed.notify(message, level);
+  const notify = (message: string, level: 'info' | 'warning' | 'error', source?: string) => {
+    if (kept) notices.push(() => feed.notice(message, level, source)); else feed.notice(message, level, source);
   };
   const status = (value: Root["value"] | "clear", message: string) => {
     if (value !== "clear") root = { value, message };
@@ -213,7 +214,10 @@ export function createView(options: ViewOptions) {
   const running = () => !stopping() && life.type === "ready";
   const finishCompaction = (result: Extract<CommandResult, { type: "compaction" }>["state"] | { type: 'done' }, willRetry = false) => {
     if (compactRequest) compactRequest.ended = true;
-    if (result.type !== 'done') feed.command({ type: "compaction", state: result }, compactRequest?.topic, compactRequest?.sendId);
+    if (result.type !== 'done') {
+      feed.command({ type: "compaction", state: result }, compactRequest?.topic, compactRequest?.sendId);
+      feed.listed(result.type === 'failed' ? `compaction · ${result.message}` : 'compaction cancelled', result.type === 'failed' ? 'error' : 'info', 'compaction');
+    }
     const ended = compaction; compaction = undefined;
     if (ended && !willRetry) status(agentTurn ? 'working' : result.type === "failed" ? "error" : ended.value, lastText);
     publish();
@@ -461,6 +465,12 @@ export function createView(options: ViewOptions) {
     if (!owner.ready) publish(true);
     await loading;
     if (superseded()) return;
+    // The event of an entry that a rebuilt index brought finds its row, and adds no notice.
+    if (owner.ready) {
+      const missed = await feed.storedNotices(feed.notices.through);
+      if (superseded()) return;
+      for (const notice of missed) feed.notices.add(notice);
+    }
     lastText = '';
     for await (const item of feed.newestMessages()) {
       if (superseded()) return;
@@ -491,7 +501,7 @@ export function createView(options: ViewOptions) {
     const repair = owner.store.repair(), count = repair?.left.length;
     if (!count || repair === owner.told) return;
     owner.told = repair;
-    feed.notify(`${count === 1 ? '1 entry' : `${count} entries`} of this session could not be read, so parts of it can be missing here. ${count === 1 ? 'It is' : 'They are'} still in the session's file: ${owner.store.facts().file}`, 'warning');
+    feed.notice(`${count === 1 ? '1 entry' : `${count} entries`} of this session could not be read, so parts of it can be missing here. ${count === 1 ? 'It is' : 'They are'} still in the session's file: ${owner.store.facts().file}`, 'warning');
   };
   const reload = (owner: Shown): Promise<void> => owner.loading = inTurn(owner, load);
   // A rebuilt index starts another load.
@@ -504,6 +514,7 @@ export function createView(options: ViewOptions) {
     const opening = bound && !bound.ready;
     stopEvents(); bound = undefined;
     cancelTopicModels(); cancelDialogs(); sessionStop.abort(); sessionStop = new AbortController();
+    if (compactRequest) compactRequest.ended = true;
     options.cancelEditor(); attached.reset();
     if (life.type === 'reloading' || options.closed()) { status("idle", ""); return; }
     if (opening || life.type === 'switching') kept ??= { state: composed(), old: !opening };
@@ -528,6 +539,12 @@ export function createView(options: ViewOptions) {
     return owner;
   };
   const show = (store: Store): Promise<void> => loaded(open(store));
+  // Only an open session has the document of its notices.
+  const loadNotices = async (owner: Bound) => {
+    const { stored, save } = await openNotices(owner.session), entries = await feed.storedNotices(stored?.through ?? 0);
+    // A store that failed refuses each later save.
+    if (current(owner)) feed.notices.load(stored, entries, value => { if (current(owner) && life.type !== 'failed') follow(owner, save(value)); });
+  };
   const attach = async (session: Session): Promise<void> => {
     const { store } = session, owner: Bound = Object.assign(bound?.store === store && !bound.session ? bound : open(store), { session });
     owner.continues = session.running;
@@ -535,6 +552,8 @@ export function createView(options: ViewOptions) {
     readModel(session); nameAgent(store.facts().name); setQueue(owner, session.queued);
     if (!owner.held) { owner.held = []; owner.loading = inTurn(owner, () => settle(owner)); }
     await loaded(owner);
+    if (!current(owner)) return;
+    await loadNotices(owner);
     if (!current(owner)) return;
     if (session.working) startTurn(owner);
     owner.ready = true; setLife({ type: "ready" });
@@ -563,7 +582,7 @@ export function createView(options: ViewOptions) {
     input: (title, placeholder, opts) => dialog(scope, (id, timing) => ({ id, title, method: "input", placeholder, ...timing }), opts, text),
     confirm: (title, message, opts) => dialog(scope, (id, timing) => ({ id, title, method: "confirm", message, ...timing }), opts, answer => answer.type === "confirmed" && answer.confirmed),
     editor: (title, prefill) => dialog(scope, id => ({ id, title, method: "editor", prefill }), undefined, text),
-    notify: (message, type) => notify(message, type ?? "info"),
+    notify: (message, type, source) => notify(message, type ?? "info", source),
     setStatus: (key, value) => { if (scope.aborted) return; if (!value) delete state.statuses[key]; else state.statuses[key] = value; publish(); },
     setEditorText: value => { if (scope.aborted) return; state.editor = { id: randomUUID(), text: value }; publish(); },
   });

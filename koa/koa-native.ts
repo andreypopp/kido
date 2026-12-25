@@ -4,8 +4,8 @@ import { pathToFileURL } from 'node:url';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { RegistrySnapshot } from '@earendil-works/pi-durable';
 import { createExtension, createNames, isExtension, type Agent, type Loaded } from './extension/host.ts';
-import type { KoaExtension } from './extension/index.ts';
-import type { NativeSource, Plugins, Problem } from './koa-contract.ts';
+import type { KoaExtension, Ui } from './extension/index.ts';
+import type { Dialogs, NativeSource, Plugins, Problem } from './koa-contract.ts';
 import { koaRoot, type Sdk } from './koa-sdk.ts';
 import { OtherKind, type Place } from './koa-sources.ts';
 import { errorText } from './text.ts';
@@ -65,16 +65,22 @@ export function withParent(own: Pick<Plugins, 'native' | 'problems'>, parent: Gu
 
 type Made = Loaded & Pick<NativeSource, 'from'>;
 
+// The name of an extension, without where it comes from, is the source of its notices.
+const from = <T extends Ui>(ui: T, name: string): T => {
+  const notify: Dialogs['notify'] = ui.notify.bind(ui), source = name.replace(/^(?:(?:project|file|package|parent):)+/, '');
+  return { ...ui, notify: (message, type) => notify(message, type, source) };
+};
+
 // Calls create() of each extension for one agent.
 export async function createNative(sources: readonly NativeSource[], agent: Agent, { registry, commands }: { registry: RegistrySnapshot; commands: readonly string[] }): Promise<Made[]> {
   const take = createNames(registry, commands), made: Made[] = [];
-  const make = async ({ name, extension, from, instead }: NativeSource): Promise<void> => {
+  const make = async ({ name, extension, from: place, instead }: NativeSource): Promise<void> => {
     try {
-      const loaded = await createExtension(name, extension, agent);
+      const loaded = await createExtension(name, extension, { ...agent, ui: from(agent.ui, name) });
       try { take(loaded); } catch (error) { void closeNative([loaded], agent); throw error; }
-      made.push({ ...loaded, from });
+      made.push({ ...loaded, commands: loaded.commands.map(command => ({ ...command, run: (args: string, ui: Ui) => command.run(args, from(ui, name)) })), from: place });
     } catch (error) {
-      agent.ui.notify(refusal(name, error), from === 'project' ? 'error' : 'warning');
+      from(agent.ui, name).notify(refusal(name, error), place === 'project' ? 'error' : 'warning');
       if (instead) await make(instead);
     }
   };
@@ -83,5 +89,5 @@ export async function createNative(sources: readonly NativeSource[], agent: Agen
 }
 
 export async function closeNative(loaded: readonly Loaded[], { ui }: Pick<Agent, 'ui'>): Promise<void> {
-  await Promise.all(loaded.map(one => one.close().catch(error => { ui.notify(`${one.extension.name}: close: ${errorText(error)}`, 'warning'); })));
+  await Promise.all(loaded.map(one => one.close().catch(error => { from(ui, one.extension.name).notify(`${one.extension.name}: close: ${errorText(error)}`, 'warning'); })));
 }

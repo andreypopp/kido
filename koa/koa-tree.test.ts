@@ -13,6 +13,9 @@ import { call, children, entriesOf, eventually, open, prompt, settled, shownRepo
 import { contentText, isRecord } from './text.ts';
 import { scheduler } from 'node:timers/promises';
 import { sessionRows, type Agent, type Tree } from './koa-agents.ts';
+import { NoticesDoc } from './koa-notices.ts';
+import { loadPlugins } from './koa-plugins.ts';
+import { compactionDraft } from './koa-transcript-fixture.ts';
 
 const reportsIn = async (agent: Agent): Promise<number> => (await entriesOf(agent)).filter(entry => JSON.stringify(entry).includes('"form":"report"')).length;
 const tasksIn = async (agent: Agent): Promise<number> => (await entriesOf(agent)).filter(entry => entry.type === 'message' && entry.message.role === 'user' && JSON.stringify(entry.message.content).includes('do the work')).length;
@@ -332,4 +335,68 @@ test('a prompt that waited at a quit has the notice in its first request, and a 
   await eventually(() => asked.length > before, 'the waiting prompt');
   assert.match(asked[before] ?? '', /waiting question/);
   assert.match(asked[before] ?? '', /job server: tail/);
+});
+
+const listed = (agent: Agent) => {
+  const { read, notices } = agent.view.feed.notices.record();
+  return { read, notices: notices.map(({ source, level, text }) => [source, level, text.text]) };
+};
+const listedTexts = (agent: Agent) => listed(agent).notices.map(([, , text]) => text);
+
+test('the notice of an extension is in the list of its view, under its name', async t => {
+  const f = await treeFixture(t, { answer: spawning(() => new Promise<string>(() => {})) }), faux = f.kit.loadPlugins, file = join(f.dirs.config, 'extensions/probe.ts');
+  f.kit.loadPlugins = async plan => ({ ...await loadPlugins(plan), models: (await faux(plan)).models });
+  await mkdir(join(f.dirs.config, 'extensions'));
+  await writeFile(file, "import { extension } from 'koa:extension';\nexport default extension(koa => { koa.ui.notify('made for ' + koa.id, 'warning'); return {}; });\n");
+  const { tree } = await f.start();
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => children(tree).some(kid => open(kid).working), 'the subagent');
+  const kid = child(tree);
+  for (const agent of [tree.root, kid]) assert.deepEqual(listed(agent).notices.filter(([source]) => source?.endsWith('probe')), [['probe', 'warning', `made for ${agent.id}`]]);
+});
+
+test('an unread notice is unread in a new process, a read one is read, and a fork has no unread one', async t => {
+  const { start } = await treeFixture(t, { answer: () => 'done' }), { tree } = await start(), root = tree.root, { file } = root;
+  assert.ok(file);
+  // Only a session with a message is continued.
+  const idle = settled(open(root));
+  await open(root).submit(prompt('go'));
+  await idle;
+  root.view.hooks.notify('Seen', 'error');
+  root.view.feed.notices.read(root.view.feed.notices.record().epoch, 1);
+  root.view.hooks.notify('Not seen', 'error');
+  await tree.close('reload');
+  const next = await start(undefined, { KOA_RELOAD: '1' });
+  next.tree.root.view.hooks.notify('Not seen', 'error');
+  assert.deepEqual(listed(next.tree.root), { read: 1, notices: [['koa', 'error', 'Seen'], ['koa', 'error', 'Not seen']] });
+  const session = open(next.tree.root), conversation = await conversationOf(session);
+  await conversation.commit(async tx => { await tx.appendEntry(conversation.id, compactionDraft('Before the fork', 5)); }, BACKGROUND_CONTEXT);
+  await next.tree.close('quit');
+  const fork = await start({ type: 'fork', file });
+  assert.deepEqual(listed(fork.tree.root), { read: 1, notices: [['compaction', undefined, 'compacted · Before the fork']] });
+});
+
+test('/new and /resume show and store no notice of the old session', async t => {
+  const { start } = await treeFixture(t, { answer: () => 'done' }), { tree } = await start(), { file } = tree.root;
+  assert.ok(file);
+  tree.root.view.hooks.notify('Of the old one', 'error');
+  await tree.newSession();
+  assert.deepEqual(listedTexts(tree.root), ['new session']);
+  const session = open(tree.root), stored = await session.harness.snapshot(NoticesDoc, (await conversationOf(session)).id, BACKGROUND_CONTEXT);
+  assert.deepEqual(stored?.notices.map(({ text }) => text.text), ['new session']);
+  await tree.switchSession(file);
+  const [old, resumed, ...more] = listedTexts(tree.root);
+  assert.deepEqual([old, more], ['Of the old one', []]);
+  assert.match(String(resumed), /^session: /);
+});
+
+test('a subagent that starts again has each notice once', async t => {
+  const { start } = await treeFixture(t, { answer: spawning(() => new Promise<string>(() => {})) }), { tree } = await start();
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => children(tree).some(kid => open(kid).working), 'the subagent');
+  const kid = child(tree);
+  kid.view.hooks.notify('Of the kid', 'warning');
+  await tree.retry(kid);
+  assert.deepEqual(listedTexts(kid).filter(text => text === 'Of the kid'), ['Of the kid']);
+  assert.deepEqual(listedTexts(tree.root).filter(text => text === 'Of the kid'), []);
 });

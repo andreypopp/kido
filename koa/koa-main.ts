@@ -549,7 +549,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         if (problems.length) { tell([`/${kind}: the new koa cannot start`, ...problems.map(({ path, message }) => `${path}: ${message}`)].join('\n'), 'error'); return; }
         logins.end();
         const open = current.cut ? [] : tree.dialogs();
-        if (open.length) tell(`the reload waits for a dialog or an editor of ${open.join(', ')} · /reload cancels it, /restart does it now`, 'info');
+        if (open.length) tell(`the reload waits for a dialog or an editor of ${open.join(', ')} · /reload cancels it, /restart does it now`, 'warning');
         begins();
         const move = generations.move(tree, id, { waitMs: current.cut ? 0 : DRAIN_MS, signal });
         current.move = move;
@@ -589,7 +589,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
           started = true; tree.openInbox(); publishRoot(); loaded.kit.library.refreshModels();
           if (reloaded !== undefined) v.feed.notify((reloaded === 'restart' ? 'restarted' : 'reloaded') + (continued.length ? ` · ${continued.length} ${continued.length === 1 ? 'agent continues' : 'agents continue'}` : ''), 'info', parseTopicId(surfaceQuery?.get('topic')));
         }
-        for (const { text, level } of notices) v.feed.notify(text, level);
+        for (const { text, level } of notices) v.feed.notice(text, level);
       } catch (error) { if (!stopping()) v.fail(error); }
       finally { pendingLibrary = undefined; }
     };
@@ -804,6 +804,11 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         await view.acceptSeen(times);
         return {};
       },
+      async noticesRead({ agent }, { epoch, before }) {
+        if (!Number.isSafeInteger(before) || before < 0) throw new Error('A non-negative notice id is required');
+        agent.view.feed.notices.read(epoch, before);
+        return {};
+      },
       async jobEarlier(req, value, signal) {
         const reader = req.type !== 'job' || req.job.id !== value.id ? undefined : feeds.get(value.id)?.feed;
         if (!reader) throw new Error('that job is not open');
@@ -915,6 +920,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
             const answer = Promise.withResolvers<CommandAction>(), begins = () => { answered = true; answer.resolve({ type: 'none' }); };
             let answered = false;
             background(moveTree(action.type, (text, level) => {
+              // notify() lists what has no topic.
+              if (!answered || topic) v.feed.listed(text, level);
               if (answered) v.feed.notify(text, level, topic, prompt.sendId); else { answered = true; answer.resolve({ type: 'warning', text }); }
             }, begins).finally(begins));
             void setTimeout(MOVE_ANSWER_MS, undefined, { ref: false }).then(begins);
@@ -995,7 +1002,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
             facts,
             dirs: active().dirs, cwd: () => agent.view.state.cwd, session: () => agent.view.state.sessionId, name: () => agent.view.state.name,
             replace: text => { agent.view.state.editor = { id: randomUUID(), text: storedText(text), opener }; agent.view.publish(); },
-            notify: (text, level) => agent.view.feed.notify(text, level),
+            notify: (text, level) => agent.view.feed.notice(text, level),
             changed: () => { if (edit?.editor === editor && !editor.busy()) edit = undefined; agent.view.publish(); },
           });
           edit = { agent, opener, editor };

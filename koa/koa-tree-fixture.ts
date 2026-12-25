@@ -55,8 +55,9 @@ function treeView(name: string, cwd: string, dir: string, said: string[], errors
     compose: own => ({ ...own, jobs: [], agents: [], pathEditor: false, topics: [], merged: [], children: [], view: { type: 'root', id: '', path: [] } }),
     status() {}, title() {}, closed: () => false, abortCommand() {}, cancelEditor() {}, shutdown() {}, changed() {},
   });
-  const { notify } = view.feed;
-  view.feed.notify = (message, level, ...rest) => { said.push(message); if (level === 'error') errors.push(`${name}: ${message}`); return notify(message, level, ...rest); };
+  const { notify, notice } = view.feed, say = (message: string, level: string) => { said.push(message); if (level === 'error') errors.push(`${name}: ${message}`); };
+  view.feed.notify = (message, level, ...rest) => { say(message, level); return notify(message, level, ...rest); };
+  view.feed.notice = (message, level, ...rest) => { say(message, level); return notice(message, level, ...rest); };
   return view;
 }
 

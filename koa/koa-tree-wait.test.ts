@@ -480,8 +480,8 @@ test('a notice of the extensions is information in the root, once for each sessi
   await open(tree.root).submit(prompt('go'));
   await eventually(() => children(tree).some(kid => !open(kid).working && kid.view.feed.items().some(({ kind }) => kind === 'assistant')), 'the answer of the subagent');
   assert.equal(said.includes('a line'), false);
-  const shown: unknown[] = [], { feed } = tree.root.view, { notify } = feed;
-  feed.notify = (message, level, ...rest) => { shown.push([message, level]); return notify(message, level, ...rest); };
+  const shown: unknown[] = [], { feed } = tree.root.view, { notice } = feed;
+  feed.notice = (message, level, ...rest) => { shown.push([message, level]); return notice(message, level, ...rest); };
   await tree.newSession();
   assert.deepEqual(shown, [['new session', 'info'], ['a line', 'info']]);
 });

@@ -34,6 +34,7 @@ export async function editorPath(request: Session & ({ type: 'text'; text: strin
 export async function editorOpen(request: Session & { text: string; opener: string }, signal: AbortSignal): Promise<{ pane: string }> { return run('editorOpen', { scope: 'agent', access: 'session' }, request, signal); }
 export async function editorAck(request: Session & { id: string }, signal: AbortSignal): Promise<Empty> { return run('editorAck', { scope: 'agent', access: 'session' }, request, signal); }
 export async function seen(request: { sessionId: string; topics: SeenTime[] }, signal: AbortSignal): Promise<Empty> { return run('seen', { scope: 'root' }, request, signal); }
+export async function noticesRead(request: Session & { epoch: string; before: number }, signal: AbortSignal): Promise<Empty> { return run('noticesRead', { scope: 'agent', access: 'any' }, request, signal); }
 export async function topicsName(request: Session & { topic: TopicId; name: string }, signal: AbortSignal): Promise<Empty> { return run('topicsName', { scope: 'agent', access: 'session' }, request, signal); }
 export async function topicsArchive(request: Session & { topic: TopicId; archived: boolean }, signal: AbortSignal): Promise<Empty> { return run('topicsArchive', { scope: 'agent', access: 'session' }, request, signal); }
 export async function topicsMerge(request: Session & { from: TopicId; into: TopicId }, signal: AbortSignal): Promise<Empty> { return run('topicsMerge', { scope: 'agent', access: 'session' }, request, signal); }

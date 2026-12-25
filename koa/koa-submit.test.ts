@@ -80,6 +80,6 @@ test('a refused prompt leaves no listener', async () => {
 
 test('a topic that cannot be dropped gives a warning, and the other topics go', async () => {
   const calls: string[] = [], topics = ['aaaaaaaa', 'bbbbbbbb'].map(id => ({ topic: parseTopicId(id) }));
-  await dropTopics({ dropEmptyTopic: async id => { calls.push(id); if (id === 'aaaaaaaa') throw Error('closed'); }, feed: { notify: text => { calls.push(text); } } }, [...topics, {}]);
+  await dropTopics({ dropEmptyTopic: async id => { calls.push(id); if (id === 'aaaaaaaa') throw Error('closed'); }, feed: { notice: text => { calls.push(text); } } }, [...topics, {}]);
   assert.deepEqual(calls, ['aaaaaaaa', 'An empty topic stays in the list: closed', 'bbbbbbbb']);
 });

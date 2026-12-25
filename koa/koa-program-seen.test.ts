@@ -41,7 +41,7 @@ test('root streams share read times across reports and a new load', async t => {
   });
   const peer = await app.subscribe(lastOf(app.records(), 'state').view.id);
   await peer.until(ofType('reset'));
-  assert.equal(peer.records().at(-2)?.type, 'unread');
+  assert.deepEqual(peer.records().slice(-3).map(record => record.type), ['unread', 'notices', 'reset']);
   assert.equal((await app.call('seen', { sessionId: 'stale', topics: [] })).status, 500);
   assert.equal((await app.call('seen', report(A, -1))).status, 500);
   const first = await post(app, 'first', A, 'one');

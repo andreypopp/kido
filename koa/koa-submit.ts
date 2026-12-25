@@ -43,6 +43,6 @@ export async function submitPrompt({ session, view, input, topic, draft, sent, t
 }
 
 // The prompts are out of the queue here, so a topic that stays must not keep them from the user.
-export async function dropTopics(view: { dropEmptyTopic(topic: TopicId): Promise<void>; feed: { notify(text: string, level: 'warning'): void } }, prompts: readonly { topic?: TopicId }[]) {
-  for (const { topic } of prompts) if (topic) await view.dropEmptyTopic(topic).catch(error => view.feed.notify(`An empty topic stays in the list: ${errorText(error)}`, 'warning'));
+export async function dropTopics(view: { dropEmptyTopic(topic: TopicId): Promise<void>; feed: { notice(text: string, level: 'warning'): void } }, prompts: readonly { topic?: TopicId }[]) {
+  for (const { topic } of prompts) if (topic) await view.dropEmptyTopic(topic).catch(error => view.feed.notice(`An empty topic stays in the list: ${errorText(error)}`, 'warning'));
 }

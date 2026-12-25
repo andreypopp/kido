@@ -1,9 +1,11 @@
 import { resolveTopicRef, resolveTopic, watchTopics, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
 import { refuse } from './koa-program.ts';
 import { createStage } from './row-stage.ts';
+import { isKoaType } from './extension/entries.ts';
 import { parseTopicId, parseRootSelection, type AgentRef, type TopicId } from './records.ts';
 import { finalItemRef, liveSource, mergePostBuckets, openWork, runParts } from './runs.ts';
 import { bodyRange, extendWork, work } from './koa-run-feed.ts';
+import { createNotices, type NewNotice } from './koa-notices.ts';
 import { historyFacts, newHistory, type HistoryMetrics } from './koa-history.ts';
 import { applyResult, bodyEntries, capText, emptyItem, factOfItem, factOfRow, itemOf, messageBlocks, newAssistant, notRun, sameBlock, sameTiming, type AssistantMessage, type Fact, type ToolBlock, type ToolResult } from './koa-item.ts';
 import type { ItemRow, Store, StoredEntry } from './koa-contract.ts';
@@ -318,6 +320,12 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     tell(subscribers, json);
     tell(rowSubscribers, json);
   };
+  const list = createNotices(record => {
+    if (!subscribers.size && !rowSubscribers.size) return;
+    const json = JSON.stringify(record);
+    tell(subscribers, json);
+    tell(rowSubscribers, json);
+  });
   const flushRecord = (bytes: number, id: number): Extract<RowFeedRecord, { type: "flush" }> => ({ type: "flush", id, t: Date.now(), bytes });
   const span = (start: number, end: number) => Array.from({ length: Math.max(0, end - start) }, (_, index) => start + index);
   const window = (before: number) => {
@@ -618,7 +626,22 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     Object.assign(slot, { body, fact: factOfItem(body, undefined) });
     dirty.add(seq);
   };
+  // Of a stored item: a summary, and in a root a text of koa or of an extension that has no chat.
+  const storedNotice = (item: Item, entry: number): (NewNotice & { entry: number }) | undefined => {
+    if (item.kind === 'summary') return { at: item.at, source: item.source === 'compaction' ? 'compaction' : 'koa', text: capText(`${item.source === 'compaction' ? 'compacted' : 'branch'} · ${item.text}`), entry };
+    if (root && item.kind === 'notice' && !item.topic && item.customType !== 'koa.lost') return { at: item.at, source: isKoaType(item.customType) ? 'koa' : item.customType, text: capText(item.text), entry };
+  };
+  const storedNotices = (after: number) => whole(() => slots.flatMap(({ row }, seq) => row && row.entry > after && (row.kind === 'summary' || root && row.kind === 'notice' && !row.topic) ? [{ seq, entry: row.entry }] : [])
+    .slice(-100).flatMap(({ seq, entry }) => { const item = body(seq); return item && storedNotice(item, entry) || []; }));
   const entry = (entry: StoredEntry, live?: AgentMessage): Item[] => {
+    const items = entryItems(entry, live);
+    for (const item of items) {
+      const notice = storedNotice(item, Number(entry.id));
+      if (notice && notice.entry > list.through) list.add(notice);
+    }
+    return items;
+  };
+  const entryItems = (entry: StoredEntry, live?: AgentMessage): Item[] => {
     flush();
     if (entry.type === 'message' && entry.message.role === 'toolResult') {
       const { toolCallId, content, isError, details, timestamp } = entry.message, found = tools.get(toolCallId);
@@ -782,7 +805,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       : body.kind === 'assistant' && (body.post ? !fact.final && !stored.has(body.post.call) : body.lifecycle === 'streaming' || body.blocks.length > 0 && !added.has(body.at)));
     const notices = old.filter(({ fact }) => fact.kind === 'notify' || fact.kind === 'command' && fact.final).sort((a, b) => a.fact.at - b.fact.at);
     const begun = same ? [...posts].filter(([, { started }]) => started !== undefined) : [];
-    if (!same) { images.clear(); rmImage(imageDir); streaming = undefined; pendingTools.clear(); }
+    if (!same) { images.clear(); rmImage(imageDir); streaming = undefined; pendingTools.clear(); list.clear(); }
     epoch = mintId(); closeStage();
     if (bound) watchTopics(bound);
     bound = topics?.(); history = bound && newHistory(bound, historyMetrics);
@@ -843,13 +866,21 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const textTime = (index: number, edge: "started" | "ended", at: number): void => {
     if (streaming) { pendingTimes.push({ item: streaming, index, edge, at }); schedule(); }
   };
-  type Notice = { sendId?: string; at: number } & ({ kind: 'notify'; level: NotifyLevel; text: Text } | { kind: 'command'; result: CommandResult });
-  const append = (value: Notice, topic?: TopicId): void => {
+  type Line = { sendId?: string; at: number } & ({ kind: 'notify'; level: NotifyLevel; text: Text } | { kind: 'command'; result: CommandResult });
+  const append = (value: Line, topic?: TopicId): void => {
     flush();
     add({ seq: slots.length, revision: 0, final: !(value.kind === 'command' && value.result.type === 'compaction' && value.result.state.type === 'running'), ...(topic && { topic }), ...value }, topic);
     flush();
   };
-  const notify = (text: string, level: NotifyLevel, topic?: TopicId, sendId?: string): void => append({ kind: 'notify', at: Date.now(), ...(sendId ? { sendId } : {}), level, text: capText(text) }, topic);
+  const listed = (text: string, level: NotifyLevel, source = 'koa'): void => list.add({ at: Date.now(), ...(level !== 'info' && { level }), source, text: capText(text) });
+  const row = (text: string, level: NotifyLevel, topic?: TopicId, sendId?: string): void => append({ kind: 'notify', at: Date.now(), ...(sendId ? { sendId } : {}), level, text: capText(text) }, topic);
+  // An answer. A root has no chat for one with no topic.
+  const notify = (text: string, level: NotifyLevel, topic?: TopicId, sendId?: string): void => {
+    if (root && !topic) listed(text, level);
+    row(text, level, topic, sendId);
+  };
+  // What is of the session.
+  const notice = (text: string, level: NotifyLevel, source?: string): void => { listed(text, level, source); row(text, level); };
   const runningCompaction = () => {
     for (let seq = slots.length - 1; seq >= 0; seq--) {
       const item = slots[seq].body;
@@ -891,7 +922,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const openEvents = (subscriber: Subscriber, view: string): void => {
     flush();
     if (currentState) write(subscriber, JSON.stringify(currentState), 'live');
-    write(subscriber, unreadRecords(), 'live');
+    write(subscriber, [...unreadRecords(), JSON.stringify(list.record())], 'live');
     if (!subscriber.closed) follow(subscribers, subscriber, view);
   };
   let reader: (() => void) | undefined;
@@ -908,7 +939,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       if (currentState) write(subscriber, JSON.stringify(currentState), 'live');
       if (subscriber.closed) return;
       if (counters) counters[resumable ? 'cursors' : 'resets']++;
-      write(subscriber, [...unreadRecords(), JSON.stringify(resumable ? { type: 'resume', epoch: active.epoch, version: active.version } : active.reset())], 'reset');
+      write(subscriber, [...unreadRecords(), JSON.stringify(list.record()), JSON.stringify(resumable ? { type: 'resume', epoch: active.epoch, version: active.version } : active.reset())], 'reset');
       if (!subscriber.closed) follow(rowSubscribers, subscriber, view, closeStage);
       if (reader) whenWritten(subscriber, reader);
     });
@@ -1057,7 +1088,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   }
   return {
     load: loadSession, clear, change, entry, message, prepareMove, openTurn,
-    items: (): readonly Fact[] => slots.map(slot => slot.fact), newestMessages,
+    items: (): readonly Fact[] => slots.map(slot => slot.fact), newestMessages, notices: list, listed, notice, storedNotices,
     iterateRuns,
     turnTopicIds,
     turnTopics: () => whole((): { topic: TopicId; text: string }[] => {

@@ -188,7 +188,9 @@ export function pathArg(block: Block | undefined, args?: Record<string, unknown>
 
 export type JobCursor = { epoch: string; after: number };
 export type DialogAnswer = { type: 'cancelled' } | { type: 'confirmed'; confirmed: boolean } | { type: 'value'; value: string };
-export type PageRecord = { type: 'hello'; process: string; schema: string; metrics?: MetricsMode } | { type: "unread"; epoch: string; topics: { topic: TopicId; at: number; count: number; first: number; newest: number }[] } | ({ type: "state" } & State) | { type: "reload" } | { type: "job-reset"; view: string; epoch: string; start: number; end: number; data: string } | { type: "job-append"; view: string; epoch: string; start: number; data: string } | { type: "view_gone"; view: string; parent: string };
+export type Notice = { id: number; at: number; level?: 'warning' | 'error'; source: string; text: Text };
+export type NoticesRecord = { type: 'notices'; epoch: string; reset: boolean; read: number; notices: Notice[]; gone: number[] };
+export type PageRecord = NoticesRecord | { type: 'hello'; process: string; schema: string; metrics?: MetricsMode } | { type: "unread"; epoch: string; topics: { topic: TopicId; at: number; count: number; first: number; newest: number }[] } | ({ type: "state" } & State) | { type: "reload" } | { type: "job-reset"; view: string; epoch: string; start: number; end: number; data: string } | { type: "job-append"; view: string; epoch: string; start: number; data: string } | { type: "view_gone"; view: string; parent: string };
 export type ViewRequest = { view?: string };
 export type SeenTime = { topic: TopicId; at: number };
 export type Session = { sessionId: string | undefined } & ViewRequest;

@@ -1981,6 +1981,68 @@ failure. The page closes the feed and asks for a reload. Automatic
 reconnect would apply the same bad record over partly changed state.
 Transport loss has its explicit recovery path.
 
+#### Session notices
+
+A session notice is a message of the session and of no topic: a
+`notify` of an extension that no typed command caused, a warning or
+error of koa, a compaction summary, a compaction that failed or was
+cancelled, and in a root a stored text with no topic. Each view has
+its own list (`koa/koa-notices.ts`), and the root's list does not
+hold those of its subagents (user decision). A notice is no
+transcript item. The caller decides that a message is a notice,
+because it calls `notice` of the feed; no filter decides it later.
+The source of a notice is `koa`, `compaction` or the plain name of an
+extension.
+
+The ids count from 0 in the order of arrival, and a notice is unread
+when its id is not under `read`. The list holds 100 notices and
+256 KB of text, with no paging. What goes first is a read notice,
+then the lowest level, then the oldest, so an unread error goes only
+for other unread errors. A notice replaces an equal one (level,
+source and text) and is unread, so a problem that each start tells
+again is in the list once.
+
+**On the wire** the list is the record `notices`, on `rows` and on
+`events`, and not a part of `state`, which goes out whole at each
+change. A record with `reset` holds the whole list; it goes out after
+`unread` at each subscribe, also when the row feed resumes, and at
+each load and clear. Another record adds notices, names those that
+went, and tells `read`. Each load starts a new `epoch` with new ids.
+The call `noticesRead` has the epoch and the id after the newest
+notice that the client showed, so a notice that comes in the same
+moment stays unread, and a client that kept its document over a
+`/reload` cannot read notices that nobody saw. The read state belongs
+to the view, so a list that is opened in one client clears the chip
+of each other client.
+
+**The store** is the document `koa.notices` in the file of the agent,
+as `koa.drafts` is, and a fork starts with none. A notice and a read
+show at once, and their commit is deferred by at most 1 s: at most
+one write of the document in a second. The store writes what it holds
+when the session closes. A crash loses the notices of the last
+second. Entries in the transcript were refused, because they would
+grow the session for ever and need a new index version.
+
+Only an open session can read the document, so `attach` of
+`koa/koa-view.ts` loads it before the view is ready. The load joins
+the stored notices with those that came before it, such as a problem
+of an extension: first the read ones, then the unread ones, so a
+stored notice cannot make an early error read. The list is emptied
+with the transcript at a session change, so `/new` and `/resume`
+bring no notice of the old session into the next one. A session that
+does not open keeps its notices in memory.
+
+Summaries and stored texts are entries already. `through` in the
+document is the newest entry that the list has seen, and a load or a
+rebuild of the index adds each later one, so a crash between an entry
+and its document loses no summary. In a session with no document (an
+old session, a fork, an import) the newest 100 are read, so it starts
+with no chip.
+
+A save that fails ends the session as failed, as each other commit
+does ("The session"). It is never a notice, and a failed view saves
+no more.
+
 ### Runs, Markdown and rendering
 
 A run is page presentation, not a feed record. It groups consecutive

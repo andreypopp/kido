@@ -869,7 +869,7 @@ test('the state of a reload is the last record of a connected page, and a page t
   t.mock.restoreAll(); await s.load();
   assert.deepEqual([rows.drain(), events.drain()], [[], []], 'also no reset of a load');
   const later = await captureFeed<RowFeedRecord>({ open: s.view.openRows }, JSON.parse); t.after(later.close);
-  const reset = later.drain(); assert.deepEqual(reset.map(record => record.type), ['state', 'unread', 'reset']); assert.match(JSON.stringify(reset), /Question 7/);
+  const reset = later.drain(); assert.deepEqual(reset.map(record => record.type), ['state', 'unread', 'notices', 'reset']); assert.match(JSON.stringify(reset), /Question 7/);
   await s.add(user(9, A)); assert.deepEqual(later.drain(), []);
 });
 
@@ -1278,7 +1278,7 @@ test('identical image partials preserve the revision and changed bytes advance i
 
 test('a load sends one reset and then the state, and keeps the epoch format', async t => {
   const s = await session(t, { root: false }), feed = await s.feed(), first = feed.drain(), epochs = first.flatMap(record => record.type === 'reset' ? [record.epoch] : []);
-  assert.deepEqual(first.map(record => record.type), ['state', 'reset']);
+  assert.deepEqual(first.map(record => record.type), ['state', 'notices', 'reset']);
   await s.store.append(user(456, undefined, 'restored')); feed.drain(); await s.load(); s.state({ turn: { since: 1, from: 0 }, name: 'after' });
   const records = feed.drain().filter(record => record.type === 'reset' || record.type === 'state');
   assert.deepEqual(records.map(record => record.type), ['reset', 'state']);
@@ -1518,5 +1518,5 @@ test('a cursor from a released stage cannot resume the stage of another client',
   await s.add(user(1000)); await s.feed();
   assert.ok((await s.reset()).version > reset.version);
   const again = await captureFeed<RowFeedRecord, { epoch: string; version: number }>({ open: s.view.openRows }, JSON.parse, { epoch: reset.epoch, version: reset.version }); t.after(again.close);
-  assert.deepEqual(again.drain().map(record => record.type), ['state', 'reset']);
+  assert.deepEqual(again.drain().map(record => record.type), ['state', 'notices', 'reset']);
 });

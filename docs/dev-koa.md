@@ -29,6 +29,8 @@ Start at these owners rather than duplicating their contracts:
   own copy of `host.ts`, so no module there may hold state.
 - `koa/koa-skills.ts`, `koa/skills/`: the skills that koa gives its agents.
 
+- `koa/koa-notices.ts`: the list of a view's session notices and its
+  document in the session.
 - `koa/koa-agents.ts`, `koa/koa-view.ts`, `koa/koa-inbox.ts`: the tree of
   agents, the view of a session and the pane's messages.
 - `koa/koa-generation.ts`, `koa/koa-reload.ts`: the move to a new host

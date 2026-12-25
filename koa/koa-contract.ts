@@ -141,7 +141,7 @@ export type ResolveTrust = (plan: { dirs: Dirs; cwd: string; granted?: string; u
 // Extensions and models: koa/koa-plugins.ts
 export type Problem = { path: string; message: string; guards?: true; level?: 'error' };   // guards: of an extension of the project, which can be a guard, so a subagent inherits it. level: a warning without it
 export type Notice = { text: string; level: 'info' | 'warning' | 'error' };
-export type Dialogs = Pick<ExtensionUIContext, 'select' | 'input' | 'confirm' | 'editor' | 'notify' | 'setStatus' | 'setEditorText'>;
+export type Dialogs = Pick<ExtensionUIContext, 'select' | 'input' | 'confirm' | 'editor' | 'setStatus' | 'setEditorText'> & { notify(message: string, type?: 'info' | 'warning' | 'error', source?: string): void };   // source: the name of the extension
 export type Installed = {
   readonly extensions: readonly Extension[];
   onExtension(listener: (extension: Extension) => void): () => void;   // a changed extension: install it again, by its name

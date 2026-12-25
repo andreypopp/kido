@@ -1,3 +1,4 @@
+import type { Harness } from '@earendil-works/pi-durable';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { JsonValue } from '@earendil-works/chord/json';
@@ -15,11 +16,12 @@ export const compactionDraft = (summary: string, at: number): EntryDraft => ({ k
 export type StoreFixture = Store & {
   append(...drafts: EntryDraft[]): Promise<StoredEntry[]>;
   rebuilt(): void;
+  readonly harness: Harness;
   hold(): () => void;
   readonly asked: readonly number[];
 };
 export async function storeFixture(t: TestContext, ...drafts: EntryDraft[]): Promise<StoreFixture> {
-  const store = await open(join(directory(t), 'session.sqlite'), { id: 'session', cwd: '/work' }), { add, close } = await harness(store);
+  const store = await open(join(directory(t), 'session.sqlite'), { id: 'session', cwd: '/work' }), { host, add, close } = await harness(store);
   t.after(close);
   const listeners = new Set<(change: IndexChange) => void>(), asked: number[] = [];
   let gate = Promise.resolve();
@@ -27,7 +29,7 @@ export async function storeFixture(t: TestContext, ...drafts: EntryDraft[]): Pro
   store.follow(tell);
   if (drafts.length) await add(...drafts);
   return {
-    ...store, asked,
+    ...store, asked, harness: host,
     follow(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async entries(ids) { asked.push(...ids); await gate; return store.entries(ids); },
     append: async (...drafts) => store.entries(await add(...drafts)),

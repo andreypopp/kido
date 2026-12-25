@@ -167,6 +167,9 @@ for (const end of ['the answer', '/restart']) test(`a /reload that waits for a d
   const { status } = await (end === '/restart' ? app.call('prompt', { text: end, mode: 'prompt', attachments: [], sendId: randomUUID() }) : app.call('dialog', { id: dialog.id, type: 'value', value: 'a' }));
   assert.equal(status, 200);
   await app.until(ofType('rows', record => record.changes.some(({ rows }) => rows.some(row => row.kind === 'notice' && row.sendId === sendId && note(`/reload: ${programName} was not found on PATH`)(row.notice)))), from);
+  const listed = () => app.records().filter(ofType('notices')).flatMap(record => record.notices.map(({ level, text }) => [level, text.text.replace(/(?<=editor of ).*/s, '')]));
+  await app.until(ofType('notices', record => record.notices.some(({ text }) => text.text === `/reload: ${programName} was not found on PATH`)));
+  assert.deepEqual(listed().filter(([, text]) => /reload/.test(text ?? '')).slice(-2), [['warning', 'the reload waits for a dialog or an editor of '], ['error', `/reload: ${programName} was not found on PATH`]]);
   assert.equal(urls(app), 1);
 });
 for (const [second, effect] of [['/reload', 'cancels'], ['/restart', 'cuts'], ['the answer', 'continues']] as const) test(`${second} ${effect} a /reload that waits for a dialog`, async t => {

@@ -15,7 +15,7 @@ import { captureFeed } from './koa-feed-fixture.ts';
 import type { RowFeedRecord } from './koa-records.ts';
 import { resolveSelection } from './page/topics.ts';
 import { gate, prompt, sessionFixture, type FixtureReply } from './koa-session-fixture.ts';
-import { bashDraft, openStore } from './koa-store.ts';
+import { bashDraft, conversationOf, openStore } from './koa-store.ts';
 import { allTopics, loadTopics, messageTopic, seenAt, topicSnapshot, MESSAGE, TOPIC, type Small } from './koa-topics.ts';
 import { compactionDraft, piDraft, storeFixture } from './koa-transcript-fixture.ts';
 import { createView, type Own, type ViewOptions } from './koa-view.ts';
@@ -62,7 +62,7 @@ async function fakeSession(t: TestContext, ...drafts: EntryDraft[]) {
   };
   const live: { working: boolean; running: boolean; queued: Input[]; usage: Mock<Session['usage']> } = { working: false, running: false, queued: [], usage: t.mock.fn(async (): Promise<Usage> => ({ tokens: 1, window: 100, cost: 0, total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } })) };
   const session: Session = Object.assign(Object.create(null), {
-    store, thinking: 'off', levels: ['off'], usage: live.usage,
+    store, harness: store.harness, thinking: 'off', levels: ['off'], usage: live.usage,
     commit: (edits: Parameters<Session['commit']>[0]) => write(...edits.map(({ type, data }) => customDraft(type, data, Date.now()))),
     append: async (...[customType, data, text = '', display]: Parameters<Session['append']>) => (await write({ kind: 'koa.custom', data: { at: Date.now(), customType, display: display ?? true, details: data }, model: [{ role: 'user', content: text, timestamp: Date.now() }] }))[0],
     recordCommand: async ({ id: _, topic, sendId, ...message }: Parameters<Session['recordCommand']>[0]) => (await write(bashDraft(message, { topic, sendId })))[0],
@@ -1089,4 +1089,100 @@ test('a wait for the first page that ends does not end a later one', async t => 
   assert.equal(ended, false);
   (await open())();
   await second;
+});
+
+const listed = (view: View) => {
+  const { read, notices } = view.feed.notices.record();
+  return [read, notices.map(({ source, level, text }) => [source, level, text.text])];
+};
+
+test('an error before the session stays unread, and a summary of the session is read', async t => {
+  const fake = await fakeSession(t, compactionDraft('What came before', 1)), { view } = createTestView(t);
+  view.hooks.ui.notify('No trust', 'error');
+  await view.attach(fake.session);
+  assert.deepEqual(listed(view), [1, [['compaction', undefined, 'compacted · What came before'], ['koa', 'error', 'No trust']]]);
+});
+
+for (const root of [true, false]) test(`the list of ${root ? 'a root' : 'a subagent'} gets what is of the session and not what is of a chat`, async t => {
+  const fake = await fakeSession(t, made(A)), { view } = await attached(t, fake, root ? {} : { root: undefined });
+  const custom = (customType: string, content: string, more: { display?: boolean; details?: { topic: string } } = {}) => messageDraft({ customType, content, display: true, ...more }, 2);
+  view.hooks.ui.notify('From a hook', 'warning');
+  view.feed.notify('An answer in a topic', 'info', A);
+  view.feed.notify('An answer with no topic', 'info');
+  await fake.deliver(compactionDraft('Cut', 2), custom('branch_summary', 'Left branch'), custom('test.note', 'A note'), custom('koa.continued', 'Continues'),
+    custom('test.topic', 'Of a topic', { details: { topic: A } }), custom('test.hidden', 'Hidden', { display: false }));
+  assert.deepEqual(listed(view), [0, [['koa', 'warning', 'From a hook'], ...root ? [['koa', undefined, 'An answer with no topic']] : [],
+    ['compaction', undefined, 'compacted · Cut'], ['koa', undefined, 'branch · Left branch'],
+    ...root ? [['test.note', undefined, 'A note'], ['koa', undefined, 'Continues']] : []]]);
+});
+
+test('a compaction that failed or was cancelled is in the list', async t => {
+  const fake = await fakeSession(t), { view } = await attached(t, fake);
+  fake.emit({ type: 'compaction_start', reason: 'manual' }, { type: 'compaction_end', reason: 'manual', result: undefined, aborted: false, willRetry: false, errorMessage: 'Summarization failed' });
+  fake.emit({ type: 'compaction_start', reason: 'manual' }, cancelled);
+  assert.deepEqual(listed(view), [0, [['compaction', 'error', 'compaction · Summarization failed'], ['compaction', undefined, 'compaction cancelled']]]);
+});
+
+test('each subscribe gets the whole list after the unread posts, and a change reaches each feed', async t => {
+  const fake = await fakeSession(t, made(A), user('Input', 1, { topic: A })), { view } = await attached(t, fake);
+  view.hooks.ui.notify('One', 'info');
+  const first = await captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse); t.after(first.close);
+  const reset = first().find(record => record.type === 'reset'); assert.ok(reset);
+  const resumed = await captureFeed<RowFeedRecord, { epoch: string; version: number }>({ open: view.feed.openRows }, JSON.parse, { epoch: reset.epoch, version: reset.version }); t.after(resumed.close);
+  const events = await captureFeed<RowFeedRecord>({ open: view.feed.openEvents }, JSON.parse); t.after(events.close);
+  const opening = (records: RowFeedRecord[]) => records.map(record => record.type === 'notices' ? `notices ${record.reset} ${record.notices.length}` : record.type);
+  assert.deepEqual(opening(first()), ['state', 'unread', 'notices true 1', 'reset']);
+  assert.deepEqual(opening(resumed()), ['state', 'unread', 'notices true 1', 'resume']);
+  assert.deepEqual(opening(events()), ['state', 'unread', 'notices true 1']);
+  for (const records of [first, resumed, events]) records.drain();
+  view.hooks.ui.notify('Two', 'info');
+  for (const records of [first, resumed, events]) assert.deepEqual(opening(records.drain().filter(({ type }) => type === 'notices')), ['notices false 1']);
+});
+
+test('a summary that was stored without its list comes at the next load', async t => {
+  const first = await sessionFixture(t), { view } = createTestView(t);
+  await view.attach(first.session);
+  view.hooks.ui.notify('Makes the document', 'info');
+  view.detach();
+  const next = await first.reopen(), conversation = await conversationOf(next.session);
+  await conversation.commit(async tx => { await tx.appendEntry(conversation.id, compactionDraft('Lost', 5)); }, BACKGROUND_CONTEXT);
+  const again = createTestView(t);
+  await again.view.attach(next.session);
+  assert.deepEqual(listed(again.view), [0, [['compaction', undefined, 'compacted · Lost'], ['koa', undefined, 'Makes the document']]]);
+});
+
+test('a save of the list that fails ends the session, and is no notice', async t => {
+  const fake = await sessionFixture(t), { view } = createTestView(t);
+  await view.attach(fake.session);
+  fake.store.storage.commit = () => Promise.reject(Error('disk full'));
+  view.hooks.ui.notify('Before the failure', 'error');
+  await fake.until(event => event.type === 'failed');
+  assert.deepEqual([view.life.type, fake.notices], ['failed', []]);
+  assert.match(view.life.type === 'failed' ? view.life.message : '', /disk full/);
+  assert.deepEqual(listed(view), [0, [['koa', 'error', 'Before the failure']]]);
+  const later = t.mock.method(fake.session.harness, 'commit');
+  view.hooks.ui.notify('After the failure', 'error');
+  assert.equal(later.mock.callCount(), 0);
+});
+
+test('a compaction that fails after a switch is not in the list of the next session', async t => {
+  const one = await fakeSession(t), two = await fakeSession(t), { view } = await attached(t, one);
+  // As /compact of koa-main.ts keeps and ends it.
+  const request = { ended: false };
+  view.compactRequest = request;
+  one.emit({ type: 'compaction_start', reason: 'manual' });
+  view.life = { type: 'switching' }; view.detach();
+  await view.attach(two.session);
+  if (!request.ended) view.finishCompaction({ type: 'failed', message: 'the session is closed' });
+  assert.deepEqual(listed(view), [0, []]);
+});
+
+test('a summary that only a rebuild of the index brings is in the list, also after a later one', async t => {
+  const fake = await fakeSession(t, made(A)), { view } = await attached(t, fake);
+  const [lost] = await fake.store.append(compactionDraft('Lost', 1));
+  fake.store.rebuilt();
+  await drained(view);
+  fake.emit({ type: 'entry', entry: lost });
+  await fake.deliver(compactionDraft('Later', 2));
+  assert.deepEqual(listed(view), [0, [['compaction', undefined, 'compacted · Lost'], ['compaction', undefined, 'compacted · Later']]]);
 });
