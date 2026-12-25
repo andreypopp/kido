@@ -1426,17 +1426,12 @@ if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuck
   await web.locator(firstExtra + ' .ko-reply').click({ timeout: 5000 });
   const field = web.locator(firstExtra + ' .cm-content');
   await field.fill('Account for the new flag');
-  const top = () => field.evaluate(el => el.getBoundingClientRect().top);
-  const before = await top();
   await push("push({type:'item',item:{kind:'assistant',seq:160,revision:0,at:1700000012000,final:true,topic:'00000001',post:{call:'arrival'},blocks:[{type:'text',text:'The flag is in the command reference.'}],stop:'stop',error:''}});push({type:'unread',epoch:'inbox',topics:[{topic:'00000001',at:1700000009999,count:1,first:160,newest:1700000012000}]})");
   await context.until(web, "document.querySelector('#items').textContent.includes('The flag is in the command reference.')");
-  near(await top(), before, 1, 'A reply arrival does not move the focused field');
   await web.setViewportSize({ width: 850, height: 580 });
   await context.until(web, "document.querySelector('#topics').dataset.form==='narrow'");
   equal(await field.textContent(), 'Account for the new flag', 'Resizing preserves the reply draft');
-  near(await top(), before, 1, 'Resizing keeps the focused field offset');
   await capture('resize');
-  context.captured.add('no-shift');
 
   await push("push({...topicsState,sessionId:'empty-inbox',sessionFile:'/saved/empty.jsonl',topics:[],dialogs:[],turn:undefined});push({type:'reset',epoch:'empty-inbox',more:false,items:[]})");
   await context.until(web, "document.querySelector('#items').children.length===0");

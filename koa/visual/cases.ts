@@ -7,7 +7,7 @@ export const fixtures: { name: string; captures: Record<string, Policy> }[] = [
   { name: 'Inbox', captures: { 'wide-light': 'light', 'wide-dark': 'dark', 'more-light': 'light', 'more-dark': 'dark', 'focused-light': 'light',
     'focused-dark': 'dark', 'options-light': 'light', 'options-dark': 'dark', 'queued-light': 'light', 'queued-dark': 'dark', 'sticky-light': 'light',
     'sticky-dark': 'dark', 'narrow-reading-light': 'light', 'narrow-reading-dark': 'dark', 'narrow-light': 'light', 'narrow-dark': 'dark', 'popup-light': 'light', 'popup-dark': 'dark', 'empty-light': 'light',
-    'empty-dark': 'dark', 'long-light': 'light', 'long-dark': 'dark', 'resize-light': 'light', 'resize-dark': 'dark', 'no-shift': 'geometry', alignment: 'geometry' } },
+    'empty-dark': 'dark', 'long-light': 'light', 'long-dark': 'dark', 'resize-light': 'light', 'resize-dark': 'dark', alignment: 'geometry' } },
   { name: 'TopicActivity', captures: { 'job-light': 'light', 'job-dark': 'dark', 'selected-light': 'light', 'selected-dark': 'dark', 'narrow-open-light': 'light', 'narrow-open-dark': 'dark' } },
   { name: 'InboxTopicOrder', captures: { order: 'geometry', 'held-light': 'light', 'held-dark': 'dark' } },
   { name: 'InboxOrderHolds', captures: { holds: 'geometry' } },

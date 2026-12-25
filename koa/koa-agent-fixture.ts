@@ -1,7 +1,7 @@
 import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, existsSync, symlinkSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync, renameSync, existsSync, symlinkSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join, delimiter } from "node:path";
@@ -311,7 +311,17 @@ export function makeFixture(): Fixture {
       writeFileSync(join(binDir, "pi"), script, { mode: 0o755 });
     },
     setPanes(panes) {
-      writeFileSync(panesFile, JSON.stringify(panes));
+      // The fake ko rewrites the table under this lock; an unlocked write can be undone.
+      const lock = panesFile + ".lock", temp = panesFile + ".tmp", end = Date.now() + 5000;
+      for (;;) {
+        try { writeFileSync(lock, "", { flag: "wx" }); break; }
+        catch (error) { if (Date.now() > end) throw error; }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+      }
+      try {
+        writeFileSync(temp, JSON.stringify(panes));
+        renameSync(temp, panesFile);
+      } finally { rmSync(lock); }
     },
     setClientPanes(panes) {
       writeFileSync(file("client-panes.json"), JSON.stringify(panes));
