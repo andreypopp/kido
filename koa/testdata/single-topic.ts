@@ -22,7 +22,7 @@ export function singleTopicTypedFixture(initial: readonly PageRecord[] = []) {
   function item(value: WireItem): WireItem {
     if (scope.type !== 'single') return value;
     switch (value.kind) {
-      case 'user': case 'assistant': case 'bash': case 'notify': case 'command': return value.topic ? value : { ...value, topic: fixtureTopic };
+      case 'user': case 'assistant': case 'bash': case 'failure': case 'command': return value.topic ? value : { ...value, topic: fixtureTopic };
       default: return value;
     }
   }

@@ -1,5 +1,5 @@
 import type { ItemRow } from './koa-contract.ts';
-import type { Digest, FullItem, Summary, Work } from './koa-records.ts';
+import type { FullItem, Summary, Work } from './koa-records.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { combine, mergePostBuckets, runParts, summarize, terminalStop, visibleText, type Source } from './runs.ts';
 
@@ -25,7 +25,6 @@ export function assistantRange(item: Said): RangeFact | undefined {
 export function rowRange(row: ItemRow, root: boolean, posts: readonly ItemRow[]): RangeFact | undefined {
   const { start, end } = row;
   switch (row.kind) {
-    case 'summary': return { role: 'body' };
     case 'agent': case 'job': {
       const summary = { span: { start: row.at, end: row.at }, failed: row.failed, aborted: false };
       if (root && row.movable) return;
@@ -49,11 +48,7 @@ export function work(fact: Exclude<RangeFact, { role: 'body' }>, header: Header,
   const { posts, ...rest } = fact;
   return { ...range, ...rest, ...(posts.length && { posts: mergePostBuckets(posts, resolve) }) };
 }
-export function bodyRange(item: FullItem, id: number | undefined): Digest | Work | undefined {
-  if (item.kind === 'summary') {
-    const { text, ...header } = item, lf = text.indexOf('\n');
-    return { ...header, kind: 'digest', final: true, lead: lf < 0 ? text : text.slice(0, lf) };
-  }
+export function bodyRange(item: FullItem, id: number | undefined): Work | undefined {
   if (item.kind !== 'assistant' || id === undefined) return;
   const summary = (sources: readonly Source[]) => summarize(() => item, sources);
   const sources = runParts(item).flatMap(part => part.kind === 'step' ? [part.source] : []);

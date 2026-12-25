@@ -12,7 +12,7 @@ export function canonicalItem(item: WireItem, aliases: ReadonlyMap<TopicId, Topi
       if (!('posts' in item) || !item.posts?.some(post => aliases.has(post.topic))) return item;
       return { ...item, posts: mergePostBuckets(item.posts, topic => aliases.get(topic) ?? topic) };
     }
-    case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash': case 'notify': case 'command': {
+    case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash': case 'failure': case 'command': {
       const topic = item.topic && aliases.get(item.topic);
       const blocks = item.kind === 'assistant' && item.blocks.some(block => block.type === 'tool' && block.post?.type === 'topic' && aliases.has(block.post.topic)) ? item.blocks.map(block => { const topic = block.type === 'tool' && block.post?.type === 'topic' ? aliases.get(block.post.topic) : undefined; return topic ? { ...block, post: { type: 'topic' as const, topic } } : block; }) : undefined;
       return topic || blocks ? { ...item, ...(topic ? { topic } : {}), ...(blocks ? { blocks } : {}) } : item;
@@ -45,7 +45,6 @@ function shapeOf(item: WireItem): string {
       : block.type + ':' + (block.type === 'text'
         ? visibleText(block) : !!block.text.trim() + ':' + !!block.redacted + ':' + (block.ended !== undefined)))].join('|');
     case 'user': return [item.kind, item.topic, item.sendId, countedMessage(item)].join('|');
-    case 'command': return [item.kind, item.result.type, item.result.type === 'compaction' ? item.result.state.type : ''].join('|');
     case 'agent': return [item.kind, item.topic, item.inbound.form, item.starts, item.movable].join('|');
     case 'job': case 'notice': return [item.kind, item.topic, item.starts].join('|');
     case 'annotations': return item.kind + '|' + item.reply.seq;

@@ -68,7 +68,7 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
   const web = await context.start(browser, 'lazy-runs', short ? 'Short' : 'Scrolled', context.replayRoot(), { width: 900, height: 900 }, [epoch]);
   const row = (n: number) => `#items>[data-seq="${n}"]`;
   const parent = row(seq) + '.row', prior = `#items>[data-key="u${seq - 1}"]`;
-  const run = parent + ' .transcript-run>.ko-run-line', digest = row(seq + 3) + ' .ko-run-line', post = row(seq + 5) + ' .transcript-run>.ko-run-line';
+  const run = parent + ' .transcript-run>.ko-run-line', post = row(seq + 5) + ' .transcript-run>.ko-run-line';
   await context.until(web, `!!document.querySelector(${JSON.stringify(run)})`);
   await ready(web);
   if (!short) await js(web, `(()=>{const s=document.querySelector('#scroll');s.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,bubbles:true}));s.scrollTop-=100;s.dispatchEvent(new Event('scroll'));return true})()`);
@@ -131,12 +131,6 @@ if (context.fixture === 'LazyRunsShort' || context.fixture === 'LazyRunsScrolled
   await sample(run); await advanceReplay(web); await waiting('run-obsolete'); await breathe(run);
   await advanceReplay(web); await waiting('run-kept'); await release('run-obsolete'); await frames(); await release('run-kept');
   await context.until(web, `document.querySelector(${JSON.stringify(run)})?.getAttribute('aria-expanded')==='true'`); await stop(2, true);
-  await sample(digest, `#items>[data-key="u${seq + 2}"]`); await click(digest); await waiting('digest-failed'); await breathe(digest); await release('digest-failed');
-  await context.until(web, `document.querySelector(${JSON.stringify(digest)})?.textContent.includes('did not load')`); await stop(0);
-  await sample(digest, `#items>[data-key="u${seq + 2}"]`, "run?.querySelectorAll('.ko-run-steps p').length??0");
-  await click(digest); await waiting('digest-retry'); await breathe(digest); await release('digest-retry');
-  await context.until(web, `document.querySelector(${JSON.stringify(row(seq + 3))})?.textContent.includes('The full summary stays available.')`); await stop(2);
-  await click(digest); await frames();
   await sample(post, `#items>[data-key="u${seq + 4}"]`); await click(post); await waiting('post-failed'); await breathe(post); await release('post-failed');
   await context.until(web, `document.querySelector(${JSON.stringify(post)})?.textContent.includes('did not load')`); await stop(0); await checkFailure(post);
   await sample(post, `#items>[data-key="u${seq + 4}"]`);
@@ -2515,14 +2509,11 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
     case "bang/bang-busy":
       return { selector: "#work .koa-chip-work", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "commands/commands-session":
-    case "commands/commands-compact-failed":
     case "commands/commands-export-open":
       return { selector: ".nrow", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "controls/toast-info":
     case "controls/toast-warn":
     case "controls/toast-error":
-    case "notices/notices-closed":
-    case "notices/notices-open":
       return { selector: "#items .transcript-run, #items .nrow", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "controls/picker-model":
     case "controls/picker-thinking":
@@ -2996,7 +2987,7 @@ async function testKoaWebviewTranscript() {
       const edit = {...block,id:'edit',name:'edit',args:{text:JSON.stringify({path:'koa/page/page.ts',oldText:'const ready = false;',newText:'const ready = true;'})}};
       const blocks = mode === 'ann' ? [block,{type:'text',text}] : mode === 'odd' ? [thinking,{type:'text',text:'```ts\n' + Array.from({length:20},(_,index)=>'const line' + index + ' = true;').join('\n') + '\n```'}] : [thinking,edit,block,{type:'text',text}];
       const rows = [{seq:0,revision:0,at,kind:'user',final:true,text:'Verify the transcript and tell me what is left',images:[],attachments:[]}, {seq:1,revision:0,at,kind:'assistant',final:true,stop:'stop',error:'',blocks}];
-      const extra = mode === 'ann' ? [{seq:2,revision:0,at,kind:'annotations',final:true,reply:{seq:1,block:1},annotations:[{type:'question',kind:'choice',range:[0,text.length],options:[[9,17],[22,33]]}]}] : mode === 'odd' ? [{seq:2,revision:0,at,kind:'notify',final:true,level:'info',text:{text:'Reloaded',cut:0}},{seq:3,revision:0,at,kind:'notify',final:true,level:'warning',text:{text:'The provider is busy.',cut:0}},{seq:4,revision:0,at,kind:'notify',final:true,level:'error',text:{text:'The provider refused the request.',cut:0}},{seq:5,revision:0,at,kind:'summary',final:true,source:'compaction',text:'The transcript checks pass.\n\nThe current work is the transcript look.'}] : mode === 'bang' ? [{seq:2,revision:0,at,kind:'bash',final:true,command:'make verify',excludeFromContext:false,result:{output:{text:'All checks pass.\n212 tests passed.',cut:0},exit:0,cancelled:false,truncated:false}}] : [];
+      const extra = mode === 'ann' ? [{seq:2,revision:0,at,kind:'annotations',final:true,reply:{seq:1,block:1},annotations:[{type:'question',kind:'choice',range:[0,text.length],options:[[9,17],[22,33]]}]}] : mode === 'odd' ? [{seq:2,revision:0,at,kind:'failure',final:true,text:{text:'The provider is busy.',cut:0}},{seq:3,revision:0,at,kind:'failure',final:true,text:{text:'The provider refused the request.',cut:0}},{seq:4,revision:0,at,kind:'notice',final:true,customType:'note',from:'koa',text:'Reloaded'},{seq:5,revision:0,at,kind:'notice',final:true,customType:'note',from:'worker',text:'The transcript checks pass.\n\nThe current work is the transcript look.'}] : mode === 'bang' ? [{seq:2,revision:0,at,kind:'bash',final:true,command:'make verify',excludeFromContext:false,result:{output:{text:'All checks pass.\n212 tests passed.',cut:0},exit:0,cancelled:false,truncated:false}}] : [];
       await webviewJS(web, '(()=>{' + followHelpers + `window.composer.setText('');push(view(root,[root]));push({type:'reset',epoch:${JSON.stringify('transcript-'+mode+'-'+appearance)},more:false,items:${JSON.stringify([...rows,...extra])}});return true})()`);
       await webviewJS(web,"new Promise(resolve=>requestAnimationFrame(resolve))");
       await webviewUntil(web, "!!document.querySelector('.user.ko-band')&&!document.querySelector('#presentation')");
@@ -3006,9 +2997,9 @@ async function testKoaWebviewTranscript() {
         await webviewUntil(web, "!document.querySelector('.step:not(.no-detail)>.ko-run-line[aria-expanded=false]')");
       }
       if (mode === 'odd') {
-        await webviewUntil(web, "document.querySelectorAll('.nrow').length===2&&document.querySelector('#items [data-key=r5] .transcript-run')");
+        await webviewUntil(web, "document.querySelectorAll('.nrow').length===2&&document.querySelector('#items [data-key=r4] .transcript-run')");
         await openWorkedRuns(web);
-        await webviewUntil(web, `Array.from(document.querySelectorAll('#items .step .notice'), node=>node.textContent).join('|')==='Reloaded|compacted · The transcript checks pass.'`);
+        await webviewUntil(web, `Array.from(document.querySelectorAll('#items .step .notice'), node=>node.textContent).join('|')==='Reloaded|The transcript checks pass.'`);
         await webviewJS(web, "document.querySelector('#items .transcript-run .step>.ko-run-line').click()");
         await webviewUntil(web, "(()=>{const more=document.querySelector('.ko-more').getBoundingClientRect(),dock=document.querySelector('#dock').getBoundingClientRect();return more.top>=0&&more.bottom<=dock.top})()");
       }
@@ -3844,13 +3835,12 @@ async function testKoaWebviewWorkLine() {
   await capture('idle-latest', latestShown + "&&document.querySelector('#work').hidden");
   await latest.click();
   await setTheme('light');
-  const compacting = { seq: 6, revision: 0, at: at(59000), final: false, kind: 'command', result: { type: 'compaction', state: { type: 'running' } } };
-  await push(`push(view(root,[root],${JSON.stringify({ turn: { since: start, from: 3, topics: [fixtureTopic] }, bash: [{ ...card, started: at(57500) }] })}));push({type:'reset',epoch:'work-mixed',more:false,items:${JSON.stringify([...items.slice(0, 5), item(5, [done('e1', 'edit', { path: 'ko_server/src/stop.rs', oldText: 'a', newText: 'b' }, 57000, 58000)]), compacting])}})`);
+  await push(`push(view(root,[root],${JSON.stringify({ turn: { since: start, from: 3, topics: [fixtureTopic] }, bash: [{ ...card, started: at(57500) }] })}));push({type:'reset',epoch:'work-mixed',more:false,items:${JSON.stringify([...items.slice(0, 5), item(5, [done('e1', 'edit', { path: 'ko_server/src/stop.rs', oldText: 'a', newText: 'b' }, 57000, 58000)])])}})`);
   await chip.click();
-  await capture('mixed', "document.querySelectorAll('.koa-work-step').length===7&&document.querySelector('.koa-chip-steps').textContent.includes('compacting')&&document.querySelector('.koa-chip-steps').textContent.includes('!git status --short')");
+  await capture('mixed', "document.querySelectorAll('.koa-work-step').length===6&&document.querySelector('.koa-chip-steps').textContent.includes('!git status --short')");
   await chip.click();
   await web.setViewportSize({ width: 400, height: 420 });
-  await push(`${state({ compaction: 'running', turn: { since: at(59000), from: 3, topics: [] } })};push({type:'reset',epoch:'work-compaction',more:false,items:${JSON.stringify([...items.slice(0, 3), { ...compacting, seq: 3 }])}})`);
+  await push(`${state({ compaction: 'running', turn: { since: at(59000), from: 3, topics: [] } })};push({type:'reset',epoch:'work-compaction',more:false,items:${JSON.stringify([...items.slice(0, 3)])}})`);
   await capture('compaction', "document.querySelector('.koa-chip-word')?.textContent==='compacting'");
   await web.setViewportSize({ width: 760, height: 420 });
   const late = (state: 'running' | 'done') => item(4, [{ type: 'thinking', text: 'The suite needs a build first', started: at(0), ended: at(3000) }, state === 'running' ? running('l1', 'make e2e', 3000) : done('l1', 'bash', { command: 'make e2e' }, 3000, 50000)], state === 'running' ? { final: false, stop: '' } : {}), post = item(5, [{ type: 'text', text: 'The suite runs; meanwhile the stop path is clear.' }], { stop: 'stop' });
@@ -4402,9 +4392,13 @@ async function driveNoticeList(web: Page, width: number, height: number, now: nu
   const read = (epoch: string) => push(`push(${JSON.stringify({ type: 'notices', epoch, reset: false, read: 4, gone: [], notices: [] })})`);
   await read('full');
   await webviewUntil(web, "document.querySelector('.koa-chip-notices').textContent===''");
+  near(await webviewJS(web, "document.querySelector('.koa-notices-list .ko-popup').getBoundingClientRect().right-document.querySelector('.koa-chip-notices').getBoundingClientRect().right"), 0, .5, 'The list ends at the right edge of its chip');
   await shot('list');
   await resizeKoa(web, 448, height);
   require(await inside(), 'The narrow list is in the pane');
+  const edges = await webviewJS<number[]>(web, "(()=>{const box=document.querySelector('.koa-notices-list .ko-popup').getBoundingClientRect();return [box.left,innerWidth-box.right]})()");
+  near(edges[0], 8, .5, 'Narrow list, left edge');
+  near(edges[1], 8, .5, 'Narrow list, right edge');
   await resizeKoa(web, width, height);
   await web.locator('.koa-msg', { hasText: 'does not load the extensions' }).click();
   await webviewUntil(web, "!!document.querySelector('.koa-msg[data-open]')");
@@ -4679,15 +4673,7 @@ echo release
             return
         }
         if (scenario == "notices") {
-            const prefix = width < 600 ? "narrow-notices-" : "notices-"
-            await webviewUntil(web, "document.querySelectorAll('.nrow:has(.ko-notice-error)').length===1&&document.querySelectorAll('#items .transcript-run>.ko-run-line[aria-expanded=false]').length===2")
-            await capture(prefix + "closed")
-            await openWorkedRuns(web);
-            await webviewUntil(web, "document.querySelectorAll('#items .step .notice').length===3");
-            await webviewJS(web, "document.querySelectorAll('#items .step>.ko-run-line[aria-expanded=false]').forEach(line=>line.click())");
-            await webviewUntil(web, "document.querySelector('#items [data-key=r0] .step.ko-run-open .ko-run-body')?.textContent.includes('The session verified')&&Array.from(document.querySelectorAll('#items [data-key=r3] .step .notice')).some(node=>node.textContent.includes('The abandoned branch'))&&document.querySelector('#items [data-key=r3] .step.ko-run-open .ko-notice-text')?.textContent.includes('The tap is clean.')");
-            await capture(prefix + "open")
-            await webviewJS(web, '(()=>{' + followHelpers + "push({type:'reset',epoch:'notice-lines',more:false,items:[{seq:0,revision:0,at:1,final:true,kind:'notify',level:'warning',text:{text:'one\\ntwo\\nthree\\nfour\\nfive',cut:0}}]});return true})()");
+            await webviewJS(web, '(()=>{' + followHelpers + "push({type:'reset',epoch:'notice-lines',more:false,items:[{seq:0,revision:0,at:1,final:true,kind:'failure',text:{text:'one\\ntwo\\nthree\\nfour\\nfive',cut:0}}]});return true})()");
             await webviewUntil(web, "!!document.querySelector('.ko-notice-clamp')");
             const visibleLines = "(()=>{const text=document.querySelector('.ko-notice-text'),range=document.createRange(),clip=text.getBoundingClientRect();range.selectNodeContents(text);return [...range.getClientRects()].filter(rect=>rect.width>0&&rect.top<clip.bottom&&rect.bottom>clip.top).length})()";
             equal(await webviewJS(web, visibleLines), 3, 'A plain-text notice shows three separate lines before expansion');
@@ -4757,23 +4743,15 @@ echo release
                 await webviewUntil(web, "document.querySelector('.koa-chip-word')?.textContent==='compacting'")
                 await capture(prefix + "compacting")
                 await advance()
-                await webviewUntil(web, `(()=>{
-                    const run=document.querySelector('#items [data-key="r3"] .transcript-run');
-                    const line=run?.querySelector(':scope > .ko-run-line');
-                    if(line?.getAttribute('aria-expanded')==='false')line.click();
-                    return Array.from(run?.querySelectorAll('.step .notice')??[]).some(node=>node.textContent.includes('compacted'));
-                })()`)
-                await capture(prefix + "compacted-open")
+                await webviewUntil(web, "document.querySelector('.koa-chip-word')?.textContent!=='compacting'")
                 await advance()
                 await submit("/compact")
                 await webviewUntil(web, "document.querySelector('.koa-chip-word')?.textContent==='compacting'")
                 await webviewJS(web, "koaCall('abort',{sessionId:document.body.dataset.sessionId,target:'turn'}).then(r=>r.json())")
-                await webviewUntil(web, "Array.from(document.querySelectorAll('.nrow')).some(node=>node.textContent.includes('compaction cancelled'))")
-                await capture(prefix + "compact-cancelled")
+                await webviewUntil(web, "document.querySelector('.koa-chip-word')?.textContent!=='compacting'")
                 await advance()
                 await submit("/compact")
-                await webviewUntil(web, "document.querySelector('.nrow:has(.ko-notice-error)')!==null")
-                await capture(prefix + "compact-failed")
+                await webviewUntil(web, "document.querySelector('.koa-chip-word')?.textContent!=='compacting'")
                 await webviewJS(web, "(()=>{window.composer.setText('');window.composer.focus();document.execCommand('insertText',false,'/');return true})()")
                 await webviewUntil(web, "document.querySelectorAll('.koa-complete li').length>0")
                 await capture(prefix + "popup")

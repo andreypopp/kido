@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { noticeText } from './steps.ts';
 import assert from "node:assert/strict";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -18,8 +19,8 @@ import { newTopicId } from './records.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 const send = (app: App, text: string, sendId?: string) => app.call("prompt", { text, mode: "prompt", attachments: [], ...(sendId ? { sendId } : {}) });
-const note = (text: string) => (row: NoticeData) => row.content.type === 'text' && row.content.text.includes(text);
-const compaction = (state: string) => (row: NoticeData) => row.content.type === 'command' && row.content.result.type === 'compaction' && row.content.result.state.type === state;
+const note = (text: string) => (row: NoticeData) => noticeText(row).includes(text);
+const compaction = (state: 'cancelled' | 'failed') => note(state === 'failed' ? 'compaction · ' : 'compaction cancelled');
 const idle = () => ofType("state", record => record.compaction === "idle" && !record.turn);
 const assistantEntry = (text: string, timestamp: number) => ({ role: "assistant" as const, content: [{ type: "text" as const, text }], api: "openai-completions", provider: "fake", model: "fake-model", usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop" as const, timestamp });
 const seeded = (turns: number, extra?: (manager: SessionManager) => void, pad = "") => async ({ cwd, sessions }: { cwd: string; sessions: string }) => {
@@ -89,7 +90,7 @@ test("model, thinking, statistics and copy answer from the session", async t => 
 test("manual compaction ends once as cancelled when aborted, as failed and as a summary", async t => {
   const app = await realFixture(t, { replies: [{ gate: "held", text: "never" }, { status: 400 }, { gate: 'summary', text: "## Goal\nsummary" }], setup: seeded(20, undefined, " " + "lorem ipsum ".repeat(700)) });
   let cursor = app.count();
-  assert.equal((await (await send(app, "/compact")).json()).row, true);
+  assert.equal((await (await send(app, "/compact")).json()).row, false);
   const first = await app.until(ofType('state', record => record.compaction === 'running'), cursor);
   await pollUntil(() => app.provider.requests.length === 1, 5000, "held compaction request");
   assert.equal((await app.call("abort", { target: "turn" })).status, 200);
@@ -109,19 +110,13 @@ test("manual compaction ends once as cancelled when aborted, as failed and as a 
     assert.equal(settled.turn, undefined, state);
   }
   const notices = await allNotices(app);
-  const count = (state: string) => notices.filter(row => row.content.type === 'command'
-    && row.content.result.type === 'compaction' && row.content.result.state.type === state).length;
-  assert.deepEqual([count('cancelled'), count('failed'), count('done')], [1, 1, 0]);
+  const count = (start: string) => notices.filter(row => row.content.type === 'text' && row.content.text.startsWith(start)).length;
+  assert.deepEqual([count('compaction cancelled'), count('compaction · '), count('compacted · ## Goal')], [1, 1, 1]);
   const saved = app.records().findLast(ofType('state'))?.sessionFile;
   assert.ok(saved);
   const digests = (await savedEntries(saved)).filter(entry => entry.type === 'compaction');
   assert.equal(digests.length, 1);
   assert.match(digests[0].summary, /^## Goal/);
-  const published = notices.filter(row => row.name === 'compacted');
-  assert.equal(published.length, 1);
-  const summary = published[0].content;
-  assert.ok(summary.type === 'summary');
-  assert.match(summary.text, /^## Goal/);
 });
 
 test("streamed reasoning, text and fragmented tool arguments reach the transcript", async t => {

@@ -19,12 +19,12 @@ test('wire rows carry item content, ready work and sealed references in display 
   const items: WireItem[] = [
     { ...base, seq: 0, kind: 'user', topic, text: 'Go', images: [], attachments: [], sendId: 'go' },
     { ...base, seq: 1, kind: 'work', role: 'work', id: 1, through: 2, summary },
-    { ...base, seq: 3, kind: 'digest', source: 'compaction', lead: 'Earlier work', sendId: 'digest' },
+    { ...base, seq: 3, kind: 'work', id: 900, through: 3, role: 'work', summary: { failed: false, aborted: false } },
     { ...base, seq: 4, kind: 'notice', customType: 'note', from: 'test', text: 'Remember this', sendId: 'note' },
     { ...base, seq: 5, at: 1800, kind: 'assistant', topic, post: { call: 'post-a' }, stop: '', error: '', final: false,
       blocks: [{ type: 'thinking', text: 'Check', started: 1600, ended: 1700 }, { type: 'text', text: 'Ready' }] },
     { ...base, seq: 6, kind: 'annotations', reply: { seq: 5, block: 1 }, annotations },
-    { ...base, seq: 7, kind: 'notify', level: 'error', text: { text: 'Error', cut: 0 }, sendId: 'notify' },
+    { ...base, seq: 7, kind: 'command', result: { type: 'text', level: 'error', text: { text: 'Error', cut: 0 } }, sendId: 'notify' },
     { ...base, seq: 8, kind: 'bash', topic, command: 'true', excludeFromContext: true, result, sendId: 'bash' },
   ];
   const store = createStore();
@@ -41,13 +41,13 @@ test('wire rows carry item content, ready work and sealed references in display 
   assert.deepEqual(user, { kind: 'user', key: 'sgo', seq: 0, item: 0, at: 1000, text: 'Go', images: [], attachments: [], topic, sendId: 'go', counted: true });
   assert.equal(run.kind, 'run');
   assert.deepEqual([run.key, run.seq, run.summary, run.sends], ['r1', 1,
-    { time: { type: 'span', start: 1000, end: 1700 }, failed: false, aborted: false }, ['digest', 'note']]);
+    { time: { type: 'span', start: 1000, end: 1700 }, failed: false, aborted: false }, ['note']]);
   assert.deepEqual(run.parts.map(part => part.type === 'ref' ? part.ref : [part.step.kind, part.step.source, part.step.detail, part.step.live]), [
     { seq: 1, revision: 1 }, { seq: 3, revision: 1 }, { seq: 4, revision: 1 },
     ['thinking', { kind: 'block', seq: 5, index: 0 }, 'Check', false],
   ]);
   assert.deepEqual(text, { kind: 'text', key: 't5.1', seq: 5, item: 5, index: 1, at: 1800, text: 'Ready', first: true, final: false, topic, post: { at: 1800 }, counted: true, annotations });
-  assert.deepEqual(notice, { kind: 'notice', key: 'n7', seq: 7, item: 7, sendId: 'notify', notice: { key: 'notice:7', at: 1000, name: 'notify', level: 'error', content: { type: 'text', text: 'Error' } } });
+  assert.deepEqual(notice, { kind: 'notice', key: 'n7', seq: 7, item: 7, sendId: 'notify', notice: { key: 'notice:7', at: 1000, name: 'command', level: 'error', content: { type: 'command', seq: 7, result: { type: 'text', level: 'error', text: { text: 'Error', cut: 0 } } } } });
   assert.deepEqual(bash, { kind: 'bash', key: 'sbash', seq: 8, item: 8, at: 1000, command: 'true', excludeFromContext: true, result, topic, sendId: 'bash' });
   assert.deepEqual(waiting, { kind: 'waiting', key: 'slater', seq: 8, prompt, mode: 'steer' });
   assert.deepEqual(after, { kind: 'card', key: 'scard', seq: 8, id: 'after', sendId: 'card' });
@@ -95,7 +95,7 @@ test('an early placement does not hide the source addresses of later rows', () =
   assert.equal(user.kind, 'user');
   const view = project({ ...projection, items: [user, post, { ...post, seq: 2 },
     { ...user, seq: 3, sendId: 'early' },
-    { kind: 'notify', seq: 4, revision: 1, at: 3000, final: true, level: 'error', text: { text: 'Error', cut: 0 } },
+    { kind: 'command', seq: 4, revision: 1, at: 3000, final: true, result: { type: 'text', level: 'error', text: { text: 'Error', cut: 0 } } },
   ], placements: new Map([['early', { after: 0, work: [] }]]) });
   const { rows } = encodeRows(view, new Map(), 0);
   assert.deepEqual(rows.map(row => [row.key, row.seq, 'item' in row && row.item]),
@@ -115,9 +115,6 @@ test('a merged trailing run encodes the two runs shown around the unread line', 
   const merged = encoded.rows[1];
   assert.equal(merged.kind, 'run');
   assert.deepEqual(merged.summary, { time: { type: 'elapsed', ms: 1500 }, failed: false, aborted: false });
-  const reopened = encodeRows(project({ ...input, items: [...items, { kind: 'notify', seq: 4, revision: 1, at: 900000, final: true, level: 'info', text: { text: 'reopened', cut: 0 } }] }), new Map(), 0).rows[1];
-  assert.ok(reopened.kind === 'run' && reopened.parts.length === merged.parts.length + 1);
-  assert.deepEqual(reopened.summary, merged.summary, 'an info line gives no time');
   const lined = project({ ...input, line: 2 });
   assert.deepEqual(lined.rows.map(row => row.key), ['u0', 'r1', 'new', 'r2', 't2.0', 'end']);
   const splitView = encodeRows(lined, new Map(), 0);

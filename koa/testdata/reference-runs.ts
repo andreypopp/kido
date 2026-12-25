@@ -59,15 +59,13 @@ export function segmentTopics(segment: Segment | undefined): readonly TopicId[] 
   }
   return ids.size ? [...ids] : undefined;
 }
-export function placeInTopic(item: Placed, topic: TopicId, fresh = false): 'own' | 'wide' | 'none' {
-  if (fresh && item.kind !== 'notify' && item.kind !== 'command') return 'none';
+export function placeInTopic(item: Placed, topic: TopicId): 'own' | 'wide' | 'none' {
   switch (item.kind) {
     case 'assistant': case 'user': case 'agent': case 'job': { const topics = item.topic ? [item.topic] : item.filed; return topics ? topics.includes(topic) ? 'own' : 'none' : 'wide'; }
     case 'notice': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
     case 'bash': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
-    case 'notify': case 'command': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
-    case 'summary': return 'wide';
-    case 'retopic': case 'annotations': return 'none';
+    case 'failure': case 'command': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
+    case 'retopic': case 'annotations': case 'unshown': return 'none';
   }
 }
 export function selectTopicRows<T extends { seq: number }>(items: Iterable<T>, given: (item: T) => Placed, reply: (item: T) => number | undefined, topic: TopicId, since?: number, filing?: Filing): T[] {
@@ -110,7 +108,7 @@ export function projectRows<T extends { seq: number }>(items: Iterable<T>, given
     if (topic && !live.has(topic)) continue;
     rows.push(item); selected.add(item.seq);
     if (segment?.tailFrom !== undefined && item.seq >= segment.tailFrom) continue;
-    if (!topic && (place.kind === 'notify' || place.kind === 'notice' || place.kind === 'summary' || place.kind === 'command') && (group || stretch)) continue;
+    if (!topic && (place.kind === 'failure' || place.kind === 'notice' || place.kind === 'command') && (group || stretch)) continue;
     if (stretch && stretch.topic !== topic) flush();
     if (!topic) { group = undefined; breaks.add(item.seq); }
     else {
@@ -121,18 +119,18 @@ export function projectRows<T extends { seq: number }>(items: Iterable<T>, given
   flush();
   return { rows, groups, breaks };
 }
-const isRunNotice = (item: WireItem) => item.kind === 'assistant' ? !!item.error : item.kind === 'notify' || item.kind === 'notice' || item.kind === 'summary' || item.kind === 'command';
+const isRunNotice = (item: WireItem) => item.kind === 'assistant' ? !!item.error : item.kind === 'failure';
 export type Source = { kind: 'item'; seq: number } | { kind: 'block'; seq: number; index: number };
 type RunPart = { kind: 'step' | 'notice'; source: Source } | { kind: 'boundary' };
 export const visibleText = (block: Block) => block.type === 'text' && block.text.trim() !== '';
 export const sourceKey = (source: Source) => source.seq + ':' + (source.kind === 'block' ? source.index : 'item');
 export function runParts(item: WireItem | undefined): RunPart[] {
-  if (item?.kind === 'annotations' || item?.kind === 'retopic') return [];
+  if (item?.kind === 'annotations' || item?.kind === 'retopic' || item?.kind === 'unshown') return [];
   if (!item) return [{ kind: 'boundary' }];
   const notice = isRunNotice(item) ? [{ kind: 'notice' as const, source: { kind: 'item' as const, seq: item.seq } }] : [];
   switch (item.kind) {
     case 'assistant': return [...item.blocks.flatMap((block, index): RunPart[] => block.type === 'text' ? visibleText(block) ? [{ kind: 'boundary' }] : [] : (block.type === 'output' || block.type === 'thinking' && !block.redacted) && !block.text.trim() && (item.final || block.ended !== undefined) ? [] : [{ kind: 'step', source: { kind: 'block', seq: item.seq, index } }]), ...notice];
-    case 'agent': case 'job': return [{ kind: 'step', source: { kind: 'item', seq: item.seq } }];
+    case 'agent': case 'job': case 'notice': return [{ kind: 'step', source: { kind: 'item', seq: item.seq } }];
     default: return notice.length ? notice : [{ kind: 'boundary' }];
   }
 }

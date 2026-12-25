@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
+import { noticeText } from './steps.ts';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
 import { copiedBuild, postTool, realFixture, nativeSource } from './koa-program-fixture.ts';
-import type { Dialog, NoticeData } from './koa-records.ts';
+import type { Dialog } from './koa-records.ts';
 import { newTopicId } from './records.ts';
 import { allNotices, sessionWithTopic, waitNotice } from './testdata/row-assertions.ts';
 
 type App = Pick<Awaited<ReturnType<typeof realFixture>>, 'call' | 'until' | 'count' | 'records' | 'readRows'>;
-const text = ({ content }: NoticeData) => content.type === 'text' ? content.text : '';
+const text = noticeText;
 const send = async (app: App, text: string, body: object = {}) => {
   const reply = await app.call('prompt', { text, mode: 'prompt', attachments: [], ...body });
   assert.equal(reply.status, 200, await reply.clone().text());
@@ -151,6 +152,17 @@ const ACME = nativeSource('{}', "import { createServer } from 'node:http'; impor
       try { onAuth({ url: 'http://127.0.0.1:' + server.address().port + '/' }); return { access: await onManualCodeInput(), refresh: 'r', expires: Date.now() + 3600000 }; }
       finally { server.closeAllConnections(); server.close(); }
     } } } } }`);
+
+test('a session switch that fails leaves the open login and its dialog', async t => {
+  const app = await realFixture(t, { replies: [], setup: sessionWithTopic, panes: [selfPane()] });
+  assert.deepEqual(await send(app, '/login openai'), HANDLED);
+  const method = await asked(app, 'select'), from = app.count();
+  assert.equal((await app.call('sessionsSwitch', { path: join(app.dir, 'gone.sqlite') })).ok, false);
+  const after = await app.until(ofType('state', record => record.life.type === 'ready'), from);
+  assert.deepEqual(after.dialogs.map(({ id }) => id), [method.id]);
+  assert.equal((await app.call('dialog', { id: method.id, type: 'value', value: 'Sign in with an API key' })).status, 200);
+  await asked(app, 'secret', from);
+});
 
 test('/new, /reload, /restart and Control-D end an open login with its callback server and without a notice', async t => {
   const dir = await copiedBuild(t);

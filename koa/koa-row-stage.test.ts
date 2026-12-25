@@ -32,31 +32,18 @@ test('the session start is a cut even when its first row is a run', () => {
   assert.deepEqual(stage.reset().lists.find(list => rowScopeKey(list.scope) === A)?.rows, []);
 });
 
-test('a wide warning gives a no-cut first topic its cut without projection', () => {
+test('a warning answer with no topic gives a no-cut first topic its cut', () => {
   const stage = createStage({ verify: true });
   stage.apply({ ...rootState('/tmp/window-warning'), first: A });
   stage.apply({ type: 'reset', epoch: 'warning', more: true, items: [] });
   stage.flush();
   assert.deepEqual(stage.reset().lists.find(list => rowScopeKey(list.scope) === A)?.rows, []);
-  stage.apply({ type: 'item', item: { kind: 'notify', seq: 1, at: 2, revision: 1, final: true, level: 'warning', text: { text: 'Warning', cut: 0 } } });
+  stage.apply({ type: 'item', item: { kind: 'command', seq: 1, at: 2, revision: 1, final: true, result: { type: 'text', level: 'warning', text: { text: 'Warning', cut: 0 } } } });
   stage.flush();
   const list = stage.reset().lists.find(list => rowScopeKey(list.scope) === A);
   assert.equal(list?.from, 1);
   assert.deepEqual(list.rows.map(row => row.key), ['n1']);
-  assert.equal(stage.projectedScopes, 0);
-});
-
-test('a wide warning can join a leading run instead of opening a cut', () => {
-  const stage = createStage({ verify: true });
-  stage.apply({ ...rootState('/tmp/window-warning-run'), first: A });
-  const work: WireItem = { kind: 'assistant', seq: 0, at: 1, revision: 1, final: true, stop: 'toolUse', error: '',
-    blocks: [{ type: 'thinking', text: 'Work', started: 1, ended: 2 }] };
-  stage.apply({ type: 'reset', epoch: 'warning-run', more: true, items: [work] });
-  stage.flush();
-  stage.apply({ type: 'item', item: { kind: 'notify', seq: 1, at: 3, revision: 1, final: true, level: 'warning', text: { text: 'Warning', cut: 0 } } });
-  stage.flush();
-  assert.deepEqual(stage.reset().lists.find(list => rowScopeKey(list.scope) === A)?.rows, []);
-  assert.equal(stage.projectedScopes, 1);
+  assert.equal(stage.projectedScopes, 2);
 });
 
 test('indexed filing keeps a steer out of a topic when its owning post is outside the window', () => {
@@ -84,13 +71,13 @@ test('loading a preview post does not widen a topic list in the stage', () => {
   const old = { ...posted, seq: 0, topic: A }, current = { ...posted, seq: 1, topic: B };
   const tail: Work = { kind: 'work', seq: 2, revision: 1, final: true, at: 3000, id: 2, through: 2, role: 'terminal', summary: { failed: false, aborted: false } };
   const hidden: WireItem = { kind: 'user', seq: 3, at: 3500, revision: 1, final: true, topic: B, text: 'Next', attachments: [], images: [] };
-  const digest: WireItem = { kind: 'digest', seq: 4, revision: 1, final: true, at: 4000, source: 'compaction', lead: 'Digest' };
+  const sealed: WireItem = { kind: 'work', id: 900, through: 4, role: 'work', summary: { failed: false, aborted: false }, seq: 4, revision: 1, final: true, at: 4000 };
   const stage = createStage({ verify: true });
-  const items = [current, tail, hidden, digest];
+  const items = [current, tail, hidden, sealed];
   stage.apply({ ...rootState('/tmp/window-inbox'), first: B });
   stage.apply({ type: 'reset', epoch: 'inbox', items, more: true }); stage.threads([old]); stage.flush(() => fileSegments(items));
   const reset = stage.reset();
-  assert.deepEqual(reset.lists.find(list => list.scope.type === 'topic' && list.scope.topic === A)?.rows, [], 'The joined page files the wide digest r4 into A');
+  assert.deepEqual(reset.lists.find(list => list.scope.type === 'topic' && list.scope.topic === A)?.rows, [], 'The joined page files the wide work r4 into A');
   assert.equal(reset.threads.find(thread => thread.topic === A)?.rows[0]?.key, 't0.0');
 });
 
@@ -106,17 +93,49 @@ test('a text cut whose preceding run contains a later tail is not a cut', () => 
     stage.apply(rootState('/tmp/window-cut'));
     stage.apply({ type: 'reset', epoch: 'window-cut', items: [first, work, post, tail], more: false });
     stage.flush();
-    stage.apply({ type: 'item', item: { kind: 'notify', seq: at + 2, at: 4000, final: true, revision: 1, level: 'warning', text: { text: 'Wide', cut: 0 } } });
+    stage.apply({ type: 'item', item: { kind: 'command', seq: at + 2, at: 4000, final: true, revision: 1, result: { type: 'text', level: 'warning', text: { text: 'Wide', cut: 0 } } } });
     stage.flush();
     const rows = stage.reset().lists.find(list => list.scope.type === 'topic' && list.scope.topic === A)?.rows ?? [];
     assert.deepEqual(rows.slice(0, 3).map(row => row.key), ['u' + (at - 3), 'r' + (at - 2), 't' + at + '.0']);
   }
 });
 
+test('a run before an answer that holds a later tail makes the post after the answer no cut', () => {
+  const [, posted] = trailingRows('only'); assert.equal(posted.kind, 'assistant');
+  const stage = createStage({ verify: true });
+  const first: WireItem = { kind: 'user', seq: 0, at: 1000, revision: 1, final: true, topic: A, text: 'Question', images: [], attachments: [] };
+  const work: Work = { kind: 'work', seq: 1, through: 1, id: 1, at: 1100, revision: 1, final: true, role: 'work',
+    summary: { failed: false, aborted: false, span: { start: 1100, end: 1400 } } };
+  const answer: WireItem = { kind: 'command', seq: 2, at: 1500, revision: 1, final: true, topic: A, result: { type: 'text', level: 'info', text: { text: 'Answer', cut: 0 } } };
+  const post = { ...posted, seq: 3, at: 2000 }, tail: Work = { ...work, seq: 4, through: 4, id: 2, at: 3000, role: 'terminal' };
+  stage.apply(rootState('/tmp/answer-cut'));
+  stage.apply({ type: 'reset', epoch: 'answer-cut', items: [first, work, answer, post, tail], more: false });
+  stage.flush();
+  stage.apply({ type: 'item', item: { ...answer, seq: 5, at: 4000, topic: undefined } });
+  stage.flush();
+  const rows = stage.reset().lists.find(list => rowScopeKey(list.scope) === A)?.rows ?? [];
+  assert.deepEqual(rows.slice(0, 4).map(row => row.key), ['u0', 'r1', 'n2', 't3.0']);
+});
+
+test('a run that joins a failure is failed, with its work in full and sealed', () => {
+  const user: WireItem = { kind: 'user', seq: 0, at: 1000, revision: 1, final: true, topic: A, text: 'Question', images: [], attachments: [] };
+  const full: WireItem = { kind: 'assistant', seq: 1, at: 1100, revision: 1, final: true, stop: 'toolUse', error: '', blocks: [{ type: 'thinking', text: 'Work', started: 1100, ended: 1200 }] };
+  const sealed: WireItem = { kind: 'work', id: 900, seq: 1, through: 1, at: 1100, revision: 1, final: true, role: 'work', summary: { failed: false, aborted: false, span: { start: 1100, end: 1200 } } };
+  const failure: WireItem = { kind: 'failure', seq: 2, at: 1300, revision: 1, final: true, topic: A, text: { text: 'Broke', cut: 0 } };
+  for (const work of [full, sealed]) {
+    const stage = createStage({ verify: true });
+    stage.apply(rootState('/tmp/failed-run'));
+    stage.apply({ type: 'reset', epoch: 'failed-run', items: [user, work, failure], more: false });
+    stage.flush();
+    const rows = stage.reset().lists.find(list => rowScopeKey(list.scope) === A)?.rows ?? [];
+    assert.deepEqual(rows.flatMap(row => row.kind === 'run' ? [row.summary.failed] : []), [true], work.kind);
+  }
+});
+
 test('a tail cut preserves prior topic membership for wide notices', () => {
   const stage = createStage({ verify: true }), state = rootState('/tmp/tail-membership');
   const [user] = trailingRows('only'); assert.equal(user.kind, 'user');
-  const notice = (seq: number): WireItem => ({ kind: 'notify', seq, at: seq + 1000, revision: 1, final: true, level: 'warning', text: { text: 'Wide', cut: 0 } });
+  const notice = (seq: number): WireItem => ({ kind: 'failure', seq, at: seq + 1000, revision: 1, final: true, text: { text: 'Wide', cut: 0 } });
   stage.apply(state); stage.apply({ type: 'reset', epoch: 'tail', items: [{ ...user, topic: B }, notice(1), notice(2)], more: false });
   stage.flush(); stage.apply({ type: 'item', item: notice(3) }); stage.flush();
   assert.deepEqual(stage.reset().lists.find(list => rowScopeKey(list.scope) === B)?.rows.map(row => row.key), ['u0', 'n1', 'n2', 'n3']);
@@ -133,10 +152,10 @@ test('ending an A-only turn restates wide steps in B', () => {
   assert.deepEqual(stage.reset().lists.find(list => rowScopeKey(list.scope) === B)?.rows.map(row => row.key), ['u0', 'r1']);
 });
 
-test('a leading digest opens history in an empty scope', () => {
-  const stage = createStage({ verify: true }), state = rootState('/tmp/leading-digest');
-  stage.apply(state); stage.apply({ type: 'reset', epoch: 'digest', items: [], more: true }); stage.flush();
-  stage.apply({ type: 'item', item: { kind: 'digest', seq: 0, at: 1, revision: 1, final: true, source: 'compaction', lead: 'Digest' } });
+test('leading work opens history in an empty scope', () => {
+  const stage = createStage({ verify: true }), state = rootState('/tmp/leading-work');
+  stage.apply(state); stage.apply({ type: 'reset', epoch: 'leading', items: [], more: true }); stage.flush();
+  stage.apply({ type: 'item', item: { kind: 'work', id: 900, through: 0, role: 'work', summary: { failed: false, aborted: false }, seq: 0, at: 1, revision: 1, final: true } });
   stage.flush();
   const list = stage.reset().lists.find(list => rowScopeKey(list.scope) === A);
   assert.deepEqual([list?.from, list?.more, list?.rows], [1, true, []]);
@@ -149,8 +168,8 @@ test('a scoped post does not widen a simultaneous run change into quiet projecti
   stage.apply({ ...state, first: B });
   stage.apply({ type: 'reset', epoch: 'scoped-cut', more: true, items: [{ ...user, topic: B }] });
   stage.flush();
-  stage.apply({ type: 'item', item: { kind: 'digest', seq: 1, at: 1001, revision: 1, final: true, source: 'compaction', lead: 'Wide work' } });
-  stage.apply({ type: 'item', item: { ...post, seq: 2, topic: B } });
+  stage.apply({ type: 'item', item: { ...post, seq: 1, topic: B } });
+  stage.apply({ type: 'item', item: { kind: 'work', id: 900, through: 2, role: 'work', summary: { failed: false, aborted: false }, seq: 2, at: 1001, revision: 1, final: true } });
   const rows = stage.flush().find(value => value.type === 'rows');
   assert.ok(rows?.scopes.some(({ scope, history }) => history.type === 'stale' && rowScopeKey(scope) === A));
   assert.equal(stage.projectedScopes, 1);
@@ -320,21 +339,6 @@ test('a topic outside the turn uses the session work', () => {
   assert.deepEqual(resolveMark(view(), mark, before), mark);
 });
 
-test('standalone compaction publishes the open work of the root', () => {
-  const stage = createStage({ verify: true });
-  const state = rootState('/tmp/standalone-compaction');
-  const user: WireItem = { kind: 'user', seq: 0, at: 1, revision: 1, final: true, topic: A, text: 'Compact', images: [], attachments: [] };
-  const command: WireItem = { kind: 'command', seq: 1, at: 1234, revision: 1, final: false,
-    result: { type: 'compaction', state: { type: 'running' } } };
-  stage.apply({ ...state, compaction: 'running', turn: { since: 1234, from: 1, topics: [] } });
-  stage.apply({ type: 'reset', epoch: 'standalone', items: [user, command], more: false });
-  stage.flush();
-  const reset = stage.reset(), scope = { type: 'session' } as const;
-  assert.deepEqual(reset.work.flatMap(work => work.steps.map(step => [work.scope, step.name, step.revision])), [[scope, 'compacting', 1]]);
-  const detail = stage.workDetails(scope, ['1:item']);
-  assert.deepEqual([detail?.version, detail?.steps[0]?.source], [reset.version, { kind: 'item', seq: 1 }]);
-  assert.equal(stage.workDetails(scope, ['unknown']), undefined);
-});
 
 test('an answer from a reset epoch cannot satisfy a new page', () => {
   const model = rowModel(), scope: RowScope = { type: 'agent' };
@@ -379,9 +383,9 @@ test('a moving history ref or ready step takes precedence over an owned live row
   const scope: RowScope = { type: 'topic', topic: A };
   const work: WireItem = { kind: 'assistant', seq: 1, at: 1, revision: 1, final: false, stop: '', error: '',
     blocks: [{ type: 'thinking', text: 'Work', started: 1 }] };
-  const digest: WireItem = { kind: 'digest', seq: 1, at: 1, revision: 1, final: true, source: 'compaction', lead: 'Work' };
+  const sealed: WireItem = { kind: 'work', id: 900, through: 1, role: 'work', summary: { failed: false, aborted: false }, seq: 1, at: 1, revision: 1, final: true };
   const text: WireRow = { key: 't2.0', kind: 'text', seq: 2, item: 2, index: 0, at: 2, text: 'Owned', first: true, final: false, counted: true, annotations: [] };
-  for (const [item, kind] of [[work, 'step'], [digest, 'ref']] as const) {
+  for (const [item, kind] of [[work, 'step'], [sealed, 'ref']] as const) {
     const model = createRowModel();
     const projected = project({ items: [item], scope, covered: 0, queue: empty, cards: [], first: true, job: false, turn: undefined, line: undefined, warnings: new Set() });
     const run = encodeRows(projected, new Map(), 0).rows.find(row => row.kind === 'run');
@@ -410,9 +414,9 @@ test('zero steps mark the indexed history tail of a quiet scope moving', () => {
 test('history run live does not cross an input without a later sealed item', () => {
   const scope: RowScope = { type: 'topic', topic: A };
   const user = (seq: number, topic: TopicId): WireItem => ({ kind: 'user', seq, topic, at: seq, revision: 1, final: true, text: 'Input', images: [], attachments: [] });
-  const digest = (seq: number): WireItem => ({ kind: 'digest', seq, at: seq, revision: 1, final: true, source: 'compaction', lead: 'Digest' });
-  const old = [user(0, A), digest(1)];
-  for (const [label, input, sealed, expected] of [['hidden', user(2, B), undefined, undefined], ['sealed', user(2, B), digest(3), undefined],
+  const stretch = (seq: number): WireItem => ({ kind: 'work', id: 900, through: seq, role: 'work', summary: { failed: false, aborted: false }, seq, at: seq, revision: 1, final: true });
+  const old = [user(0, A), stretch(1)];
+  for (const [label, input, sealed, expected] of [['hidden', user(2, B), undefined, undefined], ['sealed', user(2, B), stretch(3), undefined],
     ['past', undefined, undefined, undefined], ['own', user(2, A), undefined, undefined]] as const) {
     const stage = createStage({ verify: true }), model = createRowModel();
     const at = sealed ? 4 : input ? 3 : 2;

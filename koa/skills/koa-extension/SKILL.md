@@ -82,7 +82,8 @@ of `koa:extension` in `paths`. Read that file, and do not guess a field.
   and not an intent, because a shell has many ways to write one command.
 - **An error that nobody catches ends koa with all its panes.** This is an
   error in a timer or an event handler, and a promise that nobody awaits.
-  Catch them there and call `koa.ui.notify(text, 'error')`.
+  Catch them there and call `koa.ui.notify(text, 'error')`. It goes to
+  the notices of the session, which `/messages` opens, and not to a chat.
 - **End what you start.** Stop timers, watchers and requests when
   `koa.signal` aborts, or in `close`, which has 3 seconds and can still
   store data, but no text for the model.
@@ -143,7 +144,9 @@ each small document, and choose `kind` (unique, `'NAME.what'`), `initial` and
 the text after the name. `ui` has `notify(text, level)`, `select(title,
 options)`, `confirm(title, text)`, `input(title)` and `editor(title, text)`.
 A dialog gives `undefined` when the user closes it, and `confirm` gives
-`false`. `run` returns nothing; show the result with `ui.notify`. A throw
+`false`. `run` returns nothing; show the result with `ui.notify`, which
+answers in the chat of the command until `run` ends. In the Inbox, and
+after the end, the text goes to the notices of the session. A throw
 shows its message to the user as an error. The user can also type a command
 in the page of a subagent, and then `koa` is that of the subagent.
 

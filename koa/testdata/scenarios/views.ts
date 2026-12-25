@@ -42,7 +42,7 @@ const subagent = (dir: string): Scenario => ({
     expect({
       on: { fn: "prompt", body: value => same(value, { sendId: anything, sessionId: reviewer.id, view: reviewer.id, text: "/new", mode: "prompt", attachments: [] }) },
       reply: { json: { disposition: "handled", row: true, action: { type: "none" } } },
-      after: [{ type: "item", item: { seq: 2, revision: 0, at, final: true, kind: "notify", level: "warning", text: text("/new: only in @ko's view") } }],
+      after: [{ type: "item", item: { seq: 2, revision: 0, at, final: true, kind: 'command', result: { type: 'text', level: 'warning', text: text("/new: only in @ko's view") } } }],
     }),
     switchTo(dir, [root, reviewer, checker], "epoch3", checkerItems),
     switchTo(dir, [root, reviewer], "epoch4", reviewerItems, { agents: links(checker) }),

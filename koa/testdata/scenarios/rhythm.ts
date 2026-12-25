@@ -21,8 +21,8 @@ export const scenarios: Scenarios = {
       assistant(9, [text('Second prose')]),
       assistant(10, [text('Inside the section'), tool(), text('After the section run')]),
       assistant(11, [text('Inside list\n\n- Last point'), tool(), text('After the list run')]),
-      { ...base, seq: 12, kind: 'notify', level: 'warning', text: { text: 'First notice', cut: 0 } },
-      { ...base, seq: 13, kind: 'notify', level: 'warning', text: { text: 'Second notice', cut: 0 } },
+      { ...base, seq: 12, kind: 'failure', text: { text: 'First notice', cut: 0 } },
+      { ...base, seq: 13, kind: 'failure', text: { text: 'Second notice', cut: 0 } },
       assistant(14, [text('After notices')]),
     ];
     const state = stateIdle(dir);

@@ -4,11 +4,10 @@ import { stepFile } from '../../koa-files.ts';
 import { sessionOf } from '../../koa-records.ts';
 import { noticeText, sessionFields } from '../../steps.ts';
 import type { NoticeData } from '../../koa-records.ts';
-import { dots } from '../working.ts';
 import type { QueuedPrompt, WireRow } from '../../koa-records.ts';
 import { inboxRow, node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, messageTime, decoratePaths, timeNode, timestamp } from './row-text.ts';
-import { fold, bareRun, thumbnails } from './row-run.ts';
+import { fold, thumbnails } from './row-run.ts';
 import type { Done } from '../../rows.ts';
 import { sourceSeq, type Row } from './view.ts';
 
@@ -16,17 +15,7 @@ type BashValue = Extract<WireRow, { kind: 'bash' }> | Done;
 
 export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false): HTMLElement {
   const { key, at, level, content } = data, text = noticeText(data), result = content.type === 'command' ? content.result : undefined;
-  if (result?.type === 'compaction' && result.state.type === 'running') {
-    const { row: run, line, sum } = bareRun(); run.classList.remove('transcript-run'); run.classList.add('nrow'); sum.append(dots(), text);
-    line.append(timeNode(at, timestamp(at, ctx.host.today()))); return bodyOnly ? sum : run;
-  }
   const row = node('div', undefined, 'nrow');
-  if (content.type === 'summary') {
-    const body = node('div', undefined, 'ko-run-body'), paragraphs = node('div');
-    for (const paragraph of content.text.split(/\n\s*\n/)) paragraphs.append(node('p', paragraph.trim()));
-    body.append(paragraphs);
-    return body;
-  }
   const line = node('div', undefined, 'ko-notice' + (level ? ' ko-notice-' + level : '')), shown = node('div', undefined, 'ko-notice-text');
   let details: HTMLElement | undefined;
   if (content.type === 'markdown') shown.append(prose(ctx, undefined, content.text, true));
@@ -43,7 +32,7 @@ export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false): HTMLEle
   if (bodyOnly) { if (level === 'error') shown.classList.add('ko-run-error'); if (details) shown.append(details); return shown; }
   line.append(shown, timeNode(at, timestamp(at, ctx.host.today()))); row.append(line);
   if (details) row.append(details);
-  else if (!result || result.type === 'compaction') {
+  else if (!result || result.type === 'text') {
     const lines = text.split(/\r\n?|\n/).length;
     if (lines > 3) {
       const more = node('button', 'Show ' + (lines - 3) + ' more lines', 'ko-more');

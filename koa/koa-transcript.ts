@@ -1,7 +1,7 @@
 import { resolveTopicRef, resolveTopic, watchTopics, type MessageKey, type TopicChange, type Topics } from './koa-topics.ts';
 import { refuse } from './koa-program.ts';
 import { createStage } from './row-stage.ts';
-import { isKoaType } from './extension/entries.ts';
+import { sessionFields } from './steps.ts';
 import { parseTopicId, parseRootSelection, type AgentRef, type TopicId } from './records.ts';
 import { finalItemRef, liveSource, mergePostBuckets, openWork, runParts } from './runs.ts';
 import { bodyRange, extendWork, work } from './koa-run-feed.ts';
@@ -55,7 +55,8 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       }
       case 'user': { const { index, ...wire } = item; return { ...wire, ...owner }; }
       case 'agent': { const { index, topic: _own, ...wire } = item; return { ...wire, ...owner, ...(topic && row?.movable && { movable: true as const }) }; }
-      case 'job': case 'notice': case 'bash': case 'notify': case 'command': { const { topic: _own, ...wire } = item; return { ...wire, ...owner }; }
+      case 'job': case 'notice': case 'bash': case 'failure': case 'command': { const { topic: _own, ...wire } = item; return { ...wire, ...owner }; }
+      case 'unshown': { const { stored, ...wire } = item; return { ...wire, revision }; }
       default: return { ...item, revision };
     }
   };
@@ -626,10 +627,8 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     Object.assign(slot, { body, fact: factOfItem(body, undefined) });
     dirty.add(seq);
   };
-  // Of a stored item: a summary, and in a root a text of koa or of an extension that has no chat.
   const storedNotice = (item: Item, entry: number): (NewNotice & { entry: number }) | undefined => {
-    if (item.kind === 'summary') return { at: item.at, source: item.source === 'compaction' ? 'compaction' : 'koa', text: capText(`${item.source === 'compaction' ? 'compacted' : 'branch'} · ${item.text}`), entry };
-    if (root && item.kind === 'notice' && !item.topic && item.customType !== 'koa.lost') return { at: item.at, source: isKoaType(item.customType) ? 'koa' : item.customType, text: capText(item.text), entry };
+    if (item.kind === 'unshown' && item.stored) return { at: item.at, source: item.stored.source, text: capText(item.stored.text), entry };
   };
   const storedNotices = (after: number) => whole(() => slots.flatMap(({ row }, seq) => row && row.entry > after && (row.kind === 'summary' || root && row.kind === 'notice' && !row.topic) ? [{ seq, entry: row.entry }] : [])
     .slice(-100).flatMap(({ seq, entry }) => { const item = body(seq); return item && storedNotice(item, entry) || []; }));
@@ -680,23 +679,8 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       flush();
       return [];
     }
-    const running = row.kind === 'summary' ? runningCompaction() : undefined;
-    if (!running) {
-      const item = addRow(row, seq => itemFrom(seq, row, entries, undefined, true));
-      flush();
-      return [item];
-    }
-    if (slots.slice(running.seq + 1).some(slot => slot.row)) {
-      hide(running);
-      const item = addRow(row, seq => itemFrom(seq, row, entries));
-      flush();
-      return [item];
-    }
-    const { seq, sendId } = running, saved = { ...row, ...(sendId !== undefined && { sendId }) };
-    slots[seq] = { fact: factOfRow(saved, root), revision: slots[seq].revision, row: saved };
-    remember(seq, saved);
-    const item = itemFrom(seq, saved, entries);
-    warm(seq, item); publish(item); flush();
+    const item = addRow(row, seq => itemFrom(seq, row, entries, undefined, true));
+    flush();
     return [item];
   };
   const moveWindow = (scope: Extract<RowScope, { type: 'topic' }>, seq: number, range?: { from: number; end: number }) => {
@@ -801,9 +785,8 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     const old = same ? slots.flatMap(slot => slot.row || slot.fact.kind === 'retopic' ? [] : [slot]) : [], running = same ? new Map(tools) : new Map<string, never>();
     const stored = new Set(rows.flatMap(row => row.call !== undefined && row.topic ? [row.call] : []));
     const added = new Set(rows.flatMap(row => row.kind === 'assistant' && !seqs.has(rowKey(row)) ? [row.at] : []));
-    const live = old.filter(({ body, fact }) => body.kind === 'command' ? !fact.final
-      : body.kind === 'assistant' && (body.post ? !fact.final && !stored.has(body.post.call) : body.lifecycle === 'streaming' || body.blocks.length > 0 && !added.has(body.at)));
-    const notices = old.filter(({ fact }) => fact.kind === 'notify' || fact.kind === 'command' && fact.final).sort((a, b) => a.fact.at - b.fact.at);
+    const live = old.filter(({ body, fact }) => body.kind === 'assistant' && (body.post ? !fact.final && !stored.has(body.post.call) : body.lifecycle === 'streaming' || body.blocks.length > 0 && !added.has(body.at)));
+    const lines = old.filter(({ fact }) => fact.kind === 'failure' || fact.kind === 'command').sort((a, b) => a.fact.at - b.fact.at);
     const begun = same ? [...posts].filter(([, { started }]) => started !== undefined) : [];
     if (!same) { images.clear(); rmImage(imageDir); streaming = undefined; pendingTools.clear(); list.clear(); }
     epoch = mintId(); closeStage();
@@ -821,12 +804,12 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       push({ body, revision: 0, fact: factOfItem(body, fact.topic) });
     };
     for (const row of rows) {
-      while (next < notices.length && notices[next].fact.at < row.at) keep(notices[next++]);
+      while (next < lines.length && lines[next].fact.at < row.at) keep(lines[next++]);
       const reply = replyOf(row);
       if (row.kind === 'post' ? !row.shown : row.kind === 'annotations' && (!reply || root && reply.row.kind === 'assistant')) continue;
       push({ row, revision: 0, fact: factOfRow(row, root, reply?.seq, row.kind === 'assistant' ? postRows(row.entry) : []) });
     }
-    for (const slot of [...notices.slice(next), ...live]) keep(slot);
+    for (const slot of [...lines.slice(next), ...live]) keep(slot);
     for (const item of pending.keys()) if (slots[item.seq]?.body !== item) pending.delete(item);
     history?.build(classify, slots.length); activityBefore.clear();
     if (currentState?.turn) {
@@ -866,32 +849,26 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const textTime = (index: number, edge: "started" | "ended", at: number): void => {
     if (streaming) { pendingTimes.push({ item: streaming, index, edge, at }); schedule(); }
   };
-  type Line = { sendId?: string; at: number } & ({ kind: 'notify'; level: NotifyLevel; text: Text } | { kind: 'command'; result: CommandResult });
+  type Line = { sendId?: string; at: number } & ({ kind: 'failure'; text: Text } | { kind: 'command'; result: CommandResult });
   const append = (value: Line, topic?: TopicId): void => {
     flush();
-    add({ seq: slots.length, revision: 0, final: !(value.kind === 'command' && value.result.type === 'compaction' && value.result.state.type === 'running'), ...(topic && { topic }), ...value }, topic);
+    add({ seq: slots.length, revision: 0, final: true, ...(topic && { topic }), ...value }, topic);
     flush();
   };
-  const listed = (text: string, level: NotifyLevel, source = 'koa'): void => list.add({ at: Date.now(), ...(level !== 'info' && { level }), source, text: capText(text) });
-  const row = (text: string, level: NotifyLevel, topic?: TopicId, sendId?: string): void => append({ kind: 'notify', at: Date.now(), ...(sendId ? { sendId } : {}), level, text: capText(text) }, topic);
-  // An answer. A root has no chat for one with no topic.
-  const notify = (text: string, level: NotifyLevel, topic?: TopicId, sendId?: string): void => {
-    if (root && !topic) listed(text, level);
-    row(text, level, topic, sendId);
-  };
-  // What is of the session.
-  const notice = (text: string, level: NotifyLevel, source?: string): void => { listed(text, level, source); row(text, level); };
-  const runningCompaction = () => {
-    for (let seq = slots.length - 1; seq >= 0; seq--) {
-      const item = slots[seq].body;
-      if (item?.kind === 'command' && item.result.type === 'compaction' && item.result.state.type === 'running') return item;
+  const notice = (text: string, level: NotifyLevel, source = 'koa'): void => list.add({ at: Date.now(), ...(level !== 'info' && { level }), source, text: capText(text) });
+  // True: it is a row. A root has no chat for an answer with no topic.
+  const answer = (result: CommandResult, topic?: TopicId, sendId?: string): boolean => {
+    if (root && !topic) {
+      if (result.type === 'text') notice(result.text.text, result.level);
+      else notice(result.type === 'export' ? 'exported ' + result.path : sessionFields(result).map(([name, value]) => name + ' ' + value).join('\n'), 'info');
+      return false;
     }
+    append({ kind: 'command', at: Date.now(), result, ...(sendId ? { sendId } : {}) }, topic);
+    return true;
   };
-  const command = (result: CommandResult, topic?: TopicId, sendId?: string): void => {
-    flush();
-    const current = result.type === 'compaction' ? runningCompaction() : undefined;
-    if (current) { current.result = result; current.final = result.type !== 'compaction' || result.state.type !== 'running'; publish(current); flush(); }
-    else append({ kind: 'command', at: Date.now(), result, ...(sendId ? { sendId } : {}) }, topic);
+  const failed = (text: string, topic?: TopicId): void => {
+    if (root && !topic) notice(text, 'error');
+    else append({ kind: 'failure', at: Date.now(), text: capText(text) }, topic);
   };
   const state = (record: State): void => {
     const settled = currentState?.turn && !record.turn;
@@ -1088,7 +1065,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   }
   return {
     load: loadSession, clear, change, entry, message, prepareMove, openTurn,
-    items: (): readonly Fact[] => slots.map(slot => slot.fact), newestMessages, notices: list, listed, notice, storedNotices,
+    items: (): readonly Fact[] => slots.map(slot => slot.fact), newestMessages, notices: list, notice, storedNotices,
     iterateRuns,
     turnTopicIds,
     turnTopics: () => whole((): { topic: TopicId; text: string }[] => {
@@ -1192,6 +1169,6 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       const item = seq < 0 ? undefined : body(seq);
       return item?.kind === 'assistant' ? assistantText(item) : undefined;
     }),
-    openEvents, openRows, pageHasRows, historyEntries, rowsPage, rowsTop, workDetails, command, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
-    expire(parent: string) { expire(subscribers, parent); expire(rowSubscribers, parent); }, textTime, toolRunning, toolPartial, toolDone, state, notify, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size + rowSubscribers.size, bodies: hot.size, rowTimes, rowMoves }; } };
+    openEvents, openRows, pageHasRows, historyEntries, rowsPage, rowsTop, workDetails, attachmentPath, itemFile, subscribed: () => subscribers.size + rowSubscribers.size !== 0,
+    expire(parent: string) { expire(subscribers, parent); expire(rowSubscribers, parent); }, textTime, toolRunning, toolPartial, toolDone, state, answer, failed, imageFile, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size + rowSubscribers.size, bodies: hot.size, rowTimes, rowMoves }; } };
 }

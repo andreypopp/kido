@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { noticeText } from './steps.ts';
 import assert from "node:assert/strict";
 import { contentText, isRecord } from "./text.ts";
 import { appendFile, chmod, readFile, writeFile } from "node:fs/promises";
@@ -57,7 +58,7 @@ async function waitForReport(app: App) {
 }
 
 const notice = (model: RowModel, text: string) => allRows(model).find(row =>
-  row.kind === 'notice' && row.notice.name === 'notify' && row.notice.content.type === 'text' && row.notice.content.text === text);
+  row.kind === 'notice' && noticeText(row.notice) === text);
 const spawn = (name: string, task: string) => ({ tools: [postTool("Work", "Started"), { name: "spawn_agent", args: { topic: 'Work', name, task } }], when: "spawn" });
 const kidScript = [spawn("kid", "work"), { when: "spawn", text: "spawned" }, { when: "work", text: "kid done" }, { when: "notice from kid", text: "noted" }];
 const posted = async (app: App) => (await app.apiCalls()).filter(call => call.method === "POST" && call.path === "/panes");

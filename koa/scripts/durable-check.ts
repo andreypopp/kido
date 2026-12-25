@@ -111,7 +111,7 @@ async function open({ file, id = `check-${++sessions}`, model = HAIKU, memory, r
   const ui: Dialogs = { select: none, input: none, editor: none, confirm: async () => false, setStatus() {}, setEditorText() {}, notify(text) { notices.push(text); } };
   const session = await openSession({
     store, models, plugins: { ...own, native: own.native.filter(({ from }) => memory || from !== 'koa') }, extensions: [role], installed, root: parent === undefined, ...(parent ? { parent } : {}), dirs, trusted: false, reason, sandbox, model,
-    env: new NodeExecutionEnv({ cwd }), skillPaths: [], prompt: { guidelines: [] }, ui, rootUi: { ended: false, notify: ui.notify },
+    env: new NodeExecutionEnv({ cwd }), skillPaths: [], prompt: { guidelines: [] }, ui, stopped: text => ui.notify(text, 'warning'), rootUi: { ended: false, notify: ui.notify },
   });
   session.resume();
   const conversation = await session.harness.root(context);

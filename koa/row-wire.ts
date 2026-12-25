@@ -49,10 +49,13 @@ export function highestSource(row: Extract<WireRow, { kind: 'run' }>): number | 
 }
 
 export function rowCut(rows: readonly WireRow[], index: number, highest = highestSource): boolean {
-  const row = rows[index], prior = rows[index - 1];
+  const row = rows[index];
   if (row?.kind !== 'user' && row?.kind !== 'text' && row?.kind !== 'notice' && row?.kind !== 'bash') return false;
-  const source = prior?.kind === 'run' ? highest(prior) : undefined;
-  return source === undefined || source < row.seq;
+  for (let at = index - 1; at >= 0; at--) {
+    const prior = rows[at];
+    if (prior.kind === 'run' && (highest(prior) ?? -1) >= row.seq) return false;
+  }
+  return true;
 }
 
 export function liveKey(model: RowModel, scope: RowScope): string | undefined {
@@ -67,7 +70,7 @@ export function endRow(row: WireRow, from = row.seq): Extract<WireRow, { kind: '
   return row.kind === 'waiting' || row.kind === 'card' ? row.seq < from ? { ...row, seq: from } : row : undefined;
 }
 
-export function noticeRow(item: WireItem, key: string, seq: number): Extract<WireRow, { kind: 'notice' }> | undefined {
+function noticeRow(item: WireItem, key: string, seq: number): Extract<WireRow, { kind: 'notice' }> | undefined {
   const notice = noticeOf(item);
   return notice && { kind: 'notice', key, seq, item: item.seq, notice, sendId: 'sendId' in item ? item.sendId : undefined };
 }

@@ -24,7 +24,14 @@ export function visibleRows(model: RowModel): WireRow[] {
 }
 
 type Reader = Pick<App, 'call' | 'readRows' | 'records' | 'until'>;
-const rowChange = (record: RowFeedRecord) => record.type === 'rows' || record.type === 'reset';
+const rowChange = (record: RowFeedRecord) => record.type === 'rows' || record.type === 'reset' || record.type === 'notices';
+
+// The notices that the lists of the views have held, in the shape of a row's notice.
+export const listedNotices = (app: Pick<App, 'records'>): NoticeData[] => [...new Map(app.records().flatMap(record =>
+  record.type !== 'notices' ? [] : record.notices.map(({ at, level, source, text }): [string, NoticeData] => {
+    const key = `list:${source}:${level}:${text.text}`;
+    return [key, { key, at, name: level === 'error' ? 'error' : 'note', ...(level && { level }), content: { type: 'text', text: text.text } }];
+  }))).values()];
 
 async function readTranscript(app: Reader, signal: AbortSignal) {
   for (;;) {
@@ -59,7 +66,7 @@ export async function runSteps(app: Reader, signal = AbortSignal.timeout(5000)):
 
 export async function allNotices(app: Reader, signal = AbortSignal.timeout(5000)): Promise<NoticeData[]> {
   const { rows, steps } = await readTranscript(app, signal);
-  const notices = new Map<string, NoticeData>();
+  const notices = new Map(listedNotices(app).map(notice => [notice.key, notice]));
   for (const row of rows) if (row.kind === 'notice') notices.set(row.notice.key, row.notice);
   for (const step of steps) for (const part of step.parts) if (part.kind === 'notice') notices.set(part.row.key, part.row);
   return [...notices.values()].sort((a, b) => a.at - b.at);

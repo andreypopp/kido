@@ -35,7 +35,7 @@ import { sourceKey } from './row-wire.ts';
 import { rowSegments } from './page/transcript/find.ts';
 import { assistantRange, work } from './koa-run-feed.ts';
 import { createStore, installStore, patchStore, putItem, sorted } from './row-store.ts';
-import type { Block, Digest, FullItem, TopicChild, WireItem, Work } from "./koa-records.ts";
+import type { Block, FullItem, TopicChild, WireItem, Work } from "./koa-records.ts";
 import { createTopics, topicKids } from './page/topics.ts';
 import { topicMark } from '../webview/ui/topic-row.ts';
 import { createTranscriptHistory } from './page/transcript-history.ts';
@@ -95,26 +95,6 @@ test('full and compact mixed work keep the same prose keys, timing, abort and fa
   assert.deepEqual(facts(compact), [
     { key: 'r4', span: { start: 100, end: 2100 }, failed: false, aborted: false }, 't4.1', { key: 'r4.2', span: { start: 100, end: 100 }, failed: true, aborted: true }, 'end',
   ]);
-});
-
-test('a digest opens a run after prose and joins it after work without loading its body', () => {
-  const standalone: Digest = { kind: 'digest', seq: 0, revision: 1, at: 20, final: true, source: 'branch', lead: 'Branch lead' };
-  const moment: Work = { kind: 'work', seq: 1, through: 1, id: 0, revision: 1, at: 30, final: true, role: 'work',
-    summary: { span: { start: 30, end: 30 }, failed: false, aborted: false } };
-  const embedded: Digest = { ...standalone, seq: 2, at: 40, source: 'compaction' };
-  const prose = assistant([text('Before the branch')]);
-  const branch = { ...standalone, seq: 1 }, work = { ...moment, seq: 2, through: 2 }, compaction = { ...embedded, seq: 3 };
-  const { rows } = agentView([prose, branch, work, compaction]);
-  assert.deepEqual(rows.map(row => row.key), ['t0.0', 'r1', 'end']);
-  const row = rows[1]; assert.equal(row.kind, 'run');
-  assert.deepEqual(row.refs, [{ seq: 1, revision: 1 }, { seq: 2, revision: 1 }, { seq: 3, revision: 1 }]);
-  assert.deepEqual(row.summary.span, { start: 20, end: 40 });
-  const failed: WireItem = { ...base, seq: 1, kind: 'command', result: { type: 'compaction', state: { type: 'failed', message: 'Failed' } } };
-  const summary: WireItem = { ...base, kind: 'summary', source: 'compaction', text: 'Saved context' };
-  assert.deepEqual(agentView([summary, failed, work]).rows.map(row => row.key), ['r0', 'n1', 'r2', 'end']);
-  const post: FullItem = { kind: 'assistant', seq: 3, at: 100, revision: 1, final: true, stop: 'stop', error: '',
-    topic: trailingTopic, post: { call: 'post' }, blocks: [{ type: 'text', text: 'Reply' }] };
-  assert.deepEqual(agentView([moment, embedded, post]).rows.find(row => row.kind === 'run')?.summary.span, { start: 30, end: 100 });
 });
 
 function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
@@ -364,10 +344,10 @@ test('Inbox does not request history and a canceled topic page cannot change its
 test('topic projection starts at its first own row, hides other posts and shares model steps', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const rows: WireItem[] = [
-    { kind: 'notify', seq: 0, revision: 1, at: 0, final: true, level: 'info', text: { text: 'before', cut: 0 } },
+    { kind: 'command', seq: 0, revision: 1, at: 0, final: true, result: { type: 'text', level: 'info', text: { text: 'before', cut: 0 } } },
     { kind: 'user', seq: 1, revision: 1, at: 1, final: true, topic: A, text: 'A', images: [], attachments: [] },
     { kind: 'user', seq: 2, revision: 1, at: 2, final: true, topic: B, text: 'B', images: [], attachments: [] },
-    { kind: 'notify', seq: 3, revision: 1, at: 3, final: true, level: 'info', text: { text: 'after', cut: 0 } },
+    { kind: 'command', seq: 3, revision: 1, at: 3, final: true, result: { type: 'text', level: 'info', text: { text: 'after', cut: 0 } } },
     { kind: 'assistant', seq: 4, revision: 1, at: 4, final: true, post: { call: 'post' }, topic: B, blocks: [{ type: 'text', text: 'private B' }], stop: 'error', error: 'failed B' },
     { kind: 'retopic', seq: 5, revision: 1, at: 5, final: true, topic: A, ranges: [[2, 2]] },
     { kind: 'assistant', seq: 6, revision: 1, at: 6, final: true, blocks: [{ type: 'output', text: 'session work' }], stop: 'error', error: 'model failed' },
@@ -513,7 +493,7 @@ test('a failed top refresh waits for a new stale event or visit', async () => {
 
 test('typed notifications own their topic and raw wide notices need an own row or live since', () => {
   const A=topicId('aaaaaaaa'),B=topicId('bbbbbbbb');
-  const rows:WireItem[]=[{kind:'notify',topic:A,seq:0,revision:0,at:1,final:true,level:'info',text:{text:'typed',cut:0}},{kind:'command',topic:A,seq:1,revision:0,at:1,final:true,result:{type:'export',path:'/tmp/file'}},{kind:'notify',seq:2,revision:0,at:1,final:true,level:'info',text:{text:'wide',cut:0}}];
+  const rows:WireItem[]=[{kind: 'command', topic:A,seq:0,revision:0,at:1,final:true,result: { type: 'text', level: 'info', text: {text:'typed',cut:0} }},{kind:'command',topic:A,seq:1,revision:0,at:1,final:true,result:{type:'export',path:'/tmp/file'}},{kind: 'command', seq:2,revision:0,at:1,final:true,result: { type: 'text', level: 'info', text: {text:'wide',cut:0} }}];
   assert.deepEqual(selectTopicRows(rows,()=>undefined,B),[]);
   assert.deepEqual(selectTopicRows(rows,()=>undefined,A).map(row=>row.seq),[0,1,2]);
   assert.deepEqual(selectTopicRows(rows.slice(2),()=>undefined,B),[]);
@@ -953,12 +933,12 @@ test('the projection gives every item kind its rows', () => {
     ['job', { ...base, kind: 'job', job, event: { type: 'stream', batch: body, omitted: 0, cut: false } }, ['run']],
     ['joined agent', { ...base, seq: 1, kind: 'agent', direction: 'in', from: { name: 'a' }, text: body, inbound: { form: 'notice' } }, []],
     ['joined job', { ...base, seq: 1, kind: 'job', job, event: { type: 'stream', batch: body, omitted: 0, cut: false } }, []],
-    ['info notify', { ...base, kind: 'notify', level: 'info', text: body }, ['run']],
-    ['warning notify', { ...base, kind: 'notify', level: 'warning', text: body }, ['notice']],
+    ['info answer', { ...base, kind: 'command', result: { type: 'text', level: 'info', text: body } }, ['notice']],
+    ['warning answer', { ...base, kind: 'command', result: { type: 'text', level: 'warning', text: body } }, ['notice']],
     ['command', { ...base, kind: 'command', result: { type: 'export', path: '/tmp/session.html' } }, ['notice']],
     ['notice', { ...base, kind: 'notice', customType: '', from: '', text: 'x' }, ['run']],
     ['bash', { ...base, kind: 'bash', command: 'ls', excludeFromContext: false, result: { output: body, cancelled: false, truncated: false } }, ['bash']],
-    ['summary', { ...base, kind: 'summary', source: 'branch', text: 'x' }, ['run']],
+    ['unshown', { ...base, kind: 'unshown' }, []],
   ];
   for (const [name, item, expected] of cases) {
     const view = agentView(item.seq ? [assistant([step('before')]), item] : [item]);
@@ -982,7 +962,7 @@ test('run ownership joins steps across items', () => {
 });
 
 test('warnings and errors join only an existing run and keep their own rows otherwise', () => {
-  const notice = (seq: number): WireItem => ({ ...base, seq, kind: 'notify', level: 'warning', text: body });
+  const notice = (seq: number): WireItem => ({ ...base, seq, kind: 'failure', text: body });
   const sources: WireItem[] = [notice(0), { ...assistant([step('bash')], 'error'), seq: 1 }, notice(2), { ...assistant([text('done')]), seq: 3 }, notice(4)];
   assert.equal(ownerOf(sources, { kind: 'item', seq: 0 }), undefined);
   assert.deepEqual(ownerOf(sources, { kind: 'item', seq: 1 }), { kind: 'block', seq: 1, index: 0 });
@@ -992,9 +972,6 @@ test('warnings and errors join only an existing run and keep their own rows othe
   sources.push({ ...assistant([step('next')]), seq: 5 });
   assert.deepEqual(runOwner(sources, { kind: 'block', seq: 5, index: 0 }), { kind: 'block', seq: 5, index: 0 });
   assert.equal(ownerOf(sources, { kind: 'item', seq: 4 }), undefined);
-  sources[4] = { ...base, seq: 4, kind: 'notify', level: 'info', text: body };
-  assert.deepEqual(runOwner(sources, { kind: 'block', seq: 5, index: 0 }), { kind: 'item', seq: 4 });
-  assert.deepEqual(agentView(sources).rows.filter(row => row.kind !== 'ending').map(row => row.kind + row.seq), ['notice0', 'run1', 'text3', 'run4']);
 });
 
 test('run ownership of a long item and of followers after a boundary change', () => {
@@ -1193,19 +1170,9 @@ test('a new turn does not reopen the last turn\'s tail before its input arrives'
   assert.deepEqual([view.rows.map(row => row.key), view.work?.steps], [['u0', 'r1', 'end'], []]);
 });
 test('a notice inside the open segment goes to the work line with its steps', () => {
-  const rows = [workUser(0), workItem(1, [thinking('plan')]), { ...base, seq: 2, kind: 'notify', level: 'info', text: { text: 'note', cut: 0 } } satisfies WireItem];
+  const rows = [workUser(0), workItem(1, [thinking('plan')]), { ...base, seq: 2, kind: 'notice', customType: '', from: '', text: 'note' } satisfies WireItem];
   const view = agentView(rows, { turn: 0 });
   assert.deepEqual([view.rows.map(row => row.key), view.work?.steps.map(sourceKey)], [['u0', 'end'], ['1:0', '2:item']]);
-});
-test('an info line gives no time to the run that it joins', () => {
-  const step = (seq: number, started: number, ended: number, more: Partial<Extract<WireItem, { kind: 'assistant' }>> = {}): WireItem => ({ ...base, seq, at: started, kind: 'assistant', stop: 'stop', error: '', ended: ended + 500, blocks: [{ type: 'thinking', text: 'plan', started, ended }], ...more });
-  const times = (items: readonly WireItem[], turn?: number) => agentView(items, { turn }).rows.flatMap(row => row.kind === 'run' ? [[row.steps.length, row.summary.span ?? row.summary.elapsed]] : []);
-  const info = (seq: number, at: number): WireItem => ({ ...base, seq, at, kind: 'notify', level: 'info', text: body }), done = [workUser(0), step(1, 1000, 4000)];
-  assert.deepEqual(times(done), [[1, { start: 1000, end: 4500 }]]);
-  assert.deepEqual(times([...done, info(2, 900000)]), [[2, { start: 1000, end: 4500 }]]);
-  assert.deepEqual(times([...done, info(2, 900000), { ...workUser(3), at: 900001 }, step(4, 900002, 900003)], 3), [[2, { start: 1000, end: 4500 }]], 'while a later turn works');
-  assert.deepEqual(times([info(0, 0), step(1, 1000, 4000)]), [[2, { start: 1000, end: 4500 }]], 'above the first step');
-  assert.deepEqual(times([workUser(0), info(1, 900000)]), [[1, { start: 900000, end: 900000 }]], 'alone');
 });
 function shownView(items: readonly WireItem[], scope: RowScope, line?: number) {
   const projection = agentView(items, { scope, first: true });
@@ -1327,10 +1294,7 @@ test('a late parallel step joins its segment row under the same key when it ends
   assert.deepEqual([before.work?.steps.map(sourceKey), after.work?.steps], [['1:1'], []]);
   assert.deepEqual(after.rows.find(row => row.kind === 'run')?.steps.map(sourceKey), ['1:0', '1:1']);
 });
-test('a running compaction is a live step of the work line, and a finished command closes the ended steps before it', () => {
-  const compaction = { ...base, seq: 1, final: false, kind: 'command', result: { type: 'compaction', state: { type: 'running' } } } satisfies WireItem;
-  const view = agentView([workUser(0), compaction], { turn: 1 });
-  assert.deepEqual([view.rows.map(row => row.key), view.work?.steps.map(sourceKey)], [['u0', 'end'], ['1:item']]);
+test('a finished command closes the ended steps before it', () => {
   const card = { id: 'c', command: 'ls', excludeFromContext: false, started: 3, phase: 'completed' as const, ended: 4, result: { output: { text: '', cut: 0 }, cancelled: false, truncated: false } };
   const steps = [workUser(0), workItem(1, [thinking('before', 2)], true), workItem(2, [{ ...thinking('after'), started: 6 }])];
   const split = agentView(steps, { turn: 0, cards: [card] });
@@ -1356,4 +1320,12 @@ test('C3 a finished command is an ordered boundary: work, then !, then prose, th
   const handed: WireItem = { ...base, seq: 2, at: 4, kind: 'bash', command: 'ls', excludeFromContext: false, result: card.result };
   const renumbered = [items[0], items[1], handed, { ...items[2], seq: 3 }, { ...items[3], seq: 4 }];
   assert.deepEqual(agentView(renumbered).rows.map(row => row.key), ['u0', 'r1', 'b2', 't3.0', 'r4', 'end'], 'the same order after the handoff');
+});
+
+test('a command is a row of its own, and one of another topic leaves the open work of a topic whole', () => {
+  const answer = (seq: number, topic: TopicId): WireItem => ({ ...base, seq, topic, kind: 'command', result: { type: 'export', path: '/tmp/file' } });
+  const open = agentView([workUser(0, topicId('aaaaaaaa')), workItem(1, [thinking('plan', 2)], false, topicId('aaaaaaaa')), answer(2, topicId('bbbbbbbb'))], { turn: 0 });
+  assert.deepEqual([open.work?.steps.map(sourceKey), open.rows.map(row => row.key)], [['1:0'], ['u0', 'n2', 'end']]);
+  const done = agentView([workUser(0), workItem(1, [thinking('plan', 2)], true), { ...base, seq: 2, kind: 'command', result: { type: 'export', path: '/tmp/file' } }]);
+  assert.deepEqual(done.rows.map(row => row.key), ['u0', 'r1', 'n2', 'end']);
 });

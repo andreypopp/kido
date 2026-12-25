@@ -221,7 +221,7 @@ test('a repair of the index that leaves out entries gives one warning in the ses
   const missing = (file: string | undefined, count: number) => `${count === 1 ? '1 entry' : `${count} entries`} of this session could not be read, so parts of it can be missing here. ${count === 1 ? 'It is' : 'They are'} still in the session's file: ${file}`;
   // An entry of the system has no row and no part in the request.
   const fault = async (agent: Agent) => { const conversation = await conversationOf(open(agent)); await conversation.commit(async tx => { await tx.appendEntry(conversation.id, JSON.parse('{"kind":"pi.system","model":[{"role":"system","content":"x"}]}')); }, BACKGROUND_CONTEXT); };
-  const warnings = (agent: Agent) => agent.view.feed.items().filter(({ kind }) => kind === 'notify').length;
+  const warnings = (agent: Agent) => agent.view.feed.notices.record().notices.filter(({ level }) => level === 'warning').map(({ text }) => text.text);
   const next = async (tree: Tree, change = () => {}) => {
     await tree.close('reload');
     change();
@@ -246,7 +246,7 @@ test('a repair of the index that leaves out entries gives one warning in the ses
 
   const again = await rebuild(reloaded);
   assert.deepEqual(texts(), [missing(root.file, 1), missing(kid.file, 2)].toSorted());
-  assert.deepEqual([warnings(again.root), warnings(child(again))], [1, 1]);
+  assert.deepEqual([warnings(again.root), warnings(child(again)).filter(text => text === missing(kid.file, 2))], [[missing(root.file, 1)], [missing(kid.file, 2)]]);
   const answered = settled(open(again.root));
   await open(again.root).submit(prompt('and now'));
   await answered;

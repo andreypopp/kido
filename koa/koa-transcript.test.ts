@@ -1,3 +1,4 @@
+import { textResult } from './koa-item.ts';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test, type TestContext } from 'node:test';
@@ -104,8 +105,8 @@ async function session(t: TestContext, { root = true, ...options }: Options, ...
         const item = live.get(seq), base = { seq, revision: 0, at: fact.at, final: fact.final, topic: fact.topic };
         if (item) return item;
         switch (fact.kind) {
-          case 'notify': return { ...base, kind: 'notify', level: 'info', text: { text: '', cut: 0 } };
-          case 'command': return { ...base, kind: 'command', result: { type: 'compaction', state: { type: 'running' } } };
+          case 'failure': return { ...base, kind: 'failure', text: { text: '', cut: 0 } };
+          case 'command': return { ...base, kind: 'command', result: textResult('', 'info') };
           default: return { ...base, final: true, kind: 'retopic', ranges: [], topic: A };
         }
       });
@@ -220,8 +221,7 @@ for (const seed of [21, 94, 212]) test(`scoped windows agree with the batch proj
       case 1: await s.add(edit(id, { type: 'archive', archived: !!pick(2) })); break;
       case 2: if (users.length) await s.add(moved(users[pick(users.length)], id)); break;
       case 3:
-        s.view.command({ type: 'compaction', state: { type: 'running' } }, id);
-        if (pick(2)) s.view.command({ type: 'compaction', state: { type: 'failed', message: 'Failed' } }); else await s.add(compactionDraft('Saved', at));
+        if (pick(2)) s.view.failed('Failed', id); else await s.add(compactionDraft('Saved', at));
         break;
       case 4: {
         const late = `late-${i}`, args = { topic: ids[pick(3)], message: '' }, reply = calls(at, call(late, 'post_message', args));
@@ -366,7 +366,7 @@ test('a load during a turn keeps the answer that streams, and its entry adds no 
     const s = await session(t, { root }, ...root ? made(A) : [], user(1, A)), feed = await followed(s), topic = root ? A : undefined;
     s.state({ turn: { since: 1, from: 0, topics: root ? [A] : undefined } });
     const message = calls(2, { type: 'text', text: 'Say' }, call('post', 'post_message', { topic: A, message: 'Partial' }), call('tool', 'read'));
-    s.stream(message, 'start'); s.view.completeToolCall('post'); s.view.command({ type: 'compaction', state: { type: 'running' } }, topic); s.view.notify('Remember', 'info', topic);
+    s.stream(message, 'start'); s.view.completeToolCall('post'); s.view.answer(textResult('Remember', 'info'), topic);
     await s.load();
     s.state({ turn: { since: 1, from: s.view.openTurn()?.from ?? -1, topics: root ? [A] : undefined } });
     assert.deepEqual(s.view.openTurn(), { from: 0, since: 1 });
@@ -378,7 +378,7 @@ test('a load during a turn keeps the answer that streams, and its entry adds no 
     await s.add(piDraft(result('tool', 'Read', 3)));
     if (root) await s.add(posted('post', A, 3));
     await s.add(piDraft(result('post', '', 4, false, 'post_message')), compactionDraft('Saved', 5)); await s.end(assistant('Done', 6)); s.state();
-    assert.deepEqual(s.view.items().filter(item => item.kind !== 'retopic').map(item => item.kind).toSorted(), ['assistant', 'assistant', 'notify', 'summary', 'user', ...root ? ['assistant'] : []].toSorted());
+    assert.deepEqual(s.view.items().filter(item => item.kind !== 'retopic').map(item => item.kind).toSorted(), ['assistant', 'assistant', 'command', 'unshown', 'user', ...root ? ['assistant'] : []].toSorted());
     assert.deepEqual(textRows(feed.rows(topic)), root ? ['Question 1', 'Partial and more'] : ['Question 1', 'Say', 'Done']);
     assert.match(JSON.stringify(await runItems(s.view, feed.rows(topic))), /Read/);
   }
@@ -483,7 +483,7 @@ test('history comes from the whole transcript and omits consecutive duplicates',
 });
 
 test('run details resolve final agent and notice items and reject a stale revision', async t => {
-  const s = await session(t, {}, ...made(A), user(1, A)), { items } = await s.add(report(1000, A, 'steer'), custom({}, 1100, 'note', 'Remember'));
+  const s = await session(t, {}, ...made(A), user(1, A)), { items } = await s.add(report(1000, A, 'steer'), custom({ topic: A }, 1100, 'note', 'Remember'));
   assert.deepEqual(items.map(item => item.kind), ['agent', 'notice']);
   const refs = items.map(({ seq }) => ({ seq, revision: 1 })), answer = await s.view.iterateRuns(s.view.epoch, refs);
   assert.equal(answer.type, 'details');
@@ -497,7 +497,7 @@ test('counted wide rows set the cut but do not trim an own reply', async t => {
   const s = await session(t, {}, ...made(A, B), user(1, A));
   await s.post('post', B, 'A question', 2);
   await s.add(user(3, undefined, ' '), user(4, undefined, [{ type: 'image', data: 'eA==', mimeType: 'image/png' }]), ...Array.from({ length: 99 }, (_, i) => user(i + 5)));
-  for (let i = 0; i < 50; i++) s.view.notify('Discarded wide stretch', 'info');
+  await s.add(...Array.from({ length: 50 }, (_, i) => bashDraft({ role: 'bashExecution', command: 'true', output: '', exitCode: 0, cancelled: false, truncated: false, timestamp: 200 + i })));
   await s.add(annotated('post', 500, question([0, 10])));
   const atReply = s.view.items().length;
   await s.add(user(501, B)); await s.feed();
@@ -637,18 +637,18 @@ test('each streamed post starts its own activity after earlier thinking and user
   assert.deepEqual([...s.view.newestPosts()], [[A, 300], [B, 400]]);
 });
 
-test('a post from inside another tool call loads where the live post sat, and a direct post keeps one row', async t => {
+for (const between of ['failure', 'command'] as const) test(`a post from inside another tool call loads where the live post sat, and a direct post keeps one row, after a ${between}`, async t => {
   let clock = 3; t.mock.method(Date, 'now', () => clock);
   const s = await session(t, {}, ...made(A), user(1, A)); await s.feed();
   await s.end(calls(2, call('script', 'codemode', { code: 'await tools.post_message(...)' })));
-  s.view.notify('During the script', 'info'); clock = 4;
+  if (between === 'failure') s.view.failed('During the script', A); else s.view.answer(textResult('During the script', 'info'), A); clock = 4;
   const { items } = await s.add(posted('script/5', A, 4, 'From a script'));
   assert.deepEqual(items.map(item => item.kind === 'assistant' && item.post), [{ call: 'script/5' }]);
   await done(s, 'script', 'done', 5, false, 'codemode'); await s.end(assistant('After', 6));
   clock = 7; const direct = calls(7, call('direct', 'post_message', { topic: A, message: 'Direct' }));
   s.stream(direct, 'start'); await s.end(direct); await s.add(posted('direct', A, 7, 'Direct')); await done(s, 'direct', 'Posted', 8, false, 'post_message');
   const facts = () => s.view.items().map(({ kind, at, call }) => [kind, at, call]), live = facts();
-  assert.deepEqual(live, [['user', 1, undefined], ['assistant', 2, undefined], ['notify', 3, undefined], ['assistant', 4, 'script/5'], ['assistant', 6, undefined], ['assistant', 7, undefined], ['assistant', 7, 'direct']]);
+  assert.deepEqual(live, [['user', 1, undefined], ['assistant', 2, undefined], [between, 3, undefined], ['assistant', 4, 'script/5'], ['assistant', 6, undefined], ['assistant', 7, undefined], ['assistant', 7, 'direct']]);
   assert.deepEqual(await shown(s, A), ['Question 1', 'From a script', 'Direct']);
   await s.load();
   assert.deepEqual([facts(), await shown(s, A)], [live, ['Question 1', 'From a script', 'Direct']]);
@@ -734,15 +734,14 @@ test('a message move changes one user row and a load keeps the same projection',
   assert.deepEqual(await history(A), ['third', '!owned', 'second', 'first']);
 });
 
-test('saved entries seal work and replace the running compaction with a digest', async t => {
+test('saved entries seal work and keep the slot of a compaction summary', async t => {
   const s = await session(t, { root: false }, piDraft(thinking('First private body', 1))), { epoch } = s.view, feed = await s.feed();
   await s.end(thinking('Second private body', 2));
-  s.view.command({ type: 'compaction', state: { type: 'running' } });
   await s.add(compactionDraft('Lead\n\nPrivate compaction body', 3));
   assert.doesNotMatch(JSON.stringify(await s.snapshot()), /private body|Private compaction body/);
   const items = await pageItems(s);
-  assert.match(JSON.stringify(items), /First private body.*Second private body.*Private compaction body/);
-  assert.deepEqual(s.view.items().map(item => [item.kind, item.at]), [['assistant', 1], ['assistant', 2], ['summary', 3]]);
+  assert.match(JSON.stringify(items), /First private body.*Second private body/);
+  assert.deepEqual(s.view.items().map(item => [item.kind, item.at]), [['assistant', 1], ['assistant', 2], ['unshown', 3]]);
   assert.equal(s.view.epoch, epoch); assert.equal(feed.drain().filter(row => row.type === 'reset').length, 1);
   await s.load(); assert.deepEqual(fresh(await pageItems(s)), fresh(items));
 });
@@ -759,15 +758,14 @@ test('a range of 500 tools and a compaction body stay out of the row reset and h
   for (const phase of ['live', 'loaded']) {
     if (phase === 'loaded') await s.load();
     const reset = await s.snapshot(), rows = reset.lists[0].rows;
-    assert.deepEqual([reset.through, refsOf(rows).map(ref => ref.seq)], [500, [0, 500]], phase);
+    assert.deepEqual([reset.through, refsOf(rows).map(ref => ref.seq)], [500, [0]], phase);
     const interior = await s.view.rowsPage({ type: 'agent' }, 250);
     assert.ok(interior.change.rows.every(row => row.seq < 250));
     for (const record of [reset, await s.view.rowsPage({ type: 'agent' }, 501), interior]) assert.doesNotMatch(JSON.stringify(record), /private-(call|tool|arg|result|summary)|"blocks"/);
-    const items = await runItems(s.view, rows), last = items[499]; assert.equal(items.length, 501);
+    const items = await runItems(s.view, rows), last = items[499]; assert.equal(items.length, 500);
     assert.match(JSON.stringify(last), /private-call-499.*private-tool.*private-arg.*private-result/);
     assert.ok(last.kind === 'assistant' && last.blocks[0].type === 'tool' && last.blocks[0].state.type === 'done');
     assert.deepEqual(last.blocks[0].state.result.images.map(({ width, height }) => [width, height]), [[1, 1]]);
-    assert.equal(items[500].kind === 'summary' && items[500].text, 'Lead\nprivate-summary');
   }
 });
 
@@ -862,7 +860,7 @@ test('the state of a reload is the last record of a connected page, and a page t
   assert.deepEqual([rows.drain().at(-1)?.type, events.drain().at(-1)?.type], ['state', 'state']);
   const release = s.store.hold(); t.mock.method(s.store, 'entries', async () => { throw Error('The store is closed'); });
   await s.add(annotated('one', 6, question([0, 5]))); release(); await new Promise(setImmediate);
-  await s.add(user(7, A)); await s.post('two', B, 'More', 8); s.view.notify('Late', 'info'); s.state({ life: { type: 'reloading' } });
+  await s.add(user(7, A)); await s.post('two', B, 'More', 8); s.view.answer(textResult('Late', 'info')); s.state({ life: { type: 'reloading' } });
   await new Promise(setImmediate);
   assert.deepEqual([rows.drain(), events.drain()], [[], []]);
   assert.deepEqual([...new Set(written)], ['koa: transcript: The store is closed\n'], 'a late read reports its error');
@@ -879,9 +877,9 @@ for (const next of ['clear', 'load'] as const) test(`a body that comes after a $
   await s.add(annotated('one', 3, question([0, 5])));
   if (next === 'clear') s.view.clear(); else await s.view.load(other, [], 'other');
   release(); await s.store.entries([]); await new Promise(setImmediate);
-  s.view.notify('Hello', 'info'); s.view.notify('Again', 'info');
-  assert.deepEqual([s.view.items().map(item => item.kind), warned.mock.callCount()], [['notify', 'notify'], 0]);
-  assert.match(JSON.stringify(await runItems(s.view, (await s.reset()).lists[0].rows)), /Hello.*Again/);
+  s.view.answer(textResult('Hello', 'info'), A); s.view.answer(textResult('Again', 'info'), A);
+  assert.deepEqual([s.view.items().map(item => item.kind), warned.mock.callCount()], [['command', 'command'], 0]);
+  assert.match(JSON.stringify((await s.reset()).lists), /Hello.*Again/);
 });
 
 test('a load that already has the row of an answer that streams shows it once', async t => {
@@ -903,31 +901,6 @@ test('the bodies of a prepared move leave memory when the move ends without its 
   end(); await s.add(...stored(1200, A, 2000)); assert.equal(await again(), true);
 });
 
-for (const root of [true, false]) test(`an info line after a run leaves its time, live and after a load (${root ? 'root' : 'subagent'})`, async t => {
-  const topic = root ? A : undefined; let clock = 5000; t.mock.method(Date, 'now', () => clock);
-  const s = await session(t, { root }, ...root ? made(A) : [], user(1000, A), piDraft(calls(2000, call('one', 'read'))), piDraft(result('one', 'Read', 4000)), piDraft(thinking('Done', 4000))), feed = await followed(s);
-  const times = (rows: readonly WireRow[]) => rows.flatMap(row => row.kind === 'run' ? [row.summary.time] : []), before = times(feed.rows(topic));
-  assert.deepEqual(before, [{ type: 'span', start: 2000, end: 4000 }]);
-  clock = 900000; s.view.notify('session: reopened', 'info');
-  const live = feed.rows(topic); assert.deepEqual(times(live), before); assert.match(JSON.stringify(await runItems(s.view, live)), /session: reopened/);
-  await s.load(); assert.deepEqual(times((await s.reset()).lists[0].rows), before);
-});
-
-test('a compaction summary takes the place of its live row, or its stored place below a prompt that ran inside', async t => {
-  for (const inside of [false, true]) {
-    const s = await session(t, {}, ...made(A), user(1, A)), feed = await followed(s); feed.rows();
-    s.view.command({ type: 'compaction', state: { type: 'running' } }, A);
-    if (inside) { await s.add(user(2, A)); await s.end(assistant('Inside', 3)); }
-    await s.add(compactionDraft('Saved', 4));
-    assert.deepEqual(s.view.items().map(item => [item.kind, item.at]).slice(-1), [['summary', 4]]);
-    assert.equal(s.view.items().length, inside ? 5 : 2);
-    const rows = JSON.parse(JSON.stringify(feed.rows(A)));
-    assert.deepEqual(rows, (await s.snapshot()).lists[0].rows);
-    const sources = (rows: readonly WireRow[]) => rows.map(row => [row.kind, 'text' in row && row.text]);
-    await s.load(); assert.deepEqual(sources(rows), sources((await s.snapshot()).lists[0].rows));
-  }
-});
-
 // The view of a real session: a change goes in before the entry that it belongs to.
 type Running = Awaited<ReturnType<typeof sessionFixture>>;
 async function bind(t: TestContext, { session, store }: Running, root: boolean) {
@@ -938,7 +911,6 @@ async function bind(t: TestContext, { session, store }: Running, root: boolean) 
   view.state({ ...(topics ? { ...stateIdle(dir), ...topicSnapshot(topics) } : agentState(dir)) });
   session.subscribe(event => {
     if (event.type === 'message_start' || event.type === 'message_update' || event.type === 'message_end') view.message(event.message, event.type === 'message_start' ? 'start' : event.type === 'message_end' ? 'end' : 'update');
-    if (event.type === 'compaction_start') view.command({ type: 'compaction', state: { type: 'running' } });
     if (event.type === 'tool_execution_end') view.toolDone(event.toolCallId, event.result.content, event.isError, 1);
     if (event.type !== 'entry') return;
     const last = changes.findIndex(change => change.entry >= Number(event.entry.id));
@@ -961,7 +933,7 @@ test('a prompt inside a manual compaction of a real session gives the rows of a 
   const compacted = fake.session.compact(); await summary.entered; await ran(fake, 'Inside'); summary.open(); await compacted;
   const live = await readRows(view), kinds = ({ rows, items }: typeof live) => [rows.map(([kind, , text]) => [kind, text]), items.map(([kind]) => kind)];
   assert.deepEqual(kinds(live), kinds(await readRows(await bind(t, fake, false))));
-  assert.match(JSON.stringify(live), /First.*One.*Second.*Two.*Inside.*Three.*summary/);
+  assert.match(JSON.stringify(live), /First.*One.*Second.*Two.*Inside.*Three/);
 });
 
 // The first words of the answer are there, and most of it is still to come.
@@ -1030,7 +1002,7 @@ test('a result that comes after a load shows in a step that a page made before i
 
 test('a custom message with a text and an image shows its text, live and after a load', async t => {
   const s = await session(t, {}, ...made(A), user(1, A)); await s.feed();
-  await s.add(messageDraft({ customType: 'ext.note', content: [{ type: 'text', text: 'Look at this' }, { type: 'image', data: png.toString('base64'), mimeType: 'image/png' }], display: true, details: {} }, 2));
+  await s.add(messageDraft({ customType: 'ext.note', content: [{ type: 'text', text: 'Look at this' }, { type: 'image', data: png.toString('base64'), mimeType: 'image/png' }], display: true, details: { topic: A } }, 2));
   const notice = async () => { const [list] = (await s.reset()).lists; return [JSON.stringify([list.rows, await runItems(s.view, list.rows)]).includes('Look at this'), s.view.items().map(fact => fact.kind)]; };
   const live = await notice(); assert.deepEqual(live, [true, ['user', 'notice']]);
   await s.load(); assert.deepEqual(await notice(), live);
@@ -1087,9 +1059,9 @@ test('large resets keep a stalled stream open until live output exceeds the cap'
 
 test('a compaction, a notice and a branch summary keep their places among the messages', async t => {
   const s = await session(t, { root: false }, user(1, undefined, 'before'), piDraft(assistant('Proceed?')), compactionDraft('first summary', 125), custom({}, 126, 'test', 'custom body'), custom({}, 127, 'branch_summary', 'branch summary'), user(128, undefined, 'middle'), compactionDraft('second summary', 129), piDraft(assistant('after', 130)));
-  assert.deepEqual(s.view.items().map(item => item.kind), ['user', 'assistant', 'summary', 'notice', 'summary', 'user', 'summary', 'assistant']);
-  const texts = (await pageItems(s)).flatMap(item => item.kind === 'summary' ? [[item.source, item.text]] : item.kind === 'notice' ? [['notice', item.text]] : []);
-  assert.deepEqual(texts, [['compaction', 'first summary'], ['notice', 'custom body'], ['branch', 'branch summary'], ['compaction', 'second summary']]);
+  assert.deepEqual(s.view.items().map(item => item.kind), ['user', 'assistant', 'unshown', 'notice', 'unshown', 'user', 'unshown', 'assistant']);
+  const texts = (await pageItems(s)).flatMap(item => item.kind === 'notice' ? [['notice', item.text]] : []);
+  assert.deepEqual(texts, [['notice', 'custom body']]);
 });
 
 test('live output bounds keep a UTF-8 tail and count omitted bytes', () => {
@@ -1169,15 +1141,15 @@ test('messages keep their stored order when timestamps go backward', async t => 
 test('notifications bind to the first session, stay across its loads and leave with it', async t => {
   let clock = 100; t.mock.method(Date, 'now', () => clock);
   const s = await session(t, { root: false }, piDraft(assistant('before', 50))), other = await storeFixture(t), early = transcript({ dir: directory(t), flushMs: 1 }); t.after(() => early.close());
-  early.notify('Extension failed to load', 'error'); await early.load(s.store, await s.store.items(), 'first');
-  assert.deepEqual(early.items().map(item => item.kind), ['assistant', 'notify']);
+  early.failed('Extension failed to load'); await early.load(s.store, await s.store.items(), 'first');
+  assert.deepEqual(early.items().map(item => item.kind), ['assistant', 'failure']);
   await early.load(other, [], 'second'); assert.deepEqual(early.items(), []);
-  s.view.notify('Remember this warning', 'warning'); clock = 300; await s.end(assistant('after', 200));
+  s.view.answer(textResult('Remember this warning', 'warning')); clock = 300; await s.end(assistant('after', 200));
   await s.load();
-  assert.deepEqual(s.view.items().map(item => item.kind), ['assistant', 'notify', 'assistant']);
+  assert.deepEqual(s.view.items().map(item => item.kind), ['assistant', 'command', 'assistant']);
   const text = async () => JSON.stringify((await s.snapshot()).lists[0].rows);
   assert.match(await text(), /Remember this warning/);
-  s.view.notify('x'.repeat(20000), 'error');
+  s.view.answer(textResult('x'.repeat(20000), 'error'));
   assert.match(await text(), /[^x]x{16384}[^x]/);
 });
 
@@ -1488,7 +1460,7 @@ test('a move of an old closing post reopens the third topic in its folded segmen
 test('the hundred-message cut keeps the leading run and its joined notice after paging', async t => {
   const s = await session(t, { root: false }), live = await followed(s);
   await s.add(user(0), user(1)); await s.end(calls(2, call('earlier', 'read'))); await done(s, 'earlier', '', 2);
-  s.view.notify('Joined earlier notice', 'info');
+  s.view.failed('Joined earlier notice');
   await s.end(assistant([call('cutoff', 'read'), { type: 'text', text: 'Cutoff prose' }], 3)); await done(s, 'cutoff', 'done', 3); await s.add(...stored(99, A, 4));
   const expected = live.rows(); live.close();
   const later = await followed(s), list = (later.rows(), later.model.scopes.get('agent')?.list); assert.ok(list?.more);
@@ -1519,4 +1491,18 @@ test('a cursor from a released stage cannot resume the stage of another client',
   assert.ok((await s.reset()).version > reset.version);
   const again = await captureFeed<RowFeedRecord, { epoch: string; version: number }>({ open: s.view.openRows }, JSON.parse, { epoch: reset.epoch, version: reset.version }); t.after(again.close);
   assert.deepEqual(again.drain().map(record => record.type), ['state', 'notices', 'reset']);
+});
+
+for (const root of [true, false]) test(`notices and a compaction inside a turn leave one run of the work, and a late warning leaves its time, live and after a load (${root ? 'root' : 'subagent'})`, async t => {
+  const topic = root ? A : undefined; let clock = 3000; t.mock.method(Date, 'now', () => clock);
+  const s = await session(t, { root }, ...root ? made(A) : [], user(1000, topic), piDraft(calls(2000, call('one', 'read'))), piDraft(result('one', 'Read', 3000))), feed = await followed(s);
+  s.view.notice('careful', 'warning'); s.view.notice('for your information', 'info');
+  await s.add(compactionDraft('Saved', 3500), piDraft(thinking('Done', 4000)));
+  const work = (rows: readonly WireRow[]) => [rows.filter(row => row.kind === 'notice').length, rows.flatMap(row => row.kind === 'run' ? [row.summary.time] : [])];
+  const expected = [0, [{ type: 'span', start: 2000, end: 4000 }]], live = feed.rows(topic);
+  assert.deepEqual(work(live), expected);
+  assert.deepEqual((await runItems(s.view, live)).map(item => item.kind), ['assistant', 'assistant']);
+  clock = 3600000; s.view.notice('an hour later', 'warning');
+  assert.deepEqual(work(feed.rows(topic)), expected);
+  await s.load(); assert.deepEqual(work((await s.reset()).lists[0].rows), expected);
 });

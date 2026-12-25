@@ -360,9 +360,9 @@ test('the mark stays over a /reload, a restart, a move, a new index and a fork',
   await marked(await app.again(['--fork', sessionFile]), 'a fork');
 });
 
-test('a request in a compaction gets its answer and ends after it, and one at a /reload runs once in the next koa', async t => {
+test('a request in a compaction gets its answer and ends after it, and one at a reload that /restart cuts runs once in the next koa', async t => {
   const app = await realFixture(t, { replies: [{ gate: 'summary', text: '## Goal\nsummary' }, { when: 'in the compaction', tools: [postTool(A, 'After it')] }, { when: 'in the compaction', text: '' },
-    { when: 'at the reload', gate: 'step', tools: [{ name: 'bash', args: { command: 'true' } }] }, { tools: [postTool(A, 'In the next koa')] }, { text: '' }],
+    { when: 'at the reload', gate: 'step', tools: [{ name: 'bash', args: { command: 'true' } }] }, { tools: [postTool(A, 'In the next koa')] }, { text: '' }, { text: '' }],
     setup: async ({ cwd, sessions }) => ['--session', await writeSession(cwd, sessions, 20, ' ' + 'lorem ipsum '.repeat(700))] });
   assert.equal((await send(app, '/compact')).status, 200);
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'the compaction');
@@ -377,7 +377,7 @@ test('a request in a compaction gets its answer and ends after it, and one at a 
   const waiting = await ask(t, app, 'and this one');
   await waiting.until('the queue note', noted(queued.text));
   assert.equal((await send(app, '/reload')).status, 200);
-  app.provider.release('step');
+  assert.equal((await send(app, '/restart')).status, 200);
   assert.deepEqual([await second.ended(), await waiting.ended()], ['lost', 'lost']);
   const next = await app.next();
   await pollUntil(() => app.provider.requests.length === 6, 5000, 'the work of the next koa');

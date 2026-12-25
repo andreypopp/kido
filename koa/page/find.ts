@@ -29,7 +29,7 @@ export function noticeSegments(notice: NoticeData, context: FindContext): Segmen
     const [head, ...rest] = content.text.split(/\r\n?|\n/);
     return [...plainSegments(markdownLine(head)), ...proseSegments(context, rest.join('\n'), notice.key, [notice.key])];
   }
-  const segments = headSegments(content.type === 'summary' ? content.text : noticeText(notice), notice.key);
+  const segments = headSegments(noticeText(notice), notice.key);
   if (content.type === 'command' && content.result.type === 'session') segments.push(...sessionFields(content.result).flatMap(([name, value]) =>
     plainSegments(name + ' ' + value, notice.key)));
   return segments;

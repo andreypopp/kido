@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { listedNotices } from './testdata/row-assertions.ts';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -335,8 +336,6 @@ test('rows requires a root topic and returns its coverage, shared summary and se
   assert.equal((await app.call('rows', { type: 'page', scope: { type: 'agent' }, before: Number.MAX_SAFE_INTEGER })).status, 500);
   const page = await fetchRows(app, A), messages = page.rows.filter(row => row.kind === 'user');
   assert.equal(messages.length, 55); assert.ok(messages.every(row => row.topic === A)); assert.equal(page.more, false);
-  const steps = await stepsIn(app, A, page);
-  assert.ok(steps.some(step => step.parts.some(part => part.kind === 'notice' && part.row.content.type === 'summary' && part.row.content.text === 'session-wide summary')));
   assert.doesNotMatch(JSON.stringify(page), /B failed/, 'the error of B’s segment files into B');
   const other = await fetchRows(app, B);
   const failed = other.rows.find(row => row.kind === 'run' && row.summary.failed);
@@ -381,7 +380,8 @@ test('topic route edges reject invalid, unknown and dropped ids and preserve no-
     const page = await fetchRows(app, topic);
     const notices = [...page.rows.flatMap(row => row.kind === 'notice' ? [row.notice] : []),
       ...(await stepsIn(app, topic, page)).flatMap(step => step.parts.flatMap(part => part.kind === 'notice' ? [part.row] : []))];
-    assert.equal(notices.some(notice => notice.name === 'notify' && notice.content.type === 'text' && notice.content.text === 'Startup wide notice'), topic === A);
+    assert.ok(!notices.some(notice => notice.content.type === 'text' && notice.content.text === 'Startup wide notice'));
+    assert.ok(listedNotices(app).some(notice => notice.content.type === 'text' && notice.content.text === 'Startup wide notice'));
   }
   assert.deepEqual((await app.call('topicsName', { topic: A, name: 'Alpha' })).status, 200);
   let count = (await branch(app)).length;

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { noticeText } from './steps.ts';
 import assert from 'node:assert/strict';
 import { visibleRows, waitNotice } from './testdata/row-assertions.ts';
 import { fresh, postTool, realFixture, nativeSource } from './koa-program-fixture.ts';
@@ -63,8 +64,7 @@ test('post annotations reach the rows of a script, and a failed post, a rejectio
   await app.until(ofType('state', record => record.sessionId !== old && record.life.type === 'ready'), cursor);
   await finished(app, 'A first message');
   assert.equal((await send(app, '/late switch')).status, 200);
-  const notice = await waitNotice(app, row => row.content.type === 'text' && row.content.text.startsWith('switch late'));
-  assert.ok(notice.content.type === 'text');
-  assert.equal(notice.content.text, 'switch late annotations: 0');
+  const notice = await waitNotice(app, row => noticeText(row).startsWith('switch late'));
+  assert.equal(noticeText(notice), 'switch late annotations: 0');
   assert.equal(state(app).life.type, 'ready');
 });

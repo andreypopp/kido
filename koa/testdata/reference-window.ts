@@ -14,7 +14,7 @@ export function referenceWindow(items: readonly Item[], topicAt: (seq: number) =
         }
         case 'user': { const { index: _index, ...wire } = item; return { ...wire, ...owner }; }
         case 'agent': { const { index: _index, topic: _topic, ...wire } = item; return { ...wire, ...owner }; }
-        case 'job': case 'notice': case 'bash': case 'notify': case 'command': { const { topic: _topic, ...wire } = item; return { ...wire, ...owner }; }
+        case 'job': case 'notice': case 'bash': case 'failure': case 'command': { const { topic: _topic, ...wire } = item; return { ...wire, ...owner }; }
         default: return item;
       }
     };

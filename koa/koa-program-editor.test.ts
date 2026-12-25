@@ -347,7 +347,8 @@ test('an edit during an answer comes back to the prompt, and a /reload waits for
 
   const finish = await save('draft', 'written over a reload');
   const waits = await f.app.call('prompt', { text: '/reload', mode: 'prompt', attachments: [] });
-  assert.match((await waits.json()).action.text, /^the reload waits for a dialog or an editor of /);
+  assert.equal(waits.status, 200);
+  await f.app.until(ofType('notices', record => record.notices.some(({ text }) => text.text.startsWith('the reload waits for a dialog or an editor of '))));
   assert.equal(f.app.urls().length, 1);
   const second = await finish();
   assert.equal((await f.app.call('editorAck', { id: second.editor?.id })).status, 200);

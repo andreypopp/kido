@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { copyJson } from '@earendil-works/chord/json';
 import { transcript } from "./koa-transcript.ts";
-import { appendBashOutput, attachmentsOf } from "./koa-item.ts";
+import { appendBashOutput, attachmentsOf, textResult } from "./koa-item.ts";
 import { attachments } from "./koa-attach.ts";
 import { openNotices } from './koa-notices.ts';
 import type { Dialogs, Edit, IndexChange, Input, Session, SessionEvent, Store, StoredEntry, Usage } from './koa-contract.ts';
@@ -14,7 +14,7 @@ import { later } from "./koa-timer.ts";
 import { cleanLine, replaceControlCharacters, utf8Prefix } from "./line.ts";
 import { errorText, contentText } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
-import { isThinkingLevel, newestActivityFirst, THINKING_LEVELS, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type DialogAnswer, type CommandResult, type Item, type QueuedPrompt, type SessionStats } from "./koa-records.ts";
+import { isThinkingLevel, newestActivityFirst, THINKING_LEVELS, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type DialogAnswer, type Item, type QueuedPrompt, type SessionStats } from "./koa-records.ts";
 import { agentDetails } from './koa-delivery.ts';
 import { refuse } from './koa-program.ts';
 import { isInputForm } from './runs.ts';
@@ -125,7 +125,7 @@ export function createView(options: ViewOptions) {
   const { attached } = options;
   const lookupTopic = (id: TopicId) => topicRow(topics, resolveTopic(topics, id));
   let agentTurn: Turn | undefined, compaction: { value: Root['value']; turn: Turn } | undefined;
-  let compactRequest: { ended: boolean; topic?: TopicId; sendId?: string } | undefined;
+  let compactRequest: { ended: boolean } | undefined;
   let life: Life = { type: "starting" };
   // The state 'reloading' is the last record of this koa for a page (koa-transcript.ts), and no life comes after it.
   const setLife = (next: Life) => { if (life.type !== 'reloading') life = next; };
@@ -201,10 +201,11 @@ export function createView(options: ViewOptions) {
     }, owner)).catch(error => { if (!controller.signal.aborted && current(owner)) config.warning(error); }).finally(() => { if (naming.get(topic) === controller) naming.delete(topic); });
   };
   const nameAgent = (name: string | undefined) => { state.name = options.name ?? (name || 'koa'); };
-  let sessionStop = new AbortController();
+  let sessionStop = new AbortController(), dialogStop = new AbortController();
   const pending = new Map<string, (answer: DialogAnswer) => void>();
   const dialogTimers = new Map<string, NodeJS.Timeout>();
   const cancelDialogs = () => {
+    dialogStop.abort(); dialogStop = new AbortController();
     for (const timer of dialogTimers.values()) clearTimeout(timer);
     dialogTimers.clear();
     state.dialogs = [];
@@ -212,11 +213,10 @@ export function createView(options: ViewOptions) {
     pending.clear();
   };
   const running = () => !stopping() && life.type === "ready";
-  const finishCompaction = (result: Extract<CommandResult, { type: "compaction" }>["state"] | { type: 'done' }, willRetry = false) => {
+  const finishCompaction = (result: { type: 'done' } | { type: 'cancelled' } | { type: 'failed'; message: string }, willRetry = false) => {
     if (compactRequest) compactRequest.ended = true;
     if (result.type !== 'done') {
-      feed.command({ type: "compaction", state: result }, compactRequest?.topic, compactRequest?.sendId);
-      feed.listed(result.type === 'failed' ? `compaction · ${result.message}` : 'compaction cancelled', result.type === 'failed' ? 'error' : 'info', 'compaction');
+      feed.notice(result.type === 'failed' ? `compaction · ${result.message}` : 'compaction cancelled', result.type === 'failed' ? 'error' : 'info', 'compaction');
     }
     const ended = compaction; compaction = undefined;
     if (ended && !willRetry) status(agentTurn ? 'working' : result.type === "failed" ? "error" : ended.value, lastText);
@@ -407,19 +407,20 @@ export function createView(options: ViewOptions) {
       case "agent_start": state.aborted = false; startTurn(owner); publish(); break;
       case "compaction_start":
         compaction ??= { value: root.value, turn: { since: Date.now(), from: feed.items().length } };
-        feed.command({ type: "compaction", state: { type: "running" } }, compactRequest?.topic, compactRequest?.sendId); status("working", lastText); publish();
+        status("working", lastText); publish();
         break;
       case "agent_settled": {
         const { failure: failed } = event, value = event.aborted ? "idle" : failed ? "error" : "done";
         failure = failed?.text;
+        const turn = agentTurn;
         agentTurn = undefined; owner.continues = false; state.aborted = event.aborted;
         if (compaction) compaction.value = value; else status(value, lastText);
         sampleContext(owner); publish();
         if (failed) {
           const items = feed.items(), input = items.findLastIndex(({ role }) => role.type === 'input');
           const answer = items.findLast(({ kind, call }, seq) => seq > input && kind === 'assistant' && call === undefined);
-          // The errored answer or the card of the compaction can show the reason already.
-          if (!failed.compaction && (failed.reason !== 'model_error' || !answer?.error)) feed.notify(failed.text, 'error', options.root && items[input]?.topic);
+          // The errored answer can show the reason already. A compaction with no turn has its notice only.
+          if ((!failed.compaction || turn) && (failed.reason !== 'model_error' || !answer?.error)) feed.failed(failed.text, options.root && items[input]?.topic);
         }
         break;
       }
@@ -605,7 +606,11 @@ export function createView(options: ViewOptions) {
     await owner.session.setModel(model);
     if (current(owner)) { readModel(owner.session); publish(); }
   };
-  const announce = (topic?: TopicId, sendId?: string) => feed.notify(`model: ${state.model?.id ?? ""} · thinking ${state.thinking ?? "off"}`, "info", topic, sendId);
+  const announce = (topic?: TopicId, sendId?: string) => feed.answer(textResult(`model: ${state.model?.id ?? ""} · thinking ${state.thinking ?? "off"}`, "info"), topic, sendId);
+  const stopped = (text: string) => {
+    const items = feed.items(), input = items.findLastIndex(({ role }) => role.type === 'input');
+    feed.failed(text, options.root && items[input]?.topic);
+  };
   let queueChain: Promise<unknown> = Promise.resolve();
   const serial = <T>(run: () => Promise<T>): Promise<T> => {
     const next = queueChain.then(run, run);
@@ -758,16 +763,17 @@ export function createView(options: ViewOptions) {
     set life(next: Life) { setLife(next); },
     get root() { return root; },
     get sessionStop(): AbortSignal { return sessionStop.signal; },
+    get dialogStop(): AbortSignal { return dialogStop.signal; },
     get compaction() { return compaction; },
     get compactRequest() { return compactRequest; },
-    set compactRequest(next: { ended: boolean; topic?: TopicId; sendId?: string } | undefined) { compactRequest = next; },
+    set compactRequest(next: { ended: boolean } | undefined) { compactRequest = next; },
     bashOutput(id: string, delta: string) {
       const card = state.bash.find(item => item.id === id);
       if (!card || card.phase === 'completed') return;
       card.output = appendBashOutput(card.output, delta);
       bashTimer ??= later(() => { publish(); }, FLUSH_MS);
     },
-    publish, status, background, running, cancelDialogs, removeDialog, finishCompaction, fail, sessionStats, setModel, announce, serial,
+    publish, status, background, running, cancelDialogs, removeDialog, finishCompaction, fail, sessionStats, setModel, announce, stopped, serial,
     close: () => { closed = true; stopEvents(); clearUnread(); cancelTopicModels(); cancelDialogs(); sessionStop.abort(); clearTimeout(bashTimer); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },
   };
 }

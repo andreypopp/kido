@@ -1,3 +1,4 @@
+import { textResult } from './koa-item.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { copyFile } from 'node:fs/promises';
@@ -505,7 +506,7 @@ async function problems(view: View) {
   const records = await captureFeed<RowFeedRecord>({ open: view.feed.openRows }, JSON.parse), reset = records().find(record => record.type === 'reset');
   records.close();
   assert.ok(reset);
-  return reset.lists.flatMap(({ scope, rows }) => rows.flatMap(row => row.kind === 'notice' && row.notice.name === 'notify' && 'text' in row.notice.content ? [[scope.type === 'topic' ? scope.topic : scope.type, row.notice.level, row.notice.content.text]] : []));
+  return reset.lists.flatMap(({ scope, rows }) => rows.flatMap(row => row.kind === 'notice' && row.notice.name === 'error' && view.feed.items()[row.seq]?.kind === 'failure' && 'text' in row.notice.content ? [[scope.type === 'topic' ? scope.topic : scope.type, row.notice.level, row.notice.content.text]] : []));
 }
 test('a run that loses its model shows its error in the topic of its newest input', async t => {
   let gone = false;
@@ -518,15 +519,15 @@ test('a run that loses its model shows its error in the topic of its newest inpu
   assert.deepEqual([view.state.turn, statuses.at(-1)], [undefined, ['error', 'Second']]);
   assert.deepEqual(await problems(view), [[A, 'error', line], [B, 'error', line]]);
 });
-test('a run that ends with its failed compaction has the status error, and only the card of the compaction shows why', async t => {
+test('a run that ends with its failed compaction has the status error, and its topic and one notice show why', async t => {
   const fake = await sessionFixture(t, { settings: { compaction: { keepRecentTokens: 1 }, retry: { enabled: false } }, replies: [fauxAssistantMessage('One'), fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'prompt is too long' }), fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'bad request' })] });
   const { view, statuses } = await attached(t, fake), run = async (id: string) => { const from = fake.events.length; await fake.session.submit(prompt(id)); return fake.until(event => event.type === 'agent_settled', from); };
   await run('First');
   const end = await run('Second');
   assert.deepEqual(end, failure('model_error', 'Context overflow recovery failed: Summarization failed: bad request', true));
   assert.deepEqual([view.state.turn, statuses.at(-1)], [undefined, ['error', 'Second']]);
-  const shown = (kind: string) => kinds(view).filter(one => one === kind).length;
-  assert.deepEqual([shown('command'), shown('notify')], [1, 0]);
+  assert.equal(view.feed.notices.record().notices.filter(({ level }) => level).length, 1);
+  assert.deepEqual(await problems(view), []);
 });
 test('a run that fails in a manual compaction gives its status after the compaction', async t => {
   const fake = await fakeSession(t, made(A)), { view, statuses } = await attached(t, fake);
@@ -537,7 +538,7 @@ test('a run that fails in a manual compaction gives its status after the compact
   fake.emit(cancelled);
   assert.deepEqual([statuses.at(-1), await problems(view)], [['error', 'Work'], [[A, 'error', '3 turns']]]);
 });
-test('the line of a failed run comes only when no answer or card of the run shows the reason', async t => {
+test('the line of a failed run comes only when no answer of the run shows the reason', async t => {
   const fake = await fakeSession(t, made(A)), { view, statuses } = await attached(t, fake), start: SessionEvent = { type: 'agent_start' };
   const errored = async (at: number) => { await fake.end({ ...answer('', at, 'error'), errorMessage: 'overloaded' }); };
   const lines = async (run: () => Promise<void> | void) => {
@@ -550,7 +551,7 @@ test('the line of a failed run comes only when no answer or card of the run show
   assert.deepEqual(await lines(async () => { await errored(20); fake.emit(failure('model_error', 'overloaded')); }), []);
   assert.deepEqual(await lines(async () => { await errored(30); fake.emit(failure('faulted', 'storage')); }), ['storage']);
   await fake.deliver(user('More', 40, { topic: A }));
-  assert.deepEqual(await lines(() => { fake.emit(failure('model_error', 'Compaction failed: bad request', true)); }), []);
+  assert.deepEqual(await lines(() => { fake.emit(failure('model_error', 'Compaction failed: bad request', true)); }), ['Compaction failed: bad request']);
   assert.deepEqual(await lines(() => { fake.emit(failure('model_error', 'no answer')); }), ['no answer'], 'the errored answer is of an earlier input');
   fake.emit(start); await fake.end(answer('Good', 50)); fake.emit(settled);
   assert.equal(statuses.at(-1)?.[0], 'done');
@@ -561,7 +562,7 @@ test('a run that failed while its session opened gives its status and its line w
     [[errored], 'model_error', []], [[errored], 'restart_limit', [[A, 'error', 'Why']]], [[], 'model_error', [[A, 'error', 'Why']]], [[merged], 'restart_limit', [[B, 'error', 'Why']]],
   ] as const) {
     const fake = await fakeSession(t, made(A), made(B), input, ...drafts), { view, statuses } = await attached(t, fake);
-    view.feed.notify('reloaded', 'info');
+    view.feed.answer(textResult('reloaded', 'info'));
     fake.emit(failure(reason, 'Why'));
     assert.deepEqual([view.state.turn, statuses.at(-1), (await problems(view)).filter(([, level]) => level === 'error')], [undefined, ['error', 'Work'], lines]);
   }
@@ -580,7 +581,7 @@ test('a failed run of a subagent keeps its last message and gets the line withou
   const fake = await fakeSession(t, user('Work', 10)), { view, statuses } = await attached(t, fake, { root: undefined });
   fake.emit({ type: 'agent_start' }); await fake.end(answer('Partly', 20)); fake.emit(failure('orphaned', 'missing_task'));
   const last = view.feed.items().at(-1);
-  assert.deepEqual([statuses.at(-1), last?.kind, last?.topic], [['error', 'Partly'], 'notify', undefined]);
+  assert.deepEqual([statuses.at(-1), last?.kind, last?.topic], [['error', 'Partly'], 'failure', undefined]);
 });
 test('a command that completes in a turn lists its new topic before and after its row comes', async t => {
   const { view, session, faux, run, equal, entered } = await realSession(t), ended = Date.now() + 1000;
@@ -629,13 +630,13 @@ test('an abort in a tool ends the turn, and a rename after it adds no row', asyn
   assert.equal(view.feed.items().length, rows);
   await equal();
 });
-test('a saved compaction takes the place of its live row', async t => {
+test('a saved compaction becomes an unshown item at its time', async t => {
   const fake = await fakeSession(t, user('Before', 1)), { view } = await attached(t, fake), { epoch } = view.feed;
   fake.emit({ type: 'compaction_start', reason: 'manual' });
-  assert.deepEqual(kinds(view), ['user', 'command']);
+  assert.deepEqual(kinds(view), ['user']);
   await fake.deliver(compactionDraft('saved', 3));
   fake.emit({ type: 'compaction_end', reason: 'manual', result: { summary: 'saved', tokensBefore: 100, firstKeptEntryId: '1' }, aborted: false, willRetry: false });
-  assert.deepEqual([kinds(view), view.feed.items()[1].at, view.feed.epoch], [['user', 'summary'], 3, epoch]);
+  assert.deepEqual([kinds(view), view.feed.items()[1].at, view.feed.epoch], [['user', 'unshown'], 3, epoch]);
 });
 test('a stored command appends before the state that removes its card', async t => {
   const fake = await fakeSession(t), { view } = await attached(t, fake);
@@ -754,17 +755,17 @@ test('the state of a reload is the last record of a page, and a page that connec
   const silent = (when: string) => { assert.deepEqual(pages.map(records => records().slice(sent[pages.indexOf(records)]).map(({ type }) => type)), [[], []], when); };
   await view.post('call', B, 'A post');
   await view.nameTopic(A, parseTopicName('Renamed') ?? assert.fail());
-  view.feed.notify('A job ended', 'info', A);
+  view.feed.answer(textResult('A job ended', 'info'), A);
   reply.open(); await until(event => event.type === 'agent_settled', start); await drained(view);
   silent('before detach()');
   view.detach(); silent('at detach()');
   await session.close('reload');
-  view.detach(); view.publish(); view.feed.notify('Late output', 'info', A); ui.notify('Late notice', 'info'); view.life = { type: 'ready' };
+  view.detach(); view.publish(); view.feed.answer(textResult('Late output', 'info'), A); ui.notify('Late notice', 'info'); view.life = { type: 'ready' };
   silent('after detach()');
   for (const records of [await open('openEvents'), await open('openRows')]) {
     const state = records().find(record => record.type === 'state'); assert.ok(state && 'topics' in state);
     assert.deepEqual([state.life.type, state.topics.map(({ id, name }) => [id, name])], ['reloading', [[A, 'Renamed'], [B, undefined]]]);
-    const count = records().length; view.publish(); view.feed.notify('Later', 'info', A); assert.equal(records().length, count);
+    const count = records().length; view.publish(); view.feed.answer(textResult('Later', 'info'), A); assert.equal(records().length, count);
   }
   const reset = (await open('openRows'))().find(record => record.type === 'reset');
   assert.equal(reset?.through, view.feed.items().length - 1);
@@ -809,7 +810,7 @@ test('a switch keeps the rows of the old session until the one reset of the next
   const unread = pages.map(records => records().filter(({ type }) => type === 'unread').length);
   await one.session.close('switch');
   const next = view.hooks.ui;
-  old.notify('Late notice', 'info'); old.setStatus('late', 'Late'); view.feed.notify('Late output', 'info', A); view.publish(); assert.equal(await old.confirm('Late', 'dialog'), false);
+  old.notify('Late notice', 'info'); old.setStatus('late', 'Late'); view.feed.answer(textResult('Late output', 'info'), A); view.publish(); assert.equal(await old.confirm('Late', 'dialog'), false);
   next.notify('Early notice', 'info');
   const answer = next.confirm('Trust', 'the folder'), shown = view.state.dialogs[0]; assert.ok(shown);
   for (const records of pages) { const last = records().findLast(record => record.type === 'state'); assert.deepEqual([last?.sessionId, last?.dialogs.map(({ id }) => id)], ['one', [shown.id]]); }
@@ -822,7 +823,8 @@ test('a switch keeps the rows of the old session until the one reset of the next
   t.mock.method(two.session.store, 'entries', async (ids: readonly number[]) => { if (!between) { between = true; old.notify('Notice before ready', 'info'); } return entries(ids); });
   two.read(); await attaching; assert.ok(between);
   assert.deepEqual(sent(), [['one switching', 'two switching', 'two ready'], ['one switching', 'two switching', 'reset', 'two ready']]);
-  assert.deepEqual(view.feed.items().map(({ kind }) => kind), ['user', 'assistant', 'notify', 'notify', 'notify']);
+  assert.deepEqual(view.feed.items().map(({ kind }) => kind), ['user', 'assistant']);
+  assert.deepEqual(view.feed.notices.record().notices.map(({ text }) => text.text).filter(text => /notice|Late/i.test(text)).sort(), ['Early notice', 'Late notice', 'Notice before ready']);
   assert.deepEqual(view.state.statuses, {});
   assert.doesNotMatch(JSON.stringify((await open('openRows'))()), /in one/);
 });
@@ -842,7 +844,7 @@ test('a switch that fails clears what the page kept, and shows the notices of th
   await assert.rejects(view.attach(two.session), /disk is gone/);
   view.detach(); view.fail(Error('The disk is gone'));
   const state = pages[0]().findLast(record => record.type === 'state'); assert.ok(state && 'topics' in state);
-  assert.deepEqual([state.life.type, state.topics, state.queue, view.feed.items().map(({ kind }) => kind)], ['failed', [], { steering: [], followUp: [] }, ['notify']]);
+  assert.deepEqual([state.life.type, state.topics, state.queue, view.feed.notices.record().notices.map(({ text }) => text.text)], ['failed', [], { steering: [], followUp: [] }, ['A plugin failed']]);
   assert.ok(sent().every(records => !records.includes('two switching')));
   await one.session.close('switch');
   assert.doesNotMatch(JSON.stringify((await open('openRows'))()), /Prompt in one/);
@@ -859,7 +861,7 @@ test('a switch that does not begin leaves the session as it was, with its dialog
   view.life = before; view.publish();
   assert.deepEqual(sent(), [['one switching', 'one ready'], ['one switching', 'one ready']]);
   const state = pages[0]().findLast(record => record.type === 'state'); assert.ok(state && 'topics' in state);
-  assert.deepEqual([state.topics.map(({ name }) => name), state.dialogs, view.feed.epoch, view.feed.items().at(-1)?.kind], [['Renamed'], [], epoch, 'notify']);
+  assert.deepEqual([state.topics.map(({ name }) => name), state.dialogs, view.feed.epoch, view.feed.notices.record().notices.at(-1)?.text.text], [['Renamed'], [], epoch, 'Meanwhile']);
 });
 test('koa can end in a switch, before the next session and in its load', async t => {
   for (const loading of [false, true]) {
@@ -895,7 +897,7 @@ async function shownPages(t: TestContext, view: View) {
   return { states: () => pages[0]().slice(start[0]).flatMap(record => record.type === 'state' && 'topics' in record ? [record] : []), resets: () => pages[1]().slice(start[1]).filter(({ type }) => type === 'reset').length };
 }
 const whole = (view: View) => ({ life: view.life.type, turn: view.state.turn?.from, queue: view.own().queue.followUp.map(({ id }) => id), topics: view.topicsState().topics.map(({ id }) => id), statuses: view.root.value,
-  items: view.feed.items().filter(({ kind }) => kind !== 'notify').map(({ kind, topic, final, error, role, stored }) => ({ kind, topic, final, error, role, stored })) });
+  items: view.feed.items().map(({ kind, topic, final, error, role, stored }) => ({ kind, topic, final, error, role, stored })) });
 for (const state of ['whole', 'answer', 'tool', 'queue'] as const) for (const change of ['nothing', 'a rebuilt index', 'entries']) test(`a shown store that gets its session equals an attach alone: ${state}, ${change} between`, async t => {
   const rebuild = change === 'a rebuilt index';
   const copy = await stored(t, state), one = await copy(), two = await copy(), { view } = createTestView(t), { view: alone } = createTestView(t), page = await shownPages(t, view);
@@ -914,7 +916,7 @@ for (const state of ['whole', 'answer', 'tool', 'queue'] as const) for (const ch
   }
   await view.attach(opened.session);
   assert.equal(page.resets(), rebuild ? 2 : 1);
-  assert.equal(view.feed.items().filter(({ kind }) => kind === 'notify').length, 1);
+  assert.equal(view.feed.notices.record().notices.filter(({ text }) => text.text === 'Before the session').length, 1);
   await alone.attach(other.session);
   assert.deepEqual([view.state.turn?.from, view.own().queue.followUp.map(({ id }) => id)], [state === 'whole' ? undefined : 2, state === 'queue' ? ['third'] : []]);
   assert.deepEqual(whole(view), whole(alone));
@@ -1107,8 +1109,8 @@ for (const root of [true, false]) test(`the list of ${root ? 'a root' : 'a subag
   const fake = await fakeSession(t, made(A)), { view } = await attached(t, fake, root ? {} : { root: undefined });
   const custom = (customType: string, content: string, more: { display?: boolean; details?: { topic: string } } = {}) => messageDraft({ customType, content, display: true, ...more }, 2);
   view.hooks.ui.notify('From a hook', 'warning');
-  view.feed.notify('An answer in a topic', 'info', A);
-  view.feed.notify('An answer with no topic', 'info');
+  view.feed.answer(textResult('An answer in a topic', 'info'), A);
+  view.feed.answer(textResult('An answer with no topic', 'info'));
   await fake.deliver(compactionDraft('Cut', 2), custom('branch_summary', 'Left branch'), custom('test.note', 'A note'), custom('koa.continued', 'Continues'),
     custom('test.topic', 'Of a topic', { details: { topic: A } }), custom('test.hidden', 'Hidden', { display: false }));
   assert.deepEqual(listed(view), [0, [['koa', 'warning', 'From a hook'], ...root ? [['koa', undefined, 'An answer with no topic']] : [],
@@ -1185,4 +1187,29 @@ test('a summary that only a rebuild of the index brings is in the list, also aft
   fake.emit({ type: 'entry', entry: lost });
   await fake.deliver(compactionDraft('Later', 2));
   assert.deepEqual(listed(view), [0, [['compaction', undefined, 'compacted · Lost'], ['compaction', undefined, 'compacted · Later']]]);
+});
+
+for (const root of [true, false]) test(`a text that an extension appends is ${root ? 'in the list and in no chat' : 'a step of the chat'}`, async t => {
+  const fake = await fakeSession(t, made(A)), { view } = await attached(t, fake, root ? {} : { root: undefined });
+  await fake.deliver(messageDraft({ customType: 'test.note', content: 'A note', display: true }, 2));
+  assert.deepEqual([kinds(view).filter(kind => kind === 'notice' || kind === 'unshown'), listed(view)[1]], root ? [['unshown'], [['test.note', undefined, 'A note']]] : [['notice'], []]);
+});
+
+test('a turn that a failed compaction ends shows its error in its topic, and a manual /compact does not', async t => {
+  const fake = await fakeSession(t, made(A)), { view } = await attached(t, fake);
+  const failed: SessionEvent = { type: 'compaction_end', reason: 'manual', result: undefined, aborted: false, willRetry: false, errorMessage: 'No summary' };
+  fake.emit({ type: 'agent_start' });
+  await fake.deliver(user('Work', 10, { topic: A }));
+  fake.emit({ type: 'compaction_start', reason: 'manual' }, failed, failure('model_error', 'Context overflow', true));
+  assert.deepEqual(await problems(view), [[A, 'error', 'Context overflow']]);
+  fake.emit({ type: 'compaction_start', reason: 'manual' }, failed);
+  assert.deepEqual(await problems(view), [[A, 'error', 'Context overflow']]);
+});
+
+test('the output limit of a session fails the turn of the newest input', async t => {
+  const fake = await fakeSession(t, made(A), user('Work', 10, { topic: A })), { view } = await attached(t, fake);
+  const stopped: unknown = Reflect.get(view, 'stopped');
+  assert.equal(typeof stopped, 'function');
+  view.stopped('The model reached its output limit');
+  assert.deepEqual([await problems(view), listed(view)[1]], [[[A, 'error', 'The model reached its output limit']], []]);
 });

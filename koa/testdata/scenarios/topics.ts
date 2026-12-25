@@ -109,10 +109,10 @@ export const scenarios: Scenarios = {
     const items: WireItem[] = [
       { ...base, seq: 0, kind: 'user', topic: A, text: 'Work on Alpha', images: [], attachments: [] },
       { ...base, seq: 1, kind: 'assistant', blocks: [{ type: 'text', text: 'Alpha keeps this line of work separate.' }], stop: 'stop', error: '' },
-      { ...base, seq: 2, kind: 'notify', level: 'info', text: { text: 'A session-wide note after Alpha.', cut: 0 } },
+      { ...base, seq: 2, kind: 'command', result: { type: 'text', level: 'info', text: { text: 'A session-wide note after Alpha.', cut: 0 } } },
       { ...base, seq: 3, kind: 'user', topic: B, text: 'Work on Beta', images: [], attachments: [] },
       { ...base, seq: 4, kind: 'assistant', blocks: [{ type: 'text', text: 'A reply about Beta.' }], stop: 'error', error: 'Beta needs another attempt.' },
-      { ...base, seq: 5, kind: 'summary', source: 'compaction', text: 'A shared summary after both topics.' },
+      { ...base, seq: 5, kind: 'unshown' },
       { ...base, seq: 6, at: since, kind: 'user', topic: A, text: 'Continue Alpha', images: [], attachments: [] },
       { ...base, seq: 7, at: since, final: false, kind: 'assistant', blocks: [{ type: 'thinking', text: 'Check the Alpha implementation.' }], stop: 'pending', error: '' },
     ];

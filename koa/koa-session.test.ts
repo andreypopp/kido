@@ -399,12 +399,13 @@ test('a cut answer goes on before a queued follow-up and in the run after a stop
   assert.equal((await rows(store)).at(-1), 'assistant: d done');
 });
 
-test('three cut answers in a row stop with a notice', async t => {
-  const { session, until, faux, notices, reopen } = await sessionFixture(t, { extensions: [echo], replies: [1, 2, 3, 4].map(() => call('echo', 'x', 'length')) });
+test('three cut answers in a row stop the turn with its reason', async t => {
+  const { session, until, faux, notices, stops, reopen } = await sessionFixture(t, { extensions: [echo], replies: [1, 2, 3, 4].map(() => call('echo', 'x', 'length')) });
   await session.submit(prompt('p'));
   await until(settled);
   assert.equal(faux.state.callCount, 3);
-  assert.match(notices[0]?.message ?? '', /output limit/);
+  assert.deepEqual(notices, []);
+  assert.match(stops.join(), /output limit/);
   await reopen();
   assert.equal(faux.state.callCount, 3);
 });

@@ -116,7 +116,7 @@ export function present(model: RowModel, scope: ViewScope, ledger: Ledger, place
       if ('item' in row) {
         const next = sequence[at + 1], text = next && 'item' in next && next.item === row.item ? undefined : warning(row.item);
         if (text !== undefined) rows.push({ kind: 'warning', key: 'w' + row.item, seq: row.seq, notice: { key: 'path:' + row.item,
-          at: row.kind === 'notice' ? row.notice.at : row.at, name: 'notify', level: 'warning', content: { type: 'text', text } } });
+          at: row.kind === 'notice' ? row.notice.at : row.at, name: 'note', level: 'warning', content: { type: 'text', text } } });
       }
     }
     rows.push({ kind: 'ending', key: 'end' });

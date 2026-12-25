@@ -1,3 +1,4 @@
+import type { Dialogs } from './koa-contract.ts';
 import { enableCompileCache } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFile, rm, stat, writeFile } from "node:fs/promises";
@@ -27,7 +28,8 @@ import { complete, findFd } from "./koa-complete.ts";
 import { stepSegments, FOLD, lowered, matchesIn } from './page/find.ts';
 import { shownInTopic } from './runs.ts';
 import { stepsForItem } from './steps.ts';
-import type { CommandAction, Step } from './koa-records.ts';
+import { textResult } from './koa-item.ts';
+import type { Step } from './koa-records.ts';
 import { koaDirs, loadSdk, programName } from "./koa-sdk.ts";
 import { checkFile, listSessions, lockFile, openStore, storedPlace, type StoredPlace } from "./koa-store.ts";
 import { forkSession } from "./koa-fork.ts";
@@ -98,8 +100,6 @@ void thinkingLevelsMatch;
 const MAX_PENDING_BASH = 16;
 const QUIT_REPLY_MS = 1000;
 const DRAIN_MS = 60_000;
-// The page ends a call after 30 s.
-const MOVE_ANSWER_MS = 25_000;
 const EDITOR_CLOSE_MS = 10_000;
 const uploadsOf = (sessionFile: string) => `${sessionFile}.files`;
 
@@ -529,12 +529,12 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
     const isRoot = (agent: Agent) => agent === root();
     const rootOnly = (agent: Agent, command: string, topic?: TopicId, sendId?: string): boolean => {
       if (isRoot(agent)) return false;
-      agent.view.feed.notify(`/${command}: only in @${rootName()}'s view`, "warning", topic, sendId);
+      agent.view.feed.answer(textResult(`/${command}: only in @${rootName()}'s view`, 'warning'), topic, sendId);
       return true;
     };
     type Moving = { cut: boolean; move?: Move; cancel: AbortController };
     let moving: Moving | undefined;
-    const moveTree = async (kind: 'reload' | 'restart', tell: (text: string, level: 'info' | 'warning' | 'error') => void, begins: () => void) => {
+    const moveTree = async (kind: 'reload' | 'restart', tell: (text: string, level: 'info' | 'warning' | 'error') => void) => {
       if (moving) {
         if (kind === 'restart') { moving.cut = true; moving.move?.cut(); } else moving.cancel.abort();
         return;
@@ -550,7 +550,6 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         logins.end();
         const open = current.cut ? [] : tree.dialogs();
         if (open.length) tell(`the reload waits for a dialog or an editor of ${open.join(', ')} · /reload cancels it, /restart does it now`, 'warning');
-        begins();
         const move = generations.move(tree, id, { waitMs: current.cut ? 0 : DRAIN_MS, signal });
         current.move = move;
         if (await move.done === 'cancelled' && !stopping()) tell('reload cancelled', 'info');
@@ -587,7 +586,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         refreshRows(root());
         if (!started) {
           started = true; tree.openInbox(); publishRoot(); loaded.kit.library.refreshModels();
-          if (reloaded !== undefined) v.feed.notify((reloaded === 'restart' ? 'restarted' : 'reloaded') + (continued.length ? ` · ${continued.length} ${continued.length === 1 ? 'agent continues' : 'agents continue'}` : ''), 'info', parseTopicId(surfaceQuery?.get('topic')));
+          if (reloaded !== undefined) v.feed.answer(textResult((reloaded === 'restart' ? 'restarted' : 'reloaded') + (continued.length ? ` · ${continued.length} ${continued.length === 1 ? 'agent continues' : 'agents continue'}` : ''), 'info'), parseTopicId(surfaceQuery?.get('topic')));
         }
         for (const { text, level } of notices) v.feed.notice(text, level);
       } catch (error) { if (!stopping()) v.fail(error); }
@@ -629,7 +628,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         if (agent.session !== session || stopping()) return;
         v.state.bash = v.state.bash.filter(item => item.id !== id);
         v.publish();
-        v.feed.notify(errorText(error), 'error', topic, owner.sendId);
+        v.feed.answer(textResult(errorText(error), 'error'), topic, owner.sendId);
       } finally { commands.delete(id); }
     };
     const continueWork = (agent: Agent) => {
@@ -671,7 +670,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
       const id = sendId ?? randomUUID(), message = [text, ...files.paths].filter(Boolean).join('\n');
       return v.serial(async () => {
         owned(req, owner);
-        const disposition = await submitPrompt({ session: owner, view: v, topic, draft, taken: id => takenBack(owner, id), clear: draft => dropDraft(owner, draft), sent: () => { if (warning) v.feed.notify(warning, 'warning', topic); }, input: {
+        const disposition = await submitPrompt({ session: owner, view: v, topic, draft, taken: id => takenBack(owner, id), clear: draft => dropDraft(owner, draft), sent: () => { if (warning) v.feed.answer(textResult(warning, 'warning'), topic); }, input: {
           type: 'user', id, sendId: id, mode: mode === 'follow_up' ? 'followUp' : 'steer', text, images: files.images, ...(topic ? { topic } : {}), ...(message === text ? {} : { modelText: message }),
           ...(files.files.length ? { attachments: JSON.parse(JSON.stringify(files.files)) } : {}), ...(spoken && { spoken, literal: true as const }),
         } });
@@ -893,44 +892,42 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
           if (["new", "resume", "reload", "restart", "quit", "trust"].includes(builtin.command.name) && rootOnly(agent, builtin.command.name, topic, prompt.sendId)) {
             return { disposition: 'handled', action: { type: 'none' }, row: true }; }
           let row = false;
+          const told = (text: string, level: 'info' | 'warning' | 'error') => v.feed.answer(textResult(text, level), topic, prompt.sendId);
+          const said = (...args: Parameters<typeof told>) => { row = told(...args); };
           const action = await dispatchCommand(builtin, {
             models: () => owner.models.getAvailableSnapshot(), findModel: active().kit.library.findExactModelReferenceMatch,
             name: () => v.state.name, setName: name => owner.setName(name),
             lastAssistantText: () => v.feed.lastAssistantText(topic),
-            notify: (text, level) => { row = true; v.feed.notify(text, level, topic, prompt.sendId); },
-            outcome: result => { row = true; v.feed.command(result, topic, prompt.sendId); },
+            notify: said,
+            outcome: result => { row = v.feed.answer(result, topic, prompt.sendId); },
             stats: async () => ({ type: 'session', stats: await v.sessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }),
             thinking: async level => {
               const parsed = v.state.levels.find(available => available === level.toLowerCase());
-              if (!parsed) { row = true; v.feed.notify(`Unknown thinking level: ${level}`, 'warning', topic, prompt.sendId); return; }
-              await owner.setThinking(parsed); row = true; v.announce(topic, prompt.sendId);
+              if (!parsed) { said(`Unknown thinking level: ${level}`, 'warning'); return; }
+              await owner.setThinking(parsed); row = v.announce(topic, prompt.sendId);
             },
-            setModel: async model => { await v.setModel(model); row = true; v.announce(topic, prompt.sendId); },
-            login: (command, args) => v.background(active().logins.run(command, args, { ...v.hooks.login, notify: (text, level) => v.feed.notify(text, level ?? 'info', topic) }, AbortSignal.any([v.sessionStop, lifetime.signal]))),
-            trust: () => v.background(askTrust({ dirs: active().dirs, cwd: v.state.cwd, ui: { ...v.hooks.ui, notify: (text, level) => v.feed.notify(text, level ?? 'info', topic) } }).catch(error => v.feed.notify(`/trust: ${errorText(error)}`, 'error', topic))),
+            setModel: async model => { await v.setModel(model); row = v.announce(topic, prompt.sendId); },
+            login: (command, args) => v.background(active().logins.run(command, args, { ...v.hooks.login, notify: (text, level) => { told(text, level ?? 'info'); } }, AbortSignal.any([v.dialogStop, lifetime.signal]))),
+            trust: () => v.background(askTrust({ dirs: active().dirs, cwd: v.state.cwd, ui: { ...v.hooks.ui, notify: (text, level) => { told(text, level ?? 'info'); } } }).catch(error => { told(`/trust: ${errorText(error)}`, 'error'); })),
             compact: instructions => {
               if (v.compaction || v.compactRequest && !v.compactRequest.ended) return;
-              row = true;
-              const request = { ended: false, topic, sendId: prompt.sendId }; v.compactRequest = request;
+              const request = { ended: false }; v.compactRequest = request;
               v.background(owner.compact(instructions).catch(error => { if (!request.ended) v.finishCompaction({ type: 'failed', message: errorText(error) }); }).finally(() => { if (v.compactRequest === request) v.compactRequest = undefined; }));
             },
           });
           if (action.type === 'quit') return { disposition: 'handled', action, row, ...await api.quit(req, value, signal) };
           if (action.type === 'reload' || action.type === 'restart') {
-            const answer = Promise.withResolvers<CommandAction>(), begins = () => { answered = true; answer.resolve({ type: 'none' }); };
-            let answered = false;
-            background(moveTree(action.type, (text, level) => {
-              // notify() lists what has no topic.
-              if (!answered || topic) v.feed.listed(text, level);
-              if (answered) v.feed.notify(text, level, topic, prompt.sendId); else { answered = true; answer.resolve({ type: 'warning', text }); }
-            }, begins).finally(begins));
-            void setTimeout(MOVE_ANSWER_MS, undefined, { ref: false }).then(begins);
-            return { disposition: 'handled', action: await answer.promise, row: false };
+            background(moveTree(action.type, v.feed.notice));
+            return { disposition: 'handled', action: { type: 'none' }, row: false };
           }
           return { disposition: 'handled', action, row };
         }
         if (extension) {
-          background(extension.run(typed?.[2] ?? '', v.hooks.ui).catch(error => v.feed.notify(`/${extension.name}: ${errorText(error)}`, 'error', topic, sendId)));
+          // What the command says until it ends is its answer; later it is a notice.
+          let ran = false;
+          const answered = (text: string, level: 'info' | 'warning' | 'error') => { v.feed.answer(textResult(text, level), topic, sendId); };
+          const ui: Dialogs = { ...v.hooks.ui, notify: (text, level = 'info', source) => ran ? v.hooks.ui.notify(text, level, source) : answered(text, level) };
+          background(extension.run(typed?.[2] ?? '', ui).catch(error => answered(`/${extension.name}: ${errorText(error)}`, 'error')).finally(() => { ran = true; }));
           return { disposition: 'handled', action: { type: 'none' }, row: false };
         }
         return { disposition: await sendPrompt(req, { ...prompt, topic }) };

@@ -38,9 +38,9 @@ test('item fixtures produce the published row protocol vectors', async () => {
   const other = { ...user, seq: 5, revision: 1, at: 5000, text: 'Other topic', topic: B };
   const hidden = { ...user, seq: 2, at: 1700, topic: B }, nextUser = { ...user, seq: 4, at: 4000 };
   const laterWork: Work = { ...report, seq: 3, through: 3, at: 2100, summary: { ...summary, span: { start: 2000, end: 2600 } } };
-  const digest = (seq: number): WireItem => ({ kind: 'digest', seq, at: seq + 10, revision: 1, final: true, source: 'compaction', lead: 'Digest' });
-  const current = { ...user, seq: 2, topic: B }, old = [{ ...user, seq: 0 }, digest(1), current], appended = digest(3);
-  const wide: WireItem = { kind: 'notify', seq: 4, revision: 1, final: true, at: 6000, level: 'warning', text: { text: 'Wide notice', cut: 0 } };
+  const stretch = (seq: number): WireItem => ({ kind: 'work', id: 900, through: seq, role: 'work', summary: { failed: false, aborted: false, span: { start: seq + 10, end: seq + 10 } }, seq, at: seq + 10, revision: 1, final: true });
+  const current = { ...user, seq: 2, topic: B }, old = [{ ...user, seq: 0 }, stretch(1), current], appended = stretch(3);
+  const compaction: WireItem = { kind: 'unshown', seq: 2, revision: 1, final: true, at: 1600 };
   const actual: typeof expected = [];
   function vector(name: string) {
     const harness = createRowHarness(), steps: VectorStep[] = [];
@@ -68,7 +68,7 @@ test('item fixtures produce the published row protocol vectors', async () => {
   add('run seals', { ...state, turn: { from: 0, since: 1000, topics: [A] } }, snapshot([user, work]), item(sealed), item(post));
   add('adjacent runs merge', snapshot([user, report, post]), item(tail));
   add('tail-only split', snapshot([user, report, post, tail]));
-  add('wide notice after a folded post', snapshot([user, work, post, tail]), item(wide));
+  add('a compaction inside a turn keeps one run', { ...state, turn: { from: 0, since: 1000, topics: [A] } }, snapshot([user, work]), item(compaction), item({ ...work, seq: 3 }), state);
   const moved = vector('retopic into a new list with history');
   for (const record of [onlyA, snapshot([report, post], true), state, item({ kind: 'retopic', seq: 3, at: 4000, final: true, revision: 1, topic: B, ranges: [[2, 2]] }),
     { ...onlyA, merged: [[B, A]] } satisfies FixtureRecord]) moved.send(record);

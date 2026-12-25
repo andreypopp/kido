@@ -1,7 +1,8 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { ItemRow, StoredEntry } from './koa-contract.ts';
 import { agentDetails, agentRef, jobRef, noticeDetails, streamDetails } from './koa-delivery.ts';
-import type { AgentCall, Annotation, Assistant, Attachment, BashResult, Block, ImageRef, Item, PostTarget, Text } from './koa-records.ts';
+import { isKoaType } from './extension/entries.ts';
+import type { AgentCall, Annotation, Assistant, Attachment, BashResult, Block, CommandResult, ImageRef, Item, NotifyLevel, PostTarget, Text } from './koa-records.ts';
 import { assistantRange, rowRange, type RangeFact } from './koa-run-feed.ts';
 import { decodePrompt } from './prompt.ts';
 import { isAgentFailure, parseTopicId, type AgentOutcome, type AgentRef, type JobRef, type TopicId } from './records.ts';
@@ -19,6 +20,7 @@ function cap(text: string, limit = MAX_RESULT_BYTES): Text {
   return { text: prefix, cut: Buffer.byteLength(text) - Buffer.byteLength(prefix) };
 }
 export const capText = (text: string): Text => cap(text);
+export const textResult = (text: string, level: NotifyLevel): CommandResult => ({ type: 'text', level, text: capText(text) });
 
 export function appendBashOutput(output: Text, delta: string): Text {
   const bytes = Buffer.from(output.text + delta);
@@ -180,15 +182,19 @@ export function itemOf(row: ItemRow, { seq, revision, root, entries, reply, cont
       const text = reply?.row.kind === 'post' ? postText(reply.row, entries) : !root && content?.type === 'text' ? content.text : undefined;
       return { ...base, kind: 'annotations', reply: { seq: reply?.seq ?? seq, block }, annotations: text !== undefined && Array.isArray(data.annotations) ? annotationsIn(data.annotations, Array.from(text).length) : [] };
     }
-    case 'summary':
+    case 'summary': {
       if (entry?.type !== 'compaction' && entry?.type !== 'branch_summary') return lost();
-      return { ...base, kind: 'summary', source: entry.type === 'compaction' ? 'compaction' : 'branch', text: entry.summary };
+      const [source, lead] = entry.type === 'compaction' ? ['compaction', 'compacted'] : ['koa', 'branch'];
+      return { ...base, kind: 'unshown', stored: { source, text: `${lead} · ${entry.summary}` } };
+    }
     case 'agent': case 'job': case 'notice': {
       if (entry?.type !== 'custom_message') return lost();
       const details = isRecord(entry.details) ? entry.details : undefined, agent = agentDetails(details), notice = noticeDetails(details), stream = streamDetails(details);
       if (agent) return { ...base, kind: 'agent', index: row.index ?? 0, ...place, direction: 'in', from: agent.agent, text: cap(agent.body), inbound: agent.inbound };
       if (notice) { const { end, ...job } = notice.job; return { ...base, kind: 'job', ...place, job, event: { type: 'ended', end: end.type === 'failed' ? { ...end, message: cap(end.message).text } : end, tail: cap(notice.tail) } }; }
       if (stream) return { ...base, kind: 'job', ...place, job: stream.job, event: { type: 'stream', batch: cap(stream.batch), omitted: stream.omitted, cut: stream.cut } };
+      // A root has no chat for it: the list of notices has it.
+      if (root && !topic) return { ...base, kind: 'unshown', stored: { source: isKoaType(entry.customType) ? 'koa' : entry.customType, text: contentText(entry.content) } };
       return { ...base, kind: 'notice', ...place, customType: entry.customType, from: typeof details?.from === 'string' ? details.from : '', text: contentText(entry.content) };
     }
     case 'user': case 'bash': case 'assistant': {
@@ -234,7 +240,9 @@ export function factOfRow(row: ItemRow, root: boolean, reply?: number, posts: re
     case 'agent': return { ...fact, kind: row.kind, peer: row.peer, first: 'part' };
     case 'bash': return { ...fact, kind: row.kind, first: 'boundary' };
     case 'annotations': return { ...fact, kind: row.kind, reply, first: 'none' };
-    case 'job': case 'summary': case 'notice': return { ...fact, kind: row.kind, first: 'part' };
+    case 'summary': return { ...fact, kind: 'unshown', first: 'none' };
+    case 'notice': return root && !topic ? { ...fact, kind: 'unshown', first: 'none' } : { ...fact, kind: row.kind, first: 'part' };
+    case 'job': return { ...fact, kind: row.kind, first: 'part' };
   }
 }
 export function factOfItem(item: Item, topic: TopicId | undefined, row?: ItemRow): Fact {

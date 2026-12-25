@@ -26,7 +26,7 @@ const records = (dir: string): PageRecord[] => ([
 
 const stepsFromNextNotifyExtensionReleaseTap = (dir: string): Step[] => ([
   next([
-    { type: "item", item: { seq: 1, revision: 1, at: 1794330840000, final: true, kind: "notify", level: "error", text: { text: "extension release: tap checkout is dirty, refusing to commit", cut: 0 } } },
+    { type: "item", item: { seq: 1, revision: 1, at: 1794330840000, final: true, kind: 'failure', text: { text: "extension release: tap checkout is dirty, refusing to commit", cut: 0 } } },
     { ...stateIdleSeventh(dir), turn: { since: 1794330840000, from: 0, topics: [] } },
     { type: "item", item: { seq: 2, revision: 1, at: 1794330840000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
     { type: "item", item: { seq: 2, revision: 2, at: 1794330840000, final: false, kind: "assistant", blocks: [{ type: "tool", id: "call_1_0", name: "bash", args: { text: "{\"command\":\"make verify STAGES=unit\"}", cut: 0 }, state: { type: "pending" } }], stop: "toolUse", error: "", ended: 1794330840000 } },
@@ -62,7 +62,7 @@ const recordsFromResetOf1ItemsFifth = (dir: string): PageRecord[] => ([
 
 const stepsFromNextNotifySwitchedToClaude: Step[] = [
   next([
-    { type: "item", item: { seq: 1, revision: 1, at: 1794330780000, final: true, kind: "notify", level: "info", text: { text: "Switched to claude-sonnet-5-5 · thinking medium", cut: 0 } } },
+    { type: "item", item: { seq: 1, revision: 1, at: 1794330780000, final: true, kind: 'notice', customType: 'note', from: 'koa', text: "Switched to claude-sonnet-5-5 · thinking medium" } },
   ]),
 ];
 

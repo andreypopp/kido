@@ -146,7 +146,7 @@ test('the program feed sends a burst of notices in order', async t => {
     extensions: { 'burst.ts': nativeSource(`{ commands: [{ name: 'burst', description: '', run: async (_args, ui) => { for (const text of ${JSON.stringify(messages)}) ui.notify(text, 'info'); } }] }`) },
   });
   await app.until(ofType('state', record => record.life.type === 'ready'));
-  assert.equal((await app.call('prompt', { text: '/burst', mode: 'prompt', attachments: [] })).status, 200);
+  assert.equal((await app.call('prompt', { topic: undefined, text: '/burst', mode: 'prompt', attachments: [] })).status, 200);
   await waitNotice(app, row => row.content.type === 'text' && row.content.text === messages.at(-1));
   assert.deepEqual((await allNotices(app)).flatMap(row => row.content.type === 'text' && row.content.text.startsWith('burst ') ? [row.content.text] : []), messages);
 });

@@ -16,9 +16,9 @@ export type CompletionQuery = { text: string; pos: number };
 export type PromptCompletion = { type: 'prompt'; from: number; to: number; options: CompletionOption[] };
 export type ShellCompletion = { type: 'shell'; from: number; to: number; options: { label: string; insert: string }[]; common: string; more: number };
 export type CompletionResult = PromptCompletion | ShellCompletion;
-export type CommandAction = { type: 'warning'; text: string } | { type: 'copy'; text: string } | { type: 'none' } | { type: 'picker'; kind: 'model' | 'thinking'; search: string } | { type: 'session'; kind: 'resume' | 'new' } | { type: 'quit' } | { type: 'reload' } | { type: 'messages' };
+export type CommandAction = { type: 'warning'; text: string } | { type: 'copy'; text: string } | { type: 'none' } | { type: 'picker'; kind: 'model' | 'thinking'; search: string } | { type: 'session'; kind: 'resume' | 'new' } | { type: 'quit' } | { type: 'messages' };
 export type PromptResult = { disposition: 'handled'; action: CommandAction; row: boolean; token?: string } | { disposition: 'started' | 'queued' };
-export type CommandResult = { type: 'export'; path: string } | { type: 'session'; stats: SessionStats; name: string; model?: { provider: string; id: string }; thinking?: ThinkingLevel } | { type: 'compaction'; state: { type: 'running' } | { type: 'failed'; message: string } | { type: 'cancelled' } };
+export type CommandResult = { type: 'export'; path: string } | { type: 'session'; stats: SessionStats; name: string; model?: { provider: string; id: string }; thinking?: ThinkingLevel } | { type: 'text'; level: NotifyLevel; text: Text };
 export type SessionStats = { sessionFile: string | undefined; sessionId: string; userMessages: number; assistantMessages: number; toolCalls: number; toolResults: number; totalMessages: number; tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number }; cost: number; contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null } };
 export type SessionScope = "current" | "all";
 export type SessionRow = { path: string; id: string; cwd: string; name?: string; firstMessage: string; modified: number; messageCount: number };
@@ -57,11 +57,12 @@ export type Item = { seq: number; revision: number; at: number; final: boolean; 
   { kind: "job"; topic?: TopicId; starts?: true; job: JobRef; event: { type: "ended"; end: JobEnd; tail: Text } | { type: "stream"; batch: Text; omitted: number; cut: boolean } } |
   { kind: "annotations"; reply: { seq: number; block: number }; annotations: Annotation[] } |
   { kind: 'retopic'; ranges: [first: number, last: number][]; topic: TopicId } |
-  { kind: "notify"; topic?: TopicId; level: NotifyLevel; text: Text } |
+  { kind: 'failure'; topic?: TopicId; text: Text } |
   { kind: 'command'; topic?: TopicId; result: CommandResult } |
   { kind: "notice"; customType: string; from: string; text: string; topic?: TopicId; starts?: true } |
   { kind: "bash"; topic?: TopicId; command: string; excludeFromContext: boolean; result: BashResult } |
-  { kind: "summary"; source: "branch" | "compaction"; text: string }
+  // A stored item that the list of notices has, and no chat shows. It keeps its seq.
+  { kind: 'unshown'; stored?: { source: string; text: string } }
 );
 export type Assistant = Extract<Item, { kind: "assistant" }>;
 export type WireAssistant = Extract<WireItem, { kind: 'assistant' }>;
@@ -72,8 +73,7 @@ export type Work = Header & { kind: 'work'; id: number; through: number } & (
   | { role: 'start' | 'input' | 'report'; topic?: TopicId; summary: Summary }
   | { role: 'mixed'; parts: ({ type: 'text'; index: number; text: string } | { type: 'work'; index: number; summary: Summary })[]; error?: string; ended?: number }
 );
-export type Digest = Header & { kind: 'digest'; source: 'branch' | 'compaction'; lead: string; sendId?: string };
-export type NoticeData = { key: string; at: number; name: 'note' | 'notify' | 'command' | 'error' | 'branch' | 'compacted'; level?: 'warning' | 'error'; content: { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'summary'; lead: string; text: string } | { type: 'command'; seq: number; result: CommandResult } };
+export type NoticeData = { key: string; at: number; name: 'note' | 'command' | 'error'; level?: 'warning' | 'error'; content: { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'command'; seq: number; result: CommandResult } };
 export type StepLabel = 'name' | 'command' | 'path' | 'plain' | 'agent' | 'job' | 'post' | 'notice';
 export type StepPart =
   | { kind: 'notice'; row: NoticeData }
@@ -146,9 +146,9 @@ export type RunsReply = { epoch: string } & (
   | { type: 'find'; counts: number[] }
   | { type: 'copy'; groups: { seq: number; text: string }[][] }
 );
-export type WireItem = FullItem | Work | Digest;
+export type WireItem = FullItem | Work;
 export const through = (item: WireItem) => item.kind === 'work' ? item.through : item.seq;
-export type FullItem = { [K in Item['kind']]: Omit<Extract<Item, { kind: K }>, 'index' | 'lifecycle'> & (K extends 'user' | 'assistant' | 'agent' | 'job' | 'notice' | 'bash' ? { topic?: TopicId } : {}) & (K extends 'agent' ? { movable?: true } : {}) }[Item['kind']];
+export type FullItem = { [K in Item['kind']]: Omit<Extract<Item, { kind: K }>, 'index' | 'lifecycle' | 'stored'> & (K extends 'user' | 'assistant' | 'agent' | 'job' | 'notice' | 'bash' ? { topic?: TopicId } : {}) & (K extends 'agent' ? { movable?: true } : {}) }[Item['kind']];
 export type AbortTarget = 'command' | 'turn';
 export type Life = { type: "starting" } | { type: "picking" } | { type: "ready" } | { type: "switching" } | { type: "reloading" } | { type: "failed"; at: number; message: string };
 export type Dialog = { id: string; title: string; expires?: number } & (

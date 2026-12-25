@@ -2423,16 +2423,16 @@ test('retopic changes the loaded projection and a merge switches', async () => {
   const scenario = scenarios.topics('/tmp/topics-fixture'), app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { topicRecords: scenario.open, topicMove: scenario.steps[0], topicMerge: scenario.steps[1] });
   evaluate('for(const record of topicRecords)apply(record);renderDirty()');
-  assert.deepEqual(JSON.parse(String(evaluate(`JSON.stringify([...harness.view({type:'topic',topic:A}).items.keys()])`))), [0, 1, 2, 5, 6, 7]);
+  assert.deepEqual(JSON.parse(String(evaluate(`JSON.stringify([...harness.view({type:'topic',topic:A}).items.keys()])`))), [0, 1, 2, 6, 7]);
   assert.equal(evaluate("sameRowKeys({type:'topic',topic:A})"), true);
   await evaluate('rendered=()=>Promise.resolve();for(const record of topicMove.records)apply(record);transcriptHistory.earlier()');
   evaluate('renderDirty()');
-  assert.deepEqual(JSON.parse(String(evaluate(`JSON.stringify([...harness.view({type:'topic',topic:A}).items.keys()])`))), [2, 5, 6, 7]);
+  assert.deepEqual(JSON.parse(String(evaluate(`JSON.stringify([...harness.view({type:'topic',topic:A}).items.keys()])`))), [2, 6, 7]);
   assert.equal(evaluate("sameRowKeys({type:'topic',topic:A})"), true);
   assert.deepEqual(evaluate('harness.store.items.get(0).topic'), B);
   evaluate('for(const record of topicMerge.records)apply(record);renderDirty()');
   assert.deepEqual(evaluate('activeTopic()'), B);
-  assert.deepEqual(JSON.parse(String(evaluate(`JSON.stringify([...harness.view({type:'topic',topic:B}).items.keys()])`))), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(JSON.parse(String(evaluate(`JSON.stringify([...harness.view({type:'topic',topic:B}).items.keys()])`))), [0, 1, 2, 3, 4, 6, 7]);
   assert.equal(evaluate("sameRowKeys({type:'topic',topic:B})"), true);
 });
 test('topic titles track scrolling and restored topic positions', async () => {
@@ -2508,7 +2508,7 @@ test('incoming history and live rows resolve the current merged aliases', async 
     const user=(seq,text)=>({kind:'user',seq,revision:0,at:1,final:true,topic:'aaaaaaaa',text,images:[],attachments:[]});apply({type:'item',item:user(18,'Live Alpha')});renderDirty();`);
   await evaluate('transcriptHistory.earlier()'); evaluate('renderDirty()');
   assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify([harness.store.items.get(7).topic,harness.store.items.get(18).topic])'))), [B, B]);
-  assert.deepEqual(JSON.parse(String(evaluate(`JSON.stringify([...harness.view({type:'topic',topic:B}).items.keys()])`))), [7, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+  assert.deepEqual(JSON.parse(String(evaluate(`JSON.stringify([...harness.view({type:'topic',topic:B}).items.keys()])`))), [7, 10, 11, 12, 13, 14, 16, 17, 18]);
   assert.equal(evaluate("sameRowKeys({type:'topic',topic:B})"), true);
 });
 for (const fails of [false, true]) test(`a pending send stays owned through a merge (${fails})`, async () => {
@@ -2657,42 +2657,6 @@ for (const [koa, shown] of [['comes back', ''], ['stays away', 'Connection lost.
   if (koa === 'comes back') { fire(200); evaluate('for(const record of rootRecords)rootStream.source.take(record)'); }
   fire(3000);
   assert.deepEqual([alert(), evaluate('editor.text()')], [shown, 'typed since']);
-});
-test('a refused /reload stays above the composer until the next send, also when the user scrolled meanwhile', async () => {
-  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl(), delays: number[] = [];
-  app.context.setTimeout = (_callback, delay) => { delays.push(delay); return undefined; };
-  const answer = Promise.withResolvers<object>(), text = '/reload: koa was not found on PATH';
-  Object.assign(app.context, { rootRecords: idleTopicRecords(), rpc: () => answer.promise });
-  evaluate(`for(const record of rootRecords)apply(record);editor.setText('/reload')`);
-  const sent = evaluate('send(activeBinding())');
-  evaluate('transcript.scroll.generation++');
-  answer.resolve({ disposition: 'handled', action: { type: 'warning', text }, row: false }); await sent;
-  assert.deepEqual([evaluate('alertText'), delays.includes(4000)], [text, false]);
-  app.context.rpc = async () => ({ disposition: 'started' });
-  evaluate(`editor.setText('go on')`); await evaluate('send(activeBinding())');
-  assert.equal(evaluate('alertText'), '');
-});
-for (const said of ['nothing', 'that it waits', 'that it waits, and /restart ends the wait']) for (const folded of [false, true]) test(`a /reload that said ${said}: a later problem ${folded ? 'in a folded run is named' : 'shows'} above the composer, and one of another command is not`, async () => {
-  const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl(), ids: string[] = [];
-  const records = idleTopicRecords(), reset = records.find(record => record.type === 'reset');
-  if (!folded && reset?.type === 'reset') reset.items = [];
-  let seq = Math.max(0, ...reset?.type === 'reset' ? reset.items.map(item => item.seq) : []);
-  Object.assign(app.context, { rootRecords: records, rpc: async (_path: string, options: { body: string }) => {
-    ids.push(JSON.parse(options.body).sendId);
-    return ids.length === 1 && said !== 'nothing' ? { disposition: 'handled', action: { type: 'warning', text: 'the reload waits' }, row: false }
-      : JSON.parse(options.body).text === 'go on' ? { disposition: 'started' } : { disposition: 'handled', action: { type: 'none' }, row: false };
-  } });
-  const line = (sendId: string, text: string) => {
-    Object.assign(app.context, { late: { type: 'item', item: { kind: 'notify', seq: ++seq, revision: 1, at: Date.now(), final: true, level: 'error', topic: B, sendId, text: { text, cut: 0 } } } });
-    evaluate('apply(late)');
-  };
-  evaluate(`for(const record of rootRecords)apply(record);editor.setText('/reload')`); await evaluate('send(activeBinding())');
-  assert.equal(evaluate('alertText'), said === 'nothing' ? '' : 'the reload waits');
-  for (const next of said.includes('/restart') ? ['/restart', 'go on'] : ['go on']) { evaluate(`editor.setText('${next}')`); await evaluate('send(activeBinding())'); }
-  line('another', '/say: no');
-  assert.equal(evaluate('alertText'), '');
-  line(ids[0], '/reload: too late');
-  assert.equal(evaluate('alertText'), folded ? '/reload has a message in the work of this chat' : '/reload: too late');
 });
 for (const way of ['the queue row', 'Option-Up', 'the refusal of koa'] as const) test(`a prompt without an answer that ${way} took back gets a new id and keeps its text`, async () => {
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: B }]] }, 'raw'), evaluate = app.repl(), sent: string[] = [];
@@ -3090,7 +3054,7 @@ test('an upload in progress finishes in the merged draft', async () => {
 test('first topic and its merged target show startup wide rows while later topics do not',async()=>{
   for(const [selected,empty] of [[A,false],[B,false]] as const){
     const app=await page({scroll:{positions:[]},topics:[[session,{type:'topic',topic:selected}]]},'raw'),evaluate=app.repl();Object.assign(app.context,{rootRecords:idleTopicRecords()});
-    evaluate(`apply({...rootRecords[0],topics:${empty?'[]':"rootRecords[0].topics"},first:${empty?'undefined':"'aaaaaaaa'"}});apply({type:'reset',epoch:'topics',more:false,items:[{kind:'notify',seq:0,revision:0,at:1,final:true,level:'info',text:{text:'Startup',cut:0}},...${empty?'[]':"['aaaaaaaa','bbbbbbbb'].map((topic,index)=>({kind:'user',topic,seq:index+1,revision:0,at:2,final:true,text:'Question',images:[],attachments:[]}))"}]});renderDirty()`);
+    evaluate(`apply({...rootRecords[0],topics:${empty?'[]':"rootRecords[0].topics"},first:${empty?'undefined':"'aaaaaaaa'"}});apply({type:'reset',epoch:'topics',more:false,items:[{kind: 'command', seq:0,revision:0,at:1,final:true,result: { type: 'text', level: 'info', text: {text:'Startup',cut:0} }},...${empty?'[]':"['aaaaaaaa','bbbbbbbb'].map((topic,index)=>({kind:'user',topic,seq:index+1,revision:0,at:2,final:true,text:'Question',images:[],attachments:[]}))"}]});renderDirty()`);
     assert.equal(evaluate(`harness.view({type:'topic',topic:${JSON.stringify(selected)}}).items.has(0)`),empty||selected===A);
     await evaluate('rendered=()=>Promise.resolve();transcriptHistory.earlier()');
     evaluate('renderDirty()');
@@ -3103,31 +3067,13 @@ test('first topic and its merged target show startup wide rows while later topic
   }
 });
 test('a live subagent notice enters its unfiltered projection', async () => {
-  const app=await page(),evaluate=app.repl();evaluate(`apply({...state,type:'state',view:{id:'child',type:'subagent',path:[]},sessionId:'child',life:{type:'ready'}});apply({type:'reset',epoch:'child',more:false,items:[]});apply({type:'item',item:{kind:'notify',seq:0,revision:0,at:1,final:true,level:'warning',text:{text:'Only in root',cut:0}}})`);
-  assert.equal(evaluate('harness.store.items.get(0)?.kind'),'notify');
+  const app=await page(),evaluate=app.repl();evaluate(`apply({...state,type:'state',view:{id:'child',type:'subagent',path:[]},sessionId:'child',life:{type:'ready'}});apply({type:'reset',epoch:'child',more:false,items:[]});apply({type:'item',item:{kind: 'command', seq:0,revision:0,at:1,final:true,result: { type: 'text', level: 'warning', text: {text:'Only in root',cut:0} }}})`);
+  assert.equal(evaluate('harness.store.items.get(0)?.kind'),'command');
   evaluate('renderDirty()');
   assert.equal(evaluate('harness.view(rowScope()).items.has(0) && !!rowOf(0)'),true);
 });
-test('quiet notices after assistant text open one folded run after reset before state', async () => {
-  const app=await page(),evaluate=app.repl();
-  evaluate(`apply({type:'reset',epoch:'odd',more:false,items:[{kind:'user',seq:0,revision:0,at:1,final:true,text:'Question',images:[],attachments:[]},{kind:'assistant',seq:1,revision:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Thinking'},{type:'text',text:'Answer'}]},...[2,3,4].map(seq=>({kind:'notify',seq,revision:0,at:1000*seq,final:true,level:'info',text:{text:'Notice '+seq,cut:0}})),{kind:'summary',seq:5,revision:0,at:1,final:true,source:'compaction',text:'Summary'}]});apply({...state,type:'state',view:{id:'root',type:'root',path:[]},sessionId:'s',life:{type:'ready'}});renderDirty()`);
-  assert.equal(evaluate(`harness.view({type:'topic',topic:fixtureTopic}).items.size`),6);
-  assert.equal(evaluate("harness.view({type:'topic',topic:fixtureTopic}).rows.filter(row=>row.kind==='run').map(row=>row.steps.length).join(',')"),'1,4');
-  assert.equal(evaluate("sameRowKeys({type:'topic',topic:fixtureTopic})"), true);
-  assert.equal(evaluate("runAt(2).firstElementChild.getAttribute('aria-label')"),'Worked for 1s');
-});
-test('a long compaction notice keeps its disclosure and opens the complete summary',async()=>{
-  const app=await page(),evaluate=app.repl();
-  evaluate(`apply({type:'reset',epoch:'compaction',more:false,items:[{kind:'assistant',seq:0,revision:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Work'}]},{kind:'summary',seq:1,revision:0,at:2,final:true,source:'compaction',text:'First summary line\\n\\nThe implementation details remain available here.\\n\\nThe final paragraph must also remain visible.'}]});renderDirty();window.summaryMark=runMarks.get(openRun(runAt(0))).steps.at(-1)`);
-  evaluate(`Object.defineProperty(window.summaryMark.detail,'textContent',{get(){const collect=node=>typeof node==='string'?node:[node.textContent,...node.children.map(collect)].join(' ');return this.children.map(collect).join(' ')}});element('items').clientWidth++;renderDirty()`);
-  assert.equal(evaluate("window.summaryMark.child.classList.contains('no-detail')"),false);
-  assert.equal(evaluate("window.summaryMark.child.firstElementChild.getAttribute('aria-expanded')"),'false');
-  evaluate("transcript.ctx.openers.get('1:item').open()");
-  assert.equal(evaluate("window.summaryMark.child.firstElementChild.getAttribute('aria-expanded')"),'true');
-  assert.equal(evaluate("window.summaryMark.detail.textContent.includes('The implementation details remain available here.')&&window.summaryMark.detail.textContent.includes('The final paragraph must also remain visible.')"),true);
-});
 test('measured notice disclosure keeps its empty mark slot and follows width changes',async()=>{
-  const app=await page(),evaluate=app.repl();evaluate(`apply({type:'reset',epoch:'e',more:false,items:[{kind:'assistant',seq:0,revision:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Work'}]},{kind:'notify',seq:1,revision:0,at:2,final:true,level:'info',text:{text:'Short note',cut:0}}]});renderDirty()`);
+  const app=await page(),evaluate=app.repl();evaluate(`apply({type:'reset',epoch:'e',more:false,items:[{kind:'assistant',seq:0,revision:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Work'}]},{kind:'notice',seq:1,revision:0,at:2,final:true,customType:'note',from:'worker',text:'Short note'}]});renderDirty()`);
   evaluate(`window.noticeMark=runMarks.get(openRun(runAt(0))).steps.at(-1);window.noticeMark.detail.textContent='Short note';window.noticeMark.sum.scrollWidth=80;window.noticeMark.sum.clientWidth=100;element('items').clientWidth++;renderDirty()`);
   assert.equal(evaluate("window.noticeMark.child.classList.contains('no-detail')"),true);
   evaluate("window.noticeMark.sum.clientWidth=40;element('items').clientWidth++;renderDirty()");assert.equal(evaluate("window.noticeMark.child.classList.contains('no-detail')"),false);
@@ -3145,7 +3091,7 @@ test('a successful merged send removes only its submitted draft text', async () 
 });
 test('stored live notice coverage waits for the matching initial snapshot epoch', async () => {
   const app=await page({scroll:{positions:[]},topics: [[session, { type: 'topic', topic: A }]],since:[[A,'topics',0]]},'raw'),evaluate=app.repl();Object.assign(app.context,{rootRecords:idleTopicRecords()});
-  evaluate(`apply(rootRecords[0]);apply({type:'reset',epoch:'topics',more:false,items:[{kind:'notify',seq:0,revision:0,at:1,final:true,level:'info',text:{text:'Before first send',cut:0}},{kind:'user',topic:'aaaaaaaa',seq:1,revision:0,at:2,final:true,text:'First send',images:[],attachments:[]}]});renderDirty()`);
+  evaluate(`apply(rootRecords[0]);apply({type:'reset',epoch:'topics',more:false,items:[{kind: 'command', seq:0,revision:0,at:1,final:true,result: { type: 'text', level: 'info', text: {text:'Before first send',cut:0} }},{kind:'user',topic:'aaaaaaaa',seq:1,revision:0,at:2,final:true,text:'First send',images:[],attachments:[]}]});renderDirty()`);
   assert.deepEqual(JSON.parse(String(evaluate(`JSON.stringify([...harness.view({type:'topic',topic:A}).items.keys()])`))),[0,1]);
   assert.equal(evaluate("sameRowKeys({type:'topic',topic:A})"), true);
 });
@@ -3932,29 +3878,6 @@ test('built-in results keep attachments and open the requested picker', async ()
   assert.deepEqual(Array.from(result), [1, '', false]);
 });
 
-test('a reload action blocks the composer and keeps its text through a lost stream', async () => {
-  const f = await page();
-  const result = await f.run(`
-    state={...state,life:{type:'ready'}};
-    const order=[];
-    editor.setText('/restart');callApi=async(path,body)=>{
-      order.push([path,body.token??null]);
-      return path==='/prompt'?{disposition:'handled',action:{type:'reload'},token:'restart-receipt'}:{};
-    };
-    send(activeBinding()).then(()=>[window.dockShown.alert,element('field').inert,JSON.stringify(order)]);
-  `);
-  assert.deepEqual(Array.from(result), ['Reloading…', true, '[["/prompt",null],["/leave","restart-receipt"]]']);
-  const connect = await connectSource('page/page.ts');
-  const error = { textContent: 'Reloading…' };
-  const received: object[] = [];
-  let retries = 0;
-  runInNewContext(connect + ';connect()', { switching: undefined, metrics: undefined, probe: undefined, reloading: true, AbortController, sessionOf: () => ({}), setAlert(text: string) { error.textContent = text; }, async *events() { yield { type: 'resume' }; }, apply(record: object) { received.push(record); }, state: { view: { type: 'root' } }, transcript: {}, URLSearchParams, clearTimeout, epoch: '', element: () => error, schedule() {}, setTimeout() { retries++; }, window: { addEventListener() {} } });
-  await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(received, [{ type: 'resume' }]);
-  assert.equal(retries, 1);
-  assert.equal(error.textContent, 'Reloading…');
-});
-
 test('a reload record reloads the page', async () => {
   const f = await page();
   const reloads: number[] = [];
@@ -4022,24 +3945,14 @@ test('Stop aborts compaction after the slash command has returned', async () => 
   assert.equal(result, '/prompt,/queueClear,/abort');
 });
 
-test('cancelled compaction is a muted notice', async () => {
-  const f = await page();
-  const result = f.run(`
-    put({kind:'command',seq:0,at:1,final:true,result:{type:'compaction',state:{type:'cancelled'}}});
-    [rowOf(0).children[0].className,rowOf(0).children[0].children[0].children[0].textContent];
-  `);
-  assert.deepEqual(Array.from(result), ['nrow', 'compaction cancelled']);
-});
-
 test('command results show session facts without a fold', async () => {
   const f = await page();
   const result = f.run(`
-    put({kind:'command',seq:1,at:1,final:false,result:{type:'compaction',state:{type:'running'}}});
     put({kind:'command',seq:2,at:1,final:true,result:{type:'session',name:'session',stats:{sessionId:'id',totalMessages:212,tokens:{input:1,output:2,cacheRead:3,cacheWrite:4},cost:1.42}}});
     const info=rowOf(2).children[0];
-    [rowOf(1).children[0].className,info.className];
+    [info.className];
   `);
-  assert.deepEqual(Array.from(result), ['ko-run nrow', 'nrow']);
+  assert.deepEqual(Array.from(result), ['nrow']);
 });
 
 test('the foot picker owns keys over Sessions', async () => {
@@ -4687,7 +4600,7 @@ test("the transcript page hands each feed record to apply at intake and reconnec
   let teardown: () => void = () => {};
   let restore: (event: { persisted: boolean }) => void = () => {};
   const error = { textContent: '' };
-  const context = { state: { view: { type: 'root' } }, transcript: { root: { model: { epoch: '', version: -1 } } }, transcriptHistory: { cancel() {} }, sessionOf: () => ({}), URLSearchParams, switching: undefined, metrics: undefined, probe: undefined, reloading: false, epoch: "", version: -1, delay: 200, disconnected: false, AbortController, feed, Error, console: { error() {} }, window: { addEventListener(name: string, handler: (event?: { persisted: boolean }) => void) { if (name === "pagehide") teardown = handler; else if (name === "pageshow") restore = handler; } }, apply(record: { type: string; epoch?: string; version?: number }) {
+  const context = { state: { view: { type: 'root' } }, transcript: { root: { model: { epoch: '', version: -1 } } }, transcriptHistory: { cancel() {} }, sessionOf: () => ({}), URLSearchParams, switching: undefined, metrics: undefined, probe: undefined, epoch: "", version: -1, delay: 200, disconnected: false, AbortController, feed, Error, console: { error() {} }, window: { addEventListener(name: string, handler: (event?: { persisted: boolean }) => void) { if (name === "pagehide") teardown = handler; else if (name === "pageshow") restore = handler; } }, apply(record: { type: string; epoch?: string; version?: number }) {
     if (record.type === "bad") throw Error("Apply failed");
     received.push(record);
     if (record.epoch) context.transcript.root.model.epoch = record.epoch;
@@ -4733,7 +4646,7 @@ test("stream metrics use the selected mode in a Kido page", async () => {
     const waiting: (() => void)[] = [], metrics = { mode, bytes: 0, pending: [], samples: [], frames: new Set(), timer: undefined, waiting };
     const sampled = Promise.withResolvers<void>();
     async function* feed() { yield { type: 'flush', id: 7, t: 1000, bytes: 1234 }; sampled.resolve(); }
-    runInNewContext(connect + ";connect()", { switching: undefined, metrics, probe: undefined, state: { view: { type: 'root' } }, transcript: {}, sessionOf: () => ({}), URLSearchParams, document: { hidden: false }, AbortController, feed, window: { addEventListener() {} }, epoch: "", after: -1, delay: 200, console, element: () => ({}), schedule() {}, performance: { timeOrigin: 1000, now: () => 12 }, Date: { now: () => 1012 }, sendMetrics() {}, setTimeout() {}, clearTimeout, reloading: false, setAlert() {} });
+    runInNewContext(connect + ";connect()", { switching: undefined, metrics, probe: undefined, state: { view: { type: 'root' } }, transcript: {}, sessionOf: () => ({}), URLSearchParams, document: { hidden: false }, AbortController, feed, window: { addEventListener() {} }, epoch: "", after: -1, delay: 200, console, element: () => ({}), schedule() {}, performance: { timeOrigin: 1000, now: () => 12 }, Date: { now: () => 1012 }, sendMetrics() {}, setTimeout() {}, clearTimeout, setAlert() {} });
     await sampled.promise;
     assert.equal(metrics.waiting.length, mode === "frame" ? 1 : 0);
     for (const waiter of metrics.waiting.splice(0)) waiter();
@@ -5131,7 +5044,7 @@ test("a duplicate patch is skipped and a gap or non-assistant target reconnects 
     let connects=0;restart=(_stream,reset)=>{if(reset)connects++};rendered=()=>Promise.resolve();
     apply({type:'reset',epoch:'e',more:false,items:[
       {seq:1,revision:0,kind:'assistant',final:false,blocks:[{type:'text',text:'a'}]},
-      {seq:2,revision:0,kind:'notify',level:'info',text:{text:'Notice',cut:0}},
+      {seq:2,revision:0,kind: 'command', result: { type: 'text', level: 'info', text: {text:'Notice',cut:0} }},
     ]});
     const patch=(seq,baseRevision,revision,suffix)=>apply({type:'patch',seq,baseRevision,revision,final:false,stop:'',error:'',blocks:[{index:0,suffix}]});
     patch(1,0,1,'b');patch(1,0,1,'b');
@@ -5259,7 +5172,7 @@ test('an old view answer cannot open an equal run address in the new view', asyn
   assert.equal(evaluate(`transcript.ctx.details({seq:0,revision:1})[0].body.text`), 'new private detail');
 });
 
-test('a folded digest miss and whole export do not request raw details', async () => {
+test('a folded work miss and whole export do not request raw details', async () => {
   const app = await page(), evaluate = app.repl();
   const requests: { type: string; query?: string; refs: { seq: number; revision: number }[] }[] = [];
   Object.assign(app.context, { rpc: async (path: string, init: { body: string }) => {
@@ -5269,7 +5182,7 @@ test('a folded digest miss and whole export do not request raw details', async (
   } });
   evaluate(`apply({type:'state',...state,sessionId:'lazy'});apply({type:'reset',epoch:'one',more:false,items:[
     {seq:0,at:0,revision:0,final:true,kind:'user',text:'Question',images:[],attachments:[]},
-    {seq:1,at:1,revision:1,final:true,kind:'digest',source:'branch',lead:'Lead'}
+    {seq:1,at:1,revision:1,final:true,kind: 'work', id: 900, through: 1, role: 'work', summary: { failed: false, aborted: false }, }
   ]});renderDirty()`);
   assert.deepEqual(JSON.parse(JSON.stringify(await evaluate(`finder.find('absent', false)`))), { index: 0, count: 0, loading: false });
   assert.equal(await evaluate('finder.text()'), 'Question\n\nLead\nBody from history.');
@@ -5343,7 +5256,7 @@ test('notice lines wrap and a long notice expands after three source lines', asy
 test('expanded notices keep their keyed state when remounted', async () => {
   const app = await page();
   const result = app.run(`(()=>{
-    const item={seq:0,revision:0,at:0,final:true,kind:'notify',level:'warning',text:{text:'one\\ntwo\\nthree\\nfour\\nfive',cut:0}};
+    const item={seq:0,revision:0,at:0,final:true,kind: 'command', result: { type: 'text', level: 'warning', text: {text:'one\\ntwo\\nthree\\nfour\\nfive',cut:0} }};
     const row=put(item);row.querySelector('.ko-more').onclick();
     const expanded=transcript.ctx.folds.get('notice:0');transcript.clear();element('items').replaceChildren();
     const unmounted=!rowsOf(0).length&&!transcript.ctx.openers.has('notice:0');renderDirty();const mounted=rowOf(0);
@@ -5430,7 +5343,7 @@ test('warnings and errors join work and a quiet notice opens a run after prose',
   const result = app.run(`(()=>{
     const tool=id=>({type:'tool',id,name:'bash',args:{text:'{}'},state:{type:'pending'}}),reply=(seq,blocks,error='')=>({seq,at:seq,revision:0,final:true,kind:'assistant',stop:error?'error':'stop',error,blocks});
     put(reply(0,[{...tool('first')}]));
-    put({seq:1,at:1,kind:'notify',final:true,level:'warning',text:{text:'Careful\\nDetails',cut:0}});
+    put({seq:1,at:1,kind:'failure',final:true,text:{text:'Careful\\nDetails',cut:0}});
     put(reply(2,[tool('second')],'Reply failed'));
     const owner=openRun(runAt(0)), marks=runMarks.get(owner);
     const steps=marks.steps.map(mark=>[mark.label?.className.startsWith('notice')?'notice':'block',mark.label?.className,mark.label?.textContent]);
@@ -5446,7 +5359,7 @@ test('warnings and errors join work and a quiet notice opens a run after prose',
   })()`);
   const value = JSON.parse(JSON.stringify(result));
   assert.deepEqual(value[0].map((step: string[]) => step[0]), ['block','notice','block','notice']);
-  assert.deepEqual(value[0].filter((step: string[]) => step[0] === 'notice').map((step: string[]) => step.slice(1)), [['notice warning','Careful'],['notice error ko-run-error','Reply failed']]);
+  assert.deepEqual(value[0].filter((step: string[]) => step[0] === 'notice').map((step: string[]) => step.slice(1)), [['notice error ko-run-error','Careful'],['notice error ko-run-error','Reply failed']]);
   assert.equal(value[1], null, 'the folded line has no tool or notice title');
   assert.deepEqual(value.slice(2), [['run:0:item'],'1:item',true,['4:item','5:0'],true,'Reply failed',['run:0:item','1:item']]);
 });
@@ -5462,7 +5375,7 @@ test('joined notice find uses rendered Markdown and command detail text', async 
     const note=fixtureSegments(1), details=fixtureSegments(2);
     return [note.map(segment=>segment.text),note.find(segment=>segment.text==='Body').folds,details.find(segment=>segment.text==='file /f').folds,finder.text().includes('**')];
   })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [['Headline','Body'],['run:0:item','1:item'],['run:0:item','2:item'],false]);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), [['Headline','Body'],['run:0:item','1:item'],['notice:2'],false]);
 });
 
 
@@ -5484,7 +5397,7 @@ test('changing a step into a warning invalidates followers without an earlier ru
   const result = app.run(`(()=>{
     const report=seq=>({seq,at:seq,kind:'agent',final:true,direction:'in',from:{name:'worker'},text:{text:'Report',cut:0},inbound:{form:'report'}});
     put(report(0)); put(report(1));
-    put({seq:0,at:0,kind:'notify',final:true,level:'warning',text:{text:'Warning',cut:0}});
+    put({seq:0,at:0,kind: 'command', final:true,result: { type: 'text', level: 'warning', text: {text:'Warning',cut:0} }});
     renderDirty();return [runOwnerOf({kind:'item',seq:0}),runOwnerOf({kind:"item",seq:1})];
   })()`);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [null,{kind:'item',seq:1}]);
@@ -6627,30 +6540,6 @@ test('a restored position survives the entry animation of an unfinished reply', 
   page.go('r'); page.open(items);
   page.settle();
   assert.equal(page.offset(6), anchor);
-});
-
-test('replacing a running compaction with its summary keeps the reader anchor offset', async () => {
-  const page = await flowPage();
-  page.extra.set(1, 40);
-  const prose = Array.from({ length: 9 }, (_, index) => page.text(index + 2));
-  page.open([page.text(0), { seq: 1, revision: 1, at: 1, final: false, kind: 'command', result: { type: 'compaction', state: { type: 'running' } } }, ...prose]);
-  page.settle();
-  assert.equal(page.evaluate('keysOf(1)[0]'), 'n1');
-  const anchorSeq = 5;
-  page.evaluate("transcript.navigate({key:keysOf(5)[0],seq:5,offset:-30});frame()");
-  page.settle();
-  const anchor = page.offset(anchorSeq);
-  const get = page.extra.get.bind(page.extra);
-  page.extra.get = seq => (get(seq) ?? 0) + (seq === 1 && page.evaluate("harness.store.items.get(1).kind === 'summary'") ? 150 : 0);
-  page.deliver({ type: 'item', item: { seq: 1, revision: 2, at: 11, final: true, kind: 'summary', source: 'compaction', text: 'Saved context' } });
-  page.settle();
-  assert.equal(page.offset(anchorSeq), anchor);
-  const folded = () => page.evaluate("JSON.stringify(harness.view({type:'topic',topic:fixtureTopic}).rows.filter(row=>row.kind==='run').map(row=>[row.key,row.steps]))");
-  assert.equal(folded(), '[["r1",[{"kind":"item","seq":1}]]]');
-  assert.equal(page.evaluate("sameRowKeys({type:'topic',topic:fixtureTopic})"), true);
-  page.open([page.text(0), { seq: 1, revision: 2, at: 11, final: true, kind: 'digest', source: 'compaction', lead: 'Saved context' }, ...prose]);
-  assert.equal(folded(), '[["r1",[{"kind":"item","seq":1}]]]');
-  assert.equal(page.evaluate("sameRowKeys({type:'topic',topic:fixtureTopic})"), true);
 });
 
 test('scrolling coalesces location writes and retries a refused write', async () => {
@@ -7949,7 +7838,7 @@ async function findPage() {
   return { ...page, selection, answer, find, history, where };
 }
 
-test('find hydrates only the selected folded Markdown or digest hit', async () => {
+test('find hydrates only the selected folded Markdown hit', async () => {
   const page = await findPage();
   const requests: { type: string; query?: string; refs: { seq: number; revision: number }[] }[] = [];
   Object.assign(page.app.context, { rpc: async (path: string, init: { body: string }) => {
@@ -7959,18 +7848,16 @@ test('find hydrates only the selected folded Markdown or digest hit', async () =
       counts: refs.map((ref: { seq: number }) => Number(ref.seq === (request.query === 'bold word' ? 1 : 3))) };
     const ref = refs[0], base = { seq: ref.seq, revision: 1, at: 2, final: true };
     const item: FullItem = ref.seq === 1 ? { ...base, kind: 'assistant', stop: 'stop', error: '', blocks: [{ type: 'thinking', text: 'A **bold word** here.' }] }
-      : { ...base, kind: 'summary', source: 'branch', text: 'Lead\n\nThe digest needle.' };
+      : { ...base, kind: 'unshown' };
     return { type: 'details', epoch, groups: [{ ref, steps: stepsForItem(item) }] };
   } });
   const user = (seq: number) => ({ kind: 'user', seq, at: seq, revision: 1, final: true, text: 'Question', images: [], attachments: [] });
   page.open([user(0), { kind: 'work', seq: 1, through: 1, id: 0, at: 1, revision: 1, final: true, role: 'work', summary: { failed: false, aborted: false } },
-    user(2), { kind: 'digest', seq: 3, at: 3, revision: 1, final: true, source: 'branch', lead: 'Lead' }]);
+    user(2), { kind: 'work', id: 900, through: 3, role: 'work', summary: { failed: false, aborted: false }, seq: 3, at: 3, revision: 1, final: true }]);
   page.settle(8);
   assert.deepEqual(await page.answer('bold word'), { index: 1, count: 1, loading: false });
   assert.equal(page.where().text, 'bold word');
-  assert.deepEqual(await page.answer('digest needle'), { index: 1, count: 1, loading: false });
-  assert.equal(page.where().text, 'The digest needle.');
-  assert.deepEqual(requests.map(request => [request.type, request.refs.map(ref => ref.seq)]), [['find', [1, 3]], ['details', [1]], ['find', [3]], ['details', [3]]]);
+  assert.deepEqual(requests.map(request => [request.type, request.refs.map(ref => ref.seq)]), [['find', [1, 3]], ['details', [1]]]);
 });
 
 test('expanding a conditional post renders and finds its provider error once', async () => {
@@ -8007,7 +7894,7 @@ test('find loads a folded run before revealing its local notice match', async ()
   } });
   page.open([{ kind: 'user', seq: 0, at: 0, revision: 1, final: true, text: 'Question', images: [], attachments: [] },
     { kind: 'work', seq: 1, through: 1, id: 0, at: 1, revision: 1, final: true, role: 'terminal', summary: { failed: false, aborted: false } },
-    { kind: 'notify', seq: 2, at: 2, revision: 1, final: true, level: 'warning', text: { text: 'Local needle', cut: 0 } }]);
+    { kind: 'failure', seq: 2, at: 2, revision: 1, final: true, text: { text: 'Local needle', cut: 0 } }]);
   page.settle(8);
   assert.deepEqual(await page.answer('local needle'), { index: 1, count: 1, loading: false });
   assert.equal(page.where().text, 'Local needle');
@@ -8016,7 +7903,7 @@ test('find loads a folded run before revealing its local notice match', async ()
 
 test('find opens notice text below the three-line clamp', async () => {
   const page = await findPage();
-  page.open([{seq:0,revision:0,at:1,final:true,kind:'notify',level:'warning',text:{text:'one\ntwo\nthree\nfour\nneedle',cut:0}}]);
+  page.open([{seq:0,revision:0,at:1,final:true,kind: 'command', result: { type: 'text', level: 'warning', text: {text:'one\ntwo\nthree\nfour\nneedle',cut:0} }}]);
   page.settle(8);
   assert.equal(page.evaluate("!!rowOf(0).querySelector('.ko-notice-clamp')"), true);
   assert.deepEqual(await page.answer('needle'), {index:1,count:1,loading:false});
@@ -8435,7 +8322,7 @@ for (const topic of [A, B]) test(`saved topic ${topic} projects its chat and que
   const app = await page({ scroll: { positions: [] }, topics: [[session, { type: 'topic', topic: topic }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: scenarios.topics('/tmp/topics-fixture').open });
   const result = JSON.parse(String(evaluate(`for(const record of records)apply(record);renderDirty();JSON.stringify({order:orderOf(),queue:transcript.view.rows.filter(row=>row.kind==='waiting').map(row=>({kind:row.mode,text:row.prompt.text})),blocked:composerBlocked()})`)));
-  assert.deepEqual(result.order, topic === A ? [0,1,2,5,6,7] : [3,4,5,7]);
+  assert.deepEqual(result.order, topic === A ? [0,1,2,6,7] : [3,4,7]);
   assert.equal(result.blocked, true);
   assert.deepEqual(result.queue.map((row: { kind: string; text: string }) => [row.kind,row.text]), [['steer', topic === A ? 'Alpha steering' : 'Beta queued']]);
 });
@@ -9056,4 +8943,13 @@ test('a fresh chip fades out, except when it must go at once', async t => {
   feed(noticesRecord({ notices: [note(5, 'still')] }));
   t.mock.timers.tick(5000);
   assert.deepEqual(chips(), []);
+});
+
+test('the working chip says that koa compacts, also after steps of the same turn', async () => {
+  const fixture = await flowPage(), { evaluate } = fixture;
+  fixture.open([{seq:0,at:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Reply'}]}]);
+  evaluate("apply({...state,type:'state',turn:{since:1700000000000,from:1,topics:[fixtureTopic]}});renderDirty()");
+  evaluate("put({seq:1,at:1,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'thinking',text:'Checking',started:1}]})");
+  evaluate("apply({...state,type:'state',compaction:'running'});renderDirty()");
+  assert.equal(evaluate("window.workShown.type"), 'compaction');
 });

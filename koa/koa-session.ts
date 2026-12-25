@@ -374,7 +374,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await harness.commit(async tx => { holdBehindSteer((await tx.doc(InboxDoc, api.conversationId)).items, pause); }, context);
       return undefined;
     } })] });
-    for (const extension of [cutAnswers(message => ui.notify(message, 'warning')), gates.extension, followUps, prompt, ...tools, ...plan.extensions, ...bridge ? [bridge.extension] : [], ...installed.flatMap(source => source.extensions)]) install(gates.watch(extension));
+    for (const extension of [cutAnswers(plan.stopped), gates.extension, followUps, prompt, ...tools, ...plan.extensions, ...bridge ? [bridge.extension] : [], ...installed.flatMap(source => source.extensions)]) install(gates.watch(extension));
     let opened: ReturnType<Parameters<typeof createNative>[1]['session']>;
     native = await createNative(plugins.native, {
       id: facts.id, parent: plan.parent, cwd: facts.cwd, ui, models, model: () => opened && session.model, working: () => opened !== undefined && session.working, session: () => opened,

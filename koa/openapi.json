@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "page",
-    "version": "78b79ad54a90245949d9d0247994d567c3e0ae15f54961d0bfdfa8269d4d8d77"
+    "version": "def98a5797f821355a6f21334c1af03c852a6181c9f79c8badd0c9ed5053142c"
   },
   "paths": {
     "/@rpc/koa-api/attach": {
@@ -3321,17 +3321,6 @@
             "type": "object",
             "properties": {
               "type": {
-                "const": "reload"
-              }
-            },
-            "required": [
-              "type"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "type": {
                 "const": "messages"
               }
             },
@@ -3399,53 +3388,19 @@
             "type": "object",
             "properties": {
               "type": {
-                "const": "compaction"
+                "const": "text"
               },
-              "state": {
-                "oneOf": [
-                  {
-                    "type": "object",
-                    "properties": {
-                      "type": {
-                        "const": "running"
-                      }
-                    },
-                    "required": [
-                      "type"
-                    ]
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "type": {
-                        "const": "failed"
-                      },
-                      "message": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "type",
-                      "message"
-                    ]
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "type": {
-                        "const": "cancelled"
-                      }
-                    },
-                    "required": [
-                      "type"
-                    ]
-                  }
-                ]
+              "level": {
+                "$ref": "#/components/schemas/NotifyLevel"
+              },
+              "text": {
+                "$ref": "#/components/schemas/Text"
               }
             },
             "required": [
               "type",
-              "state"
+              "level",
+              "text"
             ]
           }
         ]
@@ -4411,11 +4366,8 @@
           "name": {
             "enum": [
               "note",
-              "notify",
               "command",
-              "error",
-              "branch",
-              "compacted"
+              "error"
             ]
           },
           "level": {
@@ -4453,25 +4405,6 @@
                 },
                 "required": [
                   "type",
-                  "text"
-                ]
-              },
-              {
-                "type": "object",
-                "properties": {
-                  "type": {
-                    "const": "summary"
-                  },
-                  "lead": {
-                    "type": "string"
-                  },
-                  "text": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "type",
-                  "lead",
                   "text"
                 ]
               },
@@ -4539,6 +4472,13 @@
           "read",
           "notices",
           "gone"
+        ]
+      },
+      "NotifyLevel": {
+        "enum": [
+          "info",
+          "warning",
+          "error"
         ]
       },
       "Observation": {

@@ -26,7 +26,7 @@ const sessionsSwitchStep = (dir: string): Step => (expect({ on: { fn: "sessionsS
     { ...stateWithNameAndSessionId(dir), life: { type: "switching" } },
     { type: "reset", epoch: "epoch2", items: [userAgentCardsRender, assistantDoneTheCardsSeq1Rev0], more: false },
     stateWithNameAndSessionId(dir),
-    { type: "item", item: { seq: 2, revision: 1, at: 1794330720000, final: true, kind: "notify", level: "info", text: { text: "session: koa-md · 96 messages", cut: 0 } } },
+    { type: "item", item: { seq: 2, revision: 1, at: 1794330720000, final: true, kind: 'notice', customType: 'note', from: 'koa', text: "session: koa-md · 96 messages" } },
   ] }));
 
 const promptStepSeventh = (dir: string): Step => (expect({ on: { fn: "prompt", body: value => same(value, { sendId: anything, sessionId: "00000000-0000-7000-8000-000000000002", text: "!make verify STAGES=unit", mode: "prompt", attachments: [] }) }, reply: { json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
@@ -45,7 +45,7 @@ const abortStepThird = (dir: string): Step => (expect({ on: { fn: "abort", body:
 const stateWithWorkingAndName = (dir: string): PageRecord => ({ ...stateIdleFourth(dir), name: "koa-md", view: { id: "00000000-0000-7000-8000-000000000002", path: [{ id: "00000000-0000-7000-8000-000000000002", name: "ko", type: "agent" }], type: 'root' as const }, sessionId: "00000000-0000-7000-8000-000000000002", sessionFile: `${dir}/home/sessions/2026-11-10T09-00-00-000Z_00000000-0000-7000-8000-000000000002.jsonl`, turn: { since: 1794330720000, from: 0, topics: [] } });
 
 const nextResetOf4Items = (dir: string): Step => (next([
-  { type: "reset", epoch: "epoch3", items: [userAgentCardsRender, assistantDoneTheCardsSeq1Rev0, { seq: 2, revision: 0, at: 1794330720000, final: true, kind: "bash", command: "make verify STAGES=unit", excludeFromContext: false, result: { output: { text: "running 212 tests", cut: 0 }, cancelled: true, truncated: false } }, { seq: 3, revision: 0, at: 1794330720000, final: true, kind: "notify", level: "info", text: { text: "session: koa-md · 96 messages", cut: 0 } }], more: false },
+  { type: "reset", epoch: "epoch3", items: [userAgentCardsRender, assistantDoneTheCardsSeq1Rev0, { seq: 2, revision: 0, at: 1794330720000, final: true, kind: "bash", command: "make verify STAGES=unit", excludeFromContext: false, result: { output: { text: "running 212 tests", cut: 0 }, cancelled: true, truncated: false } }, { seq: 3, revision: 0, at: 1794330720000, final: true, kind: 'notice', customType: 'note', from: 'koa', text: "session: koa-md · 96 messages" }], more: false },
   stateWithWorkingAndName(dir),
   stateWithWorkingAndName(dir),
   { type: "item", item: { seq: 4, revision: 1, at: 1794330720000, final: true, kind: "user", text: "Explain how the sweep decides what to remove, with a table", images: [], attachments: [] } },
@@ -104,7 +104,7 @@ export const scenarios: Scenarios = {
           { ...stateNew(dir), life: { type: "switching" } },
           { type: "reset", epoch: "epoch4", items: [], more: false },
           stateNew(dir),
-          { type: "item", item: { seq: 0, revision: 1, at: 1794330720000, final: true, kind: "notify", level: "info", text: { text: "new session", cut: 0 } } },
+          { type: "item", item: { seq: 0, revision: 1, at: 1794330720000, final: true, kind: 'notice', customType: 'note', from: 'koa', text: "new session" } },
         ] }),
     ],
     files: {},

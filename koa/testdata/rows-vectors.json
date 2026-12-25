@@ -2350,7 +2350,7 @@
     ]
   },
   {
-    "name": "wide notice after a folded post",
+    "name": "a compaction inside a turn keeps one run",
     "steps": [
       {
         "record": {
@@ -2419,10 +2419,47 @@
       },
       {
         "record": {
+          "type": "work",
+          "scope": {
+            "type": "session"
+          },
+          "value": {
+            "steps": []
+          },
+          "version": 3
+        }
+      },
+      {
+        "record": {
+          "type": "work",
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "value": {
+            "steps": []
+          },
+          "version": 4
+        }
+      },
+      {
+        "record": {
+          "type": "work",
+          "scope": {
+            "type": "inbox"
+          },
+          "value": {
+            "steps": []
+          },
+          "version": 5
+        }
+      },
+      {
+        "record": {
           "type": "reset",
           "epoch": "rows-vectors",
-          "version": 2,
-          "through": 3,
+          "version": 5,
+          "through": 1,
           "lists": [
             {
               "scope": {
@@ -2443,104 +2480,6 @@
                   "attachments": [],
                   "topic": "aaaaaaaa",
                   "counted": true
-                },
-                {
-                  "kind": "run",
-                  "key": "r1",
-                  "seq": 1,
-                  "summary": {
-                    "time": {
-                      "type": "span",
-                      "start": 1000,
-                      "end": 5000
-                    },
-                    "failed": false,
-                    "aborted": false
-                  },
-                  "parts": [
-                    {
-                      "type": "step",
-                      "step": {
-                        "key": "1:0",
-                        "source": {
-                          "kind": "block",
-                          "seq": 1,
-                          "index": 0
-                        },
-                        "kind": "thinking",
-                        "label": "thinking",
-                        "labelKind": "name",
-                        "detail": "Check the release notes.",
-                        "failed": false,
-                        "aborted": false,
-                        "live": false,
-                        "time": {
-                          "type": "span",
-                          "start": 1000,
-                          "ms": 1000
-                        },
-                        "final": true,
-                        "file": false,
-                        "images": [],
-                        "large": false,
-                        "body": {
-                          "text": "Check the release notes.",
-                          "style": "plain"
-                        },
-                        "parts": []
-                      }
-                    },
-                    {
-                      "type": "step",
-                      "step": {
-                        "key": "3:0",
-                        "source": {
-                          "kind": "block",
-                          "seq": 3,
-                          "index": 0
-                        },
-                        "kind": "output",
-                        "label": "output",
-                        "labelKind": "name",
-                        "detail": "",
-                        "failed": false,
-                        "aborted": false,
-                        "live": false,
-                        "time": {
-                          "type": "span",
-                          "start": 4000,
-                          "ms": 1000
-                        },
-                        "final": true,
-                        "file": false,
-                        "images": [],
-                        "large": false,
-                        "body": {
-                          "text": "Done.",
-                          "style": "output"
-                        },
-                        "parts": []
-                      }
-                    }
-                  ],
-                  "sends": []
-                },
-                {
-                  "kind": "text",
-                  "key": "t2.0",
-                  "seq": 2,
-                  "item": 2,
-                  "index": 0,
-                  "at": 2000,
-                  "text": "The release notes are ready.",
-                  "first": true,
-                  "final": true,
-                  "topic": "aaaaaaaa",
-                  "post": {
-                    "at": 2000
-                  },
-                  "counted": true,
-                  "annotations": []
                 }
               ]
             },
@@ -2569,23 +2508,6 @@
                   "attachments": [],
                   "topic": "aaaaaaaa",
                   "counted": true
-                },
-                {
-                  "kind": "text",
-                  "key": "t2.0",
-                  "seq": 2,
-                  "item": 2,
-                  "index": 0,
-                  "at": 2000,
-                  "text": "The release notes are ready.",
-                  "first": true,
-                  "final": true,
-                  "topic": "aaaaaaaa",
-                  "post": {
-                    "at": 2000
-                  },
-                  "counted": true,
-                  "annotations": []
                 }
               ]
             },
@@ -2594,14 +2516,158 @@
               "rows": []
             }
           ],
-          "work": []
+          "work": [
+            {
+              "scope": {
+                "type": "topic",
+                "topic": "aaaaaaaa"
+              },
+              "topic": "aaaaaaaa",
+              "steps": [
+                {
+                  "key": "1:0",
+                  "revision": 0,
+                  "start": 1000,
+                  "name": "thinking",
+                  "summary": "Check the release notes.",
+                  "state": {
+                    "type": "ended",
+                    "ms": 1000,
+                    "failed": false
+                  }
+                }
+              ]
+            },
+            {
+              "scope": {
+                "type": "inbox"
+              },
+              "topic": "aaaaaaaa",
+              "steps": []
+            },
+            {
+              "scope": {
+                "type": "session"
+              },
+              "topic": "aaaaaaaa",
+              "steps": [
+                {
+                  "key": "1:0",
+                  "revision": 0,
+                  "start": 1000,
+                  "name": "thinking",
+                  "summary": "Check the release notes.",
+                  "state": {
+                    "type": "ended",
+                    "ms": 1000,
+                    "failed": false
+                  }
+                }
+              ]
+            }
+          ]
         }
       },
       {
         "record": {
           "type": "rows",
-          "version": 3,
-          "through": 4,
+          "version": 6,
+          "through": 2,
+          "changes": [],
+          "scopes": []
+        }
+      },
+      {
+        "record": {
+          "type": "rows",
+          "version": 7,
+          "through": 3,
+          "changes": [],
+          "scopes": []
+        }
+      },
+      {
+        "record": {
+          "type": "work",
+          "scope": {
+            "type": "session"
+          },
+          "value": {
+            "topic": "aaaaaaaa",
+            "steps": [
+              {
+                "key": "1:0",
+                "revision": 0,
+                "start": 1000,
+                "name": "thinking",
+                "summary": "Check the release notes.",
+                "state": {
+                  "type": "ended",
+                  "ms": 1000,
+                  "failed": false
+                }
+              },
+              {
+                "key": "3:0",
+                "revision": 0,
+                "start": 1000,
+                "name": "thinking",
+                "summary": "Check the release notes.",
+                "state": {
+                  "type": "ended",
+                  "ms": 1000,
+                  "failed": false
+                }
+              }
+            ]
+          },
+          "version": 8
+        }
+      },
+      {
+        "record": {
+          "type": "work",
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "value": {
+            "topic": "aaaaaaaa",
+            "steps": [
+              {
+                "key": "1:0",
+                "revision": 0,
+                "start": 1000,
+                "name": "thinking",
+                "summary": "Check the release notes.",
+                "state": {
+                  "type": "ended",
+                  "ms": 1000,
+                  "failed": false
+                }
+              },
+              {
+                "key": "3:0",
+                "revision": 0,
+                "start": 1000,
+                "name": "thinking",
+                "summary": "Check the release notes.",
+                "state": {
+                  "type": "ended",
+                  "ms": 1000,
+                  "failed": false
+                }
+              }
+            ]
+          },
+          "version": 9
+        }
+      },
+      {
+        "record": {
+          "type": "rows",
+          "version": 10,
+          "through": 3,
           "changes": [
             {
               "scope": {
@@ -2609,7 +2675,6 @@
                 "topic": "aaaaaaaa"
               },
               "from": 1,
-              "to": 2,
               "rows": [
                 {
                   "kind": "run",
@@ -2619,7 +2684,7 @@
                     "time": {
                       "type": "span",
                       "start": 1000,
-                      "end": 6000
+                      "end": 2000
                     },
                     "failed": false,
                     "aborted": false
@@ -2666,16 +2731,16 @@
                           "seq": 3,
                           "index": 0
                         },
-                        "kind": "output",
-                        "label": "output",
+                        "kind": "thinking",
+                        "label": "thinking",
                         "labelKind": "name",
-                        "detail": "",
+                        "detail": "Check the release notes.",
                         "failed": false,
                         "aborted": false,
                         "live": false,
                         "time": {
                           "type": "span",
-                          "start": 4000,
+                          "start": 1000,
                           "ms": 1000
                         },
                         "final": true,
@@ -2683,17 +2748,10 @@
                         "images": [],
                         "large": false,
                         "body": {
-                          "text": "Done.",
-                          "style": "output"
+                          "text": "Check the release notes.",
+                          "style": "plain"
                         },
                         "parts": []
-                      }
-                    },
-                    {
-                      "type": "ref",
-                      "ref": {
-                        "seq": 4,
-                        "revision": 1
                       }
                     }
                   ],
@@ -2703,6 +2761,34 @@
             }
           ],
           "scopes": []
+        }
+      },
+      {
+        "record": {
+          "type": "work",
+          "scope": {
+            "type": "session"
+          },
+          "version": 11
+        }
+      },
+      {
+        "record": {
+          "type": "work",
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "version": 12
+        }
+      },
+      {
+        "record": {
+          "type": "work",
+          "scope": {
+            "type": "inbox"
+          },
+          "version": 13
         }
       }
     ],
@@ -2755,6 +2841,66 @@
           },
           "from": 0,
           "more": false,
+          "rows": []
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
           "rows": [
             {
               "kind": "user",
@@ -2767,104 +2913,138 @@
               "attachments": [],
               "topic": "aaaaaaaa",
               "counted": true
-            },
+            }
+          ]
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": [
             {
-              "kind": "run",
-              "key": "r1",
-              "seq": 1,
-              "summary": {
-                "time": {
-                  "type": "span",
-                  "start": 1000,
-                  "end": 5000
-                },
-                "failed": false,
-                "aborted": false
-              },
-              "parts": [
-                {
-                  "type": "step",
-                  "step": {
-                    "key": "1:0",
-                    "source": {
-                      "kind": "block",
-                      "seq": 1,
-                      "index": 0
-                    },
-                    "kind": "thinking",
-                    "label": "thinking",
-                    "labelKind": "name",
-                    "detail": "Check the release notes.",
-                    "failed": false,
-                    "aborted": false,
-                    "live": false,
-                    "time": {
-                      "type": "span",
-                      "start": 1000,
-                      "ms": 1000
-                    },
-                    "final": true,
-                    "file": false,
-                    "images": [],
-                    "large": false,
-                    "body": {
-                      "text": "Check the release notes.",
-                      "style": "plain"
-                    },
-                    "parts": []
-                  }
-                },
-                {
-                  "type": "step",
-                  "step": {
-                    "key": "3:0",
-                    "source": {
-                      "kind": "block",
-                      "seq": 3,
-                      "index": 0
-                    },
-                    "kind": "output",
-                    "label": "output",
-                    "labelKind": "name",
-                    "detail": "",
-                    "failed": false,
-                    "aborted": false,
-                    "live": false,
-                    "time": {
-                      "type": "span",
-                      "start": 4000,
-                      "ms": 1000
-                    },
-                    "final": true,
-                    "file": false,
-                    "images": [],
-                    "large": false,
-                    "body": {
-                      "text": "Done.",
-                      "style": "output"
-                    },
-                    "parts": []
-                  }
-                }
-              ],
-              "sends": []
-            },
-            {
-              "kind": "text",
-              "key": "t2.0",
-              "seq": 2,
-              "item": 2,
-              "index": 0,
-              "at": 2000,
-              "text": "The release notes are ready.",
-              "first": true,
-              "final": true,
+              "kind": "user",
+              "key": "u0",
+              "seq": 0,
+              "item": 0,
+              "at": 1000,
+              "text": "Check the release",
+              "images": [],
+              "attachments": [],
               "topic": "aaaaaaaa",
-              "post": {
-                "at": 2000
-              },
-              "counted": true,
-              "annotations": []
+              "counted": true
+            }
+          ]
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": [
+            {
+              "kind": "user",
+              "key": "u0",
+              "seq": 0,
+              "item": 0,
+              "at": 1000,
+              "text": "Check the release",
+              "images": [],
+              "attachments": [],
+              "topic": "aaaaaaaa",
+              "counted": true
+            }
+          ]
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": [
+            {
+              "kind": "user",
+              "key": "u0",
+              "seq": 0,
+              "item": 0,
+              "at": 1000,
+              "text": "Check the release",
+              "images": [],
+              "attachments": [],
+              "topic": "aaaaaaaa",
+              "counted": true
+            }
+          ]
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": [
+            {
+              "kind": "user",
+              "key": "u0",
+              "seq": 0,
+              "item": 0,
+              "at": 1000,
+              "text": "Check the release",
+              "images": [],
+              "attachments": [],
+              "topic": "aaaaaaaa",
+              "counted": true
             }
           ]
         },
@@ -2907,7 +3087,7 @@
                 "time": {
                   "type": "span",
                   "start": 1000,
-                  "end": 6000
+                  "end": 2000
                 },
                 "failed": false,
                 "aborted": false
@@ -2954,16 +3134,16 @@
                       "seq": 3,
                       "index": 0
                     },
-                    "kind": "output",
-                    "label": "output",
+                    "kind": "thinking",
+                    "label": "thinking",
                     "labelKind": "name",
-                    "detail": "",
+                    "detail": "Check the release notes.",
                     "failed": false,
                     "aborted": false,
                     "live": false,
                     "time": {
                       "type": "span",
-                      "start": 4000,
+                      "start": 1000,
                       "ms": 1000
                     },
                     "final": true,
@@ -2971,38 +3151,356 @@
                     "images": [],
                     "large": false,
                     "body": {
-                      "text": "Done.",
-                      "style": "output"
+                      "text": "Check the release notes.",
+                      "style": "plain"
+                    },
+                    "parts": []
+                  }
+                }
+              ],
+              "sends": []
+            }
+          ]
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": [
+            {
+              "kind": "user",
+              "key": "u0",
+              "seq": 0,
+              "item": 0,
+              "at": 1000,
+              "text": "Check the release",
+              "images": [],
+              "attachments": [],
+              "topic": "aaaaaaaa",
+              "counted": true
+            },
+            {
+              "kind": "run",
+              "key": "r1",
+              "seq": 1,
+              "summary": {
+                "time": {
+                  "type": "span",
+                  "start": 1000,
+                  "end": 2000
+                },
+                "failed": false,
+                "aborted": false
+              },
+              "parts": [
+                {
+                  "type": "step",
+                  "step": {
+                    "key": "1:0",
+                    "source": {
+                      "kind": "block",
+                      "seq": 1,
+                      "index": 0
+                    },
+                    "kind": "thinking",
+                    "label": "thinking",
+                    "labelKind": "name",
+                    "detail": "Check the release notes.",
+                    "failed": false,
+                    "aborted": false,
+                    "live": false,
+                    "time": {
+                      "type": "span",
+                      "start": 1000,
+                      "ms": 1000
+                    },
+                    "final": true,
+                    "file": false,
+                    "images": [],
+                    "large": false,
+                    "body": {
+                      "text": "Check the release notes.",
+                      "style": "plain"
                     },
                     "parts": []
                   }
                 },
                 {
-                  "type": "ref",
-                  "ref": {
-                    "seq": 4,
-                    "revision": 1
+                  "type": "step",
+                  "step": {
+                    "key": "3:0",
+                    "source": {
+                      "kind": "block",
+                      "seq": 3,
+                      "index": 0
+                    },
+                    "kind": "thinking",
+                    "label": "thinking",
+                    "labelKind": "name",
+                    "detail": "Check the release notes.",
+                    "failed": false,
+                    "aborted": false,
+                    "live": false,
+                    "time": {
+                      "type": "span",
+                      "start": 1000,
+                      "ms": 1000
+                    },
+                    "final": true,
+                    "file": false,
+                    "images": [],
+                    "large": false,
+                    "body": {
+                      "text": "Check the release notes.",
+                      "style": "plain"
+                    },
+                    "parts": []
                   }
                 }
               ],
               "sends": []
+            }
+          ]
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": [
+            {
+              "kind": "user",
+              "key": "u0",
+              "seq": 0,
+              "item": 0,
+              "at": 1000,
+              "text": "Check the release",
+              "images": [],
+              "attachments": [],
+              "topic": "aaaaaaaa",
+              "counted": true
             },
             {
-              "kind": "text",
-              "key": "t2.0",
-              "seq": 2,
-              "item": 2,
-              "index": 0,
-              "at": 2000,
-              "text": "The release notes are ready.",
-              "first": true,
-              "final": true,
-              "topic": "aaaaaaaa",
-              "post": {
-                "at": 2000
+              "kind": "run",
+              "key": "r1",
+              "seq": 1,
+              "summary": {
+                "time": {
+                  "type": "span",
+                  "start": 1000,
+                  "end": 2000
+                },
+                "failed": false,
+                "aborted": false
               },
-              "counted": true,
-              "annotations": []
+              "parts": [
+                {
+                  "type": "step",
+                  "step": {
+                    "key": "1:0",
+                    "source": {
+                      "kind": "block",
+                      "seq": 1,
+                      "index": 0
+                    },
+                    "kind": "thinking",
+                    "label": "thinking",
+                    "labelKind": "name",
+                    "detail": "Check the release notes.",
+                    "failed": false,
+                    "aborted": false,
+                    "live": false,
+                    "time": {
+                      "type": "span",
+                      "start": 1000,
+                      "ms": 1000
+                    },
+                    "final": true,
+                    "file": false,
+                    "images": [],
+                    "large": false,
+                    "body": {
+                      "text": "Check the release notes.",
+                      "style": "plain"
+                    },
+                    "parts": []
+                  }
+                },
+                {
+                  "type": "step",
+                  "step": {
+                    "key": "3:0",
+                    "source": {
+                      "kind": "block",
+                      "seq": 3,
+                      "index": 0
+                    },
+                    "kind": "thinking",
+                    "label": "thinking",
+                    "labelKind": "name",
+                    "detail": "Check the release notes.",
+                    "failed": false,
+                    "aborted": false,
+                    "live": false,
+                    "time": {
+                      "type": "span",
+                      "start": 1000,
+                      "ms": 1000
+                    },
+                    "final": true,
+                    "file": false,
+                    "images": [],
+                    "large": false,
+                    "body": {
+                      "text": "Check the release notes.",
+                      "style": "plain"
+                    },
+                    "parts": []
+                  }
+                }
+              ],
+              "sends": []
+            }
+          ]
+        },
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "bbbbbbbb"
+          },
+          "from": 0,
+          "more": false,
+          "rows": []
+        }
+      ],
+      [
+        {
+          "scope": {
+            "type": "topic",
+            "topic": "aaaaaaaa"
+          },
+          "from": 0,
+          "more": false,
+          "rows": [
+            {
+              "kind": "user",
+              "key": "u0",
+              "seq": 0,
+              "item": 0,
+              "at": 1000,
+              "text": "Check the release",
+              "images": [],
+              "attachments": [],
+              "topic": "aaaaaaaa",
+              "counted": true
+            },
+            {
+              "kind": "run",
+              "key": "r1",
+              "seq": 1,
+              "summary": {
+                "time": {
+                  "type": "span",
+                  "start": 1000,
+                  "end": 2000
+                },
+                "failed": false,
+                "aborted": false
+              },
+              "parts": [
+                {
+                  "type": "step",
+                  "step": {
+                    "key": "1:0",
+                    "source": {
+                      "kind": "block",
+                      "seq": 1,
+                      "index": 0
+                    },
+                    "kind": "thinking",
+                    "label": "thinking",
+                    "labelKind": "name",
+                    "detail": "Check the release notes.",
+                    "failed": false,
+                    "aborted": false,
+                    "live": false,
+                    "time": {
+                      "type": "span",
+                      "start": 1000,
+                      "ms": 1000
+                    },
+                    "final": true,
+                    "file": false,
+                    "images": [],
+                    "large": false,
+                    "body": {
+                      "text": "Check the release notes.",
+                      "style": "plain"
+                    },
+                    "parts": []
+                  }
+                },
+                {
+                  "type": "step",
+                  "step": {
+                    "key": "3:0",
+                    "source": {
+                      "kind": "block",
+                      "seq": 3,
+                      "index": 0
+                    },
+                    "kind": "thinking",
+                    "label": "thinking",
+                    "labelKind": "name",
+                    "detail": "Check the release notes.",
+                    "failed": false,
+                    "aborted": false,
+                    "live": false,
+                    "time": {
+                      "type": "span",
+                      "start": 1000,
+                      "ms": 1000
+                    },
+                    "final": true,
+                    "file": false,
+                    "images": [],
+                    "large": false,
+                    "body": {
+                      "text": "Check the release notes.",
+                      "style": "plain"
+                    },
+                    "parts": []
+                  }
+                }
+              ],
+              "sends": []
             }
           ]
         },

@@ -433,5 +433,5 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
 export function historyFacts(fact: Fact, topic: TopicId | undefined): Facts {
   const { kind, at, role, counted, reply } = fact, post = fact.call !== undefined && counted;
   return { kind, topic, role, counted, startsRun: fact.first === 'part', reply, postAt: post && fact.stored ? at : undefined,
-    activity: topic && (kind === 'notify' || kind === 'command' || post && !fact.stored && !fact.final) ? at : undefined };
+    activity: topic && (kind === 'failure' || kind === 'command' || post && !fact.stored && !fact.final) ? at : undefined };
 }

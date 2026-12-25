@@ -15,7 +15,7 @@ export function workStep(step: Step, revision: number): WorkStep {
   if (step.job) return named('job', step.job.name);
   if (step.kind === 'notice') {
     const part = step.parts.find(part => part.kind === 'notice');
-    return live ? named('compacting', '') : named(part?.row.name ?? step.kind, label);
+    return named(part?.row.name ?? step.kind, label);
   }
   if (!step.tool) return named(step.kind, step.kind === 'thinking' ? detail : '');
   const tool = step.tool;
@@ -27,11 +27,10 @@ export function noticeOf(item: WireItem): NoticeData | undefined {
   const base = { key: item.kind === 'assistant' ? item.seq + ':error' : 'notice:' + item.seq, at: item.at };
   switch (item.kind) {
     case 'assistant': return item.error ? { ...base, name: 'error', level: item.stop === 'error' ? 'error' : undefined, content: { type: 'text', text: item.error } } : undefined;
-    case 'notify': return { ...base, name: 'notify', level: item.level === 'info' ? undefined : item.level, content: { type: 'text', text: item.text.text } };
+    case 'failure': return { ...base, name: 'error', level: 'error', content: { type: 'text', text: item.text.text } };
     case 'notice': return { ...base, name: 'note', content: { type: 'markdown', text: item.text } };
     case 'work': return 'error' in item && item.error ? { ...base, name: 'error', level: 'error', content: { type: 'text', text: item.error } } : undefined;
-    case 'summary': return { ...base, name: item.source === 'branch' ? 'branch' : 'compacted', content: { type: 'summary', lead: item.source === 'branch' ? 'branch' : 'compacted', text: item.text } };
-    case 'command': return { ...base, name: 'command', level: item.result.type === 'compaction' && item.result.state.type === 'failed' ? 'error' : undefined, content: { type: 'command', seq: item.seq, result: item.result } };
+    case 'command': return { ...base, name: 'command', level: item.result.type === 'text' && item.result.level !== 'info' ? item.result.level : undefined, content: { type: 'command', seq: item.seq, result: item.result } };
     default: return undefined;
   }
 }
@@ -43,16 +42,11 @@ export function sessionFields(result: Extract<Extract<WireItem, { kind: 'command
 export function noticeText(row: NoticeData): string {
   const content = row.content;
   if (content.type === 'text' || content.type === 'markdown') return content.text;
-  if (content.type === 'summary') return content.lead + ' · ' + content.text;
   const result = content.result;
   switch (result.type) {
     case 'export': return 'exported ' + result.path;
     case 'session': return result.name + ' · ' + result.stats.totalMessages + ' messages · $' + result.stats.cost.toFixed(2);
-    case 'compaction': switch (result.state.type) {
-      case 'running': return 'compacting';
-      case 'cancelled': return 'compaction cancelled';
-      case 'failed': return 'compaction · ' + result.state.message;
-    }
+    case 'text': return result.text.text;
   }
 }
 type StepInput =

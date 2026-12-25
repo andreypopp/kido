@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { noticeText } from './steps.ts';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +14,7 @@ import type { NoticeData } from './koa-records.ts';
 import { allNotices, sessionWithTopic, visibleRows, waitNotice, waitRunStep } from './testdata/row-assertions.ts';
 import { waitForTurns, type App } from './testdata/topic-program.ts';
 
-const note = (text: string) => (row: NoticeData) => row.content.type === 'text' && row.content.text === text;
+const note = (text: string) => (row: NoticeData) => noticeText(row) === text;
 const reload = (app: App) => app.call("prompt", { text: "/reload", mode: "prompt", attachments: [] });
 const urls = (app: App) => app.urls().length;
 
@@ -77,7 +78,7 @@ for (const mode of ["saved", "job", "turn"] as const) test(`/reload serves a cha
   }
 });
 
-test('a refused /reload or /restart is the answer of the command and no row, with a topic and without one, and koa goes on', async t => {
+test('a refused /reload or /restart is an error notice and no row, with a topic and without one, and koa goes on', async t => {
   const dir = await copiedBuild(t);
   const app = await realFixture(t, { replies: [{ text: 'still here' }], program: join(dir, 'server.js'), setup: saved, env: onPath(dir) });
   const plugins = join(app.dirs.config, 'extensions'), broken = join(plugins, 'broken.ts'), launcher = join(dir, '../../bin', programName), build = join(dir, 'build.json');
@@ -95,14 +96,12 @@ test('a refused /reload or /restart is the answer of the command and no row, wit
     await start();
     try {
       for (const command of ['/reload', '/restart']) for (const id of [topic.topics[0].id, undefined]) {
-        const { action, row } = await (await app.call('prompt', { text: command, mode: 'prompt', attachments: [], sendId: randomUUID(), ...(id && { topic: id }) })).json();
-        assert.equal(action.type, 'warning');
-        assert.ok(typeof says === 'string' ? action.text.startsWith(command + says) : action.text.startsWith(command) && says.test(action.text), action.text);
-        assert.equal(row, false);
+        const from = app.count(), { action, row } = await (await app.call('prompt', { text: command, mode: 'prompt', attachments: [], sendId: randomUUID(), ...(id && { topic: id }) })).json();
+        assert.deepEqual([action, row], [{ type: 'none' }, false]);
+        await errorNotice(app, from, text => typeof says === 'string' ? text.startsWith(command + says) : text.startsWith(command) && says.test(text));
       }
     } finally { await end(); }
   }
-  assert.deepEqual((await allNotices(app)).filter(({ level }) => level), []);
   assert.equal(await (await fetch(app.base)).text(), page);
   assert.equal((await app.call('prompt', { text: 'go on', mode: 'prompt', attachments: [] })).status, 200);
   await waitRunStep(app, step => step.body?.text === 'still here');
@@ -148,12 +147,16 @@ test('a prompt that is sent again with its id runs once, also in the next koa', 
 // It asks while the agent starts.
 const PICKS = "import { extension } from 'koa:extension';\nexport default extension(koa => { void koa.ui.select('Pick', ['a', 'b']); return {}; });\n";
 const WAITS = /^the reload waits for a dialog or an editor of /;
+const errorNotice = (app: App, from: number, says: (text: string) => boolean) =>
+  app.until(ofType('notices', record => record.notices.some(({ level, text }) => level === 'error' && says(text.text))), from);
+const waiting = (app: App) => app.until(ofType('notices', record => record.notices.some(({ text }) => WAITS.test(text.text))));
 test('a /reload in an empty session says that it waits for a dialog, and goes on after the answer', async t => {
   const dir = await copiedBuild(t);
   const app = await realFixture(t, { replies: [], program: join(dir, 'server.js'), env: onPath(dir), extensions: { 'ask.ts': PICKS } });
   const { dialogs: [dialog] } = await app.until(ofType('state', record => record.life.type === 'ready' && record.dialogs.length === 1));
   const response = await app.call('prompt', { topic: undefined, text: '/reload', mode: 'prompt', attachments: [] });
-  assert.match((await response.json()).action.text, WAITS);
+  assert.equal(response.status, 200);
+  await waiting(app);
   assert.equal((await app.call('dialog', { id: dialog.id, type: 'value', value: 'a' })).status, 200);
   await (await app.next()).until(ofType('state', record => record.life.type === 'ready'));
 });
@@ -161,12 +164,12 @@ for (const end of ['the answer', '/restart']) test(`a /reload that waits for a d
   const dir = await copiedBuild(t), sendId = randomUUID();
   const app = await realFixture(t, { replies: [], program: join(dir, 'server.js'), setup: saved, env: onPath(dir), extensions: { 'ask.ts': PICKS } });
   const { dialogs: [dialog] } = await app.until(ofType('state', record => record.life.type === 'ready' && record.dialogs.length === 1));
-  assert.match((await (await app.call('prompt', { text: '/reload', mode: 'prompt', attachments: [], sendId })).json()).action.text, WAITS);
+  assert.equal((await app.call('prompt', { text: '/reload', mode: 'prompt', attachments: [], sendId })).status, 200);
+  await waiting(app);
   await rm(join(dir, '../../bin'), { recursive: true });
-  const from = app.count();
+
   const { status } = await (end === '/restart' ? app.call('prompt', { text: end, mode: 'prompt', attachments: [], sendId: randomUUID() }) : app.call('dialog', { id: dialog.id, type: 'value', value: 'a' }));
   assert.equal(status, 200);
-  await app.until(ofType('rows', record => record.changes.some(({ rows }) => rows.some(row => row.kind === 'notice' && row.sendId === sendId && note(`/reload: ${programName} was not found on PATH`)(row.notice)))), from);
   const listed = () => app.records().filter(ofType('notices')).flatMap(record => record.notices.map(({ level, text }) => [level, text.text.replace(/(?<=editor of ).*/s, '')]));
   await app.until(ofType('notices', record => record.notices.some(({ text }) => text.text === `/reload: ${programName} was not found on PATH`)));
   assert.deepEqual(listed().filter(([, text]) => /reload/.test(text ?? '')).slice(-2), [['warning', 'the reload waits for a dialog or an editor of '], ['error', `/reload: ${programName} was not found on PATH`]]);
@@ -181,10 +184,11 @@ for (const [second, effect] of [['/reload', 'cancels'], ['/restart', 'cuts'], ['
   const send = async (text: string) => { assert.equal((await app.call('prompt', { text, mode: 'prompt', attachments: [] })).status, 200); };
   const text = (start: string) => waitNotice(app, row => row.content.type === 'text' && row.content.text.startsWith(start), AbortSignal.timeout(15000));
   await app.until(ofType('state', record => record.life.type === 'ready'));
-  const asked = app.call('prompt', { text: '/ask', mode: 'prompt', attachments: [] });
+  const asked = app.call('prompt', { topic: undefined, text: '/ask', mode: 'prompt', attachments: [] });
   const { dialogs: [dialog] } = await app.until(ofType('state', record => record.dialogs.length === 1));
   assert.ok(dialog);
-  assert.match((await (await reload(app)).json()).action.text, WAITS);
+  assert.equal((await reload(app)).status, 200);
+  await waiting(app);
   const answer = async (value: object) => { assert.equal((await app.call('dialog', { id: dialog.id, ...value })).status, 200); };
   if (second === 'the answer') {
     assert.equal(urls(app), 1);
@@ -307,21 +311,22 @@ test("/restart without koa on PATH keeps serving", async t => {
   t.after(() => rm(bin, { recursive: true, force: true }));
   await symlink(process.execPath, join(bin, "node"));
   const app = await realFixture(t, { replies: [], setup: saved, env: { PATH: bin } });
-  const response = await app.call("prompt", { text: "/restart", mode: "prompt", attachments: [] });
-  assert.deepEqual((await response.json()).action, { type: 'warning', text: `/restart: ${programName} was not found on PATH` });
+  const from = app.count(), response = await app.call("prompt", { text: "/restart", mode: "prompt", attachments: [] });
+  assert.deepEqual((await response.json()).action, { type: 'none' });
+  await errorNotice(app, from, text => text === `/restart: ${programName} was not found on PATH`);
   assert.equal(urls(app), 1);
   assert.equal((await fetch(app.base)).status, 200);
 });
 
-test('a failed /reload or /restart is the answer of the command and no row, with a topic and without one', async t => {
+test('a failed /reload or /restart is an error notice and no row, with a topic and without one', async t => {
   const dir = await copiedBuild(t);
   const app = await realFixture(t, { replies: [], program: join(dir, 'server.js'), setup: saved, env: onPath(dir) });
   await rm(join(dir, '../../bin'), { recursive: true });
   for (const command of ['/reload', '/restart']) for (const body of [{}, { topic: undefined }]) {
-    const response = await app.call('prompt', { ...body, text: command, mode: 'prompt', attachments: [] });
-    assert.deepEqual((await response.json()).action, { type: 'warning', text: `${command}: ${programName} was not found on PATH` });
+    const from = app.count(), response = await app.call('prompt', { ...body, text: command, mode: 'prompt', attachments: [] });
+    assert.deepEqual((await response.json()).action, { type: 'none' });
+    await errorNotice(app, from, text => text === `${command}: ${programName} was not found on PATH`);
   }
-  assert.deepEqual((await allNotices(app)).filter(row => row.content.type === 'text' && row.content.text.includes(programName)), []);
   assert.equal(urls(app), 1);
 });
 
@@ -399,6 +404,7 @@ test('/reload checks the extensions of the directory of the session that the use
   assert.equal((await app.call('sessionsSwitch', { path })).status, 200);
   await pollUntil(() => now()?.sessionFile === path && now()?.life.type === 'ready', 10000, 'the session of the other directory');
   await writeFile(join(plugins, 'broken.ts'), "throw new Error('no such luck');\n");
-  assert.match((await (await reload(app)).json()).action.text, /^\/reload: the new koa cannot start\n.*broken\.ts: .*no such luck/);
+  assert.deepEqual((await (await reload(app)).json()).action, { type: 'none' });
+  await app.until(ofType('notices', record => record.notices.some(({ text, level }) => level === 'error' && /^\/reload: the new koa cannot start\n.*broken\.ts: .*no such luck/.test(text.text))));
   assert.deepEqual([now()?.sessionFile, now()?.life.type, urls(app)], [path, 'ready', 1]);
 });

@@ -60,7 +60,7 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
   models.registerProvider(faux.provider, { api: faux.api, baseUrl: 'http://127.0.0.1:1', apiKey: 'faux', streamSimple: faux.streamSimple, models: faux.models.map(({ id, name, reasoning, input, cost, contextWindow, maxTokens }) => ({ id, name, reasoning, input, cost, contextWindow, maxTokens, ...(options.promptCache ? { promptCache: options.promptCache } : {}) })) });
   await models.getAvailable();
   const sandbox = new CodemodeSandbox();
-  const notices: { message: string; level: string }[] = [];
+  const notices: { message: string; level: string }[] = [], stops: string[] = [];
 
   const start = async (reason: SessionStartEvent['reason']) => {
     const events: SessionEvent[] = [], watchers = new Set<(event: SessionEvent) => void>();
@@ -68,6 +68,7 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
     if ('type' in store) throw Error(`The file ${file} is in use`);
     const session = await (options.openSession ?? openSession)({
       store, models, plugins: { ...noPlugins(models), ...options.plugins }, extensions: options.extensions ?? [], root: options.root ?? true, dirs, trusted: false, reason, sandbox, env: new NodeExecutionEnv({ cwd: dir }), skillPaths: [], prompt: { guidelines: [] }, rootUi: { ended: false, notify() {} },
+      stopped: (text: string) => { stops.push(text); },
       ui: { select: async () => undefined, input: async () => undefined, confirm: async () => false, editor: async () => undefined, notify: (message, level = 'info') => { notices.push({ message, level }); }, setStatus() {}, setEditorText() {} },
       ...options.plan,
     }, {
@@ -85,10 +86,10 @@ export async function sessionFixture(t: { after(hook: () => unknown): void }, op
     });
     return { session, store, events, until };
   };
-  type Running = Awaited<ReturnType<typeof start>> & { faux: typeof faux; models: ModelRuntime; notices: typeof notices; dir: string; dirs: Dirs; file: string; reopen(close?: CloseReason): Promise<Running> };
+  type Running = Awaited<ReturnType<typeof start>> & { faux: typeof faux; models: ModelRuntime; notices: typeof notices; stops: string[]; dir: string; dirs: Dirs; file: string; reopen(close?: CloseReason): Promise<Running> };
   const running = async (reason: SessionStartEvent['reason']): Promise<Running> => {
     const one = await start(reason);
-    return { ...one, faux, models, notices, dir, dirs, file, reopen: async (close = 'reload') => { await one.session.close(close); return running(close === 'reload' ? 'reload' : 'resume'); } };
+    return { ...one, faux, models, notices, stops, dir, dirs, file, reopen: async (close = 'reload') => { await one.session.close(close); return running(close === 'reload' ? 'reload' : 'resume'); } };
   };
   return running('startup');
 }

@@ -2,9 +2,9 @@ import { lowerBound } from './seq-index.ts';
 import { through, type PageRecord, type MovedTurn, type RowChange, type RowList, type RowLive, type RowRecord, type RowScope, type RowWorkScope, type ScopeHistory, type RowsPage, type RowWork, type RootState, type State, type Thread, type WireItem, type WireRow, type WorkStep } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 import { type ItemPatch, canonicalItem, canonicalize, createStore, installStore, patchStore, putItem, retopic, sorted } from './row-store.ts';
-import { appendText, encodeRows, endRow, highestSource, noticeRow, rowCut, rowScopeKey, textRows, userRow, waitingRow, type ListKey, type RowCache } from './row-wire.ts';
-import { lastWorkTopic, movingItem, noticeKey, project, queuedRows, textKey, threadCandidates, type Done } from './rows.ts';
-import { filedPlacement, fileSegments, filingRole, firstRunPart, openWork, postTopic, runParts, topicMembership, visibleText, type Filing, type Open, type Segment } from './runs.ts';
+import { appendText, encodeRows, endRow, highestSource, rowCut, rowScopeKey, textRows, userRow, waitingRow, type ListKey, type RowCache } from './row-wire.ts';
+import { lastWorkTopic, movingItem, project, queuedRows, textKey, threadCandidates, type Done } from './rows.ts';
+import { filedPlacement, fileSegments, filingRole, openWork, postTopic, runParts, topicMembership, visibleText, type Filing, type Open, type Segment } from './runs.ts';
 import { sourceKey } from './row-wire.ts';
 import { workOf } from './row-client.ts';
 import { stepsOf, workStep } from './steps.ts';
@@ -61,7 +61,7 @@ const filingKind = (item: WireItem) => {
   return role.type === 'work' && role.terminal ? 'terminal' : role.type;
 };
 
-const runOnly = (item: WireItem) => item.kind === 'digest' || item.kind === 'work' && item.role !== 'mixed'
+const runOnly = (item: WireItem) => item.kind === 'work' && item.role !== 'mixed'
   || item.kind === 'assistant' && !item.error && !item.blocks.some(visibleText);
 
 function commonPageTail(delta: RowChange | undefined, rows: readonly WireRow[]): boolean {
@@ -294,11 +294,6 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
       const candidates = new Set<ListKey>(), settled = new Set<ListKey>();
       let wideCandidate = false, wideSettled = false;
       const canCut = (item: WireItem) => !runOnly(item) || item.kind === 'assistant' && baseline.get(item.seq)?.runOnly === false;
-      const sameState = projectedState === state;
-      const only = store.changed.size === 1 ? store.items.get([...store.changed][0]) : undefined;
-      const notice = only && only.seq > projectedThrough && sameState && !opened && !rewindow
-        && topicMembership(only) === 'wide' && firstRunPart(only)?.kind === 'notice'
-        ? noticeRow(only, noticeKey(only.seq), only.seq) : undefined;
       const own = new Map<TopicId, number>();
       let wide = Infinity, wideDecorations = false;
       const prior = projectedState, changedTurn = prior?.turn?.from !== turn;
@@ -402,18 +397,15 @@ export function createStage({ verify = false, startVersion = 0, measure = false 
         const stateRowsChanged = wideDecorations || decorations.has(key);
         const onlyRuns = changed.length > 0 && !wideCandidate && !candidates.has(key);
         const onlyTurn = changedTurn && !changed.length && turns.has(key);
-        if (old && noCut && !sessionStart && !stateRowsChanged && !rewindow && (onlyRuns || onlyTurn || notice && !old.leading && !cardsFor(scope).length)) {
-          const show = notice && (scope.type === 'agent' || scope.topic === state.first || own.has(scope.topic));
-          const from = show ? notice.seq : end;
+        if (old && noCut && !sessionStart && !stateRowsChanged && !rewindow && (onlyRuns || onlyTurn)) {
+          const from = end;
           const rows = old.list.rows.map(row => ({ ...row, seq: from }));
           history.push({ scope, history: { type: 'stale', from } });
-          if (show) changes.push({ scope, from, rows: [notice, ...rows] });
           if (start !== undefined) scopeTimes.push({ scope, ms: performance.now() - start, rows: 0 });
           const hasLeading = (onlyRuns || settled.has(key) || wideSettled) && (scope.type === 'agent' || scope.topic === state.first || own.has(scope.topic));
           if (hasLeading && !old.list.more) history.push({ scope, history: { type: 'own', from, more: true } });
-          old.list = { ...old.list, from, more: old.list.more || hasLeading, rows: show ? [notice, ...rows] : rows };
+          old.list = { ...old.list, from, more: old.list.more || hasLeading, rows };
           liveUpdated.add(key);
-          if (show) old.live = { busy: notice.key };
           old.leading ||= hasLeading;
           continue;
         }

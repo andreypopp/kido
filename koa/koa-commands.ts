@@ -34,7 +34,7 @@ export async function dispatchCommand(input: NonNullable<ReturnType<typeof parse
   setModel(model: Model): Promise<void>;
   login(command: 'login' | 'logout', args: string): void;
   trust(): void;
-}): Promise<CommandAction | { type: 'restart' }> {
+}): Promise<CommandAction | { type: 'reload' } | { type: 'restart' }> {
   const { command, args } = input;
   switch (command.action) {
     case 'refuse': host.notify(`/${command.name} is not available in koa`, 'warning'); break;

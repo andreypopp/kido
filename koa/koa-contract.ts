@@ -118,7 +118,7 @@ export type RootUi = Pick<Dialogs, 'notify'> & { readonly ended: boolean };
 export type OpenSession = (plan: {
   store: Store; models: ModelRuntime; plugins: Plugins; extensions: Extension[]; installed?: Installed[]; model?: string; root: boolean;
   parent?: string;                                      // the id of the parent in the running tree; the one of the session file can be old
-  dirs: Dirs; trusted: boolean; ui: Dialogs; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
+  dirs: Dirs; trusted: boolean; ui: Dialogs; stopped(text: string): void; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
   env: ExecutionEnv; routed?: Extension[];             // of OpenEnv
   rootUi: RootUi;                                       // for the bridge
   opened?(session: Session): Promise<void>;             // before the work starts: the caller decides about the stored work. It may call interrupt() and read; not resume(), submit() or append(). A throw fails the open

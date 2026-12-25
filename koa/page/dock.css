@@ -135,7 +135,7 @@
 .koa-fresh-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .koa-level-warning .koa-fresh-text, .koa-level-warning.koa-msg .koa-msg-text { color: var(--warning); }
 .koa-level-error .koa-fresh-text, .koa-level-error.koa-msg .koa-msg-text { color: var(--error); }
-.koa-notices-list { position: absolute; inset: auto var(--chip-inset) calc(var(--h-row) + var(--chips-gap) + var(--popup-gap)) auto; z-index: 1; width: round(calc(var(--px) * 440), 1px); max-width: calc(100% - 2 * var(--popup-inset)); }
+.koa-notices-list { --list-width: min(round(calc(var(--px) * 440), 1px), 100% - 2 * var(--popup-inset)); position: absolute; inset: auto min(var(--chip-inset), 100% - var(--list-width) - var(--popup-inset)) calc(var(--h-row) + var(--chips-gap) + var(--popup-gap)) auto; z-index: 1; width: var(--list-width); }
 .koa-notices-list > .ko-popup {
   display: flex;
   flex-direction: column;

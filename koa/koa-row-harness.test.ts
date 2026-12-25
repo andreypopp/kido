@@ -68,8 +68,9 @@ test('row protocol vectors', () => {
   assert.equal(sealing.vector.steps.some(step => 'record' in step && step.record.type === 'reset' && step.record.work.some(work => work.steps.length)), true);
   add('adjacent runs merge', [snapshot([user, report, post]), { type: 'item', item: tail }]);
   add('tail-only split', [snapshot([user, report, post, tail])]);
-  const wide: WireItem = { kind: 'notify', seq: 4, revision: 1, final: true, at: 6000, level: 'warning', text: { text: 'Wide notice', cut: 0 } };
-  add('wide notice after a folded post', [snapshot([user, work, post, tail]), { type: 'item', item: wide }]);
+  const compaction: WireItem = { kind: 'unshown', seq: 2, revision: 1, final: true, at: 1600 };
+  add('a compaction inside a turn keeps one run', [{ ...state, turn: { from: 0, since: 1000, topics: [A] } }, snapshot([user, work]),
+    { type: 'item', item: compaction }, { type: 'item', item: { ...work, seq: 3 } }, state]);
   assert.throws(() => applyRows(createRowModel(), { type: 'rows', version: 1, through: 2, scopes: [],
     changes: [{ scope: { type: 'topic', topic: B }, from: 1, rows: [] }] }), /Row change has no list/);
   const moved = vectorFor('retopic into a new list with history');
@@ -113,8 +114,8 @@ test('row protocol vectors', () => {
     applyRows(model, value);
     leading.steps.push({ record: value }); leading.lists.push([...model.scopes.values()].map(({ list }) => list));
   };
-  const digest = (seq: number): WireItem => ({ kind: 'digest', seq, at: seq + 10, revision: 1, final: true, source: 'compaction', lead: 'Digest' });
-  const old = [{ ...user, seq: 0 }, digest(1)], current = { ...user, seq: 2, topic: B }, appended = digest(3);
+  const stretch = (seq: number): WireItem => ({ kind: 'work', id: 900, through: seq, role: 'work', summary: { failed: false, aborted: false, span: { start: seq + 10, end: seq + 10 } }, seq, at: seq + 10, revision: 1, final: true });
+  const old = [{ ...user, seq: 0 }, stretch(1)], current = { ...user, seq: 2, topic: B }, appended = stretch(3);
   stage.apply({ ...state, first: B }); stage.apply(snapshot([current], true)); stage.flush();
   record(stage.reset());
   assert.deepEqual(model.scopes.get(A)?.list?.rows, []);

@@ -6,12 +6,13 @@ import { join } from "node:path";
 import { pollUntil, ofType, selfPane } from "./koa-agent-fixture.ts";
 import type { NoticeData } from './koa-records.ts';
 import type { RowModel } from './row-client.ts';
+import { noticeText } from './steps.ts';
 import { allNotices, sessionWithTopic, visibleRows, waitNotice } from './testdata/row-assertions.ts';
 import { fresh, posted, realFixture, writeSession, nativeSource } from "./koa-program-fixture.ts";
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 const send = (app: App, text: string, mode = "prompt") => app.call("prompt", { text, mode, attachments: [] });
-const note = (text: string) => (row: NoticeData) => row.content.type === 'text' && row.content.text.includes(text);
+const note = (text: string) => (row: NoticeData) => noticeText(row).includes(text);
 const state = (app: App) => {
   const found = app.records().filter(ofType("state")).at(-1);
   assert.ok(found);
@@ -96,7 +97,7 @@ test("each queued prompt carries its own unknown-mention warning, and a removed 
   await app.until(ofType("state", record => record.queue.followUp.length === 0 && record.queue.steering.length === 2), cursor);
   cursor = app.count();
   app.provider.release("turn");
-  const warnings = async () => (await allNotices(app)).flatMap(row => row.content.type === 'text' && row.content.text.includes('no agent') ? [row.content.text] : []);
+  const warnings = async () => (await allNotices(app)).map(noticeText).filter(text => text.includes('no agent'));
   await pollUntil(async () => (await warnings()).length >= 2, 10000, "both warnings");
   await app.until(ofType("state", record => !record.turn && record.queue.steering.length === 0), cursor);
   assert.deepEqual(await warnings(), ["@ghost matches no agent", "@ghost matches no agent"]);
@@ -287,4 +288,19 @@ test('noticesRead reads the list for each page, and only that of its epoch', asy
   const listCommand = await app.call('prompt', { text: '/messages', mode: 'prompt', attachments: [] });
   const answer = await listCommand.json();
   assert.deepEqual([listCommand.status, answer.disposition, answer.action], [200, 'handled', { type: 'messages' }]);
+});
+
+test('an extension command answers in its topic until it ends, then in the list, as does a command in the Inbox', async t => {
+  const app = await realFixture(t, {
+    replies: [], setup: sessionWithTopic,
+    extensions: { 'cmd.ts': nativeSource('{ commands: [{ name: "later", description: "notifies", run: async (_args, ui) => { ui.notify("during", "info"); setImmediate(() => ui.notify("after", "info")); } }] }') },
+  });
+  const listed = () => app.records().filter(ofType('notices')).flatMap(record => record.notices.map(({ text }) => text.text)).filter(text => /during|after|Session name/.test(text));
+  const state = app.records().findLast(ofType('state', record => 'topics' in record && record.topics.length > 0));
+  assert.ok(state && 'topics' in state);
+  assert.equal((await (await app.call('prompt', { topic: state.topics[0].id, text: '/later', mode: 'prompt', attachments: [] })).json()).row, false);
+  await app.until(ofType('notices', record => record.notices.some(({ text }) => text.text === 'after')));
+  assert.deepEqual([listed(), (await allNotices(app)).map(noticeText).filter(text => /during|after/.test(text))], [['after'], ['during', 'after']]);
+  assert.equal((await (await app.call('prompt', { topic: undefined, text: '/name', mode: 'prompt', attachments: [] })).json()).row, false);
+  await app.until(ofType('notices', record => record.notices.some(({ text }) => text.text.startsWith('Session name'))));
 });

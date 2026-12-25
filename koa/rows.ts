@@ -1,5 +1,5 @@
 import { selectTopicRows, fileSegments, filingRole, shownInTopic, runs, openWork, visibleText, countedMessage,
-  isInput, isInfoLine, firstRunPart, runParts, summarize, postTopic,
+  isInput, runParts, summarize, postTopic,
   type Filing, type Open, type Source } from './runs.ts';
 import { noticeOf } from './steps.ts';
 import { through, type Bash, type Ref, type RowScope, type State, type Summary, type QueuedPrompt, type WireItem } from './koa-records.ts';
@@ -9,7 +9,7 @@ import type { TopicId } from './records.ts';
 type RowKey = string;
 type RunSummary = Pick<Summary, 'failed' | 'aborted'> & (
   { span?: Summary['span']; elapsed?: never } | { span?: never; elapsed: number });
-export const noticeKey = (seq: number) => 'n' + seq;
+const noticeKey = (seq: number) => 'n' + seq;
 export const textKey = (seq: number, block: number) => 't' + seq + '.' + block;
 type Preview = { topic: TopicId; type: 'user' | 'read' | 'unread' };
 export type Row =
@@ -28,7 +28,7 @@ export type Row =
 export type RunRow = Extract<Row, { kind: 'run' }>;
 type ThreadRange = { title: number; reply: number; topic: TopicId };
 export function movingItem(item: Input): boolean {
-  return item.kind === 'assistant' && !item.final || item.kind === 'command' && item.result.type === 'compaction' && item.result.state.type === 'running';
+  return item.kind === 'assistant' && !item.final;
 }
 export function rowIsMoving(row: Row, moving: ReadonlySet<number>): boolean {
   return row.seq !== undefined && moving.has(row.seq) || row.kind === 'run' && row.steps.some(step => moving.has(step.seq));
@@ -54,7 +54,6 @@ export type Projection = {
 };
 export type Done = Extract<Bash, { phase: 'completed' }>;
 export function sourceRef(item: WireItem | undefined, source: Source): Ref | undefined {
-  if (item?.kind === 'digest') return { seq: item.seq, revision: item.revision };
   if (item?.kind === 'work') {
     if (item.role === 'mixed' && source.kind !== 'block') return;
     return { seq: item.seq, revision: item.revision, ...(item.role === 'mixed' && source.kind === 'block' && { part: source.index }) };
@@ -294,10 +293,8 @@ export function project(input: Projection): View {
   const runRow = (owner: Source, seq: number, tailOf?: number) => {
     const sources = steps.get(sourceKey(owner));
     if (!sources) return;
-    const summary = summarize(seq => items.get(seq), sources), last = sources.findLast(source => !isInfoLine(items.get(source.seq))), at = last && positions.get(last.seq);
-    if (summary.span && sources.every(source => source.kind === 'item' && firstRunPart(items.get(source.seq))?.kind === 'aside')) {
-      summary.span = { start: summary.span.start, end: summary.span.start };
-    } else if (summary.span && last && at !== undefined) {
+    const summary = summarize(seq => items.get(seq), sources), last = sources.at(-1), at = last && positions.get(last.seq);
+    if (summary.span && last && at !== undefined) {
       summary.span = { ...summary.span };
       const filed = sources.findLast(source => filing.segments.has(source.seq));
       const segment = filed && filing.segments.get(filed.seq);
@@ -326,7 +323,7 @@ export function project(input: Projection): View {
       if (card) push({ kind: 'card', key: card.sendId ? keyForSend(card.sendId) : 'c' + card.id, id: card.id, sendId: card.sendId });
     }
     if (unloaded.has(item.seq)) flushRuns();
-    if (item.kind === 'annotations' || item.kind === 'retopic') continue;
+    if (item.kind === 'annotations' || item.kind === 'retopic' || item.kind === 'unshown') continue;
     const seq = item.seq, local = 'local' in item;
     if (scope.type === 'topic' && input.line === seq) push({ kind: 'unread', key: 'new', seq });
     const tail = trailing.get(seq);
@@ -358,11 +355,8 @@ export function project(input: Projection): View {
       if (shownNotice(item)) push({ kind: 'notice', key: noticeKey(seq), seq });
     } else if (item.kind === 'agent' || item.kind === 'job') { addRun({ kind: 'item', seq }); }
     else if (item.kind === 'bash') push({ kind: 'bash', key: item.sendId ? keyForSend(item.sendId) : 'b' + seq, seq });
-    else {
-      const part = firstRunPart(item);
-      if (part?.kind === 'aside') addRun(part.source);
-      else if (shownNotice(item)) push({ kind: 'notice', key: noticeKey(seq), seq });
-    }
+    else if (item.kind === 'notice') addRun({ kind: 'item', seq });
+    else if (shownNotice(item)) push({ kind: 'notice', key: noticeKey(seq), seq });
     if (input.warnings.has(seq)) push({ kind: 'notice', key: 'w' + seq, seq, warning: true });
     if (counted && keys.length) messages.set(seq, keys);
   }

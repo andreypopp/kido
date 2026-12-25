@@ -140,7 +140,7 @@ export function fold(ctx: Ctx, view: HTMLElement, key: string, line: HTMLElement
   };
 }
 
-export function bareRun() {
+function bareRun() {
   const row = node('div', undefined, 'ko-run transcript-run'), line = node('div', undefined, 'ko-run-line'), sum = node('span', undefined,
     'ko-run-summary');
   line.append(sum); row.append(line); return { row, line, sum };

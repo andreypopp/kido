@@ -828,19 +828,10 @@ subagent are never in two versions, and no message between them crosses
 one. Both are root-view commands, and both need the program on
 `PATH`: koa finds the command before it closes anything.
 
-An error of `/reload` or `/restart` is the answer of the command, and the
-page shows it above the composer: it is about koa and not about the talk,
-so it gets no row, with a topic or without one. For this the call of the
-command waits until the check is good, for at most 25 s. The notice of a
-wait for a dialog is such an answer too. What koa has to say after the
-answer is a notice row, because the call has ended. The row has the send
-id of the command, and the page keeps the id of each `/reload` and
-`/restart` that it sent. So it also shows the text of such a row above the
-composer, in place of the text of a wait. It does not have the text of a
-row in a folded run, so it then says that the command has a message in the
-work of this chat. A `/restart` that ends the wait of a `/reload` fails
-under the id of the `/reload`, so the page keeps both; a new `/reload`
-clears the older ids.
+The call of `/reload` or `/restart` answers at once. An error, the wait
+for a dialog and a cancel are session notices ("Session notices"): they
+are about koa and not about the talk, so they get no row, with a topic
+or without one.
 
 The id of the new host is a hash of the installed build, the settings,
 `mcp.json`, `models.json` and the files of the extensions (`reloadId` in
@@ -1700,15 +1691,15 @@ The module caps large arguments, results and agent text and reports
 truncation. It keeps the facts of all items in memory. The bodies, the
 wire windows and the mounted DOM are bounded.
 
-#### Compact work and digests
+#### Compact work
 
 The feed does not send the bodies of final work. A folded run shows
 only how long it worked, so its steps (tool names, arguments, results,
 thinking, output, reports and job facts) stay on the host until the
-reader opens the run. Compaction summaries, not tools, were most of
-the bytes: on a long session the two summaries of one reset were
-1.2 MB of its 2 MB. `koa/koa-records.ts` defines the three kinds of
-the transcript's item: a full item, a `work` item and a `digest`.
+reader opens the run. `koa/koa-records.ts` defines the two kinds of
+the transcript's item: a full item and a `work` item. An entry that no
+chat shows, such as a compaction summary, keeps its place as an
+`unshown` item with no text.
 Items are internal to the host: the stage turns them into rows
 ("The row feed"), and no client reads an item.
 
@@ -1717,8 +1708,8 @@ the same filing and display behaviour, from `seq` to `through`,
 inclusive, in the original seqs. It is not a filing `Segment` and
 not a displayed run: a run holds an ordered list of these stretches
 and the notices between them. A stretch ends at every cut that the
-projection can make: a user message, a post, a `!` command, a notice,
-a summary, metadata, a terminal assistant, an error, prose of a
+projection can make: a user message, a post, a `!` command, a command's
+answer, a notice, a failure, an unshown item, metadata, a terminal assistant, an error, prose of a
 subagent and a change of the filing owner. An `input` (a message or steer) and a `report`
 are singletons, because their topic decides where they show. A
 subagent message with prose and steps is one `mixed` item whose parts
@@ -1732,11 +1723,6 @@ ordinal of the stretch's first source message in the session
 (non-post assistant, agent and job messages), which the page uses
 with the session and view as the logical identity of a run; it is
 never a cache key across epochs.
-
-A `digest` replaces a completed compaction summary: its
-first line (`lead`) without the body. A digest is a quiet notice,
-so it is a step of a run, and its body comes with the run that holds
-it.
 
 While a turn runs, the feed sends its open work full: the
 working chip's steps and `openWork` read the full sources. A stretch seals
@@ -1767,8 +1753,7 @@ for a miss.
 `details` answers with ready steps (`Step` in `koa/koa-records.ts`),
 not items: the host makes them with the same function that the page
 uses for its unsealed work (`koa/steps.ts`), so the page renders a
-loaded run and a live run from one shape. A digest's ref answers one
-notice step. For a request in a topic the host first hides that
+loaded run and a live run from one shape. For a request in a topic the host first hides that
 topic's own posts (`shownInTopic`), as the page did; the Inbox and a
 child view hide nothing. Each fact that styles a step is a typed
 field (its kind, label kind, level, failed, aborted, live), never a
@@ -1810,19 +1795,18 @@ fixtures and random edit sequences.
 Image bytes are stored separately. Constants and the item vocabulary
 belong to the source, not a second table here.
 
-Notifications and command outcomes have no entry, so they live only in
-memory. A new load of the same session keeps them; another
-session drops them. A completed compaction replaces its running
-outcome at the same position with the saved summary. It does not
-load the transcript again, so scroll anchors remain valid. When an
-entry was stored after the running outcome, as with a prompt in a
-manual compaction, the summary stands at the place of its own entry
-instead, as after a load.
+The answers of commands and the failures of runs have no entry, so they
+live only in memory. A new load of the same session keeps them, but
+places them after the stored items, so a failure then stands apart from
+the run that it ended; another session drops them. A compaction has no row: the working chip shows it
+while it runs, and its result is a session notice.
 
-A run that fails has the status `error`, and one notice gives the
-reason, in the topic of the newest input. There is no notice when the
-page shows the reason already: on the errored answer after that input,
-or on the card of the compaction that ended the run. The view reads
+A run that fails has the status `error`, and one `failure` item gives
+the reason, in the topic of the newest input. An answer that stops at
+the output limit gives one too. There is no failure when the errored
+answer after that input shows the reason already. A compaction that
+ends a run gives the failure in the topic and a session notice; a
+manual one that fails gives only the notice. The view reads
 the answer from the rows and not from the events, because a run can
 end while its session opens, and then only the end of the run arrives.
 When the run worked before it failed, the reason is a step of that run.
@@ -1989,8 +1973,12 @@ error of koa, a compaction summary, a compaction that failed or was
 cancelled, and in a root a stored text with no topic. Each view has
 its own list (`koa/koa-notices.ts`), and the root's list does not
 hold those of its subagents (user decision). A notice is no
-transcript item. The caller decides that a message is a notice,
-because it calls `notice` of the feed; no filter decides it later.
+transcript item. The caller decides what a message is, and no filter decides it later:
+`notice` of the feed lists it, `answer` gives the answer of a typed
+command, and `failed` gives the end of a run. The last two are rows of a
+topic; in a root with no topic they go to the list, because the Inbox
+has no transcript. The `ui.notify` of an extension's typed command is
+its answer until its `run` ends, and a notice after that.
 The source of a notice is `koa`, `compaction` or the plain name of an
 extension.
 
@@ -2048,14 +2036,12 @@ no more.
 A run is page presentation, not a feed record. It groups consecutive
 thinking, output, tool, agent and job steps between visible prose or
 user messages, or the compact stretches that hold such steps
-("Compact work and digests"); in a root, a post is the prose ("Topics", "The agent's
-posts"). A quiet notice (a compaction summary or digest,
-an info notice or Koa's own note) is a step: it joins a run or opens
-one, so it never splits work, and shows when the run opens (the
-user's rule). A warning, an error and a command's result join only
-a run that already holds work; else they stay rows, so a failed
-compaction after a summary is not hidden in the summary's run.
-A run of only quiet notices has the line of a moment-only run.
+("Compact work"); in a root, a post is the prose ("Topics", "The agent's
+posts"). A stored note of an extension or of Koa is a step: it joins a run or
+opens one, so it never splits work, and shows when the run opens (the
+user's rule). A failure joins only a run that already holds work; else
+it stays a row. The answer of a typed command is always a row and never
+a step, so it splits the run of a turn that works (user decision).
 Whitespace-only text and hidden metadata do not split a run. An
 output or thinking block with no text (a model that sends only its
 encrypted reasoning, or an empty text after its last post) shows while
@@ -2120,8 +2106,7 @@ run of only moment steps reads "Worked for 1s"; a run with no known
 time reads "Worked". The line reads
 "Worked for", in the error colour when a step of
 its own turn (of any of its runs, when merged) failed (a failed tool, an errored reply) and with
-"· aborted" after an abort. A session-wide notice inside the run
-keeps its own colour and does not colour the run. A tool that the user's stop
+"· aborted" after an abort. A tool that the user's stop
 cancelled ends as a tool with an error, so it is a failed step. A notice as a step has the chevron and opens only when it
 has more than its label shows; else its slot stays empty. The duration is whole
 seconds rounded up, so it is never zero. The line has no tool names,
@@ -2129,8 +2114,7 @@ also not in its title or accessible label: the folded run does not
 have them.
 
 A sealed run's steps load when the reader opens it, through one
-detail reader (`koa/page/transcript/engine.ts`); a digest is a step
-of its run and loads with it. See "Lazy folded runs"
+detail reader (`koa/page/transcript/engine.ts`). See "Lazy folded runs"
 in `app/design/koa2/NOTES.md`. A click is a pending intent, not an
 open state: the row keeps its whole folded look and height, with no
 dots, body or spacer. After 200 ms the mark breathes (with reduced motion it holds
@@ -3262,7 +3246,7 @@ elapsed time, and nothing more: no word, no step and no count of
 live steps. It names the turn's topics in every root view, also the
 view's own topic, so the chip is the same in each chat (designer's
 ruling); two names, then "+N". A subagent's turn has no topics, and
-a compaction alone shows "compacting". A name is cut at its end,
+a compaction that runs shows "compacting". A name is cut at its end,
 down to 3ch; under 300 design px of line the chip drops the names
 and "+N" (a container query, no measuring). The chip is hidden while
 a question, the switch confirm or the exit shows. The page's clock
@@ -3275,8 +3259,7 @@ can start in the middle of a long turn and miss its first topics. The
 page derives no set itself.
 
 A click on the working chip opens its steps (`View.work`: the open
-segment's ended and live steps in start order, with a running
-command and a compaction as steps) in a shared Popup over the chip,
+segment's ended and live steps in start order, with a running command as a step) in a shared Popup over the chip,
 left edges equal, eight rows high at most, newest at the bottom. The
 Popup's `above` anchor places it by CSS over its containing block,
 so it follows a draft that grows and a resize without a measure.
@@ -3689,16 +3672,17 @@ a stored row, live and after a load alike. The kinds:
   at once, also while the session works, and its entry has the topic. From the Inbox's
   composer a command makes a new topic and names it with its
   first line.
-- A row that a typed built-in command writes (`/model`, `/session`,
-  a reload's line) belongs to the topic in which it was typed and
+- A row that a typed built-in command writes (`/model`, `/session`, the "reloaded" line) belongs to the topic in which it was typed and
   shows in no other. These rows are koa's own items, so the topic is
   on the item and lives as it does (over a new load of the session, not
   over a new process). A typed command never makes a topic; typed in
-  the Inbox, its row is session-wide.
-- A summary and every other notice are session-wide.
+  the Inbox, its answer is a session notice.
+- A failure has the topic of the newest input.
+- A compaction summary has no row, and a message of the session is no
+  row but a notice of the list ("Session notices").
 
 A session-wide row shows in the session's first topic from the
-session's start, because a session's startup notices stand before
+session's start, because a session's startup rows stand before
 its first message and a resumed session must not hide them. In a
 topic that was made later it shows only from that topic's first row
 on, so a new topic does not begin with the session's old runs. The
@@ -4618,8 +4602,7 @@ reply that arrives meanwhile is unread, and the counts go on.
   records: the feed has no replay ring.
 - While a send waits, its place is the client's own; the exact place
   would need a list for one subscriber on the host.
-- The host's `Step` is the authority for a step's content: the cut
-  bytes of a notify, and a tool part that is pending against one
+- The host's `Step` is the authority for a step's content: the cut bytes of a notice, and a tool part that is pending against one
   that did not run when both are empty, are not on the wire.
 - A reply annotation accepts a `text` block only, and a root's model
   item has none, so the questions of a root's model text are not

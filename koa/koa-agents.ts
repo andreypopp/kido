@@ -461,7 +461,7 @@ export function createTree(options: TreeOptions): Tree {
       session = await kit.openSession({
         opened: async session => { cut = await settle(agent, session, here, plan.reason); },
         store, models: loaded.models, plugins: { ...loaded, native }, extensions: [agent.part.extension, agent.jobs.extension], installed: [mcp.installed], ...(plan.model ? { model: plan.model } : {}), root: !agent.parent, ...(agent.parent ? { parent: agent.parent.id } : {}), rootUi,
-        dirs, trusted, ui: view.hooks.ui, reason: plan.reason, skillPaths: agent.routing.type !== 'host' ? [] : [...facts.insideKo ? [options.skills.ko, options.skills.app] : [], options.skills.extension], sandbox: kit.sandbox,
+        dirs, trusted, ui: view.hooks.ui, stopped: view.stopped, reason: plan.reason, skillPaths: agent.routing.type !== 'host' ? [] : [...facts.insideKo ? [options.skills.ko, options.skills.app] : [], options.skills.extension], sandbox: kit.sandbox,
         env: place, routed, prompt: { guidelines: agent.part.guidelines, ...prompt },
       });
       if (plan.model) {
@@ -814,7 +814,6 @@ export function createTree(options: TreeOptions): Tree {
     const still: string[] = [];
     let store: Store;
     try {
-      view.cancelDialogs();
       store = await select();
       const { cwd, file } = store.facts();
       if (!existsSync(cwd)) {
@@ -822,6 +821,7 @@ export function createTree(options: TreeOptions): Tree {
         throw Error(`${missingDirectory(cwd, file)}\nCurrent working directory: ${root.cwd}`);
       }
     } catch (error) { if (!ended) show(before); throw error; }
+    view.cancelDialogs();
     try {
       leaving = true;
       for (const child of [...root.children]) { const text = await stop(child, 'stopped'); if (text) still.push(`@${child.name} is stopped. ${text}`); }

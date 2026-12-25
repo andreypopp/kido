@@ -32,12 +32,12 @@ const assistantDoneSeq3Rev2: PageRecord = { type: "item", item: { seq: 3, revisi
 const nextStateWithStatuses = (dir: string): Step => (next([
   { ...stateIdle(dir), statuses: { git: "↑2" } },
   { ...stateIdle(dir), statuses: { git: "↑2", tests: "3 failing" } },
-  { type: "item", item: { seq: 0, revision: 1, at: 1794177120000, final: true, kind: "notify", level: "info", text: { text: "Worktree ~/Workspace/kido-release created", cut: 0 } } },
+  { type: "item", item: { seq: 0, revision: 1, at: 1794177120000, final: true, kind: 'notice', customType: 'note', from: 'koa', text: "Worktree ~/Workspace/kido-release created" } },
 ]));
 
 const nextStateWithStatusesSecond = (dir: string): Step => (next([
   { ...stateIdle(dir), statuses: { git: "↑2" } },
-  { type: "item", item: { seq: 1, revision: 1, at: 1794177120000, final: true, kind: "notify", level: "warning", text: { text: "Context at 78%, compaction soon", cut: 0 } } },
+  { type: "item", item: { seq: 1, revision: 1, at: 1794177120000, final: true, kind: 'command', result: { type: 'text', level: 'warning', text: { text: "Context at 78%, compaction soon", cut: 0 } } } },
   { ...stateIdle(dir), statuses: { git: "↑2" }, turn: { since: 1794177120000, from: 0, topics: [] } },
 ]));
 
@@ -48,7 +48,7 @@ const nextAssistantEmptySeq2Rev1 = (dir: string): Step => (next([
   { ...stateIdle(dir), statuses: { git: "↑2" } },
   { ...stateIdle(dir), statuses: { git: "↑2" } },
   stateIdle(dir),
-  { type: "item", item: { seq: 3, revision: 1, at: 1794177120000, final: true, kind: "notify", level: "error", text: { text: "extension release: tap checkout is dirty, refusing to commit", cut: 0 } } },
+  { type: "item", item: { seq: 3, revision: 1, at: 1794177120000, final: true, kind: 'failure', text: { text: "extension release: tap checkout is dirty, refusing to commit", cut: 0 } } },
 ]));
 
 const toolBashMakeCargoARGSFourth: Block = { type: "tool", id: "call_2_2", name: "bash", args: { text: "{\"command\":\"make cargo ARGS='test -p ko_server sweep'\"}", cut: 0 }, state: toolStateDoneSecond, started: 1794177120000, exit: 0, ended: 1794177120000, durationMs: 125 };

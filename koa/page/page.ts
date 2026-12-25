@@ -25,7 +25,6 @@ import { sessionOf } from '../koa-records.ts';
 import { events, feed } from '../koa-events.ts';
 import { bashCommand, joinTexts, storedText } from '../prompt.ts';
 import { displayPath } from '../path-token.ts';
-import { sourceKey } from '../row-wire.ts';
 import { createJobPage } from './job.ts';
 import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS } from '../koa-records.ts';
@@ -378,8 +377,7 @@ function renderWork() {
   const view = dockView();
   if (!dockChips() || state.dialogs.length || sessionPicker === 'confirm' || hasFailed()) { workKey = []; work.render(undefined, view); return; }
   const turn = state.turn, open = turn ? transcript.work : undefined;
-  const compacting = turn && state.compaction === 'running' && ('topics' in turn && Array.isArray(turn.topics) && !turn.topics.length && !!open
-    || state.view.type === 'subagent' && open?.steps.some(step => step.key === sourceKey({ kind: 'item', seq: turn.from }) && step.state.type === 'live'));
+  const compacting = !!turn && state.compaction === 'running';
   const key = [open, state, view, compacting];
   if (key.length === workKey.length && key.every((value, index) => value === workKey[index])) return;
   workKey = key;
@@ -527,8 +525,7 @@ function renderReply(el: HTMLElement, row: Extract<Row, { kind: 'reply' }>) {
     if (inlineHost.parentNode !== field) field.append(inlineHost);
   } else if (inlineHost.parentNode === field) inlineHost.remove();
 }
-let reloading = false;
-const composerBlocked = () => reloading || !!state.edit || state.life.type !== 'ready' || state.dialogs.length > 0 || sessionPicker === 'switching' || sessionPicker === 'confirm';
+const composerBlocked = () => !!state.edit || state.life.type !== 'ready' || state.dialogs.length > 0 || sessionPicker === 'switching' || sessionPicker === 'confirm';
 // The field takes text while the session changes or koa moves to a new host, and canSend() refuses a send until then.
 const typingAhead = () => !state.edit && !state.dialogs.length && sessionPicker !== 'confirm'
   && (commandDraft !== undefined && (sessionPicker === 'switching' || !!switching) || state.sessionId !== undefined && (state.life.type === 'starting' || state.life.type === 'reloading'));
@@ -787,9 +784,6 @@ function commitSwitch() {
   for (const [at, record] of pending.records.entries()) if (!('version' in record) || at >= rowsRead) apply(record);
   transcript.frame();
 }
-// The /reload and /restart commands of this page by their id: a problem that koa meets later comes as a line with that id.
-// A /restart that ends the wait of a /reload fails under the id of the /reload.
-const openMoves = new Map<string, string>();
 function apply(record: BufferedRecord) {
   switch (record.type) {
     case 'unread': transcript.unread(record); break;
@@ -797,13 +791,6 @@ function apply(record: BufferedRecord) {
     case 'rows': {
       if (record.moved) { movedTurn = record.moved; finder.reset(); selected = undefined; }
       transcript.rows(record); transcriptHistory.update(transcript.model, sessionOf(state), record.scopes);
-      for (const row of openMoves.size ? record.changes.flatMap(change => change.rows) : []) {
-        if (row.kind === 'notice' && row.sendId && openMoves.has(row.sendId) && row.notice.content.type === 'text') setAlert(row.notice.content.text);
-        if (row.kind !== 'run') continue;
-        // A run has only the id of a line in it; its text comes when the run opens.
-        const id = row.sends.find(id => openMoves.has(id));
-        if (id) { setAlert(`${openMoves.get(id)} has a message in the work of this chat`); openMoves.delete(id); }
-      }
       break;
     }
     case 'work':
@@ -1545,10 +1532,10 @@ function connect(stream = rootStream, reset = false) {
   const cursor = !wantReset && target?.epoch ? { epoch: target.epoch, version: target.version } : null;
   const viewingJob = stream !== rootStream && state.view.type === 'job' && stream.view === state.view.id;
   const jobCursor = viewingJob && !wantReset ? job.cursor() : undefined;
-  const opened = () => { feedOpens++; feedOpen = true; draftStore.reconnected(stream === rootStream ? undefined : stream.view); stream.delay = 200; if (!reloading && stream.view === sessionOf(state).view) setAlert(''); schedule(); };
+  const opened = () => { feedOpens++; feedOpen = true; draftStore.reconnected(stream === rootStream ? undefined : stream.view); stream.delay = 200; if (stream.view === sessionOf(state).view) setAlert(''); schedule(); };
   const lost = () => {
     feedOpen = false;
-    if (!reloading && stream.view === sessionOf(state).view) setAlert('Connection lost. Reconnecting…');
+    if (stream.view === sessionOf(state).view) setAlert('Connection lost. Reconnecting…');
     restart(stream);
   };
   const fatal = (error: unknown) => {
@@ -1929,9 +1916,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   commandDraft = undefined;
   const leaves = /^\s*\/(?:new|resume|reload|restart)(?:\s|$)/.test(text);
   const quits = /^\s*\/quit(?:\s|$)/.test(text);
-  const moves = /^\s*(\/(?:reload|restart))(?:\s|$)/.exec(text)?.[1];
-  if (moves === '/reload') openMoves.clear();
-  if (moves) openMoves.set(room.sendId, moves);
+  const moves = /^\s*\/(?:reload|restart)(?:\s|$)/.test(text);
   if (leaves || quits) clearDraft();
   if (/^\s*\/(?:new|resume)(?:\s|$)/.test(text)) commandDraft = { key, files };
   const generation = transcript.scroll.generation;
@@ -1966,8 +1951,6 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     const outcome = result.disposition === 'handled' && result.row ? 'row' : result.disposition;
     if (outcome === 'handled' || room.sendId !== heldSendId()) clearDraft();
     transcript.sendResult(sendScope, outcome, room);
-    const refused = moves && result.disposition === 'handled' && result.action.type === 'warning' ? result.action.text : undefined;
-    if (refused) setAlert(refused);
     if (!currentView()) return;
     if (minted && commandTopicSend?.room.sendId === room.sendId) {
       if (outcome === 'started' || outcome === 'queued' || outcome === 'row') {
@@ -1976,13 +1959,12 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
       } else cancelTopicSend();
     }
     if (transcript.scroll.generation !== generation || sourceEditor !== activeBinding().editor || draftKey(inputTarget()) !== submissionKey) { syncReplies(); return; }
-    refreshComposer(); if (place.type === 'dock') focusComposer(); setAlert(refused ?? '');
+    refreshComposer(); if (place.type === 'dock') focusComposer(); setAlert('');
     if (result.disposition === 'handled') {
       switch (result.action.type) {
         case 'picker': await picker(result.action.kind, result.action.search); break;
         case 'session': await sessionCommand(result.action.kind); break;
-        case 'reload': reloading = true; setAlert('Reloading…'); refreshComposer(); break;
-        case 'warning': if (!refused) notice(result.action.text); break;
+        case 'warning': notice(result.action.text); break;
         case 'messages': notices.open(); break;
         case 'copy': case 'none': case 'quit': break;
       }

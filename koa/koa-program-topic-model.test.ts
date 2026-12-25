@@ -4,13 +4,12 @@ import { posted, realFixture } from './koa-program-fixture.ts';
 import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
 import { TOPIC } from './koa-topics.ts';
 import { A, B, send, state, branch, finished, settled } from './testdata/topic-program.ts';
-import { waitNotice } from './testdata/row-assertions.ts';
-import type { RowModel } from './row-client.ts';
+import { listedNotices, waitNotice } from './testdata/row-assertions.ts';
 import type { RunsReply } from './koa-records.ts';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const warnings = (model: RowModel) => [...model.scopes.values()].flatMap(({ list }) => list.rows.filter(row => row.kind === 'notice' && row.notice.name === 'notify' && row.notice.level === 'warning'));
+const warnings = (app: Parameters<typeof listedNotices>[0]) => listedNotices(app).filter(notice => notice.level === 'warning');
 
 test('the small model names new topics with one tool-free low-reasoning request each', async t=>{
   const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), ...posted('cccccccc', 'C'), {model:'small',when:'Initial subject',text:'Initial subject'},{model:'small',when:'Another subject',text:'Short subject'}, {model:'small',when:'First turn after command',text:'Model subject'}]});
@@ -37,14 +36,14 @@ for(const action of ['rename','merge'])test(`an in-flight topic name is cancelle
 
 
 for(const failure of ['http','tool'])test(`a naming ${failure} failure warns once and leaves topics unnamed`, async t=>{
-  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {model:'small',when:'Alpha context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined},{model:'small',when:'Beta context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined}]});await finished(app,'Alpha context',A);await finished(app,'Beta context',B);await app.untilRows(model => warnings(model)[0]);const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,undefined);assert.equal(warnings(app.readRows()).length,1);assert.equal(app.provider.requests.filter(request=>request.body.model==='small').length,2);
+  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {model:'small',when:'Alpha context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined},{model:'small',when:'Beta context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined}]});await finished(app,'Alpha context',A);await finished(app,'Beta context',B);await waitNotice(app, row => row.level === 'warning');const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,undefined);assert.equal(warnings(app).length,1);assert.equal(app.provider.requests.filter(request=>request.body.model==='small').length,2);
 });
 
 for(const model of ['fake/missing','broken'])test(`an unusable topic model ${model} warns and falls back without blocking delivery`, async t=>{
   const app = await realFixture(t, { settings: { koa: { topics: { model } } }, replies: [...posted(A, 'One answer'), ...posted(B, 'Two answers')] });
   await finished(app, 'First topic', A); await finished(app, 'Second topic', B);
-  await app.untilRows(model => warnings(model)[0]);
-  assert.equal(warnings(app.readRows()).length, 1);
+  await waitNotice(app, row => row.level === 'warning');
+  assert.equal(warnings(app).length, 1);
   assert.ok(app.provider.requests.every(request => request.body.model === 'fake-model'));
 });
 
@@ -65,7 +64,7 @@ test('off makes no small-model call or warning for names and peer messages', asy
   const steps = [...parts.flatMap(part => part.type === 'step' ? [part.step] : []), ...details.groups.flatMap(group => group.steps)];
   assert.ok(steps.some(step => step.agent?.direction === 'in' && step.parts.some(part => part.kind === 'agent' && part.text === 'Peer report')));
   assert.ok(app.provider.requests.every(request => request.body.model === 'fake-model'));
-  assert.equal(warnings(app.readRows()).length, 0);
+  assert.equal(warnings(app).length, 0);
 });
 
 test('/reload applies a changed koa.topics.model to the next topic name', async t => {

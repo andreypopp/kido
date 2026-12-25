@@ -100,17 +100,15 @@ export const segmentTopics = (segment: Segment | undefined): readonly TopicId[] 
   const topics = [...new Set(edges.flatMap(edge => edge.topic ? [edge.topic] : []))];
   return topics.length ? topics : undefined;
 };
-export function placeInTopic(item: Placed, topic: TopicId, fresh = false): 'own' | 'wide' | 'none' {
-  if (fresh && item.kind !== 'notify' && item.kind !== 'command') return 'none';
+export function placeInTopic(item: Placed, topic: TopicId): 'own' | 'wide' | 'none' {
   const membership = topicMembership(item);
   return typeof membership === 'string' ? membership : membership.includes(topic) ? 'own' : 'none';
 }
 export function topicMembership(item: Pick<Placed, 'kind' | 'topic' | 'filed'>): 'none' | 'wide' | readonly TopicId[] {
   switch (item.kind) {
     case 'assistant': case 'user': case 'agent': case 'job': case 'work': return item.topic ? [item.topic] : item.filed ?? 'wide';
-    case 'bash': case 'notify': case 'command': case 'notice': return item.topic ? [item.topic] : 'wide';
-    case 'summary': case 'digest': return 'wide';
-    case 'retopic': case 'annotations': return 'none';
+    case 'bash': case 'failure': case 'command': case 'notice': return item.topic ? [item.topic] : 'wide';
+    case 'retopic': case 'annotations': case 'unshown': return 'none';
   }
 }
 export const allOwner = (topic: TopicId | undefined, segment?: Segment) => segment ? segment.end.type === 'posts' ? segment.end.messages[0].topic : firstInputTopic(segment)?.topic : topic;
@@ -148,8 +146,6 @@ export function mergePostBuckets(posts: Iterable<{ topic: TopicId; span?: Summar
   return [...buckets].map(([topic, { span }]) => ({ topic, span }));
 }
 
-// An info line of koa, such as "reloaded", is no work, and can come hours after the run that it joins.
-export const isInfoLine = (item: WireItem | undefined) => item?.kind === 'notify' && item.level === 'info';
 export function summarize(item: (seq: number) => WireItem | undefined, sources: readonly Source[]): Summary {
   let summary: Summary = { failed: false, aborted: false };
   let abortedItem = -1, lastText = -1;
@@ -158,8 +154,7 @@ export function summarize(item: (seq: number) => WireItem | undefined, sources: 
     const row = item(source.seq);
     if (row?.kind === 'assistant' && row.blocks[source.index]?.started !== undefined) timed.add(source.seq);
   }
-  const work = sources.filter(source => !isInfoLine(item(source.seq)));
-  for (const source of work.length ? work : sources) {
+  for (const source of sources) {
     const row = item(source.seq);
     if (!row) continue;
     if (row.kind === 'work') {
@@ -189,7 +184,7 @@ export function summarize(item: (seq: number) => WireItem | undefined, sources: 
   return summary;
 }
 
-type RunPart = { kind: 'step' | 'aside' | 'notice'; source: Source } | { kind: 'boundary' };
+type RunPart = { kind: 'step' | 'notice'; source: Source } | { kind: 'boundary' };
 export function shownInTopic(item: WireAssistant, topic: TopicId | ReadonlySet<TopicId>): WireAssistant;
 export function shownInTopic(item: FullItem, topic: TopicId | ReadonlySet<TopicId>): FullItem;
 export function shownInTopic(item: WireItem, topic: TopicId | ReadonlySet<TopicId>): WireItem;
@@ -212,13 +207,13 @@ export const visibleText = (block: Block) => block.type === 'text' && block.text
 export function finalItemRef(item: Item | WireItem | undefined): Ref | undefined {
   if (!item?.final) return;
   switch (item.kind) {
-    case 'agent': case 'job': case 'notice': case 'notify': case 'command': case 'summary':
+    case 'agent': case 'job': case 'notice': case 'failure': case 'command':
       return { seq: item.seq, revision: item.revision };
   }
 }
 function* parts(item: WireItem | undefined, final?: boolean): Generator<RunPart> {
   switch (item?.kind) {
-    case 'annotations': case 'retopic': return;
+    case 'annotations': case 'retopic': case 'unshown': return;
     case 'assistant': {
       const seq = item.seq, ended = final ?? item.final;
       for (const [index, block] of item.blocks.entries()) {
@@ -239,10 +234,8 @@ function* parts(item: WireItem | undefined, final?: boolean): Generator<RunPart>
       if ('error' in item && item.error) yield { kind: 'notice', source };
       return;
     }
-    case 'agent': case 'job': yield { kind: 'step', source: { kind: 'item', seq: item.seq } }; return;
-    case 'summary': case 'digest': case 'notice': yield { kind: 'aside', source: { kind: 'item', seq: item.seq } }; return;
-    case 'notify': yield { kind: item.level === 'info' ? 'aside' : 'notice', source: { kind: 'item', seq: item.seq } }; return;
-    case 'command': yield { kind: 'notice', source: { kind: 'item', seq: item.seq } }; return;
+    case 'agent': case 'job': case 'notice': yield { kind: 'step', source: { kind: 'item', seq: item.seq } }; return;
+    case 'failure': yield { kind: 'notice', source: { kind: 'item', seq: item.seq } }; return;
     default: yield { kind: 'boundary' };
   }
 }
@@ -257,7 +250,6 @@ export function firstRunPart(item: WireItem | undefined, final?: boolean): RunPa
 }
 type Runs = { owners: Map<string, Source>; trailing: Map<number, Source>; steps: Map<string, Source[]> };
 export function liveSource(item: WireItem, source: Source): boolean {
-  if (item.kind === 'command') return item.result.type === 'compaction' && item.result.state.type === 'running';
   if (item.kind !== 'assistant' || source.kind !== 'block' || item.stop === 'aborted') return false;
   const block = item.blocks[source.index];
   return block.type === 'tool' ? block.state.type === 'running' || block.state.type === 'pending' : block.type !== 'text' && !item.final && block.ended === undefined;
@@ -270,11 +262,12 @@ export function openWork(items: readonly WireItem[], from: number, closedAt?: nu
   const live: Source[] = [];
   let suffix: { item: WireItem; source: Source }[] = [];
   for (const item of items) {
-    if (item.seq < from) continue;
-    if (item.kind === 'work' || item.kind === 'digest') { live.push(...suffix.filter(step => liveSource(step.item, step.source)).map(step => step.source)); suffix = []; continue; }
+    // A command is of no work, and can be of another topic than the open one.
+    if (item.seq < from || item.kind === 'command') continue;
+    if (item.kind === 'work') { live.push(...suffix.filter(step => liveSource(step.item, step.source)).map(step => step.source)); suffix = []; continue; }
     for (const part of runParts(item)) {
       if (part.kind === 'boundary') { live.push(...suffix.filter(step => liveSource(step.item, step.source)).map(step => step.source)); suffix = []; }
-      else if (part.kind === 'step' || suffix.length || liveSource(item, part.source)) suffix.push({ item, source: part.source });
+      else if (part.kind === 'step' || suffix.length) suffix.push({ item, source: part.source });
     }
   }
   const open = suffix.filter(step => closedAt === undefined || liveSource(step.item, step.source) || endOf(step.item, step.source) > closedAt)
@@ -316,6 +309,7 @@ export const failedBlock = (block: Block | undefined) => block?.type === 'tool' 
 export const jobFailed = (end: JobEnd): boolean => end.type === 'exit' ? end.code !== 0 : end.type !== 'stopped';
 export const failedJob = (item: Extract<WireItem, { kind: 'job' }>) => item.event.type === 'ended' && jobFailed(item.event.end);
 const failedPart = (item: WireItem, source: Source): boolean => {
+  if (item.kind === 'failure') return true;
   if (item.kind === 'job') return failedJob(item);
   if (item.kind === 'assistant') return source.kind === 'item' ? item.stop === 'error' && !!item.error : failedBlock(item.blocks[source.index]);
   if (item.kind === 'work') {
