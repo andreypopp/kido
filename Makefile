@@ -70,7 +70,7 @@ release:
 	bash scripts/release.sh '$(PRODUCT)' '$(VERSION)' $(ARGS)
 
 website:
-	cd website && npm ci && npm run dev
+	$(MAKE) -C website dev
 
 # The installed layout of ko. The terminfo is compiled from ghostty's
 # source by terminfo.zig; tic writes x/ or 78/ by platform, and both are shipped.

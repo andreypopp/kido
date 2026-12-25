@@ -40,5 +40,5 @@ export const section = (key: 'app' | 'server') => {
     settings: settings(name, value),
   }));
   const single = (group: (typeof all)[number]) => group.settings.length === 1 && group.settings[0].name === group.name;
-  return { description: schema.description, top: all.filter(single).flatMap((group) => group.settings), groups: all.filter((group) => !single(group)) };
+  return { top: all.filter(single).flatMap((group) => group.settings), groups: all.filter((group) => !single(group)) };
 };

@@ -2,8 +2,10 @@
 import Schema from '../../components/Schema.astro';
 import Docs from '../../layouts/Docs.astro';
 import { body, groups, info, limits, prose, schemas, typeHtml } from '../../lib/openapi';
+import { Content, getHeadings } from '../../prose/ko-api.md';
 export const frontmatter = { title: 'HTTP API', group: 'ko', order: 2 } as const;
 const headings = [
+  ...getHeadings(),
   ...groups.flatMap((group) => [
     { depth: 2, slug: group.slug, text: group.title },
     ...group.routes.map(({ method, path, op }) => ({ depth: 3, slug: op.operationId, text: `${method.toUpperCase()} ${path}` })),
@@ -14,7 +16,7 @@ const headings = [
 <Docs frontmatter={frontmatter} headings={headings}>
   <div class="api">
     <Fragment set:html={prose(info.description)} />
-    <p>This page is generated from the OpenAPI description of the server, which <code>ko api-schema</code> prints.</p>
+    <Content />
     {groups.map((group) => (
       <>
         <h2 id={group.slug}>{group.title}</h2>

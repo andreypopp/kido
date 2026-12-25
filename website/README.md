@@ -5,12 +5,16 @@ Astro, built as static files. Requires Node 22.12+ (Node 24 recommended).
 the dev server.
 
 ```sh
-cd website
-npm ci
-npm run dev
-npm run build
-npm run preview
+make -C website dev            # the dev server
+make -C website build          # the static files, in website/dist
+make -C website preview        # build, then serve the build
+make -C website clean
+make -C website shots-check    # "Screenshots" below
+make -C website shots
+make -C website shots-install
 ```
+
+A target installs the npm packages when `package-lock.json` changed.
 
 The landing page is `src/pages/index.astro`.
 
@@ -74,6 +78,12 @@ the `app` and `server` keys of `share/ko/config-schema.json`:
 `src/lib/settings.ts` resolves the references and gives one entry for
 each setting, with its full name, and `src/components/Settings.astro`
 shows them.
+
+The text before the generated part of these three pages is markdown:
+`src/prose/ko-api.md`, `src/prose/kido-settings.md` and
+`src/prose/ko-settings.md`. A page imports its file and shows it, and its
+headings go into the list at the right. The files are not in
+`src/pages/`, because Astro makes a page of each markdown file there.
 
 `src/pages/docs/apps.astro` is the guide to `ko:app` and `koapp`. The
 build takes it from `webview/app/README.md` of this checkout, without
