@@ -509,19 +509,8 @@ does.
   - *Change it:* kow keeps the build before the new one, as `make install`
     does. For Homebrew the cure is a load of all files at the start, which
     makes each start slower.
-- **To do with the new pin: kow installs pi no more (your decision,
-  2026-12-24).** It cannot come before the pin of koa 0.8.0. The pinned koa
-  0.7.17 runs on that pi, and a changed lockfile makes the next `kow` run
-  remove pi from the server. In one commit with `kow/kow --pin`:
-  - remove pi from `tools/package.json` and its lockfile (`claude` stays),
-    and remove `files/pi-settings.json`;
-  - in `ME_SH`, remove the `pi` check, link and settings file, and remove the
-    old link `~/.local/bin/pi` when it points into `ko-tools`;
-  - remove pi from kow's tests and from docs/kow.md, "Agents on the server".
-    A server's own `~/.pi` stays.
-- **To do at the release: the version is 0.8.0 (your decision),** because an
-  old pane cannot take the new koa with `/reload`. The notes name docs/dev-koa.md,
-  "Move from the old koa". Then `kow/kow --pin`, as at each release.
+- **Done with kow's pin of koa 0.8.0: kow installs pi no more (your
+  decision, 2026-12-24).** docs/kow.md, "Agents on the server".
 
 ## What you must do
 

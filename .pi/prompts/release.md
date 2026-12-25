@@ -84,8 +84,6 @@ it.
      then `scripts/release.sh koapp VERSION`. It tags `koapp/VERSION`,
      uploads the three tarballs and writes `Formula/koapp.rb`. A koapp
      release needs no other release.
-   - When kow first pins koa 0.8.0, the same commit removes pi from kow:
-     plans/koa-durable-decisions.md, "Before a release".
    - When kow releases, after the ko and koa releases: run `kow/kow
      --pin`, commit the changed pins ("kow pins ko X and koa Y"), push
      to main and wait for green CI. Then `scripts/release.sh --dry-run
