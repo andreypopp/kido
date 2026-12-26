@@ -2497,16 +2497,34 @@ def check_field(output, pattern):
     return matches[0] if len(matches) == 1 else None
 
 
+class SSHSession(NamedTuple):
+    kex: str | None
+    host_algorithm: str | None
+    host_key: str | None
+    operator_fingerprint: str | None
+
+
+def ssh_session(log):
+    if not re.search(r'^Authenticated to [^\r\n]+ using "publickey"\.$|'
+                     r'^debug1: Authentication succeeded \(publickey\)\.$', log, re.MULTILINE):
+        return None
+    return SSHSession(
+        check_field(log, rf'^debug1: kex: algorithm: ({SSH_ALGORITHM})$'),
+        check_field(log, rf'^debug1: kex: host key algorithm: ({SSH_ALGORITHM})$'),
+        check_field(log, rf'^debug1: Server host key: ({SSH_ALGORITHM} {SSH_FINGERPRINT})$'),
+        check_field(log, rf'^debug1: Server accepts key: [^\r\n]+? ({SSH_FINGERPRINT})(?: [^\r\n]*)?$'),
+    )
+
+
 def check_ssh_session(result):
-    if result.returncode or not re.search(r'^Authenticated to [^\r\n]+ using "publickey"\.$|'
-                                         r'^debug1: Authentication succeeded \(publickey\)\.$',
-                                         result.stderr, re.MULTILINE):
+    session = ssh_session(result.stderr) if not result.returncode else None
+    if session is None:
         return {}
     return {
-        'SSH negotiated key exchange': check_field(result.stderr, rf'^debug1: kex: algorithm: ({SSH_ALGORITHM})$'),
-        'SSH negotiated host key algorithm': check_field(result.stderr, rf'^debug1: kex: host key algorithm: ({SSH_ALGORITHM})$'),
-        'SSH server public key': check_field(result.stderr, rf'^debug1: Server host key: ({SSH_ALGORITHM} {SSH_FINGERPRINT})$'),
-        'SSH operator public fingerprint': check_field(result.stderr, rf'^debug1: Server accepts key: [^\r\n]+? ({SSH_FINGERPRINT})(?: [^\r\n]*)?$'),
+        'SSH negotiated key exchange': session.kex,
+        'SSH negotiated host key algorithm': session.host_algorithm,
+        'SSH server public key': session.host_key,
+        'SSH operator public fingerprint': session.operator_fingerprint,
         'sshd build': check_field(result.stdout, rf'^({OPENSSH_VERSION})(?:[ ,][^\r\n]*)?$'),
         'Caddy build': check_field(result.stdout, r'^(v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:rc|beta)[.0-9]*)?)(?: [^\r\n]*)?$'),
         **{f'sshd disk config {name}': check_field(result.stdout, rf'^{name} ({SSH_LIST})$')
@@ -2673,7 +2691,7 @@ def validate_key(key_type, encoded):
         try:
             blob = base64.b64decode(encoded, validate=True)
             if blob.startswith(prefix) and len(blob) == len(prefix) + 32 and base64.b64encode(blob).decode() == encoded:
-                return
+                return blob
         except ValueError:
             pass
     raise ValueError('Expected a complete Ed25519 public key: ssh-ed25519 BASE64')
@@ -2699,15 +2717,60 @@ def pin_host(folder, key_type, key):
     ssh = ssh_config_command(folder)
     preflight(ssh, destination)
     with tempfile.NamedTemporaryFile(mode='w', dir=folder, prefix='.kow-pin-') as candidate:
-        candidate.write(f'{folder.name} {key_type} {key} kow={binding}\n')
-        candidate.flush()
+        write_pin(candidate, folder, target, key_type, key)
         run([*ssh, '-T', '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile="{candidate.name}"',
              '--', destination, SSH_READY_CHECK], timeout=15)
-        current = workspace_target(folder)
-        if (current.address, current.binding) != (destination, binding):
-            raise ValueError('Workspace target changed during pin verification')
-        os.link(candidate.name, pin)
+        publish_pin(folder, target, candidate.name)
     print(f'Pinned {folder.name} ({binding})')
+
+
+def write_pin(candidate, folder, target, key_type, key):
+    candidate.seek(0)
+    candidate.write(f'{folder.name} {key_type} {key} kow={target.binding}\n')
+    candidate.truncate()
+    candidate.flush()
+
+
+def publish_pin(folder, target, candidate):
+    current = workspace_target(folder)
+    if (current.address, current.binding) != (target.address, target.binding):
+        raise ValueError('Workspace target changed during pin verification')
+    os.link(candidate, folder / 'known_hosts')
+
+
+def pin_first_use(folder, target):
+    if os.path.lexists(folder / 'known_hosts'):
+        raise ValueError('Workspace already has a host pin file; retry install')
+    ssh = ssh_config_command(folder)
+    preflight(ssh, target.address)
+    print('Warning: Trusting the first SSH server to answer. Its identity is not independently verified.',
+          file=sys.stderr, flush=True)
+    with tempfile.NamedTemporaryFile(mode='r+', dir=folder, prefix='.kow-pin-') as candidate, \
+            tempfile.NamedTemporaryFile(mode='r', dir=folder, prefix='.kow-pin-log-', errors='replace') as log:
+        try:
+            run([*ssh, '-T', '-v', '-E', log.name, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new',
+                 '-o', 'HashKnownHosts=no', '-o', f'UserKnownHostsFile="{candidate.name}"',
+                 '--', target.address, SSH_READY_CHECK], timeout=15, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            raise ValueError('First SSH connection or bootstrap readiness check failed; no host key pinned') from None
+        session = ssh_session(log.read())
+        if session is None:
+            raise ValueError('First SSH connection did not authenticate with a public key; no host key pinned')
+        if session.kex != SSH_KEX:
+            raise ValueError(f'First SSH connection did not confirm {SSH_KEX}; no host key pinned')
+        record = re.fullmatch(r'([^ \n]+) (ssh-ed25519) ([A-Za-z0-9+/]+)\n', candidate.read())
+        if not record or record[1] != folder.name:
+            raise ValueError('Expected one Ed25519 host key for this workspace from OpenSSH')
+        key_type, key = record[2], record[3]
+        blob = validate_key(key_type, key)
+        digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip('=')
+        fingerprint = f'SHA256:{digest}'
+        if session.host_key != f'{key_type} {fingerprint}':
+            raise ValueError('First SSH connection did not confirm the candidate host key; no host key pinned')
+        write_pin(candidate, folder, target, key_type, key)
+        publish_pin(folder, target, candidate.name)
+    print(f'Pinned {folder.name} ({target.binding}) SSH host key {fingerprint}', file=sys.stderr)
 
 
 def deploy_preflight(folder):
@@ -2848,9 +2911,9 @@ def saved_plan_command(folder, saved, command, digest):
 def report_deployed(folder):
     target = workspace_target(folder)
     print(f'Deployed DigitalOcean {target.binding} at {target.address}; no SSH or install ran.')
-    print('Use the independent virtual console for this droplet, not the SSH-based Droplet Console.')
-    print('Read KOW_SSH_ED25519_PUBLIC_KEY and verify its SHA256 fingerprint independently.')
-    print(f'Then run kow {shlex.quote(str(folder))} pin ssh-ed25519 BASE64, followed by install.')
+    name = shlex.quote(str(folder))
+    print(f'Run kow {name} install. It trusts the SSH host key on the first connection if no pin exists.')
+    print(f'To verify the key independently, read it from the virtual console and run kow {name} pin ssh-ed25519 BASE64 first.')
 
 
 def pinned_ssh_command(folder, target):
@@ -2897,8 +2960,12 @@ def install(folder, checkout, archives, tls=None):
     host = target.address
     if target.deployment is None:
         raise ValueError('Install requires a droplet in local state')
+    first_use = not os.path.lexists(folder / 'known_hosts')
+    if first_use:
+        pin_first_use(folder, target)
     ssh = pinned_ssh_command(folder, target)
-    preflight(ssh, host)
+    if not first_use:
+        preflight(ssh, host)
     staging = 'ko-install/run-' + os.urandom(16).hex()
     run([*ssh, host, f'{SSH_READY_CHECK} && cloud-init status --wait >/dev/null && mkdir -p ~/{staging}/linux ~/{staging}/koa ~/{staging}/deploy'])
     with tempfile.TemporaryDirectory(prefix='kow-') as temporary:
@@ -3166,7 +3233,7 @@ def effective_test_ssh():
 
 
 def test_bootstrap(root):
-    from contextlib import redirect_stdout
+    from contextlib import redirect_stderr, redirect_stdout
     from unittest.mock import patch
 
     folder = root / 'bootstrap-test'
@@ -3178,7 +3245,7 @@ def test_bootstrap(root):
     def refuses(action):
         try:
             action()
-        except (ValueError, KeyError, subprocess.CalledProcessError):
+        except (ValueError, KeyError, FileExistsError, subprocess.CalledProcessError):
             return
         raise AssertionError('Expected bootstrap operation to fail')
 
@@ -3198,14 +3265,23 @@ def test_bootstrap(root):
         (folder / 'cloud-init.yaml').write_text('#cloud-config\n')
         refuses(lambda: cli('deploy'))
         (folder / 'cloud-init.yaml').write_text(TERRAFORM_CLOUD_INIT_YAML)
-        refuses(lambda: cli('install'))
+        with redirect_stderr(io.StringIO()), patch(__name__ + '.pin_first_use') as first_use:
+            try:
+                cli('install', '--ko', '1.2.3')
+            except SystemExit as error:
+                assert error.code == 2
+            else:
+                raise AssertionError('Accepted an unverified archive override')
+            first_use.assert_not_called()
+        for args in (('ssh', 'true'), ('smoke',)):
+            refuses(lambda: cli(*args))
         refuses(lambda: cli('pin', 'ssh-ed25519', 'invalid'))
         command.assert_not_called()
         assert not pin.exists()
         with redirect_stdout(io.StringIO()) as output:
             cli('deploy')
         assert [call.args[0] for call in command.call_args_list] == [['tofu', 'init'], ['tofu', 'apply']]
-        assert 'droplet:123' in output.getvalue() and 'independent virtual console' in output.getvalue()
+        assert 'droplet:123' in output.getvalue() and f'kow {folder} install' in output.getvalue()
         assert not pin.exists()
         command.reset_mock()
         probe.reset_mock()
@@ -3277,7 +3353,97 @@ def test_bootstrap(root):
         refuses(lambda: cli('pin', 'ssh-ed25519', TEST_HOST_KEY))
         assert pin.read_bytes() == b''
         command.assert_not_called()
-    print('PASS hybrid preflight, apply-only deploy, atomic host pin and replacement gates')
+        for invalid in ('', 'invalid', original.decode().replace('droplet:123', 'droplet:456')):
+            pin.write_text(invalid)
+            refuses(lambda: cli('install'))
+            assert pin.read_text() == invalid
+        pin.unlink()
+        pin.symlink_to(folder / 'missing')
+        refuses(lambda: cli('install'))
+        assert pin.is_symlink() and not pin.exists()
+        pin.unlink()
+        state.unlink()
+        address_file.write_text('192.0.2.1\n')
+        refuses(lambda: cli('install'))
+        assert not pin.exists()
+        address_file.unlink()
+        state.write_text(saved)
+        command.assert_not_called()
+        probe.assert_not_called()
+
+        record = f'{folder.name} ssh-ed25519 {TEST_HOST_KEY}\n'
+        fingerprint = 'SHA256:kmYcvdi2GkPeWxB6XLjrZB8JHsy2Hm8luHMFp9GMvqk'
+        authenticated = (f'debug1: kex: algorithm: {SSH_KEX}\n'
+                         f'debug1: Server host key: ssh-ed25519 {fingerprint}\n'
+                         'Authenticated to 192.0.2.1 ([192.0.2.1]:22) using "publickey".\n')
+        for failure, candidate_text, local_log in (
+            ('handshake', record, authenticated), ('timeout', record, authenticated),
+            ('none', record, authenticated.replace('publickey', 'none')), ('remote-log', record, ''),
+            ('wrong KEX', record, authenticated.replace(SSH_KEX, 'curve25519-sha256')),
+            ('wrong fingerprint', record, authenticated.replace(fingerprint, 'SHA256:' + 'A' * 43)),
+            ('missing key', '', authenticated), ('multiple keys', record * 2, authenticated),
+            ('wrong alias', 'wrong ' + record.split(' ', 1)[1], authenticated),
+            ('wrong key type', record.replace('ssh-ed25519', 'ssh-rsa'), authenticated),
+            ('malformed key', record.replace(TEST_HOST_KEY, 'AAAA'), authenticated),
+            ('new ID', record, authenticated), ('new address', record, authenticated),
+            ('race', record, authenticated), (None, record, authenticated),
+        ):
+            command.reset_mock()
+            probe.reset_mock()
+
+            def first_connection(argv, **kwargs):
+                assert argv[:3] == ['ssh', '-F', str(folder / 'ssh_config')]
+                if 'StrictHostKeyChecking=accept-new' not in argv:
+                    assert failure is None and pin.read_bytes() == original
+                    assert argv[3] == '192.0.2.1' and argv[4].startswith(SSH_READY_CHECK + ' && ')
+                    raise subprocess.CalledProcessError(1, 'stop before staging')
+                assert not os.path.lexists(pin)
+                assert argv[-2:] == ['192.0.2.1', SSH_READY_CHECK]
+                assert '-T' in argv and '-v' in argv and 'BatchMode=yes' in argv and 'HashKnownHosts=no' in argv
+                assert kwargs == dict(timeout=15, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL)
+                option, = [arg for arg in argv if arg.startswith('UserKnownHostsFile=')]
+                candidate = Path(option.split('"')[1])
+                log = Path(argv[argv.index('-E') + 1])
+                for temporary in (candidate, log):
+                    assert temporary.parent == folder and temporary.stat().st_mode & 0o777 == 0o600
+                    assert temporary.read_bytes() == b''
+                candidate.write_text(candidate_text)
+                log.write_text(local_log)
+                if failure == 'handshake':
+                    raise subprocess.CalledProcessError(1, 'ssh', stderr='private diagnostic')
+                if failure == 'timeout':
+                    raise subprocess.TimeoutExpired('ssh', 15)
+                if failure == 'remote-log':
+                    return subprocess.CompletedProcess(argv, 0, '', authenticated)
+                if failure == 'new ID':
+                    state.write_text(saved.replace('"123"', '"456"'))
+                if failure == 'new address':
+                    state.write_text(saved.replace('192.0.2.1', '192.0.2.99'))
+                if failure == 'race':
+                    pin.write_text('winner')
+
+            command.side_effect = first_connection
+            with redirect_stderr(io.StringIO()) as warning:
+                refuses(lambda: cli('install'))
+            assert 'not independently verified' in warning.getvalue()
+            assert 'private diagnostic' not in warning.getvalue()
+            assert not list(folder.glob('.kow-pin-*'))
+            state.write_text(saved)
+            if failure == 'race':
+                assert pin.read_text() == 'winner'
+                pin.unlink()
+            elif failure is not None:
+                assert not os.path.lexists(pin)
+            else:
+                assert pin.read_bytes() == original and pin.stat().st_mode & 0o777 == 0o600
+                assert fingerprint in warning.getvalue()
+                with redirect_stderr(io.StringIO()) as repeat:
+                    refuses(lambda: cli('install'))
+                assert repeat.getvalue() == '' and pin.read_bytes() == original
+            assert command.call_count == (3 if failure is None else 1)
+            assert probe.call_count == (2 if failure is None else 1)
+    print('PASS hybrid preflight, apply-only deploy, atomic host pin, first-use install and replacement gates')
 
 
 def test_saved_plans(root):
@@ -3402,6 +3568,7 @@ def test_transport_check(root):
     with patch('subprocess.run') as child, redirect_stdout(io.StringIO()) as output:
         assert not check(folder, None, None)
         assert 'invalid or missing' in output.getvalue()
+        assert not os.path.lexists(pin) and not list(folder.glob('.kow-pin-*'))
         pin.write_text('fixture')
         assert not check(folder, 'ko.test\r\n' + secret, '192.0.2.1')
         assert not check(folder, 'ko.test', '--bad ' + secret)

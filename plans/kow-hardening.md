@@ -2,7 +2,7 @@
 
 Use the NSA advisory *Immediate Actions to Push Toward Post-Quantum*
 (PP-26-4956) to prioritize the work. The target is stronger protection
-for recorded traffic and a verified bootstrap, not CNSA 2.0 compliance.
+for recorded traffic and a fail-closed SSH policy, not CNSA 2.0 compliance.
 The current hybrid options use ML-KEM-768. The CNSA 2.0 profile calls
 for ML-KEM-1024 and sets separate signature requirements.
 
@@ -35,20 +35,18 @@ after the complete change passes the closing demo.
   including rsync. Install the matching server policy at bootstrap,
   not after the first provision. Test the effective policy with
   `ssh -G`, `sshd -T`, and real positive and negative handshakes.
-- Split apply from install. After creation, stop for independently
-  verified host-key material. A proposed `kow NAME pin SHA256:…`
-  compares the scanned public key to the operator's verified
-  fingerprint and records it atomically under the SSH alias and
-  droplet ID. Never silently replace a pin or reuse it for a new ID.
-  Apply strict verification to SSH, rsync and smoke. Use fresh
-  workspaces for the hardened path; do not silently migrate old
-  workspaces or change their access settings.
-- Test whether the independent virtual console shows the public host
-  fingerprint printed by cloud-init. Do not rely on the SSH-based
-  Droplet Console or on account fingerprints, which identify operator
-  keys. Rehearse the fallback: boot the Recovery ISO, read the host's
-  public key from the mounted disk, then reboot from disk. Verify the
-  equivalent bootstrap using the local VM's serial console.
+- Keep apply and install separate. On the first connection, trust the
+  host key that answers at the droplet address in the workspace.
+  Publish the pin only after SSH authenticates the operator with the
+  required hybrid key exchange and the server passes its bootstrap
+  readiness check. Bind the pin to the workspace droplet ID. Never
+  silently replace a pin or reuse it for a new ID. Apply strict host
+  verification to later connections, including rsync and smoke.
+- Document the trade-off: trust on first use does not authenticate the
+  server independently on the first connection. Do not require the
+  operator to open the provider console for routine installs. Keep
+  provider recovery separate and use fresh workspaces for the hardened
+  path; do not silently migrate old workspaces.
 - Keep per-deployment operator keys, key-only login, and explicit
   `ssh_cidrs`. Use the narrowest workable source range on the test
   droplet. Document and rehearse a provider recovery path before

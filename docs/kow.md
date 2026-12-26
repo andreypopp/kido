@@ -18,12 +18,12 @@ certificate and fails TLS.
 ## Commands
 
     kow NAME init                  make the workspace folder ./NAME
-    kow NAME deploy                interactive apply; stop for verification
+    kow NAME deploy                interactive apply; do not install
     kow NAME plan                  save a creation plan for review
     kow NAME deploy DIGEST         apply the reviewed creation plan
     kow NAME plan-destroy          save a removal plan for review
     kow NAME destroy DIGEST        apply the reviewed removal plan
-    kow NAME pin ssh-ed25519 KEY   verify and record the server's public key
+    kow NAME pin ssh-ed25519 KEY   optionally require a known server key
     kow NAME install [OPTIONS]     copy ko, koa and the payload; provision
     kow NAME ssh [COMMAND...]      connect as me
     kow NAME pair [--name N]       sudo ko-pair, with a terminal
@@ -78,7 +78,8 @@ folder. In the repository, keep workspaces in `kow/`, whose
   keys and your SSH agent are never used.
 - `known_hosts`: one Ed25519 host key under NAME (OpenSSH's
   `HostKeyAlias`), with the droplet ID from the local OpenTofu state.
-  The file does not exist until `pin` succeeds. The VM rehearsal uses
+  The first `install` or an explicit `pin` creates the file after
+  the server passes the SSH readiness check. The VM rehearsal uses
   the VM address instead of a droplet ID.
 - `ssh_config`: the one SSH configuration of every kow command and of
   the smoke test: user `me`, only this key (an absolute
@@ -129,23 +130,17 @@ an existing server. A new `init` does not change that server.
    that reaches the droplet's `ipv4` address. An IPv6-only list cannot
    work for this connection. The cloud firewall and the installed
    nftables rules both use this list. Check the source
-   again if your VPN or network changes. Confirm access to the
-   independent console before you deploy. There is no default list.
+   again if your VPN or network changes. There is no default list.
    A `/0` entry also requires `allow_ssh_anywhere = true`. Avoid it:
    it opens SSH to every source of that address family.
 3. Run `kow NAME deploy`. Check the proposed changes before you
    approve the apply. Before it runs OpenTofu, kow checks the local
    SSH policy. After the apply, it stops without contacting SSH. Note
-   the droplet ID. Do not pin after a failed apply. Once you pin the
-   server, `deploy` refuses to apply again.
-4. Get the server's Ed25519 public key from the independent console
-   for that ID (see below). Run `kow NAME pin ssh-ed25519 KEY` with
-   the base64 field of that key, without its comment. Do not use a
-   key from an SSH prompt or network scan. The first SSH connection
-   must authenticate the server with that key and confirm bootstrap
-   readiness. Only then does kow publish the pin. A failed attempt
-   does not authorize an install.
-5. Run `kow NAME install`. Each install stages its files as `me` in
+   the droplet ID. Do not install after a failed apply. Once the
+   workspace has a pin, `deploy` refuses to apply again.
+4. Run `kow NAME install`. By default, kow trusts the first server
+   that answers at the droplet address and passes the SSH checks
+   (see "First connection"). Each install stages its files as `me` in
    its own folder `~/ko-install/run-<random>/`: ko in `linux/`, koa in
    `koa/` and the payload in `deploy/`. Then it runs `provision.sh`
    with sudo and removes the folder; a failed install leaves it for
@@ -153,7 +148,7 @@ an existing server. A new `init` does not change that server.
    ("Repeated installs"). Wait for DNS and for
    Caddy to obtain both server certificates. Port 80 stays closed;
    ACME must use TLS-ALPN-01 on port 443.
-6. Run `kow NAME smoke`. It needs a curl with HTTP/3 (`curl -V` lists
+5. Run `kow NAME smoke`. It needs a curl with HTTP/3 (`curl -V` lists
    `HTTP3`): Homebrew's curl has it, the curl of macOS has none, and
    the test refuses to start without it. It creates and revokes a
    test device; it takes the fingerprint from its own certificate, so
@@ -165,7 +160,7 @@ an existing server. A new `init` does not change that server.
    that pass both firewalls. Check the Caddy journal for successful
    ACME issuance with port 80 closed. This live check is required
    before use.
-7. After the smoke test passes, run:
+6. After the smoke test passes, run:
 
    ```sh
    kow NAME ssh 'sudo aa-enforce caddy; sudo systemctl restart caddy'
@@ -181,10 +176,9 @@ an existing server. Before **any** plan, review the generated files,
 operator public key, DNS names (including the wildcard), zone, region,
 size and SSH sources. For the one approved IPv4-open test only, set
 `ssh_cidrs = ["0.0.0.0/0"]` and `allow_ssh_anywhere = true`. Do not
-add `::/0` for SSH. Check that the names are free and that you have
-access to the independent console. Use only provider environment
-variables for credentials. Do not run with a trace or publish a saved
-plan or state.
+add `::/0` for SSH. Check that the names are free. Use only provider
+environment variables for credentials. Do not run with a trace or
+publish a saved plan or state.
 
 A plan starts the reviewed workflow for this folder. Do not mix it
 with interactive `deploy`. The digest binds the saved plan to its
@@ -203,10 +197,8 @@ provider account. Keep the same account and zone throughout the test.
    fails, check provider inventories and local state before you do
    anything else. Use "Remove" even for partial creation. Do not start
    a second droplet.
-3. Follow "Independent console and recovery". Run
-   `kow NAME pin ssh-ed25519 KEY` only after a successful apply and
-   independent key verification. Check DNS for both names and both
-   address families. Run `kow NAME install --tls strict-staging`.
+3. Check DNS for both names and both address families. Run
+   `kow NAME install --tls strict-staging` (see "First connection").
    Repeat with the same option to check a second install.
 4. Check issuance, then renewal, as described below. Keep port 80
    closed. Do not install a staging trust anchor on the server or a
@@ -291,7 +283,32 @@ not request renewal. Do not erase storage or change the clock. If
 renewal is not due during the test, report it as **not verified**.
 The default must not change before the outstanding gates pass.
 
-## Independent console and recovery
+## First connection
+
+Only `install` learns a host key automatically. With no `known_hosts`
+file, kow lets OpenSSH accept a new Ed25519 key in a private temporary
+file. The connection must use `mlkem768x25519-sha256`, authenticate
+`me` by public key and confirm that the bootstrap SSH policy is ready.
+kow checks the workspace alias and compares the key fingerprint with
+OpenSSH's local session log. It checks the droplet ID and address
+again, then saves the pin without replacing any file and reports the
+SHA256 fingerprint. If a check fails, no install files
+are sent. Check the address, source networks and boot status before you
+retry. A failure later in the install leaves the pin in place.
+
+All subsequent connections, including the first file transfer, use
+strict host key checking. If a pin is invalid or the key or droplet ID
+changes, stop. Do not delete the pin to retry. Check the provider
+account, local state and disk. Use a fresh workspace for a replacement.
+
+To require a particular host key instead of trusting the first server,
+run `kow NAME pin ssh-ed25519 KEY` before `install`. Use the base64
+field of the server's public key, without its comment. Obtain it
+independently, not from an SSH prompt or network scan. If `pin` fails,
+stop. Do not run `install` without the pin: it would trust the first
+server that passes the checks.
+
+### Optional key verification and recovery
 
 Use the authenticated DigitalOcean control panel. Match the droplet ID
 and address with the workspace before you read a host key. The account
@@ -306,10 +323,10 @@ and compare the SHA256 fingerprint with the console. Do not assume
 that the console keeps that output or that you can log in with a
 password.
 
-If you cannot read the key, use the [DigitalOcean Recovery
+For disk recovery, use the [DigitalOcean Recovery
 ISO](https://docs.digitalocean.com/products/droplets/how-to/recovery/recovery-iso/).
-This procedure requires downtime. It still needs a test on a fresh
-DigitalOcean droplet.
+This procedure requires downtime. It is not part of a routine install
+and still needs a test on a fresh DigitalOcean droplet.
 
 1. Let first boot finish. Shut down the droplet. If you have no shell,
    **Actions → Turn off** cuts power and can cause data loss. Under
@@ -331,11 +348,8 @@ DigitalOcean droplet.
    save and turn the droplet on. Confirm the ID again before you
    continue.
 
-If the key or ID changes, stop. Check the provider account, the
-state and the disk through the Recovery Console. Do not delete the
-pin to retry or enable another key exchange. For a replacement, use
-a fresh workspace and repeat the independent check. If your source
-address changes, use a network that is still in the list. A cloud
+If your source address changes, use a network that is still in the
+list. Do not enable another key exchange. A cloud
 firewall change alone cannot restore access through nftables. If no
 source works, use the mounted disk to inspect the SSH policy, the
 operator public key and the nftables rules. Recover data before you
@@ -343,7 +357,7 @@ rebuild. Keep the cloud firewall restricted during recovery.
 
 ## Transport check
 
-`kow NAME check` needs the same verified workspace pin as `install`.
+`kow NAME check` requires an existing workspace pin. It cannot learn a key.
 As for `smoke`, use `--host` to supply the ko
 host without OpenTofu state and ADDRESS to direct connections to a
 specific IP address. Both TLS names must match the server certificate.
@@ -677,10 +691,11 @@ The facts that the operator must know:
   that folder off shared disks and backups that others read. If a
   key is stolen, remove it from `~me/.ssh/authorized_keys` through
   another session, or build the server again with a new workspace.
-- The provider account and its independent console establish the
-  server identity. The first connection has the same host key and
-  key exchange requirements as later connections. Hybrid exchange
-  protects the session secret. Host and operator authentication
+- Trust on first use does not prove that the first server is your
+  droplet. An attacker who intercepts that connection can accept your
+  public key, pass the readiness check and get its own host key pinned.
+  Hybrid exchange protects the session secret, not the identity of
+  the first server. Host and operator authentication
   still use Ed25519. Cloud-init writes the SSH policy early in boot.
   This does not prove that the provider image never listens before
   cloud-init runs or before the cloud firewall attaches.
@@ -835,9 +850,11 @@ app/vm/.build/out/Products/Release/kido-vm linux install --deployment kow/vm
 app/vm/.build/out/Products/Release/kido-vm linux run
 ```
 
-Use a fresh guest. Do not run `linux up`, `linux ssh` or `linux down`
-before you pin the key. Those commands can accept a first key without
-verification. In a separate shell, use only the current boot's output
+Use a fresh guest. The VM has no droplet state, so this rehearsal
+uses explicit `pin` instead of `install` to establish trust. Do not
+run `linux up`, `linux ssh` or `linux down` before you pin the key.
+Those commands can accept a first key without verification. In a
+separate shell, use only the current boot's output
 in `~/.local/state/kido-vm-linux/console.log`. The file can include
 older boots. Record its size before `linux run` and read only the new
 bytes. Find the guest's IP address in the boot output or the DHCP
