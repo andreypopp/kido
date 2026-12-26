@@ -1408,8 +1408,9 @@ write_files:
 '''
 
 TERRAFORM_MAIN_TF = r'''locals {
-  ssh_key = trimspace(file("${path.module}/id_ed25519.pub"))
-  ko_host = "${var.ko_label}.${var.zone_name}"
+  ssh_key   = trimspace(file("${path.module}/id_ed25519.pub"))
+  ssh_cidrs = try(length(var.ssh_cidrs) == 0, false) ? ["0.0.0.0/0"] : var.ssh_cidrs
+  ko_host   = "${var.ko_label}.${var.zone_name}"
   names = {
     ko       = local.ko_host
     enroll   = "enroll.${local.ko_host}"
@@ -1439,14 +1440,16 @@ resource "digitalocean_firewall" "ko" {
   droplet_ids = [digitalocean_droplet.ko.id]
   lifecycle {
     precondition {
-      condition     = var.allow_ssh_anywhere || alltrue([for cidr in var.ssh_cidrs : tonumber(split("/", cidr)[1]) != 0])
-      error_message = "An SSH /0 requires allow_ssh_anywhere = true."
+      condition = var.allow_ssh_anywhere || alltrue([
+        for cidr in local.ssh_cidrs == null ? [] : local.ssh_cidrs : !try(strcontains(cidr, ":") && tonumber(split("/", cidr)[1]) == 0, false)
+      ])
+      error_message = "An IPv6 SSH /0 requires allow_ssh_anywhere = true."
     }
   }
   inbound_rule {
     protocol         = "tcp"
     port_range       = "22"
-    source_addresses = var.ssh_cidrs
+    source_addresses = local.ssh_cidrs
   }
   inbound_rule {
     protocol         = "tcp"
@@ -1509,7 +1512,7 @@ output "ko_host" {
   value = local.names.ko
 }
 output "ssh_cidrs" {
-  value = var.ssh_cidrs
+  value = local.ssh_cidrs
 }
 '''
 
@@ -1536,13 +1539,14 @@ variable "size" {
   default = "s-1vcpu-1gb"
 }
 variable "ssh_cidrs" {
-  type = list(string)
+  type    = list(string)
+  default = []
   validation {
-    condition     = alltrue([for cidr in var.ssh_cidrs : can(cidrhost(cidr, 0))])
-    error_message = "Each SSH source must be a valid CIDR."
+    condition     = try(alltrue([for cidr in var.ssh_cidrs : can(cidrhost(cidr, 0))]), false)
+    error_message = "Supply a list of valid SSH CIDRs (or [] for all IPv4 sources)."
   }
   validation {
-    condition     = anytrue([for cidr in var.ssh_cidrs : can(cidrnetmask(cidr))])
+    condition     = try(length(var.ssh_cidrs) == 0 || anytrue([for cidr in var.ssh_cidrs : can(cidrnetmask(cidr))]), false)
     error_message = "Supply at least one IPv4 SSH CIDR."
   }
 }
@@ -2430,9 +2434,13 @@ zone_name = "example.net"
 ko_label  = "ko"
 region    = "fra1"
 size      = "s-1vcpu-1gb"
-# Set ssh_cidrs to the required source ranges before deploy.
+# Omit ssh_cidrs or use [] to allow SSH from all IPv4 addresses.
+# To restrict SSH, set ssh_cidrs to your source CIDRs. Include an IPv4 CIDR.
+# ssh_cidrs = ["192.0.2.42/32"]
+# An IPv6 /0 also requires allow_ssh_anywhere = true.
 ''')
     print(f'Created {folder}')
+    print('SSH allows all IPv4 sources by default. To restrict SSH, set ssh_cidrs in terraform.tfvars.')
 
 
 def checked_ip(value):

@@ -115,6 +115,11 @@ force first use or copy new templates into an old workspace. Use the
 matching script to maintain or remove the old deployment. A new
 `init` does not change that server.
 
+`plan` and `deploy` check the generated templates against the current
+script. If you ran only `init` with an older script, leave that folder
+intact. Run `kow NEWNAME init` in a new folder and enter your settings
+in the new `terraform.tfvars`. Review the SSH sources before deployment.
+
 ## Install
 
 1. Export `DIGITALOCEAN_TOKEN` and `CLOUDFLARE_API_TOKEN`. Give the
@@ -128,18 +133,23 @@ matching script to maintain or remove the old deployment. A new
    ko_label  = "ko"
    region    = "fra1"
    size      = "s-1vcpu-1gb"
-   ssh_cidrs = ["192.0.2.42/32"]
+   ssh_cidrs = []
    ```
 
    The ko host is `ko_label.zone_name`; the enrollment host is
-   `enroll.` and the ko host. Replace the example network with your
-   actual public source address and prefix. Include the IPv4 source
-   that reaches the droplet's `ipv4` address. An IPv6-only list cannot
-   work for this connection. The cloud firewall and the installed
-   nftables rules both use this list. Check the source
-   again if your VPN or network changes. There is no default list.
-   A `/0` entry also requires `allow_ssh_anywhere = true`. Avoid it:
-   it opens SSH to every source of that address family.
+   `enroll.` and the ko host.
+
+   **By default, SSH is open to every IPv4 source (`0.0.0.0/0`).**
+   If you omit `ssh_cidrs` or set it to `[]`, both the cloud firewall
+   and the installed nftables rules allow all IPv4 sources and no IPv6
+   sources. An explicit `0.0.0.0/0` needs no additional setting.
+
+   To restrict SSH, set `ssh_cidrs = ["192.0.2.42/32"]` with your own
+   public IPv4 address in place of the example. A nonempty list replaces
+   the default. Include the IPv4 source that reaches the droplet's
+   `ipv4` address. Check it again if your VPN or network changes.
+   You can also add IPv6 ranges. An IPv6 `/0` opens SSH to every IPv6
+   source and requires `allow_ssh_anywhere = true`.
 3. Run `kow NAME deploy`. Check the proposed changes before you
    approve the apply. Before it runs OpenTofu, kow checks the local
    SSH policy. After the apply, it stops without contacting SSH. Note
@@ -795,7 +805,8 @@ The facts that the operator must know:
 - Revocation closes the door; it does not clean the house. Processes
   and changes that a lost device made stay. After a loss, revoke the
   device, then inspect the droplet or build it again with OpenTofu.
-- Limit SSH to the operator's source networks. SSH accepts only the
+- By default, any IPv4 host can reach the SSH port. To reduce exposure,
+  limit SSH to the operator's source networks. SSH accepts only the
   deployment's own key, only for `me`, never root and never a
   password. The private key in the workspace folder gives root: keep
   that folder off shared disks and backups that others read. If a
