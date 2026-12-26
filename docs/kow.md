@@ -197,17 +197,23 @@ alone does not identify a path. Do not grant a DAC override or switch
 to complain mode to make a check pass.
 
 The readiness probes run on the server, with a 90-second limit.
-They need no extra tools on the Mac.
+They need no extra tools on the Mac. If a probe fails and its last
+retry times out, kow reports the last failure from that probe. If all
+attempts time out, kow names the operation that timed out.
 
 - ko, Caddy and nftables must be active. Both `me` and `caddy` must
   get `/version` from ko. The `caddy` account check tests Unix socket
   access, not a paired request through the proxy. `nobody` must not
   have access to the ko or admin sockets or the device directory.
-- For each managed name, the server resolver must return both IPv4
-  and IPv6 addresses. Every address must be public and assigned to
-  this server. One extra address for another server fails the check,
-  even if the correct addresses are also present. kow checks the
-  certificate chain and name at each local HTTPS listener with SNI.
+- For each managed name, kow asks `systemd-resolved` for A and AAAA
+  records over DNS. It disables local synthesis and the local cache
+  for these queries. A lookup through the system name service can
+  return a loopback address from `/etc/hosts` for the server's own
+  name instead of the DNS records. Both record types must be present.
+  Every address must be public and assigned to this server. One extra
+  address for another server fails the check, even if the correct
+  addresses are also present. kow checks the certificate chain and
+  name at each local HTTPS listener with SNI.
   Production uses Debian's public trust store.
   For staging only, kow gets the [staging roots](https://letsencrypt.org/docs/staging-environment/)
   over verified HTTPS for a temporary trust bundle. It does not add
@@ -221,10 +227,14 @@ They need no extra tools on the Mac.
 
 If installation fails, do not pair. For a DNS mismatch, compare the
 reported addresses with the A and AAAA records for both names in the
-zone. Check the wildcard separately. A server can also resolve its own
-host name from local data, including private interface addresses.
-The server resolver alone cannot confirm the public records. Check
-which deployment owns each extra record before you make a change.
+zone. Check the wildcard separately. The upstream resolver can still
+have cached records. Check which deployment owns each extra record
+before you make a change. To repeat a query on the server, use this
+command for each name and record type:
+
+```sh
+resolvectl --synthesize=no --protocol=dns --cache=no --type=A query ko.example.net.
+```
 
 For a service failure, inspect `sudo journalctl -u caddy -u ko -b`
 over SSH. For an AppArmor denial, check `sudo journalctl -k -b` for

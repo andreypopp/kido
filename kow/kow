@@ -1191,18 +1191,21 @@ def local_addresses(interfaces):
             (address := ipaddress.ip_address(a['local'])).is_global}
 
 
-def check_dns(name, answers, local):
-    addresses = {ipaddress.ip_address(a.decode()) for a in answers.splitlines()}
+def check_dns(name, addresses, local, timeout=None):
     families = {address.version for address in addresses}
     extras = addresses - local
-    if families != {4, 6} or extras:
+    if extras or (timeout is None and families != {4, 6}):
         def display(values):
             return ', '.join(map(str, sorted(values, key=lambda a: (a.version, int(a))))) or 'none'
 
-        missing = ', '.join(record for version, record in ((4, 'A'), (6, 'AAAA')) if version not in families) or 'none'
+        if timeout is None:
+            missing = ', '.join(record for version, record in ((4, 'A'), (6, 'AAAA')) if version not in families) or 'none'
+            detail = f'Missing record types: {missing}.'
+        else:
+            detail = str(timeout)
         raise ValueError(f'DNS for {name} must have A and AAAA records assigned to this server. '
                          f'Returned: {display(addresses)}. Local public addresses: {display(local)}. '
-                         f'Extra addresses: {display(extras)}. Missing record types: {missing}.')
+                         f'Extra addresses: {display(extras)}. {detail}')
 
 
 def require(result, description):
@@ -1211,11 +1214,48 @@ def require(result, description):
     return result.stdout
 
 
+def check_public_dns(run, retry, host, enroll):
+    interfaces = json.loads(require(run('ip', '-j', 'address', 'show', 'scope', 'global',
+                                        operation='reading local IP addresses'), 'Cannot read local IP addresses'))
+    local = local_addresses(interfaces)
+
+    def probe():
+        for name in (host, enroll):
+            addresses = set()
+            for record, number, length in (('A', 1, 4), ('AAAA', 28, 16)):
+                try:
+                    result = run('resolvectl', '--synthesize=no', '--protocol=dns', '--cache=no',
+                                 '--json=short', f'--type={record}', 'query', name + '.',
+                                 operation=f'querying DNS {record} for {name}')
+                except TimeoutError as error:
+                    check_dns(name, addresses, local, timeout=error)
+                    raise
+                answer = require(result, f'Cannot resolve DNS {record} for {name}')
+                for index, line in enumerate(answer.splitlines(), 1):
+                    try:
+                        entry = json.loads(line)
+                        key, octets = entry['key'], entry['address']
+                        if (type(key['class']) is not int or key['class'] != 1 or
+                                type(key['type']) is not int or key['type'] != number or
+                                key['name'].removesuffix('.').lower() != name.lower()):
+                            raise ValueError('unexpected DNS class, type or name')
+                        if (not isinstance(octets, list) or len(octets) != length or
+                                any(type(byte) is not int or not 0 <= byte <= 255 for byte in octets)):
+                            raise ValueError(f'expected {length} address bytes')
+                        addresses.add(ipaddress.ip_address(bytes(octets)))
+                    except (ValueError, KeyError, TypeError, AttributeError) as error:
+                        raise ValueError(f'Invalid DNS {record} record for {name} on line {index}: {error}') from error
+            check_dns(name, addresses, local)
+
+    retry(probe)
+
+
 def check_tls(run, name, listener, roots, strict, refusal):
     policy = ('-groups', group) if strict else ('-partial_chain',)
     result = run('openssl', 's_client', '-connect', f'127.0.0.1:{listener}', '-servername', name,
                  '-verify_hostname', name, '-verify_return_error', '-CAfile', roots,
                  '-no-CApath', '-no-CAstore', '-tls1_3', *policy, '-brief', '-ign_eof',
+                 operation=f'checking HTTPS for {name}',
                  data=f'GET /v1/enroll HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n'.encode())
     stderr = result.stderr.decode(errors='replace')
     outcome, protocol, selected_group = tls_probe['check_tcp_result'](subprocess.CompletedProcess(
@@ -1262,7 +1302,7 @@ def check_post(run, remaining, curl, enroll, listener, port, roots, strict):
             while not stop.is_set():
                 try:
                     server.timeout = min(0.1, remaining())
-                except ValueError:
+                except TimeoutError:
                     return
                 server.handle_request()
 
@@ -1272,7 +1312,8 @@ def check_post(run, remaining, curl, enroll, listener, port, roots, strict):
             curves = ('--curves', group) if strict else ()
             response = require(run(*curl, '--cacert', roots, '--http1.1', '--tlsv1.3', '--fail',
                                    *curves, '--resolve', f'{enroll}:{listener}:127.0.0.1', '--data-binary', '@-',
-                                   f'https://{enroll}:{listener}/v1/enroll', data=request_nonce),
+                                   f'https://{enroll}:{listener}/v1/enroll',
+                                   operation='checking enrollment POST', data=request_nonce),
                                'Enrollment POST did not reach the responder')
             if response != response_nonce:
                 raise ValueError('Enrollment POST did not return the readiness nonce.')
@@ -1283,12 +1324,14 @@ def check_post(run, remaining, curl, enroll, listener, port, roots, strict):
 
 def check_local(run, retry):
     for service in ('ko', 'caddy', 'nftables'):
-        require(run('systemctl', 'is-active', '--quiet', service), f'{service} is not active')
+        require(run('systemctl', 'is-active', '--quiet', service, operation=f'checking {service} status'),
+                f'{service} is not active')
     retry(lambda: require(run('runuser', '-u', 'me', '--', '/opt/ko/bin/ko', '--server', '/var/lib/ko',
-                              'api', '/version'), 'ko did not answer /version as me'))
+                              'api', '/version', operation='checking ko /version as me'), 'ko did not answer /version as me'))
     status = require(run('runuser', '-u', 'caddy', '--', 'curl', '-q', '--fail', '--silent', '--show-error',
                          '--output', '/dev/null', '--write-out', '%{http_code}',
-                         '--unix-socket', '/var/lib/ko/socket', 'http://localhost/version'),
+                         '--unix-socket', '/var/lib/ko/socket', 'http://localhost/version',
+                         operation='checking ko /version as caddy'),
                      'ko did not answer /version as caddy')
     if status != b'200':
         raise ValueError(f'ko /version did not return HTTP 200 as caddy: {status!r}')
@@ -1312,7 +1355,7 @@ except PermissionError:
     pass
 else:
     raise SystemExit('Device directory is not private.')
-'''), 'A private socket or directory did not refuse nobody')
+''', operation='checking access as nobody'), 'A private socket or directory did not refuse nobody')
 
 
 def check(host, port, mode):
@@ -1321,37 +1364,32 @@ def check(host, port, mode):
     roots = '/etc/ssl/certs/ca-certificates.crt'
     env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C', 'HOME': '/nonexistent'}
 
-    def remaining():
+    def remaining(operation):
         left = deadline - time.monotonic()
         if left <= 0:
-            raise ValueError('Install readiness timed out.')
+            raise TimeoutError(f'Timed out while {operation}.')
         return min(left, 5)
 
-    def run(*args, data=b''):
-        return subprocess.run(args, input=data, capture_output=True, timeout=remaining(), env=env)
+    def run(*args, operation, data=b''):
+        try:
+            return subprocess.run(args, input=data, capture_output=True, timeout=remaining(operation), env=env)
+        except subprocess.TimeoutExpired:
+            raise TimeoutError(f'Timed out while {operation}.') from None
 
     def retry(probe, error_type=ValueError):
+        failure = None
         while True:
             try:
                 return probe()
-            except (error_type, subprocess.TimeoutExpired) as error:
+            except (error_type, TimeoutError) as error:
+                if not isinstance(error, TimeoutError):
+                    failure = error
                 if deadline - time.monotonic() <= 1:
-                    raise ValueError(str(error)) from error
+                    raise (failure if failure is not None else error) from None
                 time.sleep(1)
 
     if mode != 'local':
-        interfaces = json.loads(require(run('ip', '-j', 'address', 'show', 'scope', 'global'),
-                                        'Cannot read local IP addresses'))
-        local = local_addresses(interfaces)
-
-        def dns(name):
-            answer = require(run(sys.executable, '-c',
-                                 'import socket, sys; print(*(a[4][0] for a in socket.getaddrinfo('
-                                 'sys.argv[1], 443, type=socket.SOCK_STREAM)), sep="\\n")', name + '.'),
-                             f'Cannot resolve {name}')
-            check_dns(name, answer, local)
-
-        retry(lambda: (dns(host), dns(enroll)))
+        check_public_dns(run, retry, host, enroll)
 
     with tempfile.TemporaryDirectory(prefix='kow-readiness-') as temporary:
         empty = Path(temporary, 'empty')
@@ -1362,7 +1400,8 @@ def check(host, port, mode):
             with bundle.open('wb') as out:
                 for name in ('letsencrypt-stg-root-x1', 'letsencrypt-stg-root-x2', 'gen-y/root-ye', 'gen-y/root-yr'):
                     out.write(require(run(*curl, '--cacert', roots, '--fail', '--proto', '=https',
-                                          f'https://letsencrypt.org/certs/staging/{name}.pem'),
+                                          f'https://letsencrypt.org/certs/staging/{name}.pem',
+                                          operation=f'getting official staging root {name}'),
                                       f'Cannot get official staging root {name}'))
                     out.write(b'\n')
             roots = str(bundle)
@@ -1371,7 +1410,7 @@ def check(host, port, mode):
         strict = mode != 'local'
         retry(lambda: check_tls(run, enroll, 443, roots, strict, False), TLSNotReady)
         retry(lambda: check_tls(run, host, 443, roots, strict, True), TLSNotReady)
-        check_post(run, remaining, curl, enroll, 443, port, roots, strict)
+        check_post(run, lambda: remaining('serving enrollment POST'), curl, enroll, 443, port, roots, strict)
 
     check_local(run, retry)
 
@@ -4665,7 +4704,7 @@ def tls_sandbox(root):
     empty.mkdir()
     curl = ('curl', '-q', '--noproxy', '*', '--silent', '--show-error', '--capath', str(empty))
 
-    def readiness_run(*args, data=b''):
+    def readiness_run(*args, operation, data=b''):
         return subprocess.run(args, input=data, capture_output=True, env=env, timeout=5)
 
     probe.preflight()
@@ -4681,10 +4720,10 @@ def tls_sandbox(root):
                 for name, refusal in ((enroll, False), (host, True)):
                     readiness['check_tls'](readiness_run, name, port, root / 'ca.pem', True, refusal)
 
-                def unrelated_first(*args, data):
-                    result = readiness_run(*args, data=b'0' * len(data))
+                def unrelated_first(*args, operation, data):
+                    result = readiness_run(*args, operation=operation, data=b'0' * len(data))
                     require(result.returncode == 22 and b'404' in result.stderr, 'unrelated POST refused')
-                    return readiness_run(*args, data=data)
+                    return readiness_run(*args, operation=operation, data=data)
 
                 readiness['check_post'](unrelated_first, lambda: 5, curl, enroll, port, 8791, root / 'ca.pem', True)
                 try:
@@ -4852,12 +4891,13 @@ def test_tls_parsers():
                                                      {'scope': 'global', 'local': '2001:4860::1'}, {},
                                                      {'scope': 'global', 'local': '10.0.0.1'},
                                                      {'scope': 'link', 'local': 'fe80::1'}]}])
-    scope['check_dns']('ko.test', b'1.2.3.4\n2001:4860::1\n', local)
+    addresses = lambda values: {scope['ipaddress'].ip_address(value) for value in values.splitlines()}
+    scope['check_dns']('ko.test', addresses('1.2.3.4\n2001:4860::1'), local)
 
     def refuses(probe):
         try:
             probe()
-        except ValueError as error:
+        except (ValueError, TimeoutError) as error:
             return error
         raise AssertionError('Install readiness accepted a bad result.')
 
@@ -4873,11 +4913,96 @@ def test_tls_parsers():
         (b'1.2.3.4\n2001:4860::1\n10.0.0.1\nfe80::1\n',
          '1.2.3.4, 10.0.0.1, 2001:4860::1, fe80::1', '10.0.0.1, fe80::1', 'none'),
     ):
-        error = refuses(lambda: scope['check_dns']('ko.test', answers, local))
+        error = refuses(lambda: scope['check_dns']('ko.test', addresses(answers.decode()), local))
         assert str(error) == (
             'DNS for ko.test must have A and AAAA records assigned to this server. '
             f'Returned: {received}. Local public addresses: 1.2.3.4, 2001:4860::1. '
             f'Extra addresses: {extras}. Missing record types: {missing}.'), str(error)
+
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    def readiness(case):
+        now = 0
+        queries = []
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def respond(args, *, timeout, **_):
+            assert timeout == min(90 - now, 5) and timeout > 0, (now, timeout)
+            if args[0] == 'ip':
+                output = json.dumps([{'addr_info': [{'scope': 'global', 'local': str(a)} for a in local]}]).encode()
+            elif args[0] == 'resolvectl':
+                name = args[-1]
+                record = args[-3].split('=')[1]
+                assert args == ('resolvectl', '--synthesize=no', '--protocol=dns', '--cache=no',
+                                '--json=short', f'--type={record}', 'query', name)
+                assert name in ('ko.test.', 'enroll.ko.test.') and record in ('A', 'AAAA')
+                queries.append((name, record))
+                if (case == 'timeout' or (case == 'partial' and record == 'AAAA') or
+                        (case == 'dns' and now > 1) or
+                        (now and case in ('extra', 'invalid', 'enrollment', 'exit', 'name', 'class', 'type'))):
+                    advance(min(timeout, 4.75))
+                    raise subprocess.TimeoutExpired(args, timeout)
+                if case == 'exit':
+                    return subprocess.CompletedProcess(args, 1, b'', b'No appropriate name servers')
+                ipv4 = '1.2.3.4'
+                if case in ('dns', 'partial') or (case == 'enrollment' and name == 'enroll.ko.test.'):
+                    ipv4 = '1.2.3.6' if now == 1 else '1.2.3.5'
+                value = '2001:4860::1' if record == 'AAAA' else ipv4
+                key = {'class': 1, 'type': 1 if record == 'A' else 28, 'name': name[:-1]}
+                if case in key:
+                    key[case] = {'class': 2, 'type': 28, 'name': 'other.test'}[case]
+                output = (json.dumps({'key': key, 'address': list(scope['ipaddress'].ip_address(value).packed)}) + '\n').encode()
+                if case == 'extra' and record == 'A':
+                    output += output.replace(b'1, 2, 3, 4', b'1, 2, 3, 5')
+                if case == 'invalid' and record == 'A':
+                    output += output.replace(b'1, 2, 3, 4', b'1, 2, 3, true')
+            else:
+                assert args[0] == 'openssl', args
+                if case == 'tls':
+                    if now:
+                        advance(min(timeout, 4.75))
+                        raise subprocess.TimeoutExpired(args, timeout)
+                    return subprocess.CompletedProcess(args, 1, b'', b'Connection refused')
+                assert case == 'hosts' and now == 0, (case, now)
+                return subprocess.CompletedProcess(args, 1, b'', b'Fatal TLS failure')
+            return subprocess.CompletedProcess(args, 0, output, b'')
+
+        with patch.dict(scope['check'].__globals__, time=SimpleNamespace(monotonic=lambda: now, sleep=advance),
+                        subprocess=SimpleNamespace(run=respond, TimeoutExpired=subprocess.TimeoutExpired,
+                                                   CompletedProcess=subprocess.CompletedProcess)):
+            error = refuses(lambda: scope['check']('ko.test', 0, 'strict-production'))
+        if case in ('hosts', 'tls'):
+            assert queries == [(name, record) for name in ('ko.test.', 'enroll.ko.test.') for record in ('A', 'AAAA')]
+        return str(error)
+
+    failures = []
+    for case, expected in (
+        ('hosts', 'Fatal TLS failure'),
+        ('dns', 'Extra addresses: 1.2.3.6.'),
+        ('extra', 'Extra addresses: 1.2.3.5.'),
+        ('invalid', 'Invalid DNS A record for ko.test'),
+        ('timeout', 'Timed out while querying DNS A for ko.test'),
+        ('tls', 'Connection refused'),
+    ):
+        actual = readiness(case)
+        if expected not in actual:
+            failures.append((case, actual))
+    assert not failures, failures
+    for case in ('name', 'class', 'type'):
+        assert readiness(case) == 'Invalid DNS A record for ko.test on line 1: unexpected DNS class, type or name'
+    assert readiness('exit') == 'Cannot resolve DNS A for ko.test: No appropriate name servers'
+    assert readiness('enrollment') == (
+        'DNS for enroll.ko.test must have A and AAAA records assigned to this server. '
+        'Returned: 1.2.3.5, 2001:4860::1. Local public addresses: 1.2.3.4, 2001:4860::1. '
+        'Extra addresses: 1.2.3.5. Missing record types: none.')
+    assert readiness('partial') == (
+        'DNS for ko.test must have A and AAAA records assigned to this server. '
+        'Returned: 1.2.3.5. Local public addresses: 1.2.3.4, 2001:4860::1. '
+        'Extra addresses: 1.2.3.5. Timed out while querying DNS AAAA for ko.test.')
 
     def check(result, refusal=True):
         scope['check_tls'](lambda *args, **kwargs: result, 'ko.test', 443, '/roots', True, refusal)
@@ -4895,7 +5020,7 @@ def test_tls_parsers():
                    subprocess.CompletedProcess([], 0, b'', chain + alert)):
         refuses(lambda: check(result))
     refuses(lambda: check(subprocess.CompletedProcess([], 0, b'HTTP/1.1 200 OK', chain), False))
-    echo = lambda *args, data: subprocess.CompletedProcess(args, 0, data, b'')
+    echo = lambda *args, data, **_: subprocess.CompletedProcess(args, 0, data, b'')
     refuses(lambda: scope['check_post'](echo, lambda: 1, (), 'enroll.ko.test', 443, 0, '/roots', True))
     header = ('Received TLS Record\nHeader:\n  Version = TLS 1.2 (0x303)\n  Content Type = Handshake (22)\n'
               '  Length = 19\n  Inner Content Type = Handshake (22)\n')
