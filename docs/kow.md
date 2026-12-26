@@ -182,9 +182,19 @@ Provisioning requires AppArmor. It installs the Caddy profile in
 enforce mode, including on an upgrade from complain mode. A systemd
 condition prevents package installation from starting Caddy before
 kow loads the profile and validates the configuration. kow checks the
-loaded profile and the running service process. It checks the journal
-for Caddy denials since the start of profile installation. Do not
-switch to complain mode to make a check pass.
+loaded profile and the running service process. The profile also
+applies to Caddy commands outside the service. Provisioning runs
+Caddy commands as `caddy`, from `/`, with the service account's home.
+Pairing and the transport check use the same execution context.
+From a private login directory, a root `caddy validate` can exit
+successfully even when AppArmor denies its request to bypass file
+permissions.
+
+kow checks the journal for Caddy denials since the start of profile
+installation. A denial can come from the validator or the service.
+Compare the time and PID with the service journal. A capability denial
+alone does not identify a path. Do not grant a DAC override or switch
+to complain mode to make a check pass.
 
 The readiness probes run on the server, with a 90-second limit.
 They need no extra tools on the Mac.
@@ -193,9 +203,12 @@ They need no extra tools on the Mac.
   get `/version` from ko. The `caddy` account check tests Unix socket
   access, not a paired request through the proxy. `nobody` must not
   have access to the ko or admin sockets or the device directory.
-- Both managed names must resolve to public IPv4 and IPv6 addresses
-  on the server. kow checks the certificate chain and name at each local
-  HTTPS listener with SNI. Production uses Debian's public trust store.
+- For each managed name, the server resolver must return both IPv4
+  and IPv6 addresses. Every address must be public and assigned to
+  this server. One extra address for another server fails the check,
+  even if the correct addresses are also present. kow checks the
+  certificate chain and name at each local HTTPS listener with SNI.
+  Production uses Debian's public trust store.
   For staging only, kow gets the [staging roots](https://letsencrypt.org/docs/staging-environment/)
   over verified HTTPS for a temporary trust bundle. It does not add
   them to system trust. The local VM test skips DNS and trusts only
@@ -206,9 +219,16 @@ They need no extra tools on the Mac.
   Only this listener has the expected reply. It cannot enroll a device.
   Finish any open pairing before you run install.
 
-If installation fails, do not pair. For a service failure, inspect
-`sudo journalctl -u caddy -u ko -b` over SSH. For an AppArmor denial,
-check `sudo journalctl -k -b` for the operation and path. For a
+If installation fails, do not pair. For a DNS mismatch, compare the
+reported addresses with the A and AAAA records for both names in the
+zone. Check the wildcard separately. A server can also resolve its own
+host name from local data, including private interface addresses.
+The server resolver alone cannot confirm the public records. Check
+which deployment owns each extra record before you make a change.
+
+For a service failure, inspect `sudo journalctl -u caddy -u ko -b`
+over SSH. For an AppArmor denial, check `sudo journalctl -k -b` for
+the operation and the path, if the kernel recorded one. For a
 certificate timeout, check DNS, the clock, TCP 443 and the ACME
 events in the Caddy journal. Correct the cause and repeat the install.
 See "Strict TLS" if kow asks for an explicit issuer.
@@ -839,7 +859,9 @@ enrollment host from it. The pairing listener uses loopback port 8791
 only. The Caddy admin socket is `/run/caddy/admin.sock`, mode 0600.
 
 The server's own sites go in `/etc/caddy/sites.d/NAME.caddy`, root-owned
-files written with sudo; `kow NAME install` never changes that folder.
+files written with sudo. The `caddy` account must be able to read
+these files and traverse their directories. `kow NAME install` never
+changes that folder.
 A site uses a name under `*.<ko host>`, which DNS already points at
 the server, and keeps its files under `/etc/caddy`: Caddy's AppArmor
 profile lets it read there, but not in `/srv` or a home folder. A

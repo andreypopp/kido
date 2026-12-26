@@ -429,6 +429,9 @@ APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 '''
 
+CADDY_CLI = ['setpriv', '--reuid=caddy', '--regid=caddy', '--init-groups', '--', '/usr/bin/env', '-i',
+             'HOME=/var/lib/caddy', 'PATH=/usr/bin:/bin', '/usr/bin/caddy']
+
 KO_DEVICES = r'''#!/usr/bin/python3
 import argparse
 import base64
@@ -633,9 +636,13 @@ def pair(host, port, name):
                                 atomic(fingerprint + ".json", json.dumps({"name": name, "enrolled": int(time.time())}).encode())
                                 atomic(fingerprint + ".pem", cert.public_bytes(serialization.Encoding.PEM))
                                 os.fsync(fd)
-                                result = subprocess.run(["caddy", "validate", "--config", "/etc/caddy/Caddyfile"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-                                if result.returncode:
-                                    raise ValueError("Caddy validation failed")
+                                try:
+                                    subprocess.run(''' + repr(CADDY_CLI) + r''' + ["validate", "--config", "/etc/caddy/Caddyfile"],
+                                                   cwd="/", stdin=subprocess.DEVNULL, stdout=sys.stderr,
+                                                   check=True, timeout=10)
+                                except (OSError, subprocess.SubprocessError) as error:
+                                    print(f"Caddy validation failed: {error}", file=sys.stderr)
+                                    raise
                             except (OSError, ValueError, subprocess.SubprocessError):
                                 pem.unlink(missing_ok=True)
                                 (DIRECTORY / (fingerprint + ".json")).unlink(missing_ok=True)
@@ -784,6 +791,9 @@ strict_marker=$state/strict-tls
 pending=$state/pending
 gate=$state/caddy-provisioning
 caddyfile=/etc/caddy/Caddyfile
+caddy_cli() (
+    cd / && exec ''' + shlex.join(CADDY_CLI) + r''' "$@"
+)
 safe_directory() {
     local mode
     [[ ! -L $1 && -d $1 && $(stat -c %u -- "$1") == 0 ]] || return 1
@@ -929,8 +939,6 @@ if "$apt_changed"; then
     rm -f "$pending/apt"
 fi
 [[ $old_caddy == "$(dpkg-query -W -f='${Version}' caddy)" ]] || mark_changed caddy
-version=$(caddy version | awk '{print $1}')
-dpkg --compare-versions "${version#v}" ge 2.11.4 || { echo 'Caddy 2.11.4 or later is required' >&2; exit 1; }
 id me >/dev/null
 [[ -s /home/me/.ssh/authorized_keys ]] || { echo 'cloud-init must install the SSH key for me first' >&2; exit 1; }
 [[ $(getent passwd me | cut -d: -f7) == /bin/bash ]] || usermod --shell /bin/bash me
@@ -943,6 +951,8 @@ if ! id -nG caddy | tr ' ' '\n' | grep -qx ko-socket; then
     mark_changed caddy
     usermod -a -G ko-socket caddy
 fi
+version=$(caddy_cli version | awk '{print $1}')
+dpkg --compare-versions "${version#v}" ge 2.11.4 || { echo 'Caddy 2.11.4 or later is required' >&2; exit 1; }
 install -d -o root -g caddy -m 0750 /var/lib/ko-devices
 install -d -o caddy -g caddy -m 0750 /var/log/caddy
 [[ -d /etc/caddy/sites.d ]] || install -d -o root -g root -m 0755 /etc/caddy/sites.d
@@ -1049,7 +1059,7 @@ grep -Fxq 'caddy (enforce)' "$profiles" || mark_changed caddy
 install_changed "$base/files/caddy.apparmor" /etc/apparmor.d/caddy caddy
 apparmor_parser -r -T /etc/apparmor.d/caddy || { echo 'Cannot load the Caddy AppArmor profile.' >&2; exit 1; }
 grep -Fxq 'caddy (enforce)' "$profiles" || { echo 'AppArmor did not load caddy in enforce mode.' >&2; exit 1; }
-caddy validate --config /etc/caddy/Caddyfile
+caddy_cli validate --config "$caddyfile"
 caddy_pid() {
     python3 "$base/readiness.py" pid
 }
@@ -1183,8 +1193,16 @@ def local_addresses(interfaces):
 
 def check_dns(name, answers, local):
     addresses = {ipaddress.ip_address(a.decode()) for a in answers.splitlines()}
-    if {address.version for address in addresses} != {4, 6} or not addresses <= local:
-        raise ValueError(f'DNS for {name} must have A and AAAA records assigned to this server.')
+    families = {address.version for address in addresses}
+    extras = addresses - local
+    if families != {4, 6} or extras:
+        def display(values):
+            return ', '.join(map(str, sorted(values, key=lambda a: (a.version, int(a))))) or 'none'
+
+        missing = ', '.join(record for version, record in ((4, 'A'), (6, 'AAAA')) if version not in families) or 'none'
+        raise ValueError(f'DNS for {name} must have A and AAAA records assigned to this server. '
+                         f'Returned: {display(addresses)}. Local public addresses: {display(local)}. '
+                         f'Extra addresses: {display(extras)}. Missing record types: {missing}.')
 
 
 def require(result, description):
@@ -1988,9 +2006,17 @@ with tempfile.TemporaryDirectory(prefix="ko-devices-", dir="/tmp") as temporary:
     devices.mkdir(mode=0o750)
     stubs = root / "bin"
     stubs.mkdir()
-    caddy = stubs / "caddy"
-    caddy.write_text('#!/bin/sh\n[ "$*" = "validate --config /etc/caddy/Caddyfile" ] || exit 9\ntest ! -e "$KO_DEVICES_DIR/fail-validation"\n')
-    caddy.chmod(0o755)
+    launcher = stubs / "setpriv"
+    launcher.write_text(f'''#!/bin/sh
+[ "$(pwd)" = / ] &&
+[ "$*" = '--reuid=caddy --regid=caddy --init-groups -- /usr/bin/env -i HOME=/var/lib/caddy PATH=/usr/bin:/bin /usr/bin/caddy validate --config /etc/caddy/Caddyfile' ] || exit 9
+if [ -e {json.dumps(str(devices / 'fail-validation'))} ]; then
+    echo 'stub Caddy cannot load configuration' >&2
+    exit 42
+fi
+echo 'Valid configuration'
+''')
+    launcher.chmod(0o755)
     restart = root / "restart"
     restart.write_text('''#!/usr/bin/python3
 import os
@@ -2004,7 +2030,7 @@ with (folder / "restarts").open("a") as stream:
     stream.write(str(len(list(folder.glob("*.pem")))) + "\\n")
 ''')
     restart.chmod(0o755)
-    env = {**os.environ, "PATH": str(stubs) + ":" + os.environ["PATH"],
+    env = {**os.environ, "PATH": str(stubs) + ":" + os.environ["PATH"], "HOME": str(root),
            "KO_DEVICES_DIR": str(devices), "KO_PAIR_RESTART": str(restart), "KO_PAIR_SECONDS": "3"}
     run("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(root / "other.key"))
     for kind, key, ca in (("ca", root / "other.key", "TRUE"), ("rsa", root / "rsa.key", "FALSE")):
@@ -2035,7 +2061,7 @@ with (folder / "restarts").open("a") as stream:
             args[1:1] = ["--name", "Test Server"]
             args = ["python3", "-c", 'import runpy,secrets,sys; secrets.token_bytes=lambda n: bytes(range(n)); sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name="__main__")', *args]
         with output.open("wb") as stdout, errors.open("wb") as stderr:
-            process = subprocess.Popen(args, env=local, stdout=stdout, stderr=stderr)
+            process = subprocess.Popen(args, env=local, cwd=root, stdout=stdout, stderr=stderr)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             lines = output.read_text().splitlines()
@@ -2076,6 +2102,7 @@ with (folder / "restarts").open("a") as stream:
     fp = response["fingerprint"]
     output, logs = finish(state, 0)
     assert f"paired test device {fp}" in output and "192.0.2.4" in logs
+    assert "Valid configuration" in logs and "Valid configuration" not in output
     for suffix in (".pem", ".json"):
         assert (devices / (fp + suffix)).stat().st_mode & 0o777 == 0o640
     assert devices.stat().st_mode & 0o777 == 0o750
@@ -2146,7 +2173,12 @@ with (folder / "restarts").open("a") as stream:
                 (devices / "fail-validation").touch()
             assert post(state[2], request)[1] == "400", label
             assert state[0].wait(timeout=1) == 1, label
-            finish(state, 1)
+            _, logs = finish(state, 1)
+            if label == "validation":
+                assert "stub Caddy cannot load configuration" in logs
+                assert "Caddy validation failed" in logs
+                assert json.loads((root / "response").read_text()) == {}
+                assert (devices / "restarts").read_text() == "1\n0\n"
         (devices / "fail-validation").unlink(missing_ok=True)
         assert not list(devices.glob("*.pem")) and not list(devices.glob("*.json")), label
         print("PASS " + label, flush=True)
@@ -2359,10 +2391,6 @@ fi
 if [[ $name == systemctl && $* == 'is-active --quiet caddy' && ! -f $DEPLOY_BASE/provision-test/caddy-active ]]; then
     exit 3
 fi
-if [[ $name == caddy && ${1:-} == validate && -e ${FAIL_CADDY_VALIDATE_ONCE:-/nonexistent} ]]; then
-    rm "$FAIL_CADDY_VALIDATE_ONCE"
-    exit 42
-fi
 if [[ $name == systemctl && ${1:-} == is-active && -n ${INACTIVE_SERVICE:-} ]]; then
     for service in "${@:3}"; do
         [[ $service == "$INACTIVE_SERVICE" ]] || exit 0
@@ -2376,7 +2404,7 @@ case $name in
             *Conffiles*) printf '%s\n' "${CADDY_CONFFILES:-}" ;;
             *) printf '2.11.4' ;;
         esac ;;
-    caddy) [[ ${1:-} != version ]] || echo v2.11.4 ;;
+    caddy) echo 'Caddy must run through setpriv' >&2; exit 48 ;;
     findmnt) echo securityfs ;;
     apparmor_parser)
         [[ $* == '-r -T /etc/apparmor.d/caddy' ]] || exit 45
@@ -2390,6 +2418,13 @@ case $name in
             rm "$DEPLOY_BASE/provision-test/denial"
         elif [[ -f $DEPLOY_BASE/provision-test/journal-error ]]; then
             exit 47
+        fi ;;
+    setpriv)
+        /usr/bin/setpriv "$@"
+        if [[ $* == *' /usr/bin/caddy validate --config /etc/caddy/Caddyfile' &&
+              -e ${FAIL_CADDY_VALIDATE_ONCE:-/nonexistent} ]]; then
+            rm "$FAIL_CADDY_VALIDATE_ONCE"
+            exit 42
         fi ;;
     runuser)
         if [[ $* == *'/opt/ko/bin/ko'* ]]; then
@@ -2405,10 +2440,11 @@ esac
 ''')
 stub.chmod(0o755)
 for command in ('apt-get', 'systemctl', 'caddy', 'apparmor_parser', 'sshd', 'nft', 'sysctl',
-                'systemd-analyze', 'systemd-tmpfiles', 'runuser', 'dpkg-query', 'npm',
+                'systemd-analyze', 'systemd-tmpfiles', 'runuser', 'setpriv', 'dpkg-query', 'npm',
                 'findmnt', 'aa-enabled', 'journalctl'):
     (bin_dir / command).symlink_to(stub)
 env = {**os.environ, 'PATH': str(bin_dir) + ':' + os.environ['PATH'],
+       'HOME': '/home/me', 'XDG_DATA_HOME': '/home/me/.local/share',
        'COMMAND_LOG': str(log), 'DEPLOY_BASE': str(base)}
 provision = base / 'provision.sh'
 profiles = work / 'profiles'
@@ -2477,6 +2513,19 @@ for user in ('me', 'caddy'):
     subprocess.run(['useradd', '-m', '-s', '/bin/bash', user], check=True)
 subprocess.run(['groupadd', 'ko-socket'], check=True)
 subprocess.run(['usermod', '-aG', 'ko-socket', 'caddy'], check=True)
+with Path('/usr/bin/caddy').open('x') as stream:
+    stream.write('''#!/bin/bash
+set -eu
+[[ $(id -un) == caddy && $(pwd) == / && $HOME == /var/lib/caddy && $PATH == /usr/bin:/bin ]]
+[[ -z ${COMMAND_LOG+x} && -z ${XDG_DATA_HOME+x} ]]
+id -nG | tr ' ' '\\n' | grep -qx ko-socket
+case "$*" in
+    version) echo v2.11.4 ;;
+    'validate --config /etc/caddy/Caddyfile') test -r /etc/caddy/Caddyfile ;;
+    *) exit 49 ;;
+esac
+''')
+Path('/usr/bin/caddy').chmod(0o755)
 for directory in ('/home/me/.ssh', '/etc/sudoers.d', '/etc/caddy', '/etc/apparmor.d',
                   '/etc/ssh/sshd_config.d', '/usr/share/keyrings', '/etc/apt/sources.list.d',
                   '/etc/tmpfiles.d', '/etc/sysctl.d'):
@@ -2546,7 +2595,7 @@ subprocess.run(['chown', 'me:me', '/home/me/ko-not-ready'], check=True)
 old_pi = Path('/home/me/.local/bin/pi')
 old_pi.parent.mkdir(parents=True)
 old_pi.symlink_to('/home/me/.local/share/ko-tools/node_modules/.bin/pi')
-subprocess.run(command, check=True, env=env)
+subprocess.run(command, check=True, env=env, cwd='/home/me')
 assert not old_pi.is_symlink(), "an earlier kow's pi link stays"
 assert (old_pi.parent / 'claude').exists()
 assert 'apt-get update --error-on=any\n' in log.read_text()
@@ -2556,7 +2605,8 @@ assert Path('/etc/caddy/ko-server.key').group() == 'caddy'
 commands = log.read_text().splitlines()
 assert (commands.index('systemctl daemon-reload') < commands.index('apt-get update --error-on=any') <
         commands.index('apparmor_parser -r -T /etc/apparmor.d/caddy') <
-        commands.index('caddy validate --config /etc/caddy/Caddyfile') < commands.index('systemctl start caddy') <
+        commands.index('setpriv --reuid=caddy --regid=caddy --init-groups -- /usr/bin/env -i HOME=/var/lib/caddy PATH=/usr/bin:/bin /usr/bin/caddy validate --config /etc/caddy/Caddyfile') <
+        commands.index('systemctl start caddy') <
         commands.index('readiness check') < commands.index('readiness audit'))
 assert commands.count('systemctl start caddy') == 1 and 'systemctl restart caddy' not in commands
 assert not Path('/var/lib/kow/caddy-provisioning').exists()
@@ -3148,7 +3198,7 @@ def transport_target(target, host, destination):
 
 CHECK_REMOTE = '''policy=$(sudo -n /usr/sbin/sshd -T) &&
 printf '%s\\n' "$policy" | grep -E '^(kexalgorithms|hostkeyalgorithms|pubkeyacceptedalgorithms) ' &&
-/usr/sbin/sshd -V 2>&1 && /usr/bin/caddy version'''
+/usr/sbin/sshd -V 2>&1 && cd / && sudo -n ''' + shlex.join(CADDY_CLI) + ' version'
 DNS_LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 SSH_ALGORITHM = r'[a-zA-Z0-9][a-zA-Z0-9@._+-]{0,95}'
 SSH_LIST = SSH_ALGORITHM + r'(?:,' + SSH_ALGORITHM + r')*'
@@ -4807,13 +4857,27 @@ def test_tls_parsers():
     def refuses(probe):
         try:
             probe()
-        except ValueError:
-            return
+        except ValueError as error:
+            return error
         raise AssertionError('Install readiness accepted a bad result.')
 
-    for answers in (b'', b'1.2.3.4\n', b'1.2.3.5\n2001:4860::1\n', b'1.2.3.4\nfe80::1\n',
-                    b'10.0.0.1\n2001:4860::1\n'):
-        refuses(lambda: scope['check_dns']('ko.test', answers, local))
+    for answers, received, extras, missing in (
+        (b'', 'none', 'none', 'A, AAAA'),
+        (b'1.2.3.4\n', '1.2.3.4', 'none', 'AAAA'),
+        (b'2001:4860::1\n', '2001:4860::1', 'none', 'A'),
+        (b'1.2.3.5\n2001:4860::1\n', '1.2.3.5, 2001:4860::1', '1.2.3.5', 'none'),
+        (b'1.2.3.4\nfe80::1\n', '1.2.3.4, fe80::1', 'fe80::1', 'none'),
+        (b'10.0.0.1\n2001:4860::1\n', '10.0.0.1, 2001:4860::1', '10.0.0.1', 'none'),
+        (b'2001:4860::2\n1.2.3.4\n1.2.3.5\n2001:4860::1\n',
+         '1.2.3.4, 1.2.3.5, 2001:4860::1, 2001:4860::2', '1.2.3.5, 2001:4860::2', 'none'),
+        (b'1.2.3.4\n2001:4860::1\n10.0.0.1\nfe80::1\n',
+         '1.2.3.4, 10.0.0.1, 2001:4860::1, fe80::1', '10.0.0.1, fe80::1', 'none'),
+    ):
+        error = refuses(lambda: scope['check_dns']('ko.test', answers, local))
+        assert str(error) == (
+            'DNS for ko.test must have A and AAAA records assigned to this server. '
+            f'Returned: {received}. Local public addresses: 1.2.3.4, 2001:4860::1. '
+            f'Extra addresses: {extras}. Missing record types: {missing}.'), str(error)
 
     def check(result, refusal=True):
         scope['check_tls'](lambda *args, **kwargs: result, 'ko.test', 443, '/roots', True, refusal)
