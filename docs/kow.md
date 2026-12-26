@@ -18,7 +18,11 @@ certificate and fails TLS.
 ## Commands
 
     kow NAME init                  make the workspace folder ./NAME
-    kow NAME deploy                tofu init and tofu apply; stop for verification
+    kow NAME deploy                interactive apply; stop for verification
+    kow NAME plan                  save a creation plan for review
+    kow NAME deploy DIGEST         apply the reviewed creation plan
+    kow NAME plan-destroy          save a removal plan for review
+    kow NAME destroy DIGEST        apply the reviewed removal plan
     kow NAME pin ssh-ed25519 KEY   verify and record the server's public key
     kow NAME install [OPTIONS]     copy ko, koa and the payload; provision
     kow NAME ssh [COMMAND...]      connect as me
@@ -85,13 +89,14 @@ folder. In the repository, keep workspaces in `kow/`, whose
 - `main.tf`, `variables.tf`, `outputs.tf`, `versions.tf`,
   `cloud-init.yaml` and `.terraform.lock.hcl`: the OpenTofu
   configuration. kow runs `tofu` in the folder, so the state
-  (`terraform.tfstate`) and `.terraform/` are there too, in the
-  default workspace only.
+  (`terraform.tfstate`) stays there, in the default workspace only.
+  The interactive path uses `.terraform/`. The reviewed path keeps
+  provider data and private saved plans under `.kow-plans/`.
 - `terraform.tfvars`: the input, a template that you fill in.
 - `address`, only for a host without a state, such as the local VM.
 
 Keep the folder safe: its keys give root on the server. Delete it only
-after `tofu destroy`. Trust the local folder, including its state,
+after you verify removal ("Remove"). Trust the local folder, including its state,
 only if you control it. Before SSH, kow checks the output ID and IPv4
 address against the droplet resource in the same local state. This
 check cannot prove that the apply succeeded or detect a change that
@@ -169,6 +174,123 @@ an existing server. A new `init` does not change that server.
    Check `sudo journalctl -k` for AppArmor denials. Provisioning starts
    the profile in complain mode and keeps an enforced profile enforced.
 
+## Verify a public candidate
+
+Use one fresh, private test workspace and a dedicated key. Do not use
+an existing server. Before **any** plan, review the generated files,
+operator public key, DNS names (including the wildcard), zone, region,
+size and SSH sources. For the one approved IPv4-open test only, set
+`ssh_cidrs = ["0.0.0.0/0"]` and `allow_ssh_anywhere = true`. Do not
+add `::/0` for SSH. Check that the names are free and that you have
+access to the independent console. Use only provider environment
+variables for credentials. Do not run with a trace or publish a saved
+plan or state.
+
+A plan starts the reviewed workflow for this folder. Do not mix it
+with interactive `deploy`. The digest binds the saved plan to its
+purpose, workspace path, generated files, inputs and operator public
+key. A removal plan also binds the local state. A new plan replaces
+the previous one. An apply consumes its plan even if OpenTofu fails.
+Changing an input requires a new review. The digest does not check the
+provider account. Keep the same account and zone throughout the test.
+
+1. Run `kow NAME plan`. Review the changes **before** you use the
+   printed digest. Expect only one SSH key, one Debian droplet, one
+   firewall and six DNS records. Check the addresses that can use SSH,
+   TCP and UDP 443, and the absence of an inbound port 80 rule.
+2. Run `kow NAME deploy DIGEST` with the exact digest from that review.
+   Never substitute a new plan for the reviewed plan. If the apply
+   fails, check provider inventories and local state before you do
+   anything else. Use "Remove" even for partial creation. Do not start
+   a second droplet.
+3. Follow "Independent console and recovery". Run
+   `kow NAME pin ssh-ed25519 KEY` only after a successful apply and
+   independent key verification. Check DNS for both names and both
+   address families. Run `kow NAME install --tls strict-staging`.
+   Repeat with the same option to check a second install.
+4. Check issuance, then renewal, as described below. Keep port 80
+   closed. Do not install a staging trust anchor on the server or a
+   device. For the public trust test, only after approval, run
+   `kow NAME install --tls strict-production`. Repeat verification
+   with normal public trust, without staging roots. A switch of issuer
+   is **initial issuance** for that issuer, not renewal. Do not infer
+   success from an install, a service restart or a staging result.
+5. At the end of the authorized window, use "Remove". Report any
+   missing observations. Do not extend the test to wait for renewal.
+
+Both options require TLS 1.3 and `X25519MLKEM768` on both managed
+sites. Each sets one Let's Encrypt issuer and disables HTTP-01.
+[CertMagic](https://github.com/caddyserver/certmagic/blob/v0.25.6/acmeissuer.go)
+can test against staging on a production retry. It must still obtain
+the production certificate. The staging mode does not try production.
+Do not set the test directory equal to the primary directory: when
+[CertMagic detects a test CA](https://github.com/caddyserver/certmagic/blob/v0.25.6/acmeclient.go),
+it omits the ACME `replaces` field. The field can also be absent on
+a retry. Check renewal events and the final chain instead.
+The options do not set policy for imported sites. Use no imports in
+the test. Provisioning marks the server before writing the strict
+configuration. It refuses a later install without an explicit mode.
+The usual `smoke` test expects TLS 1.2 to work. It does not test the strict
+policy. Neither a transport check nor a staging certificate tests
+Foundation enrollment, Kido's TCP and HTTP/3 paths or revocation.
+
+### Evidence for each issuer and name
+
+For staging, save the self-signed root PEMs from the [Let's Encrypt
+staging page](https://letsencrypt.org/docs/staging-environment/) over
+verified HTTPS in a test-only bundle. Do not trust an intermediate or
+a certificate from the droplet. Run `SSL_CERT_FILE="$bundle" kow NAME
+check` for this command only. For production, run `kow NAME check`
+without any trust overrides. Record the negotiated groups and any
+inconclusive result ("Transport check"). Check the actual chain
+separately. A tool can use additional system roots.
+
+Use OpenSSL 3.5 or later with `X25519MLKEM768` support. The curl TLS
+backend must also support this group. Set `ip` to the verified droplet
+IPv4 address, `name` to each DNS name in turn and `roots` to the
+staging-only bundle or, for production, a trusted public CA bundle
+without staging roots.
+Use a new private directory for each observation. Use `timeout` from
+GNU coreutils (`gtimeout` on macOS). The ko site can
+send a certificate-required alert after it sends its chain. Check
+the peer chain even in that case. No client secret is needed:
+
+```sh
+timeout 15 openssl s_client -connect "$ip:443" -servername "$name" -showcerts \
+  -groups X25519MLKEM768 -verify_hostname "$name" -verify_return_error -CAfile "$roots" \
+  -no-CApath -no-CAstore </dev/null |
+  awk '/^-----BEGIN CERTIFICATE-----$/, /^-----END CERTIFICATE-----$/' >chain.pem
+openssl verify -purpose sslserver -verify_hostname "$name" \
+  -CAfile "$roots" -no-CApath -no-CAstore -untrusted chain.pem chain.pem &&
+  openssl x509 -in chain.pem -noout -subject -issuer -serial -dates -fingerprint -sha256
+```
+
+Require successful verification and the expected issuer for each
+name. Confirm that normal public trust rejects the staging chain.
+Inspect only the relevant Caddy events through pinned SSH:
+
+```sh
+kow NAME ssh 'sudo journalctl -u caddy --no-pager -o cat --grep="served key authentication certificate|certificate obtained successfully|renewing certificate|certificate renewed successfully"'
+```
+
+Match timestamps, names and issuer to the [CertMagic
+messages](https://github.com/caddyserver/certmagic/blob/v0.25.6/config.go)
+for the installed build. Record the TLS-ALPN-01 challenge and initial
+obtain events and the CA order reference if available. Keep Caddy
+running with the same configuration, account, issuer and persistent
+storage. When automatic renewal runs, require **renew** start and
+success events for each name and repeat the verified peer
+check. Record the new serial, validity dates and changed fingerprint
+served on the wire. A renewed certificate does not prove a new
+challenge: the CA can reuse an authorization. Record whether each
+name has a fresh TLS-ALPN-01 event during renewal.
+
+There is no forced renewal step in this procedure. [A forced Caddy
+reload](https://caddyserver.com/docs/command-line#caddy-reload) does
+not request renewal. Do not erase storage or change the clock. If
+renewal is not due during the test, report it as **not verified**.
+The default must not change before the outstanding gates pass.
+
 ## Independent console and recovery
 
 Use the authenticated DigitalOcean control panel. Match the droplet ID
@@ -244,8 +366,8 @@ Read the results in three parts:
 - `ssh -G` shows the client configuration for this destination.
   `sshd -T` reads the server configuration on disk. It does not show
   which configuration the running server loaded. The managed Caddy
-  sites enable HTTP/1.1, HTTP/2 and HTTP/3. They leave the TLS versions
-  and groups to Caddy. A default is not evidence of a negotiation.
+  sites enable HTTP/1.1, HTTP/2 and HTTP/3. A default install leaves
+  the TLS versions and groups to Caddy. A default is not evidence of a negotiation.
 - Only a connection shows what the peers selected. The check uses
   OpenSSL for TCP and curl for HTTP/3. It presents no device identity.
   An HTTP 404 from the enrollment site is the expected answer to a
@@ -292,7 +414,8 @@ Caddy refused the connection for lack of a certificate.
 
 ### Local TLS candidate
 
-Only `kow --test-tls` selects the candidate. It requires TLS 1.3 and
+`kow --test-tls` compares the default with the strict candidate from
+"Verify a public candidate". The candidate requires TLS 1.3 and
 `X25519MLKEM768` on both managed names. The deployment default and
 `kow NAME smoke` have not changed. The test uses the same Caddyfile
 renderer as provisioning. It checks how Caddy translates both policies
@@ -785,4 +908,16 @@ default network or on one in the guest's subnet.
 
 Revoke devices first if you must keep the server for inspection. To
 remove the droplet, firewall, DNS records and registered SSH public
-key, run `tofu destroy` in the workspace folder.
+key, run `kow NAME plan-destroy`. Review every deletion against the
+provider IDs for this deployment. Stop on any unrelated change. Run
+`kow NAME destroy DIGEST` with the digest from the removal plan. This
+path requires local state but does not require successful bootstrap,
+SSH or complete outputs. After apply, kow checks that the local state
+contains no resources.
+
+Check the DigitalOcean account for the droplet, firewall and registered
+operator key. Check the Cloudflare zone for the six A and AAAA records.
+Verify that all are absent. An empty state does not prove removal of
+resources that OpenTofu failed to record. If anything remains, keep
+the private workspace and report the IDs for recovery. Do not delete
+the folder or reuse it for another deployment.

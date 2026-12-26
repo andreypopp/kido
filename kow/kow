@@ -3,6 +3,7 @@ import argparse
 import base64
 from contextlib import contextmanager
 from enum import Enum, auto
+import fcntl
 import hashlib
 import io
 import inspect
@@ -16,6 +17,7 @@ import runpy
 import shlex
 import shutil
 import ssl
+import stat
 import subprocess
 import sys
 import tarfile
@@ -101,15 +103,26 @@ import re
 import sys
 
 
-def render(source, target, port, host, cidrs, certificate=(), strict=False, sandbox=None):
+ACME_DIRECTORIES = {
+    'strict-staging': 'https://acme-staging-v02.api.letsencrypt.org/directory',
+    'strict-production': 'https://acme-v02.api.letsencrypt.org/directory',
+}
+
+
+def render(source, target, port, host, cidrs, certificate=(), mode='', sandbox=None):
     enroll = "enroll." + host
     for name in (host, enroll):
         if len(name) > 253 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in name.split(".")):
             raise SystemExit("invalid DNS name")
     networks = [ipaddress.ip_network(cidr, strict=False) for cidr in cidrs]
     cert = " " + " ".join(map(str, certificate)) if certificate else ""
-    policy = "\t\tprotocols tls1.3\n\t\tcurves x25519mlkem768\n" if strict else ""
-    enroll_tls = f"\ttls{cert} {{\n{policy}\t}}\n" if strict else f"\ttls{cert}\n" if cert else ""
+    directory = ACME_DIRECTORIES.get(mode)
+    if mode and not ((mode == 'strict-local' and certificate) or (directory and not certificate)):
+        raise SystemExit('invalid managed TLS mode')
+    policy = "\t\tprotocols tls1.3\n\t\tcurves x25519mlkem768\n" if mode else ""
+    if directory:
+        policy += f"\t\tissuer acme {{\n\t\t\tdir {directory}\n\t\t\tdisable_http_challenge\n\t\t}}\n"
+    enroll_tls = f"\ttls{cert} {{\n{policy}\t}}\n" if policy else f"\ttls{cert}\n" if cert else ""
     values = {"HOST": host, "ENROLL": enroll, "PAIR_PORT": port,
               "CERTIFICATE": cert, "TLS_POLICY": policy, "ENROLL_TLS": enroll_tls,
               "ADMIN": "/run/caddy/admin.sock", "DEVICES": "/var/lib/ko-devices",
@@ -127,9 +140,11 @@ def render(source, target, port, host, cidrs, certificate=(), strict=False, sand
 
 
 if __name__ == "__main__":
-    source, target, port, local, host, *cidrs = sys.argv[1:]
+    source, target, port, local, tls, host, *cidrs = sys.argv[1:]
     cert = ("/etc/caddy/ko-server.crt", "/etc/caddy/ko-server.key") if local else ()
-    render(Path(source), Path(target), port, host, cidrs, cert)
+    if tls and tls not in ACME_DIRECTORIES:
+        raise SystemExit('invalid managed ACME TLS mode')
+    render(Path(source), Path(target), port, host, cidrs, cert, mode=tls)
 '''
 
 FILES_CADDY_APPARMOR = r'''#include <tunables/global>
@@ -746,15 +761,27 @@ done
 PROVISION_SH = r'''#!/bin/bash
 set -euo pipefail
 certificate=()
-if [[ ${1:-} == --tls-cert ]]; then
-    [[ $# -ge 3 ]] || { echo '--tls-cert needs a certificate and key' >&2; exit 1; }
-    certificate=("$2" "$3")
-    shift 3
-fi
-[[ $EUID == 0 && $# -ge 2 ]] || { echo 'usage: sudo provision.sh [--tls-cert CERT KEY] KO_HOST SSH_CIDR...' >&2; exit 1; }
+tls=
+case ${1:-} in
+    --tls-cert)
+        [[ $# -ge 3 ]] || { echo '--tls-cert needs a certificate and key' >&2; exit 1; }
+        certificate=("$2" "$3")
+        shift 3 ;;
+    --tls)
+        case ${2:-} in
+            strict-staging|strict-production) tls=$2; shift 2 ;;
+            *) echo '--tls needs strict-staging or strict-production' >&2; exit 1 ;;
+        esac ;;
+esac
+[[ $EUID == 0 && $# -ge 2 ]] || { echo 'usage: sudo provision.sh [--tls MODE | --tls-cert CERT KEY] KO_HOST SSH_CIDR...' >&2; exit 1; }
 base=$(cd -- "$(dirname -- "$0")" && pwd)
 exec 9>/var/lock/kow-install.lock
 flock -n 9 || { echo 'another kow install is provisioning; retry when it finishes' >&2; exit 1; }
+strict_marker=/var/lib/kow/strict-tls
+if [[ -z $tls && ( -e $strict_marker || -L $strict_marker ) ]]; then
+    echo 'This server requires an explicit --tls mode' >&2
+    exit 1
+fi
 cmp -s "$base/files/sshd.conf" ''' + SSH_POLICY_PATH + r''' || { echo 'Bootstrap SSH policy is missing or different' >&2; exit 1; }
 sshd -t
 for product in ko koa; do
@@ -808,7 +835,7 @@ install_changed() {
         mv -f "$temporary" "$target"
     fi
 }
-python3 "$base/render.py" "$base/files" "$work" "$pair_port" "${certificate[0]:-}" "$@"
+python3 "$base/render.py" "$base/files" "$work" "$pair_port" "${certificate[0]:-}" "$tls" "$@"
 export DEBIAN_FRONTEND=noninteractive
 install_changed "$base/files/caddy.asc" /usr/share/keyrings/caddy-stable-archive-keyring.asc apt
 printf 'deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.asc] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main\n' > "$work/caddy-stable.list"
@@ -907,6 +934,9 @@ if [[ ${#certificate[@]} != 0 ]]; then
 fi
 install_changed "$base/files/sysctl.conf" /etc/sysctl.d/60-ko-quic.conf caddy
 sysctl -p /etc/sysctl.d/60-ko-quic.conf
+if [[ -n $tls && ! -d $strict_marker ]]; then
+    mkdir -m 0700 -- "$strict_marker"
+fi
 install_changed "$work/Caddyfile" /etc/caddy/Caddyfile caddy
 install_changed "$base/files/caddy.conf" /etc/systemd/system/caddy.service.d/ko.conf caddy
 if [[ -f /etc/apparmor.d/caddy ]] && ! grep -q 'flags=(complain)' /etc/apparmor.d/caddy; then
@@ -2186,6 +2216,27 @@ for product, directory in (('ko', 'linux'), ('koa', 'koa')):
 subprocess.run(command, check=True, env=env)
 assert snapshot() == after
 print('PASS provision with skipped artifacts and no staged copies')
+strict = [*command[:2], '--tls', 'strict-staging', *command[5:]]
+subprocess.run(strict, check=True, env=env)
+caddyfile = Path('/etc/caddy/Caddyfile')
+staging_config = caddyfile.read_text()
+assert staging_config.count('dir https://acme-staging-v02.api.letsencrypt.org/directory') == 2
+assert staging_config.count('disable_http_challenge') == 2 and 'test_dir' not in staging_config
+strict_snapshot = snapshot()
+subprocess.run(strict, check=True, env=env)
+assert snapshot() == strict_snapshot
+for downgrade in (command, [*command[:2], *command[5:]]):
+    log.write_text('')
+    blocked = subprocess.run(downgrade, env=env, capture_output=True)
+    assert blocked.returncode and b'requires an explicit --tls mode' in blocked.stderr
+    assert not log.read_text() and snapshot() == strict_snapshot
+strict[3] = 'strict-production'
+subprocess.run(strict, check=True, env=env)
+production_config = caddyfile.read_text()
+assert production_config.count('dir https://acme-v02.api.letsencrypt.org/directory') == 2
+assert production_config.count('disable_http_challenge') == 2 and 'test_dir' not in production_config
+assert 'acme-staging' not in production_config
+print('PASS explicit strict TLS repeat, omission refusal, and directory switch')
 """
 
 FILES = {
@@ -2659,16 +2710,142 @@ def pin_host(folder, key_type, key):
     print(f'Pinned {folder.name} ({binding})')
 
 
-def deploy(folder):
+def deploy_preflight(folder):
     if os.path.lexists(folder / 'known_hosts') or os.path.lexists(folder / 'address'):
         raise ValueError('Deploy needs a workspace without a host pin or VM address')
     preflight(ssh_config_command(folder), '127.0.0.1')
+
+
+def deploy(folder):
+    deploy_preflight(folder)
     for name in ('main.tf', 'outputs.tf', 'variables.tf', 'cloud-init.yaml'):
         if (folder / name).read_text() != WORKSPACE_FILES[name]:
             raise ValueError('Expected the generated deployment templates; use a fresh workspace')
     tofu_env = {**os.environ, 'TF_WORKSPACE': 'default'}
     run(['tofu', 'init'], cwd=folder, env=tofu_env)
     run(['tofu', 'apply'], cwd=folder, env=tofu_env)
+    report_deployed(folder)
+
+
+def saved_plan_inputs(folder, destroy):
+    state = folder / 'terraform.tfstate'
+    names = [*WORKSPACE_FILES, 'terraform.tfvars', 'id_ed25519.pub']
+    for path in folder.iterdir():
+        if (path.name not in names and
+                path.name.endswith(('.tf', '.tf.json', '.tofu', '.tofu.json', '.tfvars', '.tfvars.json'))):
+            raise ValueError(f'Unexpected OpenTofu input: {path.name}')
+    if destroy:
+        names.append(state.name)
+    elif any(os.path.lexists(folder / name) for name in
+             (state.name, 'terraform.tfstate.backup', 'terraform.tfstate.d', 'errored.tfstate', 'known_hosts', 'address')):
+        raise ValueError('A saved creation plan requires a fresh workspace without state, a host pin, or a VM address')
+    result = []
+    for name in names:
+        path = folder / name
+        if not regular_file(path):
+            raise ValueError(f'Expected a regular workspace file: {name}')
+        data = path.read_bytes()
+        if name in WORKSPACE_FILES and data != WORKSPACE_FILES[name].encode():
+            raise ValueError(f'Expected the generated deployment template: {name}')
+        result.append((name, hashlib.sha256(data).hexdigest()))
+    return result
+
+
+def regular_file(path):
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def saved_plan_digest(folder, purpose, inputs, plan):
+    mode = plan.lstat().st_mode
+    if not stat.S_ISREG(mode) or mode & 0o077:
+        raise ValueError('Expected a private saved plan file')
+    with plan.open('rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    return hashlib.sha256(json.dumps([str(folder), purpose, inputs, digest]).encode()).hexdigest()
+
+
+def deployment_command(folder, command, digest):
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('Another kow deployment command is using this workspace') from None
+        saved = folder / '.kow-plans'
+        if command == 'deploy' and digest is None:
+            if os.path.lexists(saved):
+                raise ValueError('This workspace requires a reviewed saved plan digest')
+            deploy(folder)
+        else:
+            saved_plan_command(folder, saved, command, digest)
+    finally:
+        os.close(fd)
+
+
+def saved_plan_command(folder, saved, command, digest):
+    destroy = command in ('plan-destroy', 'destroy')
+    purpose = 'destroy' if destroy else 'create'
+    plan = saved / (purpose + '.tfplan')
+    if digest is None:
+        saved.mkdir(mode=0o700, exist_ok=True)
+    info = saved.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+        raise ValueError('Expected a private .kow-plans directory owned by the operator')
+    if digest is None:
+        for name in ('create', 'destroy'):
+            (saved / (name + '.tfplan')).unlink(missing_ok=True)
+    inputs = saved_plan_inputs(folder, destroy)
+    if command == 'plan':
+        deploy_preflight(folder)
+    env = {name: os.environ[name] for name in ('PATH', 'HOME', 'DIGITALOCEAN_TOKEN', 'CLOUDFLARE_API_TOKEN')
+           if name in os.environ}
+    env.update(TF_WORKSPACE='default', TF_DATA_DIR=str(saved / 'data'), CHECKPOINT_DISABLE='1')
+    with tempfile.TemporaryDirectory(prefix='run-', dir=saved) as temporary:
+        candidate = Path(temporary) / plan.name
+        config = Path(temporary) / 'tofu.tfrc'
+        config.write_text('provider_installation {\n  direct {}\n}\n')
+        env['TF_CLI_CONFIG_FILE'] = str(config)
+        if digest is None:
+            run(['tofu', 'init', '-input=false', '-lockfile=readonly'], cwd=folder, env=env)
+            run(['tofu', 'plan', '-input=false', *(['-destroy'] if destroy else []), '-out=' + str(candidate)],
+                cwd=folder, env=env)
+            if inputs != saved_plan_inputs(folder, destroy):
+                raise ValueError('Workspace inputs changed while planning; no saved plan published')
+            if not regular_file(candidate):
+                raise ValueError('Expected OpenTofu to write a regular plan file')
+            candidate.chmod(0o600)
+            digest = saved_plan_digest(folder, purpose, inputs, candidate)
+            candidate.replace(plan)
+            print(f'Review the {purpose} plan above. If it is correct, run:')
+            verb = 'destroy' if destroy else 'deploy'
+            print(f'kow {shlex.quote(str(folder))} {verb} {digest}')
+            return
+        try:
+            matches = saved_plan_digest(folder, purpose, inputs, plan) == digest
+        except FileNotFoundError:
+            matches = False
+        if not matches:
+            raise ValueError(f'No matching {purpose} plan; make and review a new plan')
+        if not destroy:
+            deploy_preflight(folder)
+        plan.rename(candidate)
+        run(['tofu', 'apply', '-input=false', candidate], cwd=folder, env=env)
+    if destroy:
+        state = folder / 'terraform.tfstate'
+        if not regular_file(state):
+            raise ValueError('Cannot confirm empty local state after destroy; check provider inventories')
+        snapshot = json.loads(state.read_text())
+        if not isinstance(snapshot, dict) or snapshot.get('resources') != []:
+            raise ValueError('Cannot confirm empty local state after destroy; check provider inventories')
+        print('Local state is empty after destroy; verify removal in both provider inventories.')
+    else:
+        report_deployed(folder)
+
+
+def report_deployed(folder):
     target = workspace_target(folder)
     print(f'Deployed DigitalOcean {target.binding} at {target.address}; no SSH or install ran.')
     print('Use the independent virtual console for this droplet, not the SSH-based Droplet Console.')
@@ -2715,7 +2892,7 @@ REBOOT_NOTICE_SH = '''if test -e /var/run/reboot-required; then
 fi'''
 
 
-def install(folder, checkout, archives):
+def install(folder, checkout, archives, tls=None):
     target = workspace_target(folder)
     host = target.address
     if target.deployment is None:
@@ -2752,7 +2929,7 @@ def install(folder, checkout, archives):
             run(['rsync', '-azc', '--delete', '-e', shlex.join(ssh), str(source) + '/', f'{host}:{staging}/{subdir}/'])
             shutil.rmtree(source)
         run(['rsync', '-rlzc', '--perms', '--delete', '-e', shlex.join(ssh), str(payload) + '/', f'{host}:{staging}/deploy/'])
-    arguments = [target.deployment.host, *target.deployment.cidrs]
+    arguments = [*(['--tls', tls] if tls else []), target.deployment.host, *target.deployment.cidrs]
     run([*ssh, '-t', host, f'sudo /home/me/{staging}/deploy/provision.sh ' + shlex.join(arguments)])
     run([*ssh, host, REBOOT_NOTICE_SH])
     run([*ssh, host, 'rm -rf -- ' + shlex.quote(staging)])
@@ -2796,7 +2973,11 @@ def test_artifacts(root):
     with patch(__name__ + '.install') as invoke:
         reject(('--', *install_args), 'kow NAME install')
         reject((workspace, '--', 'install'), 'kow NAME install')
+        reject((*install_args, '--tls', 'strict-staging', '--tls', 'strict-production'), 'only be used once')
         invoke.assert_not_called()
+        with patch.dict(os.environ, {}, clear=True):
+            cli(*install_args, '--tls', 'strict-staging')
+            assert invoke.call_args.args[-1] == 'strict-staging'
 
     for product, pinned, pin in (('ko', KO_VERSION, KO_SHA256), ('koa', KOA_VERSION, KOA_SHA256)):
         flag, sha = '--' + product, '--' + product + '-sha256'
@@ -3099,6 +3280,116 @@ def test_bootstrap(root):
     print('PASS hybrid preflight, apply-only deploy, atomic host pin and replacement gates')
 
 
+def test_saved_plans(root):
+    from contextlib import redirect_stdout
+    from unittest.mock import patch
+
+    folder = root / 'plan-test'
+    folder.mkdir(mode=0o700)
+    for name, contents in {**WORKSPACE_FILES, 'terraform.tfvars': 'ko_label = "fixture"\n',
+                           'id_ed25519.pub': 'fixture public key\n'}.items():
+        (folder / name).write_text(contents)
+    saved = folder / '.kow-plans'
+    create, destroy = (saved / (purpose + '.tfplan') for purpose in ('create', 'destroy'))
+    state = folder / 'terraform.tfstate'
+    calls = []
+    destroy_resources = [{'mode': 'managed', 'type': 'digitalocean_droplet', 'name': 'ko'}]
+
+    def fake_tofu(argv, *, cwd, env):
+        assert cwd == folder and argv[0] == 'tofu'
+        assert {k for k in env if k.startswith(('TF_', 'TOFU_'))} == {
+            'TF_WORKSPACE', 'TF_DATA_DIR', 'TF_CLI_CONFIG_FILE'}
+        assert env['TF_WORKSPACE'] == 'default' and env['TF_DATA_DIR'] == str(saved / 'data')
+        assert 'direct {}' in Path(env['TF_CLI_CONFIG_FILE']).read_text()
+        assert env['DIGITALOCEAN_TOKEN'] == 'fake-token' and 'fake-token' not in map(str, argv)
+        calls.append(argv[1])
+        if argv[1] == 'init':
+            assert argv[2:] == ['-input=false', '-lockfile=readonly']
+        elif argv[1] == 'plan':
+            assert argv[2:-1] == ['-input=false', *(['-destroy'] if state.exists() else [])]
+            Path(argv[-1].removeprefix('-out=')).write_bytes(b'fake saved bytes')
+        else:
+            assert argv[1:3] == ['apply', '-input=false'] and len(argv) == 4
+            assert argv[-1].read_bytes() == b'fake saved bytes' and not create.exists() and not destroy.exists()
+            if argv[-1].name == create.name:
+                state.write_text('{"resources": []}')
+                raise subprocess.CalledProcessError(1, 'fake apply')
+            state.write_text(json.dumps({'resources': destroy_resources}))
+
+    def cli(*args):
+        with patch.object(sys, 'argv', ['kow', str(folder), *args]), redirect_stdout(io.StringIO()) as output:
+            main()
+        return output.getvalue().split()[-1]
+
+    def refuses(*args, error=ValueError, applied=False):
+        count = len(calls)
+        try:
+            cli(*args)
+        except error:
+            assert calls[count:] == (['apply'] if applied else [])
+        else:
+            raise AssertionError(f'Accepted {args}')
+
+    with patch(__name__ + '.run', side_effect=fake_tofu), patch(__name__ + '.deploy_preflight') as preflight, \
+            patch.dict(os.environ, {'DIGITALOCEAN_TOKEN': 'fake-token', 'TF_CLI_ARGS_plan': '-refresh=false',
+                                   'TF_LOG': 'TRACE', 'TOFU_LOG': 'TRACE', 'TF_VAR_ko_label': 'wrong'}, clear=True):
+        unexpected = folder / 'unexpected.tf'
+        unexpected.touch()
+        refuses('plan')
+        unexpected.unlink()
+        refuses('deploy')
+        for name in ('override.tofu.json', 'extra.tf', '.hidden.auto.tfvars', 'terraform.tfvars.json',
+                     'terraform.tfstate', 'terraform.tfstate.backup', 'address'):
+            extra = folder / name
+            extra.touch()
+            refuses('plan')
+            extra.unlink()
+        for name in WORKSPACE_FILES:
+            template = folder / name
+            template.write_bytes(b'changed template')
+            refuses('plan')
+            template.write_text(WORKSPACE_FILES[name])
+        digest = cli('plan')
+        assert calls == ['init', 'plan'] and saved.stat().st_mode & 0o777 == 0o700
+        assert create.stat().st_mode & 0o777 == 0o600
+        preflight.side_effect = ValueError('Unsupported KEX')
+        refuses('plan')
+        preflight.side_effect = None
+        assert not create.exists()
+        refuses('deploy', digest)
+        digest = cli('plan')
+        refuses('deploy')
+        for path in (create, folder / 'terraform.tfvars', folder / 'id_ed25519.pub'):
+            original = path.read_bytes()
+            path.write_bytes(b'changed input')
+            refuses('deploy', digest)
+            path.write_bytes(original)
+        refuses('deploy', digest, error=subprocess.CalledProcessError, applied=True)
+        assert not create.exists() and not list(saved.glob('run-*'))
+        refuses('deploy', digest)
+        cleanup = cli('plan-destroy')
+        assert cleanup != digest and destroy.exists()
+        refuses('destroy', digest)
+        original = state.read_text()
+        state.write_text('{}')
+        refuses('destroy', cleanup)
+        state.write_text(original)
+        refuses('destroy', cleanup, applied=True)
+        assert not destroy.exists()
+        refuses('destroy', cleanup)
+        shutil.rmtree(saved)
+        cleanup = cli('plan-destroy')
+        destroy_resources.clear()
+        with patch.object(sys, 'argv', ['kow', str(folder), 'destroy', cleanup]), redirect_stdout(io.StringIO()) as output:
+            main()
+        assert 'Local state is empty' in output.getvalue() and 'verify' in output.getvalue()
+        assert json.loads(state.read_text()) == {'resources': []} and not destroy.exists()
+        refuses('deploy')
+        assert [call.args for call in preflight.call_args_list] == [(folder,)] * 4
+        assert calls == ['init', 'plan'] + ['init', 'plan', 'apply'] * 3
+    print('PASS private saved plans, input and purpose binding, no injected arguments, failure consumption and partial cleanup')
+
+
 def test_transport_check(root):
     from contextlib import redirect_stdout
     from unittest.mock import patch
@@ -3299,47 +3590,63 @@ def tls_sandbox(root):
     shutil.copyfile(root / leaf.name, leaf)
     certificate = (root / 'server.pem', root / 'server.key')
 
-    def render_config(strict, local):
+    def render_config(mode, local):
         settings = {**sandbox, 'AUTO_HTTPS': 'off'} if local else sandbox
-        render(root / 'files', root, 8791, host, (), certificate if local else (), strict, settings)
+        render(root / 'files', root, 8791, host, (), certificate if local else (), mode, settings)
 
-    for strict in (False, True):
-        for local in (False, True):
-            render_config(strict, local)
-            apps = json.loads(invoke('caddy', 'adapt', '--config', config, '--adapter', 'caddyfile',
-                                     required=True).stdout)['apps']
-            servers = tuple(apps['http']['servers'].values())
-            require(len(servers) == 2 and any(server['listen'] == ['127.0.0.1:18444'] for server in servers),
-                    'operator import')
-            server, = (server for server in servers if server['listen'] == [f'127.0.0.1:{port}'])
-            require(server['protocols'] == ['h1', 'h2', 'h3'], 'managed listener protocols')
-            policies = server['tls_connection_policies']
-            named = {tuple(p['match']['sni']): p for p in policies if 'match' in p}
-            require(set(named) == ({(host,), (enroll,)} if strict or local else {(host,)}) and
-                    sum('match' in p for p in policies) == len(named) and
-                    all(not p for p in policies if 'match' not in p), 'managed SNI policies')
-            files = apps.get('tls', {}).get('certificates', {}).get('load_files', [])
-            require([(f['certificate'], f['key']) for f in files] == ([tuple(map(str, certificate))] if local else []),
-                    'local certificate paths')
-            tags = files[0].get('tags') if local else None
-            require(not local or tags, 'local certificate tags')
-            for name in sites:
-                policy = named.get((name,), {})
-                authentication = {'mode': 'require', 'verifiers': [{'verifier': 'leaf',
-                                  'leaf_certs_loaders': [{'loader': 'folder', 'folders': [str(devices)]}]}]}
-                require(policy.get('client_authentication') == (authentication if name == host else None),
-                        f'{name} client authentication')
-                require(policy.get('protocol_min') == ('tls1.3' if strict else None) and
-                        policy.get('protocol_max') in ((None, 'tls1.3') if strict else (None,)) and
-                        policy.get('curves') == ([group.lower()] if strict else None), f'{name} TLS policy')
-                require(policy.get('certificate_selection') == ({'any_tag': tags} if local else None),
-                        f'{name} certificate selection')
-            print(f'PASS adapt: {"candidate" if strict else "baseline"} {"local" if local else "ACME (not started)"}', flush=True)
+    for mode, local, directory in (
+        ('', False, None), ('', True, None), ('strict-local', True, None),
+        ('strict-staging', False, 'https://acme-staging-v02.api.letsencrypt.org/directory'),
+        ('strict-production', False, 'https://acme-v02.api.letsencrypt.org/directory'),
+    ):
+        render_config(mode, local)
+        apps = json.loads(invoke('caddy', 'adapt', '--config', config, '--adapter', 'caddyfile',
+                                 required=True).stdout)['apps']
+        servers = {tuple(server['listen']): server for server in apps['http']['servers'].values()}
+        managed = (f'127.0.0.1:{port}',)
+        require(set(servers) == {managed, ('127.0.0.1:18444',)}, 'managed and imported listeners only')
+        server = servers[managed]
+        require(server['protocols'] == ['h1', 'h2', 'h3'], 'managed listener protocols')
+        require(server['automatic_https'] == ({'disable': True} if local else {'disable_redirects': True}),
+                'no automatic HTTP redirect listener')
+        policies = server['tls_connection_policies']
+        named = {tuple(p['match']['sni']): p for p in policies if 'match' in p}
+        require(set(named) == ({(host,), (enroll,)} if mode or local else {(host,)}) and
+                sum('match' in p for p in policies) == len(named) and
+                all(not p for p in policies if 'match' not in p), 'managed SNI policies')
+        tls = apps.get('tls', {})
+        files = tls.get('certificates', {}).get('load_files', [])
+        require([(f['certificate'], f['key']) for f in files] == ([tuple(map(str, certificate))] if local else []),
+                'local certificate paths')
+        tags = files[0].get('tags') if local else None
+        require(not local or tags, 'local certificate tags')
+        for name in sites:
+            policy = named.get((name,), {})
+            authentication = {'mode': 'require', 'verifiers': [{'verifier': 'leaf',
+                              'leaf_certs_loaders': [{'loader': 'folder', 'folders': [str(devices)]}]}]}
+            require(policy.get('client_authentication') == (authentication if name == host else None),
+                    f'{name} client authentication')
+            require(policy.get('protocol_min') == ('tls1.3' if mode else None) and
+                    policy.get('protocol_max') in ((None, 'tls1.3') if mode else (None,)) and
+                    policy.get('curves') == ([group.lower()] if mode else None), f'{name} TLS policy')
+            require(policy.get('certificate_selection') == ({'any_tag': tags} if local else None),
+                    f'{name} certificate selection')
+        policies = [p for p in tls.get('automation', {}).get('policies', []) if p.get('issuers')]
+        require({name for p in policies for name in p['subjects']} == (set(sites) if directory else set()),
+                'explicit issuer scope')
+        for policy in policies:
+            issuer, = policy['issuers']
+            require((issuer['module'], issuer['ca']) == ('acme', directory) and 'test_ca' not in issuer,
+                    f'{mode} one primary ACME directory without a test override')
+            challenges = issuer['challenges']
+            require(challenges['http']['disabled'] is True and not challenges.get('dns') and
+                    not challenges.get('tls-alpn', {}).get('disabled'), f'{mode} TLS-ALPN-01 only')
+        print(f'PASS adapt: {mode or "baseline"} {"local" if local else "ACME (not started)"}', flush=True)
     imported.unlink()
 
     @contextmanager
     def serving(strict):
-        render_config(strict, True)
+        render_config('strict-local' if strict else '', True)
         invoke('caddy', 'validate', '--config', config, '--adapter', 'caddyfile', required=True)
         with (root / 'caddy.log').open('w') as log:
             server = subprocess.Popen(['caddy', 'run', '--config', config, '--adapter', 'caddyfile'],
@@ -3510,18 +3817,21 @@ def main():
             root = Path(temporary)
             test_artifacts(root)
             test_bootstrap(root)
+            test_saved_plans(root)
             test_transport_check(root)
             extract(root)
             (root / 'testdata').symlink_to(CHECKOUT / 'app/Packages/KidoPairing/Tests/KidoPairingTests/testdata')
             run(['bash', root / 'test.sh'])
         return
-    commands = ('init', 'ssh', 'deploy', 'pin', 'install', 'pair', 'unpair', 'list-devices', 'smoke', 'check')
+    commands = ('init', 'ssh', 'plan', 'deploy', 'plan-destroy', 'destroy', 'pin', 'install', 'pair', 'unpair',
+                'list-devices', 'smoke', 'check')
     parser = argparse.ArgumentParser(prog='kow', usage='kow NAME {' + ','.join(commands) + '} ...', allow_abbrev=False)
     parser.add_argument('name')
     parser.add_argument('command', choices=commands)
     install_syntax = len(args) >= 2 and args[1] == 'install'
     if install_syntax:
         parser.add_argument('--checkout', default=os.environ.get('KOW_CHECKOUT'))
+        parser.add_argument('--tls', choices=('strict-staging', 'strict-production'), action='append')
         for product in ('ko', 'koa'):
             parser.add_argument(f'--{product}', metavar='VERSION', action='append')
             parser.add_argument(f'--{product}-sha256', metavar='HEX', action='append',
@@ -3536,17 +3846,21 @@ def main():
     if re.search(r'[\x00-\x1f\x7f"\\%$]', str(folder)):
         parser.error('workspace path cannot contain control characters, quotes, backslashes, % or $')
     command, extra = options.command, options.arguments
-    if command in ('init', 'deploy', 'install', 'list-devices') and extra:
+    if command in ('init', 'plan', 'plan-destroy', 'install', 'list-devices') and extra:
         parser.error(f'{command} takes no arguments')
     if command == 'init':
         initialize(folder)
-    elif command == 'deploy':
-        deploy(folder)
+    elif command in ('plan', 'deploy', 'plan-destroy', 'destroy'):
+        if (extra or command == 'destroy') and (len(extra) != 1 or not re.fullmatch(r'[0-9a-f]{64}', extra[0])):
+            parser.error(f'{command} needs one SHA-256 digest from a reviewed plan')
+        deployment_command(folder, command, extra[0] if extra else None)
     elif command == 'pin':
         if len(extra) != 2:
             parser.error('pin needs an independently verified ssh-ed25519 BASE64 public key')
         pin_host(folder, *extra)
     elif command == 'install':
+        if len(options.tls or []) > 1:
+            parser.error('--tls can only be used once')
         overrides = (('ko', options.ko, options.ko_sha256), ('koa', options.koa, options.koa_sha256))
         if options.checkout is not None and any(versions or digests for _, versions, digests in overrides):
             parser.error('--checkout or KOW_CHECKOUT cannot be combined with release overrides')
@@ -3561,7 +3875,7 @@ def main():
                                                    digests[0] if digests else None))
                 except ValueError as error:
                     parser.error(str(error))
-        install(folder, options.checkout, archives)
+        install(folder, options.checkout, archives, options.tls[0] if options.tls else None)
     elif command in ('check', 'smoke'):
         host = None
         if len(extra) >= 2 and extra[0] == '--host':
