@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 import argparse
+from enum import Enum, auto
 import hashlib
 import io
 import inspect
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -2104,6 +2107,194 @@ def address(folder):
     raise ValueError(f'{folder} has no terraform.tfstate or address')
 
 
+def transport_target(folder, host, destination):
+    if host is None:
+        host = json.loads((folder / 'terraform.tfstate').read_text())['outputs']['ko_host']['value']
+    return host, address(folder) if destination is None else destination
+
+
+CHECK_REMOTE = '''policy=$(sudo -n /usr/sbin/sshd -T) &&
+printf '%s\\n' "$policy" | grep -E '^(kexalgorithms|hostkeyalgorithms|pubkeyacceptedalgorithms) ' &&
+/usr/sbin/sshd -V 2>&1 && /usr/bin/caddy version'''
+DNS_LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+SSH_ALGORITHM = r'[a-zA-Z0-9][a-zA-Z0-9@._+-]{0,95}'
+SSH_LIST = SSH_ALGORITHM + r'(?:,' + SSH_ALGORITHM + r')*'
+SSH_FINGERPRINT = r'SHA256:[a-zA-Z0-9+/]{43}'
+OPENSSH_VERSION = r'OpenSSH[_ ][0-9]+\.[0-9]+(?:p[0-9]+)?'
+OPENSSL_VERSION = r'(?:OpenSSL|LibreSSL) [0-9]+\.[0-9]+\.[0-9]+[a-z]?(?:-dev)?'
+
+
+def check_run(args, request=None):
+    env = {key: os.environ[key] for key in ('HOME', 'PATH') if key in os.environ}
+    try:
+        return subprocess.run(args, input=request, stdin=subprocess.DEVNULL if request is None else None,
+                              capture_output=True, timeout=12, encoding='utf-8', errors='replace',
+                              env={**env, 'LC_ALL': 'C'})
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return subprocess.CompletedProcess([], 1, '', '')
+
+
+def check_field(output, pattern):
+    matches = re.findall(pattern, output, re.MULTILINE | re.ASCII)
+    return matches[0] if len(matches) == 1 else None
+
+
+def check_ssh_session(result):
+    if result.returncode or not re.search(r'^Authenticated to [^\r\n]+ using "publickey"\.$|'
+                                         r'^debug1: Authentication succeeded \(publickey\)\.$',
+                                         result.stderr, re.MULTILINE):
+        return {}
+    return {
+        'SSH negotiated key exchange': check_field(result.stderr, rf'^debug1: kex: algorithm: ({SSH_ALGORITHM})$'),
+        'SSH negotiated host key algorithm': check_field(result.stderr, rf'^debug1: kex: host key algorithm: ({SSH_ALGORITHM})$'),
+        'SSH server public key': check_field(result.stderr, rf'^debug1: Server host key: ({SSH_ALGORITHM} {SSH_FINGERPRINT})$'),
+        'SSH operator public fingerprint': check_field(result.stderr, rf'^debug1: Server accepts key: [^\r\n]+? ({SSH_FINGERPRINT})(?: [^\r\n]*)?$'),
+        'sshd build': check_field(result.stdout, rf'^({OPENSSH_VERSION})(?:[ ,][^\r\n]*)?$'),
+        'Caddy build': check_field(result.stdout, r'^(v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:rc|beta)[.0-9]*)?)(?: [^\r\n]*)?$'),
+        **{f'sshd disk config {name}': check_field(result.stdout, rf'^{name} ({SSH_LIST})$')
+           for name in ('kexalgorithms', 'hostkeyalgorithms', 'pubkeyacceptedalgorithms')},
+    }
+
+
+class CertificateRequired(Enum):
+    VERIFIED = auto()
+    UNVERIFIED = auto()
+
+
+def check_tcp_result(result):
+    verified = check_field(result.stderr, r'^(Verification: OK)$')
+    protocol = check_field(result.stderr, r'^Protocol version: (TLSv1(?:\.[0-3])?)$')
+    group = check_field(result.stderr, r'^Negotiated TLS1\.3 group: ([A-Za-z0-9-]{1,48})$')
+    if group is None:
+        group = check_field(result.stderr, r'^(?:Server|Peer) Temp Key: (?:ECDH, )?([A-Za-z0-9-]{1,48}), [0-9]+ bits$')
+    response = re.match(r'^HTTP/(1\.[01]) ([1-5][0-9]{2})(?: [^\r\n]*)?\r?\n', result.stdout)
+    if verified and protocol and result.returncode == 0 and response:
+        return (response[1], int(response[2])), protocol, group
+    if verified and protocol and result.returncode == 1 and not result.stdout and re.search(
+            r'^.*:tlsv13 alert certificate required:.*:SSL alert number 116$', result.stderr, re.MULTILINE):
+        return CertificateRequired.VERIFIED, protocol, group
+    return None, None, None
+
+
+def check_h3_result(result):
+    status = re.fullmatch(r'([1-5][0-9]{2}) 3 0\n', result.stdout)
+    if result.returncode == 0 and status:
+        protocol = check_field(result.stderr, r'^\* SSL connection using (TLSv1\.3)(?: / [^\r\n]*)?$')
+        group = check_field(result.stderr, r'^\* SSL connection using TLSv1\.3 / [A-Z0-9_]+ / ([A-Za-z0-9-]{1,48})(?: / [^\r\n]*)?$')
+        return ('3', int(status[1])), protocol, group
+    if result.returncode in (35, 55, 56) and result.stdout == '000 0 0\n' and re.search(
+            r'^curl: \((?:35|55|56)\) [^\r\n]*:tlsv13 alert certificate required(?::|$)',
+            result.stderr, re.MULTILINE):
+        if re.search(r'^\*  SSL certificate verify ok\.$', result.stderr, re.MULTILINE):
+            return CertificateRequired.VERIFIED, None, None
+        return CertificateRequired.UNVERIFIED, None, None
+    return None, None, None
+
+
+def check(folder, host, destination):
+    try:
+        host, destination = transport_target(folder, host, destination)
+        ip = ipaddress.ip_address(destination) if isinstance(destination, str) else None
+        if (ip is None or '%' in destination or not isinstance(host, str) or len(host) > 246
+                or '.' not in host or re.search(r'\.(?:[0-9]+|0x[0-9a-f]*)$', host, re.IGNORECASE | re.ASCII)
+                or not all(re.fullmatch(DNS_LABEL, label, re.ASCII | re.IGNORECASE) for label in host.split('.'))):
+            raise ValueError
+        pin = folder / 'known_hosts'
+        if any(c in str(pin) for c in '\n\r"\\$') or not pin.is_file() or pin.stat().st_size == 0:
+            print('SSH: unavailable (a prior workspace host pin is required)')
+            return False
+    except (KeyError, OSError, TypeError, ValueError, RecursionError):
+        print('Transport target or workspace state: unavailable (invalid or missing)')
+        return False
+
+    ssh = ['ssh', '-F', str(folder / 'ssh_config'), '-T', '-S', 'none']
+    for setting in ('StrictHostKeyChecking=yes', 'BatchMode=yes', 'UpdateHostKeys=no', 'ConnectTimeout=5',
+                    'ControlMaster=no', 'ControlPersist=no', 'ClearAllForwardings=yes', 'ForwardAgent=no',
+                    'PermitLocalCommand=no', 'ProxyCommand=none', 'ProxyJump=none', 'KnownHostsCommand=none',
+                    'VerifyHostKeyDNS=no', 'GlobalKnownHostsFile=/dev/null', 'CanonicalizeHostname=no',
+                    'PreferredAuthentications=publickey', 'IdentitiesOnly=yes', 'IdentityAgent=none', 'FingerprintHash=sha256',
+                    'HostName=' + str(ip), 'HostKeyAlias=' + folder.name,
+                    'UserKnownHostsFile="' + str(pin).replace('%', '%%') + '"'):
+        ssh += ['-o', setting]
+
+    ok = True
+
+    def report(label, value, required=True):
+        nonlocal ok
+        if value is None and required:
+            ok = False
+        print(f'{label}: {value if value is not None else ("unavailable" if required else "unknown")}')
+
+    version = check_run(['ssh', '-V'])
+    report('Local SSH build', check_field(version.stderr, rf'^({OPENSSH_VERSION})(?:[ ,][^\r\n]*)?$') if not version.returncode else None)
+    supported = check_run(['ssh', '-Q', 'kex'])
+    algorithms = supported.stdout.splitlines()
+    report('Local SSH supported key exchanges', ','.join(algorithms) if not supported.returncode and algorithms
+           and all(re.fullmatch(SSH_ALGORITHM, item) for item in algorithms) else None)
+    effective = check_run([*ssh, '-G', '--', str(ip)])
+    report('Local SSH effective key exchanges', check_field(effective.stdout, rf'^kexalgorithms ({SSH_LIST})$')
+           if not effective.returncode else None)
+    session = check_ssh_session(check_run([*ssh, '-v', '--', str(ip), CHECK_REMOTE]))
+    if not session:
+        report('Verified SSH session and remote inventory', None)
+    for label, value in session.items():
+        report(label, value)
+
+    openssl = check_run(['openssl', 'version'])
+    report('OpenSSL CLI build', check_field(openssl.stdout, rf'^({OPENSSL_VERSION})(?: [^\r\n]*)?$') if not openssl.returncode else None)
+    report('Python TLS library (no probe)', check_field(ssl.OPENSSL_VERSION, rf'^({OPENSSL_VERSION})(?: [^\r\n]*)?$'), False)
+    curl = check_run(['curl', '-q', '-V'])
+    report('curl build', check_field(curl.stdout, r'^(curl [0-9]+\.[0-9]+\.[0-9]+)(?: [^\r\n]*)?$') if not curl.returncode else None)
+    backend = re.findall(r'(?<!\S)((?:OpenSSL|LibreSSL|BoringSSL|GnuTLS|wolfSSL|mbedTLS|rustls|Schannel|SecureTransport|ngtcp2|nghttp3|quiche|msh3)(?:/[0-9]+\.[0-9]+(?:\.[0-9]+)?[a-z]?)?)(?!\S)',
+                         curl.stdout.partition('\n')[0]) if not curl.returncode else []
+    report('curl TLS and QUIC backends', ' '.join(backend) or None, False)
+    features = (check_field(curl.stdout, r'^Features: ([a-zA-Z0-9 -]+)$') or '').split() if not curl.returncode else []
+    report('curl transport features', ' '.join(feature for feature in features
+           if feature in ('SSL', 'HTTP2', 'HTTP3', 'HTTPS-proxy', 'alt-svc', 'HSTS', 'ECH')) or None, False)
+    h3 = 'HTTP3' in features
+    report('curl HTTP/3 support', 'HTTP3' if h3 else None)
+
+    ca = os.environ.get('SSL_CERT_FILE') or os.environ.get('CURL_CA_BUNDLE')
+    literal = f'[{ip}]' if ip.version == 6 else str(ip)
+    def report_probe(label, probe, expected):
+        nonlocal ok
+        outcome, protocol, group = probe
+        match outcome:
+            case (http_version, status):
+                result = f'HTTP/{http_version} {status}'
+            case CertificateRequired.VERIFIED:
+                result = 'certificate required alert (no application success)'
+            case CertificateRequired.UNVERIFIED:
+                result = 'certificate required alert (peer verification not proven)'
+            case None:
+                result = None
+        report(f'{label} result', result)
+        report(f'{label} selected TLS version', protocol, False)
+        report(f'{label} selected group', group, False)
+        ok &= outcome == expected
+
+    for label, name, tcp_expected, h3_expected in (
+        ('Enrollment', 'enroll.' + host, ('1.1', 404), ('3', 404)),
+        ('ko', host, CertificateRequired.VERIFIED, CertificateRequired.VERIFIED),
+    ):
+        request = f'GET /version HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n'
+        tcp = check_tcp_result(check_run([
+            'openssl', 's_client', '-brief', '-ign_eof', '-connect', literal + ':443', '-servername', name,
+            '-verify_hostname', name, '-verify_return_error', *(['-CAfile', ca] if ca else []),
+        ], request))
+        report_probe(f'{label} TCP', tcp, tcp_expected)
+        if not h3:
+            continue
+        quic = check_h3_result(check_run([
+            'curl', '-q', '--noproxy', '*', '--http3-only', '--resolve', f'{name}:443:{literal}',
+            '--connect-timeout', '5', '--max-time', '10', '--verbose', '--output', '/dev/null',
+            '--write-out', '%{http_code} %{http_version} %{ssl_verify_result}\\n',
+            *(['--cacert', ca] if ca else []), 'https://' + name + '/version',
+        ]))
+        report_probe(f'{label} HTTP/3', quic, h3_expected)
+    return ok
+
+
 def ssh_command(folder):
     args = ['ssh', '-F', str(folder / 'ssh_config')]
     if (folder / 'known_hosts').stat().st_size == 0:
@@ -2311,6 +2502,143 @@ def test_artifacts(root):
     print('PASS artifact identities, stubbed SSH answers and install transfers')
 
 
+def test_transport_check(root):
+    from contextlib import redirect_stdout
+    from unittest.mock import patch
+
+    folder = root / 'transport-test'
+    folder.mkdir()
+    pin = folder / 'known_hosts'
+    pin.touch()
+    state = folder / 'terraform.tfstate'
+    state.write_text(json.dumps({'outputs': {'ko_host': {'value': 'ko.test'}, 'ipv4': {'value': '192.0.2.1'}}}))
+    secret = 'SECRET transport diagnostic'
+    with patch('subprocess.run') as child, redirect_stdout(io.StringIO()) as output:
+        assert not check(folder, None, None)
+        assert 'prior workspace host pin' in output.getvalue()
+        pin.write_text('fixture')
+        assert not check(folder, 'ko.test\r\n' + secret, '192.0.2.1')
+        assert not check(folder, 'ko.test', '--bad ' + secret)
+        assert not check(folder, '192.0.2.1', '192.0.2.1')
+        state.write_text(secret)
+        assert not check(folder, None, None)
+        assert secret not in output.getvalue()
+        child.assert_not_called()
+    state.unlink()
+    (folder / 'address').write_text('192.0.2.1\n')
+    fingerprint = 'SHA256:' + 'A' * 43
+    ssl_ok = 'Protocol version: TLSv1.3\nVerification: OK\nServer Temp Key: X25519, 253 bits\n'
+    tcp_alert = 'error:0A00045C:SSL routines:ssl3_read_bytes:tlsv13 alert certificate required:rec_layer_s3.c:1605:SSL alert number 116\n'
+    h3_alert = 'curl: (56) error:0A00045C:SSL routines::tlsv13 alert certificate required:\n'
+    for err in ('certificate verify failed', 'hostname mismatch', 'connection refused', 'Unknown option', tcp_alert):
+        assert check_tcp_result(subprocess.CompletedProcess([], 1, '', err)) == (None, None, None)
+    assert check_tcp_result(subprocess.CompletedProcess([], 0, 'HTTP/1.1 404\n', '')) == (None, None, None)
+    assert check_tcp_result(subprocess.CompletedProcess([], 0, '', ssl_ok)) == (None, None, None)
+    assert check_tcp_result(subprocess.CompletedProcess([], 1, '', ssl_ok + tcp_alert)) == (
+        CertificateRequired.VERIFIED, 'TLSv1.3', 'X25519')
+    for code, stdout, stderr in ((0, '404 2 0\n', ''), (60, '000 0 62\n', h3_alert),
+                                 (28, '000 0 0\n', 'Timed out'), (35, '000 0 0\n', 'QUIC failed'),
+                                 (2, '', 'the installed libcurl version does not support this')):
+        assert check_h3_result(subprocess.CompletedProcess([], code, stdout, stderr)) == (None, None, None)
+    tls_line = '* SSL connection using TLSv1.3 / TLS_AES_128_GCM_SHA256'
+    for suffix, protocol, group in (('', 'TLSv1.3', None), (' / X25519MLKEM768', 'TLSv1.3', 'X25519MLKEM768'),
+                                    (' / X25519MLKEM768 / ED25519', 'TLSv1.3', 'X25519MLKEM768')):
+        assert check_h3_result(subprocess.CompletedProcess([], 0, '404 3 0\n', tls_line + suffix + '\n')) == (
+            ('3', 404), protocol, group)
+    assert check_h3_result(subprocess.CompletedProcess([], 0, '404 3 0\n', '')) == (('3', 404), None, None)
+    assert check_h3_result(subprocess.CompletedProcess([], 56, '000 0 0\n', h3_alert))[0] is CertificateRequired.UNVERIFIED
+
+    for h3, explicit_alert, ssh_verified in ((True, True, True), (False, False, True),
+                                             (True, False, True), (True, True, False)):
+        def child_run(args, **kwargs):
+            assert kwargs['timeout'] == 12 and kwargs['capture_output'] and not kwargs.get('shell')
+            assert 'SSLKEYLOGFILE' not in kwargs['env']
+            rc, stdout, stderr = 0, '', secret
+            if args == ['ssh', '-V']:
+                stderr = 'OpenSSH_10.0p2 Debian-1, ' + secret
+            elif args == ['ssh', '-Q', 'kex']:
+                stdout = 'mlkem768x25519-sha256\ncurve25519-sha256\n'
+            elif args[0] == 'ssh':
+                assert args[1:4] == ['-F', str(folder / 'ssh_config'), '-T']
+                assert all(setting in args for setting in ('StrictHostKeyChecking=yes', 'BatchMode=yes',
+                           'UpdateHostKeys=no', 'ConnectTimeout=5', 'none', 'ControlMaster=no',
+                           f'UserKnownHostsFile="{pin}"'))
+                assert 'StrictHostKeyChecking=accept-new' not in args and '192.0.2.1' in args
+                if '-G' in args:
+                    stdout = 'kexalgorithms curve25519-sha256,mlkem768x25519-sha256\n' + secret
+                else:
+                    assert args[-1] == CHECK_REMOTE and '-v' in args
+                    stdout = ('kexalgorithms curve25519-sha256\nhostkeyalgorithms ssh-ed25519\n'
+                              'pubkeyacceptedalgorithms ssh-ed25519\nOpenSSH_10.0p2 Debian-1\nv2.11.4 h1:' + secret)
+                    stderr = (f'debug1: kex: algorithm: curve25519-sha256\n'
+                              f'debug1: kex: host key algorithm: ssh-ed25519\n'
+                              f'debug1: Server host key: ssh-ed25519 {fingerprint}\n')
+                    if ssh_verified:
+                        stderr += (f'debug1: Server accepts key: {secret} ED25519 {fingerprint} explicit\n'
+                                   'Authenticated to 192.0.2.1 ([192.0.2.1]:22) using "publickey".\n')
+                    else:
+                        rc, stdout = 255, ''
+                        stderr += 'Host key verification failed.\n'
+            elif args == ['openssl', 'version']:
+                stdout = 'OpenSSL 3.5.4 ' + secret
+            elif args == ['curl', '-q', '-V']:
+                stdout = 'curl 8.14.1 (linux) libcurl/8.14.1 OpenSSL/3.5.4 ngtcp2/1.11.0 ' + secret
+                stdout += '\nFeatures: SSL' + (' HTTP3' if h3 else '') + '\n'
+            elif args[:2] == ['openssl', 's_client']:
+                name = args[args.index('-servername') + 1]
+                assert args[args.index('-verify_hostname') + 1] == name
+                assert args[args.index('-connect') + 1] == '192.0.2.1:443'
+                assert '-verify_return_error' in args and args[-2:] == ['-CAfile', '/tmp/test-ca.crt']
+                assert kwargs['input'] == f'GET /version HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n'
+                stderr = ssl_ok + secret + '\n'
+                if name == 'ko.test':
+                    rc, stderr = 1, stderr + tcp_alert
+                else:
+                    assert name == 'enroll.ko.test'
+                    stdout = 'HTTP/1.1 404 Not Found\n\n' + secret
+            else:
+                assert h3 and args[:6] == ['curl', '-q', '--noproxy', '*', '--http3-only', '--resolve']
+                assert args[-3:-1] == ['--cacert', '/tmp/test-ca.crt']
+                assert '--insecure' not in args and '--location' not in args and kwargs['input'] is None
+                if args[-1] == 'https://ko.test/version':
+                    assert args[6] == 'ko.test:443:192.0.2.1'
+                    rc, stdout = 56, '000 0 0\n'
+                    stderr = '*  SSL certificate verify ok.\n' + (
+                        h3_alert if explicit_alert else 'curl: (56) QUIC connection has been shut down\n') + secret
+                else:
+                    assert args[-1] == 'https://enroll.ko.test/version' and args[6] == 'enroll.ko.test:443:192.0.2.1'
+                    stdout, stderr = '404 3 0\n', tls_line + '\n' + secret
+            return subprocess.CompletedProcess(args, rc, stdout, stderr)
+
+        with patch.dict(os.environ, {'SSL_CERT_FILE': '/tmp/test-ca.crt', 'SSLKEYLOGFILE': secret}), \
+                patch('subprocess.run', side_effect=child_run) as child, redirect_stdout(io.StringIO()) as output:
+            assert check(folder, 'ko.test', None) == (h3 and explicit_alert and ssh_verified)
+        assert child.call_count == (10 if h3 else 8)
+        report = output.getvalue()
+        assert secret not in report
+        if ssh_verified:
+            assert 'SSH negotiated key exchange: curve25519-sha256\n' in report
+        else:
+            assert 'Verified SSH session and remote inventory: unavailable\n' in report
+            assert 'SSH negotiated' not in report and fingerprint not in report
+        assert 'Local SSH supported key exchanges: mlkem768x25519-sha256,curve25519-sha256\n' in report
+        assert 'Enrollment TCP selected group: X25519\n' in report
+        assert 'ko TCP result: certificate required alert (no application success)\n' in report
+        if h3:
+            assert 'Enrollment HTTP/3 result: HTTP/3 404\n' in report
+            assert 'Enrollment HTTP/3 selected TLS version: TLSv1.3\n' in report
+            assert 'Enrollment HTTP/3 selected group: unknown\n' in report
+            if not explicit_alert:
+                assert 'ko HTTP/3 result: unavailable\n' in report
+        else:
+            assert 'curl HTTP/3 support: unavailable\n' in report
+    with patch('subprocess.run', side_effect=subprocess.TimeoutExpired(secret, 12, stderr=secret)), \
+            redirect_stdout(io.StringIO()) as output:
+        assert not check(folder, 'ko.test', '192.0.2.1')
+    assert secret not in output.getvalue()
+    print('PASS read-only transport check, verified negotiation and diagnostic redaction')
+
+
 def main():
     args = sys.argv[1:]
     if len(args) == 2 and args[0] == '--extract':
@@ -2329,13 +2657,15 @@ def main():
         with tempfile.TemporaryDirectory(prefix='kow-test-') as temporary:
             root = Path(temporary)
             test_artifacts(root)
+            test_transport_check(root)
             extract(root)
             (root / 'testdata').symlink_to(CHECKOUT / 'app/Packages/KidoPairing/Tests/KidoPairingTests/testdata')
             run(['bash', root / 'test.sh'])
         return
-    parser = argparse.ArgumentParser(prog='kow', usage='kow NAME {init,ssh,deploy,install,pair,unpair,list-devices,smoke} ...')
+    commands = ('init', 'ssh', 'deploy', 'install', 'pair', 'unpair', 'list-devices', 'smoke', 'check')
+    parser = argparse.ArgumentParser(prog='kow', usage='kow NAME {' + ','.join(commands) + '} ...')
     parser.add_argument('name')
-    parser.add_argument('command', choices=['init', 'ssh', 'deploy', 'install', 'pair', 'unpair', 'list-devices', 'smoke'])
+    parser.add_argument('command', choices=commands)
     if len(args) >= 2 and args[1] in ('install', 'deploy'):
         parser.add_argument('--checkout', default=os.environ.get('KOW_CHECKOUT'))
         parser.add_argument('--ko')
@@ -2347,7 +2677,7 @@ def main():
     if options.checkout and (options.ko or options.koa):
         parser.error('--checkout cannot be combined with --ko or --koa')
     folder = Path(options.name).absolute()
-    if not re.fullmatch(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?', folder.name):
+    if not re.fullmatch(DNS_LABEL, folder.name):
         parser.error('NAME must be a DNS label')
     if any(c in str(folder) for c in '\n\r"\\'):
         parser.error('workspace path cannot contain quotes, backslashes or newlines')
@@ -2363,20 +2693,26 @@ def main():
         install(folder, options.checkout, options.ko, options.koa)
     elif command == 'install':
         install(folder, options.checkout, options.ko, options.koa)
-    elif command == 'smoke':
-        curl = run(['curl', '-V'], stdout=subprocess.PIPE).stdout
-        if b'HTTP3' not in curl.split():
-            raise ValueError('smoke needs curl with HTTP/3 support; use Homebrew curl (macOS curl has no HTTP/3)')
+    elif command in ('check', 'smoke'):
+        if command == 'smoke':
+            curl = run(['curl', '-V'], stdout=subprocess.PIPE).stdout
+            if b'HTTP3' not in curl.split():
+                raise ValueError('smoke needs curl with HTTP/3 support; use Homebrew curl (macOS curl has no HTTP/3)')
+        host = None
         if len(extra) >= 2 and extra[0] == '--host':
             host, extra = extra[1], extra[2:]
+        if len(extra) > 1 or (command == 'check' and extra and extra[0].startswith('-')):
+            parser.error(f'{command} accepts [--host HOST] [ADDRESS]')
+        destination = extra[0] if extra else None
+        if command == 'check':
+            if not check(folder, host, destination):
+                sys.exit(1)
         else:
-            host = json.loads((folder / 'terraform.tfstate').read_text())['outputs']['ko_host']['value']
-        if len(extra) > 1:
-            parser.error('smoke accepts [--host HOST] [ADDRESS]')
-        with tempfile.TemporaryDirectory(prefix='kow-smoke-') as temporary:
-            root = Path(temporary)
-            extract(root)
-            run(['bash', root / 'smoke.sh', folder / 'ssh_config', host, *(extra or [address(folder)])])
+            host, destination = transport_target(folder, host, destination)
+            with tempfile.TemporaryDirectory(prefix='kow-smoke-') as temporary:
+                root = Path(temporary)
+                extract(root)
+                run(['bash', root / 'smoke.sh', folder / 'ssh_config', host, destination])
     elif command == 'ssh':
         run([*ssh_command(folder), address(folder), *extra])
     else:

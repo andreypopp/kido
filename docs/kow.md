@@ -23,6 +23,7 @@ certificate and fails TLS.
     kow NAME pair [--name N]       sudo ko-pair, with a terminal
     kow NAME unpair FP             sudo ko-revoke FP
     kow NAME list-devices          sudo ko-devices
+    kow NAME check [--host HOST] [ADDRESS]   inspect the transports
     kow NAME smoke [--host HOST] [ADDRESS]   the live smoke test
 
 NAME is the path of the workspace folder, relative to the current
@@ -44,8 +45,8 @@ variable, and `--checkout` excludes `--ko` and `--koa`. kow never
 reads a `.env` file and never detects a checkout on its own.
 
 The hidden options are for tests and releases: `kow --extract DIR`
-writes the server payload into DIR, `kow --test` runs the pairing test
-and the artifact tests, `kow --test-provision` runs `provision.sh` in a
+writes the server payload into DIR, `kow --test` runs the pairing,
+transport and artifact tests, `kow --test-provision` runs `provision.sh` in a
 disposable container ("Test locally"), and `kow --pin` and `kow --check-pins` rewrite or
 check the pinned releases (docs/release.md, "kow").
 
@@ -68,7 +69,8 @@ folder. In the repository, keep workspaces in `kow/`, whose
   `IdentityFile` and `UserKnownHostsFile` in the folder), no agent, no
   agent forwarding, no password prompt, strict host key check. Use it
   with `ssh -F`. kow adds `StrictHostKeyChecking=accept-new` only
-  while `known_hosts` is empty.
+  while `known_hosts` is empty. The transport check never accepts a
+  new key.
 - `main.tf`, `variables.tf`, `outputs.tf`, `versions.tf`,
   `cloud-init.yaml` and `.terraform.lock.hcl`: the OpenTofu
   configuration. kow runs `tofu` in the folder, so the state
@@ -127,6 +129,104 @@ after `tofu destroy`.
 
    Check `sudo journalctl -k` for AppArmor denials. Provisioning starts
    the profile in complain mode and keeps an enforced profile enforced.
+
+## Transport check
+
+`kow NAME check` needs an existing SSH host key in the workspace.
+Verify that key independently. The check cannot tell how the first
+connection obtained it. As for `smoke`, use `--host` to supply the ko
+host without OpenTofu state and ADDRESS to direct connections to a
+specific IP address. Both TLS names must match the server certificate.
+The check does not pair a device, change a pin or scan ports. It does
+not replace `smoke`. To use a private CA, set `SSL_CERT_FILE` to its
+PEM bundle. The check uses that bundle for both probes. If it is not
+set, the check uses `CURL_CA_BUNDLE` or the tools' default trust stores.
+
+A zero exit status requires a verified SSH session and its inventory,
+an enrollment 404 over TCP and HTTP/3, and an explicit certificate
+refusal from the verified ko site over both transports. A missing tool,
+an inconclusive refusal or a failed verification gives a nonzero exit
+status. The check reports unknown groups separately. It does not
+require a particular exchange.
+
+Read the results in three parts:
+
+- A tool version or list of algorithms shows what the tool can do.
+  Python, the OpenSSL command and curl can use different TLS libraries.
+- `ssh -G` shows the client configuration for this destination.
+  `sshd -T` reads the server configuration on disk. It does not show
+  which configuration the running server loaded. The managed Caddy
+  sites enable HTTP/1.1, HTTP/2 and HTTP/3. They leave the TLS versions
+  and groups to Caddy. A default is not evidence of a negotiation.
+- Only a connection shows what the peers selected. The check uses
+  OpenSSL for TCP and curl for HTTP/3. It presents no device identity.
+  An HTTP 404 from the enrollment site is the expected answer to a
+  GET outside the enrollment route. A request for a client certificate
+  followed by a refusal is not a successful ko connection. A generic
+  connection failure does not identify the cause. An HTTP version
+  alone does not identify the key exchange.
+
+### Debian baseline (2026-12-26)
+
+A disposable Debian 13.7 arm64 container ran the SSH and Caddy
+configurations from `7fac5966d` on loopback. The test copied the host
+public key directly from the server before connecting. It trusted a
+local certificate for both names and used a temporary P-256 software
+device whose certificate was in the Caddy leaf store. This separate
+test could connect to the ko site with mTLS. It had no ko upstream.
+Caddy 2.11.9 (Go 1.27.3, quic-go 0.63.0) came from the official
+container image, not the deployment's apt repository.
+
+- OpenSSH 10.0p2 (Debian `7+deb13u4`) on both ends listed
+  `mlkem768x25519-sha256` first and negotiated it. Both lists also
+  permitted classical exchanges. The host and operator keys were
+  Ed25519. Both directions used `chacha20-poly1305@openssh.com`.
+  The server configuration allowed only `me` and disabled root,
+  password and keyboard-interactive login. The client used the
+  workspace pin and no agent.
+- Caddy's active configuration enabled HTTP/1.1, HTTP/2 and HTTP/3.
+  Only the ko site required a pinned client certificate.
+  On both names, OpenSSL 3.5.10 over TCP negotiated TLS 1.3,
+  `X25519MLKEM768`, `TLS_AES_128_GCM_SHA256` and ECDSA P-256 with
+  SHA-256. Both sites also accepted TLS 1.2 with X25519 and TLS 1.3
+  with only X25519 on offer. The hybrid exchange was not mandatory.
+- curl 8.14.1 (Debian `2+deb13u7`, OpenSSL backend) verified both
+  names over HTTP/3. The ko site returned 502 and enrollment returned
+  404 for `GET /`. curl did not report the group. Separate verified
+  OpenSSL QUIC connections with ALPN `h3` showed TLS 1.3 and
+  `X25519MLKEM768` in both ServerHello messages.
+
+Without a device, the check got a 404 on enrollment over TCP and
+HTTP/3. It got a certificate-required alert on ko over TCP. On ko over
+HTTP/3, curl verified the peer but reported only a QUIC shutdown
+(exit 56). The check returned 1. The shutdown did not prove that
+Caddy refused the connection for lack of a certificate.
+
+### What the check cannot measure
+
+- Kido's macOS and iOS clients use BoringSSL for the TCP probe, the
+  TCP fallback and HTTP/3 through quiche. At the baseline revision
+  `7fac5966d`, `Cargo.lock` selects `boring` 5.5.0 and `quiche` 0.30.1.
+  The shared setup in `ko_client/src/endpoint/tls.rs` requires TLS 1.3
+  and ECDSA P-256 with SHA-256. It leaves the key exchange to the
+  library. The probe always uses TCP. A certificate refusal on HTTP/3
+  does not cause a fallback (design-ko.md, section 5).
+  Enrollment uses Foundation's `URLSession` and system trust. Neither
+  the app and OS builds nor the groups selected on these paths are
+  known from a command-line test. The Secure Enclave device key signs
+  the enrollment proof and the mTLS handshake. Caddy pins the device
+  certificate, not a key exchange group.
+- A local test certificate gives no evidence about the public server
+  chain or the ACME account key. Initial issuance and renewal need
+  separate observations. Neither occurs with `--tls-cert`.
+- The deployment uses Debian's archive trust. The NodeSource key is
+  in the payload. Its primary fingerprint at the baseline is
+  `6F71 F525 2828 41EE DAF8 51B4 2F59 B5F9 9B1B E0B4`. Provisioning
+  gets the Caddy repository key and source over HTTPS from Cloudsmith,
+  without an independent fingerprint check. A container image does
+  not establish which keys a droplet has installed. The ko and koa
+  archive digest checks ("Commands") do not verify a publisher
+  signature. App signing is separate (design-app.md, "Release signing").
 
 ## Repeated installs
 
@@ -354,7 +454,8 @@ The decisions behind these facts:
 
 `kow --test` extracts the payload into a temporary folder and runs
 its `test.sh` against KidoPairing's fixture in the checkout, after the
-unit tests of the artifact identities and the transfer choice. On a
+transport and artifact tests. The transport tests use simulated tool
+results. They do not connect to a deployment. On a
 Debian 13 host, as root, install `python3-cryptography`, `qrencode`,
 `openssl` and `curl`, then run `kow/kow --test`. On a Mac with
 Apple's container CLI:
