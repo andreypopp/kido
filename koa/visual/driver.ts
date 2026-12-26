@@ -4072,6 +4072,56 @@ async function testKoaWebviewSendFollows() {
   await advanceReplay(web);
   await webviewUntil(web, '!!document.querySelector(\'#items>[data-seq="2"]\')');
   equal(await position(), landed, 'The feed row keeps the landed scroll position and room');
+  await advanceReplay(web);
+  const run = '#items>[data-seq="3"] .transcript-run', header = run + '>.ko-run-line';
+  await web.locator(header + '[aria-expanded="false"]').waitFor();
+  await webviewUntil(web, "!document.querySelector('#items').hasAttribute('data-send-slide')");
+  equal(await webviewJS(web, lead(2)), true, 'The short reply keeps the sent row at the lead');
+  const sample = `()=>({sent:document.querySelector('#items>[data-seq="2"]').getBoundingClientRect().top,
+    header:document.querySelector(${JSON.stringify(header)}).getBoundingClientRect().top,
+    room:document.querySelector('#room').getBoundingClientRect().height})`;
+  const onFrame = () => webviewJS<{ sent: number; header: number; room: number }>(web,
+    `new Promise(resolve=>requestAnimationFrame(()=>resolve((${sample})())))`);
+  const toggle = async (open: boolean) => {
+    await web.locator(header).click();
+    await web.locator(header + `[aria-expanded="${open}"]`).waitFor();
+    await web.locator(run + ' .step').waitFor({ state: open ? 'visible' : 'hidden' });
+    return onFrame();
+  };
+  const folded = await onFrame();
+  require(folded.room > 0, 'The short reply leaves send room');
+  const expanded = await toggle(true);
+  const change = JSON.stringify({ folded, expanded });
+  near(expanded.sent, folded.sent, 1, 'Expanding work keeps the sent row: ' + change);
+  near(expanded.header, folded.header, 1, 'Expanding work keeps the header: ' + change);
+  require(expanded.room > 0 && expanded.room < folded.room, 'Expanding work uses part of the send room: ' + change);
+  await toggle(false);
+  const viewport = web.viewportSize();
+  require(viewport, 'The fixture has a fixed viewport');
+  const { width, height } = viewport;
+  const shrink = Math.ceil(expanded.room), scrollHeight = "document.querySelector('#scroll').clientHeight";
+  const resizedHeight = await webviewJS<number>(web, scrollHeight) - shrink;
+  await webviewJS(web, `(()=>{
+    const scroller=document.querySelector('#scroll');
+    const observer=new ResizeObserver(()=>{
+      if(scroller.clientHeight!==${resizedHeight})return;
+      observer.disconnect();requestAnimationFrame(()=>{window.sendResizeRendered=true});
+    });
+    observer.observe(scroller);
+  })()`);
+  await web.setViewportSize({ width, height: height - shrink });
+  await webviewUntil(web, 'window.sendResizeRendered===true');
+  equal(await webviewJS(web, lead(2)), true, 'Resize keeps the sent row at the lead');
+  const tight = await onFrame();
+  require(tight.room > 0, 'The collapsed header leaves room in the resized view');
+  const filled = await toggle(true);
+  const boundary = JSON.stringify({ tight, filled });
+  equal(filled.room, 0, 'Expanding work fills the remaining room: ' + boundary);
+  near(filled.sent, tight.sent, 1, 'Filling the room keeps the sent row: ' + boundary);
+  near(filled.header, tight.header, 1, 'Filling the room keeps the header: ' + boundary);
+  const restored = await toggle(false);
+  near(restored.sent, tight.sent, 1, 'Collapsing work keeps the sent row');
+  near(restored.room, tight.room, 1, 'Collapsing work restores the send room');
   const frames = await webviewJS<number[]>(web, '(async()=>{' + followHelpers + `
     pick('paint-job');await until(()=>!document.querySelector('#jobv').hidden,3000);
     const heights=[];for(let n=0;n<4;n++)heights.push(await new Promise(resolve=>requestAnimationFrame(()=>resolve(

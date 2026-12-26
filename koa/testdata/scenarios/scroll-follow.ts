@@ -73,6 +73,10 @@ export const scenarios: Scenarios = {
     next([{ type: 'item', item: { seq: 3, revision: 0, at: stamp + 3, final: true, kind: 'assistant', blocks: [{ type: 'text', text: 'A short reply follows the sent message.' }], stop: 'stop', error: '' } }]),
     next([{ type: 'item', item: { seq: 4, revision: 0, at: stamp + 4, final: true, kind: 'assistant', stop: 'stop', error: '',
       blocks: [{ type: 'text', text: Array(50).fill('The reply continues below the fold.').join('\n\n') }] } }]),
-    next(shortOpen), ...sent(shortUser), ...sent({ ...shortUser, seq: 2, text: 'One more turn.' }), job('paint-job', 'tail'),
+    next(shortOpen), ...sent(shortUser), ...sent({ ...shortUser, seq: 2, text: 'One more turn.' }),
+    next([{ type: 'item', item: { seq: 3, revision: 0, at: stamp + 3, final: true, kind: 'assistant', stop: 'stop', error: '',
+      blocks: [{ type: 'thinking', text: 'Check the next step.', started: stamp + 3, ended: stamp + 1003 },
+        { type: 'text', text: 'One short reply.' }] } }]),
+    job('paint-job', 'tail'),
   ], files: {} }),
 };

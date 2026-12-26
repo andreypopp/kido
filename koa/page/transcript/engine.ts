@@ -193,7 +193,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       if (row instanceof HTMLElement) { marked.add(row); schedule(); }
     },
     toggle(line, change) {
-      const at = rowOf(line), before = line.getBoundingClientRect().top;
+      const at = rowOf(line), before = line.getBoundingClientRect().top, hadRoom = scroll.room && roomHeight > 0;
       change();
       if (at === undefined) return;
       measure();
@@ -201,7 +201,9 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const moved = line.isConnected ? line.getBoundingClientRect().top - before : 0;
       inputs.push({ type: 'toggle', anchor: { key: row.key, seq: sourceSeq(row), offset: origin + layout.tops[at] - (top + moved) } });
       render();
-      if (scroll.mode.kind === 'reader' && last && last.max - last.top <= 2) { inputs.push({ type: 'latest' }); render(); }
+      if (scroll.mode.kind === 'reader' && !hadRoom && !(scroll.room && roomHeight > 0) && last && last.max - last.top <= 2) {
+        inputs.push({ type: 'latest' }); render();
+      }
     },
     schedule: () => schedule(),
   };
