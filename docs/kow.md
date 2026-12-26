@@ -8,7 +8,9 @@ the whole payload that it installs on the server. Homebrew installs it
 as `andreypopp/tap/kow` (docs/release.md, "kow").
 
 The Mac needs OpenTofu, Python 3.12, rsync and an OpenSSH client that
-supports `mlkem768x25519-sha256`. Use a
+supports `mlkem768x25519-sha256`. Check `ssh -V` and `ssh -Q kex`
+in the shell that will run kow. If the system client lacks the group,
+put a suitable OpenSSH first on `PATH`. Use a
 dedicated DNS zone or label set: this setup owns the ko host,
 `enroll.<ko host>` and the wildcard `*.<ko host>`, each an A and an
 AAAA record of the droplet, not proxied. Caddy serves only the ko host
@@ -104,9 +106,14 @@ check cannot prove that the apply succeeded or detect a change that
 is not in the state. kow does not query DigitalOcean on each
 connection. Do not copy a pin or state between workspaces.
 
-Use a new folder for a new deployment. Do not run these commands to
-upgrade an old folder. Use the matching version of kow to maintain
-an existing server. A new `init` does not change that server.
+Use a new folder and server for this version. **Before you upgrade
+kow**, keep the matching version of the script for each existing
+workspace. A package upgrade replaces the command, not the workspace,
+the installed SSH policy or the server. An old SSH configuration or
+host file does not establish a bound pin. Do not remove the file to
+force first use or copy new templates into an old workspace. Use the
+matching script to maintain or remove the old deployment. A new
+`init` does not change that server.
 
 ## Install
 
@@ -169,14 +176,64 @@ an existing server. A new `init` does not change that server.
    Check `sudo journalctl -k` for AppArmor denials. Provisioning starts
    the profile in complain mode and keeps an enforced profile enforced.
 
+## Strict TLS is optional
+
+An ordinary `install` leaves TLS versions and groups to Caddy. To
+require TLS 1.3 and `X25519MLKEM768` for both managed sites, use
+`kow NAME install --tls strict-production`. Use `--tls strict-staging`
+only for tests. The staging certificates do not have public trust.
+Use the selected option on **every** subsequent install, including
+updates of ko or koa. Provisioning creates a marker before it writes
+the strict configuration. It refuses to proceed without an explicit
+mode once the marker exists, even after an interrupted install. A
+change of issuer needs an explicit option. Do not remove the marker
+to retry. Check the active chain after a change.
+
+Strict mode can prevent enrollment or access on an unsupported
+client. It does not change `ko_client` for other servers. It does
+not cover sites that the operator imports. Strict provisioning lists
+those files. Review their policy separately.
+Keep SSH access while you verify a new installation.
+
+### How smoke selects the policy
+
+Before it pairs a device, `smoke` reads the root-owned marker
+`/var/lib/kow/strict-tls` over pinned SSH. It prints the expected
+policy. An absent marker in a valid directory means the default.
+An SSH error, invalid marker or ambiguous answer stops the test.
+If the listener does not match the policy, investigate the install
+and the running Caddy configuration. Smoke does not select a weaker
+test after a failed handshake.
+
+Use OpenSSL on `PATH` and a curl with HTTP/3. Strict smoke needs
+OpenSSL 3.5 or later with QUIC, trace and `X25519MLKEM768`. The curl
+backend and the Python `ssl` module used for the WebSocket must also
+support the group. A command-line OpenSSL upgrade need not change
+either library. For private trust, give `SSL_CERT_FILE` or, if that
+is unset, `CURL_CA_BUNDLE` for this invocation only. The probes check
+the certificate and name. Do not install staging roots.
+
+- The default test expects TLS 1.2 and 1.3 over TCP. It checks for
+  full handshakes on ko reconnects. A failed HTTP/3 request without a
+  valid device does not identify the peer alert in this mode.
+- Strict smoke tests each name. It verifies the hybrid group on TCP
+  and QUIC, and requires specific peer alerts for TLS 1.2 and for a
+  TLS 1.3 offer of X25519 alone ("Local TLS candidate"). It checks
+  for a TCP session ticket on enrollment and none on ko. This does
+  not prove the absence of QUIC resumption. It checks the peer alerts
+  for absent, unpaired and revoked devices over TCP and QUIC.
+- Both tests require verified HTTP/3 responses, a working paired ko
+  connection and a live WebSocket that closes on revocation. A failed
+  test can interrupt cleanup. Check `list-devices` and revoke any
+  remaining test identity before you continue.
+
 ## Verify a public candidate
 
 Use one fresh, private test workspace and a dedicated key. Do not use
 an existing server. Before **any** plan, review the generated files,
 operator public key, DNS names (including the wildcard), zone, region,
-size and SSH sources. For the one approved IPv4-open test only, set
-`ssh_cidrs = ["0.0.0.0/0"]` and `allow_ssh_anywhere = true`. Do not
-add `::/0` for SSH. Check that the names are free. Use only provider
+size and SSH sources. Limit SSH to the test operator. Obtain new
+approval for each public test. Check that the names are free. Use only provider
 environment variables for credentials. Do not run with a trace or
 publish a saved plan or state.
 
@@ -210,8 +267,7 @@ provider account. Keep the same account and zone throughout the test.
 5. At the end of the authorized window, use "Remove". Report any
    missing observations. Do not extend the test to wait for renewal.
 
-Both options require TLS 1.3 and `X25519MLKEM768` on both managed
-sites. Each sets one Let's Encrypt issuer and disables HTTP-01.
+Each strict option sets one Let's Encrypt issuer and disables HTTP-01.
 [CertMagic](https://github.com/caddyserver/certmagic/blob/v0.25.6/acmeissuer.go)
 can test against staging on a production retry. It must still obtain
 the production certificate. The staging mode does not try production.
@@ -219,10 +275,7 @@ Do not set the test directory equal to the primary directory: when
 [CertMagic detects a test CA](https://github.com/caddyserver/certmagic/blob/v0.25.6/acmeclient.go),
 it omits the ACME `replaces` field. The field can also be absent on
 a retry. Check renewal events and the final chain instead.
-The options do not set policy for imported sites. Use no imports in
-the test. Provisioning marks the server before writing the strict
-configuration. It refuses a later install without an explicit mode.
-The usual `smoke` test expects TLS 1.2 to work. It does not test the strict
+Use no imported sites in the test. Run `smoke` for the installed
 policy. Neither a transport check nor a staging certificate tests
 Foundation enrollment, Kido's TCP and HTTP/3 paths or revocation.
 
@@ -232,8 +285,9 @@ For staging, save the self-signed root PEMs from the [Let's Encrypt
 staging page](https://letsencrypt.org/docs/staging-environment/) over
 verified HTTPS in a test-only bundle. Do not trust an intermediate or
 a certificate from the droplet. Run `SSL_CERT_FILE="$bundle" kow NAME
-check` for this command only. For production, run `kow NAME check`
-without any trust overrides. Record the negotiated groups and any
+check` and `SSL_CERT_FILE="$bundle" kow NAME smoke`. Set the variable
+only for each test process. For production, run both commands without
+any trust overrides. Record the negotiated groups and any
 inconclusive result ("Transport check"). Check the actual chain
 separately. A tool can use additional system roots.
 
@@ -282,6 +336,60 @@ reload](https://caddyserver.com/docs/command-line#caddy-reload) does
 not request renewal. Do not erase storage or change the clock. If
 renewal is not due during the test, report it as **not verified**.
 The default must not change before the outstanding gates pass.
+
+### Public test results (2026-12-26)
+
+One disposable deployment used strict TLS with port 80 closed.
+These observations predate the policy-aware smoke test.
+
+- **Staging renewal:** a temporary change to `renewal_window_ratio`
+  made both staging certificates due for renewal. The account and
+  storage stayed the same. Caddy logged renewal start and success
+  for both names and served different serial numbers. The normal
+  staging policy was restored. The record does not establish a fresh
+  challenge during renewal or renewal on the normal schedule.
+- **Production issuance:** Let's Encrypt validated both names with
+  TLS-ALPN-01. Caddy logged the challenges and initial issuance.
+  Both chains verified through YE1 and Root YE to ISRG Root X2.
+  Both names negotiated TLS 1.3 with `X25519MLKEM768` over TCP and
+  QUIC (`h3`). Without a device, ko sent a certificate-required alert
+  on TCP and QUIC (transport error 372). A separate external curl
+  request verified the enrollment host and got HTTP/3 404 for
+  `/version`. **Production renewal was not tested.**
+- **macOS 27.0.1:** a temporary Secure Enclave identity signed the
+  enrollment proof. Foundation submitted it. The paired fingerprint
+  matched. Kido's TCP probe succeeded. A normal join received a
+  welcome and layout over UDP only, consistent with HTTP/3. With
+  UDP 443 blocked, a second join received both over TCP only. These
+  observations do not report the group from the client. After
+  revocation, a fresh TCP probe and a fresh join both failed. The
+  device count went from zero to one and back to zero. The test
+  identity was removed. This was not a GUI or iOS test.
+- **Cleanup:** the reviewed removal deleted all nine resources.
+  Provider inventories confirmed that the droplet, firewall, SSH key
+  and six DNS records were absent. The test workspace was removed.
+
+### Scope and follow-up
+
+Hybrid key exchange helps protect recorded traffic. It does not
+replace classical authentication. This is not CNSA 2.0 compliance:
+the exchanges use ML-KEM-768, not ML-KEM-1024, and the profile has
+separate signature requirements. Keep the hardware-backed P-256
+device identity. A software test key is not a substitute.
+
+After an OpenSSH, Caddy, client or OS update, the operator must check
+the effective SSH configuration, repeat the transport and smoke tests
+and verify the active certificate chains. Record the ACME account key
+type separately from the server certificate. A new traffic key exchange
+does not change either signature. Before a change to the default,
+Kido maintainers must verify enrollment and each supported client
+path on actual devices, and the deployment operator must verify public
+issuance and renewal with port 80 closed. Reassess the SSH host and
+operator keys, device identity, CA and account keys, package trust and
+release signing when providers and clients support new signature
+schemes or withdraw an existing one. Release maintainers must check
+the repository and archive inputs separately ("Caddy repository trust"
+and docs/release.md, "kow").
 
 ## First connection
 
@@ -430,15 +538,16 @@ Caddy refused the connection for lack of a certificate.
 
 `kow --test-tls` compares the default with the strict candidate from
 "Verify a public candidate". The candidate requires TLS 1.3 and
-`X25519MLKEM768` on both managed names. The deployment default and
-`kow NAME smoke` have not changed. The test uses the same Caddyfile
+`X25519MLKEM768` on both managed names. The test uses the same Caddyfile
 renderer as provisioning. It checks how Caddy translates both policies
 with and without local certificates. It starts only the configurations
 with a local certificate, on loopback, with a temporary CA and device
 keys. The clients verify the CA chain and the server name.
 
-On Debian 13 arm64 with Caddy 2.11.9 (Go 1.27.3), OpenSSL 3.5.10 and
-curl 8.14.1, the test gave these results on both names:
+The sandbox uses the same TLS probes as `smoke`, with additional
+positive controls on the default listener. On Debian 13 arm64 with
+Caddy 2.11.9 (Go 1.27.3), OpenSSL 3.5.10 and curl 8.14.1, the test
+gave these results on both names:
 
 - OpenSSL verified TLS 1.3 and the hybrid group over TCP and QUIC.
   The QUIC trace showed the server's selected key share and `h3`.
@@ -446,7 +555,8 @@ curl 8.14.1, the test gave these results on both names:
   returned 404 without a device. With a pinned device, ko returned
   502 because the test runs no ko upstream.
 - The default accepted TLS 1.2 over TCP and TLS 1.3 with only X25519
-  over TCP and QUIC. The candidate refused the same offers with
+  over TCP and QUIC. The ko reconnects with TLS 1.2 and 1.3 showed
+  full handshakes. The strict listener refused the restricted offers with
   `protocol_version` (70) and `handshake_failure` (40), respectively.
   The QUIC peer sent transport error `0x128` for the latter. A tool
   error, timeout or generic shutdown does not count as a refusal.
@@ -454,14 +564,14 @@ curl 8.14.1, the test gave these results on both names:
 With the candidate, enrollment SNI and a ko `Host` header gave 421
 on HTTP/1.1. On TCP and QUIC, ko refused an absent or unpaired
 certificate. After removal of the pin and a Caddy restart, ko refused
-the same device and enrollment still worked. The test did not hold a
+the same device and enrollment still worked. The sandbox did not hold a
 connection open across the restart. On TCP, OpenSSL read the complete
 response through connection close. It saved a TLS 1.3 session ticket
 for enrollment but none for ko. This does not test QUIC resumption.
 
-Before a change to the default, verify the supported Apple clients,
-including Foundation enrollment, and public ACME issuance and renewal
-with port 80 closed. The local test proves none of these.
+The local test does not run a real ko server, exercise the firewall,
+use Apple clients or contact a CA. See "Public test results" for the
+separate evidence and the remaining limits.
 
 ### What the check cannot measure
 
@@ -805,8 +915,9 @@ mount only a copy of the script, not a workspace.
 )
 ```
 
-`kow --test-provision` changes the system it runs on, so it runs only
-in a disposable Debian 13 container with `KOW_TEST_PROVISION=1`, and
+`kow --test-provision` changes the system it runs on. Use a separate
+fresh Debian 13 container without Caddy or a `caddy` account. The test
+requires `KOW_TEST_PROVISION=1` and
 needs `sudo`, `diffutils` and `unattended-upgrades` too. It replaces apt, systemd, Caddy and
 the other system commands with stubs that log their arguments, and
 installs a fake ko and koa. It checks with the matcher of the real
@@ -851,7 +962,9 @@ app/vm/.build/out/Products/Release/kido-vm linux run
 ```
 
 Use a fresh guest. The VM has no droplet state, so this rehearsal
-uses explicit `pin` instead of `install` to establish trust. Do not
+uses explicit `pin` instead of `install` to establish trust. The VM
+pin binds to the address. If DHCP changes it, stop: the old binding
+will not work. The VM helper does not check the binding. Do not
 run `linux up`, `linux ssh` or `linux down` before you pin the key.
 Those commands can accept a first key without verification. In a
 separate shell, use only the current boot's output

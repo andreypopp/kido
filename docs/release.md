@@ -101,7 +101,12 @@ kow (docs/kow.md) has its own formula, `Formula/kow.rb` in the same
 tap, and its own versions, tagged `kow/X.Y.Z`. The formula installs
 the one script `kow/kow` from the tarball `kow-X.Y.Z.tar.gz` of the
 GitHub release, depends on Homebrew's Python and OpenTofu, and takes
-rsync and OpenSSH from the system. kow pins the ko and koa releases
+rsync and OpenSSH from `PATH`. The formula does not ensure support
+for hybrid SSH. Warn operators before an upgrade that changes the
+workspace or bootstrap policy: they need the matching script for
+existing deployments (docs/kow.md, "The workspace folder").
+
+kow pins the ko and koa releases
 that `install` downloads, each with its SHA-256. `scripts/release.sh
 kow VERSION` first runs `kow/kow --check-pins` with Homebrew's
 `python`, the formula's interpreter. It refuses a version or digest

@@ -986,12 +986,18 @@ fi
 if [[ -f $base/koa-source ]]; then
     install_changed "$base/koa-source" /opt/koa.kow-source
 fi
-printf 'Provisioned %s; run deploy/smoke.sh before aa-enforce caddy.\n' "$1"
+printf 'Provisioned %s; run kow NAME smoke before aa-enforce caddy.\n' "$1"
+if [[ -n $tls ]]; then
+    for site in /etc/caddy/sites.d/*.caddy; do
+        [[ -e $site || -L $site ]] || continue
+        printf 'Imported site outside the managed TLS policy: %q\n' "$site"
+    done
+fi
 '''
 
 SMOKE_SH = r"""#!/bin/bash
 set -euo pipefail
-[[ $# == 2 || $# == 3 ]] || { echo 'usage: deploy/smoke.sh SSH_CONFIG HOST [ADDRESS]' >&2; exit 1; }
+[[ $# == 4 ]] || exit 1
 base=$(cd -- "$(dirname -- "$0")" && pwd)
 python3 - "$base" "$@" <<'PY'
 import errno
@@ -999,6 +1005,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import selectors
 import shlex
 import socket
@@ -1009,13 +1016,30 @@ import tempfile
 import threading
 import time
 
-if b"HTTP3" not in subprocess.check_output(["curl", "-V"]).split():
-    raise SystemExit("deploy/smoke.sh needs a curl with HTTP/3")
-
 base = Path(sys.argv[1])
-host = sys.argv[3]
-address = sys.argv[4] if len(sys.argv) == 5 else host
-ssh = ["ssh", "-F", sys.argv[2], "-o", "BatchMode=yes"]
+sys.path.insert(0, str(base))
+from tls_probe import TLSProbe
+
+if not __debug__:
+    raise SystemExit('smoke requires Python assertions; unset PYTHONOPTIMIZE')
+host, address, mode = sys.argv[3:]
+if mode not in ('default', 'strict'):
+    raise SystemExit('unknown smoke TLS policy')
+enroll = 'enroll.' + host
+ssh = ["ssh", "-F", sys.argv[2], "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"]
+ca = os.environ.get('SSL_CERT_FILE') or os.environ.get('CURL_CA_BUNDLE')
+for variable in ('SSLKEYLOGFILE', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_CA_BUNDLE'):
+    os.environ.pop(variable, None)
+
+def invoke(*args, request='', required=False, timeout=12):
+    result = subprocess.run(args, input=request, text=True, errors='replace', capture_output=True,
+                            env={**os.environ, 'LC_ALL': 'C'}, timeout=timeout)
+    if required and result.returncode:
+        raise ValueError(f'{args[0]} {args[1]} failed (exit {result.returncode})')
+    return result
+
+probe = TLSProbe(invoke, address, 443, ca, '/version', mode == 'strict')
+probe.preflight()
 
 def run(*args, **kwargs):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=kwargs.pop("timeout", 20), **kwargs).stdout
@@ -1029,58 +1053,48 @@ with tempfile.TemporaryDirectory(prefix="ko-smoke-") as temporary:
     run("openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key))
     run("openssl", "req", "-new", "-x509", "-key", str(key), "-subj", "/CN=smoke", "-days", "1",
         "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=clientAuth", "-out", str(cert))
-    def curl(*extra):
-        return subprocess.run(["curl", "--silent", "--show-error", "--max-time", "10", *resolves, *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=12)
-    resolves = ["--resolve", f"{host}:443:{address}"] if address != host else []
-    for identity in ([], ["-cert", str(cert), "-key", str(key)]):
-        result = subprocess.run(["openssl", "s_client", "-ign_eof", "-connect", address + ":443", "-servername", host, *identity],
-                                input=(f"GET /version HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").encode(),
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=12)
-        output = result.stdout + result.stderr
-        alert = b"bad certificate" if identity else b"certificate required"
-        assert b"HTTP/1." not in output and alert in output.lower(), output
-    assert curl("https://" + host + "/version").returncode != 0
-    assert curl("--cert", str(cert), "--key", str(key), "https://" + host + "/version").returncode != 0
-    assert curl("--http3-only", "https://" + host + "/version").returncode != 0
-    print("PASS no certificate and unpaired certificate refused, HTTP/3 without certificate refused", flush=True)
+    identity = (cert, key)
+    probe.site(enroll, None, 404, root)
+    for unpaired, alert, label in ((None, 116, 'absent'), (identity, 42, 'unpaired')):
+        probe.device_refusal(host, unpaired, alert, label)
     errors = root / "pair-errors"
+    fingerprint = hashlib.sha256(run('openssl', 'x509', '-in', str(cert), '-outform', 'DER')).hexdigest()
     with errors.open("wb") as stream:
-        process = subprocess.Popen([*ssh, address, "sudo ko-pair"], stdout=subprocess.PIPE, stderr=stream)
-    selector = selectors.DefaultSelector()
-    selector.register(process.stdout, selectors.EVENT_READ)
-    if not selector.select(10):
-        process.terminate()
-        process.wait(timeout=5)
-        raise AssertionError("pairing did not print its payload: " + errors.read_text())
-    line = process.stdout.readline().decode()
-    assert line.startswith("kido-pair: "), (line, errors.read_text())
-    payload = json.loads(line[11:])
-    selector.close()
-    remaining = []
-    reader = threading.Thread(target=lambda: remaining.append(process.stdout.read()), daemon=True)
+        process = subprocess.Popen([*ssh, address, "sudo -n ko-pair"], stdout=subprocess.PIPE, stderr=stream)
+    token = enrolled = ws = None
+    first_line, remaining = Queue(), []
+
+    def read_pairing():
+        first_line.put(process.stdout.readline(8192))
+        remaining.append(process.stdout.read())
+
+    reader = threading.Thread(target=read_pairing, daemon=True)
     reader.start()
-    enrolled = hashlib.sha256(run('openssl', 'x509', '-in', str(cert), '-outform', 'DER')).hexdigest()
-    ws = None
     try:
-        request = run("python3", str(base / "enroll-request.py"), str(cert), str(key), "operator smoke test", input=payload["token"].encode())
-        enroll = payload["enroll"].split("/")[2]
-        if address != host:
-            resolves += ["--resolve", f"{enroll}:443:{address}"]
-        fallback = curl("-o", "/dev/null", "-w", "%{http_code}", "https://" + enroll + "/version")
-        assert fallback.returncode == 0 and fallback.stdout == b"404", fallback
-        response = subprocess.run(["curl", *resolves, "--fail-with-body", "--silent", "--show-error", "--max-time", "10", "--data-binary", "@-", payload["enroll"]], input=request, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=12)
-        assert response.returncode == 0, response.stderr.decode()
-        assert json.loads(response.stdout)["fingerprint"] == enrolled
+        try:
+            line = first_line.get(timeout=10)
+        except Empty:
+            raise ValueError('pairing did not print its payload') from None
+        if not (line.startswith(b'kido-pair: ') and line.endswith(b'\n')):
+            raise ValueError('unexpected pairing output')
+        payload = json.loads(line[11:])
+        token = payload['token']
+        if payload['enroll'] != f'https://{enroll}/v1/enroll':
+            raise ValueError('unexpected enrollment URL')
+        request = run('python3', str(base / 'enroll-request.py'), str(cert), str(key), 'operator smoke test', input=token.encode())
+        enrolled = fingerprint
+        response = probe.curl(enroll, '--fail', '--data-binary', '@-', path='/v1/enroll', request=request.decode())
+        if response.returncode or json.loads(response.stdout).get('fingerprint') != fingerprint:
+            raise ValueError('smoke enrollment failed')
         process.wait(timeout=20)
         reader.join(timeout=1)
         assert process.returncode == 0 and ("paired operator smoke test " + enrolled).encode() in b"".join(remaining)
-        result = curl("--fail", "--cert", str(cert), "--key", str(key), "https://" + host + "/version")
-        assert result.returncode == 0, result.stderr.decode()
+        probe.site(host, identity, 200, root)
+        result = probe.curl(host, '--fail', *probe.identity_args(identity, '--'))
+        if result.returncode:
+            raise ValueError('smoke version request failed')
         version = json.loads(result.stdout)
-        result = curl("--http3-only", "--cert", str(cert), "--key", str(key), "-o", "/dev/null",
-                      "-w", "%{http_code} %{http_version}", "https://" + host + "/version")
-        assert result.returncode == 0 and result.stdout == b"200 3", result
-        context = ssl.create_default_context()
+        context = ssl.create_default_context(cafile=ca)
         context.load_cert_chain(cert, key)
         ws = context.wrap_socket(socket.create_connection((address, 443), timeout=5), server_hostname=host)
         request = (f"GET /client HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nKo-Protocol: {version['protocol']}\r\nKo-Vt: {version['vt']}\r\n\r\n")
@@ -1122,12 +1136,7 @@ with tempfile.TemporaryDirectory(prefix="ko-smoke-") as temporary:
         send_frame(1, b'{"type":"hello","name":"smoke","webview":false,"focused":false,"sizing":{"type":"disabled"}}')
         opcode, answer = read_frame()
         assert opcode == 1 and json.loads(answer)["type"] == "welcome", answer
-        for protocol in ("-tls1_2", "-tls1_3"):
-            result = run("openssl", "s_client", "-connect", address + ":443", "-servername", host, "-cert", str(cert), "-key", str(key), protocol, "-reconnect", input=b"")
-            assert b"Reused," not in result and result.count(b"New,") >= 5
-        enroll = payload["enroll"].split("/")[2]
-        result = curl("-H", "Host: " + host, "-o", "/dev/null", "-w", "%{http_code}", "https://" + enroll + "/version")
-        assert result.stdout == b"421", result
+        probe.http(enroll, False, None, 421, '--header', f'Host: {host}')
         ping = os.urandom(16)
         send_frame(9, ping)
         deadline = time.monotonic() + 5
@@ -1138,13 +1147,10 @@ with tempfile.TemporaryDirectory(prefix="ko-smoke-") as temporary:
                 pong = True
                 break
         assert pong, "WebSocket did not answer the pre-revocation ping"
-        remote("sudo ko-revoke " + enrolled)
+        remote('sudo -n ko-revoke ' + enrolled)
         enrolled = None
-        assert curl("--cert", str(cert), "--key", str(key), "https://" + host + "/version").returncode != 0
-        result = curl("--http3-only", "-o", "/dev/null", "-w", "%{http_code} %{http_version}",
-                      "https://" + enroll + "/version")
-        assert result.returncode == 0 and result.stdout == b"404 3", result
-        assert curl("--http3-only", "--cert", str(cert), "--key", str(key), "https://" + host + "/version").returncode != 0
+        probe.device_refusal(host, identity, 42, 'revoked')
+        probe.http(enroll, True, None, 404)
         ws.settimeout(5)
         closed = False
         deadline = time.monotonic() + 5
@@ -1154,18 +1160,26 @@ with tempfile.TemporaryDirectory(prefix="ko-smoke-") as temporary:
                 closed = True
                 break
         assert closed, "old WebSocket did not end"
-        print("PASS pairing, version, HTTP/3 200 3, WebSocket, no TLS resumption, SNI/Host 421, revoke including HTTP/3", flush=True)
+        print('PASS pairing and live WebSocket ended after revocation', flush=True)
     finally:
         if ws:
             ws.close()
-        if enrolled:
-            remote("sudo ko-revoke " + enrolled)
-        if process.poll() is None:
-            abort = json.dumps({"token": payload["token"], "name": "smoke cleanup", "certificate": "!", "signature": "!"}).encode()
-            subprocess.run([*ssh, address,
-                '''curl --silent --max-time 5 --data-binary @- "http://127.0.0.1:$(python3 -c 'import json; print(json.load(open("/etc/ko-pair.json"))["port"])')/v1/enroll"'''], input=abort, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-            process.wait(timeout=10)
-        reader.join(timeout=1)
+        try:
+            if process.poll() is None:
+                if token:
+                    abort = json.dumps({'token': token, 'name': 'smoke cleanup', 'certificate': '!', 'signature': '!'}).encode()
+                    subprocess.run([*ssh, address,
+                        '''curl -q --noproxy '*' --silent --max-time 5 --data-binary @- "http://127.0.0.1:$(python3 -c 'import json; print(json.load(open("/etc/ko-pair.json"))["port"])')/v1/enroll"'''], input=abort, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                process.wait(timeout=10 if token else 1)
+        finally:
+            try:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=5)
+                reader.join(timeout=1)
+            finally:
+                if enrolled:
+                    remote(f"sudo -n sh -ec 'if test -e /var/lib/ko-devices/{enrolled}.pem; then ko-revoke {enrolled}; fi'")
     remote('''set -eu
 for user in me caddy; do
   sudo -u "$user" curl --fail --silent --unix-socket /var/lib/ko/socket http://localhost/version >/dev/null
@@ -2217,7 +2231,11 @@ subprocess.run(command, check=True, env=env)
 assert snapshot() == after
 print('PASS provision with skipped artifacts and no staged copies')
 strict = [*command[:2], '--tls', 'strict-staging', *command[5:]]
-subprocess.run(strict, check=True, env=env)
+imported = Path('/etc/caddy/sites.d/operator.caddy')
+imported.write_text('https://operator.ko.test { respond 204 }\n')
+result = subprocess.run(strict, check=True, env=env, capture_output=True, text=True)
+assert f'Imported site outside the managed TLS policy: {imported}' in result.stdout
+assert imported.read_text() == 'https://operator.ko.test { respond 204 }\n'
 caddyfile = Path('/etc/caddy/Caddyfile')
 staging_config = caddyfile.read_text()
 assert staging_config.count('dir https://acme-staging-v02.api.letsencrypt.org/directory') == 2
@@ -2372,6 +2390,9 @@ def extract(folder):
     (folder / 'tree-identity.py').write_text(
         'import hashlib, json, os, sys\nfrom pathlib import Path\n' +
         inspect.getsource(checkout_identity) + '\nprint(checkout_identity(Path(sys.argv[1])))\n')
+    (folder / 'tls_probe.py').write_text('import re\nfrom enum import Enum, auto\n\n' + '\n\n'.join(
+        inspect.getsource(source) for source in (CertificateRequired, check_field, check_tcp_result,
+                                                 tls_quic_selection, tls_peer_alert, TLSProbe)))
 
 
 def workspace_ssh_config(folder):
@@ -3099,21 +3120,36 @@ def test_artifacts(root):
             raise AssertionError('download accepted a digest mismatch')
     assert not (root / 'unverified').exists()
     print('PASS archive digest checked before extraction')
-    enrollment = SMOKE_SH[SMOKE_SH.index('    enrolled = '):SMOKE_SH.index('        process.wait(timeout=20)')]
+    import builtins
+    import symtable
+    embedded = SMOKE_SH.split("<<'PY'\n", 1)[1].rsplit('\nPY\n', 1)[0]
+    symbols = symtable.symtable(embedded, 'smoke.sh', 'exec')
+    defined = set(dir(builtins)) | {'__file__'} | {
+        symbol.get_name() for symbol in symbols.get_symbols() if symbol.is_imported() or symbol.is_assigned()
+    }
+    pending = [symbols]
+    while pending:
+        table = pending.pop()
+        unresolved = {symbol.get_name() for symbol in table.get_symbols()
+                      if symbol.is_referenced() and symbol.is_global() and symbol.get_name() not in defined}
+        assert not unresolved, f'Unresolved smoke symbols in {table.get_name()}: {sorted(unresolved)}'
+        pending.extend(table.get_children())
+    enrollment = SMOKE_SH[SMOKE_SH.index('        enrolled = fingerprint'):SMOKE_SH.index('        process.wait(timeout=20)')]
     enrollment += SMOKE_SH[SMOKE_SH.index('    finally:\n        if ws:'):SMOKE_SH.index("    remote('''set -eu")]
     from types import SimpleNamespace
     revoked = []
-    scope = dict(subprocess=subprocess, json=json, hashlib=hashlib, base=root, cert=root / 'cert', key=root / 'key',
-                 payload={'token': 'test', 'enroll': 'https://enroll.test/v1/enroll'}, host='test',
-                 address='test', resolves=[], run=lambda *a, **k: b'certificate DER',
-                 curl=lambda *a: subprocess.CompletedProcess([], 0, b'404'), remote=revoked.append,
-                 process=SimpleNamespace(poll=lambda: 0), reader=SimpleNamespace(join=lambda **k: None))
-    with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 1, b'', b'lost response')):
-        try:
-            exec('if True:\n' + enrollment, scope)
-        except AssertionError:
-            pass
-    assert revoked == ['sudo ko-revoke ' + hashlib.sha256(b'certificate DER').hexdigest()], 'lost enrollment response must revoke local fingerprint'
+    fingerprint = hashlib.sha256(b'certificate DER').hexdigest()
+    scope = dict(json=json, fingerprint=fingerprint, enroll='enroll.test', request=b'test request',
+                 probe=SimpleNamespace(curl=lambda *a, **k: subprocess.CompletedProcess([], 1, '', 'lost response')),
+                 remote=revoked.append, process=SimpleNamespace(poll=lambda: 0), ws=None,
+                 reader=SimpleNamespace(join=lambda **k: None))
+    try:
+        exec('if True:\n    try:\n' + enrollment, scope)
+    except ValueError as error:
+        assert str(error) == 'smoke enrollment failed'
+    else:
+        raise AssertionError('accepted lost enrollment response')
+    assert len(revoked) == 1 and f'then ko-revoke {fingerprint}; fi' in revoked[0]
     print('PASS lost enrollment response cleanup')
     assert 'Automatic-Reboot "false"' in FILES_UNATTENDED_UPGRADES, 'automatic reboot still enabled'
     assert 'Automatic-Reboot-Time' not in FILES_UNATTENDED_UPGRADES
@@ -3316,10 +3352,17 @@ def test_bootstrap(root):
         refuses(lambda: cli('deploy'))
         command.assert_not_called()
         command.side_effect = None
-        command.return_value = subprocess.CompletedProcess([], 0, b'HTTP3', b'')
-        cli('smoke')
-        smoke = command.call_args.args[0]
-        assert smoke[0] == 'bash' and smoke[2:] == [folder / 'ssh_config', 'ko.test', '192.0.2.1']
+        for answer, code in (('', 0), ('strict', 0), ('strict\ndefault\n', 0), ('default\n', 255)):
+            probe.side_effect = [effective_test_ssh(), subprocess.CompletedProcess([], code, answer, '')]
+            refuses(lambda: cli('smoke'))
+            command.assert_not_called()
+        for mode in ('default', 'strict'):
+            probe.side_effect = [effective_test_ssh(), subprocess.CompletedProcess([], 0, mode + '\n', '')]
+            cli('smoke')
+            smoke = command.call_args.args[0]
+            assert smoke[0] == 'bash' and smoke[2:] == [folder / 'ssh_config', 'ko.test', '192.0.2.1', mode]
+            assert probe.call_args.args[0][0:3] == ['ssh', '-F', str(folder / 'ssh_config')]
+        probe.side_effect = None
         command.reset_mock()
         probe.reset_mock()
         missing_id = json.loads(saved)
@@ -3715,9 +3758,8 @@ def tls_sandbox(root):
     env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': str(root), 'LC_ALL': 'C',
            'XDG_DATA_HOME': str(root / 'data'), 'XDG_CONFIG_HOME': str(root / 'config')}
     host, enroll, port = 'ko.test', 'enroll.ko.test', 18443
-    sites = {host: ('paired', 502), enroll: (None, 404)}
-    group = 'X25519MLKEM768'
-    offers = (('-tls1_2', 'X25519', 70), ('-tls1_3', 'X25519', 40))
+    sites = (host, enroll)
+    group = TLSProbe.group
     config, admin, devices = (root / name for name in ('Caddyfile', 'admin.sock', 'devices'))
     devices.mkdir()
     imported = root / 'import.caddy'
@@ -3739,10 +3781,6 @@ def tls_sandbox(root):
     print('Caddy:', invoke('caddy', 'version', required=True).stdout.split()[0], flush=True)
     build = invoke('caddy', 'build-info', required=True).stdout.splitlines()
     print('Caddy Go:', build[0].split()[1], flush=True)
-    print(invoke('openssl', 'version', required=True).stdout.strip(), flush=True)
-    curl_version = invoke('curl', '-V', required=True).stdout
-    require('HTTP3' in curl_version.split(), 'curl HTTP/3 support')
-    print(curl_version.splitlines()[0], flush=True)
     req = ('openssl', 'req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-noenc')
     invoke(*req, '-x509', '-days', '1', '-subj', '/CN=Kow Test CA', '-keyout', 'ca.key',
            '-out', 'ca.pem', '-addext', 'basicConstraints=critical,CA:TRUE', required=True)
@@ -3833,83 +3871,137 @@ def tls_sandbox(root):
                     invoke('caddy', 'stop', '--address', f'unix/{admin}', required=True)
                     require(server.wait(timeout=5) == 0, 'sandbox Caddy exit')
 
+    probe_class = runpy.run_path(root / 'tls_probe.py')['TLSProbe']
+    probe = probe_class(invoke, '127.0.0.1', port, root / 'ca.pem', '/', True)
+    probe.preflight()
+    paired = (root / 'paired.pem', root / 'paired.key')
+    unpaired = (root / 'unpaired.pem', root / 'unpaired.key')
+    for strict in (False, True):
+        with serving(strict):
+            probe.strict = strict
+            print(f'Live {"strict" if strict else "default"} (ko 502: no upstream)', flush=True)
+            probe.site(host, paired, 502, root)
+            probe.site(enroll, None, 404, root)
+            if strict:
+                probe.http(enroll, False, None, 421, '--header', f'Host: {host}')
+            else:
+                for name, identity, status in ((host, paired, 502), (enroll, None, 404)):
+                    probe.positive(name, False, identity, status, '-tls1_2', 'X25519')
+                    for offered in ('X25519', group):
+                        for quic in (False, True):
+                            probe.positive(name, quic, identity, status, '-tls1_3', offered)
+            probe.device_refusal(host, None, 116, 'absent')
+            probe.device_refusal(host, unpaired, 42, 'unpaired')
+    leaf.unlink()
+    with serving(True):
+        probe.device_refusal(host, paired, 42, 'revoked')
+        probe.http(enroll, True, None, 404)
+
+
+class TLSProbe:
+    group = 'X25519MLKEM768'
+
+    def __init__(self, invoke, address, port, ca, path, strict):
+        self.invoke, self.port, self.path, self.strict = invoke, port, path, strict
+        self.address = f'[{address}]' if ':' in address else address
+        self.ca = str(ca) if ca else None
+
+    @staticmethod
+    def require(condition, label):
+        if not condition:
+            raise ValueError(f'TLS policy: {label}: evidence missing or unexpected')
+        print(f'PASS {label}', flush=True)
+
+    def preflight(self):
+        curl = self.invoke('curl', '-q', '-V', required=True).stdout
+        if 'HTTP3' not in curl.split():
+            raise ValueError('smoke needs a curl with HTTP/3 support')
+        openssl = self.invoke('openssl', 'version', required=True).stdout.strip()
+        if self.strict:
+            help_text = self.invoke('openssl', 's_client', '-help').stderr.split()
+            groups = re.split(r'[:\s]+', self.invoke('openssl', 'list', '-tls1_3', '-tls-groups', required=True).stdout)
+            if not {'-quic', '-trace', '-groups'} <= set(help_text) or self.group not in groups:
+                raise ValueError('strict smoke needs OpenSSL with QUIC trace and X25519MLKEM768 support')
+        print(openssl, flush=True)
+        print(curl.splitlines()[0], flush=True)
+
+    @staticmethod
     def identity_args(identity, prefix):
-        return [prefix + 'cert', identity + '.pem', prefix + 'key', identity + '.key'] if identity else []
+        return [prefix + 'cert', str(identity[0]), prefix + 'key', str(identity[1])] if identity else []
 
-    def curl(name, quic, identity=None, *options):
-        return invoke('curl', '-q', '--noproxy', '*', '--resolve', f'{name}:{port}:127.0.0.1',
-                      '--cacert', 'ca.pem', '--max-time', '4', '--http3-only' if quic else '--http1.1',
-                      '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code} %{http_version} %{ssl_verify_result}\n',
-                      *identity_args(identity, '--'), *options, f'https://{name}:{port}/')
+    def curl(self, name, *options, path=None, request=''):
+        return self.invoke('curl', '-q', '--noproxy', '*', '--resolve', f'{name}:{self.port}:{self.address}',
+                           *(['--cacert', self.ca] if self.ca else []), '--max-time', '10', '--silent',
+                           '--show-error', *options, f'https://{name}:{self.port}{path or self.path}', request=request)
 
-    def tls(name, quic, identity, version, offered, *options):
-        return invoke('openssl', 's_client', '-brief', '-verify_hostname', name, '-verify_return_error',
-                      '-CAfile', 'ca.pem', '-connect', f'127.0.0.1:{port}', '-servername', name,
-                      *(['-quic', '-alpn', 'h3', '-trace'] if quic else [version, '-ign_eof']),
-                      *identity_args(identity, '-'), '-groups', offered + (':P-256' if version == '-tls1_2' else ''), *options,
-                      request='' if quic else f'GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n')
+    def http(self, name, quic, identity, status, *options):
+        version = '3' if quic else '1.1'
+        response = self.curl(name, '--http3-only' if quic else '--http1.1', '--output', '/dev/null',
+                             '--write-out', '%{http_code} %{http_version} %{ssl_verify_result}\\n',
+                             *self.identity_args(identity, '--'), *options)
+        self.require(response.returncode == 0 and response.stdout == f'{status} {version} 0\n',
+                     f'{name} verified HTTP/{version} {status}')
 
-    def positive(name, quic, version, offered, *options):
-        identity, status = sites[name]
-        result = tls(name, quic, identity, version, offered, *options)
+    def tls(self, name, quic, identity, version, offered, *options):
+        return self.invoke('openssl', 's_client', '-brief', '-verify_hostname', name, '-verify_return_error',
+                           *(['-CAfile', self.ca] if self.ca else []), '-connect', f'{self.address}:{self.port}',
+                           '-servername', name, *(['-quic', '-alpn', 'h3', '-trace'] if quic else [version, '-ign_eof']),
+                           *self.identity_args(identity, '-'),
+                           *(['-groups', offered + (':P-256' if version == '-tls1_2' else '')] if offered else []), *options,
+                           request='' if quic else f'GET {self.path} HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n')
+
+    def positive(self, name, quic, identity, status, version, group, *options):
+        result = self.tls(name, quic, identity, version, group, *options)
         protocol = {'-tls1_2': 'TLSv1.2', '-tls1_3': 'TLSv1.3'}[version]
         if quic:
             good = (result.returncode == 0 and 'Verification: OK' in result.stderr.splitlines() and
                     'Protocol version: QUICv1' in result.stderr.splitlines() and
-                    tls_quic_selection(result.stdout) == (protocol, offered, 'h3'))
+                    tls_quic_selection(result.stdout) == (protocol, group, 'h3'))
         else:
-            good = check_tcp_result(result) == (('1.1', status), protocol, offered)
-        require(good, f'{name} {"QUIC h3" if quic else "TCP"} verified {protocol} {offered}')
-        print(f'PASS {name} {"QUIC h3" if quic else "TCP"} verified {protocol} {offered}', flush=True)
+            outcome, selected_protocol, selected_group = check_tcp_result(result)
+            good = (outcome, selected_protocol) == (('1.1', status), protocol) and (not group or selected_group == group)
+            good = good and 'Reused,' not in result.stdout
+        self.require(good, f'{name} {"QUIC h3" if quic else "TCP"} verified {protocol}' + (f' {group}' if group else ''))
 
-    def device_refusal(quic, identity, alert, label):
-        result = tls(host, quic, identity, '-tls1_3', group, *(['-ign_eof'] if quic else []))
-        transport = 'QUIC' if quic else 'TCP'
-        require('Verification: OK' in result.stderr.splitlines() and tls_peer_alert(result, quic, alert),
-                f'ko {transport} {label} device peer alert {alert}')
-        print(f'PASS ko {transport} {label} device: peer alert {alert}', flush=True)
+    def site(self, name, identity, status, root):
+        self.http(name, False, identity, status)
+        self.http(name, True, identity, status)
+        if not self.strict:
+            for version in ('-tls1_2', '-tls1_3'):
+                if identity:
+                    result = self.invoke('openssl', 's_client', '-verify_hostname', name, '-verify_return_error',
+                                         *(['-CAfile', self.ca] if self.ca else []),
+                                         '-connect', f'{self.address}:{self.port}', '-servername', name,
+                                         *self.identity_args(identity, '-'), version, '-reconnect')
+                    self.require(result.returncode == 0 and 'Reused,' not in result.stdout and
+                                 result.stdout.count('New,') >= 5 and 'Verify return code: 0 (ok)' in result.stdout,
+                                 f'{name} {version} verified full handshakes without reuse')
+                self.positive(name, False, identity, status, version, None)
+            return
+        session = root / f'{name}.session'
+        session.unlink(missing_ok=True)
+        self.positive(name, False, identity, status, '-tls1_3', self.group, '-sess_out', session)
+        self.require(session.exists() == (identity is None), f'{name} TLS 1.3 ticket {"present" if identity is None else "absent"}')
+        if identity is None:
+            self.invoke('openssl', 'sess_id', '-in', session, '-noout', required=True)
+        self.positive(name, True, identity, status, '-tls1_3', self.group)
+        for quic, version, alert in ((False, '-tls1_2', 70), (False, '-tls1_3', 40), (True, '-tls1_3', 40)):
+            result = self.tls(name, quic, identity, version, 'X25519')
+            self.require(tls_peer_alert(result, quic, alert),
+                         f'{name} {"QUIC" if quic else "TCP"} {version} classical-only peer alert {hex(256 + alert) if quic else alert}')
 
-    for strict in (False, True):
-        with serving(strict):
-            print(f'Live {"candidate" if strict else "baseline"} (ko 502: no upstream)', flush=True)
-            for quic in (False, True):
-                for name, (identity, status) in sites.items():
-                    response = curl(name, quic, identity)
-                    require(response.returncode == 0 and response.stdout == f'{status} {"3" if quic else "1.1"} 0\n',
-                            f'{name} verified HTTP {status}')
-                    print(f'PASS {name} verified HTTP/{"3" if quic else "1.1"} {status}', flush=True)
-                    if strict and not quic:
-                        session = root / f'{name}.session'
-                        positive(name, quic, '-tls1_3', group, '-sess_out', session)
-                        require(session.exists() == (identity is None), f'{name} TLS 1.3 ticket control')
-                        if identity is None:
-                            invoke('openssl', 'sess_id', '-in', session, '-noout', required=True)
-                    else:
-                        positive(name, quic, '-tls1_3', group)
-                    for version, offered, alert in offers:
-                        if quic and version == '-tls1_2':
-                            continue
-                        if strict:
-                            result = tls(name, quic, identity, version, offered)
-                            require(tls_peer_alert(result, quic, alert), f'{name} {"QUIC" if quic else "TCP"} {version} {offered} peer alert {alert}')
-                            print(f'PASS {name} {"QUIC" if quic else "TCP"} {version} {offered}: peer alert {alert}', flush=True)
-                            positive(name, quic, '-tls1_3', group)
-                        else:
-                            positive(name, quic, version, offered)
-            if strict:
-                print('PASS no ko TLS 1.3 ticket, with enrollment ticket control', flush=True)
-                response = curl(enroll, False, None, '--header', f'Host: {host}')
-                require(response.returncode == 0 and response.stdout == '421 1.1 0\n', 'verified cross-SNI Host refusal')
-                print('PASS cross-SNI Host: verified HTTP/1.1 421', flush=True)
-                for identity, alert in ((None, 116), ('unpaired', 42)):
-                    for quic in (False, True):
-                        device_refusal(quic, identity, alert, identity or 'absent')
-    leaf.unlink()
-    with serving(True):
-        for quic in (False, True):
-            device_refusal(quic, sites[host][0], 42, 'revoked')
-            positive(enroll, quic, '-tls1_3', group)
-        print('PASS revoked device refused after restart; enrollment remains live', flush=True)
+    def device_refusal(self, name, identity, alert, label):
+        for quic in (False, True) if self.strict else (False,):
+            result = self.tls(name, quic, identity, '-tls1_3', self.group if self.strict else None,
+                              *(['-ign_eof'] if quic else []))
+            self.require('Verification: OK' in result.stderr.splitlines() and tls_peer_alert(result, quic, alert),
+                         f'{name} {"QUIC" if quic else "TCP"} {label} device peer alert {alert}')
+        if not self.strict:
+            result = self.curl(name, '--http3-only', '--output', '/dev/null',
+                               '--write-out', '%{http_code}', *self.identity_args(identity, '--'))
+            self.require(result.returncode in (35, 55, 56) and result.stdout == '000',
+                         f'{name} default HTTP/3 request with {label} device failed')
+
 
 
 def tls_quic_selection(trace):
@@ -3956,10 +4048,37 @@ def test_tls_parsers():
     assert tls_quic_selection(selected.replace('Received TLS Record', 'Sent TLS Record')) is None
     assert tls_quic_selection(selected.replace('          h3', '          h2')) is None
     frame = 'Received Frame: Connection close (transport)\n    Error Code: 296\n'
+    tcp_alert = 'error:0A000410:SSL routines:ssl3_read_bytes:sslv3 alert handshake failure:file:1:SSL alert number 40\n'
+    assert tls_peer_alert(subprocess.CompletedProcess([], 1, '', tcp_alert), False, 40)
+    for failure in ('Unknown option: -groups', 'Connection refused', 'hostname mismatch', 'certificate verify failed'):
+        assert not tls_peer_alert(subprocess.CompletedProcess([], 1, '', failure), False, 40)
+        assert not tls_peer_alert(subprocess.CompletedProcess([], 1, '', failure), True, 40)
+    assert not tls_peer_alert(subprocess.CompletedProcess([], 0, frame, ''), True, 40)
     assert tls_peer_alert(subprocess.CompletedProcess([], 1, frame, ''), True, 40)
     assert not tls_peer_alert(subprocess.CompletedProcess([], 1, '', 'protocol is shutdown'), True, 40)
     assert not tls_peer_alert(subprocess.CompletedProcess([], 1, frame.replace('Received', 'Sent'), ''), True, 40)
     assert not tls_peer_alert(subprocess.CompletedProcess([], 1, frame.replace('transport', 'application'), ''), True, 40)
+
+
+def smoke_policy(ssh, destination):
+    query = '''import os, stat
+fd = os.open('/var/lib/kow', os.O_DIRECTORY | os.O_NOFOLLOW)
+parent = os.fstat(fd)
+if parent.st_uid or parent.st_mode & 0o022:
+    raise SystemExit(1)
+try:
+    marker = os.stat('strict-tls', dir_fd=fd, follow_symlinks=False)
+except FileNotFoundError:
+    print('default')
+else:
+    if not stat.S_ISDIR(marker.st_mode) or marker.st_uid or marker.st_mode & 0o022:
+        raise SystemExit(1)
+    print('strict')'''
+    result = check_run([*ssh, '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '--', destination,
+                        shlex.join(['sudo', '-n', 'python3', '-c', query])])
+    if result.returncode or result.stdout not in ('default\n', 'strict\n'):
+        raise ValueError('cannot determine the installed TLS policy over pinned SSH')
+    return result.stdout[:-1]
 
 
 def main():
@@ -3986,6 +4105,7 @@ def main():
             test_bootstrap(root)
             test_saved_plans(root)
             test_transport_check(root)
+            test_tls_parsers()
             extract(root)
             (root / 'testdata').symlink_to(CHECKOUT / 'app/Packages/KidoPairing/Tests/KidoPairingTests/testdata')
             run(['bash', root / 'test.sh'])
@@ -4056,14 +4176,14 @@ def main():
         else:
             target = workspace_target(folder)
             host, destination = transport_target(target, host, destination)
-            preflight(pinned_ssh_command(folder, target), destination)
-            curl = run(['curl', '-V'], stdout=subprocess.PIPE).stdout
-            if b'HTTP3' not in curl.split():
-                raise ValueError('smoke needs curl with HTTP/3 support; use Homebrew curl (macOS curl has no HTTP/3)')
+            ssh = pinned_ssh_command(folder, target)
+            preflight(ssh, destination)
+            policy = smoke_policy(ssh, destination)
+            print(f'Installed TLS policy: {policy}', flush=True)
             with tempfile.TemporaryDirectory(prefix='kow-smoke-') as temporary:
                 root = Path(temporary)
                 extract(root)
-                run(['bash', root / 'smoke.sh', folder / 'ssh_config', host, destination])
+                run(['bash', root / 'smoke.sh', folder / 'ssh_config', host, destination, policy])
     else:
         if command == 'pair' and not (not extra or len(extra) == 2 and extra[0] == '--name'):
             parser.error('pair accepts only --name NAME')
