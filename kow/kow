@@ -777,11 +777,65 @@ esac
 base=$(cd -- "$(dirname -- "$0")" && pwd)
 exec 9>/var/lock/kow-install.lock
 flock -n 9 || { echo 'another kow install is provisioning; retry when it finishes' >&2; exit 1; }
-strict_marker=/var/lib/kow/strict-tls
-if [[ -z $tls && ( -e $strict_marker || -L $strict_marker ) ]]; then
-    echo 'This server requires an explicit --tls mode' >&2
+state=/var/lib/kow
+strict_marker=$state/strict-tls
+pending=$state/pending
+caddyfile=/etc/caddy/Caddyfile
+safe_directory() {
+    local mode
+    [[ ! -L $1 && -d $1 && $(stat -c %u -- "$1") == 0 ]] || return 1
+    mode=$(stat -c %a -- "$1") || return 1
+    (( (8#$mode & 022) == 0 ))
+}
+choose_tls() {
+    echo 'Cannot determine a safe TLS mode. Inspect the server and retry with --tls strict-staging or --tls strict-production.' >&2
     exit 1
+}
+if [[ -e $state || -L $state ]]; then
+    safe_directory "$state" || { echo "Repair the unsafe directory $state before retrying." >&2; exit 1; }
 fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+pair_port=8791
+render() {
+    python3 "$base/render.py" "$base/files" "$work" "$pair_port" "$1" "$2" "${@:3}"
+}
+if [[ -e $strict_marker || -L $strict_marker ]]; then
+    safe_directory "$strict_marker" || {
+        echo "Repair the unsafe marker $strict_marker before retrying." >&2
+        choose_tls
+    }
+    [[ ${#certificate[@]} == 0 ]] || { echo '--tls-cert cannot replace strict TLS.' >&2; exit 1; }
+    if [[ -z $tls ]]; then
+        tls=strict-production
+        render '' "$tls" "$@"
+        if [[ -e $pending || -L $pending ]]; then
+            safe_directory "$pending" || choose_tls
+        fi
+        [[ ! -e $pending/caddy && ! -L $pending/caddy && ! -L $caddyfile && -f $caddyfile ]] &&
+            cmp -s "$work/Caddyfile" "$caddyfile" || choose_tls
+    fi
+elif [[ -z $tls ]]; then
+    if [[ ${#certificate[@]} == 0 && ( -e $pending/caddy || -L $pending/caddy ) ]]; then
+        choose_tls
+    fi
+    if [[ -e $caddyfile || -L $caddyfile ]]; then
+        [[ ! -L $caddyfile && -f $caddyfile ]] || choose_tls
+        render '' '' "$@"
+        if ! cmp -s "$work/Caddyfile" "$caddyfile"; then
+            render local '' "$@"
+            if ! cmp -s "$work/Caddyfile" "$caddyfile"; then
+                [[ ${#certificate[@]} != 0 ]] || choose_tls
+                expected=$(dpkg-query -W -f='${Conffiles}' caddy 2>/dev/null |
+                    awk -v path="$caddyfile" '$1 == path && NF == 2 { print $2 }') || choose_tls
+                actual=$(md5sum < "$caddyfile") || choose_tls
+                [[ $expected == "${actual%% *}" ]] || choose_tls
+            fi
+        fi
+    fi
+    [[ ${#certificate[@]} != 0 ]] || tls=strict-production
+fi
+render "${certificate[0]:-}" "$tls" "$@"
 cmp -s "$base/files/sshd.conf" ''' + SSH_POLICY_PATH + r''' || { echo 'Bootstrap SSH policy is missing or different' >&2; exit 1; }
 sshd -t
 for product in ko koa; do
@@ -797,10 +851,10 @@ for product in ko koa; do
         cmp -s "$base/$product-source" "$base/$product-tree" || { echo "$product checkout identity mismatch" >&2; exit 1; }
     fi
 done
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-pair_port=8791
-pending=/var/lib/kow/pending
+if [[ -n $tls && ! -d $strict_marker ]]; then
+    [[ -d $state ]] || mkdir -m 0755 -- "$state"
+    mkdir -m 0700 -- "$strict_marker"
+fi
 install -d -o root -g root -m 0700 "$pending"
 for service in ko caddy nftables resolved apt; do
     if [[ -e $pending/$service ]]; then
@@ -835,7 +889,6 @@ install_changed() {
         mv -f "$temporary" "$target"
     fi
 }
-python3 "$base/render.py" "$base/files" "$work" "$pair_port" "${certificate[0]:-}" "$tls" "$@"
 export DEBIAN_FRONTEND=noninteractive
 install_changed "$base/files/caddy.asc" /usr/share/keyrings/caddy-stable-archive-keyring.asc apt
 printf 'deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.asc] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main\n' > "$work/caddy-stable.list"
@@ -934,10 +987,7 @@ if [[ ${#certificate[@]} != 0 ]]; then
 fi
 install_changed "$base/files/sysctl.conf" /etc/sysctl.d/60-ko-quic.conf caddy
 sysctl -p /etc/sysctl.d/60-ko-quic.conf
-if [[ -n $tls && ! -d $strict_marker ]]; then
-    mkdir -m 0700 -- "$strict_marker"
-fi
-install_changed "$work/Caddyfile" /etc/caddy/Caddyfile caddy
+install_changed "$work/Caddyfile" "$caddyfile" caddy
 install_changed "$base/files/caddy.conf" /etc/systemd/system/caddy.service.d/ko.conf caddy
 if [[ -f /etc/apparmor.d/caddy ]] && ! grep -q 'flags=(complain)' /etc/apparmor.d/caddy; then
     python3 - "$base/files/caddy.apparmor" > "$work/caddy.apparmor" <<'PY'
@@ -1981,7 +2031,11 @@ if [[ $name == systemctl && ${1:-} == is-active && -n ${INACTIVE_SERVICE:-} ]]; 
 fi
 case $name in
     dpkg-query)
-        if [[ $* == *Status* ]]; then printf 'install ok installed'; else printf '2.11.4'; fi ;;
+        case $2 in
+            *Status*) printf 'install ok installed' ;;
+            *Conffiles*) printf '%s\n' "${CADDY_CONFFILES:-}" ;;
+            *) printf '2.11.4' ;;
+        esac ;;
     caddy) [[ ${1:-} != version ]] || echo v2.11.4 ;;
     runuser)
         if [[ $* == *'/opt/ko/bin/ko'* ]]; then
@@ -2039,7 +2093,7 @@ for product in ('ko', 'koa'):
 
 def snapshot():
     result = {}
-    for root in ('/etc', '/opt', '/usr/local/sbin', '/usr/share/keyrings', '/home/me', '/var/lib/kow/pending'):
+    for root in ('/etc', '/opt', '/usr/local/sbin', '/usr/share/keyrings', '/home/me', '/var/lib/kow'):
         for path in Path(root).rglob('*'):
             if path.is_symlink():
                 result[str(path)] = (path.lstat().st_mtime_ns, os.readlink(path))
@@ -2247,31 +2301,115 @@ for product, directory in (('ko', 'linux'), ('koa', 'koa')):
 subprocess.run(command, check=True, env=env)
 assert snapshot() == after
 print('PASS provision with skipped artifacts and no staged copies')
-strict = [*command[:2], '--tls', 'strict-staging', *command[5:]]
-imported = Path('/etc/caddy/sites.d/operator.caddy')
-imported.write_text('https://operator.ko.test { respond 204 }\n')
-result = subprocess.run(strict, check=True, env=env, capture_output=True, text=True)
-assert f'Imported site outside the managed TLS policy: {imported}' in result.stdout
-assert imported.read_text() == 'https://operator.ko.test { respond 204 }\n'
+automatic = [*command[:2], *command[5:]]
+staging = [*command[:2], '--tls', 'strict-staging', *command[5:]]
+production = [*command[:2], '--tls', 'strict-production', *command[5:]]
+marker = Path('/var/lib/kow/strict-tls')
+pending = Path('/var/lib/kow/pending')
 caddyfile = Path('/etc/caddy/Caddyfile')
-staging_config = caddyfile.read_text()
-assert staging_config.count('dir https://acme-staging-v02.api.letsencrypt.org/directory') == 2
-assert staging_config.count('disable_http_challenge') == 2 and 'test_dir' not in staging_config
-strict_snapshot = snapshot()
-subprocess.run(strict, check=True, env=env)
-assert snapshot() == strict_snapshot
-for downgrade in (command, [*command[:2], *command[5:]]):
+local_config = caddyfile.read_bytes()
+subprocess.run(['python3', base / 'render.py', base / 'files', work, '8791', '', '', *command[5:]], check=True)
+legacy_config = (work / 'Caddyfile').read_bytes()
+
+def refuse(args=automatic, message=b'--tls strict-staging or --tls strict-production', test_env=env):
+    before = snapshot()
+    marker_before = marker.lstat() if marker.exists() or marker.is_symlink() else None
     log.write_text('')
-    blocked = subprocess.run(downgrade, env=env, capture_output=True)
-    assert blocked.returncode and b'requires an explicit --tls mode' in blocked.stderr
-    assert not log.read_text() and snapshot() == strict_snapshot
-strict[3] = 'strict-production'
-subprocess.run(strict, check=True, env=env)
+    blocked = subprocess.run(args, env=test_env, capture_output=True)
+    assert blocked.returncode and message in blocked.stderr, blocked.stderr
+    assert all(line.startswith('dpkg-query -W -f=') and 'Conffiles' in line for line in log.read_text().splitlines())
+    assert snapshot() == before
+    marker_after = marker.lstat() if marker.exists() or marker.is_symlink() else None
+    assert marker_after == marker_before
+
+def repeat(args):
+    before = snapshot()
+    log.write_text('')
+    subprocess.run(args, check=True, env=env)
+    assert snapshot() == before
+    assert not any(line.startswith(('apt-get ', 'npm ', 'systemctl start ', 'systemctl restart ',
+                                    'systemctl reload ', 'systemctl try-restart '))
+                   for line in log.read_text().splitlines())
+
+stock = b':80 { respond 404 }\n'
+conffile = f' {caddyfile} {hashlib.md5(stock).hexdigest()}'
+stock_env = {**env, 'CADDY_CONFFILES': conffile}
+caddyfile.write_bytes(stock)
+refuse(test_env=stock_env)
+caddyfile.write_bytes(stock + b'\n')
+refuse(command, test_env=stock_env)
+caddyfile.write_bytes(stock)
+subprocess.run(command, env=stock_env, check=True)
+assert caddyfile.read_bytes() == local_config and not marker.exists()
+print('PASS local certificate retry accepts only the stock Caddy package conffile')
+
+caddyfile.unlink()
+pending.rmdir()
+assert not marker.exists()
+subprocess.run(automatic, check=True, env=env)
+assert marker.is_dir() and not marker.is_symlink() and marker.stat().st_uid == 0
 production_config = caddyfile.read_text()
 assert production_config.count('dir https://acme-v02.api.letsencrypt.org/directory') == 2
 assert production_config.count('disable_http_challenge') == 2 and 'test_dir' not in production_config
 assert 'acme-staging' not in production_config
-print('PASS explicit strict TLS repeat, omission refusal, and directory switch')
+repeat(automatic)
+refuse(command, b'--tls-cert cannot replace strict TLS')
+print('PASS fresh TLS state selects strict production and repeats without changes')
+imported = Path('/etc/caddy/sites.d/operator.caddy')
+imported.write_text('https://operator.ko.test { respond 204 }\n')
+result = subprocess.run(staging, check=True, env=env, capture_output=True, text=True)
+assert f'Imported site outside the managed TLS policy: {imported}' in result.stdout
+assert imported.read_text() == 'https://operator.ko.test { respond 204 }\n'
+staging_config = caddyfile.read_text()
+assert staging_config.count('dir https://acme-staging-v02.api.letsencrypt.org/directory') == 2
+assert staging_config.count('disable_http_challenge') == 2 and 'test_dir' not in staging_config
+repeat(staging)
+refuse()
+refuse(command, b'--tls-cert cannot replace strict TLS')
+marker.rmdir()
+refuse()
+refuse(command)
+marker.mkdir(mode=0o700)
+caddyfile.unlink()
+refuse()
+caddyfile.write_bytes(legacy_config)
+refuse()
+refuse(command, b'--tls-cert cannot replace strict TLS')
+print('PASS staging and old marker-only states require an explicit choice')
+
+caddy_failure.touch()
+assert subprocess.run(production, env=retry_env).returncode == 42
+assert caddyfile.read_text() == production_config and (pending / 'caddy').exists()
+refuse()
+refuse(command, b'--tls-cert cannot replace strict TLS')
+log.write_text('')
+subprocess.run(production, check=True, env=retry_env)
+assert 'systemctl restart caddy\n' in log.read_text()
+assert not (pending / 'caddy').exists()
+repeat(production)
+repeat(automatic)
+print('PASS interrupted production requires explicit recovery, followed by no-op retries')
+
+caddyfile.write_text(production_config + '\n')
+refuse()
+caddyfile.rename(work / 'production.caddy')
+caddyfile.symlink_to(work / 'production.caddy')
+refuse()
+caddyfile.unlink()
+caddyfile.write_text(production_config)
+marker.chmod(0o777)
+refuse()
+marker.chmod(0o700)
+marker.rmdir()
+refuse()
+marker.symlink_to(pending, target_is_directory=True)
+refuse()
+marker.unlink()
+caddyfile.write_bytes(legacy_config)
+subprocess.run(automatic, check=True, env=env)
+assert caddyfile.read_text() == production_config and marker.is_dir()
+repeat(automatic)
+print('PASS ambiguous files and markers refused; unmarked legacy TLS upgrades')
 """
 
 FILES = {
@@ -3107,8 +3245,11 @@ def test_artifacts(root):
         reject((*install_args, '--tls', 'strict-staging', '--tls', 'strict-production'), 'only be used once')
         invoke.assert_not_called()
         with patch.dict(os.environ, {}, clear=True):
-            cli(*install_args, '--tls', 'strict-staging')
-            assert invoke.call_args.args[-1] == 'strict-staging'
+            cli(*install_args)
+            assert invoke.call_args.args[-1] is None
+            for mode in ('strict-staging', 'strict-production'):
+                cli(*install_args, '--tls', mode)
+                assert invoke.call_args.args[-1] == mode
 
     for product, pinned, pin in (('ko', KO_VERSION, KO_SHA256), ('koa', KOA_VERSION, KOA_SHA256)):
         flag, sha = '--' + product, '--' + product + '-sha256'
@@ -3981,7 +4122,7 @@ def tls_sandbox(root):
     for strict in (False, True):
         with serving(strict):
             probe.strict = strict
-            print(f'Live {"strict" if strict else "default"} (ko 502: no upstream)', flush=True)
+            print(f'Live {"strict" if strict else "Caddy defaults (non-strict)"} (ko 502: no upstream)', flush=True)
             probe.site(host, paired, 502, root)
             probe.site(enroll, None, 404, root)
             if strict:
@@ -4221,7 +4362,8 @@ def main():
     install_syntax = len(args) >= 2 and args[1] == 'install'
     if install_syntax:
         parser.add_argument('--checkout', default=os.environ.get('KOW_CHECKOUT'))
-        parser.add_argument('--tls', choices=('strict-staging', 'strict-production'), action='append')
+        parser.add_argument('--tls', choices=('strict-staging', 'strict-production'), action='append',
+                            help='select the ACME issuer explicitly; defaults to strict-production when safe')
         for product in ('ko', 'koa'):
             parser.add_argument(f'--{product}', metavar='VERSION', action='append')
             parser.add_argument(f'--{product}-sha256', metavar='HEX', action='append',
@@ -4282,7 +4424,7 @@ def main():
             ssh = pinned_ssh_command(folder, target)
             preflight(ssh, destination)
             policy = smoke_policy(ssh, destination)
-            print(f'Installed TLS policy: {policy}', flush=True)
+            print(f'Installed TLS policy: {"strict" if policy == "strict" else "Caddy defaults (non-strict)"}', flush=True)
             with tempfile.TemporaryDirectory(prefix='kow-smoke-') as temporary:
                 root = Path(temporary)
                 extract(root)

@@ -106,7 +106,9 @@ check cannot prove that the apply succeeded or detect a change that
 is not in the state. kow does not query DigitalOcean on each
 connection. Do not copy a pin or state between workspaces.
 
-Use a new folder and server for this version. **Before you upgrade
+The strict TLS default does not require a new workspace or server.
+For a workspace that predates the bound SSH pin or the current
+bootstrap policy, use a new folder and server. **Before you upgrade
 kow**, keep the matching version of the script for each existing
 workspace. A package upgrade replaces the command, not the workspace,
 the installed SSH policy or the server. An old SSH configuration or
@@ -161,9 +163,11 @@ in the new `terraform.tfvars`. Review the SSH sources before deployment.
    SSH policy. After the apply, it stops without contacting SSH. Note
    the droplet ID. Do not install after a failed apply. Once the
    workspace has a pin, `deploy` refuses to apply again.
-4. Run `kow NAME install`. By default, kow trusts the first server
-   that answers at the droplet address and passes the SSH checks
-   (see "First connection"). Each install stages its files as `me` in
+4. Run `kow NAME install`. This selects strict TLS and Let's Encrypt
+   production on a new server (see "Strict TLS"). By default, kow
+   trusts the first server that answers at the droplet address and
+   passes the SSH checks (see "First connection"). Each install
+   stages its files as `me` in
    its own folder `~/ko-install/run-<random>/`: ko in `linux/`, koa in
    `koa/` and the payload in `deploy/`. Then it runs `provision.sh`
    with sudo and removes the folder; a failed install leaves it for
@@ -192,18 +196,36 @@ in the new `terraform.tfvars`. Review the SSH sources before deployment.
    Check `sudo journalctl -k` for AppArmor denials. Provisioning starts
    the profile in complain mode and keeps an enforced profile enforced.
 
-## Strict TLS is optional
+## Strict TLS
 
-An ordinary `install` leaves TLS versions and groups to Caddy. To
-require TLS 1.3 and `X25519MLKEM768` for both managed sites, use
-`kow NAME install --tls strict-production`. Use `--tls strict-staging`
-only for tests. The staging certificates do not have public trust.
-Use the selected option on **every** subsequent install, including
-updates of ko or koa. Provisioning creates a marker before it writes
-the strict configuration. It refuses to proceed without an explicit
-mode once the marker exists, even after an interrupted install. A
-change of issuer needs an explicit option. Do not remove the marker
-to retry. Check the active chain after a change.
+`kow NAME install` requires TLS 1.3 and `X25519MLKEM768` for both
+managed sites. On a new deployment, it selects Let's Encrypt
+production. An install on an older server with Caddy's defaults
+also selects strict production. For an ordinary production update,
+run `kow NAME install` again.
+
+Use `--tls strict-staging` only for tests. The staging certificates
+do not have public trust. Repeat the option on each staging install.
+To switch from staging to production, run
+`kow NAME install --tls strict-production`. Check the active chain
+after a change.
+
+Provisioning creates a strict marker before it changes the system.
+The marker does not identify the issuer. On a marked server, an
+install without `--tls` proceeds only if the installed Caddyfile
+matches the production configuration exactly and no Caddy work is
+pending. This check includes markers from earlier versions of kow.
+On an unmarked server, kow accepts a missing Caddyfile or an exact
+match for one of its non-strict configurations.
+
+If kow cannot confirm the policy, for example on staging or after
+an interrupted install, it stops. Inspect the server, correct any
+unsafe file or directory permissions and repeat with
+`--tls strict-staging` or `--tls strict-production` for the intended
+issuer. Do not remove the marker to retry.
+
+**iOS and production renewal are unverified.** See "Public test results"
+for the limits of the macOS and staging tests.
 
 Strict mode can prevent enrollment or access on an unsupported
 client. It does not change `ko_client` for other servers. It does
@@ -215,7 +237,9 @@ Keep SSH access while you verify a new installation.
 
 Before it pairs a device, `smoke` reads the root-owned marker
 `/var/lib/kow/strict-tls` over pinned SSH. It prints the expected
-policy. An absent marker in a valid directory means the default.
+policy. The marker selects strict probes for both issuers. An absent
+marker in a valid directory selects the non-strict probes for an older
+installation or a local VM with `--tls-cert`.
 An SSH error, invalid marker or ambiguous answer stops the test.
 If the listener does not match the policy, investigate the install
 and the running Caddy configuration. Smoke does not select a weaker
@@ -229,12 +253,12 @@ either library. For private trust, give `SSL_CERT_FILE` or, if that
 is unset, `CURL_CA_BUNDLE` for this invocation only. The probes check
 the certificate and name. Do not install staging roots.
 
-- The default test expects TLS 1.2 and 1.3 over TCP. It checks for
+- The non-strict test expects TLS 1.2 and 1.3 over TCP. It checks for
   full handshakes on ko reconnects. A failed HTTP/3 request without a
   valid device does not identify the peer alert in this mode.
 - Strict smoke tests each name. It verifies the hybrid group on TCP
   and QUIC, and requires specific peer alerts for TLS 1.2 and for a
-  TLS 1.3 offer of X25519 alone ("Local TLS candidate"). It checks
+  TLS 1.3 offer of X25519 alone ("Local TLS comparison"). It checks
   for a TCP session ticket on enrollment and none on ko. This does
   not prove the absence of QUIC resumption. It checks the peer alerts
   for absent, unpaired and revoked devices over TCP and QUIC.
@@ -284,7 +308,7 @@ provider account. Keep the same account and zone throughout the test.
 5. At the end of the authorized window, use "Remove". Report any
    missing observations. Do not extend the test to wait for renewal.
 
-Each strict option sets one Let's Encrypt issuer and disables HTTP-01.
+Each strict policy sets one Let's Encrypt issuer and disables HTTP-01.
 [CertMagic](https://github.com/caddyserver/certmagic/blob/v0.25.6/acmeissuer.go)
 can test against staging on a production retry. It must still obtain
 the production certificate. The staging mode does not try production.
@@ -352,7 +376,6 @@ There is no forced renewal step in this procedure. [A forced Caddy
 reload](https://caddyserver.com/docs/command-line#caddy-reload) does
 not request renewal. Do not erase storage or change the clock. If
 renewal is not due during the test, report it as **not verified**.
-The default must not change before the outstanding gates pass.
 
 ### Public test results (2026-12-26)
 
@@ -398,10 +421,10 @@ After an OpenSSH, Caddy, client or OS update, the operator must check
 the effective SSH configuration, repeat the transport and smoke tests
 and verify the active certificate chains. Record the ACME account key
 type separately from the server certificate. A new traffic key exchange
-does not change either signature. Before a change to the default,
-Kido maintainers must verify enrollment and each supported client
-path on actual devices, and the deployment operator must verify public
-issuance and renewal with port 80 closed. Reassess the SSH host and
+does not change either signature. Kido maintainers still need to
+verify enrollment and each supported client path on actual devices.
+The deployment operator must verify public issuance and renewal with
+port 80 closed. Reassess the SSH host and
 operator keys, device identity, CA and account keys, package trust and
 release signing when providers and clients support new signature
 schemes or withdraw an existing one. Release maintainers must check
@@ -505,8 +528,8 @@ Read the results in three parts:
 - `ssh -G` shows the client configuration for this destination.
   `sshd -T` reads the server configuration on disk. It does not show
   which configuration the running server loaded. The managed Caddy
-  sites enable HTTP/1.1, HTTP/2 and HTTP/3. A default install leaves
-  the TLS versions and groups to Caddy. A default is not evidence of a negotiation.
+  sites enable HTTP/1.1, HTTP/2 and HTTP/3. A strict configuration
+  is not evidence of a negotiation.
 - Only a connection shows what the peers selected. The check uses
   OpenSSL for TCP and curl for HTTP/3. It presents no device identity.
   An HTTP 404 from the enrollment site is the expected answer to a
@@ -551,10 +574,10 @@ HTTP/3, curl verified the peer but reported only a QUIC shutdown
 (exit 56). The check returned 1. The shutdown did not prove that
 Caddy refused the connection for lack of a certificate.
 
-### Local TLS candidate
+### Local TLS comparison
 
-`kow --test-tls` compares the default with the strict candidate from
-"Verify a public candidate". The candidate requires TLS 1.3 and
+`kow --test-tls` compares Caddy's defaults with the strict policy
+that kow installs. The strict policy requires TLS 1.3 and
 `X25519MLKEM768` on both managed names. The test uses the same Caddyfile
 renderer as provisioning. It checks how Caddy translates both policies
 with and without local certificates. It starts only the configurations
@@ -562,8 +585,8 @@ with a local certificate, on loopback, with a temporary CA and device
 keys. The clients verify the CA chain and the server name.
 
 The sandbox uses the same TLS probes as `smoke`, with additional
-positive controls on the default listener. On Debian 13 arm64 with
-Caddy 2.11.9 (Go 1.27.3), OpenSSL 3.5.10 and curl 8.14.1, the test
+positive controls on the listener with Caddy's defaults. On Debian 13
+arm64 with Caddy 2.11.9 (Go 1.27.3), OpenSSL 3.5.10 and curl 8.14.1, the test
 gave these results on both names:
 
 - OpenSSL verified TLS 1.3 and the hybrid group over TCP and QUIC.
@@ -571,14 +594,14 @@ gave these results on both names:
   Separate curl requests forced HTTP/1.1 and HTTP/3. Enrollment
   returned 404 without a device. With a pinned device, ko returned
   502 because the test runs no ko upstream.
-- The default accepted TLS 1.2 over TCP and TLS 1.3 with only X25519
+- Caddy's defaults accepted TLS 1.2 over TCP and TLS 1.3 with only X25519
   over TCP and QUIC. The ko reconnects with TLS 1.2 and 1.3 showed
   full handshakes. The strict listener refused the restricted offers with
   `protocol_version` (70) and `handshake_failure` (40), respectively.
   The QUIC peer sent transport error `0x128` for the latter. A tool
   error, timeout or generic shutdown does not count as a refusal.
 
-With the candidate, enrollment SNI and a ko `Host` header gave 421
+With the strict policy, enrollment SNI and a ko `Host` header gave 421
 on HTTP/1.1. On TCP and QUIC, ko refused an absent or unpaired
 certificate. After removal of the pin and a Caddy restart, ko refused
 the same device and enrollment still worked. The sandbox did not hold a
@@ -948,8 +971,9 @@ unattended-upgrades that the installed policy allows the Caddy and
 NodeSource repositories only from their own hosts and never reboots. It checks that a
 second identical run writes no file, runs no apt or npm and starts or restarts no service,
 and that a run which fails after a change completes the apt work and
-the ko restart on the next run. It does not check real systemd
-effects.
+the ko restart on the next run. It checks the production default,
+issuer changes and refusal of ambiguous TLS state. It does not check
+real systemd effects.
 
 ```sh
 container run --rm --mount type=bind,source="$PWD",target=/work,readonly \
@@ -972,7 +996,11 @@ workspace folder. It needs no DNS: Caddy cannot get ACME certificates
 there, so provisioning takes the server certificate as an input:
 `provision.sh --tls-cert CERT KEY KO_HOST SSH_CIDR...` installs the
 pair as `/etc/caddy/ko-server.crt` and `.key` and gives both sites
-`tls` with it, on every run. Without the option, the sites use ACME.
+`tls` with it, on every run. This test option cannot replace a strict
+installation. If the first VM install stops after apt installs Caddy,
+repeat with `--tls-cert`. On an unmarked VM, this option also accepts
+the unmodified Caddyfile from the installed package. Without the
+option, the sites use ACME.
 Make one self-signed certificate with `ko.vm.test` and
 `enroll.ko.vm.test` in its SAN.
 
