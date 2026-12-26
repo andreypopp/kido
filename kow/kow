@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import base64
 from enum import Enum, auto
 import hashlib
 import io
@@ -17,6 +18,8 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from textwrap import indent
+from typing import NamedTuple
 
 if sys.version_info < (3, 12):
     sys.exit('kow requires Python 3.12 or later; install kow with Homebrew or run it with a newer Python')
@@ -228,12 +231,18 @@ LLMNR=no
 MulticastDNS=no
 '''
 
-FILES_SSHD_CONF = r'''PasswordAuthentication no
+SSH_KEX = 'mlkem768x25519-sha256'
+SSH_POLICY_PATH = '/etc/ssh/sshd_config.d/00-ko.conf'
+SSH_READY_PATH = '/var/lib/kow-ssh-ready'
+FILES_SSHD_CONF = f'''KexAlgorithms {SSH_KEX}
+AuthenticationMethods publickey
+PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
 PubkeyAuthentication yes
 AllowUsers me
 HostKey /etc/ssh/ssh_host_ed25519_key
+HostKeyAlgorithms ssh-ed25519
 X11Forwarding no
 '''
 
@@ -594,6 +603,8 @@ fi
 base=$(cd -- "$(dirname -- "$0")" && pwd)
 exec 9>/var/lock/kow-install.lock
 flock -n 9 || { echo 'another kow install is provisioning; retry when it finishes' >&2; exit 1; }
+cmp -s "$base/files/sshd.conf" ''' + SSH_POLICY_PATH + r''' || { echo 'Bootstrap SSH policy is missing or different' >&2; exit 1; }
+sshd -t
 for product in ko koa; do
     [[ ! -e $base/$product-skip ]] || continue
     directory=$product
@@ -612,7 +623,7 @@ trap 'rm -rf "$work"' EXIT
 pair_port=8791
 pending=/var/lib/kow/pending
 install -d -o root -g root -m 0700 "$pending"
-for service in ko caddy nftables ssh resolved apt; do
+for service in ko caddy nftables resolved apt; do
     if [[ -e $pending/$service ]]; then
         printf -v "${service}_changed" true
     else
@@ -647,8 +658,8 @@ for name in (host, enroll):
         raise SystemExit("invalid DNS name")
 networks = [ipaddress.ip_network(cidr, strict=False) for cidr in cidrs]
 values = {"@HOST@": host, "@ENROLL@": enroll, "@PAIR_PORT@": port,
-          "@SSH4@": ", ".join(str(n) for n in networks if n.version == 4),
-          "@SSH6@": ", ".join(str(n) for n in networks if n.version == 6)}
+          **{f"@SSH{version}@": ", ".join(map(str, ipaddress.collapse_addresses(
+              n for n in networks if n.version == version))) for version in (4, 6)}}
 for name in ("Caddyfile", "nftables.conf"):
     text = (Path(source) / name).read_text()
     for key, value in values.items():
@@ -783,8 +794,6 @@ apparmor_parser -r /etc/apparmor.d/caddy
 caddy validate --config /etc/caddy/Caddyfile
 install -d /etc/systemd/resolved.conf.d
 install_changed "$base/files/resolved.conf" /etc/systemd/resolved.conf.d/ko.conf resolved
-install_changed "$base/files/sshd.conf" /etc/ssh/sshd_config.d/00-ko.conf ssh
-sshd -t
 nft -c -f "$work/nftables.conf"
 install_changed "$work/nftables.conf" /etc/nftables.conf nftables 0755
 install_changed "$base/files/unattended-upgrades" /etc/apt/apt.conf.d/52ko-unattended-upgrades
@@ -799,12 +808,6 @@ for service in ko caddy nftables; do
         systemctl restart "$service"
     fi
 done
-if ! systemctl is-active --quiet ssh; then
-    systemctl start ssh
-elif "$ssh_changed"; then
-    systemctl reload ssh
-fi
-rm -f "$pending/ssh"
 if "$resolved_changed"; then
     systemctl try-restart systemd-resolved
     rm -f "$pending/resolved"
@@ -1188,7 +1191,10 @@ provider "registry.opentofu.org/digitalocean/digitalocean" {
 }
 '''
 
+SSH_READY_CHECK = f'test -r {SSH_READY_PATH}'
 TERRAFORM_CLOUD_INIT_YAML = r'''#cloud-config
+ssh_deletekeys: true
+ssh_genkeytypes: [ed25519]
 disable_root: true
 ssh_pwauth: false
 packages: [rsync]
@@ -1200,8 +1206,32 @@ users:
     sudo: ALL=(ALL) NOPASSWD:ALL
     ssh_authorized_keys:
       - ${ssh_key}
-runcmd:
-  - [passwd, -l, root]
+write_files:
+  - path: ''' + SSH_POLICY_PATH + '''
+    permissions: '0644'
+    content: |
+''' + indent(FILES_SSHD_CONF, '      ') + rf'''runcmd:
+  - |
+    set -eu
+    rm -f {SSH_READY_PATH}
+    passwd -l root
+    /usr/sbin/sshd -t
+    policy=$(/usr/sbin/sshd -T)
+    for setting in 'kexalgorithms {SSH_KEX}' 'authenticationmethods publickey' \
+      'permitrootlogin no' 'hostkey /etc/ssh/ssh_host_ed25519_key' \
+      'hostkeyalgorithms ssh-ed25519' 'pubkeyauthentication yes' \
+      'passwordauthentication no' 'kbdinteractiveauthentication no'; do
+      printf '%s\n' "$policy" | grep -Fxq "$setting"
+    done
+    test "$(printf '%s\n' "$policy" | grep -c '^hostkey ')" = 1
+    test "$(printf '%s\n' "$policy" | grep '^allowusers ')" = 'allowusers me'
+    key=$(ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key | cut -d ' ' -f 1,2)
+    fingerprint=$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key -E sha256 | cut -d ' ' -f 2)
+    test -n "$key"
+    test -n "$fingerprint"
+    systemctl reload ssh.service
+    printf 'KOW_SSH_ED25519_PUBLIC_KEY: %s\nKOW_SSH_ED25519_FINGERPRINT: %s\n' "$key" "$fingerprint" >/dev/console
+    install -m 0644 /dev/null {SSH_READY_PATH}
 '''
 
 TERRAFORM_MAIN_TF = r'''locals {
@@ -1234,6 +1264,12 @@ resource "digitalocean_droplet" "ko" {
 resource "digitalocean_firewall" "ko" {
   name        = "ko-${var.ko_label}"
   droplet_ids = [digitalocean_droplet.ko.id]
+  lifecycle {
+    precondition {
+      condition     = var.allow_ssh_anywhere || alltrue([for cidr in var.ssh_cidrs : tonumber(split("/", cidr)[1]) != 0])
+      error_message = "An SSH /0 requires allow_ssh_anywhere = true."
+    }
+  }
   inbound_rule {
     protocol         = "tcp"
     port_range       = "22"
@@ -1287,7 +1323,10 @@ resource "cloudflare_dns_record" "ipv6" {
 }
 '''
 
-TERRAFORM_OUTPUTS_TF = r'''output "ipv4" {
+TERRAFORM_OUTPUTS_TF = r'''output "droplet_id" {
+  value = tostring(digitalocean_droplet.ko.id)
+}
+output "ipv4" {
   value = digitalocean_droplet.ko.ipv4_address
 }
 output "ipv6" {
@@ -1324,12 +1363,19 @@ variable "size" {
   default = "s-1vcpu-1gb"
 }
 variable "ssh_cidrs" {
-  type    = list(string)
-  default = ["0.0.0.0/0", "::/0"]
+  type = list(string)
   validation {
-    condition     = length(var.ssh_cidrs) > 0 && alltrue([for cidr in var.ssh_cidrs : can(cidrhost(cidr, 0))])
-    error_message = "Supply at least one SSH CIDR."
+    condition     = alltrue([for cidr in var.ssh_cidrs : can(cidrhost(cidr, 0))])
+    error_message = "Each SSH source must be a valid CIDR."
   }
+  validation {
+    condition     = anytrue([for cidr in var.ssh_cidrs : can(cidrnetmask(cidr))])
+    error_message = "Supply at least one IPv4 SSH CIDR."
+  }
+}
+variable "allow_ssh_anywhere" {
+  type    = bool
+  default = false
 }
 '''
 
@@ -1771,6 +1817,9 @@ for directory in ('/home/me/.ssh', '/etc/sudoers.d', '/etc/caddy', '/etc/apparmo
                   '/etc/tmpfiles.d', '/etc/sysctl.d'):
     Path(directory).mkdir(parents=True, exist_ok=True)
 Path('/home/me/.ssh/authorized_keys').write_text('test key\n')
+ssh_policy = Path(""" + repr(SSH_POLICY_PATH) + r""")
+ssh_host_key = ssh_policy.parent.parent / 'ssh_host_ed25519_key'
+ssh_host_key.write_bytes(b'fake host key')
 for name in ('/etc/apt/sources.list.d/caddy-stable.list', '/usr/share/keyrings/caddy-stable-archive-keyring.asc'):
     Path(name).write_text('test repository\n')
 for name in ('linux/bin/ko', 'linux/bin/ko-pane', 'koa/bin/koa'):
@@ -1793,7 +1842,9 @@ def snapshot():
                 result[str(path)] = (path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest())
     return result
 
-command = ['bash', str(base / 'provision.sh'), 'ko.test', '0.0.0.0/0', '::/0']
+command = ['bash', str(base / 'provision.sh'), 'ko.test',
+           '192.0.2.0/25', '192.0.2.32/27', '192.0.2.128/25', '198.51.100.0/24',
+           '2001:db8::/32', '2001:db8:1::/48', '2001:db9::/32']
 def record_trees():
     for product, directory in (('ko', 'linux'), ('koa', 'koa')):
         identity = subprocess.check_output(['python3', str(base / 'tree-identity.py'), str(base.parent / directory)])
@@ -1802,6 +1853,11 @@ def record_trees():
 (base.parent / 'linux/share/link').symlink_to('test')
 record_trees()
 staged = base.parent / 'linux/share/test'
+ssh_policy.write_text('KexAlgorithms curve25519-sha256\n')
+blocked = subprocess.run(command, env=env, capture_output=True)
+assert blocked.returncode and b'Bootstrap SSH policy is missing or different' in blocked.stderr
+ssh_policy.write_bytes((base / 'files/sshd.conf').read_bytes())
+ssh_files = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in (ssh_policy, ssh_host_key)}
 staged.write_text('wrong bytes\n')
 assert subprocess.run(command, env=env).returncode != 0, 'corrupt staged artifact accepted'
 staged.write_text('test share\n')
@@ -1814,6 +1870,14 @@ subprocess.run(command, check=True, env=env)
 assert not old_pi.is_symlink(), "an earlier kow's pi link stays"
 assert (old_pi.parent / 'claude').exists()
 assert 'apt-get install ' in log.read_text()
+assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in ssh_files} == ssh_files
+assert not any(line.startswith(('systemctl reload ssh', 'systemctl start ssh', 'systemctl restart ssh'))
+               for line in log.read_text().splitlines())
+print('PASS provisioning requires the bootstrap SSH policy and leaves it and the host key unchanged')
+nftables = Path('/etc/nftables.conf').read_text()
+assert 'elements = { 192.0.2.0/24, 198.51.100.0/24 }' in nftables
+assert 'elements = { 2001:db8::/31 }' in nftables
+print('PASS nftables render merges overlapping and adjacent CIDRs by address family')
 accepted = []
 for change in ('mode', 'link', 'directory', 'extra', 'empty-tree', 'missing-tree'):
     tree = base.parent / 'linux'
@@ -2064,13 +2128,8 @@ def extract(folder):
         inspect.getsource(checkout_identity) + '\nprint(checkout_identity(Path(sys.argv[1])))\n')
 
 
-def initialize(folder):
-    folder.mkdir(mode=0o700)
-    for name, content in WORKSPACE_FILES.items():
-        (folder / name).write_text(content)
-    run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'ko-deploy-' + folder.name, '-f', folder / 'id_ed25519'])
-    (folder / 'known_hosts').touch(mode=0o600)
-    (folder / 'ssh_config').write_text(f'''Host *
+def workspace_ssh_config(folder):
+    return f'''Host *
     User me
     IdentityFile "{folder}/id_ed25519"
     IdentitiesOnly yes
@@ -2082,35 +2141,88 @@ def initialize(folder):
     GlobalKnownHostsFile /dev/null
     HostKeyAlias {folder.name}
     HostKeyAlgorithms ssh-ed25519
+    KexAlgorithms {SSH_KEX}
     StrictHostKeyChecking yes
     CheckHostIP no
     UpdateHostKeys no
     VerifyHostKeyDNS no
-''')
+    PreferredAuthentications publickey
+    ConnectTimeout 5
+    ControlMaster no
+'''
+
+
+def initialize(folder):
+    folder.mkdir(mode=0o700)
+    for name, content in WORKSPACE_FILES.items():
+        (folder / name).write_text(content)
+    run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'ko-deploy-' + folder.name, '-f', folder / 'id_ed25519'])
+    (folder / 'ssh_config').write_text(workspace_ssh_config(folder))
     (folder / 'terraform.tfvars').write_text('''zone_id   = "YOUR_ZONE_ID"
 zone_name = "example.net"
 ko_label  = "ko"
 region    = "fra1"
 size      = "s-1vcpu-1gb"
+# Set ssh_cidrs to the required source ranges before deploy.
 ''')
     print(f'Created {folder}')
 
 
-def address(folder):
+def checked_ip(value):
+    if not isinstance(value, str) or '%' in value:
+        raise ValueError('Expected an IP address without a scope ID')
+    return str(ipaddress.ip_address(value))
+
+
+class Deployment(NamedTuple):
+    host: str
+    cidrs: list[str]
+
+
+class WorkspaceTarget(NamedTuple):
+    address: str
+    binding: str
+    deployment: Deployment | None
+
+
+def workspace_target(folder):
     state, file = folder / 'terraform.tfstate', folder / 'address'
-    if state.exists() and file.exists():
-        raise ValueError(f'{folder} has both terraform.tfstate and address')
-    if state.exists():
-        return json.loads(state.read_text())['outputs']['ipv4']['value']
-    if file.exists():
-        return file.read_text().strip()
+    if os.path.lexists(state):
+        if os.path.lexists(file):
+            raise ValueError(f'{folder} has both terraform.tfstate and address')
+        snapshot = json.loads(state.read_text())
+        outputs = snapshot['outputs']
+        droplet = outputs['droplet_id']['value']
+        if not isinstance(droplet, str) or not re.fullmatch(r'[0-9]+', droplet):
+            raise ValueError('Expected a decimal droplet_id string in local state')
+        destination = str(ipaddress.IPv4Address(checked_ip(outputs['ipv4']['value'])))
+        resources = [resource for resource in snapshot['resources']
+                     if 'module' not in resource and resource['mode'] == 'managed'
+                     and resource['type'] == 'digitalocean_droplet' and resource['name'] == 'ko']
+        if len(resources) != 1 or len(resources[0]['instances']) != 1:
+            raise ValueError('Expected one current root digitalocean_droplet.ko instance in local state')
+        instance = resources[0]['instances'][0]
+        if any(field in instance for field in ('deposed', 'status', 'index_key')):
+            raise ValueError('Expected an untainted, non-deposed digitalocean_droplet.ko instance')
+        attributes = instance['attributes']
+        if attributes['id'] != droplet or attributes['ipv4_address'] != destination:
+            raise ValueError('Droplet ID or IPv4 output does not match the current resource in local state')
+        deployment = Deployment(outputs['ko_host']['value'], outputs['ssh_cidrs']['value'])
+        return WorkspaceTarget(destination, 'droplet:' + droplet, deployment)
+    if os.path.lexists(file):
+        destination = checked_ip(file.read_text().strip())
+        return WorkspaceTarget(destination, 'vm:' + destination, None)
     raise ValueError(f'{folder} has no terraform.tfstate or address')
 
 
-def transport_target(folder, host, destination):
-    if host is None:
-        host = json.loads((folder / 'terraform.tfstate').read_text())['outputs']['ko_host']['value']
-    return host, address(folder) if destination is None else destination
+def transport_target(target, host, destination):
+    if host is None and target.deployment is not None:
+        host = target.deployment.host
+    if (not isinstance(host, str) or len(host) > 246 or '.' not in host
+            or re.search(r'\.(?:[0-9]+|0x[0-9a-f]*)$', host, re.IGNORECASE | re.ASCII)
+            or not all(re.fullmatch(DNS_LABEL, label, re.ASCII | re.IGNORECASE) for label in host.split('.'))):
+        raise ValueError('Expected a DNS host name; use --host for a VM')
+    return host, checked_ip(destination) if destination is not None else target.address
 
 
 CHECK_REMOTE = '''policy=$(sudo -n /usr/sbin/sshd -T) &&
@@ -2193,21 +2305,16 @@ def check_h3_result(result):
 
 def check(folder, host, destination):
     try:
-        host, destination = transport_target(folder, host, destination)
-        ip = ipaddress.ip_address(destination) if isinstance(destination, str) else None
-        if (ip is None or '%' in destination or not isinstance(host, str) or len(host) > 246
-                or '.' not in host or re.search(r'\.(?:[0-9]+|0x[0-9a-f]*)$', host, re.IGNORECASE | re.ASCII)
-                or not all(re.fullmatch(DNS_LABEL, label, re.ASCII | re.IGNORECASE) for label in host.split('.'))):
-            raise ValueError
+        target = workspace_target(folder)
+        host, destination = transport_target(target, host, destination)
+        ip = ipaddress.ip_address(destination)
         pin = folder / 'known_hosts'
-        if any(c in str(pin) for c in '\n\r"\\$') or not pin.is_file() or pin.stat().st_size == 0:
-            print('SSH: unavailable (a prior workspace host pin is required)')
-            return False
+        ssh = pinned_ssh_command(folder, target)
     except (KeyError, OSError, TypeError, ValueError, RecursionError):
         print('Transport target or workspace state: unavailable (invalid or missing)')
         return False
 
-    ssh = ['ssh', '-F', str(folder / 'ssh_config'), '-T', '-S', 'none']
+    ssh += ['-T', '-S', 'none']
     for setting in ('StrictHostKeyChecking=yes', 'BatchMode=yes', 'UpdateHostKeys=no', 'ConnectTimeout=5',
                     'ControlMaster=no', 'ControlPersist=no', 'ClearAllForwardings=yes', 'ForwardAgent=no',
                     'PermitLocalCommand=no', 'ProxyCommand=none', 'ProxyJump=none', 'KnownHostsCommand=none',
@@ -2231,9 +2338,13 @@ def check(folder, host, destination):
     algorithms = supported.stdout.splitlines()
     report('Local SSH supported key exchanges', ','.join(algorithms) if not supported.returncode and algorithms
            and all(re.fullmatch(SSH_ALGORITHM, item) for item in algorithms) else None)
-    effective = check_run([*ssh, '-G', '--', str(ip)])
-    report('Local SSH effective key exchanges', check_field(effective.stdout, rf'^kexalgorithms ({SSH_LIST})$')
-           if not effective.returncode else None)
+    try:
+        kex = preflight(ssh, destination)
+    except ValueError as error:
+        report('Local SSH effective key exchanges', None)
+        print(error)
+        return False
+    report('Local SSH effective key exchanges', kex)
     session = check_ssh_session(check_run([*ssh, '-v', '--', str(ip), CHECK_REMOTE]))
     if not session:
         report('Verified SSH session and remote inventory', None)
@@ -2295,11 +2406,84 @@ def check(folder, host, destination):
     return ok
 
 
-def ssh_command(folder):
-    args = ['ssh', '-F', str(folder / 'ssh_config')]
-    if (folder / 'known_hosts').stat().st_size == 0:
-        args += ['-o', 'StrictHostKeyChecking=accept-new']
-    return args
+def ssh_config_command(folder):
+    config = folder / 'ssh_config'
+    if config.read_text() != workspace_ssh_config(folder):
+        raise ValueError('Expected the generated hybrid SSH config; use a fresh workspace')
+    return ['ssh', '-F', str(config)]
+
+
+def preflight(ssh, destination):
+    effective = check_run([*ssh, '-G', '--', destination])
+    kex = check_field(effective.stdout, rf'^kexalgorithms ({SSH_LIST})$') if not effective.returncode else None
+    if kex != SSH_KEX:
+        raise ValueError(f'Local OpenSSH must support and require {SSH_KEX}')
+    return kex
+
+
+def validate_key(key_type, encoded):
+    prefix = b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20'
+    if key_type == 'ssh-ed25519' and len(encoded) == 68:
+        try:
+            blob = base64.b64decode(encoded, validate=True)
+            if blob.startswith(prefix) and len(blob) == len(prefix) + 32 and base64.b64encode(blob).decode() == encoded:
+                return
+        except ValueError:
+            pass
+    raise ValueError('Expected a complete Ed25519 public key: ssh-ed25519 BASE64')
+
+
+def validate_pin(folder, binding):
+    pin = folder / 'known_hosts'
+    if not pin.is_file() or pin.is_symlink():
+        raise ValueError('A prior workspace host pin is required')
+    fields = pin.read_text().split(' ')
+    if len(fields) != 4 or fields[0] != folder.name or fields[3] != f'kow={binding}\n':
+        raise ValueError('Workspace host pin does not match local state; use a fresh workspace')
+    validate_key(fields[1], fields[2])
+
+
+def pin_host(folder, key_type, key):
+    pin = folder / 'known_hosts'
+    if os.path.lexists(pin):
+        raise ValueError('Workspace already has a host pin file; use a fresh workspace')
+    validate_key(key_type, key)
+    target = workspace_target(folder)
+    destination, binding = target.address, target.binding
+    ssh = ssh_config_command(folder)
+    preflight(ssh, destination)
+    with tempfile.NamedTemporaryFile(mode='w', dir=folder, prefix='.kow-pin-') as candidate:
+        candidate.write(f'{folder.name} {key_type} {key} kow={binding}\n')
+        candidate.flush()
+        run([*ssh, '-T', '-o', 'BatchMode=yes', '-o', f'UserKnownHostsFile="{candidate.name}"',
+             '--', destination, SSH_READY_CHECK], timeout=15)
+        current = workspace_target(folder)
+        if (current.address, current.binding) != (destination, binding):
+            raise ValueError('Workspace target changed during pin verification')
+        os.link(candidate.name, pin)
+    print(f'Pinned {folder.name} ({binding})')
+
+
+def deploy(folder):
+    if os.path.lexists(folder / 'known_hosts') or os.path.lexists(folder / 'address'):
+        raise ValueError('Deploy needs a workspace without a host pin or VM address')
+    preflight(ssh_config_command(folder), '127.0.0.1')
+    for name in ('main.tf', 'outputs.tf', 'variables.tf', 'cloud-init.yaml'):
+        if (folder / name).read_text() != WORKSPACE_FILES[name]:
+            raise ValueError('Expected the generated deployment templates; use a fresh workspace')
+    tofu_env = {**os.environ, 'TF_WORKSPACE': 'default'}
+    run(['tofu', 'init'], cwd=folder, env=tofu_env)
+    run(['tofu', 'apply'], cwd=folder, env=tofu_env)
+    target = workspace_target(folder)
+    print(f'Deployed DigitalOcean {target.binding} at {target.address}; no SSH or install ran.')
+    print('Use the independent virtual console for this droplet, not the SSH-based Droplet Console.')
+    print('Read KOW_SSH_ED25519_PUBLIC_KEY and verify its SHA256 fingerprint independently.')
+    print(f'Then run kow {shlex.quote(str(folder))} pin ssh-ed25519 BASE64, followed by install.')
+
+
+def pinned_ssh_command(folder, target):
+    validate_pin(folder, target.binding)
+    return ssh_config_command(folder)
 
 
 def installed_matches(identity, answer):
@@ -2337,11 +2521,14 @@ fi'''
 
 
 def install(folder, checkout, ko_version, koa_version):
-    outputs = json.loads((folder / 'terraform.tfstate').read_text())['outputs']
-    host = address(folder)
-    ssh = ssh_command(folder)
+    target = workspace_target(folder)
+    host = target.address
+    if target.deployment is None:
+        raise ValueError('Install requires a droplet in local state')
+    ssh = pinned_ssh_command(folder, target)
+    preflight(ssh, host)
     staging = 'ko-install/run-' + os.urandom(16).hex()
-    run([*ssh, host, f'cloud-init status --wait >/dev/null && mkdir -p ~/{staging}/linux ~/{staging}/koa ~/{staging}/deploy'])
+    run([*ssh, host, f'{SSH_READY_CHECK} && cloud-init status --wait >/dev/null && mkdir -p ~/{staging}/linux ~/{staging}/koa ~/{staging}/deploy'])
     with tempfile.TemporaryDirectory(prefix='kow-') as temporary:
         payload = Path(temporary)
         extract(payload)
@@ -2357,7 +2544,7 @@ def install(folder, checkout, ko_version, koa_version):
             archives = [archive_source('ko', ko_version), archive_source('koa', koa_version)]
             identities = [f'release:{version}:sha256:{digest}' for version, digest, _ in archives]
         answers = installed_sources(ssh, host)
-        for index, (product, source, target) in enumerate([('ko', linux, 'linux'), ('koa', koa, 'koa')]):
+        for index, (product, source, subdir) in enumerate([('ko', linux, 'linux'), ('koa', koa, 'koa')]):
             (payload / (product + '-source')).write_text(identities[index] + '\n')
             if installed_matches(identities[index], answers[index]):
                 (payload / (product + '-skip')).touch()
@@ -2368,10 +2555,10 @@ def install(folder, checkout, ko_version, koa_version):
             if not checkout:
                 download(product, archives[index], source)
             (payload / (product + '-tree')).write_text(checkout_identity(source) + '\n')
-            run(['rsync', '-azc', '--delete', '-e', shlex.join(ssh), str(source) + '/', f'{host}:{staging}/{target}/'])
+            run(['rsync', '-azc', '--delete', '-e', shlex.join(ssh), str(source) + '/', f'{host}:{staging}/{subdir}/'])
             shutil.rmtree(source)
         run(['rsync', '-rlzc', '--perms', '--delete', '-e', shlex.join(ssh), str(payload) + '/', f'{host}:{staging}/deploy/'])
-    arguments = [outputs['ko_host']['value'], *outputs['ssh_cidrs']['value']]
+    arguments = [target.deployment.host, *target.deployment.cidrs]
     run([*ssh, '-t', host, f'sudo /home/me/{staging}/deploy/provision.sh ' + shlex.join(arguments)])
     run([*ssh, host, REBOOT_NOTICE_SH])
     run([*ssh, host, 'rm -rf -- ' + shlex.quote(staging)])
@@ -2442,19 +2629,20 @@ def test_artifacts(root):
     file.chmod(0o755)
     assert checkout_identity(source) != second
     folder = root / 'workspace'
-    folder.mkdir()
-    (folder / 'terraform.tfstate').write_text(json.dumps({'outputs': {
-        'ipv4': {'value': 'test-host'}, 'ko_host': {'value': 'ko.test'},
-        'ssh_cidrs': {'value': ['0.0.0.0/0']}}}))
-    (folder / 'known_hosts').write_text('test host key')
+    test_workspace(folder)
+    (folder / 'known_hosts').write_text(f'{folder.name} ssh-ed25519 {TEST_HOST_KEY} kow=droplet:123\n')
     identities = [f'release:{version}:sha256:{digest}\n' for version, digest, _ in
                   (archive_source('ko', None), archive_source('koa', None))]
+    def assert_rsync_transport(args):
+        assert args[args.index('-e') + 1] == shlex.join(['ssh', '-F', str(folder / 'ssh_config')])
+
     for answers, expected in ((identities, []), (['other\n', identities[1]], ['ko']), (['', ''], ['ko', 'koa'])):
         transfers = []
         downloads = []
 
         def remote_run(args, **kwargs):
             if args[0] == 'rsync':
+                assert_rsync_transport(args)
                 transfers.append(args[-1])
             return subprocess.CompletedProcess(args, 0, ''.join(answers).encode())
 
@@ -2463,7 +2651,8 @@ def test_artifacts(root):
             destination.mkdir()
             (destination / 'binary').write_bytes(b'bytes')
 
-        with patch(__name__ + '.run', side_effect=remote_run), patch(__name__ + '.download', side_effect=fake_download):
+        with patch(__name__ + '.run', side_effect=remote_run), patch(__name__ + '.download', side_effect=fake_download), \
+                patch(__name__ + '.check_run', return_value=effective_test_ssh()):
             install(folder, None, None, None)
         assert downloads == expected, downloads
         assert len(transfers) == len(expected) + 1, transfers
@@ -2480,26 +2669,161 @@ def test_artifacts(root):
     def mutate_checkout(args, **kwargs):
         if args[0] == 'ssh' and args[-1].startswith('cat /opt/ko/'):
             original.write_bytes(b'mutated!')
-        if args[0] == 'rsync' and args[-1].endswith('/linux/'):
-            assert (Path(args[-2]) / 'binary').read_bytes() == b'original', 'source mutation reached staging'
+        if args[0] == 'rsync':
+            assert_rsync_transport(args)
+            if args[-1].endswith('/linux/'):
+                assert (Path(args[-2]) / 'binary').read_bytes() == b'original', 'source mutation reached staging'
         return subprocess.CompletedProcess(args, 0, b'')
 
-    with patch(__name__ + '.run', side_effect=mutate_checkout):
+    with patch(__name__ + '.run', side_effect=mutate_checkout), patch(__name__ + '.check_run', return_value=effective_test_ssh()):
         install(folder, checkout, None, None)
     print('PASS private checkout snapshot excludes later source changes')
     checkout_answers = [checkout_identity(linux), checkout_identity(koa)]
 
     def skipped_checkout(args, **kwargs):
         if args[0] == 'rsync':
+            assert_rsync_transport(args)
             assert args[-1].endswith('/deploy/'), 'skipped checkout artifact transferred'
             copied = Path(args[-2])
             assert not (copied / 'linux-build').exists() and not (copied / 'koa-build').exists(), 'skipped checkout snapshots uploaded in payload'
         return subprocess.CompletedProcess(args, 0, ('\n'.join(checkout_answers) + '\n').encode())
 
-    with patch(__name__ + '.run', side_effect=skipped_checkout):
+    with patch(__name__ + '.run', side_effect=skipped_checkout), patch(__name__ + '.check_run', return_value=effective_test_ssh()):
         install(folder, checkout, None, None)
     print('PASS skipped checkout payload excludes build snapshots')
     print('PASS artifact identities, stubbed SSH answers and install transfers')
+
+
+TEST_HOST_KEY = 'AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+
+
+def test_workspace(folder):
+    folder.mkdir(exist_ok=True)
+    (folder / 'terraform.tfstate').write_text(json.dumps({
+        'outputs': {'droplet_id': {'value': '123'}, 'ipv4': {'value': '192.0.2.1'},
+                    'ko_host': {'value': 'ko.test'}, 'ssh_cidrs': {'value': ['192.0.2.2/32']}},
+        'resources': [{'mode': 'managed', 'type': 'digitalocean_droplet', 'name': 'ko',
+                       'instances': [{'attributes': {'id': '123', 'ipv4_address': '192.0.2.1'}}]}]}))
+    (folder / 'ssh_config').write_text(workspace_ssh_config(folder))
+
+
+def effective_test_ssh():
+    return subprocess.CompletedProcess([], 0, f'kexalgorithms {SSH_KEX}\n', '')
+
+
+def test_bootstrap(root):
+    from contextlib import redirect_stdout
+    from unittest.mock import patch
+
+    folder = root / 'bootstrap-test'
+    test_workspace(folder)
+    for name, contents in WORKSPACE_FILES.items():
+        (folder / name).write_text(contents)
+    pin = folder / 'known_hosts'
+
+    def refuses(action):
+        try:
+            action()
+        except (ValueError, KeyError, subprocess.CalledProcessError):
+            return
+        raise AssertionError('Expected bootstrap operation to fail')
+
+    def cli(*args):
+        with patch.object(sys, 'argv', ['kow', str(folder), *args]):
+            main()
+
+    with patch(__name__ + '.run') as command, patch(__name__ + '.check_run', return_value=effective_test_ssh()) as probe:
+        (folder / 'ssh_config').write_text('Host *\n')
+        refuses(lambda: cli('deploy'))
+        probe.assert_not_called()
+        (folder / 'ssh_config').write_text(workspace_ssh_config(folder))
+        probe.return_value = subprocess.CompletedProcess([], 255, '', 'Unsupported KEX')
+        refuses(lambda: cli('deploy'))
+        assert '-G' in probe.call_args.args[0]
+        probe.return_value = effective_test_ssh()
+        (folder / 'cloud-init.yaml').write_text('#cloud-config\n')
+        refuses(lambda: cli('deploy'))
+        (folder / 'cloud-init.yaml').write_text(TERRAFORM_CLOUD_INIT_YAML)
+        refuses(lambda: cli('install'))
+        refuses(lambda: cli('pin', 'ssh-ed25519', 'invalid'))
+        command.assert_not_called()
+        assert not pin.exists()
+        with redirect_stdout(io.StringIO()) as output:
+            cli('deploy')
+        assert [call.args[0] for call in command.call_args_list] == [['tofu', 'init'], ['tofu', 'apply']]
+        assert 'droplet:123' in output.getvalue() and 'independent virtual console' in output.getvalue()
+        assert not pin.exists()
+        command.reset_mock()
+        probe.reset_mock()
+        state = folder / 'terraform.tfstate'
+        saved = state.read_text()
+        stale = json.loads(saved)
+        stale['resources'][0]['instances'][0]['attributes']['id'] = '456'
+        state.write_text(json.dumps(stale))
+        refuses(lambda: cli('pin', 'ssh-ed25519', TEST_HOST_KEY))
+        assert not pin.exists()
+        command.assert_not_called()
+        probe.assert_not_called()
+        state.write_text(saved)
+        command.side_effect = subprocess.CalledProcessError(255, 'ssh')
+        refuses(lambda: cli('pin', 'ssh-ed25519', TEST_HOST_KEY))
+        assert not pin.exists() and not list(folder.glob('.kow-pin-*'))
+
+        def handshake(argv, **kwargs):
+            assert not pin.exists()
+            assert kwargs['timeout'] == 15 and argv[-2:] == ['192.0.2.1', SSH_READY_CHECK]
+            option, = [arg for arg in argv if arg.startswith('UserKnownHostsFile=')]
+            candidate = Path(option.split('"')[1])
+            assert candidate.stat().st_mode & 0o777 == 0o600
+            assert candidate.read_text() == f'{folder.name} ssh-ed25519 {TEST_HOST_KEY} kow=droplet:123\n'
+
+        command.side_effect = handshake
+        cli('pin', 'ssh-ed25519', TEST_HOST_KEY)
+        original = pin.read_bytes()
+        assert pin.stat().st_mode & 0o777 == 0o600
+        command.reset_mock()
+        refuses(lambda: cli('pin', 'ssh-ed25519', TEST_HOST_KEY))
+        refuses(lambda: cli('deploy'))
+        command.assert_not_called()
+        command.side_effect = None
+        command.return_value = subprocess.CompletedProcess([], 0, b'HTTP3', b'')
+        cli('smoke')
+        smoke = command.call_args.args[0]
+        assert smoke[0] == 'bash' and smoke[2:] == [folder / 'ssh_config', 'ko.test', '192.0.2.1']
+        command.reset_mock()
+        probe.reset_mock()
+        missing_id = json.loads(saved)
+        del missing_id['outputs']['droplet_id']
+        missing_resource = json.loads(saved)
+        missing_resource['resources'][0]['module'] = 'module.other'
+        tainted = json.loads(saved)
+        tainted['resources'][0]['instances'][0]['status'] = 'tainted'
+        deposed = json.loads(saved)
+        deposed['resources'][0]['instances'][0]['deposed'] = 'dropped'
+        ambiguous = json.loads(saved)
+        ambiguous['resources'][0]['instances'] *= 2
+        stale_ip = json.loads(saved)
+        stale_ip['resources'][0]['instances'][0]['attributes']['ipv4_address'] = '192.0.2.99'
+        states = [json.dumps(value) for value in (missing_id, missing_resource, tainted, deposed, ambiguous, stale, stale_ip)]
+        for snapshot in (*states, saved.replace('"123"', '"456"'), saved.replace('192.0.2.1', '-bad-address')):
+            state.write_text(snapshot)
+            for args in (('install',), ('ssh', 'true'), ('pair',), ('unpair', 'fingerprint'), ('list-devices',), ('smoke',)):
+                refuses(lambda: cli(*args))
+            assert not check(folder, None, None)
+        state.write_text(saved)
+        address_file = folder / 'address'
+        address_file.write_text('192.0.2.1\n')
+        refuses(lambda: cli('ssh', 'true'))
+        address_file.unlink()
+        assert pin.read_bytes() == original
+        command.assert_not_called()
+        probe.assert_not_called()
+        pin.unlink()
+        pin.touch()
+        refuses(lambda: cli('pin', 'ssh-ed25519', TEST_HOST_KEY))
+        assert pin.read_bytes() == b''
+        command.assert_not_called()
+    print('PASS hybrid preflight, apply-only deploy, atomic host pin and replacement gates')
 
 
 def test_transport_check(root):
@@ -2507,15 +2831,13 @@ def test_transport_check(root):
     from unittest.mock import patch
 
     folder = root / 'transport-test'
-    folder.mkdir()
+    test_workspace(folder)
     pin = folder / 'known_hosts'
-    pin.touch()
     state = folder / 'terraform.tfstate'
-    state.write_text(json.dumps({'outputs': {'ko_host': {'value': 'ko.test'}, 'ipv4': {'value': '192.0.2.1'}}}))
     secret = 'SECRET transport diagnostic'
     with patch('subprocess.run') as child, redirect_stdout(io.StringIO()) as output:
         assert not check(folder, None, None)
-        assert 'prior workspace host pin' in output.getvalue()
+        assert 'invalid or missing' in output.getvalue()
         pin.write_text('fixture')
         assert not check(folder, 'ko.test\r\n' + secret, '192.0.2.1')
         assert not check(folder, 'ko.test', '--bad ' + secret)
@@ -2526,6 +2848,7 @@ def test_transport_check(root):
         child.assert_not_called()
     state.unlink()
     (folder / 'address').write_text('192.0.2.1\n')
+    pin.write_text(f'{folder.name} ssh-ed25519 {TEST_HOST_KEY} kow=vm:192.0.2.1\n')
     fingerprint = 'SHA256:' + 'A' * 43
     ssl_ok = 'Protocol version: TLSv1.3\nVerification: OK\nServer Temp Key: X25519, 253 bits\n'
     tcp_alert = 'error:0A00045C:SSL routines:ssl3_read_bytes:tlsv13 alert certificate required:rec_layer_s3.c:1605:SSL alert number 116\n'
@@ -2557,7 +2880,7 @@ def test_transport_check(root):
             if args == ['ssh', '-V']:
                 stderr = 'OpenSSH_10.0p2 Debian-1, ' + secret
             elif args == ['ssh', '-Q', 'kex']:
-                stdout = 'mlkem768x25519-sha256\ncurve25519-sha256\n'
+                stdout = SSH_KEX + '\ncurve25519-sha256\n'
             elif args[0] == 'ssh':
                 assert args[1:4] == ['-F', str(folder / 'ssh_config'), '-T']
                 assert all(setting in args for setting in ('StrictHostKeyChecking=yes', 'BatchMode=yes',
@@ -2565,12 +2888,12 @@ def test_transport_check(root):
                            f'UserKnownHostsFile="{pin}"'))
                 assert 'StrictHostKeyChecking=accept-new' not in args and '192.0.2.1' in args
                 if '-G' in args:
-                    stdout = 'kexalgorithms curve25519-sha256,mlkem768x25519-sha256\n' + secret
+                    stdout = effective_test_ssh().stdout + secret
                 else:
                     assert args[-1] == CHECK_REMOTE and '-v' in args
-                    stdout = ('kexalgorithms curve25519-sha256\nhostkeyalgorithms ssh-ed25519\n'
+                    stdout = (f'kexalgorithms {SSH_KEX}\nhostkeyalgorithms ssh-ed25519\n'
                               'pubkeyacceptedalgorithms ssh-ed25519\nOpenSSH_10.0p2 Debian-1\nv2.11.4 h1:' + secret)
-                    stderr = (f'debug1: kex: algorithm: curve25519-sha256\n'
+                    stderr = (f'debug1: kex: algorithm: {SSH_KEX}\n'
                               f'debug1: kex: host key algorithm: ssh-ed25519\n'
                               f'debug1: Server host key: ssh-ed25519 {fingerprint}\n')
                     if ssh_verified:
@@ -2614,14 +2937,15 @@ def test_transport_check(root):
                 patch('subprocess.run', side_effect=child_run) as child, redirect_stdout(io.StringIO()) as output:
             assert check(folder, 'ko.test', None) == (h3 and explicit_alert and ssh_verified)
         assert child.call_count == (10 if h3 else 8)
+        assert sum('-G' in call.args[0] for call in child.call_args_list) == 1
         report = output.getvalue()
         assert secret not in report
         if ssh_verified:
-            assert 'SSH negotiated key exchange: curve25519-sha256\n' in report
+            assert f'SSH negotiated key exchange: {SSH_KEX}\n' in report
         else:
             assert 'Verified SSH session and remote inventory: unavailable\n' in report
             assert 'SSH negotiated' not in report and fingerprint not in report
-        assert 'Local SSH supported key exchanges: mlkem768x25519-sha256,curve25519-sha256\n' in report
+        assert f'Local SSH supported key exchanges: {SSH_KEX},curve25519-sha256\n' in report
         assert 'Enrollment TCP selected group: X25519\n' in report
         assert 'ko TCP result: certificate required alert (no application success)\n' in report
         if h3:
@@ -2632,6 +2956,11 @@ def test_transport_check(root):
                 assert 'ko HTTP/3 result: unavailable\n' in report
         else:
             assert 'curl HTTP/3 support: unavailable\n' in report
+    with patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, 'kexalgorithms curve25519-sha256\n', secret)) as child, \
+            redirect_stdout(io.StringIO()) as output:
+        assert not check(folder, 'ko.test', '192.0.2.1')
+        assert child.call_count == 3 and '-G' in child.call_args.args[0]
+    assert secret not in output.getvalue()
     with patch('subprocess.run', side_effect=subprocess.TimeoutExpired(secret, 12, stderr=secret)), \
             redirect_stdout(io.StringIO()) as output:
         assert not check(folder, 'ko.test', '192.0.2.1')
@@ -2657,76 +2986,82 @@ def main():
         with tempfile.TemporaryDirectory(prefix='kow-test-') as temporary:
             root = Path(temporary)
             test_artifacts(root)
+            test_bootstrap(root)
             test_transport_check(root)
             extract(root)
             (root / 'testdata').symlink_to(CHECKOUT / 'app/Packages/KidoPairing/Tests/KidoPairingTests/testdata')
             run(['bash', root / 'test.sh'])
         return
-    commands = ('init', 'ssh', 'deploy', 'install', 'pair', 'unpair', 'list-devices', 'smoke', 'check')
+    commands = ('init', 'ssh', 'deploy', 'pin', 'install', 'pair', 'unpair', 'list-devices', 'smoke', 'check')
     parser = argparse.ArgumentParser(prog='kow', usage='kow NAME {' + ','.join(commands) + '} ...')
     parser.add_argument('name')
     parser.add_argument('command', choices=commands)
-    if len(args) >= 2 and args[1] in ('install', 'deploy'):
+    if len(args) >= 2 and args[1] == 'install':
         parser.add_argument('--checkout', default=os.environ.get('KOW_CHECKOUT'))
         parser.add_argument('--ko')
         parser.add_argument('--koa')
     else:
         parser.set_defaults(checkout=None, ko=None, koa=None)
-    parser.add_argument('arguments', nargs='*' if len(args) >= 2 and args[1] in ('install', 'deploy') else argparse.REMAINDER)
+    parser.add_argument('arguments', nargs='*' if len(args) >= 2 and args[1] == 'install' else argparse.REMAINDER)
     options = parser.parse_args(args)
     if options.checkout and (options.ko or options.koa):
         parser.error('--checkout cannot be combined with --ko or --koa')
     folder = Path(options.name).absolute()
     if not re.fullmatch(DNS_LABEL, folder.name):
         parser.error('NAME must be a DNS label')
-    if any(c in str(folder) for c in '\n\r"\\'):
-        parser.error('workspace path cannot contain quotes, backslashes or newlines')
+    if re.search(r'[\x00-\x1f\x7f"\\%$]', str(folder)):
+        parser.error('workspace path cannot contain control characters, quotes, backslashes, % or $')
     command, extra = options.command, options.arguments
     if command in ('init', 'deploy', 'install', 'list-devices') and extra:
         parser.error(f'{command} takes no arguments')
     if command == 'init':
         initialize(folder)
     elif command == 'deploy':
-        tofu_env = {**os.environ, 'TF_WORKSPACE': 'default'}
-        run(['tofu', 'init'], cwd=folder, env=tofu_env)
-        run(['tofu', 'apply'], cwd=folder, env=tofu_env)
-        install(folder, options.checkout, options.ko, options.koa)
+        deploy(folder)
+    elif command == 'pin':
+        if len(extra) != 2:
+            parser.error('pin needs an independently verified ssh-ed25519 BASE64 public key')
+        pin_host(folder, *extra)
     elif command == 'install':
         install(folder, options.checkout, options.ko, options.koa)
     elif command in ('check', 'smoke'):
-        if command == 'smoke':
-            curl = run(['curl', '-V'], stdout=subprocess.PIPE).stdout
-            if b'HTTP3' not in curl.split():
-                raise ValueError('smoke needs curl with HTTP/3 support; use Homebrew curl (macOS curl has no HTTP/3)')
         host = None
         if len(extra) >= 2 and extra[0] == '--host':
             host, extra = extra[1], extra[2:]
-        if len(extra) > 1 or (command == 'check' and extra and extra[0].startswith('-')):
+        if len(extra) > 1 or (extra and extra[0].startswith('-')):
             parser.error(f'{command} accepts [--host HOST] [ADDRESS]')
         destination = extra[0] if extra else None
         if command == 'check':
             if not check(folder, host, destination):
                 sys.exit(1)
         else:
-            host, destination = transport_target(folder, host, destination)
+            target = workspace_target(folder)
+            host, destination = transport_target(target, host, destination)
+            preflight(pinned_ssh_command(folder, target), destination)
+            curl = run(['curl', '-V'], stdout=subprocess.PIPE).stdout
+            if b'HTTP3' not in curl.split():
+                raise ValueError('smoke needs curl with HTTP/3 support; use Homebrew curl (macOS curl has no HTTP/3)')
             with tempfile.TemporaryDirectory(prefix='kow-smoke-') as temporary:
                 root = Path(temporary)
                 extract(root)
                 run(['bash', root / 'smoke.sh', folder / 'ssh_config', host, destination])
-    elif command == 'ssh':
-        run([*ssh_command(folder), address(folder), *extra])
     else:
-        remote = {'pair': 'ko-pair', 'unpair': 'ko-revoke', 'list-devices': 'ko-devices'}[command]
         if command == 'pair' and not (not extra or len(extra) == 2 and extra[0] == '--name'):
             parser.error('pair accepts only --name NAME')
         if command == 'unpair' and len(extra) != 1:
             parser.error('unpair needs a fingerprint')
-        run([*ssh_command(folder), *(['-t'] if command == 'pair' else []), address(folder), shlex.join(['sudo', remote, *extra])])
+        target = workspace_target(folder)
+        ssh = pinned_ssh_command(folder, target)
+        preflight(ssh, target.address)
+        if command != 'ssh':
+            remote = {'pair': 'ko-pair', 'unpair': 'ko-revoke', 'list-devices': 'ko-devices'}[command]
+            extra = [shlex.join(['sudo', remote, *extra])]
+        run([*ssh, *(['-t'] if command == 'pair' else []), '--', target.address, *extra])
 
 
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(f'kow: {error}', file=sys.stderr)
         sys.exit(1)

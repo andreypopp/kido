@@ -7,7 +7,8 @@ only) that embeds every file it needs: the OpenTofu configuration and
 the whole payload that it installs on the server. Homebrew installs it
 as `andreypopp/tap/kow` (docs/release.md, "kow").
 
-The Mac needs OpenTofu, Python 3.12, rsync and OpenSSH. Use a
+The Mac needs OpenTofu, Python 3.12, rsync and an OpenSSH client that
+supports `mlkem768x25519-sha256`. Use a
 dedicated DNS zone or label set: this setup owns the ko host,
 `enroll.<ko host>` and the wildcard `*.<ko host>`, each an A and an
 AAAA record of the droplet, not proxied. Caddy serves only the ko host
@@ -17,7 +18,8 @@ certificate and fails TLS.
 ## Commands
 
     kow NAME init                  make the workspace folder ./NAME
-    kow NAME deploy [OPTIONS]      tofu init, tofu apply, then install
+    kow NAME deploy                tofu init and tofu apply; stop for verification
+    kow NAME pin ssh-ed25519 KEY   verify and record the server's public key
     kow NAME install [OPTIONS]     copy ko, koa and the payload; provision
     kow NAME ssh [COMMAND...]      connect as me
     kow NAME pair [--name N]       sudo ko-pair, with a terminal
@@ -31,7 +33,7 @@ directory or absolute. Its last component is the deployment's name
 and must be a DNS label. The commands take the server's address from
 the folder's state (the `ipv4` output) or from its `address` file.
 
-`install` and `deploy` take the ko and koa builds from their GitHub
+`install` takes the ko and koa builds from their GitHub
 releases by default: the `ko/<version>` asset
 `ko-<version>-linux-x86_64.tar.gz` and the `koa/<version>` asset
 `koa-<version>.tar.gz`. kow pins both versions with their SHA-256, and
@@ -46,7 +48,7 @@ reads a `.env` file and never detects a checkout on its own.
 
 The hidden options are for tests and releases: `kow --extract DIR`
 writes the server payload into DIR, `kow --test` runs the pairing,
-transport and artifact tests, `kow --test-provision` runs `provision.sh` in a
+bootstrap, transport and artifact tests, `kow --test-provision` runs `provision.sh` in a
 disposable container ("Test locally"), and `kow --pin` and `kow --check-pins` rewrite or
 check the pinned releases (docs/release.md, "kow").
 
@@ -59,18 +61,16 @@ folder. In the repository, keep workspaces in `kow/`, whose
 - `id_ed25519`: the deployment's own SSH key pair, without a
   passphrase. Cloud-init gives its public half to `me`. Your own SSH
   keys and your SSH agent are never used.
-- `known_hosts`: the server's ed25519 host key, under the name NAME
-  (ssh's `HostKeyAlias`), so the server's address can change. It is
-  empty until the first connection, which accepts the key and pins
-  it; every later connection refuses another key. After you build the
-  server again, empty the file: the new server has a new key.
+- `known_hosts`: one Ed25519 host key under NAME (OpenSSH's
+  `HostKeyAlias`), with the droplet ID from the local OpenTofu state.
+  The file does not exist until `pin` succeeds. The VM rehearsal uses
+  the VM address instead of a droplet ID.
 - `ssh_config`: the one SSH configuration of every kow command and of
   the smoke test: user `me`, only this key (an absolute
   `IdentityFile` and `UserKnownHostsFile` in the folder), no agent, no
-  agent forwarding, no password prompt, strict host key check. Use it
-  with `ssh -F`. kow adds `StrictHostKeyChecking=accept-new` only
-  while `known_hosts` is empty. The transport check never accepts a
-  new key.
+  agent forwarding, no password prompt, strict host key check and
+  only the hybrid exchange. Use kow for access. `ssh -F` alone does
+  not check the droplet ID against the state.
 - `main.tf`, `variables.tf`, `outputs.tf`, `versions.tf`,
   `cloud-init.yaml` and `.terraform.lock.hcl`: the OpenTofu
   configuration. kow runs `tofu` in the folder, so the state
@@ -80,7 +80,16 @@ folder. In the repository, keep workspaces in `kow/`, whose
 - `address`, only for a host without a state, such as the local VM.
 
 Keep the folder safe: its keys give root on the server. Delete it only
-after `tofu destroy`.
+after `tofu destroy`. Trust the local folder, including its state,
+only if you control it. Before SSH, kow checks the output ID and IPv4
+address against the droplet resource in the same local state. This
+check cannot prove that the apply succeeded or detect a change that
+is not in the state. kow does not query DigitalOcean on each
+connection. Do not copy a pin or state between workspaces.
+
+Use a new folder for a new deployment. Do not run these commands to
+upgrade an old folder. Use the matching version of kow to maintain
+an existing server. A new `init` does not change that server.
 
 ## Install
 
@@ -95,13 +104,32 @@ after `tofu destroy`.
    ko_label  = "ko"
    region    = "fra1"
    size      = "s-1vcpu-1gb"
+   ssh_cidrs = ["192.0.2.42/32"]
    ```
 
    The ko host is `ko_label.zone_name`; the enrollment host is
-   `enroll.` and the ko host. `ssh_cidrs` limits SSH to source
-   networks; by default every address may connect (see "Threat
-   model").
-3. Run `kow NAME deploy`. Each install stages its files as `me` in
+   `enroll.` and the ko host. Replace the example network with your
+   actual public source address and prefix. Include the IPv4 source
+   that reaches the droplet's `ipv4` address. An IPv6-only list cannot
+   work for this connection. The cloud firewall and the installed
+   nftables rules both use this list. Check the source
+   again if your VPN or network changes. Confirm access to the
+   independent console before you deploy. There is no default list.
+   A `/0` entry also requires `allow_ssh_anywhere = true`. Avoid it:
+   it opens SSH to every source of that address family.
+3. Run `kow NAME deploy`. Check the proposed changes before you
+   approve the apply. Before it runs OpenTofu, kow checks the local
+   SSH policy. After the apply, it stops without contacting SSH. Note
+   the droplet ID. Do not pin after a failed apply. Once you pin the
+   server, `deploy` refuses to apply again.
+4. Get the server's Ed25519 public key from the independent console
+   for that ID (see below). Run `kow NAME pin ssh-ed25519 KEY` with
+   the base64 field of that key, without its comment. Do not use a
+   key from an SSH prompt or network scan. The first SSH connection
+   must authenticate the server with that key and confirm bootstrap
+   readiness. Only then does kow publish the pin. A failed attempt
+   does not authorize an install.
+5. Run `kow NAME install`. Each install stages its files as `me` in
    its own folder `~/ko-install/run-<random>/`: ko in `linux/`, koa in
    `koa/` and the payload in `deploy/`. Then it runs `provision.sh`
    with sudo and removes the folder; a failed install leaves it for
@@ -109,7 +137,7 @@ after `tofu destroy`.
    ("Repeated installs"). Wait for DNS and for
    Caddy to obtain both server certificates. Port 80 stays closed;
    ACME must use TLS-ALPN-01 on port 443.
-4. Run `kow NAME smoke`. It needs a curl with HTTP/3 (`curl -V` lists
+6. Run `kow NAME smoke`. It needs a curl with HTTP/3 (`curl -V` lists
    `HTTP3`): Homebrew's curl has it, the curl of macOS has none, and
    the test refuses to start without it. It creates and revokes a
    test device; it takes the fingerprint from its own certificate, so
@@ -121,7 +149,7 @@ after `tofu destroy`.
    that pass both firewalls. Check the Caddy journal for successful
    ACME issuance with port 80 closed. This live check is required
    before use.
-5. After the smoke test passes, run:
+7. After the smoke test passes, run:
 
    ```sh
    kow NAME ssh 'sudo aa-enforce caddy; sudo systemctl restart caddy'
@@ -130,11 +158,60 @@ after `tofu destroy`.
    Check `sudo journalctl -k` for AppArmor denials. Provisioning starts
    the profile in complain mode and keeps an enforced profile enforced.
 
+## Independent console and recovery
+
+Use the authenticated DigitalOcean control panel. Match the droplet ID
+and address with the workspace before you read a host key. The account
+SSH key identifies the operator, not the server. The Droplet Console
+uses the network and SSH. Use **Settings → Recovery console → Launch
+Console** instead. This is a VNC console. If it shows the first boot,
+look for `KOW_SSH_ED25519_PUBLIC_KEY` and
+`KOW_SSH_ED25519_FINGERPRINT`. Cloud-init prints them after it checks
+and reloads the SSH policy. To check a transcription, run
+`printf 'ssh-ed25519 %s\n' KEY | ssh-keygen -lf - -E sha256` locally
+and compare the SHA256 fingerprint with the console. Do not assume
+that the console keeps that output or that you can log in with a
+password.
+
+If you cannot read the key, use the [DigitalOcean Recovery
+ISO](https://docs.digitalocean.com/products/droplets/how-to/recovery/recovery-iso/).
+This procedure requires downtime. It still needs a test on a fresh
+DigitalOcean droplet.
+
+1. Let first boot finish. Shut down the droplet. If you have no shell,
+   **Actions → Turn off** cuts power and can cause data loss. Under
+   **Settings → Recovery mode → Edit**, select **Boot from Recovery
+   ISO**, save and turn the droplet on.
+2. Open the Recovery Console. Select **1** to mount the disk and **6**
+   for a shell. Read the installed system's public key, not the rescue
+   system's key:
+
+   ```sh
+   cat /mnt/etc/ssh/ssh_host_ed25519_key.pub
+   ssh-keygen -lf /mnt/etc/ssh/ssh_host_ed25519_key.pub -E sha256
+   ```
+
+   Do not copy the private key, connect over SSH to the recovery
+   system, or clear the cloud-init cache. Clearing it can replace the
+   host keys. If the installed key is missing, stop.
+3. Run `poweroff`. Select **Boot from Hard Drive** in Recovery mode,
+   save and turn the droplet on. Confirm the ID again before you
+   continue.
+
+If the key or ID changes, stop. Check the provider account, the
+state and the disk through the Recovery Console. Do not delete the
+pin to retry or enable another key exchange. For a replacement, use
+a fresh workspace and repeat the independent check. If your source
+address changes, use a network that is still in the list. A cloud
+firewall change alone cannot restore access through nftables. If no
+source works, use the mounted disk to inspect the SSH policy, the
+operator public key and the nftables rules. Recover data before you
+rebuild. Keep the cloud firewall restricted during recovery.
+
 ## Transport check
 
-`kow NAME check` needs an existing SSH host key in the workspace.
-Verify that key independently. The check cannot tell how the first
-connection obtained it. As for `smoke`, use `--host` to supply the ko
+`kow NAME check` needs the same verified workspace pin as `install`.
+As for `smoke`, use `--host` to supply the ko
 host without OpenTofu state and ADDRESS to direct connections to a
 specific IP address. Both TLS names must match the server certificate.
 The check does not pair a device, change a pin or scan ports. It does
@@ -147,7 +224,7 @@ an enrollment 404 over TCP and HTTP/3, and an explicit certificate
 refusal from the verified ko site over both transports. A missing tool,
 an inconclusive refusal or a failed verification gives a nonzero exit
 status. The check reports unknown groups separately. It does not
-require a particular exchange.
+require a particular TLS exchange. SSH uses the workspace policy.
 
 Read the results in three parts:
 
@@ -255,6 +332,10 @@ identity that matches a mixed build. `provision.sh` holds
 `/var/lock/kow-install.lock`; a second install that starts while one
 provisions stops with a message, and you run it again later.
 
+`provision.sh` checks the bootstrap SSH policy before it changes the
+system. A different or missing policy stops the install. Provisioning
+does not install the policy again or replace any SSH host key.
+
 `provision.sh` compares each file, symlink, account setting and
 permission before it changes it. It runs `apt-get update` and
 `apt-get install` only when a listed package is missing or an apt
@@ -279,7 +360,7 @@ upgrade. A Node.js upgrade does not stop running koa panes: they keep
 the old Node until they restart.
 
 Work that a change makes necessary (apt, or the restart of ko, Caddy,
-nftables, ssh or systemd-resolved) has a marker in
+nftables or systemd-resolved) has a marker in
 `/var/lib/kow/pending/` from the change until it succeeds, so a run
 that fails between the change and the restart leaves the work to the
 next run. A repeated install still does the SSH query, the checksum
@@ -380,16 +461,19 @@ The facts that the operator must know:
 - Revocation closes the door; it does not clean the house. Processes
   and changes that a lost device made stay. After a loss, revoke the
   device, then inspect the droplet or build it again with OpenTofu.
-- SSH is open to every source address. It accepts only the
+- Limit SSH to the operator's source networks. SSH accepts only the
   deployment's own key, only for `me`, never root and never a
   password. The private key in the workspace folder gives root: keep
-  that folder off shared disks and backups that others read. A
-  stolen key: remove it from `~me/.ssh/authorized_keys` through
+  that folder off shared disks and backups that others read. If a
+  key is stolen, remove it from `~me/.ssh/authorized_keys` through
   another session, or build the server again with a new workspace.
-  `ssh_cidrs` restores a source limit when you want one.
-- The first SSH connection trusts the host key that it receives, so
-  a man-in-the-middle on that one connection could impersonate the
-  server. Every later connection is pinned to that key.
+- The provider account and its independent console establish the
+  server identity. The first connection has the same host key and
+  key exchange requirements as later connections. Hybrid exchange
+  protects the session secret. Host and operator authentication
+  still use Ed25519. Cloud-init writes the SSH policy early in boot.
+  This does not prove that the provider image never listens before
+  cloud-init runs or before the cloud firewall attaches.
 - The default install trusts the GitHub releases of ko and koa
   through the SHA-256 that kow pins; `--ko` and `--koa` trust the
   digest that GitHub publishes for the asset.
@@ -454,8 +538,9 @@ The decisions behind these facts:
 
 `kow --test` extracts the payload into a temporary folder and runs
 its `test.sh` against KidoPairing's fixture in the checkout, after the
-transport and artifact tests. The transport tests use simulated tool
-results. They do not connect to a deployment. On a
+bootstrap, transport and artifact tests. The bootstrap and transport
+tests use simulated tool results. They do not connect to a
+deployment. On a
 Debian 13 host, as root, install `python3-cryptography`, `qrencode`,
 `openssl` and `curl`, then run `kow/kow --test`. On a Mac with
 Apple's container CLI:
@@ -509,9 +594,21 @@ make -C app vm && make build-linux LINUX_ARCHS=aarch64
 make -C koa build
 kow/kow kow/vm init
 app/vm/.build/out/Products/Release/kido-vm linux install --deployment kow/vm
-app/vm/.build/out/Products/Release/kido-vm linux up   # writes kow/vm/address
-kow/kow kow/vm ssh true                               # pins the host key; no prompt
+app/vm/.build/out/Products/Release/kido-vm linux run
 ```
+
+Use a fresh guest. Do not run `linux up`, `linux ssh` or `linux down`
+before you pin the key. Those commands can accept a first key without
+verification. In a separate shell, use only the current boot's output
+in `~/.local/state/kido-vm-linux/console.log`. The file can include
+older boots. Record its size before `linux run` and read only the new
+bytes. Find the guest's IP address in the boot output or the DHCP
+lease for its MAC address. Write that IP alone to `kow/vm/address`.
+Read the public key from the new console output. If you cannot
+identify this boot and its key, stop. Run `kow/kow kow/vm pin
+ssh-ed25519 KEY`, then `kow/kow kow/vm ssh true`. The VM helper uses
+`/usr/bin/ssh`, which must also support the hybrid exchange if you
+use the helper for SSH after this step.
 
 `kow install` needs a state, so the rehearsal copies by hand: copy
 `build/ko/share/ko/linux/aarch64/` to `~/ko-install/linux/`,
@@ -532,15 +629,17 @@ Then run `sudo ~/ko-install/deploy/provision.sh --tls-cert ...
 ko.vm.test 192.168.64.0/24 10.99.0.0/24`.
 
 The smoke test needs a curl with HTTP/3, and Debian's curl has it.
-Run the payload's `smoke.sh` in the guest, from a network namespace:
+Run `kow` in the guest, from a network namespace:
 its traffic to the guest's address enters through a veth pair, so
 nftables applies to it as to an outside client. Create the namespace
 after provisioning: in the guest, a systemd reload with the namespace
 present made `systemd-ssh-generator` crash in the vsock driver and
-the next reload hang. For the test's SSH to the guest, copy
-`ssh_config`, `id_ed25519` and `known_hosts` of the workspace into
-the guest at the same absolute path (owned by `me`, mode 0700), so
-the `ssh_config` works there, and remove the copy afterwards:
+the next reload hang. Copy `kow/kow` to `~/ko-install/kow` in the
+guest. Copy only the test VM's `address`, `ssh_config`, `id_ed25519`
+and `known_hosts` into a folder with the same absolute path in the
+guest (owned by `me`, mode 0700). Set `FOLDER` to that path and
+remove the copy after the test. Do not copy droplet state or cloud
+credentials:
 
 ```sh
 sudo ip netns add ko-smoke
@@ -554,15 +653,14 @@ sudo ip netns exec ko-smoke ip link set lo up
 sudo ip netns exec ko-smoke ip route add default via 10.99.0.1
 sudo ip netns exec ko-smoke sudo -u me env \
   SSL_CERT_FILE=$HOME/ko-install/server.crt CURL_CA_BUNDLE=$HOME/ko-install/server.crt \
-  ~/ko-install/deploy/smoke.sh "$FOLDER/ssh_config" ko.vm.test 192.168.64.5
+  python3 ~/ko-install/kow "$FOLDER" smoke --host ko.vm.test
 sudo ip netns delete ko-smoke   # also removes the veth pair
 ```
 
-`smoke.sh SSH_CONFIG HOST [ADDRESS]`: the optional ADDRESS is where
-every connection goes; the names stay in SNI and `Host`. `kow NAME
-smoke [--host HOST] [ADDRESS]` runs the same script, with the host
-from the state unless `--host` names it, and the folder's address
-unless ADDRESS names another. The smoke test never turns off
+Use `kow NAME smoke [--host HOST] [ADDRESS]`, not the internal
+`smoke.sh` script. kow checks the workspace binding first. The
+optional ADDRESS overrides the connection address, not the names
+in SNI and `Host`. The smoke test never turns off
 certificate checks. The VM has no cloud firewall, so its port scans
 check only nftables. A container of Apple's `container` cannot
 replace the namespace: it did not reach the guest's address, on its
