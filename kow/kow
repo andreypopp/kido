@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import termios
 import urllib.request
 from textwrap import dedent, indent
 import time
@@ -3614,6 +3615,7 @@ def deployment_command(folder, command, digest):
 
 def saved_plan_command(folder, saved, command, digest):
     destroy = command in ('plan-destroy', 'destroy')
+    interactive = command == 'destroy' and digest is None
     purpose = 'destroy' if destroy else 'create'
     plan = saved / (purpose + '.tfplan')
     if digest is None:
@@ -3638,27 +3640,46 @@ def saved_plan_command(folder, saved, command, digest):
         if digest is None:
             run(['tofu', 'init', '-input=false', '-lockfile=readonly'], cwd=folder, env=env)
             run(['tofu', 'plan', '-input=false', *(['-destroy'] if destroy else []), '-out=' + str(candidate)],
-                cwd=folder, env=env)
+                cwd=folder, env=env, **({'stdout': subprocess.DEVNULL} if interactive else {}))
             if inputs != saved_plan_inputs(folder, destroy):
                 raise ValueError('Workspace inputs changed while planning; no saved plan published')
             if not regular_file(candidate):
                 raise ValueError('Expected OpenTofu to write a regular plan file')
             candidate.chmod(0o600)
             digest = saved_plan_digest(folder, purpose, inputs, candidate)
-            candidate.replace(plan)
-            print(f'Review the {purpose} plan above. If it is correct, run:')
-            verb = 'destroy' if destroy else 'deploy'
-            print(f'kow {shlex.quote(str(folder))} {verb} {digest}')
-            return
+            if not interactive:
+                candidate.replace(plan)
+                print(f'Review the {purpose} plan above. If it is correct, run:')
+                verb = 'destroy' if destroy else 'deploy'
+                print(f'kow {shlex.quote(str(folder))} {verb} {digest}')
+                return
+            run(['tofu', 'show', candidate], cwd=folder, env=env)
+            try:
+                termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+            except (OSError, ValueError, termios.error):
+                raise ValueError('Cannot discard pending terminal input; no removal plan applied') from None
+            print(f'\nWorkspace: {folder}\n'
+                  'This permanently deletes droplet data and removes the resources listed above, such as the '
+                  'droplet, firewall, DNS records and registered SSH public key.\n'
+                  'Type yes to apply this removal plan, or press Enter to cancel: ', end='', flush=True)
+            try:
+                confirmed = sys.stdin.readline() == 'yes\n'
+            except KeyboardInterrupt:
+                confirmed = False
+            if not confirmed:
+                raise ValueError('Destroy canceled; no removal plan applied')
+            if inputs != saved_plan_inputs(folder, destroy):
+                raise ValueError('Workspace inputs changed during review; no removal plan applied')
         try:
-            matches = saved_plan_digest(folder, purpose, inputs, plan) == digest
+            matches = saved_plan_digest(folder, purpose, inputs, candidate if interactive else plan) == digest
         except FileNotFoundError:
             matches = False
         if not matches:
             raise ValueError(f'No matching {purpose} plan; make and review a new plan')
         if not destroy:
             deploy_preflight(folder)
-        plan.rename(candidate)
+        if not interactive:
+            plan.rename(candidate)
         run(['tofu', 'apply', '-input=false', candidate], cwd=folder, env=env)
     if destroy:
         state = folder / 'terraform.tfstate'
@@ -4316,7 +4337,9 @@ def test_bootstrap(root):
 
 
 def test_saved_plans(root):
-    from contextlib import redirect_stdout
+    from contextlib import ExitStack, redirect_stdout
+    import pty
+    import select
     from unittest.mock import patch
 
     folder = root / 'plan-test'
@@ -4330,7 +4353,10 @@ def test_saved_plans(root):
     calls = []
     destroy_resources = [{'mode': 'managed', 'type': 'digitalocean_droplet', 'name': 'ko'}]
 
-    def fake_tofu(argv, *, cwd, env):
+    reviewed_candidate = None
+
+    def fake_tofu(argv, *, cwd, env, stdout=None):
+        nonlocal reviewed_candidate
         assert cwd == folder and argv[0] == 'tofu'
         assert {k for k in env if k.startswith(('TF_', 'TOFU_'))} == {
             'TF_WORKSPACE', 'TF_DATA_DIR', 'TF_CLI_CONFIG_FILE'}
@@ -4343,9 +4369,20 @@ def test_saved_plans(root):
         elif argv[1] == 'plan':
             assert argv[2:-1] == ['-input=false', *(['-destroy'] if state.exists() else [])]
             Path(argv[-1].removeprefix('-out=')).write_bytes(b'fake saved bytes')
+        elif argv[1] == 'show':
+            assert len(argv) == 3
+            reviewed_candidate = argv[-1]
+            assert reviewed_candidate.parent.parent == saved and reviewed_candidate.parent.name.startswith('run-')
+            assert reviewed_candidate.parent.stat().st_mode & 0o777 == 0o700
+            assert reviewed_candidate.stat().st_mode & 0o777 == 0o600
+            assert reviewed_candidate.read_bytes() == b'fake saved bytes'
+            assert not create.exists() and not destroy.exists()
+            print('Displayed removal plan')
         else:
             assert argv[1:3] == ['apply', '-input=false'] and len(argv) == 4
             assert argv[-1].read_bytes() == b'fake saved bytes' and not create.exists() and not destroy.exists()
+            if reviewed_candidate is not None:
+                assert argv[-1] == reviewed_candidate
             if argv[-1].name == create.name:
                 state.write_text('{"resources": []}')
                 raise subprocess.CalledProcessError(1, 'fake apply')
@@ -4422,7 +4459,106 @@ def test_saved_plans(root):
         refuses('deploy')
         assert [call.args for call in preflight.call_args_list] == [(folder,)] * 4
         assert calls == ['init', 'plan'] + ['init', 'plan', 'apply'] * 3
-    print('PASS private saved plans, input and purpose binding, no injected arguments, failure consumption and partial cleanup')
+        state.write_text(json.dumps({'resources': [{'name': 'fake droplet'}]}))
+        cli('plan-destroy')
+        previous_plan = destroy.read_bytes()
+        for stdin_tty, stdout_tty in ((False, True), (True, False)):
+            count = len(calls)
+            with patch.object(sys, 'argv', ['kow', str(folder), 'destroy']), \
+                    patch.object(sys.stdin, 'isatty', return_value=stdin_tty), \
+                    patch('sys.stdout', io.StringIO()) as output, patch('sys.stderr', io.StringIO()) as errors, \
+                    patch.object(output, 'isatty', return_value=stdout_tty):
+                try:
+                    main()
+                except SystemExit as error:
+                    assert error.code != 0
+                else:
+                    raise AssertionError('Accepted destroy without a terminal')
+            assert 'plan-destroy' in errors.getvalue() and 'destroy DIGEST' in errors.getvalue()
+            assert calls[count:] == [] and destroy.read_bytes() == previous_plan
+        flush_terminal = termios.tcflush
+        for reply, changed, expected in (
+                ('queued', None, 'Destroy canceled'), ('flush-error', None, 'Cannot discard pending terminal input'),
+                ('no\n', None, 'Destroy canceled'), ('\n', None, 'Destroy canceled'),
+                ('', None, 'Destroy canceled'), ('yes', None, 'Destroy canceled'),
+                ('YES\n', None, 'Destroy canceled'), ('yes \n', None, 'Destroy canceled'),
+                (KeyboardInterrupt(), None, 'Destroy canceled'),
+                ('yes\n', 'plan', 'No matching destroy plan'),
+                ('yes\n', 'state', 'Workspace inputs changed'),
+                ('yes\n', 'variables', 'Workspace inputs changed'), ('yes\n', None, None)):
+            count = len(calls)
+            before = state.read_bytes()
+            variables = folder / 'terraform.tfvars'
+            original = variables.read_bytes()
+
+            def flush(fd, queue):
+                assert calls[count:] == ['init', 'plan', 'show'] and queue == termios.TCIFLUSH
+                assert output.getvalue() == 'Displayed removal plan\n'
+                if reply == 'queued':
+                    assert fd == slave
+                    flush_terminal(fd, queue)
+                else:
+                    assert fd == terminal.fileno.return_value
+                if reply == 'flush-error':
+                    raise termios.error('fake terminal failure')
+
+            def answer():
+                assert calls[count:] == ['init', 'plan', 'show']
+                display, prompt = output.getvalue().split('Displayed removal plan\n')
+                assert not display and str(folder) in prompt and 'permanently deletes droplet data' in prompt
+                assert all(resource in prompt for resource in ('firewall', 'DNS records', 'SSH public key'))
+                assert 'Type yes' in prompt and not destroy.exists()
+                if changed == 'plan':
+                    reviewed_candidate.write_bytes(b'changed plan')
+                elif changed == 'state':
+                    state.write_bytes(b'{}')
+                elif changed == 'variables':
+                    variables.write_bytes(b'changed variables')
+                if isinstance(reply, KeyboardInterrupt):
+                    raise reply
+                if reply == 'queued':
+                    os.write(master, b'no\n')
+                    assert select.select([slave], [], [], 1)[0] == [slave]
+                    return os.read(slave, 64).decode()
+                return reply
+
+            with ExitStack() as stack, patch.object(sys, 'argv', ['kow', str(folder), 'destroy']), \
+                    patch('sys.stdin') as terminal, redirect_stdout(io.StringIO()) as output, \
+                    patch.object(output, 'isatty', return_value=True), \
+                    patch.object(termios, 'tcflush', side_effect=flush) as discard:
+                terminal.isatty.return_value = True
+                if reply == 'queued':
+                    master, slave = pty.openpty()
+                    stack.callback(os.close, master)
+                    stack.callback(os.close, slave)
+                    os.set_blocking(slave, False)
+                    os.write(master, b'yes\n')
+                    assert select.select([slave], [], [], 1)[0] == [slave]
+                    terminal.fileno.return_value = slave
+                terminal.readline.side_effect = answer
+                try:
+                    main()
+                except ValueError as error:
+                    assert expected is not None and expected in str(error)
+                else:
+                    assert expected is None
+                discard.assert_called_once()
+                if reply == 'flush-error':
+                    terminal.readline.assert_not_called()
+                    assert output.getvalue() == 'Displayed removal plan\n'
+                else:
+                    terminal.readline.assert_called_once_with()
+            assert not list(saved.glob('run-*')) and not destroy.exists()
+            if expected is not None:
+                assert calls[count:] == ['init', 'plan', 'show']
+                assert state.read_bytes() == (b'{}' if changed == 'state' else before)
+                state.write_bytes(before)
+                variables.write_bytes(original)
+            else:
+                assert calls[count:] == ['init', 'plan', 'show', 'apply']
+                assert json.loads(state.read_text()) == {'resources': []}
+                assert 'Local state is empty' in output.getvalue()
+    print('PASS saved and interactive plans, input and purpose binding, confirmation, and cleanup')
 
 
 def test_transport_check(root):
@@ -5128,9 +5264,18 @@ def main():
     if command == 'init':
         initialize(folder)
     elif command in ('plan', 'deploy', 'plan-destroy', 'destroy'):
-        if (extra or command == 'destroy') and (len(extra) != 1 or not re.fullmatch(r'[0-9a-f]{64}', extra[0])):
+        if extra and (len(extra) != 1 or not re.fullmatch(r'[0-9a-f]{64}', extra[0])):
             parser.error(f'{command} needs one SHA-256 digest from a reviewed plan')
-        deployment_command(folder, command, extra[0] if extra else None)
+        interactive_destroy = command == 'destroy' and not extra
+        if interactive_destroy and not (sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.error('destroy without a digest requires terminal input and output; '
+                         'use kow NAME plan-destroy, review the plan, then run kow NAME destroy DIGEST')
+        try:
+            deployment_command(folder, command, extra[0] if extra else None)
+        except KeyboardInterrupt:
+            if not interactive_destroy:
+                raise
+            raise ValueError('Destroy interrupted; if apply started, check local state and both provider inventories') from None
     elif command == 'pin':
         if len(extra) != 2:
             parser.error('pin needs an independently verified ssh-ed25519 BASE64 public key')

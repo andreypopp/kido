@@ -23,6 +23,7 @@ certificate and fails TLS.
     kow NAME deploy                interactive apply; do not install
     kow NAME plan                  save a creation plan for review
     kow NAME deploy DIGEST         apply the reviewed creation plan
+    kow NAME destroy               review and confirm removal in a terminal
     kow NAME plan-destroy          save a removal plan for review
     kow NAME destroy DIGEST        apply the reviewed removal plan
     kow NAME pin ssh-ed25519 KEY   optionally require a known server key
@@ -93,8 +94,9 @@ folder. In the repository, keep workspaces in `kow/`, whose
   `cloud-init.yaml` and `.terraform.lock.hcl`: the OpenTofu
   configuration. kow runs `tofu` in the folder, so the state
   (`terraform.tfstate`) stays there, in the default workspace only.
-  The interactive path uses `.terraform/`. The reviewed path keeps
-  provider data and private saved plans under `.kow-plans/`.
+  Interactive `deploy` uses `.terraform/`. The saved plan commands,
+  including interactive `destroy`, keep provider data and private
+  plans under `.kow-plans/`.
 - `terraform.tfvars`: the input, a template that you fill in.
 - `address`, only for a host without a state, such as the local VM.
 
@@ -1159,14 +1161,27 @@ default network or on one in the guest's subnet.
 
 ## Remove
 
-Revoke devices first if you must keep the server for inspection. To
-remove the droplet, firewall, DNS records and registered SSH public
-key, run `kow NAME plan-destroy`. Review every deletion against the
-provider IDs for this deployment. Stop on any unrelated change. Run
-`kow NAME destroy DIGEST` with the digest from the removal plan. This
-path requires local state but does not require successful bootstrap,
-SSH or complete outputs. After apply, kow checks that the local state
-contains no resources.
+Revoke devices first if you must keep the server for inspection.
+Removal deletes the droplet and its data, the firewall, the DNS
+records and the registered SSH public key. It requires local state
+but not successful bootstrap, SSH or complete outputs. Use the same
+provider accounts as for deployment. Check each deletion against the
+provider IDs for this deployment. Stop on any unrelated change.
+
+- In a terminal, run `kow NAME destroy`. kow makes a new removal plan
+  and shows it before it asks for confirmation. kow discards input
+  that is waiting before the prompt. At the prompt, type `yes` to
+  apply that plan. Any other answer or end of input cancels removal. kow
+  requires a terminal for both input and output. It discards the
+  temporary plan even if you cancel. A new plan also invalidates any
+  previous saved plan.
+- For a script or a separate review, run `kow NAME plan-destroy`.
+  After review, run `kow NAME destroy DIGEST` with the printed digest.
+  This command applies the reviewed plan without a prompt.
+
+Both forms check the plan, workspace inputs and local state before
+apply. If any changed, make and review a new plan. After apply, kow
+checks that the local state contains no resources.
 
 Check the DigitalOcean account for the droplet, firewall and registered
 operator key. Check the Cloudflare zone for the six A and AAAA records.
