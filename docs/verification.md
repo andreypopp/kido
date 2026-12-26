@@ -46,7 +46,8 @@ diff --name-only` against the merge-base with the upstream branch or
 `origin/main`, and the untracked files), finds the checks of each
 path in the one table of the script, prints the plan and runs the
 checks through `scripts/verify.sh`. A path that the table does not
-name selects every check. It sets `KO_FAIL_FAST=1`, so it stops at
+name selects the full set except the path-specific `kow` stage
+("The deployment"). The script sets `KO_FAIL_FAST=1`, so it stops at
 the first failing stage. `KO_CHECKS_VISUAL` (test names as
 `VISUAL_ONLY` takes them) replaces the computed visual selection.
 
@@ -796,11 +797,25 @@ and reader run on it.
 
 ## The deployment
 
-`make verify` does not run kow's tests. `scripts/checks.sh` gives
-`kow/` only the lint-sh stage, and lint compiles `kow/kow`.
-docs/kow.md, "Test locally" and "Install", describes them: the
-pairing and artifact tests (`kow --test`), the provisioning test
-(`kow --test-provision`) and the live smoke test (`kow NAME smoke`).
+For changes only under `kow/` or to `docs/kow.md`, including a
+change to both, `scripts/checks.sh` selects only the `kow` stage.
+For a mixed change it also selects the usual checks for each other
+path. The default `make verify` does not run the `kow` stage.
+
+The stage runs `scripts/lint.sh docs` and checks Python syntax in
+`kow/kow`, the extracted Python files and the `PY` here-documents
+in the payload. It runs `bash -n` on each extracted shell script.
+It runs the local workspace, bootstrap, saved
+plan, transport and TLS parser tests. If `tofu` is available, the
+workspace test also checks sample zone results and defaults with
+`tofu console`. It needs no providers or credentials.
+
+For changes to artifacts or pairing, also run `kow/kow --test` in
+the test environment in docs/kow.md, "Test locally". For changes to
+provisioning or the Caddy TLS policy, use the separate disposable
+environments there for `--test-provision` or `--test-tls`. The local
+stage does not run these suites or the live `kow NAME smoke` test.
+
 The pairing test builds each request with the payload's
 `enroll-request.py`, which uses `openssl` and not the code under
 test, and it shares the fixed vector of the signed enrollment message

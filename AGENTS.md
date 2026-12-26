@@ -120,6 +120,10 @@ delegates as its brief says and does not write code.
   and run only the checks that it names. The rules that name
   `make lint`, `scripts/checks.sh` or the app's visual tests do not
   apply to a koa unit.
+- **A kow unit** changes only files under `kow/`, `docs/kow.md`, or
+  both. Use `scripts/checks.sh` instead of `make lint` and a build
+  (docs/verification.md, "The deployment"). If any other path
+  changes, the usual rules apply.
 - **Your last message is your report. Keep it under 4000 characters**.
   Start with the rule files that you read ("What to read first"), then
   what you built and the pre-fix failures. A subagent

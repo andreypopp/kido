@@ -54,6 +54,7 @@ for name in $for_stages; do
     lint) stage lint make lint ;;
     lint-rs) stage lint-rs make lint-rs ;;
     lint-sh) stage lint-sh ./scripts/lint.sh ;;
+    kow) stage kow bash -c './scripts/lint.sh docs && python3 -EB scripts/check-kow.py' ;;
     app) stage app make -C app test ;;
     ko-test) stage ko-test make -C app ko-test ;;
     visual) stage visual make -C app visual ONLY="${VISUAL_ONLY:-}" ;;

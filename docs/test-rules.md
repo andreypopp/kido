@@ -94,7 +94,9 @@ comment.
 
 - **Fast gates first.** After every edit, before it reports or runs
   `scripts/checks.sh`, an implementer runs the fast gates of what it
-  changed: `make lint` (a koa unit: `docs/dev-koa.md`). A slow stage
+  changed: `make lint` (a koa unit: `docs/dev-koa.md`). For a kow
+  unit (AGENTS.md), `scripts/checks.sh` is both the fast gate and
+  the final check. Run it once per batch of changes. A slow stage
   never runs on a tree that fails a fast gate.
 - **Verify what you touched; CI runs the whole.** If a bug's cause is
   not clear from the code, write the test first. This includes a

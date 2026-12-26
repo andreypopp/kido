@@ -71,6 +71,7 @@ while IFS= read -r path; do
     break
   done <<'TABLE'
 third_party/ghostty Makefile app/Makefile app/project.yml rust-toolchain.toml Cargo.toml Cargo.lock .cargo/* scripts/install-zig.sh scripts/verify.sh scripts/checks.sh .github/*|all
+kow/* docs/kow.md|kow
 docs/* plans/* *.md|build lint-sh
 ko_e2e/tests/e2e/*.rs|module
 ko_e2e/*|build lint unit e2e
@@ -94,12 +95,11 @@ app/App/* app/Resources/* app/Packages/*|app ko-test visual
 app/*|app ko-test
 website/*|website
 scripts/* bench/*|build lint-sh lint-rs
-kow/*|lint-sh
 *|all
 TABLE
 done <<< "$paths"
 selected=
-for stage in build build-linux lint lint-rs lint-sh unit e2e ts verus app ko-test visual koa-visual kodiff-visual kodiff-page; do
+for stage in build build-linux lint lint-rs lint-sh kow unit e2e ts verus app ko-test visual koa-visual kodiff-visual kodiff-page; do
   [[ $stages == *" $stage "* ]] || continue
   case $stage in
     lint-rs|lint-sh) [[ $stages != *' lint '* ]] || continue ;;
