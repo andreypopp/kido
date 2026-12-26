@@ -123,21 +123,27 @@ in the new `terraform.tfvars`. Review the SSH sources before deployment.
 ## Install
 
 1. Export `DIGITALOCEAN_TOKEN` and `CLOUDFLARE_API_TOKEN`. Give the
-   Cloudflare token Zone DNS Edit access to this zone only. Do not put
-   tokens in tfvars. Caddy gets no DNS token.
-2. Run `kow NAME init`, then edit `NAME/terraform.tfvars`:
+   Cloudflare token **Zone → Zone → Read** for the lookup and
+   **Zone → DNS → Edit** for the records. Limit both permissions to
+   this zone. Do not put tokens in tfvars. Caddy gets no DNS token.
+2. Run `kow NAME init`, then edit `NAME/terraform.tfvars`. Only the
+   exact Cloudflare zone name is required:
 
    ```hcl
-   zone_id   = "YOUR_ZONE_ID"
    zone_name = "example.net"
-   ko_label  = "ko"
-   region    = "fra1"
-   size      = "s-1vcpu-1gb"
-   ssh_cidrs = []
    ```
 
-   The ko host is `ko_label.zone_name`; the enrollment host is
-   `enroll.` and the ko host.
+   OpenTofu must find exactly one active zone with that name through
+   the token. It does not search for a parent zone. Do not enter a
+   zone ID or the full ko host name.
+
+   The default `ko_label` is `ko`. For this example, the hosts are
+   `ko.example.net` and `enroll.ko.example.net`. To change the label,
+   droplet region or size, uncomment and edit the optional settings.
+   Interactive `deploy` also reads `TF_VAR_*` environment variables
+   for settings that you omit. Check them before deployment. Reviewed
+   plans ignore them. Put overrides in `terraform.tfvars` so both
+   workflows use the same settings.
 
    **By default, SSH is open to every IPv4 source (`0.0.0.0/0`).**
    If you omit `ssh_cidrs` or set it to `[]`, both the cloud firewall
@@ -256,8 +262,9 @@ Changing an input requires a new review. The digest does not check the
 provider account. Keep the same account and zone throughout the test.
 
 1. Run `kow NAME plan`. Review the changes **before** you use the
-   printed digest. Expect only one SSH key, one Debian droplet, one
-   firewall and six DNS records. Check the addresses that can use SSH,
+   printed digest. Check the zone lookup. It must not create or change
+   the zone. Expect only one SSH key, one Debian droplet, one firewall
+   and six DNS records. Check the addresses that can use SSH,
    TCP and UDP 443, and the absence of an inbound port 80 rule.
 2. Run `kow NAME deploy DIGEST` with the exact digest from that review.
    Never substitute a new plan for the reviewed plan. If the apply
@@ -885,8 +892,11 @@ The decisions behind these facts:
 
 `kow --test` extracts the payload into a temporary folder and runs
 its `test.sh` against KidoPairing's fixture in the checkout, after the
-bootstrap, transport and artifact tests. The tests check the smoke
-client's WebSocket hello against the generated protocol schema in
+bootstrap, transport and artifact tests. The workspace test checks
+what `init` writes. If `tofu` is on `PATH`, it also runs the zone
+lookup condition against sample results and checks the defaults with
+`tofu console`. It needs no providers or credentials. The tests check
+the smoke client's WebSocket hello against the generated protocol schema in
 `share/ko/openapi.json`. Only the test needs `python3-jsonschema`.
 The bootstrap and transport tests use simulated tool results. They do
 not connect to a deployment. On a Debian 13 host, as root, install

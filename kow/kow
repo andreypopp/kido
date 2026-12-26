@@ -1418,6 +1418,21 @@ TERRAFORM_MAIN_TF = r'''locals {
   }
 }
 
+data "cloudflare_zones" "ko" {
+  name   = var.zone_name
+  status = "active"
+
+  lifecycle {
+    postcondition {
+      condition = try(
+        length(self.result) == 1 && self.result[0].name == var.zone_name && self.result[0].status == "active" && trimspace(self.result[0].id) != "",
+        false
+      )
+      error_message = "Expected exactly one active Cloudflare zone with the exact name ${var.zone_name}. Check the name and the token's Zone Read access."
+    }
+  }
+}
+
 resource "digitalocean_ssh_key" "operator" {
   name       = local.names.ko
   public_key = local.ssh_key
@@ -1479,7 +1494,7 @@ resource "digitalocean_firewall" "ko" {
 
 resource "cloudflare_dns_record" "ipv4" {
   for_each = local.names
-  zone_id  = var.zone_id
+  zone_id  = data.cloudflare_zones.ko.result[0].id
   name     = each.value
   type     = "A"
   content  = digitalocean_droplet.ko.ipv4_address
@@ -1490,7 +1505,7 @@ resource "cloudflare_dns_record" "ipv4" {
 
 resource "cloudflare_dns_record" "ipv6" {
   for_each = local.names
-  zone_id  = var.zone_id
+  zone_id  = data.cloudflare_zones.ko.result[0].id
   name     = each.value
   type     = "AAAA"
   content  = digitalocean_droplet.ko.ipv6_address
@@ -1516,11 +1531,9 @@ output "ssh_cidrs" {
 }
 '''
 
-TERRAFORM_VARIABLES_TF = r'''variable "zone_id" {
-  type = string
-}
-variable "zone_name" {
-  type = string
+TERRAFORM_VARIABLES_TF = r'''variable "zone_name" {
+  type     = string
+  nullable = false
 }
 variable "ko_label" {
   type    = string
@@ -2429,11 +2442,12 @@ def initialize(folder):
         (folder / name).write_text(content)
     run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'ko-deploy-' + folder.name, '-f', folder / 'id_ed25519'])
     (folder / 'ssh_config').write_text(workspace_ssh_config(folder))
-    (folder / 'terraform.tfvars').write_text('''zone_id   = "YOUR_ZONE_ID"
-zone_name = "example.net"
-ko_label  = "ko"
-region    = "fra1"
-size      = "s-1vcpu-1gb"
+    (folder / 'terraform.tfvars').write_text('''zone_name = "example.net"
+# Optional overrides (defaults shown):
+# ko_label = "ko"
+# region = "fra1"
+# size = "s-1vcpu-1gb"
+
 # Omit ssh_cidrs or use [] to allow SSH from all IPv4 addresses.
 # To restrict SSH, set ssh_cidrs to your source CIDRs. Include an IPv4 CIDR.
 # ssh_cidrs = ["192.0.2.42/32"]
@@ -3290,8 +3304,66 @@ def test_workspace(folder):
         'outputs': {'droplet_id': {'value': '123'}, 'ipv4': {'value': '192.0.2.1'},
                     'ko_host': {'value': 'ko.test'}, 'ssh_cidrs': {'value': ['192.0.2.2/32']}},
         'resources': [{'mode': 'managed', 'type': 'digitalocean_droplet', 'name': 'ko',
-                       'instances': [{'attributes': {'id': '123', 'ipv4_address': '192.0.2.1'}}]}]}))
+                       'instances': [{'attributes': {'id': '123', 'ipv4_address': '192.0.2.1'}}]},
+                      {'mode': 'data', 'type': 'cloudflare_zones', 'name': 'ko'}]}))
     (folder / 'ssh_config').write_text(workspace_ssh_config(folder))
+
+
+def test_workspace_template(root):
+    from contextlib import redirect_stdout
+    from unittest.mock import patch
+
+    folder = root / 'template-test'
+    with patch(__name__ + '.run'), redirect_stdout(io.StringIO()) as output:
+        initialize(folder)
+    lines = (folder / 'terraform.tfvars').read_text().splitlines()
+    assert [line for line in lines if line and not line.startswith('#')] == ['zone_name = "example.net"']
+    assert {'# ko_label = "ko"', '# region = "fra1"', '# size = "s-1vcpu-1gb"',
+            '# Omit ssh_cidrs or use [] to allow SSH from all IPv4 addresses.',
+            '# ssh_cidrs = ["192.0.2.42/32"]',
+            '# An IPv6 /0 also requires allow_ssh_anywhere = true.'} <= set(lines)
+    assert 'SSH allows all IPv4 sources by default.' in output.getvalue()
+    assert not re.search(r'\bvariable\s+"zone_id"\s*\{', (folder / 'variables.tf').read_text())
+    print('PASS workspace template requires only the zone name')
+
+    main_tf = (folder / 'main.tf').read_text()
+    lookup, = re.findall(r'data "cloudflare_zones" "ko" \{\n(.*?)\n\}', main_tf, re.S)
+    assert 'name   = var.zone_name' in lookup and 'status = "active"' in lookup
+    for family in ('ipv4', 'ipv6'):
+        record, = re.findall(rf'resource "cloudflare_dns_record" "{family}" \{{\n(.*?)\n\}}', main_tf, re.S)
+        assert re.search(r'^\s*zone_id\s*=\s*data\.cloudflare_zones\.ko\.result\[0\]\.id$', record, re.M)
+    tofu = shutil.which('tofu')
+    if tofu is None:
+        print('SKIP Cloudflare zone cases and deployment defaults: tofu is not installed')
+        return
+
+    scratch = root / 'zone-console'
+    scratch.mkdir(mode=0o700)
+    cli_config = scratch / 'tofu.rc'
+    cli_config.touch()
+    locals_tf, = re.findall(r'^locals \{\n.*?\n\}', main_tf, re.S)
+    (scratch / 'main.tf').write_text(locals_tf + '\n')
+    shutil.copyfile(folder / 'variables.tf', scratch / 'variables.tf')
+    (scratch / 'terraform.tfvars').write_text('zone_name = "popp.works"\n')
+    (scratch / 'id_ed25519.pub').write_text('fixture public key\n')
+    condition, = re.findall(r'condition = (.*?)\n      error_message', lookup, re.S)
+    condition = ' '.join(condition.split()).replace('self.result', 'result')
+    exact = {'id': 'fixture', 'name': 'popp.works', 'status': 'active'}
+    cases = {'exact': [exact], 'none': [], 'ambiguous': [exact, dict(exact, id='other')],
+             'inactive': [dict(exact, status='pending')], 'wrong_name': [dict(exact, name='works')],
+             'missing_id': [dict(exact, id=None)], 'null_result': None}
+    fixtures = json.dumps(json.dumps(cases))
+    expression = (f'jsonencode([{{for label, result in jsondecode({fixtures}) : label => {condition}}}, '
+                  'local.names, var.region, var.size, local.ssh_cidrs, var.allow_ssh_anywhere])\n')
+    result = run([tofu, 'console', '-no-color'], cwd=scratch, timeout=10, input=expression, text=True,
+                 stdout=subprocess.PIPE, env={'HOME': str(scratch), 'CHECKPOINT_DISABLE': '1',
+                                              'TF_CLI_CONFIG_FILE': str(cli_config)})
+    assert json.loads(json.loads(result.stdout)) == [
+        {label: label == 'exact' for label in cases},
+        {'ko': 'ko.popp.works', 'enroll': 'enroll.ko.popp.works', 'wildcard': '*.ko.popp.works'},
+        'fra1', 's-1vcpu-1gb', ['0.0.0.0/0'], False,
+    ]
+    print('PASS exact Cloudflare zone cases, DNS record bindings and deployment defaults')
 
 
 def effective_test_ssh():
@@ -3525,7 +3597,7 @@ def test_saved_plans(root):
 
     folder = root / 'plan-test'
     folder.mkdir(mode=0o700)
-    for name, contents in {**WORKSPACE_FILES, 'terraform.tfvars': 'ko_label = "fixture"\n',
+    for name, contents in {**WORKSPACE_FILES, 'terraform.tfvars': 'zone_name = "example.net"\n',
                            'id_ed25519.pub': 'fixture public key\n'}.items():
         (folder / name).write_text(contents)
     saved = folder / '.kow-plans'
@@ -4132,6 +4204,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix='kow-test-') as temporary:
             root = Path(temporary)
             test_artifacts(root)
+            test_workspace_template(root)
             test_bootstrap(root)
             test_saved_plans(root)
             test_transport_check(root)
