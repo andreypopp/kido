@@ -194,6 +194,117 @@ table inet filter {
 }
 '''
 
+FILES_CADDY_ASC = r'''-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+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
+=wl92
+-----END PGP PUBLIC KEY BLOCK-----
+'''
+
 FILES_NODESOURCE_ASC = r'''-----BEGIN PGP PUBLIC KEY BLOCK-----
 
 mQENBFdDN1ABCADaNd/I3j3tn40deQNgz7hB2NvT+syXe6k4ZmdiEcOfBvFrkS8B
@@ -636,13 +747,23 @@ mark_changed() {
 }
 install_changed() {
     local source=$1 target=$2 service=${3:-} mode=${4:-0644} temporary
-    if ! cmp -s "$source" "$target" || [[ $(stat -c %a "$target") != "${mode#0}" ]]; then
-        if [[ -n $service ]]; then
-            mark_changed "$service"
+    if [[ $service == apt ]]; then
+        if [[ ! -L $target && -f $target && $(stat -c '%u:%g:%a:%h' -- "$target") == "0:0:${mode#0}:1" ]] &&
+                cmp -s "$source" "$target"; then
+            return
         fi
-        [[ $service != ko ]] || rm -f /opt/ko/.kow-source
-        temporary=$(mktemp "$(dirname -- "$target")/.ko-install-XXXXXX")
-        install -o root -g root -m "$mode" "$source" "$temporary"
+    elif cmp -s "$source" "$target" && [[ $(stat -c %a "$target") == "${mode#0}" ]]; then
+        return
+    fi
+    if [[ -n $service ]]; then
+        mark_changed "$service"
+    fi
+    [[ $service != ko ]] || rm -f /opt/ko/.kow-source
+    temporary=$(mktemp "$(dirname -- "$target")/.ko-install-XXXXXX")
+    install -o root -g root -m "$mode" "$source" "$temporary"
+    if [[ $service == apt ]]; then
+        mv -fT -- "$temporary" "$target" || { rm -f -- "$temporary"; return 1; }
+    else
         mv -f "$temporary" "$target"
     fi
 }
@@ -671,19 +792,9 @@ for name in ("Caddyfile", "nftables.conf"):
     (Path(target) / name).write_text(text)
 PY
 export DEBIAN_FRONTEND=noninteractive
-if [[ ! -s /etc/apt/sources.list.d/caddy-stable.list || ! -s /usr/share/keyrings/caddy-stable-archive-keyring.asc ]]; then
-    mark_changed apt
-    python3 - <<'PY'
-from pathlib import Path
-import urllib.request
-key = "/usr/share/keyrings/caddy-stable-archive-keyring.asc"
-with urllib.request.urlopen("https://dl.cloudsmith.io/public/caddy/stable/gpg.key", timeout=30) as response:
-    Path(key).write_bytes(response.read())
-with urllib.request.urlopen("https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt", timeout=30) as response:
-    repo = response.read().decode().replace("/usr/share/keyrings/caddy-stable-archive-keyring.gpg", key)
-Path("/etc/apt/sources.list.d/caddy-stable.list").write_text(repo)
-PY
-fi
+install_changed "$base/files/caddy.asc" /usr/share/keyrings/caddy-stable-archive-keyring.asc apt
+printf 'deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.asc] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main\n' > "$work/caddy-stable.list"
+install_changed "$work/caddy-stable.list" /etc/apt/sources.list.d/caddy-stable.list apt
 install_changed "$base/files/nodesource.asc" /usr/share/keyrings/nodesource.asc apt
 printf 'deb [signed-by=/usr/share/keyrings/nodesource.asc] https://deb.nodesource.com/node_24.x nodistro main\n' > "$work/nodesource.list"
 install_changed "$work/nodesource.list" /etc/apt/sources.list.d/nodesource.list apt
@@ -693,7 +804,7 @@ for package in "${packages[@]}"; do
 done
 old_caddy=$(dpkg-query -W -f='${Version}' caddy 2>/dev/null || true)
 if "$apt_changed"; then
-    apt-get update
+    apt-get update --error-on=any
     apt-get install -y "${packages[@]}"
     rm -f "$pending/apt"
 fi
@@ -1772,9 +1883,12 @@ name=${0##*/}
 printf '%s' "$name" >> "$COMMAND_LOG"
 printf ' %q' "$@" >> "$COMMAND_LOG"
 printf '\n' >> "$COMMAND_LOG"
-if [[ $name == apt-get && ${1:-} == update && -e ${FAIL_APT_UPDATE_ONCE:-/nonexistent} ]]; then
-    rm "$FAIL_APT_UPDATE_ONCE"
-    exit 42
+if [[ $name == apt-get && ${1:-} == update ]]; then
+    [[ $# == 2 && $2 == --error-on=any ]] || exit 41
+    if [[ -e ${FAIL_APT_UPDATE_ONCE:-/nonexistent} ]]; then
+        rm "$FAIL_APT_UPDATE_ONCE"
+        exit 42
+    fi
 fi
 if [[ $name == caddy && ${1:-} == validate && -e ${FAIL_CADDY_VALIDATE_ONCE:-/nonexistent} ]]; then
     rm "$FAIL_CADDY_VALIDATE_ONCE"
@@ -1820,8 +1934,20 @@ Path('/home/me/.ssh/authorized_keys').write_text('test key\n')
 ssh_policy = Path(""" + repr(SSH_POLICY_PATH) + r""")
 ssh_host_key = ssh_policy.parent.parent / 'ssh_host_ed25519_key'
 ssh_host_key.write_bytes(b'fake host key')
-for name in ('/etc/apt/sources.list.d/caddy-stable.list', '/usr/share/keyrings/caddy-stable-archive-keyring.asc'):
-    Path(name).write_text('test repository\n')
+caddy_key = Path('/usr/share/keyrings/caddy-stable-archive-keyring.asc')
+caddy_list = Path('/etc/apt/sources.list.d/caddy-stable.list')
+expected_list = b'deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.asc] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main\n'
+assert not caddy_key.exists() and not caddy_list.exists()
+
+def check_caddy_inputs():
+    import stat
+
+    for path in (caddy_key, caddy_list):
+        info = path.lstat()
+        assert stat.S_ISREG(info.st_mode) and info.st_nlink == 1, path
+        assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (0, 0, 0o644), path
+    assert caddy_list.read_bytes() == expected_list
+    assert hashlib.sha256(caddy_key.read_bytes()).hexdigest() == '783dfee04b19e851a928cd87b34710213ebbe7628f98d9f34595ab83be578c00'
 for name in ('linux/bin/ko', 'linux/bin/ko-pane', 'koa/bin/koa'):
     path = base.parent / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1834,7 +1960,7 @@ for product in ('ko', 'koa'):
 
 def snapshot():
     result = {}
-    for root in ('/etc', '/opt', '/usr/local/sbin', '/home/me', '/var/lib/kow/pending'):
+    for root in ('/etc', '/opt', '/usr/local/sbin', '/usr/share/keyrings', '/home/me', '/var/lib/kow/pending'):
         for path in Path(root).rglob('*'):
             if path.is_symlink():
                 result[str(path)] = (path.lstat().st_mtime_ns, os.readlink(path))
@@ -1842,7 +1968,10 @@ def snapshot():
                 result[str(path)] = (path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest())
     return result
 
-command = ['bash', str(base / 'provision.sh'), 'ko.test',
+cert, key = work / 'server.crt', work / 'server.key'
+cert.write_text('test certificate\n')
+key.write_text('test private key\n')
+command = ['bash', str(base / 'provision.sh'), '--tls-cert', str(cert), str(key), 'ko.test',
            '192.0.2.0/25', '192.0.2.32/27', '192.0.2.128/25', '198.51.100.0/24',
            '2001:db8::/32', '2001:db8:1::/48', '2001:db9::/32']
 def record_trees():
@@ -1869,7 +1998,11 @@ old_pi.symlink_to('/home/me/.local/share/ko-tools/node_modules/.bin/pi')
 subprocess.run(command, check=True, env=env)
 assert not old_pi.is_symlink(), "an earlier kow's pi link stays"
 assert (old_pi.parent / 'claude').exists()
+assert 'apt-get update --error-on=any\n' in log.read_text()
 assert 'apt-get install ' in log.read_text()
+check_caddy_inputs()
+assert Path('/etc/caddy/ko-server.key').group() == 'caddy'
+print('PASS missing Caddy trust inputs installed')
 assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in ssh_files} == ssh_files
 assert not any(line.startswith(('systemctl reload ssh', 'systemctl start ssh', 'systemctl restart ssh'))
                for line in log.read_text().splitlines())
@@ -1967,15 +2100,49 @@ print('PASS inactive ko prevents identity commit')
 apt_failure = work / 'fail-apt'
 apt_failure.touch()
 retry_env = {**env, 'FAIL_APT_UPDATE_ONCE': str(apt_failure)}
-(base / 'files/nodesource.asc').write_text('changed repository key\n')
+apt_pending = Path('/var/lib/kow/pending/apt')
+caddy_key.write_bytes(b'drifted repository key\n')
+caddy_list.write_bytes(b'deb https://other.example/ any-version main\n')
+log.write_text('')
 assert subprocess.run(command, env=retry_env).returncode == 42
-assert Path('/var/lib/kow/pending/apt').exists()
+assert apt_pending.exists()
+assert 'apt-get update --error-on=any\n' in log.read_text()
+assert 'apt-get install ' not in log.read_text()
+check_caddy_inputs()
+trust_files = (caddy_key, caddy_list)
+installed_times = [path.stat().st_mtime_ns for path in trust_files]
 log.write_text('')
 subprocess.run(command, check=True, env=retry_env)
-assert 'apt-get update\n' in log.read_text()
+assert 'apt-get update --error-on=any\n' in log.read_text()
 assert 'apt-get install ' in log.read_text()
-assert not Path('/var/lib/kow/pending/apt').exists()
-print('PASS apt source change retries after failed update')
+assert not apt_pending.exists()
+assert [path.stat().st_mtime_ns for path in trust_files] == installed_times
+print('PASS Caddy trust drift repaired; failed apt update blocks install and retries without rewriting inputs')
+
+caddy_key.chmod(0o600)
+subprocess.run(['chown', 'me:me', caddy_key], check=True)
+other_list = work / 'other.list'
+other_list.write_bytes(expected_list)
+caddy_list.unlink()
+caddy_list.symlink_to(other_list)
+subprocess.run(command, check=True, env=env)
+check_caddy_inputs()
+assert other_list.read_bytes() == expected_list
+caddy_list.unlink()
+caddy_list.mkdir()
+(caddy_list / 'keep').touch()
+log.write_text('')
+assert subprocess.run(command, env=env).returncode != 0
+assert sorted(path.name for path in caddy_list.iterdir()) == ['keep']
+assert 'apt-get ' not in log.read_text() and apt_pending.exists()
+shutil.rmtree(caddy_list)
+os.link(other_list, caddy_list)
+caddy_key.unlink()
+os.mkfifo(caddy_key)
+subprocess.run(command, check=True, env=env)
+check_caddy_inputs()
+assert not apt_pending.exists()
+print('PASS Caddy trust metadata and unsafe file types; directory blocks apt until corrected')
 
 caddy_failure = work / 'fail-caddy'
 caddy_failure.touch()
@@ -2011,6 +2178,7 @@ FILES = {
     'files/ko-tmpfiles.conf': (0o644, FILES_KO_TMPFILES_CONF),
     'files/ko.service': (0o644, FILES_KO_SERVICE),
     'files/nftables.conf': (0o644, FILES_NFTABLES_CONF),
+    'files/caddy.asc': (0o644, FILES_CADDY_ASC),
     'files/nodesource.asc': (0o644, FILES_NODESOURCE_ASC),
     'files/resolved.conf': (0o644, FILES_RESOLVED_CONF),
     'files/sshd.conf': (0o644, FILES_SSHD_CONF),
@@ -2041,41 +2209,43 @@ KO_SHA256 = 'c64a425f8e844d44210a07281d51c63a42de6685dddf9421b91aef44672eaa87'
 KOA_VERSION = '0.8.0'
 KOA_SHA256 = '6533f6993ae9eaa42049818d19bd791b6c2846bd22520a00c76d879e6ee548aa'
 REPOSITORY = 'https://api.github.com/repos/andreypopp/kido'
+RELEASE_VERSION = r'[0-9]+\.[0-9]+\.[0-9]+'
 
 
-def release(product, version=None):
-    if version is None:
-        releases = []
-        for page in range(1, 101):
-            with urllib.request.urlopen(REPOSITORY + f'/releases?per_page=100&page={page}', timeout=30) as response:
-                batch = json.load(response)
-            releases.extend(batch)
-            if len(batch) < 100:
-                break
-        else:
-            raise ValueError('release pagination exceeded 100 pages')
-        versions = [r['tag_name'].removeprefix(product + '/') for r in releases
-                    if not r['draft'] and not r['prerelease'] and re.fullmatch(product + r'/\d+\.\d+\.\d+', r['tag_name'])]
-        version = max(versions, key=lambda v: tuple(map(int, v.split('.'))))
-    if not re.fullmatch(r'\d+\.\d+\.\d+', version):
-        raise ValueError('version must be major.minor.patch')
-    asset_name = f'ko-{version}-linux-x86_64.tar.gz' if product == 'ko' else f'koa-{version}.tar.gz'
+def asset_name(product, version):
+    return f'ko-{version}-linux-x86_64.tar.gz' if product == 'ko' else f'koa-{version}.tar.gz'
+
+
+def release(product):
+    releases = []
+    for page in range(1, 101):
+        with urllib.request.urlopen(REPOSITORY + f'/releases?per_page=100&page={page}', timeout=30) as response:
+            batch = json.load(response)
+        releases.extend(batch)
+        if len(batch) < 100:
+            break
+    else:
+        raise ValueError('release pagination exceeded 100 pages')
+    versions = [r['tag_name'].removeprefix(product + '/') for r in releases
+                if not r['draft'] and not r['prerelease'] and re.fullmatch(product + '/' + RELEASE_VERSION, r['tag_name'])]
+    version = max(versions, key=lambda v: tuple(map(int, v.split('.'))))
+    name = asset_name(product, version)
     with urllib.request.urlopen(REPOSITORY + f'/releases/tags/{product}/{version}', timeout=30) as response:
         data = json.load(response)
-    asset = next((a for a in data['assets'] if a['name'] == asset_name), None)
+    asset = next((a for a in data['assets'] if a['name'] == name), None)
     if asset is None:
-        raise ValueError(f'release has no {asset_name}')
+        raise ValueError(f'release has no {name}')
     digest = asset.get('digest') or ''
     if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
-        raise ValueError(f'{asset_name} has no published SHA256 digest')
-    return version, digest[7:], asset['browser_download_url']
+        raise ValueError(f'{name} has no published SHA256 digest')
+    return version, digest[7:]
 
 
 def pins(check=False):
     source = Path(__file__).resolve()
     text = source.read_text()
     for product in ('ko', 'koa'):
-        version, digest, _ = release(product)
+        version, digest = release(product)
         for suffix, value in [('VERSION', version), ('SHA256', digest)]:
             text = re.sub(r'^' + product.upper() + '_' + suffix + r' = .+$',
                           product.upper() + '_' + suffix + ' = ' + repr(value), text, flags=re.MULTILINE)
@@ -2086,15 +2256,21 @@ def pins(check=False):
         source.write_text(text)
 
 
-def archive_source(product, version):
+def archive_source(product, version=None, digest=None):
     pinned_version, pinned_digest = (KO_VERSION, KO_SHA256) if product == 'ko' else (KOA_VERSION, KOA_SHA256)
-    version = version or pinned_version
-    if version == pinned_version:
-        asset = f'ko-{version}-linux-x86_64.tar.gz' if product == 'ko' else f'koa-{version}.tar.gz'
-        digest = pinned_digest
-        url = f'https://github.com/andreypopp/kido/releases/download/{product}/{version}/{asset}'
+    if (version is None) != (digest is None):
+        raise ValueError(f'--{product} and --{product}-sha256 must be used together')
+    if version is None:
+        version, digest = pinned_version, pinned_digest
     else:
-        _, digest, url = release(product, version)
+        if not re.fullmatch(RELEASE_VERSION, version):
+            raise ValueError(f'--{product} version must be major.minor.patch')
+        if not re.fullmatch(r'[0-9a-fA-F]{64}', digest):
+            raise ValueError(f'--{product}-sha256 must be 64 hex digits')
+        digest = digest.lower()
+        if version == pinned_version and digest != pinned_digest:
+            raise ValueError(f'--{product}-sha256 conflicts with the pinned SHA256 for {version}')
+    url = f'https://github.com/andreypopp/kido/releases/download/{product}/{version}/{asset_name(product, version)}'
     return version, digest, url
 
 
@@ -2520,7 +2696,7 @@ REBOOT_NOTICE_SH = '''if test -e /var/run/reboot-required; then
 fi'''
 
 
-def install(folder, checkout, ko_version, koa_version):
+def install(folder, checkout, archives):
     target = workspace_target(folder)
     host = target.address
     if target.deployment is None:
@@ -2541,7 +2717,6 @@ def install(folder, checkout, ko_version, koa_version):
             identities = [checkout_identity(linux), checkout_identity(koa)]
         else:
             linux, koa = payload / 'linux-build', payload / 'koa-build'
-            archives = [archive_source('ko', ko_version), archive_source('koa', koa_version)]
             identities = [f'release:{version}:sha256:{digest}' for version, digest, _ in archives]
         answers = installed_sources(ssh, host)
         for index, (product, source, subdir) in enumerate([('ko', linux, 'linux'), ('koa', koa, 'koa')]):
@@ -2581,6 +2756,82 @@ def test_artifacts(root):
     with patch('urllib.request.urlopen', side_effect=paged_release):
         assert release('ko')[0] == '9.0.0', 'newest release must include later pages'
     print('PASS release pagination')
+
+    from contextlib import redirect_stderr
+
+    def cli(*args):
+        with patch.object(sys, 'argv', ['kow', *args]):
+            main()
+
+    def reject(args, message):
+        with redirect_stderr(io.StringIO()) as error:
+            try:
+                cli(*args)
+            except SystemExit as result:
+                assert result.code == 2 and message in error.getvalue(), error.getvalue()
+            else:
+                raise AssertionError(f'accepted {args}')
+
+    workspace = 'test-workspace'
+    install_args = (workspace, 'install')
+    with patch(__name__ + '.install') as invoke:
+        reject(('--', *install_args), 'kow NAME install')
+        reject((workspace, '--', 'install'), 'kow NAME install')
+        invoke.assert_not_called()
+
+    for product, pinned, pin in (('ko', KO_VERSION, KO_SHA256), ('koa', KOA_VERSION, KOA_SHA256)):
+        flag, sha = '--' + product, '--' + product + '-sha256'
+        digest = 'A' * 64
+        valid = (flag, '99.8.7', sha, digest)
+        with patch.dict(os.environ, {}, clear=True), patch(__name__ + '.install') as invoke, \
+                patch('urllib.request.urlopen') as http:
+            for args, message in (
+                ((flag, pinned), 'must be used together'),
+                ((sha, digest), 'must be used together'),
+                ((flag, '../bad', sha, digest), 'major.minor.patch'),
+                ((flag, '', sha, digest), 'major.minor.patch'),
+                ((flag, '99.8.7', sha, 'a' * 63), '64 hex digits'),
+                ((flag, '99.8.7', sha, 'z' * 64), '64 hex digits'),
+                ((flag, pinned, sha, digest), 'conflicts with the pinned SHA256'),
+                ((flag, '99.8.7', sha[:-1], digest), 'unrecognized arguments'),
+                ((*valid, flag, '99.8.7'), 'can only be used once'),
+                ((*valid, sha, digest), 'can only be used once'),
+                (('--checkout', '/test', *valid), '--checkout'),
+            ):
+                reject((*install_args, *args), message)
+            with patch.dict(os.environ, {'KOW_CHECKOUT': '/test'}):
+                reject((*install_args, *valid), 'KOW_CHECKOUT')
+            invoke.assert_not_called()
+            cli(*install_args, flag, pinned, sha, pin.upper())
+            index = ('ko', 'koa').index(product)
+            assert invoke.call_args.args[2][index] == archive_source(product)
+            cli(*install_args, *valid)
+            asset = {'ko': 'ko-99.8.7-linux-x86_64.tar.gz', 'koa': 'koa-99.8.7.tar.gz'}[product]
+            assert invoke.call_args.args[2][index] == (
+                '99.8.7', digest.lower(), f'https://github.com/andreypopp/kido/releases/download/{product}/99.8.7/{asset}')
+            http.assert_not_called()
+    print('PASS release arguments validated before install; explicit digests normalized; no release API lookup')
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
+        entry = tarfile.TarInfo('file')
+        entry.size = 4
+        archive.addfile(entry, io.BytesIO(b'test'))
+    content = buffer.getvalue()
+    source = archive_source('koa', '99.8.7', hashlib.sha256(content).hexdigest())
+    with patch('urllib.request.urlopen', return_value=io.BytesIO(content)) as http:
+        download('koa', source, root / 'verified')
+        http.assert_called_once_with(source[2], timeout=60)
+    assert (root / 'verified/file').read_bytes() == b'test'
+    with patch('urllib.request.urlopen', return_value=io.BytesIO(content + b'wrong')):
+        try:
+            download('koa', source, root / 'unverified')
+        except ValueError as error:
+            assert str(error) == 'koa archive SHA256 mismatch'
+        else:
+            raise AssertionError('download accepted a digest mismatch')
+    assert not (root / 'unverified').exists()
+    print('PASS archive digest checked before extraction')
     enrollment = SMOKE_SH[SMOKE_SH.index('    enrolled = '):SMOKE_SH.index('        process.wait(timeout=20)')]
     enrollment += SMOKE_SH[SMOKE_SH.index('    finally:\n        if ws:'):SMOKE_SH.index("    remote('''set -eu")]
     from types import SimpleNamespace
@@ -2631,12 +2882,13 @@ def test_artifacts(root):
     folder = root / 'workspace'
     test_workspace(folder)
     (folder / 'known_hosts').write_text(f'{folder.name} ssh-ed25519 {TEST_HOST_KEY} kow=droplet:123\n')
-    identities = [f'release:{version}:sha256:{digest}\n' for version, digest, _ in
-                  (archive_source('ko', None), archive_source('koa', None))]
+    archives = [archive_source('ko', '99.8.7', 'A' * 64), archive_source('koa')]
+    identities = [f'release:{version}:sha256:{digest}\n' for version, digest, _ in archives]
     def assert_rsync_transport(args):
         assert args[args.index('-e') + 1] == shlex.join(['ssh', '-F', str(folder / 'ssh_config')])
 
-    for answers, expected in ((identities, []), (['other\n', identities[1]], ['ko']), (['', ''], ['ko', 'koa'])):
+    different_digest = f'release:{archives[0][0]}:sha256:' + 'b' * 64 + '\n'
+    for answers, expected in ((identities, []), ([different_digest, identities[1]], ['ko']), (['', ''], ['ko', 'koa'])):
         transfers = []
         downloads = []
 
@@ -2653,7 +2905,9 @@ def test_artifacts(root):
 
         with patch(__name__ + '.run', side_effect=remote_run), patch(__name__ + '.download', side_effect=fake_download), \
                 patch(__name__ + '.check_run', return_value=effective_test_ssh()):
-            install(folder, None, None, None)
+            with patch('urllib.request.urlopen') as http:
+                install(folder, None, archives)
+                http.assert_not_called()
         assert downloads == expected, downloads
         assert len(transfers) == len(expected) + 1, transfers
         assert all('ko-install/run-' in target for target in transfers), 'installs share staging paths'
@@ -2676,7 +2930,7 @@ def test_artifacts(root):
         return subprocess.CompletedProcess(args, 0, b'')
 
     with patch(__name__ + '.run', side_effect=mutate_checkout), patch(__name__ + '.check_run', return_value=effective_test_ssh()):
-        install(folder, checkout, None, None)
+        install(folder, checkout, None)
     print('PASS private checkout snapshot excludes later source changes')
     checkout_answers = [checkout_identity(linux), checkout_identity(koa)]
 
@@ -2689,7 +2943,7 @@ def test_artifacts(root):
         return subprocess.CompletedProcess(args, 0, ('\n'.join(checkout_answers) + '\n').encode())
 
     with patch(__name__ + '.run', side_effect=skipped_checkout), patch(__name__ + '.check_run', return_value=effective_test_ssh()):
-        install(folder, checkout, None, None)
+        install(folder, checkout, None)
     print('PASS skipped checkout payload excludes build snapshots')
     print('PASS artifact identities, stubbed SSH answers and install transfers')
 
@@ -2993,19 +3247,20 @@ def main():
             run(['bash', root / 'test.sh'])
         return
     commands = ('init', 'ssh', 'deploy', 'pin', 'install', 'pair', 'unpair', 'list-devices', 'smoke', 'check')
-    parser = argparse.ArgumentParser(prog='kow', usage='kow NAME {' + ','.join(commands) + '} ...')
+    parser = argparse.ArgumentParser(prog='kow', usage='kow NAME {' + ','.join(commands) + '} ...', allow_abbrev=False)
     parser.add_argument('name')
     parser.add_argument('command', choices=commands)
-    if len(args) >= 2 and args[1] == 'install':
+    install_syntax = len(args) >= 2 and args[1] == 'install'
+    if install_syntax:
         parser.add_argument('--checkout', default=os.environ.get('KOW_CHECKOUT'))
-        parser.add_argument('--ko')
-        parser.add_argument('--koa')
-    else:
-        parser.set_defaults(checkout=None, ko=None, koa=None)
-    parser.add_argument('arguments', nargs='*' if len(args) >= 2 and args[1] == 'install' else argparse.REMAINDER)
+        for product in ('ko', 'koa'):
+            parser.add_argument(f'--{product}', metavar='VERSION', action='append')
+            parser.add_argument(f'--{product}-sha256', metavar='HEX', action='append',
+                                help=f'independently obtained SHA256 for --{product}')
+    parser.add_argument('arguments', nargs='*' if install_syntax else argparse.REMAINDER)
     options = parser.parse_args(args)
-    if options.checkout and (options.ko or options.koa):
-        parser.error('--checkout cannot be combined with --ko or --koa')
+    if options.command == 'install' and not install_syntax:
+        parser.error('use kow NAME install without -- before install')
     folder = Path(options.name).absolute()
     if not re.fullmatch(DNS_LABEL, folder.name):
         parser.error('NAME must be a DNS label')
@@ -3023,7 +3278,21 @@ def main():
             parser.error('pin needs an independently verified ssh-ed25519 BASE64 public key')
         pin_host(folder, *extra)
     elif command == 'install':
-        install(folder, options.checkout, options.ko, options.koa)
+        overrides = (('ko', options.ko, options.ko_sha256), ('koa', options.koa, options.koa_sha256))
+        if options.checkout is not None and any(versions or digests for _, versions, digests in overrides):
+            parser.error('--checkout or KOW_CHECKOUT cannot be combined with release overrides')
+        archives = None
+        if not options.checkout:
+            archives = []
+            for product, versions, digests in overrides:
+                if len(versions or []) > 1 or len(digests or []) > 1:
+                    parser.error(f'--{product} and --{product}-sha256 can only be used once each')
+                try:
+                    archives.append(archive_source(product, versions[0] if versions else None,
+                                                   digests[0] if digests else None))
+                except ValueError as error:
+                    parser.error(str(error))
+        install(folder, options.checkout, archives)
     elif command in ('check', 'smoke'):
         host = None
         if len(extra) >= 2 and extra[0] == '--host':

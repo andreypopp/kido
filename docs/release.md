@@ -104,9 +104,16 @@ GitHub release, depends on Homebrew's Python and OpenTofu, and takes
 rsync and OpenSSH from the system. kow pins the ko and koa releases
 that `install` downloads, each with its SHA-256. `scripts/release.sh
 kow VERSION` first runs `kow/kow --check-pins` with Homebrew's
-`python`, the formula's interpreter, which refuses when a
-newer ko or koa release exists: run `kow/kow --pin`, commit the
-change through the usual path, then release. So a kow release
+`python`, the formula's interpreter. It refuses a version or digest
+that differs from the latest published release. Use `kow/kow --pin`
+to propose new pins. Both commands read GitHub release metadata.
+Neither authenticates the publisher. Before you commit, check each
+version and digest against the release builder's pre-upload record
+for that exact asset (Linux x86_64 for ko). Use an independently
+trusted copy of the record, not another query to the release API.
+If the digest changed for the same version, stop and investigate.
+Publish a new version for revised bytes. Commit the reviewed pins
+through the usual path, then release. So a kow release
 follows the ko and koa releases that it must install, and a Kido.app
 release that needs a new ko on the server is followed by a kow
 release. The script then packs the tarball, tags the commit, creates

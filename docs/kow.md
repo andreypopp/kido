@@ -37,13 +37,23 @@ the folder's state (the `ipv4` output) or from its `address` file.
 releases by default: the `ko/<version>` asset
 `ko-<version>-linux-x86_64.tar.gz` and the `koa/<version>` asset
 `koa-<version>.tar.gz`. kow pins both versions with their SHA-256, and
-refuses an archive with another digest. `--ko VERSION` and `--koa
-VERSION` select another release; kow then takes the SHA-256 from the
-release asset's published `digest` and refuses an asset without one.
+refuses an archive with another digest. To select a release, give
+`--ko VERSION --ko-sha256 HEX` or `--koa VERSION --koa-sha256 HEX`,
+or both pairs. Use a three-part version and the 64 hexadecimal digits
+of the archive's SHA-256. Even if you name the pinned version, you must
+give its pinned digest. Omit the pair to use the default.
+
+Get the digest for that exact archive from an independently
+authenticated release record. For example, use the release builder's
+record from before upload, confirmed with the maintainer through a
+trusted channel. Do not copy the digest from the download API or
+compute it from an unverified download. If you have no independent
+record, do not override the pin.
+
 `--checkout DIR`, or `KOW_CHECKOUT=DIR` in the environment, builds
 both from a Kido checkout instead (`make build-linux
 LINUX_ARCHS=x86_64` and `make -C koa build`); the flag wins over the
-variable, and `--checkout` excludes `--ko` and `--koa`. kow never
+variable. A checkout excludes all release options. kow never
 reads a `.env` file and never detects a checkout on its own.
 
 The hidden options are for tests and releases: `kow --extract DIR`
@@ -298,12 +308,52 @@ Caddy refused the connection for lack of a certificate.
   separate observations. Neither occurs with `--tls-cert`.
 - The deployment uses Debian's archive trust. The NodeSource key is
   in the payload. Its primary fingerprint at the baseline is
-  `6F71 F525 2828 41EE DAF8 51B4 2F59 B5F9 9B1B E0B4`. Provisioning
-  gets the Caddy repository key and source over HTTPS from Cloudsmith,
-  without an independent fingerprint check. A container image does
+  `6F71 F525 2828 41EE DAF8 51B4 2F59 B5F9 9B1B E0B4`. At the baseline
+  revision, provisioning got the Caddy repository key and source over
+  HTTPS from Cloudsmith without an independent check. A container image does
   not establish which keys a droplet has installed. The ko and koa
   archive digest checks ("Commands") do not verify a publisher
   signature. App signing is separate (design-app.md, "Release signing").
+
+## Caddy repository trust
+
+kow supplies the Caddy stable Debian binary source and its
+`signed-by` keyring. It downloads neither input during installation.
+Provisioning restores missing or different managed files before apt
+runs. If a directory occupies a file path, inspect it and move it
+aside before you retry. A failed index update stops installation, even if apt
+has a cached index. Correct the cause and repeat the install. This
+check cannot validate packages installed under an earlier key or
+exclude other sources that an operator added. If a wrong key could
+have authorized a package, rebuild from a trusted image.
+
+The [Caddy install guide](https://caddyserver.com/docs/install#debian-ubuntu-raspbian)
+identifies the [stable key](https://dl.cloudsmith.io/public/caddy/stable/gpg.key)
+and [source](https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt).
+The binary URL, suite and component match the [entry from Caddy
+maintainer Francis Lavoie](https://github.com/caddyserver/dist/issues/83#issuecomment-1128962313).
+kow uses an armored keyring instead of a binary one.
+The primary fingerprint is `65760C51EDEA2017CEA2CA15155B6D79CA56EA34`.
+Caddy maintainer Matt Holt [confirmed it for stable](https://github.com/caddyserver/dist/issues/130#issuecomment-3695109869).
+His [public key](https://github.com/caddyserver/dist/issues/130#issuecomment-3656692649)
+and the pinned key have identical bytes after removal of the ASCII
+armor. His [signing subkey report](https://github.com/caddyserver/caddy/issues/8095#issuecomment-5934238536)
+identifies the signer of the index dated 5 November 2026. Two older
+subkeys in this keyring have expired. Debian 13 accepted the index
+with the active signing subkey.
+
+For a key or source change, get the full primary fingerprint and source from a
+Caddy maintainer independently of the download host. Check the key
+with `gpg --show-keys --with-subkey-fingerprint`. Check for extra
+primary keys, revocations and changes to subkeys or expiry, even if
+the primary fingerprint stays the same. Verify the signed `InRelease`
+and the repository identity. Review the key and source together in
+`kow/kow`, including the test's key digest and the unattended-upgrades
+policy below. In fresh
+Debian 13 scratch space, check that apt accepts the index with only
+that keyring and rejects it with a different one. Ship the reviewed
+revision of kow and repeat `install`. Never import a replacement on
+an apt error or disable verification.
 
 ## Repeated installs
 
@@ -474,9 +524,10 @@ The facts that the operator must know:
   still use Ed25519. Cloud-init writes the SSH policy early in boot.
   This does not prove that the provider image never listens before
   cloud-init runs or before the cloud firewall attaches.
-- The default install trusts the GitHub releases of ko and koa
-  through the SHA-256 that kow pins; `--ko` and `--koa` trust the
-  digest that GitHub publishes for the asset.
+- The default install trusts the archive digests in your copy of kow.
+  For an override, kow trusts the digest you supply. It checks the
+  downloaded bytes, not who gave you the digest. A checkout install
+  trusts the local source and build tools.
 - The software key in KidoPairing's test fixture
   (`app/Packages/KidoPairing/Tests/KidoPairingTests/testdata`) is
   public test data. Never pair it on a real server.
