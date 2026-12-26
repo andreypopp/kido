@@ -23,7 +23,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
-from textwrap import indent
+from textwrap import dedent, indent
 import time
 from typing import NamedTuple
 
@@ -1126,14 +1126,14 @@ with tempfile.TemporaryDirectory(prefix="ko-smoke-") as temporary:
             length = head[1] & 127
             if length in (126, 127):
                 length = int.from_bytes(read_exact(2 if length == 126 else 8), "big")
-            assert length <= 16 * 1024 * 1024
+            assert length <= 32 * 1024 * 1024
             opcode, data = head[0] & 15, read_exact(length)
             assert opcode != 8, "WebSocket closed before revocation"
             if opcode == 9:
                 send_frame(10, data)
             return opcode, data
 
-        send_frame(1, b'{"type":"hello","name":"smoke","webview":false,"focused":false,"sizing":{"type":"disabled"}}')
+        send_frame(1, b'{"type":"hello","program":"ko","device":"smoke","remote":true,"webview":"none","focused":false,"sizing":{"type":"disabled"}}')
         opcode, answer = read_frame()
         assert opcode == 1 and json.loads(answer)["type"] == "welcome", answer
         probe.http(enroll, False, None, 421, '--header', f'Host: {host}')
@@ -3023,6 +3023,27 @@ def install(folder, checkout, archives, tls=None):
     run([*ssh, host, 'rm -rf -- ' + shlex.quote(staging)])
 
 
+def test_smoke_hello(embedded):
+    from types import SimpleNamespace
+    from jsonschema import Draft202012Validator
+
+    frames = []
+    scope = dict(os=os, ws=SimpleNamespace(sendall=frames.append))
+    start = embedded.index('        def send_frame(')
+    end = embedded.index('        opcode, answer = read_frame()')
+    exec(dedent(embedded[start:end]), scope)
+    frame, = frames
+    assert frame[0] == 0x81, 'expected a final text frame'
+    length = frame[1] & 0x7f
+    assert frame[1] & 0x80 and length < 126 and len(frame) == 6 + length, 'expected a short masked frame'
+    mask = frame[2:6]
+    payload = json.loads(bytes(byte ^ mask[i % 4] for i, byte in enumerate(frame[6:])))
+    assert payload['type'] == 'hello', payload
+    components = json.loads((CHECKOUT / 'share/ko/openapi.json').read_text())['components']
+    Draft202012Validator({'$ref': '#/components/schemas/ClientRequest', 'components': components}).validate(payload)
+    print('PASS smoke hello masked text frame matches ClientRequest')
+
+
 def test_artifacts(root):
     from unittest.mock import patch
 
@@ -3123,6 +3144,7 @@ def test_artifacts(root):
     import builtins
     import symtable
     embedded = SMOKE_SH.split("<<'PY'\n", 1)[1].rsplit('\nPY\n', 1)[0]
+    test_smoke_hello(embedded)
     symbols = symtable.symtable(embedded, 'smoke.sh', 'exec')
     defined = set(dir(builtins)) | {'__file__'} | {
         symbol.get_name() for symbol in symbols.get_symbols() if symbol.is_imported() or symbol.is_assigned()

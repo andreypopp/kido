@@ -874,17 +874,19 @@ The decisions behind these facts:
 
 `kow --test` extracts the payload into a temporary folder and runs
 its `test.sh` against KidoPairing's fixture in the checkout, after the
-bootstrap, transport and artifact tests. The bootstrap and transport
-tests use simulated tool results. They do not connect to a
-deployment. On a
-Debian 13 host, as root, install `python3-cryptography`, `qrencode`,
-`openssl` and `curl`, then run `kow/kow --test`. On a Mac with
+bootstrap, transport and artifact tests. The tests check the smoke
+client's WebSocket hello against the generated protocol schema in
+`share/ko/openapi.json`. Only the test needs `python3-jsonschema`.
+The bootstrap and transport tests use simulated tool results. They do
+not connect to a deployment. On a Debian 13 host, as root, install
+`python3-cryptography`, `python3-jsonschema`, `qrencode`, `openssl`
+and `curl`, then run `kow/kow --test`. On a Mac with
 Apple's container CLI:
 
 ```sh
 container run --name kow-local-test \
   --mount type=bind,source="$PWD",target=/work,readonly debian:13 \
-  bash -c 'apt-get update && apt-get install -y python3-cryptography qrencode openssl curl && python3 /work/kow/kow --test'
+  bash -c 'apt-get update && apt-get install -y python3-cryptography python3-jsonschema qrencode openssl curl && python3 /work/kow/kow --test'
 container delete kow-local-test
 ```
 
