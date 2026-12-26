@@ -59,7 +59,8 @@ reads a `.env` file and never detects a checkout on its own.
 The hidden options are for tests and releases: `kow --extract DIR`
 writes the server payload into DIR, `kow --test` runs the pairing,
 bootstrap, transport and artifact tests, `kow --test-provision` runs `provision.sh` in a
-disposable container ("Test locally"), and `kow --pin` and `kow --check-pins` rewrite or
+disposable container, `kow --test-tls` compares two local Caddy
+policies ("Test locally"), and `kow --pin` and `kow --check-pins` rewrite or
 check the pinned releases (docs/release.md, "kow").
 
 ## The workspace folder
@@ -288,6 +289,42 @@ HTTP/3. It got a certificate-required alert on ko over TCP. On ko over
 HTTP/3, curl verified the peer but reported only a QUIC shutdown
 (exit 56). The check returned 1. The shutdown did not prove that
 Caddy refused the connection for lack of a certificate.
+
+### Local TLS candidate
+
+Only `kow --test-tls` selects the candidate. It requires TLS 1.3 and
+`X25519MLKEM768` on both managed names. The deployment default and
+`kow NAME smoke` have not changed. The test uses the same Caddyfile
+renderer as provisioning. It checks how Caddy translates both policies
+with and without local certificates. It starts only the configurations
+with a local certificate, on loopback, with a temporary CA and device
+keys. The clients verify the CA chain and the server name.
+
+On Debian 13 arm64 with Caddy 2.11.9 (Go 1.27.3), OpenSSL 3.5.10 and
+curl 8.14.1, the test gave these results on both names:
+
+- OpenSSL verified TLS 1.3 and the hybrid group over TCP and QUIC.
+  The QUIC trace showed the server's selected key share and `h3`.
+  Separate curl requests forced HTTP/1.1 and HTTP/3. Enrollment
+  returned 404 without a device. With a pinned device, ko returned
+  502 because the test runs no ko upstream.
+- The default accepted TLS 1.2 over TCP and TLS 1.3 with only X25519
+  over TCP and QUIC. The candidate refused the same offers with
+  `protocol_version` (70) and `handshake_failure` (40), respectively.
+  The QUIC peer sent transport error `0x128` for the latter. A tool
+  error, timeout or generic shutdown does not count as a refusal.
+
+With the candidate, enrollment SNI and a ko `Host` header gave 421
+on HTTP/1.1. On TCP and QUIC, ko refused an absent or unpaired
+certificate. After removal of the pin and a Caddy restart, ko refused
+the same device and enrollment still worked. The test did not hold a
+connection open across the restart. On TCP, OpenSSL read the complete
+response through connection close. It saved a TLS 1.3 session ticket
+for enrollment but none for ko. This does not test QUIC resumption.
+
+Before a change to the default, verify the supported Apple clients,
+including Foundation enrollment, and public ACME issuance and renewal
+with port 80 closed. The local test proves none of these.
 
 ### What the check cannot measure
 
@@ -601,6 +638,33 @@ container run --name kow-local-test \
   --mount type=bind,source="$PWD",target=/work,readonly debian:13 \
   bash -c 'apt-get update && apt-get install -y python3-cryptography qrencode openssl curl && python3 /work/kow/kow --test'
 container delete kow-local-test
+```
+
+To repeat the local TLS comparison, use a fresh Debian 13 container
+with Apple's `container` CLI. The commands install Caddy from its
+signed repository and prevent a system service from starting. They
+mount only a copy of the script, not a workspace.
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d /tmp/kow-test.XXXXXXXX)
+  trap 'rm -rf "$work"' EXIT
+  cp kow/kow "$work/"
+  container run --rm --mount type=bind,source="$work",target=/work,readonly \
+    -e KOW_TEST_TLS=1 debian:13 bash -eu -c '
+      printf "#!/bin/sh\nexit 101\n" >/usr/sbin/policy-rc.d
+      chmod 755 /usr/sbin/policy-rc.d
+      apt-get update
+      apt-get install -y python3 openssl curl ca-certificates
+      python3 /work/kow --extract /tmp/payload
+      install -m 644 /tmp/payload/files/caddy.asc /usr/share/keyrings/caddy.asc
+      echo "deb [signed-by=/usr/share/keyrings/caddy.asc] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main" >/etc/apt/sources.list.d/caddy.list
+      apt-get update --error-on=any
+      apt-get install -y caddy
+      python3 /work/kow --test-tls
+    '
+)
 ```
 
 `kow --test-provision` changes the system it runs on, so it runs only

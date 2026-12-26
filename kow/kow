@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import base64
+from contextlib import contextmanager
 from enum import Enum, auto
 import hashlib
 import io
@@ -9,7 +10,9 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import platform
 import re
+import runpy
 import shlex
 import shutil
 import ssl
@@ -19,6 +22,7 @@ import tarfile
 import tempfile
 import urllib.request
 from textwrap import indent
+import time
 from typing import NamedTuple
 
 if sys.version_info < (3, 12):
@@ -53,15 +57,15 @@ with tempfile.TemporaryDirectory(prefix="ko-enroll-", dir="/tmp") as temporary:
 '''
 
 FILES_CADDYFILE = r'''{
-	admin unix//run/caddy/admin.sock|0600
-	auto_https disable_redirects
+	admin unix/@ADMIN@|0600
+	auto_https @AUTO_HTTPS@
 	servers {
 		protocols h1 h2 h3
 	}
 	grace_period 3s
 }
-@ENROLL@ {
-	@enroll {
+@ENROLL@@LISTEN@ {
+@BIND@@ENROLL_TLS@	@enroll {
 		method POST
 		path /v1/enroll
 	}
@@ -75,20 +79,57 @@ FILES_CADDYFILE = r'''{
 		respond 404
 	}
 }
-@HOST@ {
-	tls {
-		client_auth {
+@HOST@@LISTEN@ {
+@BIND@	tls@CERTIFICATE@ {
+@TLS_POLICY@		client_auth {
 			mode require
 			verifier leaf {
-				folder /var/lib/ko-devices
+				folder @DEVICES@
 			}
 		}
 	}
-	reverse_proxy unix//var/lib/ko/socket {
+	reverse_proxy unix/@SOCKET@ {
 		flush_interval -1
 	}
 }
-import /etc/caddy/sites.d/*.caddy
+import @IMPORT@
+'''
+
+RENDER_PY = r'''import ipaddress
+from pathlib import Path
+import re
+import sys
+
+
+def render(source, target, port, host, cidrs, certificate=(), strict=False, sandbox=None):
+    enroll = "enroll." + host
+    for name in (host, enroll):
+        if len(name) > 253 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in name.split(".")):
+            raise SystemExit("invalid DNS name")
+    networks = [ipaddress.ip_network(cidr, strict=False) for cidr in cidrs]
+    cert = " " + " ".join(map(str, certificate)) if certificate else ""
+    policy = "\t\tprotocols tls1.3\n\t\tcurves x25519mlkem768\n" if strict else ""
+    enroll_tls = f"\ttls{cert} {{\n{policy}\t}}\n" if strict else f"\ttls{cert}\n" if cert else ""
+    values = {"HOST": host, "ENROLL": enroll, "PAIR_PORT": port,
+              "CERTIFICATE": cert, "TLS_POLICY": policy, "ENROLL_TLS": enroll_tls,
+              "ADMIN": "/run/caddy/admin.sock", "DEVICES": "/var/lib/ko-devices",
+              "SOCKET": "/var/lib/ko/socket", "IMPORT": "/etc/caddy/sites.d/*.caddy",
+              "BIND": "", "LISTEN": "", "AUTO_HTTPS": "disable_redirects",
+              **{f"SSH{version}": ", ".join(map(str, ipaddress.collapse_addresses(
+                  n for n in networks if n.version == version))) for version in (4, 6)}}
+    if sandbox:
+        values.update(sandbox)
+    for name in ("Caddyfile", "nftables.conf"):
+        text = (source / name).read_text()
+        text = re.sub(r"@([A-Z][A-Z_0-9]*)@", lambda match: str(values[match[1]]), text)
+        text = re.sub(r"^\s*elements = \{  \}\n", "", text, flags=re.MULTILINE)
+        (target / name).write_text(text)
+
+
+if __name__ == "__main__":
+    source, target, port, local, host, *cidrs = sys.argv[1:]
+    cert = ("/etc/caddy/ko-server.crt", "/etc/caddy/ko-server.key") if local else ()
+    render(Path(source), Path(target), port, host, cidrs, cert)
 '''
 
 FILES_CADDY_APPARMOR = r'''#include <tunables/global>
@@ -767,30 +808,7 @@ install_changed() {
         mv -f "$temporary" "$target"
     fi
 }
-python3 - "$base/files" "$work" "$pair_port" "${certificate[0]:-}" "$@" <<'PY'
-import ipaddress
-from pathlib import Path
-import re
-import sys
-source, target, port, certificate, host, *cidrs = sys.argv[1:]
-enroll = "enroll." + host
-for name in (host, enroll):
-    if len(name) > 253 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in name.split(".")):
-        raise SystemExit("invalid DNS name")
-networks = [ipaddress.ip_network(cidr, strict=False) for cidr in cidrs]
-values = {"@HOST@": host, "@ENROLL@": enroll, "@PAIR_PORT@": port,
-          **{f"@SSH{version}@": ", ".join(map(str, ipaddress.collapse_addresses(
-              n for n in networks if n.version == version))) for version in (4, 6)}}
-for name in ("Caddyfile", "nftables.conf"):
-    text = (Path(source) / name).read_text()
-    for key, value in values.items():
-        text = text.replace(key, value)
-    if name == "Caddyfile" and certificate:
-        tls = "tls /etc/caddy/ko-server.crt /etc/caddy/ko-server.key"
-        text = text.replace(enroll + " {", enroll + " {\n\t" + tls, 1).replace("\ttls {", "\t" + tls + " {", 1)
-    text = re.sub(r"^\s*elements = \{  \}\n", "", text, flags=re.MULTILINE)
-    (Path(target) / name).write_text(text)
-PY
+python3 "$base/render.py" "$base/files" "$work" "$pair_port" "${certificate[0]:-}" "$@"
 export DEBIAN_FRONTEND=noninteractive
 install_changed "$base/files/caddy.asc" /usr/share/keyrings/caddy-stable-archive-keyring.asc apt
 printf 'deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.asc] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main\n' > "$work/caddy-stable.list"
@@ -2187,6 +2205,7 @@ FILES = {
     'ko-devices': (0o755, KO_DEVICES),
     'me.sh': (0o755, ME_SH),
     'provision.sh': (0o755, PROVISION_SH),
+    'render.py': (0o644, RENDER_PY),
     'smoke.sh': (0o755, SMOKE_SH),
     'test.sh': (0o755, TEST_SH),
     'test-provision.py': (0o644, PROVISION_TEST_PY),
@@ -3222,6 +3241,253 @@ def test_transport_check(root):
     print('PASS read-only transport check, verified negotiation and diagnostic redaction')
 
 
+def test_tls():
+    if (os.environ.get('KOW_TEST_TLS') != '1' or sys.platform != 'linux' or
+            not {'ID': 'debian', 'VERSION_ID': '13'}.items() <= platform.freedesktop_os_release().items() or
+            'init=/sbin/vminitd' not in Path('/proc/cmdline').read_text().split()):
+        raise ValueError('TLS test requires KOW_TEST_TLS=1 in a disposable Debian 13 Apple container')
+    test_tls_parsers()
+    with tempfile.TemporaryDirectory(prefix='kow-tls-', dir='/tmp') as temporary:
+        tls_sandbox(Path(temporary))
+
+
+def tls_sandbox(root):
+    extract(root)
+    render = runpy.run_path(root / 'render.py')['render']
+    env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': str(root), 'LC_ALL': 'C',
+           'XDG_DATA_HOME': str(root / 'data'), 'XDG_CONFIG_HOME': str(root / 'config')}
+    host, enroll, port = 'ko.test', 'enroll.ko.test', 18443
+    sites = {host: ('paired', 502), enroll: (None, 404)}
+    group = 'X25519MLKEM768'
+    offers = (('-tls1_2', 'X25519', 70), ('-tls1_3', 'X25519', 40))
+    config, admin, devices = (root / name for name in ('Caddyfile', 'admin.sock', 'devices'))
+    devices.mkdir()
+    imported = root / 'import.caddy'
+    imported.write_text('http://127.0.0.1:18444 {\n\tbind 127.0.0.1\n\trespond 204\n}\n')
+    sandbox = {'ADMIN': admin, 'DEVICES': devices, 'SOCKET': root / 'absent.sock',
+               'IMPORT': root / '*.caddy', 'BIND': '\tbind 127.0.0.1\n', 'LISTEN': f':{port}'}
+
+    def invoke(*args, request='', required=False, timeout=5):
+        result = subprocess.run(args, input=request, text=True, errors='replace', capture_output=True, env=env,
+                                cwd=root, timeout=timeout)
+        if required and result.returncode:
+            raise ValueError(f'{args[0]} {args[1]} failed (exit {result.returncode})')
+        return result
+
+    def require(condition, label):
+        if not condition:
+            raise ValueError(f'TLS test: {label}: evidence missing or unexpected')
+
+    print('Caddy:', invoke('caddy', 'version', required=True).stdout.split()[0], flush=True)
+    build = invoke('caddy', 'build-info', required=True).stdout.splitlines()
+    print('Caddy Go:', build[0].split()[1], flush=True)
+    print(invoke('openssl', 'version', required=True).stdout.strip(), flush=True)
+    curl_version = invoke('curl', '-V', required=True).stdout
+    require('HTTP3' in curl_version.split(), 'curl HTTP/3 support')
+    print(curl_version.splitlines()[0], flush=True)
+    req = ('openssl', 'req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-noenc')
+    invoke(*req, '-x509', '-days', '1', '-subj', '/CN=Kow Test CA', '-keyout', 'ca.key',
+           '-out', 'ca.pem', '-addext', 'basicConstraints=critical,CA:TRUE', required=True)
+    invoke(*req, '-subj', f'/CN={host}', '-keyout', 'server.key', '-out', 'server.csr', required=True)
+    (root / 'server.ext').write_text(f'subjectAltName=DNS:{host},DNS:{enroll}\nextendedKeyUsage=serverAuth\n')
+    invoke('openssl', 'x509', '-req', '-in', 'server.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key',
+           '-days', '1', '-extfile', 'server.ext', '-out', 'server.pem', required=True)
+    for identity in ('paired', 'unpaired'):
+        invoke(*req, '-x509', '-days', '1', '-subj', f'/CN={identity}', '-keyout', identity + '.key',
+               '-out', identity + '.pem', '-addext', 'extendedKeyUsage=clientAuth', required=True)
+    leaf = devices / 'paired.pem'
+    shutil.copyfile(root / leaf.name, leaf)
+    certificate = (root / 'server.pem', root / 'server.key')
+
+    def render_config(strict, local):
+        settings = {**sandbox, 'AUTO_HTTPS': 'off'} if local else sandbox
+        render(root / 'files', root, 8791, host, (), certificate if local else (), strict, settings)
+
+    for strict in (False, True):
+        for local in (False, True):
+            render_config(strict, local)
+            apps = json.loads(invoke('caddy', 'adapt', '--config', config, '--adapter', 'caddyfile',
+                                     required=True).stdout)['apps']
+            servers = tuple(apps['http']['servers'].values())
+            require(len(servers) == 2 and any(server['listen'] == ['127.0.0.1:18444'] for server in servers),
+                    'operator import')
+            server, = (server for server in servers if server['listen'] == [f'127.0.0.1:{port}'])
+            require(server['protocols'] == ['h1', 'h2', 'h3'], 'managed listener protocols')
+            policies = server['tls_connection_policies']
+            named = {tuple(p['match']['sni']): p for p in policies if 'match' in p}
+            require(set(named) == ({(host,), (enroll,)} if strict or local else {(host,)}) and
+                    sum('match' in p for p in policies) == len(named) and
+                    all(not p for p in policies if 'match' not in p), 'managed SNI policies')
+            files = apps.get('tls', {}).get('certificates', {}).get('load_files', [])
+            require([(f['certificate'], f['key']) for f in files] == ([tuple(map(str, certificate))] if local else []),
+                    'local certificate paths')
+            tags = files[0].get('tags') if local else None
+            require(not local or tags, 'local certificate tags')
+            for name in sites:
+                policy = named.get((name,), {})
+                authentication = {'mode': 'require', 'verifiers': [{'verifier': 'leaf',
+                                  'leaf_certs_loaders': [{'loader': 'folder', 'folders': [str(devices)]}]}]}
+                require(policy.get('client_authentication') == (authentication if name == host else None),
+                        f'{name} client authentication')
+                require(policy.get('protocol_min') == ('tls1.3' if strict else None) and
+                        policy.get('protocol_max') in ((None, 'tls1.3') if strict else (None,)) and
+                        policy.get('curves') == ([group.lower()] if strict else None), f'{name} TLS policy')
+                require(policy.get('certificate_selection') == ({'any_tag': tags} if local else None),
+                        f'{name} certificate selection')
+            print(f'PASS adapt: {"candidate" if strict else "baseline"} {"local" if local else "ACME (not started)"}', flush=True)
+    imported.unlink()
+
+    @contextmanager
+    def serving(strict):
+        render_config(strict, True)
+        invoke('caddy', 'validate', '--config', config, '--adapter', 'caddyfile', required=True)
+        with (root / 'caddy.log').open('w') as log:
+            server = subprocess.Popen(['caddy', 'run', '--config', config, '--adapter', 'caddyfile'],
+                                      stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=root, env=env)
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and server.poll() is None:
+                    if admin.is_socket() and invoke('curl', '-qfsS', '--max-time', '1', '--unix-socket', admin,
+                                                    'http://localhost/config/').returncode == 0:
+                        break
+                    time.sleep(0.05)
+                else:
+                    raise ValueError('TLS test: sandbox Caddy did not become ready')
+                yield
+            finally:
+                if server.poll() is None:
+                    invoke('caddy', 'stop', '--address', f'unix/{admin}', required=True)
+                    require(server.wait(timeout=5) == 0, 'sandbox Caddy exit')
+
+    def identity_args(identity, prefix):
+        return [prefix + 'cert', identity + '.pem', prefix + 'key', identity + '.key'] if identity else []
+
+    def curl(name, quic, identity=None, *options):
+        return invoke('curl', '-q', '--noproxy', '*', '--resolve', f'{name}:{port}:127.0.0.1',
+                      '--cacert', 'ca.pem', '--max-time', '4', '--http3-only' if quic else '--http1.1',
+                      '--silent', '--show-error', '--output', '/dev/null', '--write-out', '%{http_code} %{http_version} %{ssl_verify_result}\n',
+                      *identity_args(identity, '--'), *options, f'https://{name}:{port}/')
+
+    def tls(name, quic, identity, version, offered, *options):
+        return invoke('openssl', 's_client', '-brief', '-verify_hostname', name, '-verify_return_error',
+                      '-CAfile', 'ca.pem', '-connect', f'127.0.0.1:{port}', '-servername', name,
+                      *(['-quic', '-alpn', 'h3', '-trace'] if quic else [version, '-ign_eof']),
+                      *identity_args(identity, '-'), '-groups', offered + (':P-256' if version == '-tls1_2' else ''), *options,
+                      request='' if quic else f'GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n')
+
+    def positive(name, quic, version, offered, *options):
+        identity, status = sites[name]
+        result = tls(name, quic, identity, version, offered, *options)
+        protocol = {'-tls1_2': 'TLSv1.2', '-tls1_3': 'TLSv1.3'}[version]
+        if quic:
+            good = (result.returncode == 0 and 'Verification: OK' in result.stderr.splitlines() and
+                    'Protocol version: QUICv1' in result.stderr.splitlines() and
+                    tls_quic_selection(result.stdout) == (protocol, offered, 'h3'))
+        else:
+            good = check_tcp_result(result) == (('1.1', status), protocol, offered)
+        require(good, f'{name} {"QUIC h3" if quic else "TCP"} verified {protocol} {offered}')
+        print(f'PASS {name} {"QUIC h3" if quic else "TCP"} verified {protocol} {offered}', flush=True)
+
+    def device_refusal(quic, identity, alert, label):
+        result = tls(host, quic, identity, '-tls1_3', group, *(['-ign_eof'] if quic else []))
+        transport = 'QUIC' if quic else 'TCP'
+        require('Verification: OK' in result.stderr.splitlines() and tls_peer_alert(result, quic, alert),
+                f'ko {transport} {label} device peer alert {alert}')
+        print(f'PASS ko {transport} {label} device: peer alert {alert}', flush=True)
+
+    for strict in (False, True):
+        with serving(strict):
+            print(f'Live {"candidate" if strict else "baseline"} (ko 502: no upstream)', flush=True)
+            for quic in (False, True):
+                for name, (identity, status) in sites.items():
+                    response = curl(name, quic, identity)
+                    require(response.returncode == 0 and response.stdout == f'{status} {"3" if quic else "1.1"} 0\n',
+                            f'{name} verified HTTP {status}')
+                    print(f'PASS {name} verified HTTP/{"3" if quic else "1.1"} {status}', flush=True)
+                    if strict and not quic:
+                        session = root / f'{name}.session'
+                        positive(name, quic, '-tls1_3', group, '-sess_out', session)
+                        require(session.exists() == (identity is None), f'{name} TLS 1.3 ticket control')
+                        if identity is None:
+                            invoke('openssl', 'sess_id', '-in', session, '-noout', required=True)
+                    else:
+                        positive(name, quic, '-tls1_3', group)
+                    for version, offered, alert in offers:
+                        if quic and version == '-tls1_2':
+                            continue
+                        if strict:
+                            result = tls(name, quic, identity, version, offered)
+                            require(tls_peer_alert(result, quic, alert), f'{name} {"QUIC" if quic else "TCP"} {version} {offered} peer alert {alert}')
+                            print(f'PASS {name} {"QUIC" if quic else "TCP"} {version} {offered}: peer alert {alert}', flush=True)
+                            positive(name, quic, '-tls1_3', group)
+                        else:
+                            positive(name, quic, version, offered)
+            if strict:
+                print('PASS no ko TLS 1.3 ticket, with enrollment ticket control', flush=True)
+                response = curl(enroll, False, None, '--header', f'Host: {host}')
+                require(response.returncode == 0 and response.stdout == '421 1.1 0\n', 'verified cross-SNI Host refusal')
+                print('PASS cross-SNI Host: verified HTTP/1.1 421', flush=True)
+                for identity, alert in ((None, 116), ('unpaired', 42)):
+                    for quic in (False, True):
+                        device_refusal(quic, identity, alert, identity or 'absent')
+    leaf.unlink()
+    with serving(True):
+        for quic in (False, True):
+            device_refusal(quic, sites[host][0], 42, 'revoked')
+            positive(enroll, quic, '-tls1_3', group)
+        print('PASS revoked device refused after restart; enrollment remains live', flush=True)
+
+
+def tls_quic_selection(trace):
+    records = re.findall(r'(?m)^Received TLS Record\nHeader:\n(?:  [^\n]+\n){4}'
+                         r'    (ServerHello|EncryptedExtensions), Length=[0-9]+\n((?: +[^\n]*\n)+)', trace)
+    versions, groups, alpns = [], [], []
+    for kind, body in records:
+        if kind == 'ServerHello':
+            share = re.search(r'(?m)^        extension_type=key_share\(51\), length=([0-9]+)\n'
+                              r'            NamedGroup: ([A-Za-z0-9_-]+) \([0-9]+\)$', body)
+            if share and int(share[1]) > 2:
+                groups.append('X25519' if share[2] == 'ecdh_x25519' else share[2])
+                versions.extend(re.findall(r'(?m)^        extension_type=supported_versions\(43\), length=2\n'
+                                           r'            TLS (1\.3) \(772\)$', body))
+        else:
+            alpns.extend(re.findall(r'(?m)^        extension_type=application_layer_protocol_negotiation\(16\), length=5\n'
+                                    r'          (h3)$', body))
+    if len(versions) == len(groups) == len(alpns) == 1:
+        return 'TLSv' + versions[0], groups[0], alpns[0]
+    return None
+
+
+def tls_peer_alert(result, quic, alert):
+    if result.returncode != 1:
+        return False
+    if quic:
+        return re.search(rf'(?m)^Received Frame: Connection close \(transport\)\n'
+                         rf'    Error Code: {256 + alert}$', result.stdout) is not None
+    return re.search(rf'(?m)^.*:ssl3_read_bytes:[^\n]*alert[^\n]*:SSL alert number {alert}$', result.stderr) is not None
+
+
+def test_tls_parsers():
+    header = ('Received TLS Record\nHeader:\n  Version = TLS 1.2 (0x303)\n  Content Type = Handshake (22)\n'
+              '  Length = 19\n  Inner Content Type = Handshake (22)\n')
+    hello = ('    ServerHello, Length=1174\n        extension_type=supported_versions(43), length=2\n'
+             '            TLS 1.3 (772)\n        extension_type=key_share(51), length=1124\n'
+             '            NamedGroup: X25519MLKEM768 (4588)\n')
+    extensions = ('    EncryptedExtensions, Length=109\n'
+                  '        extension_type=application_layer_protocol_negotiation(16), length=5\n          h3\n')
+    selected = header + hello + header + extensions
+    assert tls_quic_selection(selected) == ('TLSv1.3', 'X25519MLKEM768', 'h3')
+    assert tls_quic_selection(selected.replace('length=1124', 'length=2')) is None
+    assert tls_quic_selection(selected.replace('ServerHello', 'ClientHello')) is None
+    assert tls_quic_selection(selected.replace('Received TLS Record', 'Sent TLS Record')) is None
+    assert tls_quic_selection(selected.replace('          h3', '          h2')) is None
+    frame = 'Received Frame: Connection close (transport)\n    Error Code: 296\n'
+    assert tls_peer_alert(subprocess.CompletedProcess([], 1, frame, ''), True, 40)
+    assert not tls_peer_alert(subprocess.CompletedProcess([], 1, '', 'protocol is shutdown'), True, 40)
+    assert not tls_peer_alert(subprocess.CompletedProcess([], 1, frame.replace('Received', 'Sent'), ''), True, 40)
+    assert not tls_peer_alert(subprocess.CompletedProcess([], 1, frame.replace('transport', 'application'), ''), True, 40)
+
+
 def main():
     args = sys.argv[1:]
     if len(args) == 2 and args[0] == '--extract':
@@ -3229,6 +3495,9 @@ def main():
         return
     if args in (['--pin'], ['--check-pins']):
         pins(check=args == ['--check-pins'])
+        return
+    if args == ['--test-tls']:
+        test_tls()
         return
     if args == ['--test-provision']:
         with tempfile.TemporaryDirectory(prefix='kow-provision-test-') as temporary:
