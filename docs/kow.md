@@ -172,29 +172,62 @@ in the new `terraform.tfvars`. Review the SSH sources before deployment.
    `koa/` and the payload in `deploy/`. Then it runs `provision.sh`
    with sudo and removes the folder; a failed install leaves it for
    inspection. You can run `kow NAME install` again at any time
-   ("Repeated installs"). Wait for DNS and for
-   Caddy to obtain both server certificates. Port 80 stays closed;
-   ACME must use TLS-ALPN-01 on port 443.
-5. Run `kow NAME smoke`. It needs a curl with HTTP/3 (`curl -V` lists
-   `HTTP3`): Homebrew's curl has it, the curl of macOS has none, and
-   the test refuses to start without it. It creates and revokes a
-   test device; it takes the fingerprint from its own certificate, so
-   it revokes the device also when the enrollment answer is lost. It checks TLS, HTTP/3, the WebSocket, socket access,
-   all TCP ports (only 22 and 443 may accept a connection) and all UDP
-   ports (only 443 may receive a datagram). The TCP scan takes about a
-   minute, because the firewall drops the other ports. The UDP scan
-   runs a root catcher on the server over SSH: it sees the datagrams
-   that pass both firewalls. Check the Caddy journal for successful
-   ACME issuance with port 80 closed. This live check is required
-   before use.
-6. After the smoke test passes, run:
+   ("Repeated installs"). The command waits for readiness. Port 80
+   stays closed. ACME must use TLS-ALPN-01 on port 443.
+5. When the install succeeds, run `kow NAME pair` (see "Devices").
 
-   ```sh
-   kow NAME ssh 'sudo aa-enforce caddy; sudo systemctl restart caddy'
-   ```
+### What install checks
 
-   Check `sudo journalctl -k` for AppArmor denials. Provisioning starts
-   the profile in complain mode and keeps an enforced profile enforced.
+Provisioning requires AppArmor. It installs the Caddy profile in
+enforce mode, including on an upgrade from complain mode. A systemd
+condition prevents package installation from starting Caddy before
+kow loads the profile and validates the configuration. kow checks the
+loaded profile and the running service process. It checks the journal
+for Caddy denials since the start of profile installation. Do not
+switch to complain mode to make a check pass.
+
+The readiness probes run on the server, with a 90-second limit.
+They need no extra tools on the Mac.
+
+- ko, Caddy and nftables must be active. Both `me` and `caddy` must
+  get `/version` from ko. The `caddy` account check tests Unix socket
+  access, not a paired request through the proxy. `nobody` must not
+  have access to the ko or admin sockets or the device directory.
+- Both managed names must resolve to public IPv4 and IPv6 addresses
+  on the server. kow checks the certificate chain and name at each local
+  HTTPS listener with SNI. Production uses Debian's public trust store.
+  For staging only, kow gets the [staging roots](https://letsencrypt.org/docs/staging-environment/)
+  over verified HTTPS for a temporary trust bundle. It does not add
+  them to system trust. The local VM test skips DNS and trusts only
+  the supplied certificate.
+- Without a device, the ko listener must send the TLS alert that
+  requires a client certificate. Enrollment must return 404 for a GET
+  and forward a POST to a temporary listener on the pairing port.
+  Only this listener has the expected reply. It cannot enroll a device.
+  Finish any open pairing before you run install.
+
+If installation fails, do not pair. For a service failure, inspect
+`sudo journalctl -u caddy -u ko -b` over SSH. For an AppArmor denial,
+check `sudo journalctl -k -b` for the operation and path. For a
+certificate timeout, check DNS, the clock, TCP 443 and the ACME
+events in the Caddy journal. Correct the cause and repeat the install.
+See "Strict TLS" if kow asks for an explicit issuer.
+
+### Optional extended diagnostics
+
+`kow NAME smoke` tests the external path. It creates and revokes a
+test device. Both actions restart Caddy and disconnect clients.
+The test takes the fingerprint from its own certificate, so it can
+revoke the device even if it loses the enrollment response. It checks
+TLS, HTTP/3, the WebSocket, socket access and both firewalls. It
+scans all TCP and UDP ports. Only TCP 22 and 443 and UDP 443 should
+be open to the test host. The TCP scan takes about a minute. A root
+process on the server counts the UDP datagrams that arrive.
+See "How smoke selects the policy" for the client tools.
+
+Install does not test the external firewall, a paired connection,
+HTTP/3, revocation or renewal. Neither `smoke` nor `check` is an
+install step.
 
 ## Strict TLS
 
@@ -207,8 +240,7 @@ run `kow NAME install` again.
 Use `--tls strict-staging` only for tests. The staging certificates
 do not have public trust. Repeat the option on each staging install.
 To switch from staging to production, run
-`kow NAME install --tls strict-production`. Check the active chain
-after a change.
+`kow NAME install --tls strict-production`.
 
 Provisioning creates a strict marker before it changes the system.
 The marker does not identify the issuer. On a marked server, an
@@ -417,13 +449,13 @@ the exchanges use ML-KEM-768, not ML-KEM-1024, and the profile has
 separate signature requirements. Keep the hardware-backed P-256
 device identity. A software test key is not a substitute.
 
-After an OpenSSH, Caddy, client or OS update, the operator must check
-the effective SSH configuration, repeat the transport and smoke tests
-and verify the active certificate chains. Record the ACME account key
+For a public candidate after an OpenSSH, Caddy, client or OS update,
+check the effective SSH configuration, repeat the transport and smoke
+tests and verify the active certificate chains. Record the ACME account key
 type separately from the server certificate. A new traffic key exchange
 does not change either signature. Kido maintainers still need to
 verify enrollment and each supported client path on actual devices.
-The deployment operator must verify public issuance and renewal with
+For that test, verify public issuance and renewal with
 port 80 closed. Reassess the SSH host and
 operator keys, device identity, CA and account keys, package trust and
 release signing when providers and clients support new signature
@@ -584,8 +616,10 @@ with and without local certificates. It starts only the configurations
 with a local certificate, on loopback, with a temporary CA and device
 keys. The clients verify the CA chain and the server name.
 
-The sandbox uses the same TLS probes as `smoke`, with additional
-positive controls on the listener with Caddy's defaults. On Debian 13
+The sandbox tests the install probes against a strict listener,
+including a failed enrollment request to the wrong upstream. It also
+uses the same TLS probes as `smoke`, with additional positive controls
+on the listener with Caddy's defaults. On Debian 13
 arm64 with Caddy 2.11.9 (Go 1.27.3), OpenSSL 3.5.10 and curl 8.14.1, the test
 gave these results on both names:
 
@@ -700,8 +734,7 @@ whenever its identity differs from the recorded one. A
 mismatch, a missing file or a failed or unreadable answer takes the
 full path. A `--checkout` install still runs both builds. Provisioning
 removes an identity before it changes that build and writes it again
-only after ko, Caddy and nftables are each active and ko answers
-`/version` within 5 seconds, so a failed install never leaves an
+only after the readiness checks pass, so a failed install never leaves an
 identity that matches a mixed build. `provision.sh` holds
 `/var/lock/kow-install.lock`; a second install that starts while one
 provisions stops with a message, and you run it again later.
@@ -737,8 +770,13 @@ Work that a change makes necessary (apt, or the restart of ko, Caddy,
 nftables or systemd-resolved) has a marker in
 `/var/lib/kow/pending/` from the change until it succeeds, so a run
 that fails between the change and the restart leaves the work to the
-next run. A repeated install still does the SSH query, the checksum
-copy of the payload, the comparisons, the validations, the
+next run. If Caddy starts but the audit fails or finds a denial,
+kow must check a fresh start on the next install. A DNS or certificate
+timeout alone does not require a restart. Provisioning remembers
+which builds it copied while it waits for readiness. Until it records
+the installed identities, a retry can transfer the builds again.
+A repeated install still does the SSH query, the checksum copy of
+the payload, the comparisons, the validations, the
 tmpfiles, sysctl and AppArmor loads, `systemctl daemon-reload`,
 `enable` and the status checks, and the checks of `me.sh`.
 
@@ -972,8 +1010,10 @@ NodeSource repositories only from their own hosts and never reboots. It checks t
 second identical run writes no file, runs no apt or npm and starts or restarts no service,
 and that a run which fails after a change completes the apt work and
 the ko restart on the next run. It checks the production default,
-issuer changes and refusal of ambiguous TLS state. It does not check
-real systemd effects.
+issuer changes and refusal of ambiguous TLS state. It simulates
+package startup, the transition from complain to enforce mode,
+process changes, AppArmor denials and readiness failures. It does not
+check real systemd or kernel effects.
 
 ```sh
 container run --rm --mount type=bind,source="$PWD",target=/work,readonly \
@@ -1047,7 +1087,7 @@ python3 tree-identity.py ../koa | tee koa-tree >koa-source
 Then run `sudo ~/ko-install/deploy/provision.sh --tls-cert ...
 ko.vm.test 192.168.64.0/24 10.99.0.0/24`.
 
-The smoke test needs a curl with HTTP/3, and Debian's curl has it.
+The optional smoke test needs a curl with HTTP/3. Debian provides it.
 Run `kow` in the guest, from a network namespace:
 its traffic to the guest's address enters through a veth pair, so
 nftables applies to it as to an outside client. Create the namespace

@@ -148,7 +148,7 @@ if __name__ == "__main__":
 '''
 
 FILES_CADDY_APPARMOR = r'''#include <tunables/global>
-profile caddy /usr/bin/caddy flags=(complain) {
+profile caddy /usr/bin/caddy {
   #include <abstractions/base>
   #include <abstractions/nameservice>
   #include <abstractions/ssl_certs>
@@ -159,6 +159,8 @@ profile caddy /usr/bin/caddy flags=(complain) {
   network inet6 dgram,
   network netlink raw,
   network unix stream,
+  network unix dgram,
+  /run/systemd/notify w,
   /usr/bin/caddy mr,
   /etc/caddy/** r,
   /var/lib/caddy/ rw,
@@ -780,6 +782,7 @@ flock -n 9 || { echo 'another kow install is provisioning; retry when it finishe
 state=/var/lib/kow
 strict_marker=$state/strict-tls
 pending=$state/pending
+gate=$state/caddy-provisioning
 caddyfile=/etc/caddy/Caddyfile
 safe_directory() {
     local mode
@@ -788,14 +791,23 @@ safe_directory() {
     (( (8#$mode & 022) == 0 ))
 }
 choose_tls() {
-    echo 'Cannot determine a safe TLS mode. Inspect the server and retry with --tls strict-staging or --tls strict-production.' >&2
+    echo 'Cannot determine a safe TLS mode before activation. Inspect the server and retry with --tls strict-staging or --tls strict-production.' >&2
     exit 1
 }
 if [[ -e $state || -L $state ]]; then
     safe_directory "$state" || { echo "Repair the unsafe directory $state before retrying." >&2; exit 1; }
 fi
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+cursor=
+finish() {
+    local status=$?
+    if [[ -n $cursor ]]; then
+        check_caddy_audit || { touch "$pending/caddy-audit"; status=1; }
+    fi
+    rm -rf "$work"
+    exit "$status"
+}
+trap finish EXIT
 pair_port=8791
 render() {
     python3 "$base/render.py" "$base/files" "$work" "$pair_port" "$1" "$2" "${@:3}"
@@ -855,6 +867,9 @@ if [[ -n $tls && ! -d $strict_marker ]]; then
     [[ -d $state ]] || mkdir -m 0755 -- "$state"
     mkdir -m 0700 -- "$strict_marker"
 fi
+if [[ -e $pending || -L $pending ]]; then
+    safe_directory "$pending" || { echo "Repair the unsafe directory $pending before retrying." >&2; exit 1; }
+fi
 install -d -o root -g root -m 0700 "$pending"
 for service in ko caddy nftables resolved apt; do
     if [[ -e $pending/$service ]]; then
@@ -896,12 +911,19 @@ install_changed "$work/caddy-stable.list" /etc/apt/sources.list.d/caddy-stable.l
 install_changed "$base/files/nodesource.asc" /usr/share/keyrings/nodesource.asc apt
 printf 'deb [signed-by=/usr/share/keyrings/nodesource.asc] https://deb.nodesource.com/node_24.x nodistro main\n' > "$work/nodesource.list"
 install_changed "$work/nodesource.list" /etc/apt/sources.list.d/nodesource.list apt
-packages=(ca-certificates curl caddy nftables unattended-upgrades apparmor-utils python3-cryptography qrencode openssh-server sudo nodejs git fd-find)
+packages=(ca-certificates curl caddy nftables unattended-upgrades apparmor apparmor-utils openssl iproute2 python3-cryptography qrencode openssh-server sudo nodejs git fd-find)
 for package in "${packages[@]}"; do
     [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true) == 'install ok installed' ]] || mark_changed apt
 done
 old_caddy=$(dpkg-query -W -f='${Version}' caddy 2>/dev/null || true)
+install -d -o root -g root -m 0755 /etc/systemd/system/caddy.service.d
+printf '[Unit]\nConditionPathExists=!%s\n' "$gate" > "$work/provisioning.conf"
 if "$apt_changed"; then
+    touch "$gate"
+fi
+install_changed "$work/provisioning.conf" /etc/systemd/system/caddy.service.d/ko-provisioning.conf caddy
+if "$apt_changed"; then
+    systemctl daemon-reload
     apt-get update --error-on=any
     apt-get install -y "${packages[@]}"
     rm -f "$pending/apt"
@@ -924,7 +946,7 @@ fi
 install -d -o root -g caddy -m 0750 /var/lib/ko-devices
 install -d -o caddy -g caddy -m 0750 /var/log/caddy
 [[ -d /etc/caddy/sites.d ]] || install -d -o root -g root -m 0755 /etc/caddy/sites.d
-install -d /opt/ko/bin /opt/ko/share /etc/systemd/system/caddy.service.d
+install -d /opt/ko/bin /opt/ko/share
 if [[ -e $base/ko-skip ]]; then
     cmp -s "$base/ko-source" /opt/ko/.kow-source || { echo 'ko identity changed during install' >&2; exit 1; }
 else
@@ -932,23 +954,24 @@ else
 for binary in ko ko-pane; do
     install_changed "$base/../linux/bin/$binary" "/opt/ko/bin/$binary" ko 0755
 done
-if ! cmp -s "$base/ko-source" /opt/ko/.kow-source; then
+if ! cmp -s "$base/ko-source" /opt/ko/.kow-source && ! cmp -s "$base/ko-source" "$pending/ko-build"; then
     mark_changed ko
-    rm -f /opt/ko/.kow-source
+    rm -f /opt/ko/.kow-source "$pending/ko-build"
     share=$(mktemp -d /opt/ko/.share-XXXXXX)
     cp -a "$base/../linux/share/." "$share/"
     chown -R root:root "$share"
     mv /opt/ko/share "$share.old"
     mv "$share" /opt/ko/share
     rm -rf "$share.old"
+    install_changed "$base/ko-source" "$pending/ko-build"
 fi
 fi
 if [[ -e $base/koa-skip ]]; then
     cmp -s "$base/koa-source" /opt/koa.kow-source || { echo 'koa identity changed during install' >&2; exit 1; }
 else
 [[ -x $base/../koa/bin/koa ]] || { echo 'copy build/koa beside deploy as koa/ first' >&2; exit 1; }
-if ! cmp -s "$base/koa-source" /opt/koa.kow-source; then
-    rm -f /opt/koa.kow-source
+if ! cmp -s "$base/koa-source" /opt/koa.kow-source && ! cmp -s "$base/koa-source" "$pending/koa-build"; then
+    rm -f /opt/koa.kow-source "$pending/koa-build"
     koa=$(mktemp -d /opt/.koa-XXXXXX)
     cp -a "$base/../koa/." "$koa/"
     chown -R root:root "$koa"
@@ -957,6 +980,7 @@ if ! cmp -s "$base/koa-source" /opt/koa.kow-source; then
     [[ ! -e /opt/koa ]] || mv /opt/koa "$koa.old"
     mv "$koa" /opt/koa
     rm -rf "$koa.old"
+    install_changed "$base/koa-source" "$pending/koa-build"
 fi
 fi
 /opt/ko/bin/ko server --help | grep -q -- '--allow-uid'
@@ -989,54 +1013,107 @@ install_changed "$base/files/sysctl.conf" /etc/sysctl.d/60-ko-quic.conf caddy
 sysctl -p /etc/sysctl.d/60-ko-quic.conf
 install_changed "$work/Caddyfile" "$caddyfile" caddy
 install_changed "$base/files/caddy.conf" /etc/systemd/system/caddy.service.d/ko.conf caddy
-if [[ -f /etc/apparmor.d/caddy ]] && ! grep -q 'flags=(complain)' /etc/apparmor.d/caddy; then
-    python3 - "$base/files/caddy.apparmor" > "$work/caddy.apparmor" <<'PY'
-from pathlib import Path
-import sys
-print(Path(sys.argv[1]).read_text().replace(" flags=(complain)", ""), end="")
-PY
-else
-    cp "$base/files/caddy.apparmor" "$work/caddy.apparmor"
+profiles=/sys/kernel/security/apparmor/profiles
+if [[ $(findmnt -n -o FSTYPE --mountpoint /sys/kernel/security) != securityfs ]] ||
+    ! aa-enabled --quiet || [[ ! -r $profiles ]]; then
+    echo 'Enable kernel AppArmor and mount securityfs before you retry install.' >&2
+    exit 1
 fi
-install_changed "$work/caddy.apparmor" /etc/apparmor.d/caddy caddy
-apparmor_parser -r /etc/apparmor.d/caddy
+for override in /etc/apparmor.d/{disable,force-complain}/caddy; do
+    if [[ -e $override || -L $override ]]; then
+        echo "Remove the AppArmor override $override before you retry install." >&2
+        exit 1
+    fi
+done
+check_caddy_audit() {
+    local after=$cursor
+    cursor=
+    if ! timeout 10 journalctl --quiet --after-cursor="$after" --output=json _TRANSPORT=kernel + _TRANSPORT=audit > "$work/audit.json"; then
+        echo 'Cannot read the journal after the AppArmor checkpoint. Repair journald and retry install.' >&2
+        return 1
+    fi
+    python3 "$base/readiness.py" audit "$work/audit.json"
+}
+checkpoint=$(timeout 10 journalctl --quiet --lines=1 --show-cursor --output=cat) || {
+    touch "$pending/caddy-audit"
+    echo 'Cannot read the AppArmor journal checkpoint.' >&2
+    exit 1
+}
+if [[ ${checkpoint##*$'\n'} != '-- cursor: '?* ]]; then
+    touch "$pending/caddy-audit"
+    echo 'No AppArmor journal checkpoint.' >&2
+    exit 1
+fi
+cursor=${checkpoint##*-- cursor: }
+grep -Fxq 'caddy (enforce)' "$profiles" || mark_changed caddy
+install_changed "$base/files/caddy.apparmor" /etc/apparmor.d/caddy caddy
+apparmor_parser -r -T /etc/apparmor.d/caddy || { echo 'Cannot load the Caddy AppArmor profile.' >&2; exit 1; }
+grep -Fxq 'caddy (enforce)' "$profiles" || { echo 'AppArmor did not load caddy in enforce mode.' >&2; exit 1; }
 caddy validate --config /etc/caddy/Caddyfile
+caddy_pid() {
+    python3 "$base/readiness.py" pid
+}
 install -d /etc/systemd/resolved.conf.d
 install_changed "$base/files/resolved.conf" /etc/systemd/resolved.conf.d/ko.conf resolved
 nft -c -f "$work/nftables.conf"
 install_changed "$work/nftables.conf" /etc/nftables.conf nftables 0755
 install_changed "$base/files/unattended-upgrades" /etc/apt/apt.conf.d/52ko-unattended-upgrades
 systemd-analyze verify /etc/systemd/system/ko.service /lib/systemd/system/caddy.service
+runuser -u me -- env -i HOME=/home/me PATH=/usr/local/bin:/usr/bin:/bin "$base/me.sh"
 systemctl daemon-reload
 systemctl enable ko caddy nftables unattended-upgrades
+rm -f "$gate"
 for service in ko caddy nftables; do
     flag=${service}_changed
+    action=
     if ! systemctl is-active --quiet "$service"; then
-        systemctl start "$service"
-    elif "${!flag}"; then
-        systemctl restart "$service"
+        action=start
+    elif "${!flag}" || { [[ $service == caddy ]] &&
+                         { [[ -e $pending/caddy-audit ]] || ! pid=$(caddy_pid 2>/dev/null); }; }; then
+        action=restart
     fi
+    if [[ -n $action ]]; then
+        if [[ $service == caddy ]]; then
+            touch "$pending/caddy-audit"
+        fi
+        systemctl "$action" "$service"
+        if [[ $service == caddy ]]; then
+            pid=$(caddy_pid) || { echo 'Caddy is not confined. Inspect its unit and AppArmor profile, then retry install.' >&2; exit 1; }
+        else
+            systemctl is-active --quiet "$service"
+        fi
+    fi
+    rm -f "$pending/$service"
 done
 if "$resolved_changed"; then
     systemctl try-restart systemd-resolved
     rm -f "$pending/resolved"
 fi
-for service in ko caddy nftables; do
-    systemctl is-active --quiet "$service"
-done
-timeout 5 bash -c 'until runuser -u me -- /opt/ko/bin/ko --server /var/lib/ko api /version >/dev/null 2>&1; do :; done' || {
-    echo 'ko did not answer /version within 5 seconds' >&2
+readiness_status=0
+timeout --kill-after=2s 95s python3 "$base/readiness.py" check "$1" "$pair_port" "${tls:-local}" || readiness_status=$?
+if [[ $(caddy_pid) != "$pid" ]]; then
+    touch "$pending/caddy-audit"
+    echo 'Caddy changed process or lost confinement during readiness checks. Inspect its unit and repeat the same install command.' >&2
     exit 1
-}
-rm -f "$pending/ko" "$pending/caddy" "$pending/nftables"
-runuser -u me -- env -i HOME=/home/me PATH=/usr/local/bin:/usr/bin:/bin "$base/me.sh"
+fi
+if check_caddy_audit; then
+    rm -f "$pending/caddy-audit"
+else
+    touch "$pending/caddy-audit"
+    readiness_status=1
+fi
+if (( readiness_status != 0 )); then
+    echo 'Correct the readiness failure and repeat the same install command.' >&2
+    exit "$readiness_status"
+fi
 if [[ -f $base/ko-source ]]; then
     install_changed "$base/ko-source" /opt/ko/.kow-source
 fi
 if [[ -f $base/koa-source ]]; then
     install_changed "$base/koa-source" /opt/koa.kow-source
 fi
-printf 'Provisioned %s; run kow NAME smoke before aa-enforce caddy.\n' "$1"
+rm -f "$pending/ko-build" "$pending/koa-build"
+printf 'Provisioned %s. Run kow NAME pair to add a device.\n' "$1"
 if [[ -n $tls ]]; then
     for site in /etc/caddy/sites.d/*.caddy; do
         [[ -e $site || -L $site ]] || continue
@@ -1044,6 +1121,254 @@ if [[ -n $tls ]]; then
     done
 fi
 '''
+
+READINESS_PY = r"""import http.server
+import ipaddress
+import json
+from pathlib import Path
+import re
+import runpy
+import secrets
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+tls_probe = runpy.run_path(str(Path(__file__).with_name('tls_probe.py')))
+group = tls_probe['TLSProbe'].group
+
+
+class TLSNotReady(ValueError):
+    pass
+
+
+def audit(path):
+    denied = False
+    with open(path) as journal:
+        for line in journal:
+            message = json.loads(line).get('MESSAGE', '')
+            if isinstance(message, list):
+                message = bytes(message).decode(errors='replace')
+            if (re.search(r'\bapparmor="DENIED"', message) and
+                    re.search(r'\bprofile="caddy(?://[^"\n]*)?"', message)):
+                print(message, file=sys.stderr)
+                denied = True
+    if denied:
+        raise ValueError('AppArmor denied Caddy access. Correct the path or configuration shown above, then retry install.')
+
+
+def confined_pid():
+    properties = subprocess.check_output(('systemctl', 'show', '-p', 'ActiveState', '-p', 'MainPID', 'caddy'),
+                                         text=True, timeout=5)
+    state = dict(line.split('=', 1) for line in properties.splitlines())
+    pid = state.get('MainPID', '')
+    if state.get('ActiveState') != 'active' or not re.fullmatch(r'[1-9][0-9]*', pid):
+        raise ValueError('The active Caddy unit has no MainPID.')
+    process = Path('/proc', pid)
+    if ((process / 'exe').readlink() != Path('/usr/bin/caddy') or
+            (process / 'attr/apparmor/current').read_text().strip() != 'caddy (enforce)'):
+        raise ValueError('Caddy MainPID does not have the enforced Caddy profile.')
+    print(pid)
+
+
+def local_addresses(interfaces):
+    return {address for interface in interfaces for a in interface['addr_info']
+            if a.get('scope') == 'global' and 'local' in a and
+            (address := ipaddress.ip_address(a['local'])).is_global}
+
+
+def check_dns(name, answers, local):
+    addresses = {ipaddress.ip_address(a.decode()) for a in answers.splitlines()}
+    if {address.version for address in addresses} != {4, 6} or not addresses <= local:
+        raise ValueError(f'DNS for {name} must have A and AAAA records assigned to this server.')
+
+
+def require(result, description):
+    if result.returncode:
+        raise ValueError(f'{description}: {result.stderr.decode(errors="replace").strip()}')
+    return result.stdout
+
+
+def check_tls(run, name, listener, roots, strict, refusal):
+    policy = ('-groups', group) if strict else ('-partial_chain',)
+    result = run('openssl', 's_client', '-connect', f'127.0.0.1:{listener}', '-servername', name,
+                 '-verify_hostname', name, '-verify_return_error', '-CAfile', roots,
+                 '-no-CApath', '-no-CAstore', '-tls1_3', *policy, '-brief', '-ign_eof',
+                 data=f'GET /v1/enroll HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n'.encode())
+    stderr = result.stderr.decode(errors='replace')
+    outcome, protocol, selected_group = tls_probe['check_tcp_result'](subprocess.CompletedProcess(
+        result.args, result.returncode, result.stdout.decode(errors='replace'), stderr))
+    expected = tls_probe['CertificateRequired'].VERIFIED if refusal else ('1.1', 404)
+    if outcome == expected and protocol == 'TLSv1.3' and (not strict or selected_group == group):
+        return
+    message = f'HTTPS check failed for {name}: expected {"verified peer alert 116" if refusal else "verified HTTP 404"} with the installed TLS policy. {stderr.strip()}'
+    if (result.returncode == 1 and not result.stdout and 'Verification: OK' not in stderr.splitlines() and
+            re.search(r'Connection refused|certificate verify failed|alert internal error|alert unrecognized name', stderr)):
+        raise TLSNotReady(message)
+    raise ValueError(message)
+
+
+def check_post(run, remaining, curl, enroll, listener, port, roots, strict):
+    request_nonce = secrets.token_hex(32).encode()
+    response_nonce = secrets.token_hex(32).encode()
+    stop = threading.Event()
+
+    class Enrollment(http.server.BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(remaining())
+            super().setup()
+
+        def do_POST(self):
+            if (self.path != '/v1/enroll' or self.headers.get('Content-Length') != str(len(request_nonce)) or
+                    self.rfile.read(len(request_nonce)) != request_nonce):
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(response_nonce)))
+            self.end_headers()
+            self.wfile.write(response_nonce)
+
+        def log_message(self, *_):
+            pass
+
+    try:
+        server = http.server.HTTPServer(('127.0.0.1', port), Enrollment)
+    except OSError as error:
+        raise ValueError(f'Cannot bind enrollment port {port}. Finish pairing or free the port, then retry.') from error
+    with server:
+        def serve():
+            while not stop.is_set():
+                try:
+                    server.timeout = min(0.1, remaining())
+                except ValueError:
+                    return
+                server.handle_request()
+
+        responder = threading.Thread(target=serve, daemon=True)
+        responder.start()
+        try:
+            curves = ('--curves', group) if strict else ()
+            response = require(run(*curl, '--cacert', roots, '--http1.1', '--tlsv1.3', '--fail',
+                                   *curves, '--resolve', f'{enroll}:{listener}:127.0.0.1', '--data-binary', '@-',
+                                   f'https://{enroll}:{listener}/v1/enroll', data=request_nonce),
+                               'Enrollment POST did not reach the responder')
+            if response != response_nonce:
+                raise ValueError('Enrollment POST did not return the readiness nonce.')
+        finally:
+            stop.set()
+            responder.join(timeout=0.2)
+
+
+def check_local(run, retry):
+    for service in ('ko', 'caddy', 'nftables'):
+        require(run('systemctl', 'is-active', '--quiet', service), f'{service} is not active')
+    retry(lambda: require(run('runuser', '-u', 'me', '--', '/opt/ko/bin/ko', '--server', '/var/lib/ko',
+                              'api', '/version'), 'ko did not answer /version as me'))
+    status = require(run('runuser', '-u', 'caddy', '--', 'curl', '-q', '--fail', '--silent', '--show-error',
+                         '--output', '/dev/null', '--write-out', '%{http_code}',
+                         '--unix-socket', '/var/lib/ko/socket', 'http://localhost/version'),
+                     'ko did not answer /version as caddy')
+    if status != b'200':
+        raise ValueError(f'ko /version did not return HTTP 200 as caddy: {status!r}')
+    admin = Path('/run/caddy/admin.sock').lstat()
+    if not stat.S_ISSOCK(admin.st_mode) or stat.S_IMODE(admin.st_mode) != 0o600:
+        raise ValueError('The Caddy admin socket is not private.')
+    require(run('runuser', '-u', 'nobody', '--', sys.executable, '-c', '''
+import os
+import socket
+for path in ('/var/lib/ko/socket', '/run/caddy/admin.sock'):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(2)
+        try:
+            client.connect(path)
+        except PermissionError:
+            continue
+        raise SystemExit('Access was not refused: ' + path)
+try:
+    os.listdir('/var/lib/ko-devices')
+except PermissionError:
+    pass
+else:
+    raise SystemExit('Device directory is not private.')
+'''), 'A private socket or directory did not refuse nobody')
+
+
+def check(host, port, mode):
+    deadline = time.monotonic() + 90
+    enroll = 'enroll.' + host
+    roots = '/etc/ssl/certs/ca-certificates.crt'
+    env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C', 'HOME': '/nonexistent'}
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise ValueError('Install readiness timed out.')
+        return min(left, 5)
+
+    def run(*args, data=b''):
+        return subprocess.run(args, input=data, capture_output=True, timeout=remaining(), env=env)
+
+    def retry(probe, error_type=ValueError):
+        while True:
+            try:
+                return probe()
+            except (error_type, subprocess.TimeoutExpired) as error:
+                if deadline - time.monotonic() <= 1:
+                    raise ValueError(str(error)) from error
+                time.sleep(1)
+
+    if mode != 'local':
+        interfaces = json.loads(require(run('ip', '-j', 'address', 'show', 'scope', 'global'),
+                                        'Cannot read local IP addresses'))
+        local = local_addresses(interfaces)
+
+        def dns(name):
+            answer = require(run(sys.executable, '-c',
+                                 'import socket, sys; print(*(a[4][0] for a in socket.getaddrinfo('
+                                 'sys.argv[1], 443, type=socket.SOCK_STREAM)), sep="\\n")', name + '.'),
+                             f'Cannot resolve {name}')
+            check_dns(name, answer, local)
+
+        retry(lambda: (dns(host), dns(enroll)))
+
+    with tempfile.TemporaryDirectory(prefix='kow-readiness-') as temporary:
+        empty = Path(temporary, 'empty')
+        empty.mkdir()
+        curl = ('curl', '-q', '--noproxy', '*', '--silent', '--show-error', '--capath', str(empty))
+        if mode == 'strict-staging':
+            bundle = Path(temporary, 'staging.pem')
+            with bundle.open('wb') as out:
+                for name in ('letsencrypt-stg-root-x1', 'letsencrypt-stg-root-x2', 'gen-y/root-ye', 'gen-y/root-yr'):
+                    out.write(require(run(*curl, '--cacert', roots, '--fail', '--proto', '=https',
+                                          f'https://letsencrypt.org/certs/staging/{name}.pem'),
+                                      f'Cannot get official staging root {name}'))
+                    out.write(b'\n')
+            roots = str(bundle)
+        elif mode == 'local':
+            roots = '/etc/caddy/ko-server.crt'
+        strict = mode != 'local'
+        retry(lambda: check_tls(run, enroll, 443, roots, strict, False), TLSNotReady)
+        retry(lambda: check_tls(run, host, 443, roots, strict, True), TLSNotReady)
+        check_post(run, remaining, curl, enroll, 443, port, roots, strict)
+
+    check_local(run, retry)
+
+
+if __name__ == '__main__':
+    try:
+        if sys.argv[1] == 'audit':
+            audit(sys.argv[2])
+        elif sys.argv[1] == 'pid':
+            confined_pid()
+        else:
+            check(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(f'Install readiness: {error}')
+"""
 
 SMOKE_SH = r"""#!/bin/bash
 set -euo pipefail
@@ -2019,6 +2344,21 @@ if [[ $name == apt-get && ${1:-} == update ]]; then
         exit 42
     fi
 fi
+if [[ $name == apt-get && ${1:-} == install ]]; then
+    [[ -f /var/lib/kow/caddy-provisioning ]] || exit 43
+    /bin/grep -Fxq 'ConditionPathExists=!/var/lib/kow/caddy-provisioning' /etc/systemd/system/caddy.service.d/ko-provisioning.conf
+fi
+if [[ $name == systemctl && ${2:-} == caddy && ( ${1:-} == start || ${1:-} == restart ) ]]; then
+    [[ ! -e /var/lib/kow/caddy-provisioning && -e /var/lib/kow/pending/caddy-audit ]] || exit 44
+    touch "$DEPLOY_BASE/provision-test/caddy-active"
+    rm -f "$DEPLOY_BASE/provision-test/drift"
+    if [[ -e $DEPLOY_BASE/provision-test/deny-on-start ]]; then
+        mv "$DEPLOY_BASE/provision-test/deny-on-start" "$DEPLOY_BASE/provision-test/denial"
+    fi
+fi
+if [[ $name == systemctl && $* == 'is-active --quiet caddy' && ! -f $DEPLOY_BASE/provision-test/caddy-active ]]; then
+    exit 3
+fi
 if [[ $name == caddy && ${1:-} == validate && -e ${FAIL_CADDY_VALIDATE_ONCE:-/nonexistent} ]]; then
     rm "$FAIL_CADDY_VALIDATE_ONCE"
     exit 42
@@ -2037,6 +2377,20 @@ case $name in
             *) printf '2.11.4' ;;
         esac ;;
     caddy) [[ ${1:-} != version ]] || echo v2.11.4 ;;
+    findmnt) echo securityfs ;;
+    apparmor_parser)
+        [[ $* == '-r -T /etc/apparmor.d/caddy' ]] || exit 45
+        ! grep -q complain /etc/apparmor.d/caddy || exit 46
+        echo 'caddy (enforce)' > "$DEPLOY_BASE/provision-test/profiles" ;;
+    journalctl)
+        if [[ $* == *--show-cursor* ]]; then
+            echo '-- cursor: test'
+        elif [[ -f $DEPLOY_BASE/provision-test/denial ]]; then
+            echo '{"MESSAGE":"apparmor=\"DENIED\" operation=\"open\" profile=\"caddy\" name=\"/etc/example\""}'
+            rm "$DEPLOY_BASE/provision-test/denial"
+        elif [[ -f $DEPLOY_BASE/provision-test/journal-error ]]; then
+            exit 47
+        fi ;;
     runuser)
         if [[ $* == *'/opt/ko/bin/ko'* ]]; then
             /usr/sbin/runuser "$@"
@@ -2051,10 +2405,74 @@ esac
 ''')
 stub.chmod(0o755)
 for command in ('apt-get', 'systemctl', 'caddy', 'apparmor_parser', 'sshd', 'nft', 'sysctl',
-                'systemd-analyze', 'systemd-tmpfiles', 'runuser', 'dpkg-query', 'npm'):
+                'systemd-analyze', 'systemd-tmpfiles', 'runuser', 'dpkg-query', 'npm',
+                'findmnt', 'aa-enabled', 'journalctl'):
     (bin_dir / command).symlink_to(stub)
 env = {**os.environ, 'PATH': str(bin_dir) + ':' + os.environ['PATH'],
        'COMMAND_LOG': str(log), 'DEPLOY_BASE': str(base)}
+provision = base / 'provision.sh'
+profiles = work / 'profiles'
+profiles.touch()
+provision.write_text(provision.read_text().replace('profiles=/sys/kernel/security/apparmor/profiles',
+                                                   f'profiles={profiles}'))
+readiness = base / 'readiness.py'
+readiness.rename(base / 'readiness-real.py')
+readiness.write_text('''from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+work = Path(__file__).parent / 'provision-test'
+with (work / 'commands').open('a') as log:
+    print('readiness ' + sys.argv[1], file=log)
+if sys.argv[1] == 'audit':
+    runpy.run_path(str(work.parent / 'readiness-real.py'), run_name='__main__')
+elif sys.argv[1] == 'pid':
+    if (work / 'drift').exists() or (work / 'unconfined').exists():
+        raise SystemExit('unconfined test process')
+    print(123 if not (work / 'changed-pid').exists() else 124)
+else:
+    if Path('/home/me/ko-not-ready').exists() or (work / 'ko-disappears').exists():
+        import socket
+        import os
+        check = runpy.run_path(str(work.parent / 'readiness-real.py'))['check']
+        state = check.__globals__
+        real_run = subprocess.run
+        ko_active = True
+        me_results = []
+
+        def post(*args):
+            global ko_active
+            ko_active = not (work / 'ko-disappears').exists()
+
+        def run(args, **kwargs):
+            if args[0] == 'systemctl':
+                return subprocess.CompletedProcess(args, int(args[-1] == 'ko' and not ko_active), b'', b'')
+            if args[:3] == ('runuser', '-u', 'me'):
+                result = real_run(args, **kwargs)
+                me_results.append(result.returncode)
+                return result
+            return subprocess.CompletedProcess(args, 0, b'200', b'')
+
+        state.update(check_post=post, check_tls=lambda *args: None)
+        subprocess.run = run
+        admin = Path('/run/caddy/admin.sock')
+        admin.parent.mkdir(exist_ok=True)
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(admin))
+            os.chmod(admin, 0o600)
+            try:
+                check('ko.test', 8791, 'local')
+                assert me_results == [42, 0], me_results
+            except ValueError as error:
+                raise SystemExit(str(error))
+            finally:
+                admin.unlink()
+    if (work / 'fail-readiness').exists():
+        raise SystemExit('simulated readiness failure')
+    if (work / 'change-during-readiness').exists():
+        (work / 'changed-pid').touch()
+''')
 for user in ('me', 'caddy'):
     subprocess.run(['useradd', '-m', '-s', '/bin/bash', user], check=True)
 subprocess.run(['groupadd', 'ko-socket'], check=True)
@@ -2135,7 +2553,14 @@ assert 'apt-get update --error-on=any\n' in log.read_text()
 assert 'apt-get install ' in log.read_text()
 check_caddy_inputs()
 assert Path('/etc/caddy/ko-server.key').group() == 'caddy'
-print('PASS missing Caddy trust inputs installed')
+commands = log.read_text().splitlines()
+assert (commands.index('systemctl daemon-reload') < commands.index('apt-get update --error-on=any') <
+        commands.index('apparmor_parser -r -T /etc/apparmor.d/caddy') <
+        commands.index('caddy validate --config /etc/caddy/Caddyfile') < commands.index('systemctl start caddy') <
+        commands.index('readiness check') < commands.index('readiness audit'))
+assert commands.count('systemctl start caddy') == 1 and 'systemctl restart caddy' not in commands
+assert not Path('/var/lib/kow/caddy-provisioning').exists()
+print('PASS package gate, ordered enforcement and readiness')
 assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in ssh_files} == ssh_files
 assert not any(line.startswith(('systemctl reload ssh', 'systemctl start ssh', 'systemctl restart ssh'))
                for line in log.read_text().splitlines())
@@ -2238,7 +2663,7 @@ caddy_key.write_bytes(b'drifted repository key\n')
 caddy_list.write_bytes(b'deb https://other.example/ any-version main\n')
 log.write_text('')
 assert subprocess.run(command, env=retry_env).returncode == 42
-assert apt_pending.exists()
+assert apt_pending.exists() and Path('/var/lib/kow/caddy-provisioning').exists()
 assert 'apt-get update --error-on=any\n' in log.read_text()
 assert 'apt-get install ' not in log.read_text()
 check_caddy_inputs()
@@ -2249,6 +2674,7 @@ subprocess.run(command, check=True, env=retry_env)
 assert 'apt-get update --error-on=any\n' in log.read_text()
 assert 'apt-get install ' in log.read_text()
 assert not apt_pending.exists()
+assert 'systemctl restart caddy\n' not in log.read_text()
 assert [path.stat().st_mtime_ns for path in trust_files] == installed_times
 print('PASS Caddy trust drift repaired; failed apt update blocks install and retries without rewriting inputs')
 
@@ -2294,6 +2720,67 @@ assert 'systemctl restart ko\n' in log.read_text()
 assert Path('/opt/ko/.kow-source').read_text() == new_identity
 assert not Path('/var/lib/kow/pending/ko').exists()
 print('PASS ko identity invalidation and pending restart recovery')
+
+for failure, diagnostic in (('unconfined', b'Caddy is not confined'),
+                            ('change-during-readiness', b'Caddy changed process'),
+                            ('denial', b'operation="open"'),
+                            ('journal-error', b'Cannot read the journal'),
+                            ('ko-disappears', b'ko is not active'),
+                            ('fail-readiness', b'simulated readiness failure')):
+    (work / failure).touch()
+    log.write_text('')
+    result = subprocess.run(command, env=env, capture_output=True)
+    assert result.returncode != 0 and diagnostic in result.stderr, result.stderr
+    if failure != 'unconfined':
+        assert b'repeat the same install command' in result.stderr, result.stderr
+    assert 'journalctl --quiet --after-cursor=test' in log.read_text()
+    if failure != 'journal-error':
+        assert 'readiness audit' in log.read_text()
+    (work / failure).unlink(missing_ok=True)
+    (work / 'changed-pid').unlink(missing_ok=True)
+    log.write_text('')
+    subprocess.run(command, env=env, check=True)
+    restarts = log.read_text().count('systemctl restart caddy\n')
+    assert restarts == (0 if failure in ('fail-readiness', 'ko-disappears') else 1), log.read_text()
+print('PASS persistent confinement, PID changes, audit denials and readiness retries')
+
+(base / 'ko-source').write_text('build-awaiting-readiness\n')
+(work / 'fail-readiness').touch()
+log.write_text('')
+assert subprocess.run(command, env=env).returncode != 0
+assert 'systemctl restart ko\n' in log.read_text() and not Path('/opt/ko/.kow-source').exists()
+(work / 'fail-readiness').unlink()
+log.write_text('')
+subprocess.run(command, env=env, check=True)
+assert 'systemctl restart ko\n' not in log.read_text()
+assert Path('/opt/ko/.kow-source').read_text() == 'build-awaiting-readiness\n'
+print('PASS readiness retry commits a staged build without restarting ko again')
+
+audit_pending = Path('/var/lib/kow/pending/caddy-audit')
+(work / 'deny-on-start').touch()
+(work / 'drift').touch()
+result = subprocess.run(command, env=env, capture_output=True)
+assert result.returncode and b'operation="open"' in result.stderr
+assert audit_pending.exists() and not (work / 'denial').exists()
+log.write_text('')
+subprocess.run(command, env=env, check=True)
+assert log.read_text().count('systemctl restart caddy\n') == 1 and not audit_pending.exists()
+print('PASS startup-only denial requires a clean audited restart')
+
+profiles.unlink()
+result = subprocess.run(command, env=env, capture_output=True)
+assert result.returncode and b'mount securityfs' in result.stderr
+profiles.write_text('caddy (complain)\n')
+(work / 'drift').touch()
+Path('/etc/apparmor.d/caddy').write_text('profile caddy flags=(complain) {}\n')
+caddy_failure.touch()
+assert subprocess.run(command, env=retry_env).returncode == 42
+assert Path('/var/lib/kow/pending/caddy').exists()
+log.write_text('')
+subprocess.run(command, env=env, check=True)
+assert log.read_text().count('systemctl restart caddy\n') == 1
+assert not Path('/var/lib/kow/pending/caddy').exists()
+print('PASS interrupted complain-to-enforce upgrade')
 after = snapshot()
 for product, directory in (('ko', 'linux'), ('koa', 'koa')):
     (base / (product + '-skip')).touch()
@@ -2353,6 +2840,12 @@ assert production_config.count('dir https://acme-v02.api.letsencrypt.org/directo
 assert production_config.count('disable_http_challenge') == 2 and 'test_dir' not in production_config
 assert 'acme-staging' not in production_config
 repeat(automatic)
+(work / 'journal-error').touch()
+assert subprocess.run(automatic, env=env).returncode != 0 and audit_pending.exists()
+(work / 'journal-error').unlink()
+log.write_text('')
+subprocess.run(automatic, check=True, env=env)
+assert log.read_text().count('systemctl restart caddy\n') == 1 and not audit_pending.exists()
 refuse(command, b'--tls-cert cannot replace strict TLS')
 print('PASS fresh TLS state selects strict production and repeats without changes')
 imported = Path('/etc/caddy/sites.d/operator.caddy')
@@ -2428,6 +2921,7 @@ FILES = {
     'files/unattended-upgrades': (0o644, FILES_UNATTENDED_UPGRADES),
     'ko-devices': (0o755, KO_DEVICES),
     'me.sh': (0o755, ME_SH),
+    'readiness.py': (0o644, READINESS_PY),
     'provision.sh': (0o755, PROVISION_SH),
     'render.py': (0o644, RENDER_PY),
     'smoke.sh': (0o755, SMOKE_SH),
@@ -4116,6 +4610,14 @@ def tls_sandbox(root):
 
     probe_class = runpy.run_path(root / 'tls_probe.py')['TLSProbe']
     probe = probe_class(invoke, '127.0.0.1', port, root / 'ca.pem', '/', True)
+    readiness = runpy.run_path(root / 'readiness.py')
+    empty = root / 'empty-roots'
+    empty.mkdir()
+    curl = ('curl', '-q', '--noproxy', '*', '--silent', '--show-error', '--capath', str(empty))
+
+    def readiness_run(*args, data=b''):
+        return subprocess.run(args, input=data, capture_output=True, env=env, timeout=5)
+
     probe.preflight()
     paired = (root / 'paired.pem', root / 'paired.key')
     unpaired = (root / 'unpaired.pem', root / 'unpaired.key')
@@ -4126,6 +4628,22 @@ def tls_sandbox(root):
             probe.site(host, paired, 502, root)
             probe.site(enroll, None, 404, root)
             if strict:
+                for name, refusal in ((enroll, False), (host, True)):
+                    readiness['check_tls'](readiness_run, name, port, root / 'ca.pem', True, refusal)
+
+                def unrelated_first(*args, data):
+                    result = readiness_run(*args, data=b'0' * len(data))
+                    require(result.returncode == 22 and b'404' in result.stderr, 'unrelated POST refused')
+                    return readiness_run(*args, data=data)
+
+                readiness['check_post'](unrelated_first, lambda: 5, curl, enroll, port, 8791, root / 'ca.pem', True)
+                try:
+                    readiness['check_post'](readiness_run, lambda: 5, curl, enroll, port, 8792, root / 'ca.pem', True)
+                except ValueError as error:
+                    require('Enrollment POST did not reach the responder' in str(error), 'wrong enrollment upstream refused')
+                else:
+                    raise ValueError('Wrong enrollment upstream accepted.')
+                print('PASS install readiness against real strict loopback HTTPS sites', flush=True)
                 probe.http(enroll, False, None, 421, '--header', f'Host: {host}')
             else:
                 for name, identity, status in ((host, paired, 502), (enroll, None, 404)):
@@ -4277,6 +4795,44 @@ def tls_peer_alert(result, quic, alert):
 
 
 def test_tls_parsers():
+    with tempfile.TemporaryDirectory(prefix='kow-readiness-test-') as temporary:
+        extract(Path(temporary))
+        scope = runpy.run_path(Path(temporary) / 'readiness.py')
+    local = scope['local_addresses']([{'addr_info': [{}, {'scope': 'global', 'local': '1.2.3.4'},
+                                                     {'scope': 'global', 'local': '2001:4860::1'}, {},
+                                                     {'scope': 'global', 'local': '10.0.0.1'},
+                                                     {'scope': 'link', 'local': 'fe80::1'}]}])
+    scope['check_dns']('ko.test', b'1.2.3.4\n2001:4860::1\n', local)
+
+    def refuses(probe):
+        try:
+            probe()
+        except ValueError:
+            return
+        raise AssertionError('Install readiness accepted a bad result.')
+
+    for answers in (b'', b'1.2.3.4\n', b'1.2.3.5\n2001:4860::1\n', b'1.2.3.4\nfe80::1\n',
+                    b'10.0.0.1\n2001:4860::1\n'):
+        refuses(lambda: scope['check_dns']('ko.test', answers, local))
+
+    def check(result, refusal=True):
+        scope['check_tls'](lambda *args, **kwargs: result, 'ko.test', 443, '/roots', True, refusal)
+
+    chain = b'Verification: OK\nProtocol version: TLSv1.3\nNegotiated TLS1.3 group: X25519MLKEM768\n'
+    alert = b'error:0A00045C:SSL routines:ssl3_read_bytes:tlsv13 alert certificate required:file:1:SSL alert number 116\n'
+    check(subprocess.CompletedProcess([], 1, b'', chain + alert))
+    for result in (subprocess.CompletedProcess([], 1, b'', alert),
+                   subprocess.CompletedProcess([], 1, b'', chain + alert.replace(b'116', b'40')),
+                   subprocess.CompletedProcess([], 1, b'', chain + b'Connection refused'),
+                   subprocess.CompletedProcess([], 1, b'HTTP/1.1 200 OK', chain + alert),
+                   subprocess.CompletedProcess([], 1, b'', chain.replace(b'Protocol version: TLSv1.3\n', b'') + alert),
+                   subprocess.CompletedProcess([], 1, b'', chain.replace(b'X25519MLKEM768', b'X25519') + alert),
+                   subprocess.CompletedProcess([], 2, b'', chain + alert),
+                   subprocess.CompletedProcess([], 0, b'', chain + alert)):
+        refuses(lambda: check(result))
+    refuses(lambda: check(subprocess.CompletedProcess([], 0, b'HTTP/1.1 200 OK', chain), False))
+    echo = lambda *args, data: subprocess.CompletedProcess(args, 0, data, b'')
+    refuses(lambda: scope['check_post'](echo, lambda: 1, (), 'enroll.ko.test', 443, 0, '/roots', True))
     header = ('Received TLS Record\nHeader:\n  Version = TLS 1.2 (0x303)\n  Content Type = Handshake (22)\n'
               '  Length = 19\n  Inner Content Type = Handshake (22)\n')
     hello = ('    ServerHello, Length=1174\n        extension_type=supported_versions(43), length=2\n'
