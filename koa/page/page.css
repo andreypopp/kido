@@ -73,6 +73,8 @@ body:has(#topics[data-form=narrow]) :is(.ko-topic-title-row:not(.ko-topic-stuck)
 #topics>.ko-topics-line{position:absolute;top:var(--ko-inset-top,0px);left:0;max-width:var(--measure);background:var(--ko-bg);pointer-events:auto}
 #topics>.ko-popup{pointer-events:auto}
 .koa-topics-popup{min-width:round(calc(var(--px) * 260),1px)}
+.ko-topics :is(.ko-topic,.ko-topic-kid){user-select:none;-webkit-user-select:none}
+.ko-topics .ko-topic-edit{user-select:text;-webkit-user-select:text}
 #transcript{padding-top:calc(var(--h-title) + round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px))}
 #items{isolation:isolate;--thread-time:round(calc(var(--px) * 98),1px)}
 #gauge{top:var(--ko-inset-top,0px);max-width:var(--h-title)}

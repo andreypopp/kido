@@ -1435,11 +1435,48 @@ if (['Inbox', 'TopicActivity', 'InboxPreviewCuts', 'InboxSendSlide', 'InboxStuck
 const topicClock = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};`;
 if (context.fixture === 'ChildWidget') {
   const initial = topicClock + `window.widgetStreams=[];const NativeSource=EventSource;window.EventSource=class extends NativeSource{constructor(url,...args){super(url,...args);const stream={view:JSON.parse(new URL(url,location.href).searchParams.get('a'))[0],states:0};widgetStreams.push(stream);this.addEventListener('message',event=>{if(JSON.parse(event.data).type==='state')stream.states++})}};`;
-  const web = await context.start(browser, 'topics', 'ChildWidget', context.replayRoot(), { width: 1080, height: 600 }, [initial + `history.replaceState({scroll:{positions:[]},topics:[[${JSON.stringify(session)},{type:'topic',topic:${JSON.stringify(A)}}]]},'');`]);
+  // Headless WebKit also sends a primary click after Control-click. Do not follow the row after the menu.
+  const menus = `window.widgetMenus=[];document.addEventListener('click',event=>{if(event.ctrlKey&&event.target.closest('.ko-topics'))event.stopPropagation()},true);window.ko={...window.ko,contextMenu(event,items){widgetMenus.push({target:event.target.textContent,control:event.ctrlKey,trusted:event.isTrusted,prevented:event.defaultPrevented,selection:getSelection().toString(),items});return Promise.resolve(null)}};`;
+  const web = await context.start(browser, 'topics', 'ChildWidget', context.replayRoot(), { width: 1080, height: 600 }, [initial + `history.replaceState({scroll:{positions:[]},topics:[[${JSON.stringify(session)},{type:'topic',topic:${JSON.stringify(A)}}]]},'');` + menus]);
   const capture = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaChildWidget()'); } };
   const select = (name: string) => web.locator('#topics .ko-topic-kid-name', { hasText: name }).click();
   const selected = (name: string) => context.until(web, `document.querySelector('#topics .ko-topic-kid[aria-current=true]')?.textContent.startsWith(${JSON.stringify(name)})`);
   await context.until(web, "document.querySelectorAll('#topics>.ko-topics .ko-topic-kid').length===3");
+  if (!context.selection || context.selection.has('menu-selection')) {
+    const topic = web.locator('#topics>.ko-topics .ko-topic-current .ko-topic-name');
+    const child = (name: string) => web.locator('#topics>.ko-topics .ko-topic-kid-name', { hasText: name });
+    const selections = [], opened = [];
+    const clicks: NonNullable<Parameters<Locator['click']>[0]>[] = [{ button: 'right' }];
+    if (process.platform === 'darwin') clicks.push({ modifiers: ['Control'] });
+    for (const [label, name, menu] of [
+      ['topic', topic, { id: 'archive', title: 'Archive Topic' }],
+      ['subagent', child('@planner'), { id: 'close', title: 'Close' }],
+      ['job', child('make e2e'), { id: 'close', title: 'Close' }],
+    ] as const) {
+      for (const click of clicks) {
+        await name.click({ ...click, position: { x: 8, y: 8 } });
+        selections.push([label, click, await js(web, 'getSelection().toString()')]);
+        opened.push({ target: await name.textContent(), control: !!click.modifiers, trusted: true, prevented: true, selection: '', items: [menu] });
+      }
+    }
+    equal(selections.filter(([, , text]) => text), [], 'Widget menu clicks do not select text');
+    equal(await js(web, 'widgetMenus'), opened, 'Widget menu clicks open the usual menus');
+    await topic.dblclick({ position: { x: 8, y: 8 } });
+    const rename = web.getByRole('textbox', { name: 'Topic name' });
+    await rename.evaluate(input => input.ownerDocument.addEventListener('contextmenu', event => {
+      input.dataset.menu = JSON.stringify([event.target === input, event.isTrusted, event.defaultPrevented]);
+    }, { once: true }));
+    await rename.click({ button: 'right', position: { x: 8, y: 8 } });
+    equal(await rename.getAttribute('data-menu'), '[true,true,false]', 'The rename field retains its ordinary context menu');
+    await rename.dblclick({ position: { x: 8, y: 8 } });
+    equal(await rename.evaluate((input: HTMLInputElement) => input.value.slice(input.selectionStart ?? 0, input.selectionEnd ?? 0)), 'Stop', 'The rename field can select text');
+    await rename.press('Escape');
+    const message = web.locator('#items .user .ko-prose p', { hasText: 'Make the server refuse to stop' });
+    await message.dblclick({ position: { x: 8, y: 8 }, timeout: 5000 });
+    equal(await js(web, 'getSelection().toString()'), 'Make', 'The transcript can select text');
+    await message.click({ position: { x: 8, y: 8 } });
+    context.captured.add('menu-selection');
+  }
   const childGeometry = await web.locator('#topics>.ko-topics').evaluate(list =>
     [...list.querySelectorAll('.ko-topic-kid-name')].map(name => [
       name.textContent, name.getBoundingClientRect().left - list.getBoundingClientRect().left,

@@ -47,7 +47,7 @@ export const fixtures: { name: string; captures: Record<string, Policy> }[] = [
     'narrow-long-light': 'light', 'narrow-long-dark': 'dark', 'narrow-hover-light': 'light', 'narrow-hover-dark': 'dark',
     'compact-light': 'light', 'compact-dark': 'dark', 'narrow-inbox-light': 'light', 'narrow-inbox-dark': 'dark',
     'wide-inbox-light': 'light', 'wide-inbox-dark': 'dark', geometry: 'geometry' } },
-  {"name":"ChildWidget","captures":{"geometry":"geometry","root-light":"light","root-dark":"dark","agent-light":"light","agent-dark":"dark","job-light":"light","job-dark":"dark","narrow-light":"light","narrow-dark":"dark","narrow-open-light":"light","narrow-open-dark":"dark"}},
+  {"name":"ChildWidget","captures":{"menu-selection":"geometry","geometry":"geometry","root-light":"light","root-dark":"dark","agent-light":"light","agent-dark":"dark","job-light":"light","job-dark":"dark","narrow-light":"light","narrow-dark":"dark","narrow-open-light":"light","narrow-open-dark":"dark"}},
   { name: 'KeyboardNav', captures: { geometry: 'geometry', 'user-light': 'light', 'user-dark': 'dark', 'post-light': 'light', 'post-dark': 'dark',
     'widget-light': 'light', 'widget-dark': 'dark', 'popup-light': 'light', 'popup-dark': 'dark',
     'inbox-user-light': 'light', 'inbox-user-dark': 'dark', 'inbox-unread-light': 'light', 'inbox-unread-dark': 'dark',
