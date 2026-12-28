@@ -39,7 +39,7 @@ const seeded = (turns: number, extra?: (manager: SessionManager) => void, pad = 
 test("root slash commands need no topic but prompts and bash do", async t => {
   const app = await realFixture(t, {
     replies: [],
-    extensions: { 'probe.ts': nativeSource("{ commands: [{ name: 'probe', description: '', run: args => writeFile(koa.cwd + '/probe', args) }] }", "import { writeFile } from 'node:fs/promises';") },
+    extensions: { 'probe.ts': nativeSource("{ commands: [{ name: 'probe', description: '', run: async (args, ui) => { ui.notify('probe: ' + args); } }] }") },
   });
   const post = (text: string) => app.call('prompt', { text, mode: 'prompt', attachments: [], topic: undefined });
   const response = await post('/resume');
@@ -53,7 +53,7 @@ test("root slash commands need no topic but prompts and bash do", async t => {
   const extension = await post('/probe topicless');
   assert.equal(extension.status, 200, await extension.clone().text());
   assert.deepEqual(await extension.json(), { disposition: 'handled', row: false, action: { type: 'none' } });
-  assert.equal(await readFile(join(app.cwd, 'probe'), 'utf8'), 'topicless');
+  await waitNotice(app, row => noticeText(row) === 'probe: topicless');
   for (const text of ["/tree args", "/resume", "/new", "/copy", "/model", "/thinking"]) {
     const response = await send(app, text);
     assert.equal(response.status, 200);
