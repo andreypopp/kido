@@ -1,22 +1,55 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import type { SessionEntry, SettingsManager } from '@earendil-works/pi-coding-agent';
-import type { Dialogs, Dirs, LoadContext, Problem, ResolveTrust, Store, Trust } from './koa-contract.ts';
-import { loadSdk } from './koa-sdk.ts';
-import { projectExtensions } from './koa-sources.ts';
+import type { Dialogs, Dirs, InvocationExtension, LoadContext, Problem, ResolveTrust, Store, Trust } from './koa-contract.ts';
+import { loadSdk, type Sdk } from './koa-sdk.ts';
+import { projectExtensionRoot, projectExtensions } from './koa-sources.ts';
 import { contentText, isRecord } from './text.ts';
 
-export async function resolveTrust({ dirs, cwd, granted, ui }: Parameters<ResolveTrust>[0]): Promise<Trust> {
-  const sdk = await loadSdk(), { ProjectTrustStore, hasTrustRequiringProjectResources } = sdk.pi;
-  const store = new ProjectTrustStore(dirs.config), found = projectExtensions(cwd).map(({ directory }) => directory), own = store.get(cwd);
-  const given = granted !== undefined && existsSync(granted) && realpathSync(granted) === realpathSync(cwd), policy = sdk.settings({ dirs, cwd, trusted: false }).getDefaultProjectTrust();
-  // The user's own decision comes before the trust of a parent.
+function trustPolicy(sdk: Sdk, dirs: Dirs, cwd: string, given = false) {
+  const store = new sdk.pi.ProjectTrustStore(dirs.config), policy = sdk.settings({ dirs, cwd, trusted: false }).getDefaultProjectTrust();
   const decided = (decision: boolean | null): boolean => decision ?? (given || policy === 'always');
-  const resources = hasTrustRequiringProjectResources(cwd), needed = resources || found.length > 0;
+  return { store, policy, decided };
+}
+
+export async function resolveTrust({ dirs, cwd, granted, ui }: Parameters<ResolveTrust>[0]): Promise<Trust> {
+  const sdk = await loadSdk(), given = granted !== undefined && existsSync(granted) && realpathSync(granted) === realpathSync(cwd);
+  const { store, policy, decided } = trustPolicy(sdk, dirs, cwd, given), found = projectExtensions(cwd).map(({ directory }) => directory), own = store.get(cwd);
+  const resources = sdk.pi.hasTrustRequiringProjectResources(cwd), needed = resources || found.length > 0;
   if (!given && policy === 'ask') for (const directory of new Set([...found, ...resources ? [realpathSync(cwd)] : []])) if (store.get(directory) === null) {
     ui?.notify(`koa does not load the extensions, settings, MCP servers, skills and prompts of ${directory} (.koa/extensions, .pi, .agents/skills), because you did not decide if you trust it. To decide, run /trust in a koa in ${cwd}, then /reload.`, 'warning');
   }
   const trusted = !needed && own === null || decided(own);
   return { trusted, projects: found.filter(directory => decided(store.get(directory))), grants: trusted && (needed || given || own !== null) };
+}
+
+export function checkExtensionTrust(sdk: Sdk, dirs: Dirs, { named, target }: InvocationExtension): void {
+  const locations = new Set([dirname(target)]), rest = named.split(sep).reverse();
+  let path: string = sep, links = 0;
+  if (!isAbsolute(named)) throw Error('the extension path is not absolute.');
+  for (let part = rest.pop(); part !== undefined; part = rest.pop()) {
+    if (!part || part === '.') continue;
+    if (part === '..') { path = dirname(path); continue; }
+    const next = join(path, part);
+    if (!lstatSync(next).isSymbolicLink()) { path = next; continue; }
+    if (++links > 40) throw Error('too many symbolic links.');
+    locations.add(path);
+    const link = readlinkSync(next);
+    if (isAbsolute(link)) path = sep;
+    rest.push(...link.split(sep).reverse());
+  }
+  if (path !== target) throw Error('the path no longer names the same regular file.');
+  const { store, decided } = trustPolicy(sdk, dirs, dirname(target)), seen = new Set<string>();
+  for (const directory of locations) {
+    const entry = store.getEntry(directory);
+    if (decided(entry?.decision ?? null)) continue;
+    for (let cwd = directory; !seen.has(cwd); cwd = dirname(cwd)) {
+      if (entry || projectExtensionRoot(cwd) || sdk.pi.hasTrustRequiringProjectResources(cwd)) {
+        throw Error('the file is in an untrusted project. Use /trust in that project before you load it.');
+      }
+      seen.add(cwd);
+    }
+  }
 }
 
 const TRUST = 'Trust', NO_TRUST = 'Do not trust';

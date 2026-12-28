@@ -5,7 +5,32 @@ description: Write, test and install an extension of koa - a tool for the model,
 
 # An extension of koa
 
-An extension is one TypeScript file. koa finds it by its place:
+An extension is one TypeScript file. To try it without an installation,
+keep it outside the directories that koa searches and start koa with one
+file:
+
+```sh
+koa -e ./count-lines.ts
+koa --extension ./count-lines.ts --session /path/to/session.sqlite
+```
+
+The path is relative to the directory where you start koa. Only the root
+agent of the session that you open gets the extension. `/reload` and
+`/restart` load it again. A subagent, a peer, `/new` and a switch to
+another session do not get it. To use it at the next start, give the
+option again. If you give `-e` in the creation command of a page pane,
+ko saves that command. koa ignores the option when ko restores the page
+with its session. To keep the path out of that command, start koa from a
+shell instead.
+
+Use only code that you trust. Node also runs the code that the file
+imports. The option gives no trust to a project and does not search for
+other extensions beside the file. koa refuses a file in an untrusted
+project, also through a symbolic link. With this option, koa refuses an
+extension that declares a model provider, because all sessions of the
+host share the providers.
+
+For regular use, koa finds an extension by its place:
 
 - `~/.config/koa/extensions/NAME.ts` or `NAME/index.ts`: for all projects
   of the user (`$XDG_CONFIG_HOME/koa/extensions` when that is set).
@@ -27,7 +52,7 @@ import { extension } from 'koa:extension';
 export default extension(koa => ({ tools: [], commands: [], hooks: [], sections: [] }));
 ```
 
-koa calls the function once for each agent, and each subagent is an agent.
+koa calls the function once for each agent that gets the extension.
 It can be async. Every field of the result is optional. Start from the
 example that is nearest to the task:
 

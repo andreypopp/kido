@@ -1,11 +1,12 @@
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { RegistrySnapshot } from '@earendil-works/pi-durable';
 import { createExtension, createNames, isExtension, type Agent, type Loaded } from './extension/host.ts';
 import type { KoaExtension, Ui } from './extension/index.ts';
-import type { Dialogs, NativeSource, Plugins, Problem } from './koa-contract.ts';
+import { checkExtensionTrust } from './koa-context.ts';
+import type { Dialogs, Dirs, InvocationExtension, NativeSource, Plugins, Problem } from './koa-contract.ts';
 import { koaRoot, type Sdk } from './koa-sdk.ts';
 import { OtherKind, type Place } from './koa-sources.ts';
 import { errorText } from './text.ts';
@@ -16,7 +17,13 @@ const owners = new Map<string, string>();
 
 const refusal = (name: string, error: unknown): string => `The extension ${name} did not load: ${errorText(error)}`;
 
-async function importExtension(sdk: Pick<Sdk, 'pi'>, path: string): Promise<KoaExtension> {
+function importExtension(sdk: Pick<Sdk, 'pi'>, path: string): Promise<KoaExtension> {
+  const pending = modules.get(path) ?? load(sdk, path);
+  modules.set(path, pending);
+  return pending;
+}
+
+async function load(sdk: Pick<Sdk, 'pi'>, path: string): Promise<KoaExtension> {
   await import(pathToFileURL(join(koaRoot(sdk.pi), 'extension/hooks.ts')).href);
   const loaded: { default?: unknown } = await import(pathToFileURL(path).href), value = loaded.default;
   if (isExtension(value)) return value;
@@ -34,9 +41,7 @@ export async function loadNative(sdk: Pick<Sdk, 'pi'>, models: ModelRuntime, pla
       const path = realpathSync(given);
       if (sources.some(source => source.path === path)) continue;
       if (sources.some(source => source.name === name)) throw Error('another extension has its name.');
-      const pending = modules.get(path) ?? importExtension(sdk, path);
-      modules.set(path, pending);
-      const extension = await pending, providers = Object.entries(extension.providers), taken = providers.map(([id]) => id).filter(id => owners.has(id) ? owners.get(id) !== path : present.has(id));
+      const extension = await importExtension(sdk, path), providers = Object.entries(extension.providers), taken = providers.map(([id]) => id).filter(id => owners.has(id) ? owners.get(id) !== path : present.has(id));
       if (taken.length && from !== 'project') throw Error(`the provider ${taken[0]} exists already.`);
       // The hooks of a project must hold.
       for (const id of taken) fail(`The extension ${name} loaded without its provider ${id}, because that provider exists already.`);
@@ -49,9 +54,28 @@ export async function loadNative(sdk: Pick<Sdk, 'pi'>, models: ModelRuntime, pla
   return { sources, problems, notices };
 }
 
+const invocationError = (error: unknown, path: string): string => errorText(error).replaceAll(pathToFileURL(path).href, '--extension').replaceAll(path, '--extension');
+
+type Sources = Pick<Plugins, 'native' | 'problems'>;
+
+export async function withInvocation(sdk: Sdk, dirs: Dirs, { native, problems }: Sources, invocation: InvocationExtension): Promise<Sources> {
+  const name = '--extension', { named, target } = invocation;
+  try {
+    if (realpathSync(named) !== target || realpathSync(target) !== target || !statSync(target).isFile()) throw Error('the path no longer names the same regular file.');
+    checkExtensionTrust(sdk, dirs, invocation);
+    if (native.some(source => source.path === target)) throw Error('koa already loads this file.');
+    const extension = await importExtension(sdk, target);
+    if (Object.keys(extension.providers).length) throw Error('a session extension cannot register a provider. Providers apply to the whole host.');
+    return { problems, native: [...native, { name, path: target, from: 'invocation', extension }] };
+  } catch (error) {
+    const message = invocationError(error, target).replaceAll(named, name);
+    return { native, problems: [...problems, { path: name, message, level: 'error' }] };
+  }
+}
+
 export type Guards = { sources: readonly NativeSource[]; problems: readonly Problem[] };
 // A subagent gets the project extensions of its parent wherever it starts. sameProject: it has the trust of its parent for another worktree, so its own copy of a file counts.
-export function withParent(own: Pick<Plugins, 'native' | 'problems'>, parent: Guards | undefined, sameProject: boolean): { native: NativeSource[]; problems: Problem[]; guards: Guards } {
+export function withParent(own: Sources, parent: Guards | undefined, sameProject: boolean): { native: NativeSource[]; problems: Problem[]; guards: Guards } {
   const inherited = parent?.sources ?? [], named = (source: NativeSource): NativeSource => ({ ...source, name: `parent:${source.name.replace(/^project:/, '')}` });
   const isCopy = (one: NativeSource, { name }: NativeSource): boolean => sameProject && one.from === 'project' && one.name === name;
   const native = own.native.map((one): NativeSource => {
@@ -74,13 +98,13 @@ const from = <T extends Ui>(ui: T, name: string): T => {
 // Calls create() of each extension for one agent.
 export async function createNative(sources: readonly NativeSource[], agent: Agent, { registry, commands }: { registry: RegistrySnapshot; commands: readonly string[] }): Promise<Made[]> {
   const take = createNames(registry, commands), made: Made[] = [];
-  const make = async ({ name, extension, from: place, instead }: NativeSource): Promise<void> => {
+  const make = async ({ name, extension, from: place, path, instead }: NativeSource): Promise<void> => {
     try {
       const loaded = await createExtension(name, extension, { ...agent, ui: from(agent.ui, name) });
       try { take(loaded); } catch (error) { void closeNative([loaded], agent); throw error; }
       made.push({ ...loaded, commands: loaded.commands.map(command => ({ ...command, run: (args: string, ui: Ui) => command.run(args, from(ui, name)) })), from: place });
     } catch (error) {
-      from(agent.ui, name).notify(refusal(name, error), place === 'project' ? 'error' : 'warning');
+      from(agent.ui, name).notify(refusal(name, place === 'invocation' ? invocationError(error, path) : error), place === 'project' ? 'error' : 'warning');
       if (instead) await make(instead);
     }
   };

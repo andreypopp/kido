@@ -64,7 +64,7 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
     await rm(socket, { force: true });
     running = await boot();
   }
-  async function attach(index: number, options: { terminal?: boolean; metrics?: string; topic?: TopicId; env?: Record<string, string>; start?: boolean; model?: string; savedModel?: { provider: string; id: string; thinking?: string }; again?: { cwd: string; sessions: string; sessionFile: string } } = {}) {
+  async function attach(index: number, options: { terminal?: boolean; args?: string[]; metrics?: string; topic?: TopicId; env?: Record<string, string>; start?: boolean; model?: string; savedModel?: { provider: string; id: string; thinking?: string }; again?: { cwd: string; sessions: string; sessionFile: string } } = {}) {
     const own = ++next, slot = join(dir, `tree-${own}`), { cwd, sessions } = options.again ?? { cwd: join(slot, 'cwd'), sessions: join(slot, 'sessions') };
     for (const path of [slot, cwd, sessions]) await mkdir(path, { recursive: true });
     const name = `agent-${index}`, saved = options.savedModel;
@@ -75,7 +75,7 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
     const pane = `pane_${index}`, token = `token-for-${slot}`, pid = 10000 + own;
     const api = join(slot, 'api');
     const resumeToken = options.terminal ? 'shared-test-resume-token' : '';
-    const link = stub(scope, socket, { args: [`--session=${sessionFile}`, ...(options.model ? [`--model=${options.model}`] : []), ...(options.metrics ? ['--metrics', options.metrics] : [])], cwd, pid,
+    const link = stub(scope, socket, { args: [`--session=${sessionFile}`, ...options.args ?? [], ...(options.model ? [`--model=${options.model}`] : []), ...(options.metrics ? ['--metrics', options.metrics] : [])], cwd, pid,
       env: { ...env, PATH: `../..:${tools}`, KO_PANE: pane, KO_PANE_TOKEN: token, KO_SOCKET: join(dir, 'ko.sock'), KO_FAKE_PANES: panes, KO_FAKE_API_LOG: api,
         ...options.env, ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) } });
     const record = await link.read();

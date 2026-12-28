@@ -10,7 +10,7 @@ export const BRIDGE = 'pi-claude-bridge';
 const MEMORY = 'pi-observational-memory';
 
 // An extension of koa. refused: why koa does not take it.
-export type Place = Omit<NativeSource, 'extension' | 'instead'> & { root: string; refused?: unknown };
+export type Place = Pick<NativeSource, 'name' | 'path'> & { from: Exclude<NativeSource['from'], 'invocation'>; root: string; refused?: unknown };
 type Where = Parameters<LoadPlugins>[0];
 export type Sources = {
   memory: Place | undefined;                            // of koa's own copy; undefined: the user turned it off
@@ -44,14 +44,19 @@ function isPresent(path: string): boolean {
   catch (error) { return !(error instanceof Error && 'code' in error && error.code === 'ENOTDIR'); }
 }
 
+export function projectExtensionRoot(directory: string): string | undefined {
+  const root = join(directory, '.koa/extensions');
+  return isPresent(root) ? root : undefined;
+}
+
 // Each directory with extensions of the project, from its repository down to cwd, the outermost first. Without a repository, only the one of cwd.
 export function projectExtensions(cwd: string): { directory: string; root: string; prefix: string }[] {
   const own = existsSync(cwd) ? realpathSync(cwd) : cwd, up = [own];
   while (!isPresent(join(up[0], '.git')) && dirname(up[0]) !== up[0]) up.unshift(dirname(up[0]));
   const directories = isPresent(join(up[0], '.git')) ? up : [own];
   return directories.flatMap(directory => {
-    const root = join(directory, '.koa/extensions'), below = relative(directories[0], directory);
-    return isPresent(root) ? [{ directory, root, prefix: `project:${below && `${below}/`}` }] : [];
+    const root = projectExtensionRoot(directory), below = relative(directories[0], directory);
+    return root ? [{ directory, root, prefix: `project:${below && `${below}/`}` }] : [];
   });
 }
 

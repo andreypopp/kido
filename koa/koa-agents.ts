@@ -10,14 +10,14 @@ import type { SessionStartEvent } from '@earendil-works/pi-coding-agent';
 import { defineTool, hook, section, ToolTask, type Extension } from '@earendil-works/pi-durable';
 import { CLOSE_MS } from './extension/host.ts';
 import type { Command } from './extension/index.ts';
-import type { AttachRun, CloseReason, Dirs, Drain, ForkSession, ImportSession, Installed, ListSessions, LoadMcp, LoadPlugins, MovableTree, Notice, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, RootUi, Session, SessionFacts, StartRun, Store, Trust } from './koa-contract.ts';
+import type { AttachRun, CloseReason, Dirs, Drain, ForkSession, ImportSession, Installed, InvocationExtension, ListSessions, LoadMcp, LoadPlugins, MovableTree, Notice, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, RootUi, Session, SessionFacts, StartRun, Store, Trust } from './koa-contract.ts';
 import { koaDirs, koaSettings, programName, type Sdk } from './koa-sdk.ts';
 import { agentExtension, gitCommonDir, quitChildren, writeEdge, type AgentPart } from './koa-agent.ts';
 import { createJobs, endSessionRuns, QUIT_KILL_MS, quitJobs, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
 import { openInbox, type Inbox } from './koa-inbox.ts';
 import { importNotice, selectImport } from './koa-import.ts';
 import { messageDraft } from './extension/entries.ts';
-import { withParent, type Guards } from './koa-native.ts';
+import { withInvocation, withParent, type Guards } from './koa-native.ts';
 import { allSessions, conversationOf, rootSessionFile, sessionFile, type SessionDirectories } from './koa-store.ts';
 import { activeTools } from './koa-tools.ts';
 import { placeOf, placeText, readPlace, samePlace, writePlace, type Place } from './koa-place.ts';
@@ -127,6 +127,7 @@ export type AgentHost = {
 };
 
 export type Tree = MovableTree & {
+  readonly invocation: InvocationExtension | undefined;
   readonly root: Agent; readonly topicModels: TopicModels;
   all(): Agent[]; resolveView(id: string): ResolvedView | undefined;
   problems(): readonly Problem[];
@@ -139,6 +140,7 @@ export type Tree = MovableTree & {
 export type RootStart = { type: 'session'; file: string } | { type: 'fork'; file: string; id?: string } | { type: 'import'; file: string } | { type: 'continue' } | { type: 'new'; id?: string };
 
 export type TreeOptions = {
+  invocation?: InvocationExtension;
   kit: Kit;
   sessionDirectory: string | undefined; dirs: Dirs;
   namingDeadlineMs?: number;
@@ -180,6 +182,7 @@ export const missingDirectory = (cwd: string, file: string | undefined): string 
 
 export function createTree(options: TreeOptions): Tree {
   const { kit, facts, dirs, sessionDirectory } = options, { library } = kit;
+  let invocation = options.invocation;
   const notices: Notice[] = [];
   const note = (text: string, level: Notice['level'] = 'warning'): void => { if (!notices.some(known => known.text === text)) notices.push({ text, level }); };
   const showNotices = (): void => { for (const { text, level } of notices.splice(0)) root.view.hooks.notify(text, level); };
@@ -286,7 +289,7 @@ export function createTree(options: TreeOptions): Tree {
 
   // ---- one open agent ----
 
-  const trust = new Map<string, Promise<Trust>>(), plugins = new Map<string, Promise<Plugins>>(), loadedPlugins = new Set<Plugins>();
+  const trust = new Map<string, Promise<Trust>>(), plugins = new Map<string, Promise<Plugins>>(), loadedProblems = new Set<readonly Problem[]>();
   const once = <T>(map: Map<string, Promise<T>>, key: string, make: () => Promise<T>): Promise<T> => {
     const found = map.get(key) ?? make();
     map.set(key, found);
@@ -398,10 +401,11 @@ export function createTree(options: TreeOptions): Tree {
       if (problem && !trusted) note(`subagent @${agent.name} does not get the trust of its parent for ${cwd}, so the extensions of the project do not load for it: ${problem}`);
       const key = JSON.stringify([cwd, trusted, projects]), known = plugins.has(key), loaded = await untilStopped(once(plugins, key, () => kit.loadPlugins({ dirs, cwd, trusted, projects })));
       if (known) await untilStopped(loaded.models.refresh({ allowNetwork: false }));
-      const { native, problems: found, guards } = withParent(loaded, agent.parent?.guards, granted !== undefined), problems = found.map(({ path, message, level }): Notice => ({ text: path ? `${path}: ${message}` : message, level: level ?? 'warning' })), modelsError = loaded.models.getError();
+      const sources = !agent.parent && invocation ? await untilStopped(withInvocation(library, dirs, loaded, invocation)) : loaded;
+      const { native, problems: found, guards } = withParent(sources, agent.parent?.guards, granted !== undefined), problems = found.map(({ path, message, level }): Notice => ({ text: path ? `${path}: ${message}` : message, level: level ?? 'warning' })), modelsError = loaded.models.getError();
       if (!agent.parent) { if (modelsError) note(`models.json error: ${modelsError}`); for (const { text, level } of problems) note(text, level); for (const { text, level } of loaded.notices) note(text, level); }
       const settings = settingsOf(cwd, trusted);
-      loadedPlugins.add(loaded);
+      loadedProblems.add(sources.problems);
       Object.assign(agent, { trusted, grants, guards });
       mcp ??= loadMcp(cwd, trusted, loaded.models);
       const host = kit.createHostEnv({ cwd, env: facts.env, shell: library.pi.getShellConfig(settings.getShellPath()), session: () => ({
@@ -451,7 +455,7 @@ export function createTree(options: TreeOptions): Tree {
       const here = placeOf(cwd, facts.runtime, plan.runtime);
       session = await kit.openSession({
         opened: async session => { cut = await settle(agent, session, here, plan.reason); },
-        store, models: loaded.models, plugins: { ...loaded, native }, extensions: [agent.part.extension, agent.jobs.extension], installed: [mcp.installed], ...(plan.model ? { model: plan.model } : {}), root: !agent.parent, ...(agent.parent ? { parent: agent.parent.id } : {}), rootUi,
+        store, models: loaded.models, plugins: { native, get bridge() { return loaded.bridge; } }, extensions: [agent.part.extension, agent.jobs.extension], installed: [mcp.installed], ...(plan.model ? { model: plan.model } : {}), root: !agent.parent, ...(agent.parent ? { parent: agent.parent.id } : {}), rootUi,
         dirs, trusted, ui: view.hooks.ui, stopped: view.stopped, reason: plan.reason, skillPaths: agent.routing.type !== 'host' ? [] : [...facts.insideKo ? [options.skills.ko, options.skills.app] : [], options.skills.extension], sandbox: kit.sandbox,
         env: place, routed, prompt: { guidelines: agent.part.guidelines, ...prompt },
       });
@@ -808,6 +812,7 @@ export function createTree(options: TreeOptions): Tree {
         throw Error(`${missingDirectory(cwd, file)}\nCurrent working directory: ${root.cwd}`);
       }
     } catch (error) { if (!ended) show(before); throw error; }
+    invocation = undefined;
     view.cancelDialogs();
     try {
       leaving = true;
@@ -889,7 +894,8 @@ export function createTree(options: TreeOptions): Tree {
   };
 
   return {
-    root, all, resolveView, problems: () => [...[...loadedPlugins].flatMap(one => one.problems), ...mcp?.value?.problems ?? []], changed: () => records.changed(), retry, stop, dialogs, drain, close,
+    get invocation() { return invocation; },
+    root, all, resolveView, problems: () => [...[...loadedProblems].flat(), ...mcp?.value?.problems ?? []], changed: () => records.changed(), retry, stop, dialogs, drain, close,
     topicModels: { get small() { return small; }, namingDeadlineMs: options.namingDeadlineMs ?? 15000, warning(error) { if (topicWarned) return; topicWarned = true; root.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } },
     // Without `given` the session works in its stored directory.
     start: (selection, given) => exclusive(async () => {

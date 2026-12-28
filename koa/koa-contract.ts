@@ -116,7 +116,7 @@ export type Session = {
 // Of the root of a tree. ended: the tree has closed, so nobody sees a notice there.
 export type RootUi = Pick<Dialogs, 'notify'> & { readonly ended: boolean };
 export type OpenSession = (plan: {
-  store: Store; models: ModelRuntime; plugins: Plugins; extensions: Extension[]; installed?: Installed[]; model?: string; root: boolean;
+  store: Store; models: ModelRuntime; plugins: Pick<Plugins, 'native' | 'bridge'>; extensions: Extension[]; installed?: Installed[]; model?: string; root: boolean;
   parent?: string;                                      // the id of the parent in the running tree; the one of the session file can be old
   dirs: Dirs; trusted: boolean; ui: Dialogs; stopped(text: string): void; reason: SessionStartEvent['reason']; skillPaths: string[]; sandbox: CodemodeSandbox;   // one sandbox for each host
   env: ExecutionEnv; routed?: Extension[];             // of OpenEnv
@@ -148,7 +148,8 @@ export type Installed = {
   readonly codemode?: boolean;                          // MCP: a server needs code mode and mcp.json does not forbid it; read it again after onExtension
 };
 // koa/koa-native.ts
-export type NativeSource = { readonly name: string; readonly path: string; readonly from: 'koa' | 'project' | 'user'; readonly extension: KoaExtension; readonly instead?: NativeSource };   // from: koa is the memory, which "koa": { "memory": false } in the user's settings turns off, and it keeps its names before each other one. One of the project can be a guard. instead: for an agent that this one refuses
+export type InvocationExtension = { readonly named: string; readonly target: string };
+export type NativeSource = { readonly name: string; readonly path: string; readonly from: 'koa' | 'project' | 'user' | 'invocation'; readonly extension: KoaExtension; readonly instead?: NativeSource };   // from: koa is the memory, which "koa": { "memory": false } in the user's settings turns off, and it keeps its names before each other one. One of the project can be a guard. instead: for an agent that this one refuses
 export type Plugins = {
   readonly native: readonly NativeSource[];             // in the order in which they keep a name; the session creates them for each agent
   readonly models: ModelRuntime; readonly problems: readonly Problem[];

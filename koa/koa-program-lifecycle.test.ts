@@ -7,6 +7,7 @@ import { chmod, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ofType } from "./koa-agent-fixture.ts";
+import { fakeBrowserPath } from '../webview/app/app-fixture.ts';
 import { realFixture, writeSession } from "./koa-program-fixture.ts";
 import { waitRunStep } from './testdata/row-assertions.ts';
 
@@ -23,17 +24,28 @@ test("--help prints usage without starting an agent or a webview", async () => {
   assert.equal(code, 0, stderr);
   assert.equal(stderr, "");
   assert.match(stdout, /Usage: \[options\]/);
+  assert.match(stdout, /--extension, -e PATH/);
 });
 
-test('a usage error exits 124 without opening a page', { timeout: 5000 }, async t => {
-  const child = spawn(process.execPath, [koa, 'message'], { env: { PATH: '' }, stdio: 'pipe' });
-  t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
-  let stdout = '', stderr = '';
-  child.stdout.on('data', bytes => { stdout += bytes; });
-  child.stderr.on('data', bytes => { stderr += bytes; });
-  assert.equal((await once(child, 'close'))[0], 124, stderr);
-  assert.match(stderr, /Extra positional argument: message/);
-  assert.equal(stdout, '');
+test('a usage error exits 124, before the page for a parser error', { timeout: 10000 }, async t => {
+  const dir = await mkdtemp('/tmp/koa-usage-'), env = { HOME: dir, PATH: fakeBrowserPath(dir, '') };
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const [args, error, parser] of [
+    [['message'], /Extra positional argument: message/, true],
+    [['-e'], /Option -e requires PATH/, true],
+    [['-e', 'one', '--extension=two'], /Option --extension cannot repeat/, true],
+    [['--extension='], /--extension requires a regular file/, false],
+    [['-e', 'missing.ts'], /--extension: ENOENT/, false],
+  ] as const) {
+    const child = spawn(process.execPath, [koa, ...args], { cwd: dir, env, stdio: 'pipe' });
+    t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', bytes => { stdout += bytes; });
+    child.stderr.on('data', bytes => { stderr += bytes; });
+    assert.equal((await once(child, 'close'))[0], 124, stderr);
+    assert.match(stderr, error);
+    if (parser) assert.equal(stdout, '');
+  }
 });
 
 test('the page feed answers while the extensions load', { timeout: 6000 }, async t => {

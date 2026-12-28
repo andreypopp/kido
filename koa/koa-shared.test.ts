@@ -3,7 +3,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { ofType, pollUntil } from './koa-agent-fixture.ts';
-import { closePane, postTool, savedSession, writeSession } from './koa-program-fixture.ts';
+import { closePane, nativeSource, postTool, savedSession, writeSession } from './koa-program-fixture.ts';
 import { newTopicId } from './records.ts';
 import { sharedFixture } from './koa-shared-fixture.ts';
 
@@ -12,7 +12,10 @@ const prompt = (text: string) => ({ text, mode: 'prompt', attachments: [] });
 test('one host isolates the feeds, pane facts, and restart answers of two roots', { timeout: 35000 }, async t => {
   const topic = newTopicId();
   const fx = await sharedFixture(t, [{ when: 'first only', tools: [postTool(topic, 'first tree answer')] }, { when: 'first only', text: '' }], 2);
-  const [one, two] = await Promise.all([fx.attach(1, { terminal: true, topic }), fx.attach(2)]);
+  await writeFile(join(fx.dir, 'one.ts'), nativeSource("{ commands: [{ name: 'zzone', description: 'one', run: async () => {} }] }"));
+  const [one, two] = await Promise.all([fx.attach(1, { terminal: true, topic, args: ['--extension=../../one.ts'] }), fx.attach(2)]);
+  const hasCommand = async (tree: typeof one) => JSON.parse((await tree.call('complete', { text: '/zzone', pos: 6 })).text).options.some(({ label }: { label: string }) => label === '/zzone');
+  assert.deepEqual(await Promise.all([hasCommand(one), hasCommand(two)]), [true, false]);
   for (const tree of [one, two]) {
     assert.equal(fx.child.spawnargs.some(arg => arg.includes(tree.token)), false);
     await pollUntil(async () => {
@@ -44,6 +47,7 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
   const switching = one.state.records.length;
   assert.equal((await one.call('sessionsSwitch', { path: nextSession })).status, 200);
   await one.until(ofType('state', record => record.sessionFile === nextSession && record.life.type === 'ready'), switching);
+  assert.equal(await hasCommand(one), false);
   for (const tree of [one, two]) {
     const restart = await tree.call('prompt', prompt('/restart'));
     assert.equal(restart.status, 200, restart.text);
@@ -56,7 +60,8 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
       assert.ok(record);
       if (record.type === 'output') continue;
       assert.ok(record.type === 'restart');
-      assert.ok(record.args.includes(`--session=${tree === one ? nextSession : tree.sessionFile}`), JSON.stringify(record.args));
+      assert.deepEqual(record.args, [`--session=${tree === one ? nextSession : tree.sessionFile}`]);
+      assert.equal(record.env.KOA_EXTENSION_NAME, undefined);
       assert.equal(record.env.OSC7577_TOKEN, tree === one ? one.resumeToken : undefined);
       assert.ok(record.env.PATH.startsWith('../..:'));
       assert.equal(record.env.KOA_RELOAD, 'restart');

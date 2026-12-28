@@ -2,14 +2,15 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { setTimeout } from 'node:timers/promises';
 import { dirname, join } from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { defineTool, hook, obj, section, ToolTask, type JsonValue } from './extension/index.ts';
-import type { Agent } from './koa-agents.ts';
+import type { Agent, TreeOptions } from './koa-agents.ts';
 import { askTrust } from './koa-context.ts';
 import type { Dialogs } from './koa-contract.ts';
+import { withInvocation } from './koa-native.ts';
 import { loadPlugins } from './koa-plugins.ts';
 import { nativeOf, sessionFixture } from './koa-session-fixture.ts';
 import { call, children, eventually, open, prompt, treeFixture } from './koa-tree-fixture.ts';
@@ -26,8 +27,8 @@ const tool = (name: string, more = "replay: 'safe', ") => `defineTool({ name: '$
 
 // The root starts one child on 'go'. A prompt "use NAME" makes an agent call that tool.
 async function hosted(t: TestContext, files: Record<string, string>, settings: object = {}) {
-  const results: string[] = [], prompts: string[] = [];
-  const f = await treeFixture(t, { settings: { koa: { memory: false, topics: { model: 'off' } }, ...settings }, answer: ({ text, role, context }) => {
+  const results: string[] = [], prompts: string[] = [], options: Partial<TreeOptions> = {};
+  const f = await treeFixture(t, { options, settings: { koa: { memory: false, topics: { model: 'off' } }, ...settings }, answer: ({ text, role, context }) => {
     prompts.push(JSON.stringify(context.messages.filter(({ role }) => role === 'system')));
     if (role === 'toolResult') { results.push(text); return 'done'; }
     const [, source] = /^resume (\S+)/.exec(text) ?? [];
@@ -61,8 +62,72 @@ async function hosted(t: TestContext, files: Record<string, string>, settings: o
     const spawn = async (name = 'kid', cwd = '', by = tree.root) => { await say(by, `${by === tree.root ? 'spawn' : 'nest'} ${name} ${cwd}`); await eventually(() => !open(find(name)).working, 'the child'); return find(name); };
     return { ...started, say, spawn, find };
   };
-  return { ...f, prompts, start };
+  return { ...f, prompts, start, options };
 }
+
+test('only the root gets -e, before the project guard, including when a child opens again', async t => {
+  const f = await hosted(t, {
+    '.koa/extensions/guard.ts': code(`{ tools: [${tool('guarded')}], hooks: [hook(ToolTask, { beforeTool({ name }) { if (name === 'one') log.push('guard'); } })] }`),
+    'one.ts': code(`{ tools: [${tool('one')}], hooks: [hook(ToolTask, { beforeTool({ name }) { if (name === 'one') log.push('one'); } })] }`),
+    'conflict.ts': code(`{ tools: [${tool('guarded')}, ${tool('extra')}] }`),
+  }, { defaultProjectTrust: 'always' });
+  const one = join(f.dir, 'one.ts'), conflict = join(f.dir, 'conflict.ts');
+  f.options.invocation = { named: one, target: one };
+  const first = await f.start();
+  assert.equal(await first.say(first.tree.root, 'use one'), 'one of root');
+  assert.deepEqual(log, ['one', 'guard']);
+  const check = (child: Agent) => assert.deepEqual(['guarded', 'one'].map(name => toolsOf(child).includes(name)), [true, false]);
+  check(await first.spawn());
+  await first.tree.close('reload');
+  const next = await f.start(f.dir, true);
+  check(next.find('kid'));
+  assert.ok(toolsOf(next.tree.root).includes('one'));
+  await next.tree.close('quit');
+  f.options.invocation = { named: conflict, target: conflict };
+  const last = await f.start();
+  assert.deepEqual(['guarded', 'extra'].map(name => toolsOf(last.tree.root).includes(name)), [true, false]);
+  assert.ok(f.said.includes('The extension --extension did not load: the tool guarded exists already.'));
+});
+
+test('-e checks the source and its target independently of cwd, and gives no trust to a project', async t => {
+  const marker = `${code('{}')}\nlog.push(import.meta.filename);`;
+  const f = await hosted(t, {
+    'project/.koa/extensions/guard.ts': marker, 'project/nested/code.ts': marker, 'other/.pi/settings.json': '{}', 'other/deep/file.ts': marker,
+    'outside.ts': marker, 'sibling.ts': marker, 'CONFIG/extensions/user.ts': code('{}'),
+    'provider.ts': code('{}', ', { providers: { forbidden: {} } }'),
+  });
+  const project = join(f.dir, 'project'), outside = join(f.dir, 'outside.ts'), sdk = f.kit.library;
+  await symlink(outside, join(project, 'link.ts'));
+  await symlink('project/link.ts', join(f.dir, 'chain.ts'));
+  await symlink('..', join(project, 'back'));
+  await symlink('project/back', join(f.dir, 'chain-dir'));
+  await symlink(outside, join(project, 'nested/alias.ts'));
+  await symlink(join(project, 'nested'), join(f.dir, 'through'));
+  await symlink(join(project, 'nested/code.ts'), join(f.dir, 'to-project.ts'));
+  const ordinary = await f.kit.loadPlugins({ cwd: f.dir, dirs: f.dirs, trusted: true, projects: [] });
+  const load = async (file: string) => {
+    const named = join(f.dir, file);
+    const plugins = await withInvocation(sdk, f.dirs, ordinary, { named, target: await realpath(named) });
+    return plugins.problems.map(({ message }) => message).join();
+  };
+  log.length = 0;
+  for (const file of ['project/.koa/extensions/guard.ts', 'project/nested/code.ts', 'other/deep/file.ts', 'project/link.ts', 'to-project.ts', 'through/alias.ts', 'chain.ts', 'chain-dir/outside.ts']) assert.match(await load(file), /untrusted project/, file);
+  assert.match(await load('provider.ts'), /cannot register a provider/);
+  assert.ok(!(await sdk.modelRuntime()).getRegisteredProviderIds().includes('forbidden'));
+  assert.match(await load(f.dirs.config.slice(f.dir.length + 1) + '/extensions/user.ts'), /already loads/);
+  assert.deepEqual(log, []);
+  f.options.invocation = { named: outside, target: outside };
+  const { tree } = await f.start(project);
+  assert.deepEqual([tree.root.host.trusted, log], [false, [outside]]);
+  const store = new sdk.pi.ProjectTrustStore(f.dirs.config);
+  assert.equal(store.get(project), null);
+  store.set(project, false);
+  assert.match(await load('project/nested/code.ts'), /untrusted project/);
+  store.set(join(project, 'nested'), true);
+  assert.equal(await load('project/nested/code.ts'), '');
+  assert.deepEqual(log, [outside, join(project, 'nested/code.ts')]);
+  assert.match(await load('chain.ts'), /untrusted project/);
+});
 
 test('a module loads once for a host, and each agent has its own koa', async t => {
   const f = await hosted(t, { 'CONFIG/extensions/one.ts': `${code(`{

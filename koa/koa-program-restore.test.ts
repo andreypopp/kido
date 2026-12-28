@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { postTool, realFixture, savedEntries, writeSession } from './koa-program-fixture.ts';
+import { nativeSource, postTool, realFixture, savedEntries, writeSession } from './koa-program-fixture.ts';
 import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
@@ -18,7 +18,10 @@ import type { Reply } from './koa-fake-provider.ts';
 
 test('terminal resume report is authenticated and explicit quit clears it', async t => {
   const token = 'restore-test-secret';
-  const app = await realFixture(t, { replies: [], env: { OSC7577_TOKEN: token }, setup: async ({ cwd, sessions }) => ['--session', await writeSession(cwd, sessions, 1, 'saved')] });
+  const app = await realFixture(t, { replies: [], env: { OSC7577_TOKEN: token }, async setup({ cwd, sessions }) {
+    await writeFile(join(cwd, 'once.ts'), nativeSource('{}'));
+    return ['-e', 'once.ts', '--session', await writeSession(cwd, sessions, 1, 'saved')];
+  } });
   await pollUntil(() => app.stdout().includes(']7577;'), 5000, 'resume report');
   const report = app.stdout().match(/\x1b\]7577;([^\x1b]+)\x1b\\/);
   assert.ok(report);
@@ -26,9 +29,7 @@ test('terminal resume report is authenticated and explicit quit clears it', asyn
   assert.equal(mac, createHash('sha256').update(payload + ':' + token).digest('hex'));
   assert.match(payload, new RegExp(`^pid=${app.pid}:time=\\d+:argv=`));
   const argv = payload.split(':argv=')[1].split(':cwd=')[0].split(',').map(value => Buffer.from(value, 'base64').toString());
-  assert.equal(argv[0], programName);
-  assert.ok(argv.some(arg => arg.startsWith('--session=')));
-  assert.equal(argv.includes('--session'), false);
+  assert.deepEqual(argv, [programName, `--session=${app.records().findLast(ofType('state'))?.sessionFile}`]);
   assert.equal(Buffer.from(payload.split(':cwd=')[1], 'base64').toString(), app.cwd);
   const reports = () => [...app.stdout().matchAll(/\x1b\]7577;[^\x1b]*:argv=/g)].length;
   const previous = app.records().filter(ofType('state')).at(-1)?.sessionId;

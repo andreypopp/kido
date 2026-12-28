@@ -1,4 +1,4 @@
-import type { Dialogs } from './koa-contract.ts';
+import type { Dialogs, InvocationExtension } from './koa-contract.ts';
 import { enableCompileCache } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFile, rm, stat, writeFile } from "node:fs/promises";
@@ -37,6 +37,7 @@ import { importNotice, importSession, selectImport, sourceSession } from "./koa-
 import { loggedIn, openSession } from "./koa-session.ts";
 import { createHostEnv, openEnv, runtimePrompt, shellRun } from "./koa-env.ts";
 import { attachRun, runDir, startRun } from "./koa-job-run.ts";
+import { withInvocation } from "./koa-native.ts";
 import { loadPlugins } from "./koa-plugins.ts";
 import { loadMcp } from "./koa-mcp.ts";
 import { createLogins } from "./koa-login.ts";
@@ -137,7 +138,19 @@ export const commands = {
   } },
 } satisfies NonNullable<ArgSpec['commands']>;
 
-export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD", "KOA_TREE"], commands, options: {
+async function invocationExtension(value: string | undefined, launch: string, original: string | undefined): Promise<InvocationExtension | undefined> {
+  if (value === undefined) return undefined;
+  const path = resolve(launch, value);
+  if (original !== undefined) return { named: original, target: path };
+  try {
+    const target = realpathSync(path);
+    if ((await stat(target)).isFile()) return { named: path, target };
+  } catch (error) { throw new UsageError(`--extension: ${errorText(error)}`); }
+  throw new UsageError('--extension requires a regular file');
+}
+
+export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD", "KOA_TREE", "KOA_EXTENSION_NAME"], commands, options: {
+  extension: { type: "value", short: "e", value: "PATH", help: "Load a local koa extension file for this session only" },
   resume: { type: "flag", short: "r", help: "Select a session" },
   continue: { type: "flag", short: "c", help: "Continue the latest session" },
   session: { type: "value", value: "FILE", help: "Open a session file" },
@@ -166,6 +179,8 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
   const surfaceQuery = view.surface?.type === 'page' ? new URL(view.surface.page.path, 'http://koa').searchParams : undefined;
   const surfaceSession = surfaceQuery?.get('session');
   const file = (surfaceSession && await stat(surfaceSession).then(value => value.isFile(), () => false) ? surfaceSession : undefined) ?? args.session;
+  const handover = reloaded !== undefined && taken.KOA_EXTENSION_NAME !== undefined && file === args.session;
+  const invocation = surfaceSession && !handover ? undefined : await invocationExtension(args.extension, launch, taken.KOA_EXTENSION_NAME);
   const id = args['session-id'];
   let unread: unknown;
   // The arguments name or made the session of the page's address: it works in the launch directory, else in its own.
@@ -195,17 +210,16 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
   const uploadLifetime = taken.KOA_UPLOADS ?? randomUUID();
   if (tty) write('\x1b]0;koa\x1b\\');
   const restartArgs = (file: string | undefined) => {
-    if (file === undefined) return [...argv];
     const kept: string[] = [];
     for (let i = 0; i < argv.length; i++) {
       const arg = argv[i];
       if (arg === undefined || arg === '--') break;
       const name = arg.split('=', 1)[0];
-      if (name === '--session' || name === '--session-id' || name === '--fork' || name === '--import') {
+      if (name === '-e' || name === '--extension' || file !== undefined && (name === '--session' || name === '--session-id' || name === '--fork' || name === '--import')) {
         if (arg === name) i++;
-      } else if (name !== '--continue' && name !== '-c' && name !== '--resume' && name !== '-r') kept.push(arg);
+      } else if (file === undefined || name !== '--continue' && name !== '-c' && name !== '--resume' && name !== '-r') kept.push(arg);
     }
-    return [...kept, `--session=${file}`];
+    return file === undefined ? kept : [...kept, `--session=${file}`];
   };
   const teardown: (() => void | Promise<void>)[] = [];
 
@@ -487,7 +501,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
     };
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
     const buildTree = ({ kit, dirs, sessionDirectory }: Awaited<ReturnType<typeof loadLibrary>>) => createTree({
-      kit, dirs, sessionDirectory, name: args.name, model: args.model, runtime: args.runtime, reloaded: reloaded !== undefined, facts, browser, pathEditor, skills: writeSkills(kit.library.pi, dirs), rootView,
+      kit, dirs, sessionDirectory, ...(invocation && { invocation }), name: args.name, model: args.model, runtime: args.runtime, reloaded: reloaded !== undefined, facts, browser, pathEditor, skills: writeSkills(kit.library.pi, dirs), rootView,
       makeView: (agent, name, cwd) => makeView({ type: 'child', agent, name, cwd }),
       jobOutput: job => feeds.get(job.id)?.feed.output(),
       jobChanged: (agent, job) => {
@@ -547,18 +561,19 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
       agent.view.feed.answer(textResult(`/${command}: only in @${rootName()}'s view`, 'warning'), topic, sendId);
       return true;
     };
-    type Moving = { cut: boolean; move?: Move; cancel: AbortController };
-    let moving: Moving | undefined;
+    type Moving = { type: 'move'; cut: boolean; move?: Move; cancel: AbortController };
+    let transition: Moving | { type: 'switch' } | undefined;
     const moveTree = async (kind: 'reload' | 'restart', tell: (text: string, level: 'info' | 'warning' | 'error') => void) => {
-      if (moving) {
-        if (kind === 'restart') { moving.cut = true; moving.move?.cut(); } else moving.cancel.abort();
+      if (transition?.type === 'switch') { tell(`/${kind}: the session is changing`, 'warning'); return; }
+      if (transition) {
+        if (kind === 'restart') { transition.cut = true; transition.move?.cut(); } else transition.cancel.abort();
         return;
       }
-      const current: Moving = moving = { cut: kind === 'restart', cancel: new AbortController() };
+      const current: Moving = transition = { type: 'move', cut: kind === 'restart', cancel: new AbortController() };
       try {
         const { tree, kit, dirs, logins } = active(), signal = AbortSignal.any([lifetime.signal, current.cancel.signal]), place = rootView.state;
         if (!existsSync(place.cwd)) throw Error(missingDirectory(place.cwd, place.sessionFile));
-        const id = kind === 'restart' ? randomUUID() : await reloadId({ library: kit.library, dirs, cwd, env, current: ctx.generation.id });
+        const id = kind === 'restart' || tree.invocation ? randomUUID() : await reloadId({ library: kit.library, dirs, cwd: place.cwd, env, current: ctx.generation.id });
         const problems = newProblems(await generations.start(id), tree.problems());
         if (stopping()) return;
         if (problems.length) { tell([`/${kind}: the new koa cannot start`, ...problems.map(({ path, message }) => `${path}: ${message}`)].join('\n'), 'error'); return; }
@@ -569,7 +584,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         current.move = move;
         if (await move.done === 'cancelled' && !stopping()) tell('reload cancelled', 'info');
       } catch (error) { if (!stopping()) tell(`/${kind}: ${errorText(error)}`, 'error'); }
-      finally { moving = undefined; }
+      finally { transition = undefined; }
     };
     let started = false, retries = false;
     const startRoot = async () => {
@@ -932,6 +947,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
           });
           if (action.type === 'quit') return { disposition: 'handled', action, row, ...await api.quit(req, value, signal) };
           if (action.type === 'reload' || action.type === 'restart') {
+            owned(req, owner);
             background(moveTree(action.type, v.feed.notice));
             return { disposition: 'handled', action: { type: 'none' }, row: false };
           }
@@ -1056,7 +1072,10 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         return { cancelled: false };
       }
       const { tree } = active();
-      return file ? tree.switchSession(file) : tree.newSession();
+      if (transition) throw Error('A reload or session change is in progress');
+      transition = { type: 'switch' };
+      try { return await (file ? tree.switchSession(file) : tree.newSession()); }
+      finally { transition = undefined; }
     };
     function enter(session: Partial<Session>, scope: Scope): Req;
     function enter(session: Session, scope: PickerScope): PickerReq;
@@ -1151,21 +1170,24 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
     return { value: { ...instance, voice }, stop: shutdown, abandoned: () => closeTree('quit'), exit() { loaded?.tree.exit(); removeDir(); }, fault() {
       if (tty && facts.pane && facts.ko) { try { apiCallSync(facts, "PATCH", `/panes/${facts.pane}`, { close: "keep" }, 2000, facts.ko); } catch {} }
     }, restart: () => {
+      const extension = rootView.state.sessionFile && loaded?.tree.invocation;
       const sessions = started ? JSON.stringify(loaded?.tree.all().flatMap(({ id, file }) => file ? [{ id, file }] : [])) : taken.KOA_TREE;
       return {
         cwd: rootView.state.cwd,
-        args: restartArgs(rootView.state.sessionFile),
-        env: { KOA_RELOAD: moving && !moving.cut ? 'reload' : 'restart', KOA_UPLOADS: uploadLifetime, KOA_CWD: rootView.state.cwd,
-          ...(sessions ? { KOA_TREE: sessions } : {}),
+        args: [...restartArgs(rootView.state.sessionFile), ...extension ? [`--extension=${extension.target}`] : []],
+        env: { KOA_RELOAD: transition?.type === 'move' && !transition.cut ? 'reload' : 'restart', KOA_UPLOADS: uploadLifetime, KOA_CWD: rootView.state.cwd,
+          ...(sessions ? { KOA_TREE: sessions } : {}), ...(extension && { KOA_EXTENSION_NAME: extension.named }),
           ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}), ...(env.PI_CODING_AGENT_DIR === undefined ? {} : { PI_CODING_AGENT_DIR: env.PI_CODING_AGENT_DIR }) },
       };
     } };
 }, async (args, { taken, cwd: launch }) => {
   const cwd = taken.KOA_CWD ?? launch;
-  const { dirs } = await loadSdk();
+  const sdk = await loadSdk(), { dirs } = sdk, invocation = await invocationExtension(args.extension, launch, taken.KOA_EXTENSION_NAME);
   const { trusted, projects } = await resolveTrust({ dirs, cwd });
-  const plugins = await loadPlugins({ dirs, cwd, trusted, projects }), mcp = await loadMcp({ dirs, cwd, trusted, models: plugins.models });
-  const problems = [...plugins.problems, ...mcp.problems];
+  const ordinary = await loadPlugins({ dirs, cwd, trusted, projects });
+  const sources = invocation ? await withInvocation(sdk, dirs, ordinary, invocation) : ordinary;
+  const mcp = await loadMcp({ dirs, cwd, trusted, models: ordinary.models });
+  const problems = [...sources.problems, ...mcp.problems];
   await mcp.close();
   return args.session === undefined ? problems : [...problems, ...await checkFile(args.session)];
 });
