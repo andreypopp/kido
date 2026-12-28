@@ -8,7 +8,7 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import type { StoredEntry } from './extension/entries.ts';
 import type { Command, KoaExtension } from './extension/index.ts';
 import type { Bridge } from './koa-bridge.ts';
-import type { AgentEnd, JobEnd } from './records.ts';
+import type { AgentEnd } from './records.ts';
 
 // koa's own directories: koaDirs() in koa/koa-sdk.ts. config is also the agent directory of pi's library and of the bridge.
 export type Dirs = { config: string; state: string; cache: string };
@@ -63,7 +63,7 @@ export type OpenEnv = (plan: { ko: string; runtime: string; cwd: string; env: No
 // Commands: koa/koa-job-run.ts
 export type RunEnd = { type: 'exit'; code: number } | { type: 'signal'; signal: string } | { type: 'failed'; message: string } | { type: 'timeout' } | { type: 'lost' };
 export type Run = {
-  readonly dir: string; readonly log: string; readonly ended: Promise<RunEnd>;
+  readonly dir: string; readonly log: string; readonly end: RunEnd | undefined; readonly ended: Promise<RunEnd>;
   onLog(listener: (bytes: number) => void): () => void;
   stop(graceMs: number): void; detach(): void; remove(): Promise<void>;
 };
@@ -172,15 +172,6 @@ export type AgentsDoc = {
   }>;
   peers: Record<string, { name: string; cwd: string; runtime?: string }>;
 };
-export type JobsDoc = { jobs: Record<string, {          // by job id
-  name: string; command: string; topic?: string; dir: string; runtime?: string; startedAt: number;
-  origin: 'async_bash' | 'bash'; service: boolean; stream: boolean; timeoutMs?: number;
-  read: number;                                         // the byte of the log up to which the stream is delivered
-  stop?: JobEnd; end?: JobEnd;                          // stop: asked for, not ended yet
-  announced: boolean;
-  quit?: true;                                          // a quit of koa stopped it, and the next open tells the owner
-}> };
-
 // What a quit of koa ended for one session. clear() goes in the commit that tells it.
 export type QuitMarks = { told: string[]; clear(tx: Tx): Promise<void> };
 

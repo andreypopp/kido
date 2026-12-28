@@ -26,7 +26,7 @@ const TOPIC = topic('00000000');
 function supervisor(onStart: () => void) {
   let deaf = 0, quiet = false, crash: PromiseWithResolvers<undefined> | undefined;
   const runs: Run[] = [], starts: string[] = [], other = Promise.withResolvers<RunEnd>();
-  const known = (run: Run): Run => { runs.push(run); return { ...run, ended: Promise.race([run.ended, other.promise]), onLog: listener => quiet ? () => {} : run.onLog(listener) }; };
+  const known = (run: Run): Run => { runs.push(run); return { ...run, get end() { return run.end; }, ended: Promise.race([run.ended, other.promise]), onLog: listener => quiet ? () => {} : run.onLog(listener) }; };
   const attachRun: AttachRun = async dir => { if (deaf-- > 0) throw new Error('the supervisor does not answer'); const run = await real.attachRun(dir); return run && known(run); };
   const startRun: StartRun = async plan => {
     if (!existsSync(plan.dir)) starts.push(plan.argv.at(-1) ?? '');
@@ -325,17 +325,102 @@ test('async_bash logs both streams and announces the exact exit', async t => {
   assert.deepEqual(JSON.parse(listed), [{ job: id, name: 'build', command, state: 'ended', end: 'exit 3', startedAt: new Date(startedAt).toISOString(), log }]);
 });
 
-for (const step of ['before the submit', 'after the submit'] as const) test(`an exit ${step} of the end notice announces the end once`, async t => {
+for (const end of ['exit', 'user stop'] as const) for (const step of ['before the submit', 'after the submit'] as const) test(`a crash ${step} of the ${end} notice announces the end once`, async t => {
   const fx = await fixture(t);
   fx.submit = async (input, next) => { if (step === 'after the submit') await next(input); throw new Error('exit'); };
-  await fx.start('echo done');
+  if (end === 'exit') await fx.start('echo done');
+  else {
+    await fx.start('printf partial; exec sleep 30', { stream: true });
+    await fx.when('partial output', () => fx.job().logged > 0);
+    await Promise.all([fx.jobs.closeJob(fx.job()), fx.jobs.closeJob(fx.job())]);
+  }
   await fx.when('failed submit', () => fx.warnings.length === 1);
   assert.equal(fx.job().announced, false);
+  await fx.jobs.closeJob(fx.job());
+  assert.equal(fx.job().stop, undefined);
   fx.submit = (input, next) => next(input);
   await fx.reopen('lost');
   await fx.when('announced', () => fx.job().announced);
-  assert.equal((await fx.custom('ko-notice')).length, 1);
+  const notices = await fx.custom('ko-notice');
+  assert.equal(notices.length, 1);
+  assert.match(contentText(notices[0]?.content ?? ''), end === 'exit' ? /exit 0/ : /The user stopped this job\./);
+  assert.deepEqual(await fx.batches(), []);
+  assert.equal(fx.ends, 0);
   assert.equal(fx.runs.starts.length, 1);
+});
+
+test('a pending submit does not delay a stop, and the final batch and notices stay in order', async t => {
+  const fx = await fixture(t), gateA = gate(fx), release = Promise.withResolvers<void>();
+  await fx.start(`printf final; ${gateA.wait}`, { stream: true });
+  const a = fx.job();
+  await fx.start('exec sleep 30', { name: 'other' });
+  const b = [...fx.jobs.jobs.values()].find(job => job.name === 'other');
+  assert.ok(b);
+  const sent: string[] = [];
+  fx.submit = async (input, next) => { sent.push(input.id); await release.promise; return next(input); };
+  await gateA.open();
+  try {
+    await pollUntil(() => sent.length > 0, 5000, 'the final stream batch');
+    const requested = fx.jobs.closeJob(b);
+    await fx.when('the second job to stop before the first submit', () => b.end);
+    await requested;
+    assert.deepEqual(b.end, { type: 'stopped' });
+  } finally { release.resolve(); }
+  await fx.notices(2);
+  assert.deepEqual(sent, [`job:${a.id}:5`, `job:${a.id}:end`, `job:${b.id}:end`]);
+});
+
+test('a stop during a stream read sends the notice without a separate batch', async t => {
+  const fx = await fixture(t), output = gate(fx), release = Promise.withResolvers<void>();
+  await fx.start(`${output.wait}; exec sleep 30`, { stream: true });
+  const job = fx.job(), open = fsPromises.open;
+  let reading = false;
+  t.mock.method(fsPromises, 'open', async (...args: Parameters<typeof open>) => {
+    if (args[0] === job.log && job.batch !== undefined) { reading = true; await release.promise; }
+    return open(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await output.open('line\n');
+    await pollUntil(() => reading, 5000, 'the stream read');
+    await fx.jobs.closeJob(job);
+    await fx.when('the stop', () => job.end);
+  } finally { release.resolve(); t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.match((await fx.notices(1))[0] ?? '', /The user stopped this job\./);
+  assert.deepEqual(await fx.batches(), []);
+});
+
+test('a stop during the final log read cannot replace the observed exit', async t => {
+  const fx = await fixture(t), end = gate(fx), release = Promise.withResolvers<void>();
+  fx.runs.quiet = true;
+  await fx.start(`${end.wait}; exit 9`);
+  const job = fx.job(), stat = fsPromises.stat;
+  let draining = false;
+  t.mock.method(fsPromises, 'stat', async (...args: Parameters<typeof stat>) => {
+    if (args[0] === job.log) { draining = true; await release.promise; }
+    return stat(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await end.open();
+    await pollUntil(() => draining, 5000, 'the final log read');
+    await fx.jobs.closeJob(job);
+    assert.equal(job.stop, undefined);
+    assert.match((await fx.run('stop_async_bash', { job: job.id })).text, /had already ended: exit 9/);
+  } finally { release.resolve(); t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.match((await fx.notices(1))[0] ?? '', /exit 9/);
+});
+
+test('an offline user stop does not replace an exit observed on reconnect', async t => {
+  const fx = await fixture(t, { env: { KO_JOB_RETRY_MS: '200' } }), end = gate(fx);
+  await fx.start(`${end.wait}; exit 7`);
+  await fx.reopen('reload', async () => { fx.runs.deaf = Infinity; });
+  await fx.jobs.closeJob(fx.job());
+  await end.open();
+  await pollUntil(() => existsSync(join(fx.job().dir, 'exit')), 5000, 'the offline exit');
+  await fx.reopen('reload', async () => { fx.runs.deaf = 0; });
+  assert.match((await fx.notices(1))[0] ?? '', /exit 7/);
+  assert.deepEqual(fx.job().end, { type: 'exit', code: 7 });
 });
 
 test('a job that ends while koa is away is announced at the next start', async t => {
@@ -616,6 +701,20 @@ for (const between of ['nothing', 'a reload', 'a quit'] as const) test(`a stop o
   assert.deepEqual(await fx.custom('ko-notice'), []);
 });
 
+for (const first of ['user', 'tool'] as const) test(`competing stops while disconnected: the ${first} stop wins across reload`, async t => {
+  const fx = await fixture(t, { env: { KO_JOB_RETRY_MS: '200' } });
+  await fx.start('exec sleep 30');
+  await fx.reopen('reload', async () => { fx.runs.deaf = Infinity; });
+  if (first === 'user') await fx.jobs.closeJob(fx.job());
+  assert.match((await fx.run('stop_async_bash', { job: 'build' })).text, /^stop requested/);
+  await fx.jobs.closeJob(fx.job());
+  await fx.reopen('reload', async () => { fx.runs.deaf = 0; });
+  await fx.when('stop announced', () => fx.job().announced);
+  assert.deepEqual(fx.job().end, { type: 'stopped' });
+  assert.equal(fx.ends, first === 'user' ? 0 : 1);
+  assert.equal((await fx.custom('ko-notice')).length, first === 'user' ? 1 : 0);
+});
+
 test('a quit stops a job whose start is not finished', async t => {
   const filed = Promise.withResolvers<void>(), fx = await fixture(t, { sink: { fileJob: () => filed.promise } });
   const { result } = await fx.call(['async_bash', { topic: 'work', command: 'while :; do :; done', name: 'build' }]);
@@ -661,7 +760,9 @@ test('a job whose supervisor never answers is lost at the limit, and the session
   await fx.start('exec sleep 30');
   await fx.reopen('reload', async () => { fx.runs.deaf = Infinity; });
   assert.equal(fx.job().end, undefined);
+  await fx.jobs.closeJob(fx.job());
   assert.match((await fx.notices(1))[0] ?? '', new RegExp(`failed: ${LOST}\n`));
+  assert.equal(fx.ends, 0);
 });
 
 test('two sessions give their first jobs different ids', async t => {

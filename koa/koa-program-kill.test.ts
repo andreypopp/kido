@@ -85,7 +85,7 @@ test('a kill of koa while a job, two foreground commands and a user command run:
   assert.ok(app.provider.requests.some(({ body }) => body.messages.at(-1)?.role === 'tool' && JSON.stringify(body.messages.at(-1)).includes('data of kid')), 'the subagent gets the output of its command');
 });
 
-test('a kill of koa in the grace of a stop: the job ends as stopped', async t => {
+for (const who of ['tool', 'user'] as const) test(`a kill of koa in the grace of a ${who} stop: the job ends as stopped`, async t => {
   const app = await realFixture(t, { env: { KO_JOB_KILL_MS: '3000' }, replies: [
     job(`trap 'echo term >> log' TERM; echo 'job start' >> log; while :; do /bin/sleep 0.05; done`), { when: 'set up', text: '' },
     { when: 'stop it', tools: [{ name: 'stop_async_bash', args: { job: 'build' } }] }, { when: 'stop it', tools: [{ name: 'list_async_bash', args: {} }] }, { when: 'stop it', tools: [postTool(A, 'Stopped')] }, { when: 'stop it', text: '' },
@@ -93,11 +93,28 @@ test('a kill of koa in the grace of a stop: the job ends as stopped', async t =>
   ] }), runs = commands(() => app.cwd);
   await finished(app, 'set up');
   await runs.started('job');
-  assert.equal((await send(app, 'stop it')).status, 200);
+  if (who === 'tool') assert.equal((await send(app, 'stop it')).status, 200);
+  else {
+    const root = state(app);
+    assert.ok('children' in root);
+    const [child] = root.jobs, record = root.children?.find(row => row.name === 'build');
+    assert.ok(record && child);
+    assert.equal((await app.call('childClose', { record: record.id, child })).status, 200);
+  }
   await pollUntil(async () => (await runs.log()).includes('term\n'), WAIT_MS, 'the SIGTERM');
   const file = sessionFile(app);
   assert.deepEqual(read(await savedEntries(file)).results('stop_async_bash'), []);
   const next = await kill(app, file);
+  if (who === 'user') {
+    await settled(file, 'the reply to the stop notice', ({ answers }) => answers.includes('noted'));
+    await quiet(next);
+    const { notices, users } = read(await savedEntries(file));
+    assert.equal(notices.length, 1);
+    assert.match(notices[0] ?? '', /job "build" \(\w+\) The user stopped this job\./);
+    assert.deepEqual(users, ['set up']);
+    assert.equal(await runs.log(), 'job start\nterm\n');
+    return;
+  }
   await settled(file, 'the answer', ({ posts }) => posts.includes('Stopped'));
   await quiet(next);
   const { results, notices } = read(await savedEntries(file));

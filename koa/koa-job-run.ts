@@ -9,7 +9,7 @@ import type { AttachRun, Run, RunEnd, StartRun } from './koa-contract.ts';
 import { supervise, type Answer, type ClientMessage } from './koa-supervise.ts';
 import { isRecord } from './text.ts';
 
-type Connection = { socket: net.Socket; closed: Promise<RunEnd | undefined> };
+type Connection = { socket: net.Socket; readonly end: RunEnd | undefined; closed: Promise<RunEnd | undefined> };
 
 function isAnswer(value: unknown): value is Answer {
   return isRecord(value) && (value.type === 'running' || value.type === 'exists' || value.type === 'failed' && typeof value.message === 'string');
@@ -47,12 +47,12 @@ async function connect(path: string, message: ClientMessage): Promise<Connection
     void closed.then(() => done({ type: 'closed' }));
   });
   send(socket, message);
-  try { return { socket, closed, answer: await answer }; } finally { clearTimeout(deadline); }
+  try { return { socket, closed, get end() { return end; }, answer: await answer }; } finally { clearTimeout(deadline); }
 }
 
 function runOf(dir: string, from: Connection | RunEnd): Run {
   const log = join(dir, 'log');
-  let state: { type: 'running'; socket: net.Socket } | { type: 'detached' } | { type: 'ended' } = 'socket' in from ? { type: 'running', socket: from.socket } : { type: 'ended' };
+  let state: { type: 'running'; socket: net.Socket } | { type: 'detached' } | { type: 'ended'; end: RunEnd } = 'socket' in from ? { type: 'running', socket: from.socket } : { type: 'ended', end: from };
   const listeners = new Map<(bytes: number) => void, number | undefined>();
   let watcher: FSWatcher | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -80,12 +80,13 @@ function runOf(dir: string, from: Connection | RunEnd): Run {
     look();
     unwatch();
     listeners.clear();
-    state = { type: 'ended' };
+    state = { type: 'ended', end };
     return end;
   };
 
   return {
     dir, log,
+    get end() { return state.type === 'ended' ? state.end : 'socket' in from ? from.end : undefined; },
     ended: 'socket' in from ? follow(from) : Promise.resolve(from),
     onLog(listener) {
       if (state.type === 'detached') return () => {};

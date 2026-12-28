@@ -847,7 +847,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
       },
       async jobStop(req, value) {
         if (req.type !== 'job' || value.id !== req.job.id) throw new Error('that job is not open');
-        await req.agent.host.jobs.stop(req.job);
+        await req.agent.host.jobs.closeJob(req.job);
         return {};
       },
       async complete({ agent, valid }, query, requestSignal) {
@@ -977,7 +977,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         const { tree } = active();
         if (!valid()) throw refuse('the session changed', { kind: 'stale' });
         if (agent !== tree.root) throw new Error('Close children from the root view');
-        tree.closeChild(record, child);
+        await tree.closeChild(record, child);
         return {};
       },
       topicsArchive(req, value) { return topicRoute(req, view => view.archiveTopic(topicId(value.topic), value.archived, value.exact)); },

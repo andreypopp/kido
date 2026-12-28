@@ -9,7 +9,7 @@ import type { BashOperations } from '@earendil-works/pi-coding-agent';
 import { defineDoc, defineExtension, defineTool, GenerationTask, hook, type ConversationId, type Extension, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { checkName, noticeHeader, NOT_THE_USER_RULE, quote, SUBAGENT_RESULT_RULE } from './koa-agent.ts';
-import type { AttachRun, CloseReason, Input, JobsDoc, QuitMarks, Run, RunEnd, Session, StartRun } from './koa-contract.ts';
+import type { AttachRun, CloseReason, Input, QuitMarks, Run, RunEnd, Session, StartRun } from './koa-contract.ts';
 import { runDir } from './koa-job-run.ts';
 import type { Sdk } from './koa-sdk.ts';
 import { isClosing } from './koa-session.ts';
@@ -19,7 +19,14 @@ import { envMs } from './runtime-exec.ts';
 import { cleanLine } from './line.ts';
 import { errorText, utf8Suffix } from './text.ts';
 
-type JobRecord = JobsDoc['jobs'][string] & {
+type JobRecord = {
+  name: string; command: string; topic?: string; dir: string; runtime?: string; startedAt: number;
+  origin: 'async_bash' | 'bash'; service: boolean; stream: boolean; timeoutMs?: number;
+  read: number;                                         // the byte of the log up to which the stream is delivered
+  stop?: 'pending-user' | 'user' | 'silent';
+  end?: JobEnd;
+  announced: boolean;
+  quit?: true;                                          // a quit of koa stopped it, and the next open tells the owner
   batch?: number;                                       // the end of the stream batch that is being sent
   endedAt?: number;
   size?: number;                                        // the end of its own output in the log
@@ -66,8 +73,7 @@ export type Jobs = {
   running(name: string): boolean;
   liveWork(): boolean;
   job(key: string): BackgroundJob | undefined;
-  closeJob(job: BackgroundJob): void;
-  stop(job: BackgroundJob): Promise<boolean>;
+  closeJob(job: BackgroundJob): Promise<void>;
   reference(job: BackgroundJob): JobRef;
   snapshot(job: BackgroundJob): JobSnapshot;
   command(plan: UserCommand & { signal: AbortSignal; onData(text: string): void }): Promise<BashOutcome | undefined>;
@@ -234,7 +240,6 @@ function follow(run: Run, log: Log, onBytes: (bytes: Buffer) => void): { present
 }
 
 const removable = (startedAt: number): boolean => Date.now() - startedAt >= KEEP_RUNS_MS;
-const isLost = ({ end }: BackgroundJob): boolean => end?.type === 'failed' && end.message === LOST;
 const jobTail = (job: Log): string => utf8Suffix(splitLines(newSplit(), job.tail.subarray(-4 * TAIL_BYTES).toString('utf8') + '\n').join('\n'), TAIL_BYTES);
 
 class Moved extends Error {
@@ -258,12 +263,16 @@ export function createJobs(options: JobsOptions): Jobs {
   const interval = (): number => envMs(env, 'KO_STREAM_INTERVAL_MS', 5000);
   let session: Session | undefined, conversation: ConversationId | undefined, working = false, closing = false;
 
-  let line = Promise.resolve();
-  const serial = (work: () => Promise<void>): Promise<void> => {
-    const next = line.then(work);
-    line = next.catch(() => {});
-    return next;
+  const queue = () => {
+    let line = Promise.resolve();
+    return (work: () => Promise<void>): Promise<void> => {
+      const next = line.then(work);
+      line = next.catch(() => {});
+      return next;
+    };
   };
+  const lifecycle = queue(), deliver = queue();
+  const warn = (error: unknown): void => { if (!closing) options.warning(error); };
   const commit = async (change: (state: State) => void): Promise<void> => {
     if (!session || conversation === undefined) throw new Error('the session has not started');
     const at = conversation;
@@ -290,6 +299,7 @@ export function createJobs(options: JobsOptions): Jobs {
       if (to <= job.read) continue;
       if (job.batch !== to) await edit(job, record => { record.batch = to; });
       const body = await readBatch(pi, job.log, job.read, to);
+      if (job.stop || job.end?.type === 'stopped') return;
       if (body) await sink.submit({
         id: `job:${job.id}:${to}`, mode: 'steer', type: 'custom', customType: 'ko-stream', display: true, ...topicOf(job),
         content: `job ${JSON.stringify(job.name)} output (job ${job.id})\n${body.content}`,
@@ -298,16 +308,18 @@ export function createJobs(options: JobsOptions): Jobs {
       await edit(job, record => { record.read = to; delete record.batch; });
     }
   };
-  const announce = (): Promise<void> => serial(async () => {
-    for (const job of [...jobs.values()]) {
-      const sink = options.sink(), { end } = job;
+  const announce = (): Promise<void> => deliver(async () => {
+    const pending = [...jobs.values()].flatMap(job => job.end && !job.announced ? [{ job, end: job.end }] : []);
+    for (const { job, end } of pending) {
+      const sink = options.sink();
       if (closing || halted || !sink) return;
-      if (end === undefined || job.announced) continue;
-      if (job.stream) await sendStream(job, sink, job.logged);
+      if (job.stream && end.type !== 'stopped') await sendStream(job, sink, job.logged);
       const tail = jobTail(job);
+      const outcome = end.type === 'stopped' ? 'The user stopped this job. Do not restart it unless the user asks.'
+        : `${jobEndText(end)}\n--- last ${TAIL_BYTES} bytes of its output ---\n${tail}`;
       await sink.submit({
         id: `job:${job.id}:end`, mode: 'steer', type: 'custom', customType: 'ko-notice', display: true, ...topicOf(job),
-        content: `${noticeHeader(job.name)}\njob ${quote(job.name)} (${job.id}) ${jobEndText(end)}\n--- last ${TAIL_BYTES} bytes of its output ---\n${tail}\nlog: ${job.log}`,
+        content: `${noticeHeader(job.name)}\njob ${quote(job.name)} (${job.id}) ${outcome}\nlog: ${job.log}`,
         details: { from: job.name, kind: 'job', job: { ...reference(job), end }, tail, ...topicOf(job) } satisfies NoticeDetails,
       });
       await edit(job, record => { record.announced = true; });
@@ -325,11 +337,11 @@ export function createJobs(options: JobsOptions): Jobs {
     one.timer = undefined;
     one.lastBatch = performance.now();
     try {
-      await serial(async () => {
+      await deliver(async () => {
         const sink = options.sink();
         if (!closing && sink && waits(job)) await sendStream(job, sink, job.complete);
       });
-    } catch (error) { if (!closing) options.warning(error); }
+    } catch (error) { warn(error); }
     schedule(job);
   };
   const schedule = (job: BackgroundJob): void => {
@@ -345,6 +357,7 @@ export function createJobs(options: JobsOptions): Jobs {
   // ---- the life of a job ----
 
   const endOf = (job: BackgroundJob, end: RunEnd): JobEnd => {
+    if ((job.stop === 'user' || job.stop === 'silent') && end.type !== 'lost') return { type: 'stopped' };
     switch (end.type) {
       case 'timeout': return { type: 'timeout', seconds: (job.timeoutMs ?? 0) / 1000 };
       case 'lost': return { type: 'failed', message: LOST };
@@ -354,28 +367,29 @@ export function createJobs(options: JobsOptions): Jobs {
   const finish = async (job: BackgroundJob, end: RunEnd): Promise<void> => {
     clearTimeout(held.get(job.id)?.timer);
     if (job.end === undefined) {
-      const ended = end.type === 'lost' ? endOf(job, end) : job.stop ?? endOf(job, end), at = Date.now(), size = job.logged;
+      const ended = endOf(job, end);
+      const silent = ended.type === 'stopped' && job.stop === 'silent', at = Date.now(), size = job.logged;
       await edit(job, record => {
         record.end = ended;
         record.endedAt = at;
         record.size = size;
         delete record.stop;
-        if (ended.type === 'stopped') record.announced = true;
+        if (silent) record.announced = true;
       });
       jobs.delete(job.id);
       jobs.set(job.id, job);
       changed(job);
-      if (ended.type === 'stopped') options.sink()?.jobEnded();
+      if (silent) options.sink()?.jobEnded();
     }
     held.delete(job.id);
   };
   const watch = (job: BackgroundJob, run: Run, drain: () => Promise<void>): void => {
     const closed = run.ended.then(async end => {
       await drain();
-      await serial(() => finish(job, end));
+      await lifecycle(() => finish(job, end));
     });
     held.set(job.id, { run, closed, timer: undefined, lastBatch: performance.now() });
-    void closed.then(announce).catch(error => { if (!closing) options.warning(error); });
+    void closed.then(announce).catch(warn);
   };
   const grown = (job: BackgroundJob): void => { options.view?.output(job); schedule(job); };
   const add = async (id: string, run: Run, log: Log, drain: () => Promise<void>, facts: Pick<JobRecord, 'name' | 'command' | 'startedAt' | 'origin' | 'service' | 'stream' | 'topic' | 'timeoutMs'>): Promise<BackgroundJob> => {
@@ -386,15 +400,24 @@ export function createJobs(options: JobsOptions): Jobs {
     jobs.set(id, job);
     watch(job, run, drain);
     changed(job);
-    if (halted) void stop(job, halted === 'quit').catch(options.warning);
+    if (halted) void stopSilently(job, halted === 'quit' ? 'quit' : 'silent').catch(options.warning);
     return job;
   };
-  const stop = async (job: BackgroundJob, quit = false): Promise<boolean> => {
-    if (job.stop === undefined && job.end === undefined) await edit(job, record => { record.stop = { type: 'stopped' }; if (quit) record.quit = true; });
+  const requestStop = (job: BackgroundJob, cause: 'user' | 'silent' | 'quit'): Promise<void> => lifecycle(async () => {
+    const run = held.get(job.id)?.run;
+    if (job.end || run?.end) return;
+    if (!job.stop) await edit(job, record => {
+      record.stop = cause !== 'user' ? 'silent' : run ? 'user' : 'pending-user';
+      if (cause === 'quit') record.quit = true;
+    });
+    run?.stop(graceMs);
+  });
+  const stopSilently = async (job: BackgroundJob, cause: 'silent' | 'quit'): Promise<JobEnd | undefined> => {
+    await requestStop(job, cause);
     const one = held.get(job.id);
-    if (!one) return job.end !== undefined;
-    one.run.stop(graceMs);
-    return within(one.closed, graceMs + KILLED_MS);
+    if (one?.run.end && (!job.stop || job.stop === 'pending-user')) return endOf(job, one.run.end);
+    if (one) await within(one.closed, graceMs + KILLED_MS);
+    return job.end;
   };
 
   // A supervisor that does not answer says nothing about its command, so only the limit makes it lost.
@@ -409,14 +432,18 @@ export function createJobs(options: JobsOptions): Jobs {
     const run = await seek(job.dir), size = run && (await stat(run.log).catch(() => undefined))?.size || 0;
     if (closing) { run?.detach(); return; }
     if (!run) {
-      await serial(() => finish(job, { type: 'lost' }));
-      await announce();
+      await lifecycle(() => finish(job, { type: 'lost' }));
+      void announce().catch(warn);
       return;
     }
     job.logged = Math.max(0, Math.min(size - HELD_BYTES, job.stream ? job.read : Infinity));
     const { present, drain } = follow(run, job, () => grown(job));
-    watch(job, run, drain);
-    if (job.stop !== undefined) run.stop(graceMs);
+    await lifecycle(async () => {
+      watch(job, run, drain);
+      if (!job.stop || run.end) return;
+      if (job.stop === 'pending-user') await edit(job, record => { record.stop = 'user'; });
+      run.stop(graceMs);
+    });
     await present();
   };
 
@@ -603,10 +630,10 @@ export function createJobs(options: JobsOptions): Jobs {
     async execute(params: { job: string }): Promise<ToolExecutionResult> {
       const job = jobs.get(params.job) ?? jobNamed(params.job);
       if (!job) return refuse(`${quote(params.job)}: error: no async_bash job matches`);
-      if (isLost(job)) return refuse(LOST);
-      if (job.end !== undefined) return reply(`job ${job.id} (${job.name}) had already ended: ${jobEndText(job.end)}; log: ${job.log}`);
-      if (!await stop(job)) return reply(`stop requested for job ${job.id} (${job.name}); ${held.has(job.id) ? 'it still runs' : 'koa has no contact with it now, and stops it when it has contact again'}; log: ${job.log}`);
-      if (isLost(job)) return refuse(LOST);
+      const already = job.end, end = already ?? await stopSilently(job, 'silent');
+      if (!end) return reply(`stop requested for job ${job.id} (${job.name}); ${held.has(job.id) ? 'it still runs' : 'koa has no contact with it now, and stops it when it has contact again'}; log: ${job.log}`);
+      if (end.type === 'failed' && end.message === LOST) return refuse(LOST);
+      if (end.type !== 'stopped' || already) return reply(`job ${job.id} (${job.name}) had already ended: ${jobEndText(end)}; log: ${job.log}`);
       return reply(`stopped job ${job.id} (${job.name}); log: ${job.log}`);
     },
   }), { promptSnippet: 'stop_async_bash(job) - stop one of your async_bash jobs' });
@@ -628,7 +655,7 @@ export function createJobs(options: JobsOptions): Jobs {
     const begun = begunShells();
     for (const { abort } of begun) abort.abort();
     await Promise.all([
-      ...running().map(job => stop(job, reason === 'quit')), ...begun.map(({ done }) => done),
+      ...running().map(job => stopSilently(job, reason === 'quit' ? 'quit' : 'silent')), ...begun.map(({ done }) => done),
       ...[...shells].filter(([, shell]) => !begun.includes(shell)).map(async ([id, shell]) => { if (shell.seeking) await stopLater(id); shell.leave(); }),
     ]);
   };
@@ -651,7 +678,7 @@ export function createJobs(options: JobsOptions): Jobs {
   });
 
   return {
-    extension, jobs, reference, stop, halt,
+    extension, jobs, reference, halt,
     selectable: options.view !== undefined,
     async attach(next) {
       session = next;
@@ -673,10 +700,10 @@ export function createJobs(options: JobsOptions): Jobs {
           job.logged = end;
           continue;
         }
-        adopted.push(adopt(job).catch(error => { if (!closing) options.warning(error); }));
+        adopted.push(adopt(job).catch(warn));
       }
       await within(Promise.all(adopted), OPEN_WAIT_MS);
-      void announce().catch(error => { if (!closing) options.warning(error); });
+      void announce().catch(warn);
       options.changed();
     },
     async close(reason) {
@@ -686,14 +713,16 @@ export function createJobs(options: JobsOptions): Jobs {
       for (const shell of shells.values()) if (!begun.includes(shell)) shell.leave();
       closing = true;
       over.abort();
-      for (const { run, timer } of held.values()) { clearTimeout(timer); run.detach(); }
+      await lifecycle(async () => {
+        for (const { run, timer } of held.values()) { clearTimeout(timer); run.detach(); }
+      });
       await Promise.all(begun.map(async ({ run, leave }) => { const found = await run?.catch(() => undefined); leave(); found?.detach(); }));
-      await line;
+      await deliver(async () => {});
     },
     running: name => claims.has(name.toLowerCase()) || running().some(job => job.name.toLowerCase() === name.toLowerCase()),
     liveWork: () => [...jobs.values()].some(job => !job.service && !job.announced),
     job: key => jobs.get(key) ?? [...jobs.values()].find(job => options.path(job) === key),
-    closeJob(job) { void stop(job).catch(options.warning); },
+    closeJob: job => requestStop(job, 'user'),
     snapshot(job) {
       const { id: _, name, ...facts } = reference(job);
       return { ...facts, name: cleanLine(name, MAX_TITLE_BYTES) };

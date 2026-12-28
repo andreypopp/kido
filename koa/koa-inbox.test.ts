@@ -15,7 +15,7 @@ function recorder() {
   let stops = 0;
   return {
     log, closes, ids, stops: () => stops,
-    dispatch: { user: async (record: string, text: string, topic: string | undefined, id: string) => { ids.push(id); log.push({ to: record, message: { kind: "user", text, ...(topic !== undefined ? { topic } : {}) } }); return "ack" as const; }, message: async (to: string | undefined, m: InProcessMessage) => { log.push({ to, message: m }); return to === "gone" ? "refuse" as const : "ack" as const; }, close: (record: string) => { closes.push(record); return "ack" as const; }, stop: () => { stops++; } },
+    dispatch: { user: async (record: string, text: string, topic: string | undefined, id: string) => { ids.push(id); log.push({ to: record, message: { kind: "user", text, ...(topic !== undefined ? { topic } : {}) } }); return "ack" as const; }, message: async (to: string | undefined, m: InProcessMessage) => { log.push({ to, message: m }); return to === "gone" ? "refuse" as const : "ack" as const; }, close: async (record: string) => { closes.push(record); return "ack" as const; }, stop: () => { stops++; } },
   };
 }
 

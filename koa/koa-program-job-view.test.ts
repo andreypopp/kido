@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { selfPane, pollUntil, gatedCommand, ofType, sse } from "./koa-agent-fixture.ts";
-import { eventsUrl, realFixture } from "./koa-program-fixture.ts";
+import { eventsUrl, postTool, realFixture } from "./koa-program-fixture.ts";
+import { A, branch, finished, settled } from './testdata/topic-program.ts';
+import { contentText } from './text.ts';
 
 type Reset = { type: "job-reset"; view: string; epoch: string; start: number; end: number; data: string };
 type Append = { type: "job-append"; view: string; epoch: string; start: number; data: string };
@@ -14,26 +16,44 @@ const isAppend = (record: { type: string }): record is Append => record.type ===
 const text = (record: { data: string }) => Buffer.from(record.data, "base64").toString("utf8");
 const received = (records: { type: string }[]) => records.flatMap(record => isReset(record) || isAppend(record) ? [text(record)] : []).join("");
 
-async function viewing(t: TestContext, before = "hello\n", env: NodeJS.ProcessEnv = {}) {
+async function viewing(t: TestContext, { before = "hello\n", stop = false } = {}) {
   const aux = await mkdtemp(join(tmpdir(), "koa-job-view-test-"));
   t.after(() => rm(aux, { recursive: true, force: true }));
   const gate = join(aux, "gate");
   const output = join(aux, "before");
   await writeFile(output, before);
-  const tools = [{ name: "async_bash", args: { topic: 'Work', command: `cat '${output}'; ${gatedCommand(gate, "", "bye\n", 1)}`, name: "one" } }];
-  const app = await realFixture(t, { panes: [selfPane()], replies: [{ tools }, { text: "started" }], env: { KO_RUNTIME: "", ...env } });
-  await app.call("prompt", { text: "run a job", mode: "prompt", attachments: [] });
+  const tools = [{ name: "async_bash", args: { topic: A, command: `cat '${output}'; ${gatedCommand(gate, "", "bye\n", 1)}`, name: "one" } }];
+  const replies = stop ? [{ tools: [...tools, postTool(A, 'Started')] }, { text: '' }, { text: 'noted' }] : [{ tools }, { text: 'started' }];
+  const app = await realFixture(t, { panes: [selfPane()], replies, env: { KO_RUNTIME: "" } });
+  if (stop) await finished(app, 'run a job');
+  else await app.call("prompt", { topic: A, text: "run a job", mode: "prompt", attachments: [] });
   const statuses = async () => (await app.statusRevisions()).flatMap(revision => revision.status.records);
   await pollUntil(async () => (await statuses()).some(r => r.id.includes("/j/")), 10000, "the job record");
   const record = (await statuses()).find(r => r.id.includes("/j/"))?.id ?? "";
   const id = record.slice(record.lastIndexOf("/j/") + 3);
   let seq = 0;
   const close = (target: string) => app.feed({ id: `close-${++seq}-xxxxxx`, kind: "close", text: target });
-  return { app, aux, gate, record, id, close, statuses, release: () => writeFile(gate, "") };
+  const cursor = app.count(), requests = app.provider.requests.length;
+  const notified = async () => {
+    await settled(app, cursor, () => app.provider.requests.length > requests);
+    assert.equal(app.provider.requests.length, requests + 1);
+    const entries = await branch(app);
+    const notices = entries.flatMap(entry => entry.type === 'custom_message' && entry.customType === 'ko-notice' ? [entry] : []);
+    assert.equal(notices.length, 1);
+    const [notice] = notices;
+    assert.ok(notice);
+    assert.equal(notice.input?.topic, A);
+    assert.partialDeepStrictEqual(notice.details, { topic: A, kind: 'job', job: { id, name: 'one', end: { type: 'stopped' } } });
+    const text = contentText(notice.content);
+    assert.ok(text.includes(`job "one" (${id})`));
+    assert.match(text, /The user stopped this job\. Do not restart it unless the user asks\./);
+    assert.equal(entries.filter(entry => entry.type === 'message' && entry.message.role === 'user').length, 1);
+  };
+  return { app, aux, gate, record, id, close, statuses, notified, release: () => writeFile(gate, "") };
 }
 
 test("subscribing to a job record sends its state, then its tail, with no float", async t => {
-  const f = await viewing(t);
+  const f = await viewing(t, { stop: true });
   const job = await f.app.subscribeJob(f.record);
   const state = await job.until(ofType("state", record => record.view.type === "job"));
   assert.equal(state.view.id, f.id);
@@ -59,10 +79,11 @@ test("subscribing to a job record sends its state, then its tail, with no float"
   assert.equal((await f.app.call('childClose', target)).status, 200);
   await job.until(ofType('view_gone'));
   await pollUntil(async () => !(await f.app.statusRevisions()).at(-1)?.status.records.some(record => record.id === f.record), 5000, 'the job record is gone');
+  await f.notified();
 });
 
 test("a reconnect with a byte cursor catches up from the log in bounded steps and then from the tail, without a gap", async t => {
-  const f = await viewing(t, "y".repeat(200000) + "\n");
+  const f = await viewing(t, { before: "y".repeat(200000) + "\n" });
   const probe = await f.app.subscribeJob(f.id);
   await probe.until(record => isReset(record) && record.end === 200001 || isAppend(record) && record.start + Buffer.from(record.data, 'base64').length === 200001);
   const job = await f.app.subscribeJob(f.id);
@@ -115,7 +136,7 @@ test("a job end expires every subscriber without resetting the root", async t =>
 });
 
 for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} stops a subscribed job and removes its record from the root`, async t => {
-  const f = await viewing(t), root = (await f.app.until(ofType('state', record => record.view.type === 'root' && !!record.view.id))).view.id;
+  const f = await viewing(t, { stop: true }), root = (await f.app.until(ofType('state', record => record.view.type === 'root' && !!record.view.id))).view.id;
   const job = await f.app.subscribeJob(f.id);
   await job.until(isReset);
   const cursor = f.app.count();
@@ -125,6 +146,7 @@ for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} sto
   assert.equal(back.view.id, root);
   await pollUntil(async () => !(await f.app.statusRevisions()).at(-1)?.status.records.some(record => record.id === f.record), 5000, 'the stopped job record is removed');
   await job.until(ofType('view_gone'));
+  await f.notified();
 });
 
 test("two subscribers share a job feed and receive the same output", async t => {

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { agentFixture, at, failing, hold, pollUntil, type AgentFixture } from "./koa-agent-fixture.ts";
 import type { Agent } from "./koa-agents.ts";
+import { jobRecord } from "./koa-status.ts";
 import { call } from "./koa-tree-fixture.ts";
 
 const reports = async (s: AgentFixture, parent: Agent = s.root) => (await s.data(parent, "koa.report")).map(({ text }) => text);
@@ -41,10 +42,14 @@ test("a child reports completed work only before queued parent input or after se
   await pollUntil(() => kid.host.jobs.running("build"));
   await s.idle(kid);
   assert.deepEqual(await reports(s), before, "a live non-service job holds the report");
-  const build = [...kid.host.jobs.jobs.values()].find(({ name }) => name === "build");
-  assert.ok(build);
-  await kid.host.jobs.stop(build);
+  const stopped = hold("stop result");
+  s.on("stop build", call("stop_async_bash", { job: "build" }), stopped.step);
+  await s.say(kid, "stop build");
+  await stopped.entered;
   before.push("build result");
+  await told(s, ...before);
+  stopped.open();
+  before.push("stop result");
   await told(s, ...before);
 
   s.on("wait for it", job("waiting", waiting.wait), "");
@@ -75,6 +80,19 @@ test("a child reports completed work only before queued parent input or after se
   after.open();
   before.push("after page steer");
   await told(s, ...before);
+});
+
+test("a user close wakes only the job owner, whose new result goes to the parent", async t => {
+  const s = await agentFixture(t);
+  s.on('job "build"', "cancelled result");
+  const kid = await s.spawn("worker", "build it", job("build", s.gate("build").wait), "held result");
+  await s.idle(kid);
+  const [build] = kid.host.jobs.jobs.values();
+  assert.ok(build);
+  await s.tree.closeChild(jobRecord(kid, build), build.id);
+  await told(s, "cancelled result");
+  assert.deepEqual((await s.custom(kid, "ko-notice")).map(({ text }) => text.includes("The user stopped this job.")), [true]);
+  assert.deepEqual((await s.custom(s.root, "ko-notice")).map(({ text }) => text.includes("cancelled result")), [true]);
 });
 
 test("a child preserves its report before a queued sibling message", async t => {

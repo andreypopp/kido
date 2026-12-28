@@ -13,7 +13,7 @@ export type Inbox = { close(): void };
 type Dispatch = {
   user(record: string, text: string, topic: string | undefined, id: string): Promise<"ack" | "refuse">;
   message(target: string | undefined, message: InProcessMessage, id: string): Promise<"ack" | "refuse">;
-  close(record: string): "ack" | "refuse";
+  close(record: string): Promise<"ack" | "refuse">;
   stop(): void;
 };
 
