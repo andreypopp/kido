@@ -233,6 +233,45 @@ import PaneGeometry
         }
     }
 
+    func testOnlyTheLastPickReachesAStartingPage() async throws {
+        try await recordPage(initial: "&deaf") { owner, toy in
+            let list = owner.sidebar.list
+            let host = try XCTUnwrap(owner.testSession?.activePane?.webviewView)
+            host.visualFeedScript = "window.addEventListener('DOMContentLoaded', event => event.stopImmediatePropagation(), {capture:true, once:true})"
+            let x = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "x" }).id
+            list.press(x)
+            try await wait("the document starts with a pick") { host.serial == 1 }
+            toy.releaseDocuments(append: #"""
+            <script>
+            const pick = window.__koPick;
+            window.__koPick = (...args) => {
+              window.lastPick = args[1];
+              const schedule = window.setTimeout;
+              window.setTimeout = callback => queueMicrotask(callback);
+              try { return pick(...args) } finally { window.setTimeout = schedule }
+            };
+            </script>
+            """#)
+            try await wait("the document finishes before the listener starts") { host.visualDocuments == 1 }
+            try await webviewUntil(host.browser, "window.lastPick === 1")
+            try await webviewEqual(host.browser, "window.ko.selected?.id ?? null", #""x""#)
+            for id in ["x", "y"] {
+                let before = host.serial
+                list.press(try XCTUnwrap(list.visualRows.first { $0.pick?.record == id }).id)
+                try await webviewUntil(host.browser, "window.lastPick === \(before + 1)")
+            }
+            _ = try await webviewJS(host.browser, #"""
+            (() => {
+              window.ko.onSelect(record => selectCalls.push(record.id));
+              document.dispatchEvent(new Event('DOMContentLoaded'));
+              return true;
+            })()
+            """#)
+            try await wait("the page accepts y") { host.selectedRecord == .record("y") }
+            try await webviewEqual(host.browser, "selectCalls", #"["y"]"#)
+        }
+    }
+
     func testEachPickRunsTheListeners() async throws {
         try await recordPage(initial: "") { owner, toy in
             let list = owner.sidebar.list

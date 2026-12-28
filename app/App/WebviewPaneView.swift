@@ -1300,6 +1300,11 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     (()=>{
       const bridge=window.webkit.messageHandlers.koSelect,generation='__KO_DOCUMENT__',seed=__KO_SEED__,listeners=new Set();
       let serial=__KO_SERIAL__,selected=seed===null?undefined:{id:seed},given=false;
+      // WebKit can call didFinish before the document's inline modules run.
+      let latest=serial;
+      let startup=new Promise(resolve=>window.addEventListener('DOMContentLoaded',()=>{
+        startup=undefined;resolve();
+      },{capture:true,once:true}));
       const checked=record=>{
         const refuse=field=>{throw new TypeError(`Invalid record ${field}`)};
         for(const field of ['app','started','selectable','closeable','promptable'])if(record[field]!==undefined)refuse(field);
@@ -1329,7 +1334,12 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         onSelect:{configurable:true,value(listener){listeners.add(listener);return()=>{listeners.delete(listener)}}}
       });
       window.__koPick=async(document,pick,id)=>{
-        if(document!==generation)return;
+        if(document!==generation||pick<latest)return;
+        latest=pick;
+        if(startup&&!listeners.size){
+          await startup;
+          if(pick!==latest)return;
+        }
         const repeated=pick<=serial;
         if(!repeated)serial=pick;
         if(!listeners.size){if(!given)selected=undefined}

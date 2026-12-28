@@ -2724,7 +2724,16 @@ that comes while a document loads.
   the page's selection, so the return is the end of the pick and the
   answer, with no second message. For a serial that the document already
   has it runs no listener, so a second call is safe. A page with no
-  listener refuses: a selection that it did not make itself goes.
+  listener refuses: it keeps only a selection that it made itself.
+
+WebKit can report the end of a navigation before the page's inline
+modules run. At that time the document can already be `interactive`.
+If no listener is present, the document-start script keeps the seed
+and checks again at `DOMContentLoaded`. A slow module must have the
+same opportunity to read the seed as a fast one. Only the newest pick
+can continue after that event. The serial that the page reports does
+not advance until the script processes that pick, so an earlier
+selection cannot answer it.
 
 **A pick** is a click or Return on a row, a command to the page. The
 clicked record is the only selection from the click on (user decision):
@@ -2778,8 +2787,9 @@ a reconnect. After a relaunch of the app there is no seed, and the page
 restores its view from its own location. A seed, a pick and the memory
 are only ids: the page supplies the fields again. When a document with a
 seed finishes, the app calls `__koPick` with the serial of its seed. A
-document that started in it runs no listener and returns what it shows;
-a page with no listener returns nothing and loses the mark.
+document that started in it runs no listener and returns what it shows.
+The page can thus read its seed before it registers its listener, even
+when WebKit reports the end of the navigation first.
 
 **The fields across a reload.** The selection stays at the commit of a
 new document, with the fields of the old one, so the row and the mark do
