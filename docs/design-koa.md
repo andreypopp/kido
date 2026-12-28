@@ -817,7 +817,8 @@ start of a close with `reload` or `lost` such a tool throws and stores no
 result (`tool` in `koa/koa-agent.ts`), and the drain is on before the
 first tool can fail. The second run does the work once, because its ids
 come from the call: the child has the same session, the receiver keeps
-one message, and the post has one row. `bash` and `async_bash` follow
+one message, and a committed post is not made or filed again ("The
+agent's posts"). `bash` and `async_bash` follow
 the same rule and attach to their command.
 
 A second `/reload` cancels the first until step 4 and releases the
@@ -1073,9 +1074,10 @@ Otherwise `interrupt()` of the session ends the stored work:
 The notice names both places. It comes again at each open until an input
 wakes the session.
 
-An old user input without a send id has no row on the page: the task of a
-subagent, or a `ko prompt` with no topic. koa puts its text into the
-notice and withdraws it, so it cannot get lost unseen. The ids in
+An old waiting user input without a send id has no row on the page:
+for example, the task of a subagent or an unfiled `ko prompt`.
+koa puts its text into the notice and withdraws it, so it cannot get
+lost unseen. The ids in
 `koa.place` say which inputs these are. So when koa ends before the
 withdrawal, the next open tells and withdraws them, also after an input
 woke the session, and a new prompt is never taken for an old one. For a
@@ -1777,7 +1779,7 @@ not on the length of the session. A subagent's transcript has no
 index and keeps the contiguous walk.
 
 The index changes before a reader can see the change. The flush
-reclassifies each new and dirty seq, and refiles work only when a
+updates the facts of each new and dirty seq, and refiles work only when a
 structural fact (role, cut, topic edge or terminal flag) changed: from
 the input before the change to the input after it, never the whole
 session for a suffix of text. The topics report their accepted changes
@@ -1865,9 +1867,8 @@ the seq, block or send id), so a measured height, a fold and an
 anchor survive every record and a reset of the same epoch. Each row
 carries its content, so no client reads an item. A run's part is a
 `Ref` whose details load later, or a ready `Step` when it is not
-final: a final item that is never sealed, such as an agent's message
-with no topic, would else repeat its whole text in every topic that
-shows it. A merged run whose last run is a turn's tail carries
+final: a final item that is never sealed would else repeat its whole
+text in every topic that shows it. A merged run whose last run is a turn's tail carries
 `split`, the two rows that stand in its place when the "new
 messages" line is at that post: the client chooses and computes
 nothing. A row has no revision: a stream is ordered, so a client has
@@ -3567,19 +3568,21 @@ subagent), and `koa.seen` ("The read state"). `decodeFact` in
 - A `ko prompt --topic TOPIC` has a chat: it is filed as a prompt of
   that topic's composer, with no small model. The topic resolves
   when the prompt is delivered, as `post_message` resolves a topic
-  (id, name, old name), and an ambiguous name takes the fallback's
-  order (archived last, newest activity first). A known archived
+  (id, name, old name). For an ambiguous name, a live topic comes
+  before an archived one, then the newest activity and the creation
+  order decide. A known archived
   topic is restored. Any other name, also an id that names no topic,
   makes a new topic with that name, named by the user, so the small
   model never renames it. koa never refuses a prompt for its topic,
   so `ko prompt` stays a plain send.
-- A message with no chat (`ko prompt` without `--topic`, another
-  agent's message with no topic) gets its topic from the small model or its fallback
-  ("The small model"), after it is stored: delivery does not wait. Until
-  then, its row is session-wide and its turn's set is empty. A
-  koa that ends between the delivery and the answer leaves that one
-  message with no topic. Such a message is never unread, and it does
-  not count for the post reminder.
+- A root input with no topic, such as `ko prompt` without `--topic`
+  or an agent message or steer without a work topic, is stored as
+  unfiled. Delivery does not wait for a topic. It starts a turn but
+  adds no topic to the turn's set. The receiving root decides if the
+  user needs a post and where it belongs. Only a post that names the
+  input in `input_refs` files it ("The agent's posts"). If no post
+  names it, it stays unfiled, also after a reload. It does not count
+  for the post reminder.
 - A job of the root gets its topic later than its start: at the
   `async_bash` call, when a foreground command moves to the
   background, or from the small model. The view appends `koa.job` at
@@ -3592,19 +3595,14 @@ merges. The view has the same facts in memory (`loadTopics`,
 `applyTopics`), changes them in place with each change of the index, and
 reads them only once, at the load. The rules that a change can break:
 
-- The first topic is the chat of a session that has rows and no
-  chat. The view claims it at a user's or an assistant's message, or
-  another agent's message with no topic, when no topic holds a
-  message or a `!` row yet: it appends a `made` edit with the time of
-  the claim. The view's placing of a message with no chat reads the
-  same condition ("The small model"). So a session whose first input
-  is a `ko prompt` or a peer's message has one chat. A session that
-  starts with a composer send or a `!` command has no first topic,
-  because these have a topic. A topic-less
-  message that comes later claims nothing. The first topic's name,
-  with no name edit, is the session's name, else the first line of
-  its first user message; koa's default session name "koa" is no
-  name, and the model never names it.
+- Unfiled input and plain assistant output do not create or claim
+  a first topic, even in an empty session. For stored history, the
+  first topic is the earliest created listed topic, resolved through
+  merges. A first-topic claim saved by an older koa still counts.
+  Without a name edit, a claimed topic uses the session name or,
+  if there is none, the first line of its first user message. The
+  default session name "koa" does not count, and the small model
+  does not name a claimed topic.
 - A topic exists from its `made` edit. A `dropped` edit removes a
   topic that holds no message, no `!` row and no queued prompt; the view appends it
   when a take-back or a failed send leaves such a topic of its own
@@ -3621,9 +3619,9 @@ reads them only once, at the load. The rules that a change can break:
   read and sent to. A new message or new work in it restores it
   with the `archive` edit and no notice: the user's prompt when it
   enters the conversation (not when it is queued), the agent's post, a `spawn_agent` or `async_bash` that
-  starts, a moved job that takes it, and a classified message whose
-  answer names it. A report, a notice and a `!` row do not restore
-  it. The user can archive it again while the work runs.
+  starts, or a moved job that takes it. A post also restores the
+  destination when it files inputs there. A report, a notice and
+  a `!` row do not restore it. The user can archive it again while the work runs.
 - A topic is occupied by its messages, its `!` rows and the prompts
   queued for it (the view adds those, which are not rows),
   and its activity is the newest time of its messages and rows. A
@@ -3652,7 +3650,14 @@ In a subagent's feed the field is absent. The index gives the topic of
 a stored row, live and after a load alike. The kinds:
 
 - A user's message has the topic of its send or of its newest
-  `koa.message`; one with neither is session-wide.
+  `koa.message`. An unfiled input keeps its seq and turn boundary as
+  an `unshown` item with `starts`, but its body is not in the chat,
+  Inbox or run details. It is not counted, unread or movable while
+  unfiled. A first filing reveals the original input in the destination
+  at its stored position. It updates that topic's history, also when
+  the input is outside the current window, with no source topic to
+  correct. Older stored rows without a topic or an `unfiled` mark
+  keep their prior filing rules.
 - A post has the topic of its entry ("The agent's posts").
 - The model's item (its `output` text, its thinking and its tools)
   and a notice inside the run have no topic of their own: they are the
@@ -3700,9 +3705,8 @@ projection takes its filing from that index ("Transcript model").
 
 - A turn is the root's work from one starting row to the next. A
   starting row is a user's message (also a steer, and a queued
-  prompt when it enters the conversation), an input with no topic, or a
-  delivery
-  for a child or a job (a report, a message or steer of a child, the
+  prompt when it enters the conversation), an unfiled input, or a
+  delivery for a child or a job (a report, a message or steer of a child, the
   notice of its stop, a job's notice or output batch) that stands
   where no turn runs: no row before it, or the model's last step
   before it is terminal. A steer enters after the tool calls of
@@ -3729,8 +3733,8 @@ projection takes its filing from that index ("Transcript model").
   A segment that another starting row ends with no post shows in the topic of
   its starting row and in the topics of the deliveries that joined
   it (user decision): for a turn with no post that is the turn's
-  set. A segment with none of those (an input that the small model
-  has not answered yet, or no starting row) stays session-wide.
+  set. With none of those topics, the work stays session-wide. This
+  does not show the body of an unfiled input.
 - Not chosen: all work of a turn in every topic of its set. It would
   show the work for A in B's chat after one post to B, and it would
   remove the rule that work between two posts keeps its own segments.
@@ -3808,7 +3812,9 @@ that the model may name starts the small model's call.
 
 `submit` resolves when the input is stored. So a caller knows then that
 the message is not lost, and it can send the same id again after a crash
-with no second message.
+with no second message. On open, koa marks eligible waiting inputs
+from an older root as unfiled before delivery. It does not change inputs
+that were already delivered.
 
 ### Topics of work
 
@@ -3821,7 +3827,8 @@ of the child, the notice of its stop, a job's notice and output
 batch) carries it in its details. The transcript does not read it:
 the row is a step. The topic only gives the model's context its line.
 
-- Every child and job of a root has a topic. `async_bash` requires
+- Every child and every job started with `async_bash` in a root has
+  a topic. `async_bash` requires
   the argument. `spawn_agent` requires it except with `resume_from`
   of a recorded child of this session; the schema stays one flat object, because several
   providers refuse a tool schema whose top level is not, so the rule
@@ -3850,20 +3857,20 @@ the row is a step. The topic only gives the model's context its line.
   start, with no notice, as a post does; a refused call restores
   nothing.
 - A root's job that the `bash` tool moves to the background takes a
-  topic from the running turn's set at the move, so it never has
-  none: the one member of a set of one; with several, at once the
-  first member (the topic of the starting row), then the small
-  model's choice among the members ("The small model"); with an
-  empty set, the session's first topic (user decision). A reload's
-  move takes the same path. `Job.topic` stays one topic: a batch or
-  a notice carries the topic that the job had at its delivery, which
-  is all that a load reads, so the choice has no record of its own.
+  topic from the running turn's set at the move: the one member of
+  a set of one; with several, the first member at once, then the small
+  model's choice among the members ("The small model"). With an empty
+  set it uses the session's first topic, if there is one. Otherwise
+  the job has no topic, but still sends its notices. A reload's move
+  takes the same path. A batch or a notice carries the topic that the
+  job had at delivery, if any. This is all that a load reads, so the
+  choice has no record of its own.
 
 ### The agent's posts
 
 In a root session the agent talks to the user only through the tool
-`post_message(topic, message)`. Its plain text stays visible, but only
-as an `output` step of a run: in a transcript that has topics, each
+`post_message(topic, message, input_refs?)`. Its plain text stays
+visible only as an `output` step of a run: in a transcript that has topics, each
 text block of the model's message is a block of type `output`. So each dispatch on a `text` block
 reads prose only, and an `output` block is a step wherever a step is
 made. A subagent's transcript has no topics: its text is prose, also
@@ -3886,6 +3893,15 @@ stands at the entry. The call's id joins the two, so a post never gets
 two items. An entry with no text makes no item.
 A post does not end the turn: the agent can post several messages,
 into different topics, in one turn.
+
+In the first post that answers an unfiled input, the agent gives its
+numeric entry ID in `input_refs`, even for one input. It takes the ID
+only from the `[unfiled input ID]` line, not from the message body.
+The list names exactly the inputs that the post answers. The agent
+answers unrelated inputs separately and omits `input_refs` from a
+post that answers none of them. Inputs that need no post can stay
+unfiled. An input can be filed by a later turn if it is still unfiled.
+The same rules apply to a direct call and a call through `codemode`.
 
 If a root turn contains chat input, including a steer, koa expects a
 `post_message` call after the last user message. Every stored call
@@ -3920,16 +3936,26 @@ error, or a stop.
   it the same. A post into
   a topic that the call makes shows whole at the execution, so it can
   follow a later call's post of the same message.
-- **The execution.** The tool calls the view's `post`, which holds
-  every rule: it resolves the topic (`resolveTopicRef`, "Topics of
-  work"), makes a new name's topic, restores an archived topic with
-  no notice, and stores the topic, its name and the post in one commit.
-  The item and the root's message follow from that change. The tool holds none. A move of a
-  post also changes the topic of its call's block.
+- **The execution.** Under the view lock, `post` checks that every
+  reference is a distinct, safe integer entry ID for an input that
+  is still unfiled in this session. It then resolves the destination
+  ("Topics of work"). One commit makes or restores the topic as
+  necessary, updates the read floor if necessary, and stores the
+  post and one `koa.message` filing for each referenced input. Each
+  filing records the input's time and first topic line. The items
+  follow from that commit. A move of a post also changes the topic
+  of its call's block, but does not move the inputs that it filed.
+- **Replay.** Under the same lock, `post` first looks up its call ID.
+  If the post is already committed, the call reports its saved
+  destination before it checks the text or the input references or
+  resolves the requested topic. It writes no entries, files no input
+  again, and does not ask for reply annotations again. If the commit
+  did not occur, the call can try again with the same references.
 - **A failure** empties the post item: its block becomes the empty
   text block, which every consumer skips. The call shows as a failed
-  step. An empty message, an ambiguous name and an unknown id are
-  errors that hold the topic list and change no entry.
+  step. An empty message, an ambiguous name, an unknown topic ID or
+  an invalid, duplicate or already filed input reference changes no
+  entry. If the commit fails, no input is filed.
 - **An abort** during the stream also empties the item and appends no
   entry. The stored answer has a part of the arguments of the cut call,
   and the index does not read them.
@@ -3969,24 +3995,29 @@ stores them under the post's call id ("Reply annotations").
 
 The facts of topics are not in the model's context, so a hook of the
 root (`beforeRequest` in `koa/koa-agent.ts`)
-inserts one hidden line `[topic ID: NAME]` at each request:
+inserts a separate line before the input at each request:
 
-- before each user message that has a topic;
-- before each message of an agent or a job that has a topic.
+- `[topic ID: NAME]` for a user message or a delivery from an agent
+  or job with a topic;
+- `[unfiled input ID]` for an unfiled input, where ID is the numeric
+  entry ID, not a row seq or submission ID.
 
-A message with no topic has no line. The line is made one time and
-stored with the message (`line` in the entry's data), so a later name,
-rename, move, archive or merge changes no request that was already
-sent, and the prompt cache stays. The line has the topic's name at the
-submit, without a mark for an archived topic. A spoken message has the
-suffix " (spoken)" in its line ("The spoken request"). A message that
-gets its topic later has its line in the `koa.message` entry of its first
-placement: at most the next request gets a line that the request
-before did not have. An import writes the lines with the names at its
-time. A fork has the lines because it has the entries. The hook finds
-the entry of each message by the order and the time of the context's
-user messages, because other hooks can add and drop messages. A
-subagent has no lines.
+The topic line is made once. It is stored with the message (`line`
+in the entry's data), or in the `koa.message` entry that first files
+it. After filing, the next request puts the stored topic line in
+place of the unfiled line. A later rename, move, archive or merge does
+not change the stored line. The line has no mark for an archived topic.
+A spoken message has the suffix " (spoken)" ("The spoken request").
+An import writes the lines with the names at its time. A fork has the
+stored lines because it has the entries.
+
+koa marks the first content block of an unfiled input with its
+submission ID (`koaInput`). The hook uses that ID to find the entry,
+even when several inputs have the same timestamp or other hooks add
+or drop messages. For unmarked context messages it matches the
+remaining entries by timestamp in order. The hook removes the marker
+before the provider request, also in a subagent. A subagent gets no
+topic or unfiled lines.
 
 When the model posts or starts work under a name that is no topic now,
 the topic of a line with that name gets it. "New topic" counts only in
@@ -4003,14 +4034,15 @@ post.
 (`provider/id`, or `off`); the tree builds one call path for it on
 the shared model runtime. Each tree reads the setting when it
 starts, so `/reload` takes a change. A move to a new host cancels the
-calls in progress. The setting has three uses,
+calls in progress. The setting has two uses,
 each with the naming deadline, one warning for each tree on a
 failure, and no call under `off`; `koa/koa-topics.ts` holds their
 prompts and parsers.
 
 A name. At the first user
 message of a topic that the model may name (no name, or the name of a
-`!` command; never the first topic and never after the user's name),
+`!` command; never a topic with a saved first-topic claim and never
+after the user's name),
 koa asks for a name from that message and does not wait. One call for
 each topic at a time; the user's name, a merge, a drop and a change of
 the session end it. Until then the topic reads "New topic". A
@@ -4025,43 +4057,8 @@ moves the job's row once; it never makes a topic or names one
 outside the set. A job that ended and a session change drop the answer.
 Only the move starts it, never a load.
 
-The topic of a message with no chat (a peer's message, a `ko
-prompt`). A peer's message first takes an exact fact and no call:
-the root's newest successful `message_agent` or `spawn_agent` call
-to that peer before the message. The peer matches by session id when
-both sides have one; else two different panes are two peers; else
-the names decide. The message goes to the first topic of the call's
-segment, or, while that segment is open, to the topic of the
-segment's start (its starting row or the post that started it). A
-reply belongs where the root asked (user decision); the user's move
-corrects a wrong guess. With no such call, the small
-model reads the sender's name and relation (or "ko prompt"), the
-message, and the live topics, newest activity first, at most 30, each
-with its last three user messages and posts. For a peer, it also
-reads the topics and the start of the peer's last five messages and
-of the root's last five messages to it. The prompt has a fixed byte
-bound, and the topics' messages are cut first. The model answers with
-a number or with `new:` and a name. An archived
-topic is no candidate, because a guess must not restore what the
-user put away; a new name that a topic has resolves to that topic,
-and restores it. With `off`, a failure, a timeout or an unusable
-answer, the message goes to the topic "@NAME" of its sender, or
-"from ko prompt" for a `ko prompt` (user decision), made when
-absent; under `off` this happens at once. The answer
-is a `koa.message` entry, as a user's move writes, and the stage gets
-the `retopic` item of a move. A load never asks. When no topic holds a message yet, there is nothing to
-choose: the message goes to the first topic at once, with no call. So
-the first message of a session never makes a second topic. A classifier's answer is dropped when
-the message already has an entry, so a late answer never overrides
-the user's move. The user can move the row as a user's message: such
-a row is never compacted, and its item says that it can move
-(`movable`), because the wire merges the details' topic and the
-assigned topic into one `topic`. An ambiguous fallback name takes
-the live topic before an archived one, then the newest activity,
-then the making order; the agent's own references still refuse it.
-
-The agent decides where its answer goes; nothing else guesses a
-topic.
+The small model does not file inputs. An unfiled input takes no topic
+from earlier exchanges with its sender.
 
 ### The user's changes
 
@@ -4093,9 +4090,9 @@ a post, and a name from the small model, a command or a post, send
 none. A
 compaction can summarize it away; `list_topics` is the state.
 
-A move names its row by the feed's epoch and seq. A user's message, an
-agent's message with no topic of its own and a
-post can move; the view appends a `koa.message` entry for its key with
+A move names its row by the feed's epoch and seq. A user's message,
+a filed agent message with no work topic of its own, and a post
+can move. The view appends a `koa.message` entry for its key with
 the new topic. Each message moves alone: an answer does not follow
 its question, and the steps follow their messages by the filing
 rules ("Where the work shows"). A move puts one
@@ -4555,8 +4552,9 @@ prompts of that chat back to its draft; else nothing. The abort
 request names its target, a command or the turn. A queued prompt
 is a waiting row of the chat ("Waiting messages"): a topic's chat
 shows only the prompts of its topic (`QueuedPrompt.topic`), and the
-Inbox shows each queued prompt in its topic's thread, before the
-reply field. Its delivery does not change the thread until the next
+Inbox shows queued prompts with a topic in that topic's thread,
+before the reply field. Unfiled inputs have no waiting row there.
+Delivery of a waiting row does not change the thread until the next
 visit.
 A take-back gives the text to the draft of that prompt's topic. At
 its delivery the waiting row becomes the transcript row in place.
@@ -4802,9 +4800,9 @@ A normal message queues for the next turn; a steer can interleave
 with current work. Interrupt-and-steer aborts first and then stores its
 text. A repeat of it aborts nothing, because its id is known.
 An idle receiver starts a turn. Notices and job batches steer. In
-the root, a delivery for a child or a job carries the topic of its
-work, which gives the model's context its topic line ("Topics",
-"Topics of work"). Only
+the root, a delivery for a child or a job carries its work topic
+when it has one. An agent message or steer to the root without a
+topic is unfiled ("Topics", "The agent's view of topics"). Only
 user prompts enter as the user's own words; agent messages identify
 their sender and relation.
 
