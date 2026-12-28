@@ -3,7 +3,7 @@ import { scrollRow } from './scroll-row.ts';
 import { TopicTitle } from './topic-title.tsx';
 import { dateAttributes } from './date-label.ts';
 import { topicMark, canArchive, archiveControl, initialTopicMark, nextTopicMark, type TopicStop, createTopicOrder, kidDots, kidFold, type TopicRow, type TopicKid, type TopicCurrent } from './topic-row.ts';
-const kidLabel = { works: 'works', waits: 'waits for you', failed: 'failed', ended: 'ended' } as const;
+const kidLabel = { works: 'works', waits: 'waits for you', failed: 'failed', idle: 'idle', ended: 'ended' } as const;
 export function TopicsList(props: { rows: readonly TopicRow[]; current: TopicCurrent; all: string; form: 'wide' | 'narrow'; onShow(id: string, source?: 'keyboard'): void; onName(id: string, name: string, source?: 'keyboard'): void; onCloseName?(): void; onArchive(id: string, archived: boolean, source?: 'keyboard'): void; onTitleArchive?(id: string, archived: boolean, keyboard: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void; onTopicContextMenu?(event: MouseEvent, row: Extract<TopicRow, { type: 'listed' }>): void; onChildContextMenu?(event: MouseEvent, id: string): void; onOpen?(opener: HTMLElement, word?: HTMLElement): void; popupOpen?: boolean; inboxHref?: string; agent?: string; now: Date; hold?: boolean; order?: ReturnType<typeof createTopicOrder>; holder?: object }): ReactNode {
   const id = useId();
   const list = useRef<HTMLDivElement>(null);

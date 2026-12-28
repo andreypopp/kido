@@ -407,10 +407,15 @@ test('a post call is hidden only where its message stands, not when it failed or
 test('topic child rows show depth, names, status and the working child clock', () => {
   const topic = topicId('aaaaaaaa');
   const children: TopicChild[] = [
-    { id: 'parent-record', view: 'parent-view', kind: 'agent', name: 'parent', topic, state: 'done', started: 100 },
+    { id: 'parent-record', view: 'parent-view', kind: 'agent', name: 'parent', topic, state: 'idle', started: 100 },
     { id: 'kid-record', view: 'kid-view', kind: 'agent', name: 'kid', parent: 'parent-record', topic, state: 'working', started: 200 },
+    { id: 'service-record', view: 'service-view', kind: 'job', name: 'service', parent: 'parent-record', topic, state: 'idle', started: 300 },
   ];
-  assert.deepEqual(topicKids(children, id => id, () => '').get(topic)?.map(row => [row.id, row.name, row.depth, row.status, row.clock]), [['parent-view', '@parent', 0, 'ended', undefined], ['kid-view', '@kid', 1, 'works', 200]]);
+  assert.deepEqual(topicKids(children, id => id, start => String(start)).get(topic)?.map(row => [row.id, row.name, row.depth, row.status, row.time, row.clock]), [
+    ['parent-view', '@parent', 0, 'idle', '', undefined],
+    ['kid-view', '@kid', 1, 'works', '200', 200],
+    ['service-view', 'service', 1, 'works', '300', 300],
+  ]);
 });
 
 test('topic child rows put live subtrees first in sibling order', () => {
@@ -420,8 +425,9 @@ test('topic child rows put live subtrees first in sibling order', () => {
   }));
   const children: TopicChild[] = [
     ...ended,
+    { ...ended[0], id: 'idle', view: 'idle', state: 'idle' },
     { ...ended[0], id: 'live', view: 'live', state: 'blocked' },
-    { ...ended[0], id: 'parent', view: 'parent' },
+    { ...ended[0], id: 'parent', view: 'parent', state: 'idle' },
     { ...ended[0], id: 'ended-child', view: 'ended-child', parent: 'parent' },
     { ...ended[0], id: 'live-child', view: 'live-child', parent: 'parent', state: 'error' },
     { ...ended[0], id: 'unfiled-ended', view: 'unfiled-ended', topic: undefined },
@@ -429,7 +435,7 @@ test('topic child rows put live subtrees first in sibling order', () => {
   ];
   const groups = topicKids(children, id => id, () => '');
   assert.deepEqual(groups.get(topic)?.map(row => [row.id, row.depth]), [
-    ['live', 0], ['parent', 0], ['live-child', 1], ['ended-child', 1], ...ended.map(child => [child.id, 0]),
+    ['live', 0], ['parent', 0], ['live-child', 1], ['ended-child', 1], ...ended.map(child => [child.id, 0]), ['idle', 0],
   ]);
   assert.deepEqual([...groups.keys()], [topic]);
 });

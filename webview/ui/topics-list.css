@@ -186,7 +186,7 @@
 .ko-kid-works { background: var(--ok); }
 .ko-kid-waits { background: var(--warning); }
 .ko-kid-failed { background: var(--error); }
-.ko-kid-ended { background: none; }
+.ko-kid-idle, .ko-kid-ended { background: none; }
 .ko-topic-kid, .ko-topic-kid-more {
   display: flex;
   align-items: center;

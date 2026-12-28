@@ -286,7 +286,7 @@ test('the wide list marks the topic on the screen and gives each row its colour'
 });
 
 test('a child marks its own row and opens its owner past the fold', () => {
-  const kids: TopicKid[] = Array.from({ length: 8 }, (_, index) => ({ id: `kid${index}`, name: `@kid${index}`, depth: 0, status: index === 6 ? 'works' : 'ended', time: '' }));
+  const kids: TopicKid[] = Array.from({ length: 8 }, (_, index) => ({ id: `kid${index}`, name: `@kid${index}`, depth: 0, status: index === 6 ? 'works' : index === 7 ? 'idle' : 'ended', time: '' }));
   const rows = [row('a', { colour: 2, kids }), row('b', { unread: 2, waiting: true })];
   const folded = list(rows, { child: 'kid6', owner: 'a' });
   assert.match(folded, /aria-current="true"[^>]*><span class="ko-topic-kid-name">@kid6</);
@@ -298,7 +298,7 @@ test('a child marks its own row and opens its owner past the fold', () => {
   const markup = list(rows, { child: 'kid7', owner: 'a' });
   assert.doesNotMatch(markup, /ko-topic-current|ko-topic-kid-more/);
   assert.equal((markup.match(/aria-current=/g) ?? []).length, 1);
-  assert.match(markup, /aria-current="true"[^>]*><span class="ko-topic-kid-name">@kid7</);
+  assert.match(markup, /ko-topic-kid-idle"[^>]*aria-current="true"[^>]*><span class="ko-topic-kid-name">@kid7<\/span><span class="ko-dot ko-kid-idle" role="img" aria-label="idle"/);
   const missing = list(rows, { child: 'missing' });
   assert.doesNotMatch(missing, /ko-topic-current|aria-current="true"/);
   const narrow = list(rows, { child: 'kid7', owner: 'a' }, 'narrow');
@@ -327,7 +327,8 @@ test('the wide title has an Inbox link and keeps the topic name and colour', () 
 
 test('the selected topic lists its children as rows and the others show dots', () => {
   const kid = (id: string, status: TopicKid['status'], depth = 0, time = '1m05s'): TopicKid => ({ id, name: '@' + id, depth, status, time });
-  const rows = [row('a', { kids: [kid('planner', 'works'), kid('router', 'works', 1), kid('rg', 'waits', 2, ''), kid('tests', 'ended', 1), kid('lint', 'failed'), kid('e', 'works'), kid('f', 'works'), kid('g', 'works'), kid('h', 'ended'), kid('i', 'ended')] }), row('b', { kids: [kid('w1', 'works'), kid('done', 'ended'), kid('wait', 'waits'), kid('x', 'failed'), ...['2', '3', '4', '5', '6'].map(id => kid(id, 'works'))] })];
+  const idle = kid('quiet', 'idle', 0, '');
+  const rows = [row('a', { kids: [kid('planner', 'works'), kid('router', 'works', 1), kid('rg', 'waits', 2, ''), kid('tests', 'ended', 1), kid('lint', 'failed'), kid('e', 'works'), kid('f', 'works'), kid('g', 'works'), kid('h', 'ended'), kid('i', 'ended')] }), row('b', { kids: [kid('w1', 'works'), kid('done', 'ended'), idle, kid('wait', 'waits'), kid('x', 'failed'), ...['2', '3', '4', '5', '6'].map(id => kid(id, 'works'))] })];
   const markup = list(rows, 'a');
   assert.equal((markup.match(/class="ko-topic-kid /g) ?? []).length, 8, 'all rows through the last live child');
   assert.match(markup, />@g</);
@@ -336,6 +337,7 @@ test('the selected topic lists its children as rows and the others show dots', (
   assert.match(markup, /<span class="ko-topic-kid-name">@rg<\/span><span class="ko-dot ko-kid-waits"/, 'a waiting child has no time');
   assert.match(markup, /ko-topic-kid ko-topic-kid-ended"[^>]*><span class="ko-topic-kid-name">@tests<\/span><span class="ko-time ko-topic-kid-time">1m05s<\/span><span class="ko-dot ko-kid-ended" role="img" aria-label="ended"/);
   assert.match(markup, /ko-topic-kid-failed"[^>]*><span class="ko-topic-kid-name">@lint/);
+  assert.doesNotMatch(list([row('b', { kids: [idle] })], 'all'), /ko-topic-dots/);
   const dots = markup.slice(markup.indexOf('ko-topic-dots'));
   assert.deepEqual([...dots.matchAll(/ko-kid-(works|waits|failed)"/g)].map(match => match[1]), ['failed', 'waits', 'works', 'works', 'works', 'works'], 'dots go failed, waits, works, six at most, with no ended child');
   assert.match(dots, /<span class="ko-time">\+2</);

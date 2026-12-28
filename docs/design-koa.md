@@ -4419,20 +4419,22 @@ record's path as its id, its view's id (the id that a request's
 `view` and `state.view.id` use) as the row's key, and the record's state; an ended job or a
 stopped subagent leaves the widget in the same state that removes its
 record. A subagent whose turn settled stays, with the state `done`.
-The page maps the state to a mark only for the look: a working or
-idle child has the green circle, a waiting child the warning
-circle, a failed child the error circle, and an ended child no mark
-in the same 6 px slot, so names and durations align; its row's
-label still says "ended" (design ruling). A child's duration and
+A working child has a green circle and a running clock. A service
+job keeps both while it runs, although its sidebar state is idle.
+A waiting child has a warning circle and a failed child an error
+circle. An idle subagent and an ended child have no circle or clock.
+Their rows keep the same 6 px slot for alignment and have distinct
+accessible labels, "idle" and "ended". A child's duration and
 the folded "+N" have the type of the topic's time, and every status
 circle (`.ko-dot`) is 6 px at each font size. The selected
 topic lists its children as rows that open their views; another
-topic shows one mark for each child that works, waits or failed.
-Among those rows a child that is live, or has a live descendant,
-stands before one whose subtree has only ended members, at every
-level and in a stable order (`koa/page/topics.ts`), and "+ N more"
-folds only the rows after the sixth and after the last live one
-(`kidFold` in `webview/ui/topic-row.ts`).
+topic shows marks only for children that work, wait or failed and
+for running services. At each level a child with a mark, or with a
+descendant that has a mark, comes first. The order within each group
+is stable (`koa/page/topics.ts`). An idle subagent does not count as
+working. "+ N more" folds only the rows after the sixth and after
+the last child with a mark (`kidFold` in `webview/ui/topic-row.ts`).
+The list opens the fold if it would hide the selected child.
 
 **Context menus.** In the wide list and the narrow popup, a
 right-click or Control-click opens a native menu with one item:

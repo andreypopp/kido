@@ -1,5 +1,5 @@
 import type { Topic, TopicChild } from '../koa-records.ts';
-import type { TopicKid } from '../../webview/ui/topic-row.ts';
+import { hasKidMark, type TopicKid } from '../../webview/ui/topic-row.ts';
 import { sameRootSelection, type RootSelection, type TopicId } from '../records.ts';
 
 const all: RootSelection = { type: 'all' };
@@ -48,6 +48,8 @@ export function createTopics(deps: { changed(): void }) {
   };
 }
 
+const kidStatus = { working: 'works', idle: 'idle', blocked: 'waits', error: 'failed', done: 'ended' } as const satisfies Record<TopicChild['state'], TopicKid['status']>;
+
 export function topicKids(children: readonly TopicChild[], resolve: (topic: TopicId) => TopicId, time: (start: number) => string): Map<TopicId, TopicKid[]> {
   const known = new Set(children.map(child => child.id)), under = new Map<string | undefined, TopicChild[]>(), result = new Map<TopicId, TopicKid[]>();
   const add = <K, V>(map: Map<K, V[]>, key: K, value: V) => { const list = map.get(key); if (list) list.push(value); else map.set(key, [value]); };
@@ -56,9 +58,9 @@ export function topicKids(children: readonly TopicChild[], resolve: (topic: Topi
   const ordered = (parent: string | undefined, hops: number): Branch[] => {
     if (hops > 64) return [];
     return (under.get(parent) ?? []).map(child => {
-      const status: TopicKid['status'] = child.state === 'working' || child.state === 'idle' ? 'works' : child.state === 'blocked' ? 'waits' : child.state === 'error' ? 'failed' : 'ended';
+      const status = child.kind === 'job' && child.state === 'idle' ? 'works' : kidStatus[child.state];
       const descendants = ordered(child.id, hops + 1);
-      return { child, status, descendants, live: status !== 'ended' || descendants.some(branch => branch.live) };
+      return { child, status, descendants, live: hasKidMark(status) || descendants.some(branch => branch.live) };
     }).sort((a, b) => Number(b.live) - Number(a.live));
   };
   const visit = (branches: Branch[], depth: number) => {

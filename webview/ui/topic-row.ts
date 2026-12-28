@@ -1,6 +1,7 @@
 import { listKey } from './list-key.ts';
 
-type KidStatus = 'works' | 'waits' | 'failed' | 'ended';
+type KidDot = 'works' | 'waits' | 'failed';
+type KidStatus = KidDot | 'idle' | 'ended';
 export type TopicKid = { id: string; name: string; depth: number; status: KidStatus; time: string; clock?: number };
 export type TopicCurrent = string | { child: string; owner?: string };
 export type TopicRow = { type: 'provisional'; id: string } | { type: 'listed'; id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5; archived: boolean; waiting: boolean; queued: boolean; unread: number; at?: number; kids: readonly TopicKid[] };
@@ -16,14 +17,15 @@ export function nextTopicMark(stops: readonly TopicStop[], marked: TopicStop | u
   const next = listKey(key, at, stops.length, 'top');
   return next === undefined ? undefined : stops[next];
 }
-const urgency: Record<KidStatus, number> = { failed: 0, waits: 1, works: 2, ended: 3 };
+const urgency: Record<KidDot, number> = { failed: 0, waits: 1, works: 2 };
 const KID_LIMIT = 6;
+export const hasKidMark = (status: KidStatus): status is KidDot => status !== 'idle' && status !== 'ended';
 export function kidFold(kids: readonly TopicKid[]): number {
-  return Math.min(kids.length, Math.max(KID_LIMIT, kids.findLastIndex(kid => kid.status !== 'ended') + 1));
+  return Math.min(kids.length, Math.max(KID_LIMIT, kids.findLastIndex(kid => hasKidMark(kid.status)) + 1));
 }
-export function kidDots(kids: readonly TopicKid[]): { dots: KidStatus[]; more: number } {
-  const live = kids.filter(kid => kid.status !== 'ended').map(kid => kid.status).sort((a, b) => urgency[a] - urgency[b]);
-  return { dots: live.slice(0, KID_LIMIT), more: Math.max(0, live.length - KID_LIMIT) };
+export function kidDots(kids: readonly TopicKid[]): { dots: KidDot[]; more: number } {
+  const dots = kids.map(kid => kid.status).filter(hasKidMark).sort((a, b) => urgency[a] - urgency[b]);
+  return { dots: dots.slice(0, KID_LIMIT), more: Math.max(0, dots.length - KID_LIMIT) };
 }
 type TopicMark = { type: 'waiting' } | { type: 'queued' } | { type: 'unread'; count: number } | { type: 'time'; text: string };
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
