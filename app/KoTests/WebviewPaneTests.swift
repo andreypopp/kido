@@ -369,6 +369,34 @@ import XCTest
 
     func testPageMenuChangeWindow() async throws { try await checkWebviewContextMenu(menuKey: false, action: .changeWindow) }
 
+    func testPageMenuDuringRecordCapture() throws {
+        let owner = try webviewOwner(page: "<body oncontextmenu='return false'>Ready</body>", config: "app: {webview: {keep_hidden: 2}}\n", layout: { page, _ in
+            #""windows":[{"tree":\#(page)},{"tree":\#(page)}]"#
+        })
+        let window = try XCTUnwrap(owner.window as? OwnerWindow)
+        makeKey(window)
+        wait("the target page opens") { owner.testSession?.activePane?.webviewView?.finished == true }
+        let snapshot = try XCTUnwrap(owner.snapshot)
+        let target = snapshot.client
+        let session = try XCTUnwrap(owner.testSession)
+        let source = try XCTUnwrap(owner.testModel?.layout.layout.windows.last?.id)
+        try XCTUnwrap(owner.testClient).select(KO_SELECT_WINDOW, source)
+        owner.showWindow(source)
+        wait("the outgoing page opens") { session.activePane?.pane != target.pane && session.activePane?.webviewView?.finished == true }
+        let page = try XCTUnwrap(session.activePane?.webviewView)
+        let browser = page.browser
+        let point = browser.convert(NSPoint(x: browser.bounds.midX, y: browser.bounds.midY), to: nil)
+        let down = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        browser.rightMouseDown(with: down)
+        XCTAssertTrue(page.visualMenuPending)
+        owner.selectInitially(.init(instance: snapshot.serverInstance, session: target.session, selection: .pane(target, record: .record("wanted"))))
+        XCTAssertTrue(window.covered)
+        XCTAssertFalse(page.visualMenuPending)
+        browser.rightMouseDown(with: down)
+        XCTAssertFalse(page.visualMenuPending)
+    }
+
     private func checkWebviewContextMenu(menuKey: Bool, action: MenuAction? = nil, control: Bool = false) async throws {
         menuAction = action
         contextMenuKey = menuKey

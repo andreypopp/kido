@@ -115,6 +115,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     let browser: WKWebView
     #if KIDO_VISUAL
     var visualKeyEvents: Int? { (browser as? WebviewBrowser)?.visualKeyEvents }
+    var visualMenuPending: Bool { menuState != nil }
     #endif
     private let bridge: WebviewBridge
     private let placeholder = PagePlaceholder()
@@ -1369,6 +1370,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     private func acceptsMenu(_ event: NSEvent) -> Bool {
         guard case .loaded(_, .finished) = document, let window, window === event.window, window.isKeyWindow, window.isVisible else { return false }
         return Self.tracking == nil && NSApp.isActive && !stopped && serving && presented && !pause.shielded &&
+            (window as? OwnerWindow)?.covered != true &&
             browser.window === window && !browser.isHiddenOrHasHiddenAncestor && browser.alphaValue > 0 && !browser.visibleRect.isEmpty
     }
 
@@ -1398,7 +1400,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         cancelMenu()
     }
 
-    fileprivate func cancelMenu() {
+    func cancelMenu() {
         let state = menuState
         menuState = nil
         switch state {

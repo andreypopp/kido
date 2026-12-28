@@ -2448,7 +2448,9 @@ accepts one request during that event. A page can send a DOM event
 itself, but it cannot supply the trusted event in the other world.
 The app also requires the original mouse event in the same web view,
 window and document. A later press, Escape or loss of the key window
-cancels a pending request. A late request cannot use a later press.
+cancels a pending request. A record switch cancels menu requests from
+the covered panes. They cannot open a menu while the cover is in place.
+A late request cannot use a later press.
 The app opens the menu at the native click, not at coordinates from
 the page. A right-click need not make the web view first responder.
 

@@ -490,6 +490,7 @@ private class AlertEscape: NSView {
                   case .tiled? = koModel?.layout.layout.locate(position.pane)?.place {
             let cover = RecordCover(over: session)
             transition = RecordTransition(cover)
+            for pane in session.retainedPanes where pane.window === window { pane.webviewView?.cancelMenu() }
             if focus == .pane || PaneView.owner(window.firstResponder) != nil { window.makeFirstResponder(cover) }
             refreshSidebar()
             attend()
