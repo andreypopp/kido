@@ -27,9 +27,10 @@ Internal links and media follow the base. For a domain change, update
 the config and `public/CNAME`.
 
 `.github/workflows/website.yml` deploys to GitHub Pages (GitHub Actions
-source, custom domain `kido.tools`). It builds on pushes to main touching
-the website, or on manual dispatch, then deploys `dist/`. The CNAME is
-copied into the output.
+source, custom domain `kido.tools`). It builds on manual dispatch and on
+pushes to `main` that change the site or its inputs, including
+`koa/skills/koa-extension/`. It tests the extension reference and download
+before it deploys `dist/`. The output includes the CNAME.
 
 ## Design
 
@@ -94,6 +95,45 @@ other files of the repository at GitHub.
 macOS shape and full-bleed for iOS. The recordings in `public/media/`
 and the `demo/` directory belong to the
 recording workstream; the page does not use them.
+
+## The extension guide and API of koa
+
+The site and the installed skill use the same files from
+`koa/skills/koa-extension/`:
+
+- Edit `GUIDE.md` for the text of `src/pages/docs/koa-extensions.astro`.
+- `src/pages/docs/koa-api.astro` shows `API.md`. Its download is
+  `koa-extension.d.ts`. Keep these two files together so the link also
+  works offline.
+
+The site builds from the files in the checkout. It does not run the
+reference generator. To check both generated files without changing them,
+run `npm --prefix scripts ci` and `npm --prefix scripts run check` from
+`website/`. The check and the generator both download the npm archives.
+
+When `koa/extension/index.ts`, `koa/extension/test.ts` or their package
+pins change, run these commands from `website/` and commit both generated
+files. Change the groups and the introductory text in
+`scripts/reference.mjs`, not in the generated Markdown.
+
+```sh
+npm --prefix scripts ci
+npm --prefix scripts run generate
+npm ci
+npm run build
+npm --prefix scripts test
+```
+
+The generator checks the npm archives against `koa/package-lock.json`.
+It checks the exports of both modules and the types of the SDK options.
+The test checks the links and compiles the examples against the download
+in `dist/`. If you set `SITE_BASE` for the build, use the same value for
+the test.
+
+At a pi update, check `scripts/pi-LICENSE` against `LICENSE` at the
+matching tag of `earendil-works/pi` and update the version check in
+`scripts/generate.mjs`. The TypeBox notice comes from `pi-schema`. The
+Anthropic and OpenAI notices come from the SDK archives.
 
 ## Screenshots
 

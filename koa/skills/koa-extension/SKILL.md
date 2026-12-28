@@ -5,6 +5,16 @@ description: Write, test and install an extension of koa - a tool for the model,
 
 # An extension of koa
 
+The website documentation is available offline beside this file. Read
+only the sections or declarations you need:
+
+- [GUIDE.md](GUIDE.md): write, try and install a tool and a command.
+- [API.md](API.md): look up an export by name in `koa:extension` or
+  `koa:extension/test`.
+- [koa-extension.d.ts](koa-extension.d.ts): look up a type or check an
+  extension with TypeScript without installing koa. Do not import this
+  file. koa supplies both modules at run time.
+
 An extension is one TypeScript file. To try it without an installation,
 keep it outside the directories that koa searches and start koa with one
 file:
@@ -61,11 +71,8 @@ example that is nearest to the task:
   that stays in the session.
 - [examples/guard.ts](examples/guard.ts): a hook that blocks a tool call.
 
-Import from `koa:extension` only: it has `defineTool`, `defineDoc`, `hook`,
-`section`, `wrapTool`, `ToolTask`, `GenerationTask`, the schema functions
-`obj`, `str`, `num`, `int`, `bool`, `arr`, `oneOf` and `opt`, and all types.
-The types are the reference: `tsconfig.json` beside this file has the path
-of `koa:extension` in `paths`. Read that file, and do not guess a field.
+Import the extension API from `koa:extension`. The installed skill's
+`tsconfig.json` points to the modules of the running build.
 
 ## Rules
 

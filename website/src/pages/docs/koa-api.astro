@@ -1,0 +1,11 @@
+---
+import Docs from '../../layouts/Docs.astro';
+import { compiledContent, getHeadings } from '../../../../koa/skills/koa-extension/API.md';
+export const frontmatter = { title: 'Extension API', group: 'koa', order: 5 } as const;
+const html = (await compiledContent())
+  .replace(/<h1[^>]*>.*?<\/h1>/s, '')
+  .replace('href="./koa-extension.d.ts"', 'href="./koa-extension.d.ts" download');
+---
+<Docs frontmatter={frontmatter} headings={getHeadings()}>
+  <Fragment set:html={html} />
+</Docs>

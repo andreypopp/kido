@@ -36,7 +36,7 @@ export function writeSkills(pi: Pick<Sdk['pi'], 'getPackageDir'>, dirs: Dirs): {
   write(config, `${JSON.stringify({ compilerOptions: {
     strict: true, noEmit: true, target: 'ES2024', lib: ['ES2024'], module: 'ESNext', moduleResolution: 'Bundler', allowImportingTsExtensions: true, erasableSyntaxOnly: true, verbatimModuleSyntax: true, skipLibCheck: true,
     types: ['node'], typeRoots: [join(packages, '@types')], paths: typesOf(root, packages),
-  } }, undefined, 2)}\n`);
+  }, exclude: ['koa-extension.d.ts'] }, undefined, 2)}\n`);
   if (existsSync(own) && !existsSync(join(own, 'tsconfig.json'))) write(join(own, 'tsconfig.json'), `${JSON.stringify({ extends: config }, undefined, 2)}\n`);
   return { ko: join(to, 'ko'), app: join(to, 'ko-app'), extension };
 }

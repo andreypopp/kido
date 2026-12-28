@@ -1,0 +1,15 @@
+{
+  "name": "koa-extension-reference",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "node generate.mjs",
+    "check": "node generate.mjs --check",
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@types/node": "24.19.2",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3"
+  }
+}

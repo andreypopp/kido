@@ -7,13 +7,13 @@ export default defineConfig({
   ...deployment,
   output: 'static',
   trailingSlash: 'always',
-  // The dev server watches this directory, and Astro reads markdown itself,
-  // so Vite does not see the guide that src/pages/docs/apps.astro imports.
+  // Astro reads Markdown itself, so Vite does not see imports outside the site.
   vite: {
     plugins: [{
-      name: 'watch-apps-guide',
+      name: 'watch-docs',
       configureServer(server) {
-        server.watcher.add(fileURLToPath(new URL('../webview/app/README.md', import.meta.url)));
+        server.watcher.add(['../webview/app/README.md', '../koa/skills/koa-extension']
+          .map(path => fileURLToPath(new URL(path, import.meta.url))));
       },
     }],
   },

@@ -128,6 +128,12 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Check the generated koa extension reference and declarations
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        working-directory: website/scripts
+        run: npm ci && npm run check
+
       # Host-sshd e2e tests need localhost SSH. launchctl avoids systemsetup's
       # Full Disk Access requirement. macOS Bash 3.2 is too old to prime,
       # so the account uses zsh with a startup file instead.

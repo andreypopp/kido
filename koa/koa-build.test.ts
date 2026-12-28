@@ -153,6 +153,9 @@ if (isMainThread) registerHooks({ load(url, context, next) {
   await access(join(await realpath(join(dir, 'share', programName)), '../node_modules/pi-observational-memory/LICENSE'));
   // The probe wrote the skills and the extension. This is the test and the type check that the skill names.
   const extensions = join(dir, '.config/koa/extensions'), examples = join(dir, '.local/state/koa/skills/koa-extension');
+  for (const file of ['GUIDE.md', 'API.md', 'koa-extension.d.ts']) {
+    assert.deepEqual(await readFile(join(examples, file)), await readFile(join(import.meta.dirname, 'skills/koa-extension', file)));
+  }
   await writeFile(join(extensions, 'own.test.ts'), `import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { call, openTest } from 'koa:extension/test';
@@ -160,7 +163,11 @@ import count from '${examples}/examples/count-lines.ts';
 test('count', async () => { const own = await openTest(count, { cwd: import.meta.dirname, replies: [call('count_lines', { path: 'own.test.ts' }), 'done'] }); assert.equal(await own.prompt('go'), 'done'); await own.close(); });`);
   await run(process.execPath, ['--import', join(dir, 'share', programName, 'extension/hooks.ts'), '--test', join(extensions, 'own.test.ts')], { env, cwd: dir });
   const tsc = fileURLToPath(new URL('./node_modules/.bin/tsc', import.meta.url));
-  for (const project of [extensions, examples]) await run(tsc, ['-p', project], { env, cwd: dir }).catch(error => assert.fail(error.stdout));
+  for (const project of [extensions, examples]) {
+    const { stdout } = await run(tsc, ['-p', project, '--listFiles'], { env, cwd: dir }).catch(error => assert.fail(error.stdout));
+    assert.match(stdout, /\/extension\/index\.ts$/m);
+    assert.doesNotMatch(stdout, /\/koa-extension\.d\.ts$/m);
+  }
   const wrong = join(extensions, 'wrong.ts');
   await writeFile(wrong, "import { defineTool, obj } from 'koa:extension'; defineTool({ name: 'a', description: '', parameters: obj({}), execute: async () => ({ output: [] }) });");
   await assert.rejects(run(tsc, ['-p', extensions], { env, cwd: dir }), { stdout: /replay/ });

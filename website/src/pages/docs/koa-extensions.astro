@@ -1,0 +1,13 @@
+---
+import Docs from '../../layouts/Docs.astro';
+import { github } from '../../lib/site';
+import { compiledContent, getHeadings } from '../../../../koa/skills/koa-extension/GUIDE.md';
+export const frontmatter = { title: 'Extensions', group: 'koa', order: 4 } as const;
+const html = (await compiledContent())
+  .replaceAll('href="./API.md', 'href="../koa-api/')
+  .replace('href="./koa-extension.d.ts"', 'href="../koa-api/koa-extension.d.ts" download')
+  .replace(/href="\.\/(SKILL\.md|examples\/[^"]+)"/g, `href="${github}/blob/main/koa/skills/koa-extension/$1"`);
+---
+<Docs frontmatter={frontmatter} headings={getHeadings()}>
+  <Fragment set:html={html} />
+</Docs>

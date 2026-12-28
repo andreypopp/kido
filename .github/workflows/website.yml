@@ -9,6 +9,7 @@ on:
       - 'share/ko/openapi.json'
       - 'share/ko/config-schema.json'
       - 'webview/app/README.md'
+      - 'koa/skills/koa-extension/**'
   workflow_dispatch:
 
 permissions:
@@ -29,13 +30,18 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: website/package-lock.json
+          cache-dependency-path: |
+            website/package-lock.json
+            website/scripts/package-lock.json
       - uses: actions/configure-pages@v5
       - run: npm ci
         timeout-minutes: 5
         working-directory: website
       - run: npm run build
         working-directory: website
+      - run: npm ci && npm test
+        timeout-minutes: 5
+        working-directory: website/scripts
       - uses: actions/upload-pages-artifact@v3
         with:
           path: website/dist
