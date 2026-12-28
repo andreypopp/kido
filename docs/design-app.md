@@ -1300,16 +1300,20 @@ copy mode. A Shift-Command press on a link or an image is the app's
 ([Image preview](#image-preview)). Other clicks and drags outside copy mode go
 to Ghostty, which keeps its own mouse selection.
 
-A link click is Ghostty's open-URL action. In a local window, Ghostty opens a
-link that it detected in the text itself. An OSC 8 link, a link clicked in a webview
-page, and every link in a remote window, goes from the pane through its session to `WindowOwner.openLink`.
-A program in the pane chooses an OSC 8 target, so the owner opens only a safe
-set of URLs. A local window opens `http`, `https` and a `file` URL with an
-absolute path, no user, password or port, and a host that is empty,
-`localhost` or the `gethostname` of the Mac, as Ghostty's `os/hostname.zig`
-decides. A remote window opens only `http` and `https`,
-because a file path there names a file of the remote host. The owner refuses
-every other link with a transient card, "Unsupported link"
+Ghostty's open-URL action sends links that it detects in terminal text and
+OSC 8 links from the pane through its session to `WindowOwner.openLink`.
+Links clicked in a webview page use the same policy. Before it calls the
+app, Ghostty can replace matched text with an absolute path resolved
+against the terminal's working directory. The action does not identify
+whether the match was a path or a URL. The app requires an explicit file
+URL rather than converting a bare path, so a resolved path cannot bypass
+the URL scheme check.
+
+A local window opens `http`, `https` and a `file` URL with an absolute
+path, no user, password or port, and a host that is empty, `localhost` or
+the `gethostname` of the Mac. A remote window opens only `http` and
+`https`, because a file path there names a file of the remote host. The
+owner refuses other links with a transient card, "Unsupported link"
 ([Notices](#notices)).
 
 A right-click on a selection, in copy mode or not, opens a context menu with

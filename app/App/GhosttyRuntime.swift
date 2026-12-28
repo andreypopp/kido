@@ -520,9 +520,11 @@ extension NSColor {
             PaneView.onMain(userdata) { $0.setMouseShape(shape) }
             return true
         case GHOSTTY_ACTION_OPEN_URL:
+            guard let userdata else { return false }
             let link = action.action.open_url
-            if link.kind != GHOSTTY_ACTION_OPEN_URL_KIND_OSC8,
-               Unmanaged<PaneView.CallbackContext>.fromOpaque(userdata!)._withUnsafeGuaranteedRef(\.host) == .local { return false }
+            if link.kind != GHOSTTY_ACTION_OPEN_URL_KIND_UNKNOWN,
+               link.kind != GHOSTTY_ACTION_OPEN_URL_KIND_OSC8,
+               Unmanaged<PaneView.CallbackContext>.fromOpaque(userdata)._withUnsafeGuaranteedRef(\.host) == .local { return false }
             let text = String(decoding: UnsafeRawBufferPointer(start: link.url, count: Int(link.len)), as: UTF8.self)
             PaneView.onMain(userdata) { $0.onURL(text) }
             return true
