@@ -140,7 +140,8 @@ test('posts make named topics, restore archives, move alone and set the root sid
   assert.equal(fake.written.length, unchanged);
   assert.deepEqual(await view.moveMessage(view.feed.epoch, 0, other), { type: 'changed' });
   await sameAsNewLoad(view, fake);
-  assert.deepEqual(await view.mergeTopic(other, topic), { type: 'changed' });
+  assert.deepEqual(await Promise.all([view.mergeTopic(other, topic), view.archiveTopic(other, true, true)]), [{ type: 'changed' }, { type: 'unchanged' }]);
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.archived, false);
   assert.deepEqual(await fake.notices(), [archive, rename, { ...archive, content: `[topic ${topic}: Work] The user merged topic "Work" (${other}) into this topic; use this topic for it.` }]);
   assert.deepEqual(await view.mergeTopic(topic, topic), { type: 'refused', reason: 'same' });
   assert.deepEqual(await view.moveMessage('old', 0, topic), { type: 'refused', reason: 'stale' });
@@ -215,6 +216,20 @@ test('merge and move keep an unread post unread and a read post read', async t =
   const moved = await load(posted('a', A, 30), posted('b', B, 20), seen(A, 30), seen(B, 20));
   await moved.moveMessage(moved.feed.epoch, 0, B);
   assert.deepEqual([seenAt(moved.topics, B), unread(moved, B)], [30, 0]);
+});
+test('an exact archive applies only to a topic that is still listed after a move', async t => {
+  const fake = await fakeSession(t, made(A), made(B), user('In A', 1, { topic: A })), { view } = await attached(t, fake);
+  assert.deepEqual(view.topicsState().topics.map(row => row.id), [A]);
+  await view.moveMessage(view.feed.epoch, 0, B);
+  assert.deepEqual(view.topicsState().topics.map(row => row.id), [B]);
+  assert.ok(allTopics(view.topics).some(row => row.id === A));
+  const notices = await fake.notices(), count = fake.written.length;
+  assert.deepEqual(await view.archiveTopic(A, true, true), { type: 'unchanged' });
+  assert.deepEqual(await fake.notices(), notices);
+  assert.equal(fake.written.length, count);
+  assert.deepEqual(await view.archiveTopic(B, true, true), { type: 'changed' });
+  assert.equal(view.topicsState().topics[0].archived, true);
+  assert.equal((await fake.notices()).length, notices.length + 1);
 });
 test('a move ends its preparation, also when its commit fails', async t => {
   const fake = await fakeSession(t, made(A), made(B), user('In A', 1, { topic: A })), { view } = await attached(t, fake), { prepareMove } = view.feed;

@@ -104,6 +104,7 @@ test('a settled parent and its working child keep their topic rows until the par
   await app.feed({ id: 'close-nested-kid', kind: 'close', text: recordId });
   const back = await app.until(ofType('state', record => 'children' in record && record.view.type === 'root' && !record.children?.some(child => child.view === kid || child.view === parent.view)), cursor);
   assert.equal(back.view.id, root);
+  await pollUntil(async () => (await acked(app, 'close-nested-kid')).includes('ack'), 5000, 'the close acknowledgement');
   for (const [stream, view] of [[named, kid], [byRecord, childRecord]] as const) {
     assert.deepEqual(await stream.until(ofType('view_gone')), { type: 'view_gone', view, parent: root });
     await pollUntil(() => stream.ended(), 5000, 'the expired stream ends');
@@ -251,6 +252,13 @@ test("a close of a record stops that subagent for the user only, with a notice t
   }
   assert.equal((await kidView.call("models")).status, 200);
   await pollUntil(async () => (await statusRecords(app)).some(post => post.id === sidebarId(app, 'kid') && post.closeable === true), 10000, "the closeable record");
+  const target = { record: sidebarId(app, 'kid'), child: kid };
+  assert.equal((await kidView.call('childClose', target)).status, 500);
+  assert.equal((await app.call('childClose', { ...target, sessionId: 'stale' })).ok, false);
+  for (const stale of [{ record: '' }, { record: 'gone' }, { child: '' }, { child: rootId }]) {
+    assert.equal((await app.call('childClose', { ...target, ...stale })).status, 200);
+    assert.equal((await kidView.call('models')).status, 200);
+  }
   await app.feed({ id: "close-pane-1", kind: "close", text: sidebarId(app, 'kid'), from: { type: "pane", pane: "pane_2", session: "other", name: "other" } });
   await app.feed({ id: "close-none-2", kind: "close", text: "agents/nobody" });
   await app.feed({ id: "close-root-3", kind: "close", text: "" });
@@ -260,11 +268,11 @@ test("a close of a record stops that subagent for the user only, with a notice t
   assert.deepEqual(await acked(app, "close-pane-1"), ["refuse"]);
   assert.deepEqual(await acked(app, "close-root-3"), ["refuse"]);
   assert.ok(state(app).agents.some(agent => agent.name === "kid"));
-  await app.feed({ id: "close-user-4", kind: "close", text: sidebarId(app, 'kid') });
+  assert.equal((await app.call('childClose', target)).status, 200);
   await pollUntil(() => !state(app).agents.some(agent => agent.name === "kid"), 10000, "the kid to go");
   await pollUntil(async () => !(await statusPosts(app)).at(-1)?.records.some((record: { id: string }) => record.id.startsWith(sidebarId(app, 'kid'))), 5000, "the empty subtree");
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("the user stopped subagent @kid")), 10000, "the notice to the parent");
-  assert.deepEqual(await acked(app, "close-user-4"), ["ack"]);
+  assert.equal((await app.call('childClose', target)).status, 200);
   await app.feed({ id: "user-stopped-5", kind: "user", text: "lost", record: sidebarId(app, 'kid') });
   await pollUntil(async () => (await acked(app, "user-stopped-5")).length > 0, 5000, "the stopped record refusal");
   assert.deepEqual(await acked(app, "user-stopped-5"), ["refuse"]);
@@ -496,7 +504,8 @@ test("stopping an agent ends the named streams of its grandchild and its job wit
   assert.deepEqual([gkView.status, jobStream.status], [200, 200]);
   await jobStream.until(ofType("job-reset"));
   await pollUntil(async () => (await statusRecords(app)).some(post => post.id === sidebarId(app, 'kid') && post.closeable === true), 10000, "the closeable record");
-  await app.feed({ id: "close-user-1", kind: "close", text: sidebarId(app, 'kid') });
+  const target = { view: rootId, record: sidebarId(app, 'kid'), child: kid };
+  assert.equal((await app.call('childClose', target)).status, 200);
   for (const [stream, id] of [[kidView, kid], [gkView, gk], [jobStream, job]] as const) {
     const gone = await stream.until(ofType("view_gone"));
     assert.deepEqual([gone.view, gone.parent], [id, rootId]);

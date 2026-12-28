@@ -973,7 +973,14 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         if (!name) throw new Error('A valid topic name is required');
         return topicRoute(req, view => view.nameTopic(topicId(value.topic), name));
       },
-      topicsArchive(req, value) { return topicRoute(req, view => view.archiveTopic(topicId(value.topic), value.archived)); },
+      async childClose({ agent, valid }, { record, child }) {
+        const { tree } = active();
+        if (!valid()) throw refuse('the session changed', { kind: 'stale' });
+        if (agent !== tree.root) throw new Error('Close children from the root view');
+        tree.closeChild(record, child);
+        return {};
+      },
+      topicsArchive(req, value) { return topicRoute(req, view => view.archiveTopic(topicId(value.topic), value.archived, value.exact)); },
       topicsMerge(req, value) { return topicRoute(req, view => view.mergeTopic(topicId(value.from), topicId(value.into))); },
       topicsTurn(req, { epoch, seq, topic }) {
         if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('A non-negative row number is required');

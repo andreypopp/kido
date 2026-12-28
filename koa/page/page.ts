@@ -1222,6 +1222,19 @@ function renderTopics() {
   const kids = topicKids(root.children ?? [], topic => root.aliases.get(topic) ?? topic, start => runTime(now - start));
   const owner = child ? [...kids].find(([, rows]) => rows.some(row => row.id === state.view.id))?.[0] : undefined;
   const binding = { view: root.view.id, sessionId: root.sessionId };
+  const menuRoot = () => !closed && !failed && !switching && sessionPicker !== 'switching' && state.life.type !== 'switching'
+    && widgetRoot?.life.type === 'ready' && widgetRoot.view.id === binding.view && binding.sessionId && widgetRoot.sessionId === binding.sessionId ? widgetRoot : undefined;
+  const menu = async (event: MouseEvent, id: string, title: string, eligible: (latest: RootState) => boolean, act: () => Promise<unknown>) => {
+    const current = () => { const latest = menuRoot(); return latest && eligible(latest); };
+    if (!ko.contextMenu || !current()) return;
+    event.preventDefault();
+    try {
+      if (await ko.contextMenu(event, [{ id, title }]) === id && current()) await act();
+    } catch (error) {
+      const kind = refusal(error)?.kind;
+      if (kind !== 'stale' && kind !== 'view_gone' && menuRoot()) reportError(error);
+    }
+  };
   const stored = transcript.root;
   const hiddenWork = child && root.turn && stored?.ledger.sessionId === root.sessionId && stored?.ledger.view === root.view.id
     ? workOf(stored.model, { type: 'inbox' })?.topic : undefined;
@@ -1237,6 +1250,20 @@ function renderTopics() {
     onTitleArchive(id, archived, keyboard) { const topic = parseTopicId(id); if (topic) archiveThread(topic, archived, keyboard); },
     onMerge(source, target) { const from = parseTopicId(source), into = parseTopicId(target); if (from && into) void calls.topicsMerge({ ...binding, from, into }, callSignal()).catch(reportError); },
     onDrag(id) { draggedTopic = id === undefined ? undefined : parseTopicId(id); clearTopicOver(); },
+    onTopicContextMenu(event, row) {
+      const topic = parseTopicId(row.id), archived = !row.archived;
+      if (!topic) return;
+      return menu(event, archived ? 'archive' : 'unarchive', archived ? 'Archive Topic' : 'Unarchive Topic',
+        latest => latest.topics.some(item => item.id === topic && item.archived === row.archived),
+        () => calls.topicsArchive({ ...binding, topic, archived, exact: true }, callSignal()));
+    },
+    onChildContextMenu(event, id) {
+      const kid = root.children?.find(item => item.view === id);
+      if (!id || !kid?.id || !kid.topic) return;
+      return menu(event, 'close', 'Close',
+        latest => !!latest.children?.some(item => item.id === kid.id && item.view === id && item.kind === kid.kind && item.topic === kid.topic),
+        () => calls.childClose({ ...binding, record: kid.id, child: id }, callSignal()));
+    },
     onChild: viewTo,
   });
   topicsView.placeInboxMarks(element('items').querySelector('.ko-topic-stuck .ko-topic-group'));

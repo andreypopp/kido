@@ -66,7 +66,7 @@ export type Jobs = {
   running(name: string): boolean;
   liveWork(): boolean;
   job(key: string): BackgroundJob | undefined;
-  closeRecord(record: string): boolean;
+  closeJob(job: BackgroundJob): void;
   stop(job: BackgroundJob): Promise<boolean>;
   reference(job: BackgroundJob): JobRef;
   snapshot(job: BackgroundJob): JobSnapshot;
@@ -282,7 +282,6 @@ export function createJobs(options: JobsOptions): Jobs {
     const matches = [...jobs.values()].reverse().filter(job => job.name.toLowerCase() === wanted.toLowerCase());
     return matches.find(job => job.end === undefined) ?? matches[0];
   };
-  const recordOf = (record: string): BackgroundJob | undefined => running().find(job => options.path(job) === record);
 
   // ---- delivery: batches of a stream, then the ends in their order ----
 
@@ -694,12 +693,7 @@ export function createJobs(options: JobsOptions): Jobs {
     running: name => claims.has(name.toLowerCase()) || running().some(job => job.name.toLowerCase() === name.toLowerCase()),
     liveWork: () => [...jobs.values()].some(job => !job.service && !job.announced),
     job: key => jobs.get(key) ?? [...jobs.values()].find(job => options.path(job) === key),
-    closeRecord(record) {
-      const job = recordOf(record);
-      if (!job) return false;
-      void stop(job).catch(options.warning);
-      return true;
-    },
+    closeJob(job) { void stop(job).catch(options.warning); },
     snapshot(job) {
       const { id: _, name, ...facts } = reference(job);
       return { ...facts, name: cleanLine(name, MAX_TITLE_BYTES) };

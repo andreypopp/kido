@@ -413,6 +413,9 @@ test('topic route edges reject invalid, unknown and dropped ids and preserve no-
     assert.deepEqual((await app.call('topicsMerge', { from: A, into: B })).status, 200);
     assert.deepEqual((await app.call('topicsMerge', { from: B, into: A })).status, 500);
     assert.deepEqual((await app.call('topicsName', { topic: A, name: 'Merged' })).status, 200);
+    count = (await branch(app)).length;
+    for (const topic of [A, 'dddddddd']) assert.equal((await app.call('topicsArchive', { topic, archived: false, exact: true })).status, 200);
+    assert.equal((await branch(app)).length, count);
     assert.deepEqual((await app.call('topicsArchive', { topic: A, archived: false })).status, 200);
     const latest = (await branch(app)).findLast(entry => entry.type === 'custom' && entry.customType === TOPIC); assert.ok(latest?.type === 'custom');
     assert.deepEqual(latest.data, { topic: B, change: { type: 'archive', archived: false } });

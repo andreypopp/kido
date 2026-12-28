@@ -134,6 +134,7 @@ export type Tree = MovableTree & {
   changed(): void; retry(agent: Agent): Promise<void>; stop(agent: Agent, cause: AgentEnd): Promise<string>;
   start(selection: RootStart, cwd: string | undefined): Promise<{ continued: string[]; notices: Notice[] }>;
   newSession(): Promise<{ cancelled: boolean }>; switchSession(file: string): Promise<{ cancelled: boolean }>;
+  closeChild(record: string, child: string): void;
   openInbox(): void; exit(): void;
 };
 
@@ -893,7 +894,22 @@ export function createTree(options: TreeOptions): Tree {
     records.close();
   };
 
+  const closeRecord = (record: string, child?: string) => {
+    const entry = liveRecords(root).children.find(item => item.record.id === record);
+    if (!entry?.record.closeable) {
+      if (child === undefined) records.changed(true);
+      return;
+    }
+    if (entry.kind === 'job') {
+      if (child === undefined || child === entry.job.id) entry.owner.host.jobs.closeJob(entry.job);
+      return;
+    }
+    const { agent, owner: parent } = entry;
+    if (child !== undefined && child !== agent.id) return;
+    void stop(agent, 'stopped').then(still => parent.extension?.receive({ kind: 'system', child: agent.id, text: [`the user stopped subagent @${agent.name}`, still].filter(Boolean).join('\n') }, `stopped:${agent.id}:${randomUUID()}`)).catch(() => {});
+  };
   return {
+    closeChild(record, child) { if (record && child) closeRecord(record, child); },
     get invocation() { return invocation; },
     root, all, resolveView, problems: () => [...[...loadedProblems].flat(), ...mcp?.value?.problems ?? []], changed: () => records.changed(), retry, stop, dialogs, drain, close,
     topicModels: { get small() { return small; }, namingDeadlineMs: options.namingDeadlineMs ?? 15000, warning(error) { if (topicWarned) return; topicWarned = true; root.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } },
@@ -939,13 +955,7 @@ export function createTree(options: TreeOptions): Tree {
         },
         close(record) {
           if (record === '') return options.closeRoot();
-          const agent = byRecord(record), parent = agent?.parent;
-          if (!agent) {
-            if (!all().some(member => member.jobs.closeRecord(record))) records.changed(true);
-            return 'ack';
-          }
-          if (!parent || agent.stopping) return 'ack';
-          void stop(agent, 'stopped').then(still => parent.extension?.receive({ kind: 'system', child: agent.id, text: [`the user stopped subagent @${agent.name}`, still].filter(Boolean).join('\n') }, `stopped:${agent.id}:${randomUUID()}`)).catch(() => {});
+          closeRecord(record);
           return 'ack';
         },
         stop: () => { setImmediate(options.shutdown); },

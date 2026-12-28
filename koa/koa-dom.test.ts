@@ -2029,6 +2029,160 @@ test('history topic selection takes precedence over query restoration', async ()
   assert.equal(evaluate('activeTopic()'), A);
 });
 
+test('topic menus use the native event only on listed topics and individual children in both lists', async () => {
+  const root = fileURLToPath(new URL('.', import.meta.url));
+  const compiled = await build({
+    stdin: { contents: "export {mountTopics} from './page/topics.tsx';export {flushSync} from 'react-dom'", resolveDir: root },
+    bundle: true, write: false, format: 'iife', globalName: 'widget', jsx: 'automatic',
+    alias: { react: root + '../webview/ui/node_modules/react', 'react-dom': root + '../webview/ui/node_modules/react-dom' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  const app = await page(null, 'raw'), { document, Node, window } = app.context;
+  Object.assign(app.context, { queueMicrotask, navigator: { userAgent: '' } });
+  Object.assign(window, { document, HTMLIFrameElement: class {} });
+  Object.assign(app.context.ResizeObserver.prototype, { disconnect() {} });
+  const proto = Node.prototype, set = proto.setAttribute;
+  Object.assign(proto, {
+    nodeType: 1, ownerDocument: document, appendChild: proto.append, removeEventListener() {}, getContext() { return null; },
+    setAttribute(this: InstanceType<typeof Node>, name: string, value: string) {
+      if (name === 'class') this.className = value;
+      set.call(this, name, value);
+    },
+    closest(this: InstanceType<typeof Node>, selector: string) {
+      for (let node: InstanceType<typeof Node> | undefined = this; node; node = node.parent) {
+        for (const part of selector.split(',')) {
+          const simple = part.trim();
+          if (simple.startsWith('.') ? node.classList.contains(simple.slice(1)) : node.tagName === simple.toUpperCase()) return node;
+        }
+      }
+      return null;
+    },
+  });
+  runInNewContext(compiled.outputFiles[0].text, app.context);
+  for (const form of ['wide', 'narrow']) {
+    const host = new Node(), events = new EventTarget(), seen: unknown[] = [];
+    Object.assign(host, { addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events) });
+    const topics = runInNewContext('widget.mountTopics(host,new Node(),new Node(),createTopicOrder())', Object.assign(app.context, { host }));
+    const kids = Array.from({ length: 7 }, (_, i) => ({ id: 'kid' + i, status: i ? 'ended' : 'works', name: 'child', depth: 0, time: '' }));
+    const row = { type: 'listed', id: A, name: 'Alpha', colour: 0, archived: false, kids };
+    topics.render({ form, agent: 'koa', rows: [row, { ...row, id: B, name: 'Beta' }, { type: 'provisional', id: 'cccccccc' }], current: A, now: new Date(),
+      focus() {}, onShow() { assert.fail('navigation'); }, onChild() { assert.fail('navigation'); },
+      onTopicContextMenu(event: Event, topic: unknown) { seen.push(event, topic); },
+      onChildContextMenu(event: Event, id: string) { seen.push(event, id); },
+    });
+    const dispatch = (target: InstanceType<typeof Node> | undefined, type = 'contextmenu') => {
+      assert.ok(target, type);
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'target', { value: target });
+      runInNewContext('widget.flushSync(sendEvent)', Object.assign(app.context, { sendEvent: () => events.dispatchEvent(event) }));
+      return event;
+    };
+    if (form === 'narrow') dispatch(host.querySelector('.ko-topics-line-open'), 'click');
+    const names = host.querySelectorAll('.ko-topic-name');
+    const alpha = names.find(node => node.textContent === 'Alpha'); assert.ok(alpha);
+    const topic = dispatch(alpha), kid = dispatch(host.querySelector('.ko-topic-kid-name'));
+    assert.strictEqual(seen[0], topic);
+    assert.strictEqual(seen[1], row);
+    assert.strictEqual(seen[2], kid);
+    assert.equal(seen[3], 'kid0');
+    dispatch(host.querySelector('.ko-topic-all'));
+    dispatch(names.find(node => node.textContent === 'New topic'));
+    dispatch(host.querySelector('.ko-topic-dots')?.firstElementChild);
+    dispatch(alpha.parent?.querySelector('.ko-topic-act'));
+    dispatch(host.querySelector('.ko-topic-kid-more'));
+    dispatch(alpha, 'dblclick');
+    dispatch(host.querySelector('.ko-topic-edit'));
+    assert.equal(seen.length, 4);
+    topics.render(undefined);
+  }
+});
+
+test('native topic menus bind actions to the root and discard stale choices', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl(), records = addressedTopicRecords();
+  const root = records[0]; assert.ok(root.type === 'state' && 'topics' in root);
+  const binding = { view: root.view.id, sessionId: root.sessionId };
+  const requests: unknown[] = [];
+  Object.assign(app.context, { records, rpc: async (path: string, options: { body: string }) => {
+    if (path === '/topicsArchive' || path === '/childClose') requests.push([path, JSON.parse(options.body)]);
+    return {};
+  } });
+  evaluate(`for(const record of records)apply(record);renderDirty();${childState};
+    viewTo('agent');childStream.source.take(child);childStream.source.take({type:'reset',epoch:'child',items:[],more:false});renderDirty();
+    window.openTopic=()=>window.topicsShown.onTopicContextMenu(click,window.topicsShown.rows.find(row=>row.id===A));
+    window.openKid=()=>window.topicsShown.onChildContextMenu(click,'agent')`);
+  assert.equal(evaluate('state.sessionId'), 'child');
+  const open = (action: string, title?: string) => {
+    const click = new Event('contextmenu', { cancelable: true }), choice = Promise.withResolvers<string | null>();
+    Object.assign(app.context, { click });
+    let selected: string | undefined;
+    if (title) Object.assign(app.context.window.ko, { contextMenu(event: Event, items: { id: string; title: string }[]) {
+      assert.equal(event, click); assert.ok(event.defaultPrevented);
+      selected = items[0].id;
+      assert.deepEqual(JSON.parse(JSON.stringify(items)), [{ id: selected, title }]);
+      return choice.promise;
+    } });
+    const done = evaluate(action);
+    assert.equal(click.defaultPrevented, !!title);
+    assert.equal(!!selected, !!title);
+    return async (answer: string | null = selected ?? null) => { choice.resolve(answer); await done; };
+  };
+  const topic = 'window.openTopic()', kid = 'window.openKid()';
+  open(topic); open(kid);
+  await open(topic, 'Archive Topic')(null);
+  await open(kid, 'Close')('archive');
+  assert.deepEqual(requests, []);
+  await open(topic, 'Archive Topic')();
+  await open(kid, 'Close')();
+  assert.deepEqual(requests.splice(0), [
+    ['/topicsArchive', { ...binding, topic: A, archived: true, exact: true }],
+    ['/childClose', { ...binding, record: 'topic/bbbbbbbb/a/child', child: 'agent' }],
+  ]);
+  const restore = () => evaluate('hiddenRoot(records[0]);renderDirty()');
+  evaluate("hiddenRoot({...records[0],children:[{id:'job-record',view:'job',kind:'job',name:'test',state:'working',topic:A}]});renderDirty()");
+  await open("window.topicsShown.onChildContextMenu(click,'job')", 'Close')();
+  assert.deepEqual(requests.splice(0), [['/childClose', { ...binding, record: 'job-record', child: 'job' }]]);
+  restore();
+  const archive = open(topic, 'Archive Topic');
+  evaluate('hiddenRoot({...records[0],topics:records[0].topics.map(row=>({...row,archived:row.id===A}))});renderDirty()');
+  await archive();
+  await open(topic, 'Unarchive Topic')();
+  assert.deepEqual(requests.splice(0), [['/topicsArchive', { ...binding, topic: A, archived: false, exact: true }]]);
+  restore();
+  for (const change of ["sessionId:'other'", "view:{...widgetRoot.view,id:'other'}", "life:{type:'starting'}", "topics:widgetRoot.topics.filter(row=>row.id!==A),merged:[[A,B]]"]) {
+    const choose = open(topic, 'Archive Topic');
+    evaluate('setWidgetRoot({...widgetRoot,' + change + '})');
+    open(topic);
+    await choose(); restore();
+  }
+  for (const change of ["id:'elsewhere'", "view:'another'", "kind:'job'", 'topic:A']) {
+    const choose = open(kid, 'Close');
+    evaluate('setWidgetRoot({...widgetRoot,children:[{...widgetRoot.children[0],' + change + '}]})');
+    open(kid);
+    await choose(); restore();
+  }
+  assert.deepEqual(requests, []);
+  assert.equal(evaluate('state.sessionId'), 'child');
+  for (const kind of ['stale', 'view_gone']) {
+    app.context.rpc = async () => rpcFailure({ message: 'Old root', data: { kind } });
+    await open(kid, 'Close')();
+    assert.equal(evaluate('alertText'), '');
+  }
+  app.context.rpc = async () => { throw Error('Cannot archive'); };
+  await open(topic, 'Archive Topic')();
+  assert.equal(evaluate('alertText'), 'Cannot archive');
+  const late = Promise.withResolvers<never>();
+  app.context.rpc = () => {
+    evaluate("setWidgetRoot({...widgetRoot,sessionId:'other'});setAlert('New root')");
+    return late.promise;
+  };
+  const done = open(kid, 'Close')();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(evaluate('alertText'), 'New root');
+  late.reject(Error('Cannot close'));
+  await done;
+  assert.equal(evaluate('alertText'), 'New root');
+});
+
 test('the topics widget switches drafts and wires rename archive and merge routes', async () => {
   const app=await page({scroll:{positions:[]},topics: [[session, { type: 'topic', topic: A }]]},'raw'),evaluate=app.repl();
   Object.assign(app.context,{records:idleTopicRecords()});evaluate('for(const record of records)apply(record);renderDirty();editor.setText("Alpha draft");window.topicsShown.onShow("bbbbbbbb");renderDirty()');

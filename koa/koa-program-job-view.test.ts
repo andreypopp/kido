@@ -51,6 +51,14 @@ test("subscribing to a job record sends its state, then its tail, with no float"
   assert.equal((await job.call('abort', { target: 'turn' })).status, 500);
   assert.equal((await job.call('prompt', { text: 'hi', mode: 'prompt', attachments: [] })).status, 500);
   assert.ok(f.app.records().filter(ofType('state')).every(record => record.view.type === 'root'));
+  const target = { record: f.record, child: f.id };
+  assert.equal((await job.call('childClose', target)).status, 500);
+  assert.equal((await f.app.call('childClose', { ...target, child: 'stale' })).status, 200);
+  const stillOpen = await f.app.subscribeJob(f.id);
+  await stillOpen.until(isReset);
+  assert.equal((await f.app.call('childClose', target)).status, 200);
+  await job.until(ofType('view_gone'));
+  await pollUntil(async () => !(await f.app.statusRevisions()).at(-1)?.status.records.some(record => record.id === f.record), 5000, 'the job record is gone');
 });
 
 test("a reconnect with a byte cursor catches up from the log in bounded steps and then from the tail, without a gap", async t => {

@@ -655,8 +655,9 @@ export function createView(options: ViewOptions) {
       notice(owner, row.id, name, `The user renamed this topic from "${row.name ?? 'New topic'}" to "${name}".`);
       return { type: 'changed' };
     }),
-    archiveTopic: (id: TopicId, archived: boolean): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
-      const row = lookupTopic(id); if (!row) return { type: 'unknown' };
+    archiveTopic: (id: TopicId, archived: boolean, exact = false): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
+      const row = exact ? listedTopics().topics.find(topic => topic.id === id) : lookupTopic(id);
+      if (!row) return { type: exact ? 'unchanged' : 'unknown' };
       if (row.archived === archived) return { type: 'unchanged' };
       await commit(owner, [{ topic: row.id, change: { type: 'archive', archived } }]);
       notice(owner, row.id, row.name ?? 'New topic', archived ? 'The user archived this topic. Post into it only when it has new input.' : 'The user restored this topic from the archive.');
