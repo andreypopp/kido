@@ -89,16 +89,19 @@ test('an import gives each message the line of its topic at that time, and a ren
 });
 
 test('a message that gets its topic after its request gets its line once, with the name of that time, also after a move', async t => {
+  const input_refs: number[] = [];
   const app = await realFixture(t, { panes: [selfPane()], models, settings: { koa: { topics: { model: 'fake/small' } } }, replies: [
-    { model: 'small', when: 'one', text: 'First' }, { model: 'small', when: 'unplaced', gate: 'placed', text: 'new: Build fixes' },
-    ...posted(A, 'one'), { text: 'Read' }, ...posted(A, 'two'), ...posted(A, 'three'),
+    { model: 'small', when: 'one', text: 'First' },
+    ...posted(A, 'one'), { gate: 'placed', tools: [{ name: 'post_message', args: { topic: 'Build fixes', message: 'Read', input_refs } }] }, { text: '' }, ...posted(A, 'two'), ...posted(A, 'three'),
   ] });
   await finished(app, 'one', A); await named(app, A, 'First');
   const cursor = app.count();
   await app.feed({ id: 'unplaced', kind: 'user', text: 'unplaced', record: '' });
-  await waitForTurns(app, cursor, false);
-  assert.notEqual(lineOf(app, 'unplaced')?.startsWith('[topic '), true, 'the request came before the topic');
+  await pollUntil(() => main(app).length === 3);
+  const ref = /^\[unfiled input (\d+)\]$/.exec(lineOf(app, 'unplaced') ?? ''); assert.ok(ref);
+  input_refs.push(Number(ref[1]));
   app.provider.release('placed');
+  await waitForTurns(app, cursor, false);
   const placed = await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.name === 'Build fixes')));
   assert.ok('topics' in placed);
   const topic = placed.topics.find(row => row.name === 'Build fixes')?.id; assert.ok(topic);
@@ -113,7 +116,7 @@ test('a message that gets its topic after its request gets its line once, with t
   await finished(app, 'three', A);
   assert.equal(lineOf(app, 'unplaced'), `[topic ${topic}: Build fixes]`);
   assert.equal(texts(app).filter(text => text === moved).length, 1);
-  await pollUntil(() => main(app).length === 7);
+  await pollUntil(() => main(app).length === 8);
   const after = app.provider.requests.filter(({ body }) => body.model === 'fake-model').slice(3);
   eachIsPrefix({ provider: { ...app.provider, requests: after } });
 });

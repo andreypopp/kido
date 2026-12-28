@@ -7,10 +7,10 @@ import type { SqliteDatabase, SqliteExecutor } from '@earendil-works/chord/sqlit
 import type { EntryRecord } from '@earendil-works/pi-durable';
 import { ABORTED, BASH, CUSTOM, decodeBash, envelope, isKoaType, isTime, messageTime, object, SESSION, USER } from './extension/entries.ts';
 import type { IndexChange, ItemRow, SessionFacts, SessionRow, TopicRow } from './koa-contract.ts';
-import { agentDetails, agentRef, noticeDetails, streamDetails } from './koa-delivery.ts';
+import { agentDetails, noticeDetails, outbound, streamDetails } from './koa-delivery.ts';
 import { decodeSeenTimes, SEEN, type SeenEdit } from './koa-seen.ts';
 import { AGENT, JOB, MESSAGE, POST_ANNOTATIONS, TOPIC, type TopicEdit } from './koa-topics.ts';
-import { normalizeTopicName, parseTopicId, parseTopicName, type AgentRef, type TopicId } from './records.ts';
+import { normalizeTopicName, parseTopicId, parseTopicName, type TopicId } from './records.ts';
 import { filingRole, isInputForm, jobFailed, terminalStop } from './runs.ts';
 import { contentText, errorText, isRecord } from './text.ts';
 
@@ -80,13 +80,7 @@ function decodeFact(kind: string, data: JsonValue): Fact | undefined {
   }
 }
 
-function peerCall(name: string, args: Record<string, unknown>): { tool: 'spawn' | 'message'; to: AgentRef } | undefined {
-  if (name === 'spawn_agent' && typeof args.name === 'string') return { tool: 'spawn', to: { name: args.name } };
-  const mode = args.mode ?? 'message';
-  if (name === 'message_agent' && typeof args.to === 'string' && typeof args.message === 'string' && (mode === 'message' || mode === 'steer' || mode === 'interrupt-and-steer')) return { tool: 'message', to: { name: args.to.replace(/^@/, '') } };
-}
-
-const VERSION = 8, PAGE = 200;
+const VERSION = 9, PAGE = 200;
 const TABLES = `
 CREATE TABLE koa_index(one INTEGER PRIMARY KEY CHECK(one = 1), version INTEGER NOT NULL, epoch TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('complete', 'building', 'broken')), reason TEXT, through INTEGER NOT NULL) STRICT;
 CREATE TABLE koa_session(one INTEGER PRIMARY KEY CHECK(one = 1), id TEXT NOT NULL, cwd TEXT NOT NULL, parent TEXT, given TEXT, made REAL NOT NULL, name TEXT, first TEXT, at REAL NOT NULL, messages INTEGER NOT NULL DEFAULT 0, imported INTEGER, hidden TEXT NOT NULL) STRICT;
@@ -106,7 +100,7 @@ CREATE TABLE koa_custom(entry INTEGER PRIMARY KEY, list TEXT NOT NULL CHECK(list
 type IndexState = { version: number; state: 'complete' | 'building' | 'broken'; reason: string | null; through: number };
 type SessionColumns = { id: string; cwd: string; parent: string | null; given: string | null; made: number; name: string | null; first: string | null; at: number; messages: number; imported: number | null; hidden?: string };
 type Stored = { id: number; record: string };
-type AssistantDraft = { task?: number; ended: boolean; steps: boolean; end: number; failed: boolean; peers: { call: string; tool: 'spawn' | 'message'; to: AgentRef; sent: boolean }[] };
+type AssistantDraft = { task?: number; ended: boolean; steps: boolean; end: number; failed: boolean; agentCalls: string[] };
 type PostDraft = { visible: boolean; named: boolean; state: 'pending' | 'done' | 'failed' | 'skipped' };
 type Saved<D> = { row: ItemRow; draft: D };
 type Changes = { items: Map<string, string>; topics: Map<string, string>; floor?: number; session: boolean };
@@ -180,8 +174,6 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
     }
     row.failed = failed || !!row.error;
     if (steps) { row.start = row.at; row.end = end; } else { delete row.start; delete row.end; }
-    const sent = draft.peers.flatMap(({ tool, to, sent }) => sent ? [{ ...to, tool }] : []);
-    if (sent.length) row.sent = sent;
   };
 
   const assistantBefore = async (entry: number) => saved<AssistantDraft>(await tx.get("SELECT record, draft FROM koa_item WHERE +kind = 'assistant' AND entry < ? ORDER BY entry DESC LIMIT 1", entry));
@@ -200,13 +192,13 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
           const movable = !!agent && !topic && isInputForm(agent.inbound.form), starts = movable || delivery && await isIdle();
           const kind = agent ? 'agent' : job ? 'job' : 'notice';
           await insert({ ...plain({ entry: entry.id, kind, at, role: filingRole({ kind, topic, starts, inbound: agent?.inbound }).type }),
-            ...(topic && { topic }), starts, movable, failed: !!ended && jobFailed(ended.job.end), ...(agent && { peer: agent.agent, index: await counted('agent', at), ...(isInputForm(agent.inbound.form) && { input: true as const }) }), ...(typeof data.sendId === 'string' && { sendId: data.sendId }) });
+            ...(topic && { topic }), starts, movable, failed: !!ended && jobFailed(ended.job.end), ...(agent && { ...(movable && data.unfiled === true && { unfiled: true as const }), index: await counted('agent', at), ...(isInputForm(agent.inbound.form) && { input: true as const }) }), ...(typeof data.sendId === 'string' && { sendId: data.sendId }) });
           await touchSession(at, 0, movable ? firstLine(agent.body) : null);
           return;
         }
         const topic = parseTopicId(data?.topic), text = contentText(message.content);
         await insert({ ...plain({ entry: entry.id, kind: 'user', at, role: 'input' }), shown: visible(text) || typeof message.content !== 'string' && message.content.some(block => block.type === 'image'),
-          index: await counted('user', at), ...(topic && { topic }), ...(typeof data?.sendId === 'string' && { sendId: data.sendId }) });
+          index: await counted('user', at), ...(!topic && data?.unfiled === true && { unfiled: true as const }), ...(topic && { topic }), ...(typeof data?.sendId === 'string' && { sendId: data.sendId }) });
         await touchSession(at, 1, firstLine(text));
         return;
       }
@@ -220,7 +212,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         }
         const row: ItemRow = { ...plain({ entry: entry.id, kind: 'assistant', at, role: terminalStop(message.stopReason) ? 'terminal' : 'work' }),
           shown: message.content.some(block => block.type === 'text' && visible(block.text)), aborted, until: entry.id, ...(error && { error }) };
-        const draft: AssistantDraft = { ...(entry.byTaskId !== undefined && { task: entry.byTaskId }), ended: skipped, steps: false, end: at, failed: false, peers: [] };
+        const draft: AssistantDraft = { ...(entry.byTaskId !== undefined && { task: entry.byTaskId }), ended: skipped, steps: false, end: at, failed: false, agentCalls: [] };
         for (const [index, block] of message.content.entries()) {
           // A stop in a streamed call leaves a part of its arguments.
           const args = block.type !== 'toolCall' || aborted && index === message.content.length - 1 ? {} : block.arguments;
@@ -230,8 +222,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
             settle(post);
             await insert(post.row, post.draft);
           } else if (block.type === 'toolCall') {
-            const peer = peerCall(block.name, args);
-            if (peer) draft.peers.push({ call: block.id, ...peer, sent: false });
+            if (outbound(block.name, args)) draft.agentCalls.push(block.id);
             draft.steps = true;
           } else draft.steps ||= block.type === 'text' ? visible(block.text) : !!block.redacted || visible(block.thinking);
         }
@@ -244,7 +235,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
         const found = await assistantBefore(entry.id);
         await touchSession(at, 1);
         if (!found) return;
-        const { row, draft } = found, details = isRecord(message.details) ? message.details : {}, peer = draft.peers.find(peer => peer.call === message.toolCallId);
+        const { row, draft } = found, details = isRecord(message.details) ? message.details : {}, peer = draft.agentCalls.includes(message.toolCallId);
         const outcome = peer && isRecord(details.outcome) ? details.outcome.ok : undefined, failed = message.isError || outcome === false, called = await post(message.toolCallId);
         row.until = entry.id;
         if (called?.row.entry === row.entry) {
@@ -254,7 +245,6 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
           await update(called.row, called.draft);
         } else {
           draft.end = Math.max(draft.end, at); draft.failed ||= failed;
-          if (peer && !failed && outcome === true) { peer.sent = true; peer.to = agentRef(details.agent) ?? (typeof details.to === 'string' ? { name: details.to } : peer.to); }
         }
         await summarize(found);
         await update(row, draft);
@@ -376,7 +366,7 @@ function indexer(tx: SqliteExecutor, changes: Changes) {
       case ABORTED: {
         const at = object(data)?.at;
         if (!isTime(at)) return;
-        await insert({ ...plain({ entry: id, kind: 'assistant', at, role: 'terminal' }), shown: false, aborted: true, until: id }, { ended: true, steps: false, end: at, failed: false, peers: [] });
+        await insert({ ...plain({ entry: id, kind: 'assistant', at, role: 'terminal' }), shown: false, aborted: true, until: id }, { ended: true, steps: false, end: at, failed: false, agentCalls: [] });
         await touchSession(at, 1);
         return;
       }

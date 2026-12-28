@@ -6,7 +6,7 @@ import { customDraft, messageDraft } from './extension/entries.ts';
 import { parseTopicId, parseTopicName, type TopicId } from './records.ts';
 import { bashDraft } from './koa-store.ts';
 import { piDraft, storeFixture } from './koa-transcript-fixture.ts';
-import { setWorkTopics, topicListing, watchTopics, type TopicChange, MESSAGE, TOPIC, JOB, AGENT, applyTopics, loadTopics, nameSession, allTopics, messageTopic, postMessage, seenAt, resolveTopicRef, fallbackTopic, topicLabel, nameTopic, parseTopicAnswer, topicSnapshot, firstTopic, hasTopic, resolveTopic, nameable, canClaimFirstTopic, type Topics } from './koa-topics.ts';
+import { setWorkTopics, topicListing, watchTopics, type TopicChange, MESSAGE, TOPIC, JOB, AGENT, applyTopics, loadTopics, nameSession, allTopics, messageTopic, postMessage, seenAt, resolveTopicRef, fallbackTopic, topicLabel, nameTopic, parseTopicAnswer, topicSnapshot, firstTopic, hasTopic, resolveTopic, nameable, type Topics } from './koa-topics.ts';
 import { SEEN } from './koa-seen.ts';
 
 const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc');
@@ -162,7 +162,6 @@ test('merge chains reject cycles and unknown targets and retain the target archi
 });
 test('the claimed topic has the session name, or the first user line, and no model name', async t => {
   const { topics, step } = await fixture(t);
-  assert.equal(canClaimFirstTopic(topics), true);
   await step(user(undefined, 7, 'First line\nSecond line'), claimed(A, 7));
   assert.deepEqual(topicList(topics).map(row => [row.id, row.name, row.at]), [[A, 'First line', 7]]);
   assert.equal(nameable(topics, A), false);

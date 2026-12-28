@@ -61,8 +61,8 @@ export type Item = { seq: number; revision: number; at: number; final: boolean; 
   { kind: 'command'; topic?: TopicId; result: CommandResult } |
   { kind: "notice"; customType: string; from: string; text: string; topic?: TopicId; starts?: true } |
   { kind: "bash"; topic?: TopicId; command: string; excludeFromContext: boolean; result: BashResult } |
-  // A stored item that the list of notices has, and no chat shows. It keeps its seq.
-  { kind: 'unshown'; stored?: { source: string; text: string } }
+  // An unfiled input keeps its turn boundary here, without its body. A notice keeps its seq.
+  { kind: 'unshown'; starts?: true; stored?: { source: string; text: string } }
 );
 export type Assistant = Extract<Item, { kind: "assistant" }>;
 export type WireAssistant = Extract<WireItem, { kind: 'assistant' }>;

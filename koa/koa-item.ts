@@ -1,11 +1,11 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { ItemRow, StoredEntry } from './koa-contract.ts';
-import { agentDetails, agentRef, jobRef, noticeDetails, streamDetails } from './koa-delivery.ts';
+import { agentDetails, agentRef, jobRef, noticeDetails, outbound, streamDetails } from './koa-delivery.ts';
 import { isKoaType } from './extension/entries.ts';
 import type { AgentCall, Annotation, Assistant, Attachment, BashResult, Block, CommandResult, ImageRef, Item, NotifyLevel, PostTarget, Text } from './koa-records.ts';
 import { assistantRange, rowRange, type RangeFact } from './koa-run-feed.ts';
 import { decodePrompt } from './prompt.ts';
-import { isAgentFailure, parseTopicId, type AgentOutcome, type AgentRef, type JobRef, type TopicId } from './records.ts';
+import { isAgentFailure, parseTopicId, type AgentOutcome, type JobRef, type TopicId } from './records.ts';
 import { countedMessage, filingRole, firstRunPart, type Role } from './runs.ts';
 import { utf8Prefix } from './line.ts';
 import { contentText, isRecord, type Content } from './text.ts';
@@ -38,12 +38,8 @@ function outcome(value: unknown): AgentOutcome | undefined {
   if (value.ok === false && typeof value.message === 'string' && isAgentFailure(value.failure)) return { ok: false, failure: value.failure, message: cap(value.message).text };
 }
 function agentCall(name: string, value: unknown): AgentCall | undefined {
-  if (!isRecord(value)) return;
-  if (name === 'spawn_agent' && typeof value.name === 'string') return { direction: 'out', to: { name: value.name }, text: cap(typeof value.task === 'string' ? value.task : ''), call: { tool: 'spawn', fork: value.fork === true, ...(typeof value.model === 'string' ? { model: value.model } : {}), ...(typeof value.runtime === 'string' ? { runtime: value.runtime } : {}) } };
-  if (name !== 'message_agent' || typeof value.to !== 'string' || typeof value.message !== 'string') return;
-  const mode = value.mode ?? 'message';
-  if (mode !== 'message' && mode !== 'steer' && mode !== 'interrupt-and-steer') return;
-  return { direction: 'out', to: { name: value.to.replace(/^@/, '') }, text: cap(value.message), call: { tool: 'message', mode } };
+  const agent = outbound(name, value);
+  return agent && { ...agent, direction: 'out', text: cap(agent.text) };
 }
 
 const sameText = (a: Text | undefined, b: Text | undefined): boolean => a?.text === b?.text && a?.cut === b?.cut;
@@ -226,18 +222,19 @@ export function itemOf(row: ItemRow, { seq, revision, root, entries, reply, cont
 export type Fact = {
   kind: Item['kind']; at: number; topic?: TopicId; role: Role; counted: boolean; final: boolean; error: boolean;
   first: 'boundary' | 'part' | 'none' | 'unread';
-  stored: boolean; call?: string; reply?: number; peer?: AgentRef; sent?: ItemRow['sent']; range?: RangeFact;
+  stored: boolean; call?: string; reply?: number; range?: RangeFact;
 };
 export function factOfRow(row: ItemRow, root: boolean, reply?: number, posts: readonly ItemRow[] = []): Fact {
   const topic = root ? parseTopicId(row.topic) : undefined, range = rowRange(row, root, posts), role = row.cut ? 'work' : root || row.role !== 'input' || row.kind === 'user' || row.input ? row.role : 'work';
   const fact = { at: row.at, topic, counted: false, final: true, error: false, stored: true, ...(range && { range }),
-    role: role === 'work' || role === 'terminal' ? { type: 'work' as const, terminal: role === 'terminal' } : { type: role } };
+    role: role === 'work' || role === 'terminal' ? { type: 'work' as const, terminal: role === 'terminal' }
+      : role === 'input' && root && row.unfiled && !topic ? { type: role, unfiled: true as const } : { type: role } };
   switch (row.kind) {
     case 'user': return { ...fact, kind: row.kind, counted: row.shown, first: 'boundary' };
     case 'post': return { ...fact, kind: 'assistant', call: row.call, counted: row.shown, first: row.shown ? 'boundary' : 'none' };
-    case 'assistant': return row.cut ? { ...fact, kind: row.kind, first: 'none' } : { ...fact, kind: row.kind, counted: !root && row.shown, error: row.error !== undefined, sent: row.sent,
+    case 'assistant': return row.cut ? { ...fact, kind: row.kind, first: 'none' } : { ...fact, kind: row.kind, counted: !root && row.shown, error: row.error !== undefined,
       first: !root && row.shown ? 'unread' : row.start !== undefined || row.error !== undefined || posts.length ? 'part' : 'none' };
-    case 'agent': return { ...fact, kind: row.kind, peer: row.peer, first: 'part' };
+    case 'agent': return { ...fact, kind: row.kind, first: 'part' };
     case 'bash': return { ...fact, kind: row.kind, first: 'boundary' };
     case 'annotations': return { ...fact, kind: row.kind, reply, first: 'none' };
     case 'summary': return { ...fact, kind: 'unshown', first: 'none' };
@@ -250,5 +247,5 @@ export function factOfItem(item: Item, topic: TopicId | undefined, row?: ItemRow
   return { kind: item.kind, at: row?.at ?? item.at, topic, counted: !!countedMessage(item), final: item.final, error: !!assistant?.error, stored: row !== undefined && (!assistant?.post || row.topic !== undefined),
     role: filingRole({ kind: item.kind, topic, ...(assistant && { stop: assistant.stop, final: item.final, blocks: assistant.blocks }) }),
     first: !first ? 'none' : first.kind === 'boundary' ? 'boundary' : 'part',
-    ...(assistant?.post && { call: assistant.post.call }), ...(row?.sent && { sent: row.sent }), ...(range && { range }) };
+    ...(assistant?.post && { call: assistant.post.call }), ...(range && { range }) };
 }

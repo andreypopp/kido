@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Context } from '@earendil-works/pi-ai';
-import { defineExtension, GenerationTask, hook } from '@earendil-works/pi-durable';
 import { agentFixture, at, failing, get, hold, pollUntil, text, type AgentFixture } from './koa-agent-fixture.ts';
 import { deriveRecords, liveRecords } from './koa-status.ts';
 import { allTopics, MESSAGE, postMessage, storedLine, TOPIC } from './koa-topics.ts';
@@ -245,11 +244,13 @@ test('a topic that a message gets later keeps its line over a rename, a move, a 
   const s = await agentFixture(t, { settings: { compaction: { enabled: true, keepRecentTokens: 200 } } }), topic = await s.root.view.workTopic('Old');
   await s.say(s.root, 'the summarized ' + 'x'.repeat(4000), { topic });
   await s.idle(s.root);
-  await s.say(s.root, 'the late');
+  await s.root.extension?.receive({ kind: 'user', text: 'the late' }, 'late');
   await s.idle(s.root);
-  await pollUntil(async () => (await s.data(s.root, 'koa.message')).length === 1, 5000, 'the topic of the message');
+  const input = (await s.entries(s.root)).findLast(row => row.type === 'message' && row.message.role === 'user');
+  assert.ok(input);
+  await s.root.view.post('reply', 'Late work', 'Posted', [Number(input.id)]);
   const [{ line, entry, at: time, topic: placed }] = await s.data(s.root, 'koa.message');
-  assert.equal(line, `[topic ${String(placed)}: from ko prompt]`);
+  assert.equal(line, `[topic ${String(placed)}: Late work]`);
   await rename(s, String(placed), 'New');
   await s.root.session?.commit([{ type: MESSAGE, data: { type: 'entry', entry: Number(entry), topic, at: Number(time), line: 'a later line' } }]);
   const lines = async (text: string) => {
@@ -281,25 +282,31 @@ test('a post for "New topic" makes a topic when no line of the turn had that nam
   assert.equal(count(s), 3);
 });
 
-test('the line of a message that gets its topic before the request is in that request', async t => {
-  const placed = Promise.withResolvers<void>();
-  const s = await agentFixture(t, { plugins: () => [defineExtension({ name: 'wait', hooks: [hook(GenerationTask, { async beforeRequest() { await placed.promise; return undefined; } })] })] });
-  let seen: Context | undefined;
-  s.on('hello', ({ context }) => { seen = context; return 'ok'; });
-  await s.say(s.root, 'hello there');
-  await pollUntil(async () => (await s.data(s.root, 'koa.message')).length === 1, 5000, 'the topic of the message');
-  placed.resolve();
+test('identical steers keep distinct references across steps and only the answered one changes its line', async t => {
+  const s = await agentFixture(t, { settings: { steeringMode: 'all' } }), held = hold(call('list_topics', {}));
+  const requests: string[][] = [], record = (context: Context) => {
+    const lines = context.messages.filter(message => message.role === 'user').map(message => contentText(message.content));
+    requests.push(lines);
+    return lines.flatMap(line => /^\[unfiled input (\d+)\]$/.exec(line)?.[1] ?? []).map(Number);
+  };
+  s.on('Begin', held.step);
+  s.on('identical', call('post_message', { topic: 'Other', message: 'Unrelated' }),
+    ({ context }) => call('post_message', { topic: 'Rejected', message: 'Not sent', input_refs: [record(context)[1], 999999] }),
+    ({ context }) => call('post_message', { topic: 'Second', message: 'Second answer', input_refs: [record(context)[1]] }),
+    ({ context }) => call('post_message', { topic: 'First', message: 'First answer', input_refs: record(context) }),
+    ({ context }) => { record(context); return ''; });
+  await s.say(s.root, 'Begin');
+  await held.entered;
+  for (const id of ['one', 'two']) await s.root.extension?.receive({ kind: 'steer', text: 'identical', agent: { name: 'Reporter' }, relation: 'sibling' }, id);
+  held.open();
   await s.idle(s.root);
-  const [{ topic }] = await s.data(s.root, 'koa.message');
-  const lines = seen?.messages.filter(({ role }) => role === 'user').map(({ content }) => contentText(content, ''));
-  assert.deepEqual(lines, [`[topic ${String(topic)}: hello there]`, 'hello there']);
-  // The first topic has the name of the session, so this changes its name without a notice.
-  await s.root.session?.setName('Renamed');
-  assert.equal(allTopics(s.root.view.topics)[0]?.name, 'Renamed');
-  s.on('again', ({ context }) => { seen = context; return 'ok'; });
-  await s.say(s.root, 'again');
-  await s.idle(s.root);
-  assert.equal(contentText(at(seen?.messages.filter(({ role }) => role === 'user') ?? [], 0).content, ''), `[topic ${String(topic)}: hello there]`);
+  const inputs = (await s.entries(s.root)).filter(entry => entry.type === 'custom_message' && entry.customType === 'ko-steer');
+  assert.equal(inputs.length, 2);
+  const [first, second] = inputs.map(entry => `[unfiled input ${entry.id}]`);
+  const lines = requests.map(request => request.flatMap((line, at) => line.endsWith('identical') ? [request[at - 1]] : []));
+  const topic = (name: string) => `[topic ${allTopics(s.root.view.topics).find(row => row.name === name)?.id}: ${name}]`;
+  assert.deepEqual(lines, [[first, second], [first, second], [first, topic('Second')], [topic('First'), topic('Second')]]);
+  assert.equal(count(s), 3);
 });
 
 test('a move after the run gives a notice, but no row, no unread post and no run', async t => {

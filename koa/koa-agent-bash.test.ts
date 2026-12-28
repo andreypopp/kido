@@ -53,6 +53,20 @@ for (const mode of ['one', 'empty', 'choose', 'off', 'timeout', 'failure', 'inva
   assert.equal(get((await s.custom(s.root, 'ko-notice')).at(-1)?.details, 'topic'), mode === 'choose' ? B : A);
 });
 
+test('a first moved bash with no turn topic still sends its notice', async t => {
+  const s = await agentFixture(t, { env: { KO_JOB_MOVE_MS: '50' } }), end = s.gate('end');
+  s.on('No topic yet', call('bash', { command: end.wait }, 'move'));
+  await s.root.extension?.receive({ kind: 'user', text: 'No topic yet' }, 'first');
+  const moved = async () => (await s.entries(s.root)).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolCallId === 'move' ? [entry.message] : []);
+  await pollUntil(async () => (await moved()).length === 1, 5000, 'the move');
+  const id = movedId(at(await moved(), 0));
+  assert.equal(s.root.host.jobs.jobs.get(id)?.topic, undefined);
+  await end.open('done\n');
+  await pollUntil(async () => (await s.custom(s.root, 'ko-notice')).some(({ text }) => text.includes(id)), 5000, 'job notice');
+  assert.equal(get((await s.custom(s.root, 'ko-notice')).at(-1)?.details, 'topic'), undefined);
+  assert.deepEqual(allTopics(s.root.view.topics), []);
+});
+
 test("the bash of a user's extension is not replaced, and the tools for jobs stay", async t => {
   const s = await agentFixture(t, { env: { KO_JOB_MOVE_MS: '50' }, plugins: () => [{ name: 'their-bash', tools: [{
     name: 'bash', description: 'Their bash.', parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] }, replay: 'safe',

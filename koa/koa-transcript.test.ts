@@ -304,6 +304,26 @@ for (const root of [true, false]) test(`a page that waits for bodies keeps the a
   assert.deepEqual(feed.rows(topic).filter(row => row.seq >= reset.from), reset.rows);
 });
 
+test('first filings reopen a loaded cold page and do not read unfiled bodies', async t => {
+  const hidden = (at: number) => piDraft({ role: 'user', content: 'Hidden ' + at, timestamp: at }, { unfiled: true });
+  const s = await session(t, {}, ...made(A), user(1, A), hidden(2), hidden(3), ...stored(130, A, 4));
+  const feed = await followed(s), { model } = feed, rows = (await s.store.items()).filter(row => row.unfiled);
+  feed.rows();
+  const page = async () => {
+    const before = model.scopes.get(A)?.list.from; assert.ok(before);
+    const request = beginPage(model, { type: 'page', scope: scope(A), before });
+    assert.ok(applyPage(model, request, await s.view.rowsPage(scope(A), before)));
+    return textRows(feed.rows(A));
+  };
+  assert.deepEqual((await page()).slice(0, 3), ['Question 1', 'Question 4', 'Question 5']);
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every(row => !s.store.asked.includes(row.entry)));
+  await s.add(...rows.map(row => moved(row.entry, A)));
+  assert.ok(feed.rows(A).length < 131);
+  assert.deepEqual((await page()).slice(0, 4), ['Question 1', 'Hidden 2', 'Hidden 3', 'Question 4']);
+  await sameAsNewLoad(s);
+});
+
 test('a move of a cold message corrects the followed page and both topics', async t => {
   const s = await session(t, { metrics: true }, ...made(A, B), ...stored(130, B), ...stored(250, A, 200)), feed = await followed(s), rows = await s.store.items();
   feed.rows();
@@ -1169,7 +1189,7 @@ test('agent forms, streams and every job ending use typed details, capped bodies
   const live = await pageItems(s); await s.load(); assert.deepEqual(fresh(await pageItems(s)), fresh(live));
 });
 
-test('agent tool cards keep full capped arguments and typed outcomes, and answer who was asked where', async t => {
+test('agent tool cards keep full capped arguments and typed outcomes', async t => {
   const peer = { name: 'worker', session: 'worker-id', pane: 'pane_2' }, job = { id: 'j1', name: 'build', log: '/tmp/log', service: true, command: 'make', startedAt: 1, place: { type: 'mac' as const } };
   const s = await session(t, {}, ...made(A, B), user(1, A)), message = calls(2, call('spawn', 'spawn_agent', { name: 'worker', task: 'x'.repeat(20000), model: 'provider/model' }), call('send', 'message_agent', { to: 'worker', message: 'Review', mode: 'steer' }), call('refused', 'message_agent', { to: 'other', message: 'No' }), call('job', 'async_bash', { command: 'make', name: 'build' }));
   s.stream(message, 'start'); await s.end(message);
@@ -1182,8 +1202,6 @@ test('agent tool cards keep full capped arguments and typed outcomes, and answer
     const item = (await pageItems(s, A)).find(item => item.seq === 1); assert.ok(item?.kind === 'assistant');
     const blocks = item.blocks.filter(block => block.type === 'tool');
     assert.deepEqual([blocks[0].agent?.text, blocks[0].agent?.to, blocks[1].agent?.outcome, blocks[2].agent?.outcome, blocks[3].job], [{ text: 'x'.repeat(16384), cut: 3616 }, peer, { ok: true }, { ok: false, failure: 'refused', message: 'Not now' }, job], phase);
-    assert.deepEqual([s.view.lastPeerTopic(peer), s.view.lastPeerTopic({ name: 'other' })], [A, undefined], phase);
-    assert.deepEqual(await s.view.peerContext(peer), { inbound: [{ topic: A, text: 'Reviewed' }], outbound: [{ topic: A, text: 'Review' }] }, phase);
     assert.deepEqual(await s.view.recentTopicMessages(B, 3), [{ role: 'user', text: 'Question 4' }], phase);
   }
 });

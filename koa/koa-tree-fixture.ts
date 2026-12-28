@@ -100,4 +100,4 @@ export async function treeFixture(t: { after(hook: () => unknown): void }, { ans
 
 export const children = (tree: Tree): Agent[] => tree.all().filter(agent => agent.parent && agent.session);
 export const entriesOf = async (agent: Agent) => open(agent).store.since(0);
-export const shownReports = (agent: Agent): number => agent.view.feed.items().filter(({ kind, peer }) => kind === 'agent' && peer?.name === 'kid').length;
+export const shownReports = (agent: Agent): number => agent.view.feed.items().filter(({ kind }) => kind === 'agent').length;

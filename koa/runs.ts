@@ -7,7 +7,7 @@ type Placed = { topic?: TopicId; starts?: boolean; stop?: string; error?: string
 export const isInputForm = (form: string | undefined) => form === 'message' || form === 'steer';
 export const terminalStop = (stop: string | undefined) => !!stop && stop !== 'toolUse';
 const delivery = (place: Placed) => place.kind === 'agent' || place.kind === 'job' || place.kind === 'notice';
-export const isInput = (place: Placed) => place.kind === 'user' || (place.kind === 'work' ? place.role === 'start' || place.role === 'input' && !place.topic
+export const isInput = (place: Placed) => place.kind === 'user' || place.kind === 'unshown' && !!place.starts || (place.kind === 'work' ? place.role === 'start' || place.role === 'input' && !place.topic
   : delivery(place) && !!place.starts || place.kind === 'agent' && !place.topic && isInputForm(place.inbound?.form));
 export const isFilingMessage = (role: Role) => role.type === 'input' || role.type === 'post';
 const isWork = (place: Placed) => !place.topic && (place.kind === 'assistant' || place.kind === 'job' || (place.kind === 'agent' || place.kind === 'work') && !isInput(place));
@@ -21,9 +21,10 @@ export function segmentContext(segment: Segment | undefined): readonly number[] 
   return [...seqs];
 }
 export type Filing = { segments: Map<number, Segment>; folded: Set<Segment>; nextWork?: Edge };
-export type Role = { type: 'input' | 'post' | 'joins' | 'inert' } | { type: 'work'; terminal: boolean };
+export type Role = { type: 'input'; unfiled?: true } | { type: 'post' | 'joins' | 'inert' } | { type: 'work'; terminal: boolean };
+export const isUnfiled = (role: Role) => role.type === 'input' && role.unfiled === true;
 export function filingRole(place: Placed): Role {
-  if (isInput(place)) return { type: 'input' };
+  if (isInput(place)) return { type: 'input', ...(place.kind === 'unshown' && { unfiled: true }) };
   if (place.kind === 'assistant' && place.topic && place.blocks?.some(visibleText)) return { type: 'post' };
   if (place.topic && (delivery(place) || place.kind === 'work' && (place.role === 'input' || place.role === 'report'))) return { type: 'joins' };
   if (isWork(place)) return { type: 'work', terminal: place.kind === 'work' ? place.role === 'terminal' : place.kind === 'assistant' && !!place.final && terminalStop(place.stop) };
@@ -49,7 +50,7 @@ export function fileStep(state: FilingState, edge: Edge, role: Role, member: (se
       if (edge.topic) state.turn?.add(edge.topic);
       segment = { start: edge, end: { type: 'open' } };
       closed = undefined; trailing = [];
-      if (!edge.topic && !closing) member(segment, edge.seq);
+      if (!role.unfiled && !edge.topic && !closing) member(segment, edge.seq);
       break;
     case 'post': case 'joins': {
       if (role.type === 'joins') openAfterPosts();

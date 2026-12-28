@@ -1,6 +1,8 @@
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
-import { customDraft, messageDraft, sessionEntry, ABORTED, CUSTOM, SESSION, USER } from './extension/entries.ts';
+import { agentDetails, agentInput } from './koa-delivery.ts';
+import { isInputForm } from './runs.ts';
+import { customDraft, markInput, messageDraft, readInput, sessionEntry, ABORTED, CUSTOM, SESSION, USER } from './extension/entries.ts';
 import { clearIn } from './koa-drafts.ts';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
@@ -143,11 +145,12 @@ function holdBehindSteer(items: InboxItem[], pause: Waiting): void {
 
 function inputOf(item: InboxItem): Input | undefined {
   if (item.mode === 'write' || !isRecord(item.entry?.data)) return undefined;
-  const { id, topic, sendId, text, attachments, spoken, customType, display, details } = item.entry.data, content = contentText(item.content, '');
+  const { id, topic, sendId, text, attachments, spoken, customType, display, details } = item.entry.data, { content } = readInput(item.content);
   if (!isString(id)) return undefined;
-  const base = { id, mode: modeOf(item), ...(isString(topic) ? { topic } : {}), ...(isString(sendId) ? { sendId } : {}) };
-  if (isString(customType)) return { ...base, type: 'custom', customType, content: isString(item.content) ? item.content : item.content.map(block => ({ ...block })), display: display === true, ...(details === undefined ? {} : { details: json(details) }) };
-  return { ...base, type: 'user', ...(isString(text) ? { text, modelText: content } : { text: content }), images: isString(item.content) ? [] : item.content.flatMap(block => block.type === 'image' ? [{ type: 'image', data: block.data, mimeType: block.mimeType }] : []), ...(attachments === undefined ? {} : { attachments: json(attachments) }), ...(spoken === true ? { spoken } : {}) };
+  const base = { id, mode: modeOf(item), ...(item.entry.data.unfiled === true && { unfiled: true as const }), ...(isString(topic) ? { topic } : {}), ...(isString(sendId) ? { sendId } : {}) };
+  if (isString(customType)) return { ...base, type: 'custom', customType, content: isString(content) ? content : content.map(block => ({ ...block })), display: display === true, ...(details === undefined ? {} : { details: json(details) }) };
+  const modelText = contentText(content, '');
+  return { ...base, type: 'user', ...(isString(text) ? { text, modelText } : { text: modelText }), images: isString(content) ? [] : content.flatMap(block => block.type === 'image' ? [{ type: 'image', data: block.data, mimeType: block.mimeType }] : []), ...(attachments === undefined ? {} : { attachments: json(attachments) }), ...(spoken === true ? { spoken } : {}) };
 }
 
 // Holds the agent before its next model request or tool while a drain is open, and all work until start().
@@ -436,6 +439,26 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
     open = { harness };
     const root = await conversationOf({ harness, store });
     open.root = root;
+    // Only the waiting inputs of an older root need a mark. Never change delivered history.
+    if (plan.root) {
+      const pending = new Map((await harness.snapshot(InboxDoc, root.id, context))?.items.flatMap(item => {
+        if (item.mode === 'write' || !isRecord(item.entry?.data)) return [];
+        const { kind, data } = item.entry;
+        if (!isString(data.id) || data.unfiled || data.topic || data.sendId) return [];
+        const agent = agentDetails(data.details);
+        if (kind !== USER && !(kind === CUSTOM && data.display && agentInput(data.customType) && agent && !agent.topic && isInputForm(agent.inbound.form))) return [];
+        return [[item.id, markInput(item.content, data.id)] as const];
+      }));
+      if (pending.size) await harness.commit(async tx => {
+        for (const item of (await tx.doc(InboxDoc, root.id)).items) {
+          const content = pending.get(item.id);
+          if (content !== undefined && item.mode !== 'write' && isRecord(item.entry?.data)) {
+            item.entry.data.unfiled = true;
+            item.content = content;
+          }
+        }
+      }, context);
+    }
 
     type Held = { newest: number; view: ConversationView; added: EntryRecord[]; pause: Waiting };
     const held: Held[] = [];
@@ -772,7 +795,9 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       const arrival = { id: input.id }, at = Date.now();
       arriving.add(arrival);
       try {
-        const entry = inputEntry(input, sent?.text ?? '', at), content = input.type === 'custom' ? await fitContent(input.content) : [{ type: 'text' as const, text: sent?.text ?? input.text }, ...sent?.images ?? []];
+        const entry = inputEntry(input, sent?.text ?? '', at);
+        const body = input.type === 'custom' ? await fitContent(input.content) : [{ type: 'text' as const, text: sent?.text ?? input.text }, ...sent?.images ?? []];
+        const content = input.unfiled ? markInput(body, input.id) : body;
         const due = !doc.live().run && await parts.idleCompactionDue({ now: at, ...await measure(), settings, store });
         const add = () => harness.commit(async tx => {
           if (await tx.submissionByRequest(root.id, input.id)) return false;

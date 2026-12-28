@@ -5,7 +5,6 @@ import { ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
 import { TOPIC } from './koa-topics.ts';
 import { A, B, send, state, branch, finished, settled } from './testdata/topic-program.ts';
 import { listedNotices, waitNotice } from './testdata/row-assertions.ts';
-import type { RunsReply } from './koa-records.ts';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -54,15 +53,8 @@ test('off makes no small-model call or warning for names and peer messages', asy
   await app.feed({ id: 'off-peer', kind: 'message', text: 'Peer report', from: { type: 'pane', pane: 'pane_2', session: 'peer-session', name: 'Reporter' } });
   const idle = await settled(app, cursor, () => app.provider.requests.length > calls);
   assert.ok('topics' in idle);
-  const topic = idle.topics.find(row => row.name === '@Reporter')?.id;
-  assert.ok(topic && topic !== A && topic !== B);
-  const model = app.readRows();
-  const parts = model.scopes.get(topic)?.list.rows.flatMap(row => row.kind === 'run' ? row.parts : []) ?? [];
-  const response = await app.call('runs', { type: 'details', topic, epoch: model.epoch, refs: parts.flatMap(part => part.type === 'ref' ? [part.ref] : []) });
-  assert.equal(response.status, 200);
-  const details: RunsReply = await response.json(); assert.equal(details.type, 'details');
-  const steps = [...parts.flatMap(part => part.type === 'step' ? [part.step] : []), ...details.groups.flatMap(group => group.steps)];
-  assert.ok(steps.some(step => step.agent?.direction === 'in' && step.parts.some(part => part.kind === 'agent' && part.text === 'Peer report')));
+  assert.deepEqual(idle.topics.map(row => row.id).sort(), [A, B]);
+  assert.match(JSON.stringify(app.provider.requests.at(-1)?.body.messages), /\[unfiled input \d+\]/);
   assert.ok(app.provider.requests.every(request => request.body.model === 'fake-model'));
   assert.equal(warnings(app).length, 0);
 });

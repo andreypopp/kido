@@ -11,7 +11,7 @@ import { bridgeOf } from './koa-session-fixture.ts';
 import { Agents } from './koa-agent.ts';
 import { conversationOf } from './koa-store.ts';
 import type { Agent } from './koa-agents.ts';
-import { call, open } from './koa-tree-fixture.ts';
+import { call, open, shownReports } from './koa-tree-fixture.ts';
 import { contentText } from './text.ts';
 
 const NO_KEY = /No API key found for faux/;
@@ -112,8 +112,7 @@ test('a report to a parent without a model is stored, shown and paid once', asyn
   await pollUntil(async () => (await reports(s)).length === 1, 5000, 'the report');
   await s.idle(s.root);
   const stored = async () => (await s.custom(s.root, 'ko-notice')).filter(({ text }) => text.includes('the result')).length;
-  const shown = () => s.root.view.feed.items().filter(({ kind, peer }) => kind === 'agent' && peer?.name === 'kid').length;
-  assert.deepEqual([await stored(), shown(), await row(kid.id)], [1, 1, { owes: false, ended: undefined }]);
+  assert.deepEqual([await stored(), shownReports(s.root), await row(kid.id)], [1, 1, { owes: false, ended: undefined }]);
   models.getModel = getModel;
   await s.reopen();
   await s.idle(s.agent('kid'));

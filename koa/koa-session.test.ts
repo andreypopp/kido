@@ -150,7 +150,7 @@ test('durable stores and reads back an input with the mode that holds it', async
   for (const input of [later('a'), steer('b')]) await session.submit(input);
   const next = await reopen('stop');
   assert.deepEqual(await modes(next.session), ['held', 'steer']);
-  assert.deepEqual(next.session.queued, [later('a'), steer('b')]);
+  assert.deepEqual(next.session.queued, [{ ...later('a'), unfiled: true }, { ...steer('b'), unfiled: true }]);
   assert.deepEqual([next.session.running, next.session.working], [false, true]);
   next.session.resume();
   await next.until(event => settled(event) && !next.session.queued.length);
@@ -227,6 +227,22 @@ for (const fails of [false, true]) test(`a compaction with a queue starts the fi
   await until(event => settled(event) && !session.queued.length, from);
   assert.deepEqual(requests.map(texts => texts.slice(texts.indexOf('p') + 1)), [['c'], ['c', 'a'], ['c', 'a', 'b']]);
   assert.deepEqual([session.working, await modes(session)], [false, []]);
+});
+
+test('an older root marks only the topicless inputs still waiting at open', async t => {
+  const held = gate(fauxAssistantMessage('never'));
+  const { session, reopen } = await sessionFixture(t, { settings: { followUpMode: ONE }, replies: [held.reply, ...['a', 'b', 'c'].map(text => fauxAssistantMessage(text))] });
+  await session.submit(prompt('first'));
+  await held.entered;
+  await session.submit(later('a'));
+  await session.submit({ type: 'custom', id: 'b', mode: 'steer', display: true, customType: 'ko-steer', content: [{ type: 'text', text: 'one' }, { type: 'text', text: 'two' }], details: { agent: { name: 'other' }, inbound: { form: 'steer' }, body: 'two' } });
+  await session.submit(prompt('c', 'c', { topic: 'aaaaaaaa' }));
+  const next = await reopen('stop');
+  await next.until(event => settled(event) && next.faux.state.callCount === 4);
+  assert.deepEqual((await next.store.items()).filter(row => row.kind === 'user' || row.kind === 'agent').map(row => [row.kind, !!row.unfiled]), [['user', false], ['agent', true], ['user', true], ['user', false]]);
+  const steer = (await next.store.since(0)).find(entry => entry.type === 'custom_message' && entry.customType === 'ko-steer');
+  assert.ok(steer?.type === 'custom_message');
+  assert.deepEqual(steer.content, [{ type: 'text', text: 'one' }, { type: 'text', text: 'two' }]);
 });
 
 test('withdraw gives back typed text and the same id stays withdrawn', async t => {

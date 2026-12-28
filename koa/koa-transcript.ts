@@ -2,8 +2,8 @@ import { resolveTopicRef, resolveTopic, watchTopics, type MessageKey, type Topic
 import { refuse } from './koa-program.ts';
 import { createStage } from './row-stage.ts';
 import { sessionFields } from './steps.ts';
-import { parseTopicId, parseRootSelection, type AgentRef, type TopicId } from './records.ts';
-import { finalItemRef, liveSource, mergePostBuckets, openWork, runParts } from './runs.ts';
+import { parseTopicId, parseRootSelection, type TopicId } from './records.ts';
+import { finalItemRef, isUnfiled, liveSource, mergePostBuckets, openWork, runParts } from './runs.ts';
 import { bodyRange, extendWork, work } from './koa-run-feed.ts';
 import { createNotices, type NewNotice } from './koa-notices.ts';
 import { historyFacts, newHistory, type HistoryMetrics } from './koa-history.ts';
@@ -26,7 +26,6 @@ const WINDOW_MESSAGES = 100, NAME_BYTES = 4 * 1024;
 const DETAIL_ITEMS = 100;
 const HOT_ITEMS = 400;
 
-const samePeer = (a: AgentRef, b: AgentRef) => a.session && b.session ? a.session === b.session : !(a.pane && b.pane && a.pane !== b.pane) && a.name === b.name;
 export const assistantText = (item: Assistant, separator = '\n') => item.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join(separator);
 const rowKey = (row: Pick<ItemRow, 'entry' | 'part'>) => `${row.entry}:${row.part}`;
 
@@ -208,6 +207,8 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   const activeShapes = new Map<number, string>();
   const head = (seq: number) => heads.get(seq) ?? seq;
   const wireOf = (seq: number): WireItem | undefined => {
+    const { fact, revision } = slots[seq];
+    if (isUnfiled(fact.role)) return { kind: 'unshown', seq, at: fact.at, revision, final: true, starts: true };
     const range = ranges.get(seq);
     if (range?.kind === 'work') return { ...range, ...('topic' in range && range.topic && { topic: resolve(range.topic) }), ...('posts' in range && range.posts && { posts: mergePostBuckets(range.posts, resolve) }) };
     const item = body(seq);
@@ -567,7 +568,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     const changedHeads = new Set([...dirty].map(head).concat([...sealed.emitted])), late = new Set<number>();
     for (const seq of changedHeads) {
       const slot = slots[seq], item = slot.body, topic = topicOf(seq);
-      if (ranges.has(seq)) {
+      if (ranges.has(seq) || isUnfiled(slot.fact.role)) {
         const answer = attempt(() => wireOf(seq));
         if (answer.missing) late.add(seq); else if (answer.value) applyRowsInput({ type: 'item', item: answer.value });
         continue;
@@ -752,18 +753,19 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       const seq = row.call === undefined ? seqs.get(rowKey(row)) : posts.get(row.call)?.seq;
       return seq === undefined || row.kind === 'post' && !row.topic ? [] : [{ row, seq, topic: root ? parseTopicId(row.topic) : undefined }];
     });
-    const moves = known.flatMap(({ row, seq, topic }) => topic && slots[seq].row && slots[seq].row.topic !== row.topic ? [planMove(seq, topic)] : []);
+    // A first filing has no source to correct. Dirty rows reopen cold destination windows in one flush.
+    const moves = known.flatMap(({ row, seq, topic }) => topic && slots[seq].row && slots[seq].row.topic !== row.topic && !isUnfiled(slots[seq].fact.role) ? [planMove(seq, topic)] : []);
     for (const row of items) if (row.call !== undefined) { rememberPost(row, row.call); unreadDirty = true; } else if (!seqs.has(rowKey(row))) waiting.set(row.entry, row);
     const changed = new Set<number>();
     for (const { row, seq, topic } of known) {
-      const slot = slots[seq], moved = slot.fact.topic !== topic;
+      const slot = slots[seq], moved = slot.fact.topic !== topic, filing = moved && isUnfiled(slot.fact.role);
       Object.assign(slot, { row });
       if (row.cut && slot.body?.kind === 'assistant' && slot.body.blocks.length) { slot.body = itemFrom(seq, row, new Map()); dirty.add(seq); }
       if (slot.body) hot.add(seq);
       slot.fact = slot.body?.kind === 'assistant' ? factOfItem(slot.body, topic, row) : factOfRow(row, root, slot.fact.reply, row.kind === 'assistant' ? postRows(row.entry) : []);
       changed.add(seq);
       if (row.kind === 'post') remember(seq, row);
-      if (moved && (row.kind === 'agent' || row.kind === 'post' && !tools.has(row.call ?? ''))) dirty.add(seq);
+      if (filing || moved && (row.kind === 'agent' || row.kind === 'post' && !tools.has(row.call ?? ''))) dirty.add(seq);
     }
     for (const row of items) { const topic = parseTopicId(row.topic); if (row.call !== undefined && topic) retarget(row, row.call, topic); }
     changing = true;
@@ -1014,7 +1016,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
   });
   async function* details(from: number, end: number, current: () => boolean): AsyncGenerator<FullItem> {
     for (let start = from; start <= end; start += DETAIL_ITEMS) {
-      const part = span(start, Math.min(end + 1, start + DETAIL_ITEMS)), cold = await fetch(part);
+      const part = span(start, Math.min(end + 1, start + DETAIL_ITEMS)).filter(seq => !isUnfiled(slots[seq].fact.role)), cold = await fetch(part);
       for (const seq of part) {
         if (!current()) return;
         const item = slots[seq].body ?? cold.get(seq);
@@ -1028,7 +1030,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
     const groups: { ref: Ref; items: AsyncIterable<FullItem>; current(): boolean }[] = [];
     for (const ref of refs) {
       const slot = slots[ref.seq], range = ranges.get(ref.seq);
-      if (!slot || head(ref.seq) !== ref.seq) return { type: 'invalid' as const };
+      if (!slot || isUnfiled(slot.fact.role) || head(ref.seq) !== ref.seq) return { type: 'invalid' as const };
       const current = () => asked === epoch && slots[ref.seq].revision === ref.revision && head(ref.seq) === ref.seq && ranges.has(ref.seq) === !!range;
       if (range?.kind === 'work' && ref.part === undefined) {
         if (!current()) return { type: 'stale' as const };
@@ -1063,6 +1065,7 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       if (item && asked === epoch) yield item;
     }
   }
+  const inputSeq = (key: MessageKey): number | undefined => key.type === 'post' ? posts.get(key.call)?.seq : seqs.get(rowKey({ entry: key.entry, part: 0 }));
   return {
     load: loadSession, clear, change, entry, message, prepareMove, openTurn,
     items: (): readonly Fact[] => slots.map(slot => slot.fact), newestMessages, notices: list, notice, storedNotices,
@@ -1094,29 +1097,13 @@ export function transcript({ dir, flushMs, metrics = false, verifyRows = false, 
       if (!slot) return;
       const { fact: { kind, at, call }, row } = slot;
       if (call !== undefined) return { type: 'post', call, at, topic };
-      if (row && (kind === 'user' || topic && row.movable)) return { type: 'entry', entry: row.entry, at, topic };
+      if (row && !isUnfiled(slot.fact.role) && (kind === 'user' || topic && row.movable)) return { type: 'entry', entry: row.entry, at, topic };
     },
-    inputSeq: (key: MessageKey): number | undefined => key.type === 'post' ? posts.get(key.call)?.seq : seqs.get(rowKey({ entry: key.entry, part: 0 })),
-    lastPeerTopic(peer: AgentRef): TopicId | undefined {
-      for (let seq = slots.length - 1; seq >= 0; seq--)
-        if (slots[seq].fact.sent?.some(to => samePeer(to, peer))) return history?.segmentTopics(seq)[0] ?? history?.segmentStartTopic(seq);
+    inputSeq,
+    unfiledInput(entry: number): { entry: number; at: number } | undefined {
+      const seq = inputSeq({ type: 'entry', entry }), fact = seq === undefined ? undefined : slots[seq].fact;
+      return fact && isUnfiled(fact.role) ? { entry, at: fact.at } : undefined;
     },
-    peerContext: (peer: AgentRef) => whole(() => {
-      const inbound: { topic: TopicId; text: string }[] = [], outbound: typeof inbound = [];
-      for (let seq = slots.length - 1; seq >= 0 && (inbound.length < 5 || outbound.length < 5); seq--) {
-        const { peer: from, sent } = slots[seq].fact;
-        if (from && samePeer(from, peer) && inbound.length < 5) {
-          const topic = topicOf(seq), item = topic && body(seq);
-          if (topic) inbound.push({ topic, text: item?.kind === 'agent' ? item.text.text : '' });
-        }
-        if (outbound.length === 5 || !sent?.some(to => to.tool === 'message' && samePeer(to, peer))) continue;
-        const topic = history?.segmentTopics(seq)[0] ?? history?.segmentStartTopic(seq), item = topic && body(seq);
-        if (topic && item?.kind === 'assistant') for (const block of item.blocks.toReversed()) {
-          if (outbound.length < 5 && block.type === 'tool' && block.agent?.outcome?.ok && block.agent.call.tool === 'message' && samePeer(block.agent.to, peer)) outbound.push({ topic, text: block.agent.text.text });
-        }
-      }
-      return { inbound, outbound };
-    }),
     recentTopicMessages: (topic: TopicId, count: number) => whole(() => {
       const messages: { role: 'user' | 'agent'; text: string }[] = [];
       let read = 0;

@@ -1,6 +1,6 @@
 import { SEEN, type SeenEdit } from './koa-seen.ts';
-import { TOPIC_NOTICE, noTopics, loadTopics, applyTopics, nameSession, topicSnapshot, topicRow, firstTopic, claimedTopic, claimName, NEW_TOPIC, storedLine, allTopics, hasTopic, topicKnown, canClaimFirstTopic, messageTopic, fallbackTopic, postMessage, newestPostAt, seenAt, MESSAGE, POST_ANNOTATIONS, resolveTopic, TOPIC, JOB, nameTopic, chooseTopic, classifyMessage, nameable, resolveTopicRef, topicLabel, type JobTopic, type TopicEdit, type Topics, type Small } from './koa-topics.ts';
-import { newTopicId, parseTopicId, parseTopicName, normalizeTopicName, relationWords, type AgentRef, type Relation, type TopicId, type TopicName } from './records.ts';
+import { TOPIC_NOTICE, noTopics, loadTopics, applyTopics, nameSession, topicSnapshot, topicRow, firstTopic, NEW_TOPIC, storedLine, allTopics, hasTopic, topicKnown, messageTopic, fallbackTopic, postMessage, newestPostAt, seenAt, MESSAGE, POST_ANNOTATIONS, resolveTopic, TOPIC, JOB, nameTopic, chooseTopic, nameable, resolveTopicRef, topicLabel, type JobTopic, type TopicEdit, type Topics, type Small } from './koa-topics.ts';
+import { newTopicId, parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { copyJson } from '@earendil-works/chord/json';
@@ -11,13 +11,12 @@ import { openNotices } from './koa-notices.ts';
 import type { Dialogs, Edit, IndexChange, Input, Session, SessionEvent, Store, StoredEntry, Usage } from './koa-contract.ts';
 import type { LoginDialogs } from './koa-login.ts';
 import { later } from "./koa-timer.ts";
-import { cleanLine, replaceControlCharacters, utf8Prefix } from "./line.ts";
+import { cleanLine, replaceControlCharacters } from "./line.ts";
 import { errorText, contentText } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
 import { isThinkingLevel, newestActivityFirst, THINKING_LEVELS, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type DialogAnswer, type Item, type QueuedPrompt, type SessionStats } from "./koa-records.ts";
 import { agentDetails } from './koa-delivery.ts';
 import { refuse } from './koa-program.ts';
-import { isInputForm } from './runs.ts';
 
 const FLUSH_MS = 50;
 
@@ -267,66 +266,6 @@ export function createView(options: ViewOptions) {
     return '';
   };
   const say = (line: string) => { if (line) { lastText = line; status(root.value, line); } };
-  const prepared = async <T>(seq: number, run: () => Promise<T>): Promise<T> => {
-    const end = await feed.prepareMove(seq);
-    try { return await run(); } finally { end(); }
-  };
-  const classify = async (owner: Bound, entry: number, at: number, text: string, from?: AgentRef & { relation?: Relation }) => {
-    const key = { type: 'entry', entry } as const, message = (topic: TopicId, name?: string): Edit => ({ type: MESSAGE, data: { ...key, topic, at, line: storedLine(topics, topic, { name }) } });
-    const place = async (destination: string, ref = resolveTopicRef(topics, destination)) => {
-      const seq = feed.inputSeq(key), write = async () => {
-        if (!current(owner)) return;
-        const { topic, edits } = openTopic(destination, ref);
-        await commit(owner, edits, [message(topic, ref.type === 'new' ? ref.name : undefined)]);
-      };
-      await (seq === undefined ? write() : prepared(seq, write));
-    };
-    const fallback = from ? '@' + utf8Prefix(replaceControlCharacters(from.name), 199) : 'from ko prompt';
-    const placeFallback = () => place(fallback, fallbackTopic(topics, fallback));
-    const config = options.root?.(), small = config?.small, controller = new AbortController(); choosing.add(controller);
-    try {
-      const asked = await locked(async () => {
-        if (messageTopic(topics, entry)) return;
-        if (canClaimFirstTopic(topics)) {
-          const claimed = claimedTopic(topics) ?? mintTopic(), first = firstTopic(topics) ?? claimed;
-          await commit(owner, [{ topic: claimed, change: { type: 'made', claimed: at } }, ...restored(first)], [message(first, first === claimed ? topicRow(topics, first)?.name ?? claimName(topics) : undefined)]);
-          return;
-        }
-        if (from) {
-          const topic = await feed.lastPeerTopic(from);
-          if (!current(owner)) return;
-          if (topic && hasTopic(topics, topic)) { await place(topic); return; }
-        }
-        if (!small) { await placeFallback(); return; }
-        const candidates = recentTopics(30);
-        const rows = await Promise.all(candidates.map(async row => ({ name: row.name, messages: await feed.recentTopicMessages(row.id, 3) })));
-        const context = from && await feed.peerContext(from);
-        if (!current(owner)) return;
-        const exchanges = context && from && {
-          name: from.name,
-          groups: ([['from', context.inbound], ['to', context.outbound]] as const).map(([direction, entries]) => ({ direction, entries: entries.map(({ topic, text }) => {
-            const index = candidates.findIndex(row => row.id === topic);
-            return { topic: topicRow(topics, topic)?.name ?? topic, ...(index >= 0 ? { number: index + 1 } : {}), text };
-          }) })),
-        };
-        return { candidates, rows, exchanges };
-      }, owner);
-      if (!asked || !small || !config) return;
-      const sender = from ? `${from.name}${from.relation ? ` (${relationWords[from.relation]})` : ''}` : 'ko prompt';
-      const answer = await classifyMessage(small, sender, text, asked.rows, asked.exchanges, controller.signal, config.namingDeadlineMs);
-      await locked(async () => {
-        if (messageTopic(topics, entry)) return;
-        if (answer.type === 'new') { await place(answer.name); return; }
-        const topic = lookupTopic(asked.candidates[answer.index].id);
-        if (!topic || topic.archived) throw Error('The selected message topic is not live');
-        await place(topic.id);
-      }, owner);
-    } catch (error) {
-      if (controller.signal.aborted || !current(owner)) return;
-      config?.warning(error);
-      await locked(async () => { if (!messageTopic(topics, entry)) await placeFallback(); }, owner);
-    } finally { choosing.delete(controller); }
-  };
   const applyChange = (owner: Shown, change: RowsChange, items = change.items) => {
     feed.change(items, () => {
       if (!options.root) return;
@@ -355,7 +294,7 @@ export function createView(options: ViewOptions) {
     if (owner.placed && id >= owner.applied) { owner.placed = false; publish(); }
   };
   const entered = (owner: Bound, { entry, live }: Extract<SessionEvent, { type: 'entry' }>) => {
-    const id = Number(entry.id), message = entry.type === 'message' ? entry.message : undefined;
+    const message = entry.type === 'message' ? entry.message : undefined;
     place(owner, entry, live);
     if (message?.role === 'user') {
       attached.consume(attachmentsOf(entry.input?.attachments).map(file => file.id), 'used');
@@ -363,16 +302,8 @@ export function createView(options: ViewOptions) {
       if (options.root && topic) {
         if (lookupTopic(topic)?.archived) follow(owner, locked(async () => { await commit(owner, restored(resolveTopic(topics, topic))); }, owner));
         named(owner, topic, text);
-      } else if (options.root) follow(owner, classify(owner, id, message.timestamp, text));
+      }
       publish();
-    }
-    if (options.root && message?.role === 'assistant' && canClaimFirstTopic(topics)) follow(owner, locked(async () => {
-      if (canClaimFirstTopic(topics)) await commit(owner, [{ topic: claimedTopic(topics) ?? mintTopic(), change: { type: 'made', claimed: message.timestamp } }]);
-    }, owner));
-    if (options.root && entry.type === 'custom_message' && entry.display) {
-      const details = agentDetails(entry.details);
-      if (details && !details.topic && !inputTopic(entry.input?.topic) && isInputForm(details.inbound.form)) follow(owner, classify(owner, id, Date.parse(entry.timestamp), details.body,
-        { ...details.agent, relation: 'relation' in details.inbound ? details.inbound.relation : undefined }));
     }
   };
   const startTurn = (owner: Bound) => {
@@ -673,15 +604,27 @@ export function createView(options: ViewOptions) {
       }
       return fallback;
     },
-    async post(call: string, text: string, message: string): Promise<string> {
-      if (!message.trim()) throw Error('The message is empty');
+    async post(call: string, destination: string | (() => Promise<string>), message: string, refs: readonly number[] = []): Promise<{ type: 'new' | 'replayed'; text: string }> {
       return locked(async owner => {
+        const previous = postMessage(topics, call);
+        if (previous) return { type: 'replayed', text: `Posted to ${topicLabel(topics, previous.topic)}.` };
+        if (!message.trim()) throw Error('The message is empty');
+        const seen = new Set<number>();
+        const inputs = refs.map(entry => {
+          const input = feed.unfiledInput(entry);
+          if (!Number.isSafeInteger(entry) || seen.has(entry) || !input) throw Error(`Invalid or already filed input reference: ${entry}`);
+          seen.add(entry);
+          return input;
+        });
+        const text = typeof destination === 'string' ? destination : await destination();
+        if (!current(owner)) throw refuse('the session changed', { kind: 'stale' });
         const ref = resolveTopicRef(topics, text), { topic, edits } = openTopic(text, ref);
-        const name = ref.type === 'new' ? ref.name : lookupTopic(topic)?.name ?? 'New topic';
+        const name = ref.type === 'new' ? ref.name : lookupTopic(topic)?.name ?? NEW_TOPIC;
         const at = feed.postAt(call) ?? Date.now();
         const floor = seenAt(topics, topic) === undefined ? [seenEdit({ type: 'floor', at: newestPostAt(topics, call) })] : [];
-        await commit(owner, edits, [...floor, { type: MESSAGE, data: { type: 'post', call, topic, at, message } }]);
-        return `Posted to ${ref.type === 'new' ? 'new topic' : 'topic'} ${topic}: ${name}${ref.type === 'known' && edits.length ? ' (restored from the archive)' : ''}.`;
+        const line = storedLine(topics, topic, { name }), placements = inputs.map(({ entry, at }): Edit => ({ type: MESSAGE, data: { type: 'entry', entry, at, topic, line } }));
+        await commit(owner, edits, [...floor, ...placements, { type: MESSAGE, data: { type: 'post', call, topic, at, message } }]);
+        return { type: 'new', text: `Posted to ${ref.type === 'new' ? 'new topic' : 'topic'} ${topic}: ${name}${ref.type === 'known' && edits.length ? ' (restored from the archive)' : ''}.` };
       });
     },
     async annotatePost(call: string, answer: Promise<unknown>): Promise<void> {
@@ -741,7 +684,8 @@ export function createView(options: ViewOptions) {
       if (!message) return { type: 'refused', reason: 'row' };
       const source = message.type === 'post' ? postMessage(topics, message.call)?.topic : messageTopic(topics, message.entry);
       if (source === row.id) return { type: 'unchanged' };
-      return prepared(seq, async () => {
+      const release = await feed.prepareMove(seq);
+      try {
         if (!current(owner) || epoch !== feed.epoch) return { type: 'refused', reason: 'stale' };
         const edits: Edit[] = [];
         if (message.type === 'post' && source) {
@@ -753,7 +697,7 @@ export function createView(options: ViewOptions) {
         await commit(owner, [], [...edits, { type: MESSAGE, data: { ...message, topic: row.id, ...(message.type === 'entry' && !source && { line: storedLine(topics, row.id) }) } }]);
         if (entry) notice(owner, row.id, row.name ?? NEW_TOPIC, `The user moved the message "${firstWords(entry)}" from topic "${from ?? NEW_TOPIC}" (${source}) into this topic; answer it here.`);
         return { type: 'changed' };
-      });
+      } finally { release(); }
     }),
     get topics(): Topics { return topics; },
     topicsState: listedTopics,

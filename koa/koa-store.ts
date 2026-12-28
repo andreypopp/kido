@@ -31,7 +31,7 @@ export const bashDraft = (message: BashExecution, owner: { topic?: string; sendI
   ...(!message.excludeFromContext && { model: [{ role: 'user', content: [{ type: 'text', text: bashText(message) }], timestamp: message.timestamp }] }),
 });
 export function inputEntry(input: Input, modelText: string, at: number): InputEntry {
-  const common = { at, id: input.id, topic: input.topic, line: input.line, sendId: input.sendId };
+  const common = { at, id: input.id, unfiled: input.unfiled, topic: input.topic, line: input.line, sendId: input.sendId };
   return input.type === 'user'
     ? { kind: USER, data: copyJson({ ...common, text: input.text === modelText ? undefined : input.text, attachments: input.attachments, spoken: input.spoken }, { omitUndefinedProperties: true }) }
     : { kind: CUSTOM, data: copyJson({ ...common, customType: input.customType, display: input.display, details: input.details }, { omitUndefinedProperties: true }) };

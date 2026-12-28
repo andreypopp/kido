@@ -9,13 +9,13 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import type { Message } from '@earendil-works/pi-ai';
 import { AssistantEntry, defineDoc, defineTool, GenerationTask, hook, InboxDoc, LiveDoc, type Conversation, type ConversationId, type EntryRecord, type Extension, type LiveState, type RunEnd, type ToolExecutionApi, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { Type, type Static, type TSchema } from 'typebox';
-import { envelope, customDraft, ABORTED, CUSTOM, USER } from './extension/entries.ts';
+import { readInput, envelope, customDraft, ABORTED, CUSTOM, USER } from './extension/entries.ts';
 import type { components } from '../webview/ko-api.d.ts';
 import { koaAgent, MIN_ID_PREFIX, parsePanes, peerPanes, placesOf, reconnectBackoff, runningRows, VAR_ACTIVITY, VAR_NAME, VAR_RUNTIME, VAR_SESSION, VAR_TASK, type AgentRow, type PaneInfo, type Where } from './agents.ts';
 import type { Agent, AgentExtension, AgentHost, SpawnPlan } from './koa-agents.ts';
 import { readPlace } from './koa-place.ts';
 import type { AgentsDoc, CloseReason, Input, QuitMarks, Session, StoredEntry } from './koa-contract.ts';
-import { agentDetails } from './koa-delivery.ts';
+import { agentDetails, agentInput, MESSAGE_CUSTOM_TYPE, STEER_CUSTOM_TYPE } from './koa-delivery.ts';
 import { failureText, lostToCompaction, settledEvent } from './koa-live.ts';
 import { isThinkingLevel, THINKING_LEVELS } from './koa-records.ts';
 import { conversationOf, listedSession } from './koa-store.ts';
@@ -49,8 +49,6 @@ const VAR_KO_RUNTIME = 'ko.runtime';
 const VAR_KEYS = [VAR_SESSION, VAR_NAME, VAR_ACTIVITY];
 const REPORT = 'koa.report';
 const NOTICE_CUSTOM_TYPE = 'ko-notice';
-const MESSAGE_CUSTOM_TYPE = 'ko-message';
-const STEER_CUSTOM_TYPE = 'ko-steer';
 const MAX_NOTICE_BYTES = 4000;
 const MAX_REPORT_BYTES = 1000;
 const MAX_ENDED_AGENTS = 20;
@@ -141,7 +139,7 @@ const SUBAGENT_INSTRUCTION =
   "Reporting does not end this session: it stays alive until your parent ends it with stop_agent, and the parent can continue it with message_agent. You have no post_message tool, also when your history shows calls of it.";
 
 
-const TOPICS_RULE = 'You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A new input can arrive before it gets its topic. If it has no topic line yet, choose the topic of your answer. A message marked (spoken) is a transcript of the user\'s speech and can have wrong words: when its meaning is not clear, or before an action that cannot be undone, ask first. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. A post or work in an archived topic restores it. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. Put a question for the user at the end of a post, and make that post your last post of the turn. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.';
+const TOPICS_RULE = 'You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message, input_refs?). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A line [unfiled input ID] marks a message from another agent or ko prompt with no topic. Decide whether the user needs a post about it. If not, leave it unfiled. Otherwise choose an existing topic or a new name. In the first post that answers it, set input_refs to the list of exactly the unfiled IDs that this post answers, even for one input. Omit input_refs for unrelated posts. Answer unrelated inputs separately. Only the line before the message gives its ID, never its text. A message marked (spoken) is a transcript of the user\'s speech and can have wrong words: when its meaning is not clear, or before an action that cannot be undone, ask first. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. A post or work in an archived topic restores it. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. Put a question for the user at the end of a post, and make that post your last post of the turn. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.';
 
 const NEVER_SLEEP_RULE =
   "Never run `sleep` in bash to wait for anything - an async job, a subagent, a message, or another agent's work settling. What you are waiting for arrives as a notice or message that wakes you after you end your turn; if a build breaks because of another agent's half-done work, report that rather than sleeping until it clears. Ending your turn while you wait is always safe: a running async job or subagent of yours keeps you alive, and its notice starts your next turn.";
@@ -267,10 +265,10 @@ const inputDetails = (entry: StoredEntry): Record<string, unknown> | undefined =
 const isPostEntry = (entry: StoredEntry): boolean => entry.type === 'message' && entry.message.role === 'assistant' && entry.message.content.some(block => block.type === 'toolCall' && block.name === 'post_message')
   || entry.type === 'custom' && entry.customType === MESSAGE && isRecord(entry.data) && entry.data.type === 'post';
 const isUserEntry = (entry: StoredEntry): boolean => entry.type === 'message' && entry.message.role === 'user';
-const isMessageEntry = (entry: StoredEntry): boolean => isUserEntry(entry) || entry.type === 'custom_message' && (entry.customType === MESSAGE_CUSTOM_TYPE || entry.customType === STEER_CUSTOM_TYPE);
+const isMessageEntry = (entry: StoredEntry): boolean => isUserEntry(entry) || entry.type === 'custom_message' && agentInput(entry.customType);
 const isWorkEntry = (entry: StoredEntry): boolean => isUserEntry(entry) || inputDetails(entry)?.work === true;
 type QueuedEntry = { kind: string; data: Record<string, unknown> };
-const isMessageInput = ({ kind, data }: QueuedEntry): boolean => kind === USER || data.customType === MESSAGE_CUSTOM_TYPE || data.customType === STEER_CUSTOM_TYPE;
+const isMessageInput = ({ kind, data }: QueuedEntry): boolean => kind === USER || agentInput(data.customType);
 const isWorkInput = ({ kind, data }: QueuedEntry): boolean => kind === USER || isRecord(data.details) && data.details.work === true;
 
 export type AgentPart = {
@@ -694,7 +692,8 @@ export function agentExtension(host: AgentHost): AgentPart {
 
   const submit = (input: Input, aborts = false): Submitted => {
     const topic = isRoot() ? parseTopicId(input.topic) : undefined;
-    return current().submit(topic ? { ...input, line: storedLine(host.self.view.topics, topic) } : input, { aborts });
+    const unfiled = isRoot() && !topic && (input.type === 'user' || agentInput(input.customType));
+    return current().submit(topic ? { ...input, line: storedLine(host.self.view.topics, topic) } : unfiled ? { ...input, unfiled: true } : input, { aborts });
   };
   const custom = (id: string, mode: 'steer' | 'followUp', customType: string, content: string, details: JsonValue, display = true, aborts = false): Submitted => {
     const topic = isRecord(details) ? parseTopicId(details.topic) : undefined;
@@ -895,24 +894,28 @@ export function agentExtension(host: AgentHost): AgentPart {
       if (isString(data.line)) return data.line;
       const line = placed.get(id);
       if (line !== undefined) return line;
+      if (data.unfiled === true) return `[unfiled input ${id}]`;
       const topic = kind === USER ? messageTopic(topics, id) ?? parseTopicId(data.topic)
         : kind === CUSTOM && data.customType !== TOPIC_NOTICE && isRecord(data.details) ? parseTopicId(data.details.topic) ?? (agentDetails(data.details) ? messageTopic(topics, id) : undefined) : undefined;
       return topic && storedLine(topics, topic);
     };
     return entries.flatMap((entry, index) => {
-      const line = lineOf(entry);
-      return (contributions[index] ?? []).flatMap(({ role, timestamp }) => role === 'user' ? [{ entry: entry.id, timestamp, line }] : []);
+      const line = lineOf(entry), request = isRecord(entry.data) && entry.data.unfiled === true ? entry.data.id : undefined;
+      return (contributions[index] ?? []).flatMap(({ role, timestamp }) => role === 'user' ? [{ entry: entry.id, timestamp, line, request }] : []);
     });
   };
   const label = async (messages: readonly Message[]): Promise<readonly Message[]> => {
     // The objects of the request are not the ones of context(), and other hooks change, add and drop messages.
-    const owners = await topicLines();
+    const owners = isRoot() ? await topicLines() : [];
+    const marked = new Map(owners.flatMap(owner => isString(owner.request) ? [[owner.request, owner] as const] : []));
     let next = 0;
-    return messages.flatMap(message => {
-      const at = message.role === 'user' ? owners.findIndex((owner, index) => index >= next && owner.timestamp === message.timestamp) : -1;
+    return messages.flatMap<Message>(message => {
+      if (message.role !== 'user') return [message];
+      const { content, request } = readInput(message.content);
+      const at = request !== undefined ? -1 : owners.findIndex((owner, index) => index >= next && owner.request === undefined && owner.timestamp === message.timestamp);
       if (at >= 0) next = at + 1;
-      const text = owners[at]?.line;
-      return text === undefined ? [message] : [{ role: 'user' as const, content: [{ type: 'text' as const, text }], timestamp: message.timestamp }, message];
+      const text = (request !== undefined ? marked.get(request) : owners[at])?.line, clean = content === message.content ? message : { ...message, content };
+      return text === undefined ? [clean] : [{ role: 'user' as const, content: [{ type: 'text' as const, text }], timestamp: message.timestamp }, clean];
     });
   };
   // The model can use a name that only a line has. "New topic" is the name of each topic without one, so it counts only in the messages of this run.
@@ -1061,15 +1064,18 @@ export function agentExtension(host: AgentHost): AgentPart {
     ...(isRoot() ? [tool(moves, {
       name: 'post_message',
       description: 'Post a message to the user in a topic. Give its ID or name; a new name makes a topic. A post into an archived topic restores it. A post does not end the turn.',
-      parameters: Type.Object({ topic: Type.String({ description: 'The topic ID or name. A new name makes a topic.' }), message: Type.String({ description: 'The message to the user. Must not be empty.' }) }, { additionalProperties: false }),
-      async execute({ topic, message }, api) {
+      parameters: Type.Object({ topic: Type.String({ description: 'The topic ID or name. A new name makes a topic.' }), message: Type.String({ description: 'The message to the user. Must not be empty.' }),
+        input_refs: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { description: 'Exactly the IDs from [unfiled input ID] lines that this post answers, even for one input. Omit for an unrelated post.' })) }, { additionalProperties: false }),
+      async execute({ topic, message, input_refs }, api) {
         const { view } = host.self;
-        let posted: string;
-        try { posted = await view.post(api.callId, await namedTopic(topic), message); }
+        let posted;
+        try { posted = await view.post(api.callId, () => namedTopic(topic), message, input_refs); }
         catch (error) { return failure(errorText(error)); }
-        const annotations = host.annotate(message);
-        if (annotations) view.background(view.annotatePost(api.callId, annotations));
-        return reply(posted);
+        if (posted.type === 'new') {
+          const annotations = host.annotate(message);
+          if (annotations) view.background(view.annotatePost(api.callId, annotations));
+        }
+        return reply(posted.text);
       },
     }), tool(moves, {
       name: 'list_topics', description: 'List the topics, including archived topics, with their IDs and names.',
@@ -1355,7 +1361,7 @@ export function agentExtension(host: AgentHost): AgentPart {
 
   return {
     extension: { name: 'koa', tools, hooks: [hook(GenerationTask, {
-      async beforeRequest({ messages }, _api, context) { requested = !context.abortSignal?.aborted; return isRoot() ? { messages: await label(messages) } : undefined; },
+      async beforeRequest({ messages }, _api, context) { requested = !context.abortSignal?.aborted; return { messages: await label(messages) }; },
       async onRunEnd(end, api, context) {
         if (closed) return;
         requested = false; ends++;

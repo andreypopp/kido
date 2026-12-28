@@ -42,8 +42,20 @@ const unwrapped = (text: string, [start, end]: typeof COMPACTION_WRAPPER | typeo
 const inputOf = (facts: { [key: string]: JsonValue } | undefined): Pick<StoredEntry, 'input'> => facts ? { input: {
   ...(typeof facts.topic === 'string' && { topic: facts.topic }), ...(typeof facts.sendId === 'string' && { sendId: facts.sendId }),
   ...(typeof facts.text === 'string' && { text: facts.text }), ...(facts.attachments !== undefined && { attachments: facts.attachments }), ...(facts.spoken === true && { spoken: true as const }) } } : {};
+type InputContent = string | (TextContent | ImageContent)[];
+// Durable can stamp several inputs with the same time. Keep their request ids through context edits.
+export function markInput(content: InputContent, request: string): InputContent {
+  const blocks = typeof content === 'string' ? [{ type: 'text' as const, text: content }] : content;
+  return blocks.map((block, index) => index ? block : { ...block, koaInput: request });
+}
+export function readInput(content: InputContent): { content: InputContent; request?: string } {
+  if (typeof content === 'string' || !content[0] || !('koaInput' in content[0])) return { content };
+  const { koaInput, ...first } = content[0];
+  return { content: [first, ...content.slice(1)], request: typeof koaInput === 'string' ? koaInput : undefined };
+}
 export const sessionEntry = (entry: EntryRecord): StoredEntry => {
-  const { kind, data } = entry, message = entry.model?.[0], custom = envelope(data);
+  const { kind, data } = entry, raw = entry.model?.[0], custom = envelope(data);
+  const message = raw?.role === 'user' ? { ...raw, content: readInput(raw.content).content } : raw;
   const base = (at: number) => ({ id: String(entry.id), parentId: null, timestamp: new Date(Math.abs(at) <= 8.64e15 ? at : 0).toISOString() });
   switch (kind) {
     case USER: {

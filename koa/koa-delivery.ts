@@ -1,6 +1,19 @@
 import { isRelation, parseTopicId, type AgentDetails, type AgentRef, type Inbound, type JobEnd, type JobPlace, type JobRef, type NoticeDetails, type StreamDetails } from './records.ts';
 import { isRecord } from './text.ts';
 
+export const MESSAGE_CUSTOM_TYPE = 'ko-message', STEER_CUSTOM_TYPE = 'ko-steer';
+export const agentInput = (type: unknown) => type === MESSAGE_CUSTOM_TYPE || type === STEER_CUSTOM_TYPE;
+
+export function outbound(name: string, value: unknown) {
+  if (!isRecord(value)) return;
+  if (name === 'spawn_agent' && typeof value.name === 'string') return { to: { name: value.name }, text: typeof value.task === 'string' ? value.task : '',
+    call: { tool: 'spawn' as const, fork: value.fork === true, ...(typeof value.model === 'string' ? { model: value.model } : {}), ...(typeof value.runtime === 'string' ? { runtime: value.runtime } : {}) } };
+  if (name !== 'message_agent' || typeof value.to !== 'string' || typeof value.message !== 'string') return;
+  const mode = value.mode ?? 'message';
+  if (mode !== 'message' && mode !== 'steer' && mode !== 'interrupt-and-steer') return;
+  return { to: { name: value.to.replace(/^@/, '') }, text: value.message, call: { tool: 'message', mode } as const };
+}
+
 export function agentRef(value: unknown): AgentRef | undefined {
   if (!isRecord(value) || typeof value.name !== 'string' || !value.name || value.session !== undefined && typeof value.session !== 'string' || value.pane !== undefined && typeof value.pane !== 'string') return;
   return { name: value.name, ...(typeof value.session === 'string' ? { session: value.session } : {}), ...(typeof value.pane === 'string' ? { pane: value.pane } : {}) };

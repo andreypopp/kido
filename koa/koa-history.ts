@@ -1,7 +1,7 @@
 import type { Fact } from './koa-item.ts';
 import type { Item } from './koa-records.ts';
 import type { TopicId } from './records.ts';
-import { allOwner, fileStep, isFilingMessage, nextWork, segmentContext, segmentTopics, startFiling, topicMembership, type Filing, type Role, type Segment } from './runs.ts';
+import { allOwner, fileStep, isFilingMessage, isUnfiled, nextWork, segmentContext, segmentTopics, startFiling, topicMembership, type Filing, type Role, type Segment } from './runs.ts';
 import { adjustWeight, buildOrder, countBefore, keys, lowerBound, seek, setKey, type Order } from './seq-index.ts';
 import { firstTopic, topicListing, type TopicChange, type Topics } from './koa-topics.ts';
 
@@ -379,10 +379,6 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
         if (entry.kind === 'user' || entry.postAt !== undefined) yield seq;
       }
     },
-    segmentStartTopic(seq: number): TopicId | undefined {
-      const segment = entries[seq]?.segment?.segment;
-      if (segment?.end.type === 'open') return segment.start?.topic;
-    },
     membership(seq: number): ReturnType<typeof topicMembership> {
       let entry = entries[seq];
       if (entry?.reply !== undefined) entry = entries[entry.reply];
@@ -432,6 +428,6 @@ export function newHistory(topics: Topics, metrics?: HistoryMetrics) {
 
 export function historyFacts(fact: Fact, topic: TopicId | undefined): Facts {
   const { kind, at, role, counted, reply } = fact, post = fact.call !== undefined && counted;
-  return { kind, topic, role, counted, startsRun: fact.first === 'part', reply, postAt: post && fact.stored ? at : undefined,
+  return { kind: isUnfiled(role) ? 'unshown' : kind, topic, role, counted, startsRun: fact.first === 'part', reply, postAt: post && fact.stored ? at : undefined,
     activity: topic && (kind === 'failure' || kind === 'command' || post && !fact.stored && !fact.final) ? at : undefined };
 }

@@ -8,7 +8,7 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import type { StoredEntry } from './extension/entries.ts';
 import type { Command, KoaExtension } from './extension/index.ts';
 import type { Bridge } from './koa-bridge.ts';
-import type { AgentEnd, AgentRef, JobEnd } from './records.ts';
+import type { AgentEnd, JobEnd } from './records.ts';
 
 // koa's own directories: koaDirs() in koa/koa-sdk.ts. config is also the agent directory of pi's library and of the bridge.
 export type Dirs = { config: string; state: string; cache: string };
@@ -23,20 +23,19 @@ export type { StoredEntry };
 export type ToSessionEntry = (record: EntryRecord) => StoredEntry;   // sessionEntry()
 export type ItemRow = {
   entry: number; part: number; kind: 'user' | 'assistant' | 'post' | 'agent' | 'job' | 'notice' | 'bash' | 'summary' | 'annotations'; role: 'input' | 'post' | 'joins' | 'work' | 'terminal' | 'inert';
-  topic?: string; at: number; index?: number; call?: string; peer?: AgentRef; shown: boolean; starts: boolean; movable: boolean;
+  topic?: string; at: number; index?: number; call?: string; unfiled?: true; shown: boolean; starts: boolean; movable: boolean;
   start?: number; end?: number; failed: boolean; aborted: boolean; error?: string; sendId?: string;
   input?: true;                                         // agent: a message or a steer, also with a topic; not a report or a notice
   cut?: true;                                           // assistant: a part of an answer that a restart cut; its task stored a later answer; not shown
   until?: number;                                       // assistant: the newest entry of its tool results
   text?: number;                                        // post: the koa.message entry with its text; none: the text is in the call
   reply?: { entry: number; part: number };              // annotations: the item that they belong to
-  sent?: (AgentRef & { tool: 'spawn' | 'message' })[];  // assistant: its successful spawn_agent and message_agent calls
 };
 export type TopicRow = { id: string; entry: number; name?: string; by?: 'user' | 'model' | 'command'; archived: boolean; dropped: boolean; into?: string; seen?: number;
   aliases?: { name: string; entry: number }[];          // earlier names; of two topics with one alias the higher entry counts
   receiver?: string;                                    // the topic that got its last moved message
   active?: number;                                      // the newest start of a job or subagent for it
-  claimed?: number;                                     // the first topic: it owns the messages without a topic; the newest time of them
+  claimed?: number;                                     // the newest time of a saved first-topic claim
 };
 // One change for each commit; entry is its newest entry.
 export type IndexChange = { type: 'rows'; entry: number; items: ItemRow[]; topics: TopicRow[]; floor?: number } | { type: 'rebuilt' };
@@ -72,7 +71,7 @@ export type StartRun = (plan: { dir: string; argv: string[]; cwd: string; env: N
 export type AttachRun = (dir: string) => Promise<Run | undefined>;
 
 // One agent: koa/koa-session.ts
-export type Input = { id: string; mode: 'prompt' | 'steer' | 'followUp'; topic?: string; line?: string; sendId?: string }   // with a sendId, id is the same
+export type Input = { id: string; mode: 'prompt' | 'steer' | 'followUp'; topic?: string; line?: string; unfiled?: true; sendId?: string }   // with a sendId, id is the same
   & ({ type: 'user'; text: string; images: ImageContent[]; attachments?: JsonValue; modelText?: string; literal?: true; spoken?: true } | { type: 'custom'; wakes?: true } & PluginMessage);   // text: as typed. modelText: for the model, when it differs. wakes: ends the wait after interrupt(), as a user's input does. literal: no template, no skill. spoken: the text is a transcript of speech
 export type Edit = { type: string; data: JsonValue };
 export type SessionEvent = { type: 'entry'; entry: StoredEntry; live?: AgentMessage }   // live: the object that its message_end had
