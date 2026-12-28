@@ -5,6 +5,15 @@ import XCTest
 @testable import Kido
 
 @MainActor extension KoTestCase {
+    func makeKey(_ window: NSWindow) {
+        activate(window)
+        wait("the window is key") {
+            // Only an event from the queue activates the app.
+            if let event = NSApp.nextEvent(matching: .any, until: Date(), inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+            return window.isKeyWindow
+        }
+    }
+
     func javascript(_ browser: WKWebView, _ script: String) throws -> Any {
         let completed = expectation(description: "JavaScript completes")
         var result: Result<Any, Error>?

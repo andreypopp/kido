@@ -1561,8 +1561,9 @@ shows; when a connection is ready and the banner was showing, the
 selected pane gets the focus again in the same way.
 
 Only a user action or a selection moves the focus between panes.
-`OwnerWindow.makeFirstResponder`, which every focus change passes, holds
-two rules, so no caller checks them. A pane that is not shown (its ko
+`OwnerWindow.makeFirstResponder`, which every focus change passes, applies
+the rules for hidden panes, covered panes ("The selection of a page")
+and focus requests from WebKit. A pane that is not shown (its ko
 window is hidden, or another pane is zoomed) never becomes first
 responder. A page does not take the focus from its script: when a script
 focuses an element, WebKit asks the window for its web view, also for a
@@ -2645,10 +2646,9 @@ one point, and then two animation frames or 50 ms pass, whichever is
 first. WebKit does not run animation frames for an offscreen page, so
 the timer bounds that wait. A page that never matches shows after
 0.5 s. A new size while covered starts the cover again. A first load
-and a resize of a visible page are not covered; a pick of another
-record covers a hidden page until the pick ends ("The selection of a
-page"). A
-released page loads again when its pane shows, in the same layout
+and a resize of a visible page are not covered. A record pick in a
+retained hidden page uses the outgoing window's still image instead
+("The selection of a page"). A released page loads again when its pane shows, in the same layout
 pass that adds it, so no frame shows its terminal, and until WebKit
 paints, the page shows the pane's paper.
 
@@ -2775,12 +2775,41 @@ selection by the user, at another place or server instance, and when the
 pane goes. Then the view's selection has the mark, so no state says who
 owns the mark.
 
-The window that shows the pane appears in the same layout update as the
-click, and the page switches later. So a finished page that is not on
-screen and has another selection is covered with the pane's paper, as
-after a resize ("Hidden pages"), until the pick ends, at most 1 s, so a
-slow page cannot leave the pane blank. A page whose size also changed
-waits for both. A later pick moves the cover.
+**A pick in a hidden page.** A page that the window kept can still show
+the previous record when the app brings it back. The page's answer says
+what it selected, not what WebKit has painted. For a record pick in such
+a tiled page, even a pick of the same id, the owner marks the pick in the
+sidebar and puts `RecordCover` above the tiled area. The cover takes
+pane input, not sidebar input. While it is there, the tiled panes do
+not count as shown or focused. A sheet, a float or the sidebar can keep
+the focus. Only a cover that still has the focus gives it back to the
+selected pane.
+
+Before the owner sends the selection, the cover makes a still image of
+the outgoing layout. AppKit alone cannot copy all the layers. Each
+visible page supplies a WebKit snapshot and each terminal supplies a
+copy of its surface, read off the main thread. The app combines these
+with the views of the splits and their controls. It reads no other
+window. Each attempt waits at most 300 ms for the copies. If the size
+changes during the first attempt, the cover takes the image again.
+Opaque paper backs the image, also where a copy is missing or a resize
+adds space.
+
+The app shows the new layout under the image with the browser at full
+opacity. After the page answers with the requested id, the owner waits
+for WebKit's private `_doAfterNextPresentationUpdate:`. Only a callback
+for the current page, document, pick and size can remove the image. A
+size change starts another presentation wait. A later pick keeps the
+same image and invalidates the earlier answer and callback. Leaving
+before presentation retires the browser, because a later click on the
+pane row can carry no pick. A disconnect hides the unconfirmed page
+before the cover goes and keeps the requested id for a reconnect.
+
+No timer shows the old browser. If the page is still loading, the method
+is absent, or the presentation wait fails or exceeds 2 s, the app
+replaces the browser and gives the new document the requested id. A refusal or a page that must stay for an
+inspection can show the load error and Reload instead. These limits do
+not bound the time a running page can take to answer a pick.
 
 **A page that does not run.** WebKit refuses a script in a paused page,
 and the call fails. The app calls again when `PagePause` says that the
@@ -5364,6 +5393,12 @@ which a clipboard read waits for the user. The images come from WebKit's
 view. Geolocation answers only in an ordered window, so that check
 orders the window far off screen. The Command-key check drives
 `OwnerWindow.performKeyEquivalent` with the web view as first responder.
+
+`WebviewPaneTests` also holds a record answer and the presentation
+callback separately. It checks the outgoing split image, input, focus,
+replacement picks, resize and the fallback to a new browser.
+`KoTests/VoiceTests` opens a retained offline koa page from another
+window and checks the topic and Inbox against the page and the sidebar.
 
 `KoTests/PageInspectorTests` pins the private inspector and the calls of
 `ko page` against a real page and a real server, with a raw WebSocket as the

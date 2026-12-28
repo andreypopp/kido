@@ -243,7 +243,6 @@ final class SessionView: NSView {
         if sizeClient(size, windows) { sentSize = report }
     }
     #if KIDO_VISUAL
-    var visualShown: (WindowID) -> Void = { _ in }
     var visualReconciled: (WindowView) -> Void = { _ in }
     #endif
     var reorder = Reorder()
@@ -459,9 +458,6 @@ final class SessionView: NSView {
         defer { updateWebview(); DispatchQueue.main.async { [weak self] in self?.evict() } }
         for (id, view) in windows { view.isHidden = id != window }
         guard let window, let view = windows[window], view !== before else { return }
-        #if KIDO_VISUAL
-        visualShown(window)
-        #endif
         recent.removeAll { $0 == window }
         recent.insert(window, at: 0)
         let created = view.present()
@@ -523,6 +519,10 @@ final class SessionView: NSView {
     private func syncMetricScale() {
         let pane = views.lazy.flatMap(\.retainedPanes).min { $0.pane.number < $1.pane.number }
         metric?.setScale(pane?.contentScale ?? window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        (window as? OwnerWindow)?.covered != true && super.performKeyEquivalent(with: event)
     }
 
     override func viewDidMoveToWindow() {

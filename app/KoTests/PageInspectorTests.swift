@@ -90,15 +90,6 @@ import XCTest
         while Date() < end { sample(); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005)) }
     }
 
-    private func makeKey(_ window: NSWindow) {
-        activate(window)
-        wait("the window is key") {
-            // Only an event from the queue activates the app.
-            if let event = NSApp.nextEvent(matching: .any, until: Date(), inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
-            return window.isKeyWindow
-        }
-    }
-
     private func killPage(_ view: WebviewPaneView) throws {
         let process = try XCTUnwrap(view.browser.value(forKey: "_webProcessIdentifier") as? pid_t)
         var path = [CChar](repeating: 0, count: 4096)
@@ -623,7 +614,7 @@ import XCTest
         pane.find?.close()
         try ended("Command-O") { pane.promptSelectionItem(nil) }
         wait("the prompt opens") { prompts == 1 }
-        try ended("a record pick") { view.applyRecordPick(.init(id: UUID(), record: "x", end: {}), revealTimeout: 1) }
+        try ended("a record pick") { view.applyRecordPick(.init(id: UUID(), record: "x", end: {})) }
         wait("the pick reaches the page") { (try? self.javascript(view.browser, "return picks.join()")) as? String == "x" }
         try ended("the close") {
             owner.paneCommand(.close, self.pane)

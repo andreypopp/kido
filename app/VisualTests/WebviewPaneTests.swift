@@ -56,7 +56,7 @@ import PaneGeometry
         return koPane(script)
     }
 
-    private func recordPage(initial: String, keepHidden: Int = 4, withShell: Bool = false,
+    private func recordPage(initial: String, keepHidden: Int = 4, other: ((WebviewToy) -> String)? = nil,
                             check: (WindowOwner, WebviewToy) async throws -> Void) async throws {
         let toy = try WebviewToy(path: directory.appendingPathComponent("record.sock").path)
         try await toy.start()
@@ -65,7 +65,7 @@ import PaneGeometry
         try "app: {webview: {keep_hidden: \(keepHidden)}}\n".write(to: config, atomically: true, encoding: .utf8)
         try loadRuntime(configFile: config.path)
         _ = try await KoServer.launch(dir: directory.path)
-        let shell = withShell ? #",{"name":"shell","tree":\#(koPane("exec /bin/sh"))}"# : ""
+        let shell = other.map { #",{"name":"shell","tree":\#($0(toy))}"# } ?? ""
         try await koPut(directory.path, #"[{"name":"visual","windows":[{"name":"records","tree":\#(recordPane(toy, initial: initial))}\#(shell)]}]"#)
         let owner = privateOwner(host: .local, runtime: runtime, start: false)
         owner.connection.testServerDir = directory.path
@@ -666,8 +666,19 @@ import PaneGeometry
         }
     }
 
+
+    private func command(_ window: NSWindow, _ key: String, _ code: UInt16, mods: NSEvent.ModifierFlags = .command) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0,
+                                      windowNumber: window.windowNumber, context: nil, characters: key,
+                                      charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+    }
+
     func testHiddenRecordPageWaitsForPickedReport() async throws {
-        try await recordPage(initial: "x", withShell: true) { owner, toy in
+        try await recordPage(initial: "x", other: { toy in
+            let web = self.koPane("'\(tools.ko)' webview enter --path '/?solid=0000ff'; exec '\(tools.ko)' webview serve --socket '\(toy.path)'")
+            let terminal = self.koPane("exec /bin/sh")
+            return #"{"split":"h","children":[\#(web),\#(terminal)]}"#
+        }) { owner, toy in
             let session = try XCTUnwrap(owner.testSession)
             let pane = try XCTUnwrap(session.activePane)
             let page = try XCTUnwrap(pane.webviewView)
@@ -681,21 +692,199 @@ import PaneGeometry
             owner.showWindow(shell)
             try await wait("the loaded record pane is hidden") { pane.isHiddenOrHasHiddenAncestor && pane.webviewView === page }
 
-            var alphaAtShow: CGFloat?
-            var liftedBySignal: Bool?
-            page.visualUncovered = { liftedBySignal = $0 }
-            session.visualShown = { _ in alphaAtShow = page.browser.alphaValue }
-            defer { session.visualShown = { _ in } }
+            let window = try XCTUnwrap(owner.window)
+            let source = try XCTUnwrap(session.windows[shell])
+            try await wait("both source panes have content") {
+                source.displayedPanes.contains { $0.webviewView?.finished == true } && source.displayedPanes.contains { $0.webviewView == nil && $0.visualReady && $0.visualInstalledPixels == $0.convertToBacking($0.bounds).size }
+            }
+            let text = try XCTUnwrap(source.displayedPanes.first { $0.webviewView == nil })
+            let glyphs = String(repeating: "MMMMMMMMMMMMMMMMM\r\n", count: 10)
+            XCTAssertTrue(text.feed(Data(("\u{1b}[48;2;0;0;0m\u{1b}[2J\u{1b}[H\u{1b}[38;2;0;255;0m" + glyphs).utf8)))
+            await presentedFrame(text)
+            XCTAssertEqual(text.renderedImage?.colorSpace?.name, CGColorSpace.displayP3)
+            func colors(_ image: CGImage) -> (blue: Bool, green: Bool) {
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                var blue = false, green = false
+                for y in stride(from: 0, to: bitmap.pixelsHigh, by: 6) where !green || !blue {
+                    for x in stride(from: 0, to: bitmap.pixelsWide, by: 6) {
+                        guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        if c.greenComponent - max(c.blueComponent, c.redComponent) > 0.25 { green = true }
+                        if c.blueComponent - max(c.greenComponent, c.redComponent) > 0.25 { blue = true }
+                    }
+                }
+                return (blue, green)
+            }
+            owner.testAttended = true
+            var presentations: [@MainActor (Bool) -> Void] = []
+            page.visualPresentation = { presentations.append($0) }
             list.press(y)
-            try await wait("the retained pane is shown") { session.activePane === pane && !pane.isHiddenOrHasHiddenAncestor }
-            XCTAssertEqual(alphaAtShow, 0, "The retained page must not show x when its window appears")
+            let cover = try XCTUnwrap(owner.recordCover)
             XCTAssertEqual(list.visualRows.first { $0.focused }?.id, y)
             try await webviewUntil(page.browser, "selectCalls[0] === 'y'")
+            try await wait("the retained pane is shown") { session.activePane === pane && !pane.isHiddenOrHasHiddenAncestor }
+            XCTAssertTrue(window.firstResponder === cover)
+            let image = try XCTUnwrap(cover.layer?.sublayers?.first?.contents)
+            let (blue, green) = colors(image as! CGImage)
+            XCTAssertTrue(blue, "The still must include the blue page.")
+            XCTAssertTrue(green, "The still must include the green terminal glyphs.")
+            XCTAssertFalse(window.makeFirstResponder(page.browser))
+            XCTAssertNil(page.browser.inputContext)
+            XCTAssertFalse(pane.canPerformMenuItem(NSMenuItem(title: "Find", action: #selector(PaneView.showFind(_:)), keyEquivalent: "f")))
+            let key = try command(window, "f", 3)
+            let before = page.visualKeyEvents
+            XCTAssertFalse(session.performKeyEquivalent(with: key))
+            XCTAssertEqual(page.visualKeyEvents, before)
+            XCTAssertTrue(owner.attendedPanes.isEmpty)
             XCTAssertEqual(page.selectedRecord, .record("x"))
-            XCTAssertEqual(page.browser.alphaValue, 0, "The page must stay covered until the pick ends")
+            XCTAssertTrue(presentations.isEmpty)
+            owner.perform(.selectWindow(try XCTUnwrap(owner.snapshot?.client.session), WindowID(number: 999)))
+            XCTAssertEqual(session.recordPick(pane.pane)?.record, "y", "A missing tab must not cancel the pick.")
+            let center = page.convert(NSPoint(x: page.bounds.midX, y: page.bounds.midY), to: nil)
+            XCTAssertTrue(window.contentView?.superview?.hitTest(center) === cover)
             _ = try await webviewJS(page.browser, "(window.switched(),true)")
-            try await wait("the page shows y") { page.selectedRecord == .record("y") && page.browser.alphaValue == 1 }
-            XCTAssertEqual(liftedBySignal, true, "The return must lift the cover, not the timeout")
+            try await wait("the page answered y and WebKit has not presented it") { page.selectedRecord == .record("y") && presentations.count == 1 }
+            XCTAssertNil(session.recordPick(pane.pane))
+            XCTAssertTrue(owner.recordCover === cover)
+            let root = try XCTUnwrap(list.visualRows.first { $0.target?.pane == pane.pane && $0.recordActivation == .root }).id
+            list.press(root)
+            let obsolete = try XCTUnwrap(presentations.first)
+            obsolete(true)
+            XCTAssertTrue(owner.recordCover === cover, "An old callback must not remove the still.")
+            try await wait("the Inbox answered") { page.selectedRecord == .root && presentations.count == 2 }
+            let size = page.browser.safeAreaRect.size
+            window.setContentSize(NSSize(width: window.frame.width + 90, height: window.frame.height))
+            try await wait("the new layout reaches the browser") { page.browser.safeAreaRect.size != size }
+            let resized = try XCTUnwrap(presentations.last)
+            resized(true)
+            XCTAssertTrue(owner.recordCover === cover)
+            XCTAssertEqual(presentations.count, 3)
+            try XCTUnwrap(presentations.last)(true)
+            XCTAssertNil(owner.recordCover)
+            XCTAssertTrue(pane.webviewFocused)
+            XCTAssertTrue(owner.attendedPanes.contains(pane.pane))
+            XCTAssertEqual(list.visualRows.first { $0.focused }?.id, root)
+        }
+    }
+
+    private func hiddenRecordPage(_ check: (WindowOwner, WebviewToy, PaneView, WebviewPaneView, SidebarRow.ID) async throws -> Void) async throws {
+        try await recordPage(initial: "x", other: { _ in self.koPane("exec /bin/sh") }) { owner, toy in
+            let session = try XCTUnwrap(owner.testSession)
+            let pane = try XCTUnwrap(session.activePane)
+            let page = try XCTUnwrap(pane.webviewView)
+            let list = owner.sidebar.list
+            let y = try XCTUnwrap(list.visualRows.first { $0.pick?.record == "y" }).id
+            let shell = try XCTUnwrap(owner.testModel?.layout.layout.windows.first { $0.name == "shell" }?.id)
+            toy.releaseDocuments()
+            try await wait("the retained page shows x") { page.finished && page.selectedRecord == .record("x") }
+            try XCTUnwrap(owner.testClient).select(KO_SELECT_WINDOW, shell)
+            owner.showWindow(shell)
+            try await wait("the shell replaces x") {
+                pane.isHiddenOrHasHiddenAncestor && session.activePane !== pane && owner.snapshot?.client.window == shell
+            }
+            try await check(owner, toy, pane, page, y)
+        }
+    }
+
+    func testHiddenRecordRestartsWithThePickedSeed() async throws {
+        try await hiddenRecordPage { owner, toy, pane, page, y in
+            page.reload()
+            try await wait("the retained browser is loading again") { !page.finished && toy.heldDocumentCount == 1 }
+            owner.sidebar.list.press(y)
+            XCTAssertNotNil(owner.recordCover)
+            try await wait("the unfinished browser is replaced") { pane.webviewView !== page && toy.heldDocumentCount == 2 }
+            XCTAssertNil(page.superview)
+            let fresh = try XCTUnwrap(pane.webviewView)
+            toy.releaseDocuments()
+            try await wait("the new document has y") { fresh.finished && fresh.selectedRecord == .record("y") }
+            try await webviewEqual(fresh.browser, "[window.seed,selectCalls]", "[\"y\",[]]")
+        }
+    }
+
+    func testSameRecordAfterLeavingBeforePresentation() async throws {
+        try await hiddenRecordPage { owner, toy, pane, page, y in
+            let session = try XCTUnwrap(owner.testSession), window = try XCTUnwrap(owner.window)
+            let source = try XCTUnwrap(owner.snapshot?.client)
+            var presentations: [@MainActor (Bool) -> Void] = []
+            page.visualPresentation = { presentations.append($0) }
+            owner.sidebar.list.press(y)
+            let cover = try XCTUnwrap(owner.recordCover)
+            let before = session.bounds.size
+            window.setContentSize(NSSize(width: window.frame.width + 90, height: window.frame.height))
+            window.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertNotEqual(session.bounds.size, before)
+            try await wait("the first y awaits presentation") { presentations.count == 1 }
+            XCTAssertNotNil(cover.layer?.sublayers?.first?.contents, "A resize during capture must not discard the still.")
+            owner.perform(.jump(source))
+            try await wait("the shell is visible again") { owner.recordCover == nil && pane.isHiddenOrHasHiddenAncestor && session.activePane?.pane == source.pane }
+            XCTAssertNil(page.superview, "A pane pick with no record must not reuse the unconfirmed browser.")
+            owner.sidebar.list.press(y)
+            try await wait("a new browser requests the same record") { pane.webviewView !== page && toy.heldDocumentCount == 1 }
+            try XCTUnwrap(presentations.first)(true)
+            let fresh = try XCTUnwrap(pane.webviewView)
+            toy.releaseDocuments()
+            try await wait("the second y has a fresh document") { fresh.finished && fresh.selectedRecord == .record("y") }
+            try await webviewEqual(fresh.browser, "[window.seed,selectCalls]", "[\"y\",[]]")
+        }
+    }
+
+    func testPaneRowAfterLeavingBeforeInboxPresentation() async throws {
+        try await hiddenRecordPage { owner, toy, pane, page, _ in
+            let list = owner.sidebar.list, source = try XCTUnwrap(owner.snapshot?.client)
+            let root = try XCTUnwrap(list.visualRows.first { $0.target?.pane == pane.pane && $0.recordActivation == .root }).id
+            var present: (@MainActor (Bool) -> Void)?
+            page.visualPresentation = { present = $0 }
+            list.press(root)
+            try await wait("the Inbox awaits presentation") { page.selectedRecord == .root && present != nil }
+            let row = try XCTUnwrap(list.visualRows.first { $0.id == root })
+            XCTAssertNil(row.recordActivation)
+            let snapshot = try XCTUnwrap(owner.snapshot)
+            let target = SessionMenuRow.Target(place: owner.connection.id, instance: snapshot.serverInstance, session: snapshot.client.session)
+            owner.perform(.jump(source))
+            try await wait("the shell replaces the unconfirmed Inbox") { owner.recordCover == nil && owner.snapshot?.client == source }
+            XCTAssertNil(page.superview)
+            list.activateDestination(.init(target: target, selection: .pane(snapshot.client, record: row.recordActivation)), .pane)
+            try await wait("the pane row starts a new document") { pane.webviewView !== page && toy.heldDocumentCount == 1 }
+            try XCTUnwrap(present)(true)
+            let fresh = try XCTUnwrap(pane.webviewView)
+            toy.releaseDocuments()
+            try await wait("the pane starts in the Inbox") { fresh.finished && fresh.selectedRecord == .root }
+            try await webviewEqual(fresh.browser, "[window.seed,selectCalls]", "[\"\",[]]")
+        }
+    }
+
+    func testDisconnectDuringPresentationKeepsTheSeedNotTheBrowser() async throws {
+        try await hiddenRecordPage { owner, toy, pane, page, y in
+            var present: (@MainActor (Bool) -> Void)?
+            page.visualPresentation = { present = $0 }
+            owner.sidebar.list.press(y)
+            try await wait("the page has answered y") { present != nil }
+            owner.testInvalidateKeepingSnapshot()
+            XCTAssertTrue(page.isHiddenOrHasHiddenAncestor)
+            XCTAssertNil(owner.recordCover)
+            try XCTUnwrap(present)(true)
+            XCTAssertTrue(page.isHiddenOrHasHiddenAncestor)
+            owner.start()
+            try await wait("the owner reopens the page") { owner.testSession?.webview(pane.pane) !== page && toy.heldDocumentCount == 1 }
+            let fresh = try XCTUnwrap(owner.testSession?.webview(pane.pane))
+            toy.releaseDocuments()
+            try await wait("the reconnected page starts in y") { fresh.finished && fresh.selectedRecord == .record("y") }
+            try await webviewEqual(fresh.browser, "[window.seed,selectCalls]", "[\"y\",[]]")
+        }
+    }
+
+    func testFailedPresentationReplacesThePageWithThePickedSeed() async throws {
+        try await hiddenRecordPage { owner, toy, pane, page, y in
+            let session = try XCTUnwrap(owner.testSession)
+            page.visualPresentation = { $0(false) }
+            owner.sidebar.list.press(y)
+            try await wait("one new browser requests the page") { pane.webviewView !== page && toy.heldDocumentCount == 1 }
+            let fresh = try XCTUnwrap(pane.webviewView)
+            XCTAssertNil(page.superview)
+            XCTAssertNil(owner.recordCover)
+            XCTAssertEqual(session.recordPick(pane.pane)?.record, "y")
+            toy.releaseDocuments()
+            try await wait("the replacement starts in y") { fresh.finished && fresh.selectedRecord == .record("y") }
+            try await webviewEqual(fresh.browser, "[window.seed,selectCalls]", "[\"y\",[]]")
         }
     }
 
@@ -2153,16 +2342,12 @@ import PaneGeometry
             }
             return nil
         }
-        func command(_ key: String, _ code: UInt16, mods: NSEvent.ModifierFlags = .command) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0,
-                                          windowNumber: window.windowNumber, context: nil, characters: key,
-                                          charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
-        }
+
         let findItem = try XCTUnwrap(entry(realMenu, action: #selector(PaneView.showFind(_:))))
         let findTarget = findItem.target
         defer { findItem.target = findTarget }
         findItem.target = pane
-        XCTAssertTrue(window.performKeyEquivalent(with: try command("f", 3)))
+        XCTAssertTrue(window.performKeyEquivalent(with: try command(window, "f", 3)))
         let find = try XCTUnwrap(pane.find)
         let editor = try XCTUnwrap(find.field.currentEditor() as? NSTextView)
         editor.insertText("terminal", replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -2173,7 +2358,7 @@ import PaneGeometry
         try XCTUnwrap(find.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Done (Escape)" }).performClick(nil)
         XCTAssertNil(pane.find)
         XCTAssertTrue(pane.webviewFocused)
-        XCTAssertTrue(window.performKeyEquivalent(with: try command("p", 35)))
+        XCTAssertTrue(window.performKeyEquivalent(with: try command(window, "p", 35)))
         XCTAssertNotNil(app.palettePanel)
         app.closePalette()
         window.makeFirstResponder(pane.inputResponder)
@@ -2184,7 +2369,7 @@ import PaneGeometry
         let sidebar = sidebarOwner.sidebar
         sidebarItem.target = sidebar
         let collapsed = sidebar.isCollapsed
-        XCTAssertTrue(window.performKeyEquivalent(with: try command("S", 1, mods: [.command, .shift])))
+        XCTAssertTrue(window.performKeyEquivalent(with: try command(window, "S", 1, mods: [.command, .shift])))
         XCTAssertNotEqual(sidebar.isCollapsed, collapsed)
         sidebar.toggleSidebar(nil)
         window.makeFirstResponder(pane.inputResponder)

@@ -48,7 +48,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     func validateMenuItem(_ item: NSMenuItem) -> Bool { acceptsKeyInput && !isHiddenOrHasHiddenAncestor && canPerformMenuItem(item) }
 
     func canPerformMenuItem(_ item: NSMenuItem) -> Bool {
-        guard CommandScope(item).isAvailable else { return false }
+        guard (window as? OwnerWindow)?.covered != true, CommandScope(item).isAvailable else { return false }
         return switch item.action {
         case #selector(promptSelectionItem(_:)):
             switch webviewView?.composerAction {
@@ -563,28 +563,26 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
             visualFrames[token] = completion
             if !ghostty_surface_request_render_with_token(surface, token) { visualFrames.removeValue(forKey: token)?(GHOSTTY_RENDER_PRESENTATION_BACKEND_FAILED) }
         }
-        var renderedImage: CGImage? {
-            guard let io = installedSurface, let pixels = renderedPixels,
-                  let provider = CGDataProvider(data: pixels as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        #endif
+        nonisolated static func renderedImage(_ io: IOSurfaceRef) -> CGImage? {
+            guard let pixels = renderedPixels(io),
+                  let provider = CGDataProvider(data: pixels as CFData), let space = CGColorSpace(name: CGColorSpace.displayP3) else { return nil }
             return CGImage(width: IOSurfaceGetWidth(io), height: IOSurfaceGetHeight(io), bitsPerComponent: 8, bitsPerPixel: 32,
                 bytesPerRow: IOSurfaceGetWidth(io) * 4, space: space,
                 bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue).union(.byteOrder32Little),
                 provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         }
-        #endif
-        #if KIDO_STRESS || KIDO_VISUAL
-        var renderedPixels: Data? {
-            guard let io = installedSurface else { return nil }
-            IOSurfaceLock(io, .readOnly, nil)
+        nonisolated static func renderedPixels(_ io: IOSurfaceRef) -> Data? {
+            guard IOSurfaceLock(io, .readOnly, nil) == kIOReturnSuccess else { return nil }
             defer { IOSurfaceUnlock(io, .readOnly, nil) }
-            let base = IOSurfaceGetBaseAddress(io)
-            var data = Data()
-            for row in 0..<IOSurfaceGetHeight(io) {
-                data.append(base.advanced(by: row * IOSurfaceGetBytesPerRow(io)).assumingMemoryBound(to: UInt8.self), count: IOSurfaceGetWidth(io) * 4)
+            let base = IOSurfaceGetBaseAddress(io), stride = IOSurfaceGetBytesPerRow(io)
+            let width = IOSurfaceGetWidth(io) * 4, height = IOSurfaceGetHeight(io)
+            var data = Data(capacity: width * height)
+            for row in 0..<height {
+                data.append(base.advanced(by: row * stride).assumingMemoryBound(to: UInt8.self), count: width)
             }
             return data
         }
-        #endif
 
         let scroller = PaneScroller()
         private(set) var copyMode: CopyMode?
@@ -2039,6 +2037,21 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         }
     }
     var inputResponder: NSResponder { pageHost ?? self }
+    func captureContent(_ done: @escaping @MainActor (NSView?, NSImage?) -> Void) {
+        if let browser = webviewView?.browser, !browser.isHiddenOrHasHiddenAncestor {
+            let config = WKSnapshotConfiguration()
+            config.afterScreenUpdates = false
+            browser.takeSnapshot(with: config) { [weak browser] image, _ in done(browser, image) }
+        } else if case .terminal(let terminal) = paneContent, pageHost == nil, let surface = terminal.installedSurface {
+            let io = surface as IOSurface
+            let copy = Task.detached { TerminalContent.renderedImage(io as IOSurfaceRef) }
+            Task { [weak backing = terminal.backing] in
+                let image = await copy.value
+                guard let backing, let image else { return done(nil, nil) }
+                done(backing, NSImage(cgImage: image, size: backing.bounds.size))
+            }
+        } else { done(nil, nil) }
+    }
     var webviewFocused: Bool {
         guard let responder = window?.firstResponder as? NSView else { return false }
         if case .page = paneContent, responder === self { return true }
@@ -2337,11 +2350,11 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     var wheelDistance: Double? { scrollDistance }
     #if KIDO_VISUAL
     var renderedImage: CGImage? {
-        switch paneContent { case .terminal(let terminal): terminal.renderedImage; case .page: nil }
+        switch paneContent { case .terminal(let terminal): terminal.installedSurface.flatMap(TerminalContent.renderedImage); case .page: nil }
     }
     #endif
     var renderedPixels: Data? {
-        switch paneContent { case .terminal(let terminal): terminal.renderedPixels; case .page: nil }
+        switch paneContent { case .terminal(let terminal): terminal.installedSurface.flatMap(TerminalContent.renderedPixels); case .page: nil }
     }
     #endif
 
@@ -2546,7 +2559,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     var acceptingInput: Bool {
         switch paneContent { case .terminal(let terminal): terminal.acceptingInput; case .page: !disposed }
     }
-    private var acceptsKeyInput: Bool { acceptingInput && (window as? OwnerWindow)?.allowsPaneInput != false }
+    private var acceptsKeyInput: Bool { acceptingInput && (window as? OwnerWindow)?.allowsPaneInput != false && (window as? OwnerWindow)?.covered != true }
     private(set) var disposed = false
 
     func dispose() {
@@ -2644,7 +2657,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         // held, and delivers no first click to a view without acceptsFirstMouse
         // (SurfaceView_AppKit.swift, localEventLeftMouseDown).
         let monitor: (NSEvent) -> NSEvent? = { [weak self] event in
-            guard let self, let window, event.window === window else { return event }
+            guard let self, let window, event.window === window, (window as? OwnerWindow)?.covered != true else { return event }
             switch event.type {
             case .leftMouseDown:
                 if let pageHost, window.attachedSheet == nil,

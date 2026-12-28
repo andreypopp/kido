@@ -27,6 +27,8 @@ class OwnerWindow: NSWindow {
     }
     override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {}
 
+    var covered: Bool { (delegate as? WindowOwner)?.recordCover != nil && !(self is FloatWindow) }
+
     var allowsPaneInput: Bool {
         guard let app = NSApp.delegate as? AppDelegate else { return true }
         return isKeyWindow || (app.palettePanel == nil && app.sessionMenuPanel == nil)
@@ -126,7 +128,10 @@ class OwnerWindow: NSWindow {
     // responder, through this method.
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         if !Sidebar.allowsFirstResponder(responder, in: self) { return false }
+        if covered, let view = Sidebar.focusView(responder), let session = (delegate as? WindowOwner)?.session,
+           view.isDescendant(of: session) { return false }
         if let pane = PaneView.owner(responder) {
+            if covered { return false }
             if pane.isHiddenOrHasHiddenAncestor {
                 note("focus refused pane=\(pane.pane) hidden")
                 return false
@@ -224,7 +229,7 @@ private class AlertEscape: NSView {
     var snapshotReceived: () -> Void = {}
     private(set) var window: NSWindow!
     private var banner: Banner!
-    private var session: SessionView?
+    fileprivate var session: SessionView?
     private var attachment = Attachment.inactive { didSet {
         if oldValue.client !== attachment.client {
             if let client = oldValue.client { connection.unregister(client) }
@@ -357,6 +362,108 @@ private class AlertEscape: NSView {
         case complete
     }
     private var initialSelection = InitialSelection.automatic
+    private var transition: RecordTransition?
+    var recordCover: RecordCover? { transition?.cover }
+
+    @MainActor private final class RecordTransition {
+        final class Target {
+            let page: WebviewPaneView
+            let pick: PendingRecordPick
+            init(page: WebviewPaneView, pick: PendingRecordPick) { self.page = page; self.pick = pick }
+        }
+        enum Stage {
+            case capturing
+            case selecting(Target?)
+            case leaving(UInt64, Target?)
+            case waiting(Target)
+            case presenting(Target)
+        }
+        let cover: RecordCover
+        var stage = Stage.capturing
+        init(_ cover: RecordCover) { self.cover = cover }
+        var target: Target? {
+            switch stage {
+            case .capturing: nil
+            case .selecting(let old), .leaving(_, let old): old
+            case .waiting(let target), .presenting(let target): target
+            }
+        }
+        func supersede() {
+            if case .capturing = stage { return }
+            target?.page.interruptedPick = nil
+            stage = .selecting(target)
+        }
+    }
+
+    private var previewPick: (Snapshot.Position, ShownRecord)? {
+        guard transition != nil else { return nil }
+        switch initialSelection {
+        case .requested(let target), .awaiting(let target, _), .selected(let target, _):
+            guard case .pane(let position, let record?, _) = target.intent else { return nil }
+            return (position, record)
+        default: return nil
+        }
+    }
+
+    private func uncoverRecord(focus: Bool) {
+        guard let transition else { return }
+        let restore = focus && window.firstResponder === transition.cover && window.attachedSheet == nil
+        transition.target?.page.interruptedPick = nil
+        self.transition = nil
+        transition.cover.removeFromSuperview()
+        if restore { focusSelected() }
+        attend()
+        menuChanged()
+    }
+
+    private func retireRecordPage(_ target: RecordTransition.Target) {
+        let page = target.page
+        page.interruptedPick = nil
+        guard let pane = page.pane, pane.webviewView === page else { return }
+        if page.answers.isEmpty { pane.releaseWebview() }
+        else { page.refusePick() }
+    }
+
+    private func replaceRecordPage(_ target: RecordTransition.Target) {
+        guard let transition, transition.target === target else { return }
+        let page = target.page, pick = target.pick
+        transition.supersede()
+        defer { uncoverRecord(focus: true) }
+        guard let session, let pane = session.pane(pick.key.pane), pane.window === window,
+              !pane.isHiddenOrHasHiddenAncestor else { return retireRecordPage(target) }
+        if pane.webviewView === page {
+            guard page.answers.isEmpty else {
+                pendingRecordPick = nil
+                page.refusePick()
+                return
+            }
+            pane.releaseWebview()
+        }
+        if pane.webviewView == nil {
+            pendingRecordPick = .init(key: pick.key, record: pick.record)
+            session.updateSurface(pane)
+            pane.layoutPage()
+        }
+    }
+
+    private func presentRecord(_ target: RecordTransition.Target) {
+        guard let transition, transition.target === target else { return }
+        let page = target.page
+        guard page.selectedRecord?.id == target.pick.record else {
+            transition.supersede()
+            page.refusePick()
+            uncoverRecord(focus: true)
+            return
+        }
+        transition.stage = .presenting(target)
+        page.presentPick(in: window) { [weak self, weak target] presented in
+            guard let self, let target, case .presenting(let current)? = self.transition?.stage, current === target else { return }
+            guard presented, session?.activePane?.webviewView === target.page,
+                  target.page.selectedRecord?.id == target.pick.record else { return replaceRecordPage(target) }
+            uncoverRecord(focus: true)
+        }
+    }
+
     private struct PendingRecordPick {
         let id = UUID()
         let key: Connection.PaneKey
@@ -375,6 +482,24 @@ private class AlertEscape: NSView {
         supersedeIntent()
         pendingRecordPick = nil
         initialSelection = .requested(target)
+        if let transition {
+            transition.supersede()
+            refreshSidebar()
+        } else if case .pane(let position, .some, let focus) = target.intent,
+                  let session, let page = session.webview(position.pane), page.presented, page.isHiddenOrHasHiddenAncestor,
+                  case .tiled? = koModel?.layout.layout.locate(position.pane)?.place {
+            let cover = RecordCover(over: session)
+            transition = RecordTransition(cover)
+            if focus == .pane || PaneView.owner(window.firstResponder) != nil { window.makeFirstResponder(cover) }
+            refreshSidebar()
+            attend()
+            cover.capture(session) { [weak self, weak cover] in
+                guard let self, let transition, transition.cover === cover, case .capturing = transition.stage else { return }
+                transition.stage = .selecting(nil)
+                receiveSoon()
+            }
+            return
+        }
         if attachment.client != nil { receiveSoon() }
     }
     func showsOrRequests(_ target: InitialTarget) -> Bool {
@@ -511,7 +636,7 @@ private class AlertEscape: NSView {
         return (session?.retainedPanes ?? []).filter { pane in
             guard !pane.isHiddenOrHasHiddenAncestor, let host = pane.window, !host.isMiniaturized else { return false }
             if host is FloatWindow { return host.isVisible }
-            return host === window
+            return host === window && transition == nil
         }.map(\.pane)
     }
 
@@ -534,6 +659,7 @@ private class AlertEscape: NSView {
         guard let client = attachment.client else { return }
         let pane = inputResponder.flatMap(PaneView.owner)
         let focused = NSApp.isActive && isKeyHost && inputWindow.attachedSheet == nil && (inputWindow as? FloatWindow)?.hostedSheet == nil
+            && (transition == nil || inputWindow is FloatWindow)
             && pane.map { !$0.isHiddenOrHasHiddenAncestor && session?.contains($0) == true } == true
         guard focused != reportedFocus else { return }
         reportedFocus = focused
@@ -643,7 +769,7 @@ private class AlertEscape: NSView {
         }
         sidebar.list.releaseFocus = { [weak self] in self?.perform(.releaseSideFocus, focus: .pane) }
         sidebar.list.onIntent = { [weak self] in self?.cancelInitialFocus(); self?.supersedeIntent() }
-        sidebar.list.commandTarget = { [weak self] in self?.selectedPane }
+        sidebar.list.commandTarget = { [weak self] in self?.transition == nil ? self?.selectedPane : nil }
         sidebar.list.runtimeSection.start = { [weak self] in self?.startRuntime($0) }
         sidebar.list.runtimeSection.stop = { [weak self] in self?.shutDownRuntime($0) }
         sidebar.list.runtimeSection.open = { [weak self] key in
@@ -1374,7 +1500,10 @@ private class AlertEscape: NSView {
             guard let self, accepts(generation), let instance = snapshot?.serverInstance,
                   let pick = pendingRecordPick, pick.key == .init(instance: instance, pane: pane) else { return nil }
             return .init(id: pick.id, record: pick.record) { [weak self] in
-                if self?.pendingRecordPick?.id == pick.id { self?.pendingRecordPick = nil }
+                guard let self, pendingRecordPick?.id == pick.id else { return }
+                pendingRecordPick = nil
+                guard case .waiting(let target)? = transition?.stage, target.pick.id == pick.id else { return }
+                presentRecord(target)
             }
         }
         view.paneTitle = { [weak self] in self?.koModel?.pane($0)?.label ?? "" }
@@ -1479,6 +1608,7 @@ private class AlertEscape: NSView {
         case .model:
             receiveSoon()
         case .selected(let request, let session, let window, let pane, let error):
+            if case .leaving(let expected, let old)? = transition?.stage, request == expected { transition?.stage = .selecting(old) }
             if request == nil, error != nil {
                 initialSelection = .complete
                 layoutSeen = .empty
@@ -1497,7 +1627,10 @@ private class AlertEscape: NSView {
             }
             switch initialSelection {
             case .awaiting(let target, let expected):
-                if request == expected, target.matches(.init(pane: pane, session: session, window: window)) { initialSelection = .selected(target, .user) }
+                if request == expected {
+                    if error == nil, target.matches(.init(pane: pane, session: session, window: window)) { initialSelection = .selected(target, .user) }
+                    else if transition != nil { initialSelection = .complete }
+                }
             case .awaitingRestore(let target, let expected):
                 if request == expected, target.matches(.init(pane: pane, session: session, window: window)) { initialSelection = .selected(target, .automatic) }
             default: break
@@ -1595,6 +1728,7 @@ private class AlertEscape: NSView {
     }
 
     private func resetSession() {
+        uncoverRecord(focus: false)
         let view = makeSessionView()
         session?.close()
         session = view
@@ -1699,6 +1833,7 @@ private class AlertEscape: NSView {
             return
         case .creating: return
         case .requested(let target), .restoring(let target):
+            if case .capturing? = transition?.stage { break }
             let cause: VisitCause = if case .restoring = initialSelection { .automatic } else { .user }
             if ko.layout.layout.sessions.isEmpty { break }
             let pane: PaneID?
@@ -1793,7 +1928,23 @@ private class AlertEscape: NSView {
         }
         if let target = completedInitial?.target, case .pane(let position, let record?, _) = target.intent {
             pendingRecordPick = .init(key: .init(instance: target.instance, pane: position.pane), record: record.id)
-            if let page = session?.webview(position.pane), let pick = page.pane?.recordPick() { page.applyRecordPick(pick, revealTimeout: 1) }
+            if let page = session?.webview(position.pane), let pick = page.pane?.recordPick(), let held = pendingRecordPick {
+                if let transition, case .tiled? = ko.layout.layout.locate(position.pane)?.place {
+                    if let old = transition.target, old.page !== page { retireRecordPage(old) }
+                    let target = RecordTransition.Target(page: page, pick: held)
+                    transition.stage = .waiting(target)
+                    page.interruptedPick = { [weak self, weak target] in
+                        DispatchQueue.main.async { [weak self, weak target] in
+                            guard let self, let target, let transition = self.transition else { return }
+                            switch transition.stage {
+                            case .waiting, .presenting: replaceRecordPage(target)
+                            case .capturing, .selecting, .leaving: break
+                            }
+                        }
+                    }
+                }
+                if transition?.target?.page !== page || page.finished && page.canPresentPick { page.applyRecordPick(pick) }
+            }
         }
         session?.updateWebview()
         let selectedSession: Bool = if case .session = completedInitial?.target.intent { true } else { false }
@@ -1813,6 +1964,29 @@ private class AlertEscape: NSView {
         }
         reconcileFloats()
         session?.update(ko.layout.layout.openSessions, shown: self.model.window, selected: ko.selection.pane, marks: marks)
+        defer {
+            if let transition {
+                switch transition.stage {
+                case .selecting(let old):
+                    if case .complete = initialSelection {
+                        if let old, old.page.window === window, !old.page.isHiddenOrHasHiddenAncestor {
+                            replaceRecordPage(old)
+                        } else {
+                            if let old { retireRecordPage(old) }
+                            uncoverRecord(focus: true)
+                        }
+                    }
+                case .waiting(let target), .presenting(let target):
+                    if target.page.window !== window || target.page.isHiddenOrHasHiddenAncestor {
+                        retireRecordPage(target)
+                        uncoverRecord(focus: false)
+                    } else if session?.activePane?.webviewView !== target.page || !target.page.finished || !target.page.canPresentPick {
+                        replaceRecordPage(target)
+                    }
+                case .capturing, .leaving: break
+                }
+            }
+        }
         guard let snapshot else {
             if let session { present(session) } else { updateTabs() }
             menuChanged()
@@ -1848,6 +2022,9 @@ private class AlertEscape: NSView {
         var shown = Dictionary(uniqueKeysWithValues: (session?.retainedPanes ?? []).compactMap { pane in
             pane.webviewView?.selectedRecord.map { (pane.pane, $0) }
         })
+        if let (position, record) = previewPick, shown[position.pane]?.id != record.id {
+            shown[position.pane] = record
+        }
         // A pick of the selection's id keeps the page's fields.
         if let pick = pendingRecordPick, pick.key.instance == target.instance, shown[pick.key.pane]?.id != pick.record {
             shown[pick.key.pane] = ShownRecord(id: pick.record)
@@ -1878,7 +2055,8 @@ private class AlertEscape: NSView {
 
     var sidebarScope: SidebarScope? {
         guard let session = model.session, let window = model.window else { return nil }
-        return SidebarScope(session: session, presentation: .selected(window: window, pane: snapshot?.client), windows: navigationModel.windows.map(\.id))
+        let position = previewPick?.0 ?? snapshot?.client
+        return SidebarScope(session: session, presentation: .selected(window: previewPick?.0.window ?? window, pane: position), windows: navigationModel.windows.map(\.id))
     }
 
     var sidebarContents: (WindowOwner) -> SidebarContent? = { .current($0.currentSidebarContent) }
@@ -2480,7 +2658,7 @@ private class AlertEscape: NSView {
             if recordsSelection { selectionIntent += 1 }
         case .switchWindow, .relayout, .releaseSideFocus: break
         }
-        cancelInitialAction()
+        if transition == nil { cancelInitialAction() }
         pendingJump = nil
         if case .switchWindow(let next) = navigation,
            navigationPhase.enqueue(WindowDirection(next: next), focus: focus, cause: cause) {
@@ -2499,11 +2677,18 @@ private class AlertEscape: NSView {
         supersedeIntent()
         if case .releaseSideFocus = navigation { return sidebar.list.leave() }
         guard let client = attachment.client else { return }
-        if cause == .user {
-            pendingRecordPick = nil
-            seedHistory()
-        }
+        if cause == .user { seedHistory() }
         let wait = SelectionWait(focus: focus, cause: cause)
+        defer {
+            if let request = navigationPhase.request {
+                if cause == .user { pendingRecordPick = nil }
+                if let transition {
+                    cancelInitialAction()
+                    transition.supersede()
+                    transition.stage = .leaving(request, transition.target)
+                }
+            }
+        }
         do {
             switch navigation {
             case .jump(let target), .relayout(let target):
@@ -2606,6 +2791,11 @@ private class AlertEscape: NSView {
     }
 
     private func invalidate(keepingSnapshot: Bool = false) {
+        if keepingSnapshot, let target = transition?.target {
+            target.page.isHidden = true
+            pendingRecordPick = target.pick
+        }
+        uncoverRecord(focus: false)
         cancelReconnectBanner()
         openingSessions = SessionOpening()
         focusTarget = nil
@@ -2707,6 +2897,7 @@ private class AlertEscape: NSView {
     }
     var testEditing: Bool { editor?.holding == true }
     var testClient: KoClient? { attachment.client }
+    func testInvalidateKeepingSnapshot() { invalidate(keepingSnapshot: true) }
     var testNavigationIdle: Bool { navigationPhase.isIdle }
     var testHistory: NavigationHistory { history }
     var testNavigationRequest: UInt64? { navigationPhase.request }

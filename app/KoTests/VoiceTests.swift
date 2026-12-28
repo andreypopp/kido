@@ -254,10 +254,10 @@ private final class VoicePageServer: @unchecked Sendable {
         XCTAssertEqual(page.requests.count, 5)
     }
 
-    private func koaWindow(withProvider: Bool) throws -> (dir: String, window: String) {
+    private func koaWindow(withProvider: Bool, withBeta: Bool = false) throws -> (dir: String, window: String) {
         let checkout = try XCTUnwrap(ProcessInfo.processInfo.environment["KO_CHECKOUT"]), node = try XCTUnwrap(ProcessInfo.processInfo.environment["KO_NODE"])
         let dir = try stateDir(), session = dir + "/session.jsonl"
-        try """
+        var contents = """
         {"type":"session","version":3,"id":"01a29e99-c2bb-717f-8d3e-9d1210e12e7a","timestamp":"2026-12-22T16:33:26.715Z","cwd":"\(dir)"}
         {"type":"custom","customType":"koa.topic","data":{"topic":"aaaaaaaa","change":{"type":"made"}},"id":"7780f3b6","parentId":null,"timestamp":"2026-12-22T16:33:26.717Z"}
         {"type":"custom","customType":"koa.topic","data":{"topic":"aaaaaaaa","change":{"type":"name","name":"Alpha","by":"user"}},"id":"7780f3b7","parentId":"7780f3b6","timestamp":"2026-12-22T16:33:26.717Z"}
@@ -265,7 +265,17 @@ private final class VoicePageServer: @unchecked Sendable {
         {"type":"message","id":"7780f3b9","parentId":"7780f3b8","timestamp":"2026-12-22T16:33:26.717Z","message":{"role":"user","timestamp":1,"content":"Hi"}}
         {"type":"message","id":"7780f3ba","parentId":"7780f3b9","timestamp":"2026-12-22T16:33:26.717Z","message":{"role":"assistant","content":[{"type":"text","text":"x"}],"api":"openai-completions","provider":"fake","model":"fake-model","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}
 
-        """.write(toFile: session, atomically: true, encoding: .utf8)
+        """
+        if withBeta {
+            contents += """
+            {"type":"custom","customType":"koa.topic","data":{"topic":"bbbbbbbb","change":{"type":"made"}},"id":"7780f3bb","parentId":"7780f3ba","timestamp":"2026-12-22T16:33:26.718Z"}
+            {"type":"custom","customType":"koa.topic","data":{"topic":"bbbbbbbb","change":{"type":"name","name":"Beta","by":"user"}},"id":"7780f3bc","parentId":"7780f3bb","timestamp":"2026-12-22T16:33:26.718Z"}
+            {"type":"custom","customType":"koa.message","data":{"type":"user","topic":"bbbbbbbb","at":3,"index":0},"id":"7780f3bd","parentId":"7780f3bc","timestamp":"2026-12-22T16:33:26.718Z"}
+            {"type":"message","id":"7780f3be","parentId":"7780f3bd","timestamp":"2026-12-22T16:33:26.718Z","message":{"role":"user","timestamp":3,"content":"Beta transcript"}}
+
+            """
+        }
+        try contents.write(toFile: session, atomically: true, encoding: .utf8)
         if withProvider {
             let provider = Process(), input = Pipe(), output = Pipe()
             provider.executableURL = URL(fileURLWithPath: node)
@@ -285,13 +295,13 @@ private final class VoicePageServer: @unchecked Sendable {
         return (dir, #"{"name":"w","tree":{"pane":{"new":{"cwd":"\#(dir)","command":{"type":"page","argv":\#(argv)}}}}}"#)
     }
 
-    private func koaTopic(_ owner: WindowOwner) throws -> SidebarRow {
+    private func koaTopic(_ owner: WindowOwner, title: String = "Alpha") throws -> SidebarRow {
         let list = owner.sidebar.list
         func root() -> SidebarRow? { list.visualRows.first { $0.expandable && $0.target != nil } }
         wait("Koa lists its records", within: 20) { root() != nil }
         list.setExpanded(try XCTUnwrap(root()).id, true)
-        func topic() -> SidebarRow? { list.visualRows.first { $0.pick?.record.hasPrefix("topic/") == true } }
-        wait("the sidebar offers Alpha") { topic() != nil }
+        func topic() -> SidebarRow? { list.visualRows.first { $0.pick?.record.hasPrefix("topic/") == true && $0.title == title } }
+        wait("the sidebar offers \(title)") { topic() != nil }
         return try XCTUnwrap(topic())
     }
 
@@ -347,6 +357,45 @@ private final class VoicePageServer: @unchecked Sendable {
         owner.showWindow(other)
         wait("the shell replaces Koa and its webview is released") { owner.selectedPane?.pane != pane && session.webview(pane) == nil }
         try openTopic()
+    }
+
+    func testSidebarSwitchesToARetainedKoaTopicAndInbox() throws {
+        let (dir, window) = try koaWindow(withProvider: false, withBeta: true)
+        let source = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#
+        let split = #"{"name":"split","tree":{"split":"h","children":[\#(source),\#(source)]}}"#
+        let config = dir + "/app.yaml"
+        try "app: {webview: {keep_hidden: 2}}\n".write(toFile: config, atomically: true, encoding: .utf8)
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[\#(split),\#(window)]}]}}"#, dir: dir)
+        let (_, owner, _) = try app(dir, config: config)
+        let session = try XCTUnwrap(owner.testSession), list = owner.sidebar.list
+        let other = try XCTUnwrap(owner.testModel?.layout.layout.windows.first { $0.name == "split" }?.id)
+        makeKey(owner.window)
+        let alpha = try koaTopic(owner), beta = try koaTopic(owner, title: "Beta")
+        let position = try XCTUnwrap(alpha.pick?.pane), pane = position.pane
+        list.press(alpha.id)
+        wait("Koa opens Alpha", within: 10) { session.webview(pane)?.location?.contains("topic=aaaaaaaa") == true && session.webview(pane)?.selectedRecord?.id == alpha.pick?.record }
+        let page = try XCTUnwrap(session.webview(pane))
+        wait("the retained page shows Alpha") {
+            (try? self.javascript(page.browser, #"return document.querySelector('.ko-topic-title-main .ko-topics-line-name')?.textContent"#)) as? String == "Alpha"
+        }
+        func pick(_ row: SidebarRow.ID, record: String, location: String) throws {
+            try XCTUnwrap(owner.testClient).select(KO_SELECT_WINDOW, other)
+            owner.showWindow(other)
+            wait("the split replaces Koa") { session.windows[other]?.displayedPanes.count == 2 && page.isHiddenOrHasHiddenAncestor && owner.selectedPane?.pane != pane }
+            XCTAssertTrue(session.webview(pane) === page)
+            list.press(row)
+            XCTAssertNotNil(owner.recordCover)
+            wait("the retained page shows \(location)", within: 10) {
+                owner.recordCover == nil && owner.selectedPane?.pane == pane && page.selectedRecord?.id == record
+                    && page.location?.contains("topic=" + location) == true && list.visualRows.first { $0.focused }?.id == row
+            }
+            XCTAssertTrue(session.webview(pane) === page)
+            XCTAssertTrue(page.pane?.webviewFocused == true)
+        }
+        try pick(beta.id, record: XCTUnwrap(beta.pick?.record), location: "bbbbbbbb")
+        XCTAssertEqual(try javascript(page.browser, #"return [document.querySelector('.ko-topic-title-main .ko-topics-line-name')?.textContent, document.querySelector('#items')?.textContent.includes('Beta transcript')]"#) as? [AnyHashable], ["Beta", true])
+        try pick(.pane(position.session, pane), record: "", location: "all")
+        XCTAssertEqual(try javascript(page.browser, #"return !!document.querySelector('#items .ko-topic-title-row')"#) as? Bool, true)
     }
 
     func testKoaAnswersASpokenRequest() throws {

@@ -93,17 +93,7 @@ import AppKit
     }
 }
 
-final class PageShield: NSView {
-    var paper: NSColor? { didSet { if paper != oldValue { needsDisplay = true } } }
-
-    init() {
-        super.init(frame: .zero)
-        wantsLayer = true
-        isHidden = true
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() { layer?.backgroundColor = paper.map(Chrome.floatingOverlay)?.cgColor }
+class InputShield: NSView {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
     override func mouseDown(with event: NSEvent) {}
     override func mouseDragged(with event: NSEvent) {}
@@ -121,6 +111,19 @@ final class PageShield: NSView {
     override func swipe(with event: NSEvent) {}
     override func pressureChange(with event: NSEvent) {}
     override func quickLook(with event: NSEvent) {}
+}
+
+final class PageShield: InputShield {
+    var paper: NSColor? { didSet { if paper != oldValue { needsDisplay = true } } }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        isHidden = true
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { layer?.backgroundColor = paper.map(Chrome.floatingOverlay)?.cgColor }
 }
 
 final class PausedCapsule: PaneCapsule {

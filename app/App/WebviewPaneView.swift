@@ -30,9 +30,10 @@ private final class WebviewBrowser: WKWebView {
     #endif
     var interrupt: (down: NSEvent, up: NSEvent?)?
     private var swallowed: Set<UInt16> = []
-    var shielded = false {
+    private var shielded: Bool { paused || (window as? OwnerWindow)?.covered == true }
+    var paused = false {
         didSet {
-            guard shielded != oldValue, window?.firstResponder === self, let context = super.inputContext else { return }
+            guard paused != oldValue, window?.firstResponder === self, let context = super.inputContext else { return }
             if shielded { context.discardMarkedText(); context.deactivate() } else { context.activate() }
         }
     }
@@ -155,6 +156,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     private var document = Document.waiting(.blank) {
         didSet {
             cancelMenu()
+            if !finished { interruptedPick?() }
             if document.loading != oldValue.loading { updateLoadingDeadline() }
             renderDocument()
             answers.forEach { $0.documentChanged() }
@@ -207,20 +209,55 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         return pane?.webviewFocused == true || window?.firstResponder === self
     }
     private var theme = ""
-    private enum Reshow {
-        case shown, unhidden, resizing(DispatchWorkItem), picking(DispatchWorkItem), resizingAndPicking(DispatchWorkItem, DispatchWorkItem)
-
-        var waits: (resize: DispatchWorkItem?, pick: DispatchWorkItem?) {
-            switch self {
-            case .shown, .unhidden: (nil, nil)
-            case .resizing(let resize): (resize, nil)
-            case .picking(let pick): (nil, pick)
-            case .resizingAndPicking(let resize, let pick): (resize, pick)
-            }
-        }
-    }
+    private enum Reshow { case shown, unhidden, resizing(DispatchWorkItem) }
     private var reshow = Reshow.shown
+    private var presentation: UUID?
+    var interruptedPick: (() -> Void)? {
+        didSet { presentation = nil }
+    }
+    var finished: Bool {
+        guard case .loaded(_, .finished) = document else { return false }
+        return !stopped
+    }
+
+    private static let afterPresentation = NSSelectorFromString("_doAfterNextPresentationUpdate:")
+
+    var canPresentPick: Bool {
+        #if KIDO_VISUAL
+        if visualPresentation != nil { return true }
+        #endif
+        return browser.responds(to: Self.afterPresentation)
+    }
+
+    func presentPick(in host: NSWindow, done: @escaping (Bool) -> Void) {
+        host.contentView?.layoutSubtreeIfNeeded()
+        guard finished, window === host, !browser.isHiddenOrHasHiddenAncestor, !browser.bounds.isEmpty else { return done(false) }
+        let document = generation, serial = serial, size = browser.safeAreaRect.size, token = UUID()
+        presentation = token
+        let completion: @MainActor (Bool) -> Void = { [weak self, weak host] success in
+            guard let self, presentation == token else { return }
+            presentation = nil
+            host?.contentView?.layoutSubtreeIfNeeded()
+            guard success, let host, window === host, finished, generation == document, self.serial == serial,
+                  !browser.isHiddenOrHasHiddenAncestor, !browser.bounds.isEmpty else { return done(false) }
+            if browser.safeAreaRect.size != size { return presentPick(in: host, done: done) }
+            done(true)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { completion(false) }
+        #if KIDO_VISUAL
+        if let visualPresentation { return visualPresentation(completion) }
+        #endif
+        guard browser.responds(to: Self.afterPresentation) else { return completion(false) }
+        let block: @convention(block) () -> Void = { MainActor.assumeIsolated { completion(true) } }
+        _ = browser.perform(Self.afterPresentation, with: block)
+    }
+
+    func refusePick() {
+        failDocument("The page did not show the selected record.")
+    }
+
     #if KIDO_VISUAL
+    var visualPresentation: ((@escaping @MainActor (Bool) -> Void) -> Void)?
     var visualFocus: ((Snapshot.Position) -> Void)?
     var visualAttended: Bool?
     var visualUncovered: ((Bool) -> Void)?
@@ -311,7 +348,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     private func showPause() {
         if pause.shielded { cancelMenu() }
         if !pause.shielded { inspector.release() }
-        (browser as? WebviewBrowser)?.shielded = pause.shielded
+        (browser as? WebviewBrowser)?.paused = pause.shielded
         if shield.isHidden == pause.shielded {
             // AppKit gives a drop to the front view that has the drop's type, so the shield has all of the browser's.
             shield.registerForDraggedTypes(browser.registeredDraggedTypes)
@@ -463,8 +500,6 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         dropRefused()
         ended = serial
         if firstShow?.id == pick.id { firstShow = nil }
-        let waits = reshow.waits
-        if waits.pick != nil { cover(resize: waits.resize, pick: nil, signalled: true) }
         pick.end()
     }
 
@@ -659,22 +694,17 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     override func viewDidHide() {
         super.viewDidHide()
         cancelMenu()
-        cover(resize: nil, pick: nil)
+        interruptedPick?()
+        uncover()
     }
 
-    private func cover(resize: DispatchWorkItem?, pick: DispatchWorkItem?, signalled: Bool = false) {
-        let old = reshow.waits
-        if old.resize !== resize { old.resize?.cancel() }
-        if old.pick !== pick { old.pick?.cancel() }
-        switch (resize, pick) {
-        case (let resize?, let pick?): reshow = .resizingAndPicking(resize, pick)
-        case (let resize?, nil): reshow = .resizing(resize)
-        case (nil, let pick?): reshow = .picking(pick)
-        case (nil, nil): reshow = .shown
-        }
-        browser.alphaValue = resize == nil && pick == nil ? 1 : 0
+    private func uncover(signalled: Bool = false) {
+        defer { reshow = .shown }
+        guard case .resizing(let timeout) = reshow else { return }
+        timeout.cancel()
+        browser.alphaValue = 1
         #if KIDO_VISUAL
-        if resize == nil, pick == nil, old.resize != nil || old.pick != nil { visualUncovered?(signalled) }
+        visualUncovered?(signalled)
         #endif
     }
 
@@ -686,25 +716,25 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         if resized { changed() }
         switch reshow {
         case .shown: break
-        case .unhidden, .resizing, .picking, .resizingAndPicking:
-            if serving, resized { waitForResize(limit: 0.5) }
+        case .unhidden, .resizing:
+            if interruptedPick != nil { uncover() }
+            else if serving, resized { waitForResize(limit: 0.5) }
             else if case .unhidden = reshow { reshow = .shown }
         }
         placeholder.frame = bounds
     }
 
     private func waitForResize(limit: TimeInterval) {
-        let timeout = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            cover(resize: nil, pick: reshow.waits.pick)
-        }
-        cover(resize: timeout, pick: reshow.waits.pick)
+        if case .resizing(let old) = reshow { old.cancel() }
+        let timeout = DispatchWorkItem { [weak self] in self?.uncover() }
+        reshow = .resizing(timeout)
+        browser.alphaValue = 0
         DispatchQueue.main.asyncAfter(deadline: .now() + limit, execute: timeout)
         let script = "const deadline = Date.now() + limit; const matches = () => Math.abs(innerWidth - width) <= 1 && Math.abs(innerHeight - height) <= 1; while (!matches() && Date.now() < deadline) await new Promise(done => setTimeout(done, 16)); if (!matches()) return false; await new Promise(done => { requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 50) }); return true"
         let size = browser.safeAreaRect.size
         browser.callAsyncJavaScript(script, arguments: ["width": size.width, "height": size.height, "limit": limit * 1000], in: nil, in: .page) { [weak self] result in
-            guard let self, reshow.waits.resize === timeout, case .success(let matched) = result, matched as? Bool == true else { return }
-            cover(resize: nil, pick: reshow.waits.pick, signalled: true)
+            guard let self, case .resizing(let current) = reshow, current === timeout, case .success(let matched) = result, matched as? Bool == true else { return }
+            uncover(signalled: true)
         }
     }
 
@@ -808,6 +838,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard !stopped else { return }
         answers.forEach { $0.end(.released) }
         pause.close()
+        interruptedPick?()
         stopped = true
         cancelMenu()
         keepFields()
@@ -824,7 +855,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         loadingDeadline?.cancel()
         loadingDeadline = nil
         placeholder.cancel()
-        cover(resize: nil, pick: nil)
+        uncover()
         NotificationCenter.default.removeObserver(self)
         browser.stopLoading()
         for fetch in tasks.values { fetch.transfer?.cancel() }
@@ -980,21 +1011,11 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         if presented { pane?.pageMoved() }
     }
 
-    func applyRecordPick(_ pick: RecordPick, revealTimeout: TimeInterval) {
+    func applyRecordPick(_ pick: RecordPick) {
         guard !stopped else { return }
         let serial = serial(of: pick)
-        guard case .loaded(_, .finished) = document else { return installScripts() }
-        let (resize, covered) = reshow.waits
-        if selection?.id == pick.record {
-            if covered != nil { cover(resize: resize, pick: nil, signalled: true) }
-        } else if covered != nil || isHiddenOrHasHiddenAncestor || window?.isVisible != true {
-            let timeout = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                cover(resize: reshow.waits.resize, pick: nil)
-            }
-            cover(resize: resize, pick: timeout)
-            DispatchQueue.main.asyncAfter(deadline: .now() + revealTimeout, execute: timeout)
-        }
+        guard finished else { return installScripts() }
+        if interruptedPick != nil { uncover() }
         whenRunning { [weak self] in
             guard let self, serial == self.serial else { return }
             callPick(serial: serial, id: pick.record)
