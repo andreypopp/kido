@@ -2436,6 +2436,27 @@ link to the same pane or a reload) cancels the old document's sockets,
 and a failed navigation keeps the old generation. A bridge message or a
 core event of another generation is dropped.
 
+**Context menus.** A page can replace WebKit's menu for one right-click
+or Control-click. Without a handler, WebKit keeps its menu and the
+app's rule for Inspect Element. The page must cancel the default action
+and ask for the menu during dispatch of the same `contextmenu` event.
+
+The page does not have the native message handler. A document-start
+script in a separate WebKit content world sees the trusted event and
+accepts one request during that event. A page can send a DOM event
+itself, but it cannot supply the trusted event in the other world.
+The app also requires the original mouse event in the same web view,
+window and document. A later press, Escape or loss of the key window
+cancels a pending request. A late request cannot use a later press.
+The app opens the menu at the native click, not at coordinates from
+the page. A right-click need not make the web view first responder.
+
+Each item has a plain title. All items send the same action to a
+private target, never to the responder chain. The app answers with
+the chosen id only after tracking ends. Dismissal, refusal or loss
+of the page cancels the choice. The menu's own window can take key
+while the menu is open.
+
 **Quick Look from a page.** A page asks for a preview through
 `window.ko.preview(url)`, which posts the document's generation and
 the URL to the script message handler `koPreview`. The handler drops

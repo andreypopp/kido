@@ -233,8 +233,12 @@ general network access are not features of this transport.
 A real clicked external link follows the app's terminal-link policy;
 a scripted click cannot open another application. The app supplies
 only the native bridge in `app/App/WebviewPaneView.swift`, not a
-message bus to ko. A page pane adds no authority to a page. A pane
-identity can open a page pane, also as a float, as it can open a
+message bus to ko. A page can replace the menu for a real
+right-click or Control-click with plain items. The choice goes back
+to the page, not to an app command.
+
+A page pane adds no authority to a page. A pane identity can open a
+page pane, also as a float, as it can open a
 terminal float that enters webview mode; such a page can imitate the
 app's look, which is accepted, because the float's title bar names
 the pane. Browser development has different security gates

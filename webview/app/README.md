@@ -621,6 +621,32 @@ an app with its own reload command. It answers:
 - `server`: the server code also changed. Nothing changes; only a
   restart takes the new build.
 
+## Context menus
+
+In Kido.app a page can replace the standard menu for a right-click or
+Control-click. Handle `contextmenu` on the element that needs the menu.
+Check for support before you cancel the default action. This keeps the
+browser's menu outside Kido.app.
+
+```ts
+import { ko } from "ko:app";
+
+paragraph.addEventListener("contextmenu", async event => {
+  if (!ko.contextMenu) return;
+  event.preventDefault();
+  const choice = await ko.contextMenu(event, [
+    { id: "comment", title: "Add Comment…" },
+  ]);
+  if (choice === "comment") addComment(paragraph);
+});
+```
+
+Pass the original mouse event (`event.nativeEvent` in React). Call
+`ko.contextMenu` once, before the first `await` in the handler. Give
+each item a distinct, nonempty id and a short, plain title on one line.
+The promise resolves to the chosen item's id, or `null` if the user
+dismisses the menu or the app refuses the request.
+
 ## The sidebar
 
 Kido.app draws the status records of a pane as rows under the pane's

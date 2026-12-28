@@ -816,6 +816,23 @@ test('byte calls serve a file and ranges, and cancel a closed reader', { timeout
 
 const client = (name: string): Promise<typeof import("./client.ts")> => import(new URL(`./client.ts?${name}`, import.meta.url).href);
 
+test("ko offers a context menu only with the native bridge", async t => {
+  const { ko } = await client("menu");
+  const menu = () => ko.contextMenu;
+  assert.equal(menu(), undefined);
+  Reflect.set(globalThis, "window", {});
+  t.after(() => Reflect.deleteProperty(globalThis, "window"));
+  assert.equal(menu(), undefined);
+  const event = new Event("contextmenu") as MouseEvent;
+  const items = [{ id: "comment", title: "Add Comment…" }] as const;
+  Reflect.set(window, "ko", { contextMenu: async (click: MouseEvent, menu: typeof items) => {
+    assert.equal(click, event);
+    assert.equal(menu, items);
+    return menu[0].id;
+  } });
+  assert.equal(await ko.contextMenu?.(event, items), "comment");
+});
+
 test("ko holds its own selection with no selection of the app", async t => {
   Reflect.set(globalThis, "window", { ko: { pane: "pane_1" } });
   t.after(() => Reflect.deleteProperty(globalThis, "window"));

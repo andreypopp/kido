@@ -288,19 +288,45 @@ import XCTest
         XCTAssertTrue(NSApp.keyWindow === window && window.firstResponder === browser)
     }
 
+    private enum MenuAction { case choose, escape, hide, changeWindow }
+    private var otherWindow: NSWindow?
+    private var menuAction: MenuAction?
+    private weak var menuPage: WebviewPaneView?
+    private weak var trackingMenu: NSMenu?
     private var contextMenuOpened: XCTestExpectation?
+    private var contextMenuClosed: XCTestExpectation?
+
+    @objc private func didCloseMenu(_ note: Notification) {
+        guard let menu = note.object as? NSMenu, menu === trackingMenu else { return }
+        trackingMenu = nil
+        contextMenuClosed?.fulfill()
+        contextMenuClosed = nil
+    }
     private var contextMenuMouseUp: NSEvent?
     private var contextMenuKey = false
     private var contextMenuTookKey = false
 
     @objc private func dismissContextMenu(_ note: Notification) {
         guard let menu = note.object as? NSMenu else { return }
+        trackingMenu = menu
+        if menuAction != nil {
+            XCTAssertEqual(menu.items.map(\.title), ["Add Comment…", "Open"])
+            XCTAssertTrue(menu.items.allSatisfy { $0.keyEquivalent.isEmpty && $0.submenu == nil && $0.target === menu })
+        }
         let escape = Timer(timeInterval: 0.1, target: self, selector: #selector(escapeContextMenu), userInfo: nil, repeats: false)
         RunLoop.main.add(escape, forMode: .eventTracking)
-        contextMenuOpened?.fulfill()
+        if let contextMenuOpened { contextMenuOpened.fulfill() }
+        else { XCTFail("Unexpected menu") }
+        contextMenuOpened = nil
         if let up = contextMenuMouseUp { NSApp.postEvent(up, atStart: false) }
-        let cancel = Timer(timeInterval: 1, target: menu, selector: #selector(NSMenu.cancelTracking), userInfo: nil, repeats: false)
+        let cancel = Timer(timeInterval: 1, target: self, selector: #selector(menuTimeout(_:)), userInfo: menu, repeats: false)
         RunLoop.main.add(cancel, forMode: .eventTracking)
+    }
+
+    @objc private func menuTimeout(_ timer: Timer) {
+        guard let menu = timer.userInfo as? NSMenu, menu === trackingMenu else { return }
+        XCTFail("The context menu did not close")
+        menu.cancelTracking()
     }
 
     @objc private func escapeContextMenu() {
@@ -309,6 +335,21 @@ import XCTest
         if contextMenuKey, let popup = NSApp.windows.first(where: { String(describing: type(of: $0)) == "NSPopupMenuWindow" && $0.isVisible }) {
             popup.makeKey()
             contextMenuTookKey = OwnerWindow.keyWindow === popup
+        }
+        if let menu = trackingMenu {
+            if menuAction == .choose, menu.numberOfItems == 2 {
+                menu.performActionForItem(at: 1)
+                menu.cancelTracking()
+                return
+            }
+            if menuAction == .hide {
+                menuPage?.isHidden = true
+                return
+            }
+            if menuAction == .changeWindow {
+                otherWindow?.makeKeyAndOrderFront(nil)
+                return
+            }
         }
         if let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                         windowNumber: 0, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
@@ -320,7 +361,16 @@ import XCTest
 
     func testWebviewContextMenuThatTakesKeyRestoresPaneFocus() async throws { try await checkWebviewContextMenu(menuKey: true) }
 
-    private func checkWebviewContextMenu(menuKey: Bool) async throws {
+    func testPageMenuChoice() async throws { try await checkWebviewContextMenu(menuKey: false, action: .choose) }
+
+    func testPageMenuControlClickEscape() async throws { try await checkWebviewContextMenu(menuKey: true, action: .escape, control: true) }
+
+    func testPageMenuHide() async throws { try await checkWebviewContextMenu(menuKey: false, action: .hide) }
+
+    func testPageMenuChangeWindow() async throws { try await checkWebviewContextMenu(menuKey: false, action: .changeWindow) }
+
+    private func checkWebviewContextMenu(menuKey: Bool, action: MenuAction? = nil, control: Bool = false) async throws {
+        menuAction = action
         contextMenuKey = menuKey
         contextMenuTookKey = false
         let owner = try webviewOwner(layout: split)
@@ -339,7 +389,7 @@ import XCTest
             document.body.style.margin = '0';
             document.body.innerHTML = '<div draggable="true" style="height:100vh;display:grid;place-items:center"><span>Topic</span></div>';
             const topic = document.querySelector('div');
-            topic.addEventListener('mousedown', ev => { if (ev.button === 2) window.topicRightClick = true; });
+            topic.addEventListener('mousedown', ev => { if (ev.button === 2 || ev.ctrlKey) window.topicRightClick = true; });
             topic.addEventListener('dragstart', ev => {
                 window.topicDragStarted = true;
                 ev.dataTransfer.effectAllowed = 'move';
@@ -347,10 +397,34 @@ import XCTest
             });
             """)
 
+        if action == .changeWindow {
+            otherWindow = NSWindow(contentRect: window.frame, styleMask: .titled, backing: .buffered, defer: false)
+        }
+        defer { otherWindow?.orderOut(nil) }
+        if action != nil {
+            menuPage = page.webviewView
+            let isolated = try await browser.evaluateJavaScript("typeof webkit.messageHandlers.koMenu === 'undefined' && typeof ko.contextMenu === 'function'")
+            XCTAssertEqual(isolated as? Bool, true)
+            _ = try await browser.evaluateJavaScript("""
+                const items = [{id:'comment', title:'Add Comment…'}, {id:'open', title:'Open'}];
+                topic.addEventListener('contextmenu', event => {
+                    event.preventDefault();
+                    window.menuEvent = event;
+                    window.menuChoice = ko.contextMenu(event, items);
+                    window.replayed = ko.contextMenu(event, items);
+                });
+                topic.dispatchEvent(new MouseEvent('contextmenu', {cancelable:true, button:2}));
+                """)
+            let synthetic = try javascript(browser, """
+                const frame = document.body.appendChild(document.createElement('iframe'));
+                return !frame.contentWindow.ko?.contextMenu && await menuChoice === null;
+                """)
+            XCTAssertEqual(synthetic as? Bool, true)
+        }
         func centerOf(_ view: NSView) -> NSPoint { view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil) }
         let topic = centerOf(browser)
-        func event(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        func event(_ type: NSEvent.EventType, at point: NSPoint, flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                             windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
                                             pressure: type == .leftMouseDown || type == .rightMouseDown ? 1 : 0))
         }
@@ -367,19 +441,64 @@ import XCTest
         let closed = expectation(description: "WebKit closes its context menu")
         let center = NotificationCenter.default
         contextMenuOpened = opened
-        contextMenuMouseUp = try event(.rightMouseUp, at: topic)
+        contextMenuMouseUp = try event(control ? .leftMouseUp : .rightMouseUp, at: topic, flags: control ? .control : [])
         center.addObserver(self, selector: #selector(dismissContextMenu(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
-        let end = center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { _ in closed.fulfill() }
+        contextMenuClosed = closed
+        center.addObserver(self, selector: #selector(didCloseMenu(_:)), name: NSMenu.didEndTrackingNotification, object: nil)
         defer {
             center.removeObserver(self, name: NSMenu.didBeginTrackingNotification, object: nil)
-            center.removeObserver(end)
+            center.removeObserver(self, name: NSMenu.didEndTrackingNotification, object: nil)
+            contextMenuClosed = nil
             contextMenuOpened = nil
             contextMenuMouseUp = nil
         }
-        NSApp.postEvent(try event(.rightMouseDown, at: topic), atStart: true)
+        if action == .choose {
+            func refused(_ items: String) async throws {
+                _ = try await browser.evaluateJavaScript("""
+                    window.invalid = new Promise(resolve => topic.addEventListener('contextmenu', event => {
+                        event.stopImmediatePropagation();
+                        event.preventDefault();
+                        resolve(ko.contextMenu(event, \(items)));
+                    }, {capture:true, once:true})); true
+                    """)
+                NSApp.postEvent(try event(.rightMouseUp, at: topic), atStart: true)
+                NSApp.postEvent(try event(.rightMouseDown, at: topic), atStart: true)
+                XCTAssertEqual(try javascript(browser, "return await invalid === null") as? Bool, true, items)
+            }
+            for bad in ["[]", "[items[0],items[0]]", "[{id:'',title:'Title'}]", "[{id:'id',title:'  '}]",
+                        "[{id:'id',title:'line\\nnext'}]", "[{id:'id',title:'é'.repeat(129)}]"] {
+                try await refused(bad)
+            }
+            _ = try await browser.evaluateJavaScript("""
+                const bridge=webkit.messageHandlers.koMenu,post=bridge.postMessage.bind(bridge);
+                let earlier;
+                bridge.postMessage=body=>{
+                    if(!earlier){earlier=body;return Promise.resolve(null)}
+                    post(earlier);
+                    return post(body);
+                };
+                true
+                """, contentWorld: .world(name: "koMenu"))
+            try await refused("[{id:'late',title:'Earlier click'}]")
+        }
+        NSApp.postEvent(try event(control ? .leftMouseDown : .rightMouseDown, at: topic, flags: control ? .control : []), atStart: true)
         await fulfillment(of: [opened, closed], timeout: 5)
         await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
 
+        if let action {
+            let result = try javascript(browser, """
+                return JSON.stringify([await menuChoice, await replayed, await ko.contextMenu(menuEvent, items)]);
+                """)
+            XCTAssertEqual(result as? String, action == .choose ? #"["open",null,null]"# : "[null,null,null]")
+            if action == .hide {
+                XCTAssertTrue(menuPage?.isHidden == true)
+                return
+            }
+            if action == .changeWindow {
+                XCTAssertTrue(otherWindow?.isKeyWindow == true)
+                return
+            }
+        }
         XCTAssertEqual(contextMenuTookKey, menuKey, "the menu's popup window was visible and became the stored key window")
         XCTAssertTrue(OwnerWindow.keyWindow === window, "key window after the WebKit menu closes: \(String(describing: OwnerWindow.keyWindow)) (AppKit: \(String(describing: NSApp.keyWindow)))")
         XCTAssertTrue(OwnerWindow.inputWindow === window)

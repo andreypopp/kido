@@ -23,6 +23,7 @@ type Ko = Selection & {
   pane?: string;
   theme?: Record<string, string>;
   cell?: { width: number; height: number };
+  contextMenu?: (event: MouseEvent, items: readonly { id: string; title: string }[]) => Promise<string | null>;
   preview?: (url: string) => void;
   focus?: (pane: string) => void;
 };
@@ -57,7 +58,8 @@ function localSelection(): Selection {
 let selection: Selection | undefined;
 const resolve = () => selection ??= typeof window !== "undefined" && typeof window.ko?.select === "function" ? window.ko : localSelection();
 
-export const ko: Selection = {
+export const ko: Selection & Pick<Ko, "contextMenu"> = {
+  get contextMenu() { return typeof window === "undefined" ? undefined : window.ko?.contextMenu; },
   get selected() { return resolve().selected; },
   select: target => resolve().select(target),
   onSelect: listener => resolve().onSelect(listener),

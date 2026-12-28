@@ -767,6 +767,14 @@ img.src = url(image, id);
   text, which the dispatcher writes as it is. koa's feed encodes a
   record once for all subscribers and counts its bytes.
 
+### Context menus
+
+The page export `ko` exposes the native context menu only when the
+view supplies it. There is no browser substitute. The call stays in
+the view: no RPC or ko request carries the menu or its
+answer. See [the app guide](../webview/app/README.md#context-menus)
+and [the native bridge](design-app.md#webview-panes).
+
 ### The selection of a page
 
 `ko` of `client.ts` is the page's side of the sidebar's record rows

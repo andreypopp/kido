@@ -4,7 +4,7 @@ import WebKit
 import KoModel
 import SidebarFeed
 
-@MainActor private final class WebviewBridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler {
+@MainActor private final class WebviewBridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
     weak var owner: WebviewPaneView?
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         if let owner { owner.webView(webView, start: task) }
@@ -14,6 +14,14 @@ import SidebarFeed
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         owner?.userContentController(controller, didReceive: message)
     }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        replyHandler(owner?.contextMenu(message), nil)
+    }
+}
+
+private final class PageMenu: NSMenu {
+    private(set) var choice: String?
+    @objc func choose(_ item: NSMenuItem) { choice = item.representedObject as? String }
 }
 
 private final class WebviewBrowser: WKWebView {
@@ -44,8 +52,20 @@ private final class WebviewBrowser: WKWebView {
     }
     override func flagsChanged(with event: NSEvent) { if !shielded { super.flagsChanged(with: event) } }
 
+    override func rightMouseDown(with event: NSEvent) {
+        (nextResponder as? WebviewPaneView)?.press(event)
+        super.rightMouseDown(with: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        (nextResponder as? WebviewPaneView)?.press(event)
+        super.mouseDown(with: event)
+    }
+
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
+        guard !(menu is PageMenu) else { return }
+        (nextResponder as? WebviewPaneView)?.cancelMenu()
         guard let page = nextResponder as? WebviewPaneView, page.inspected || page.pane?.runtime.values.webview.inspector != true else { return }
         menu.items.removeAll { $0.identifier?.rawValue == "WKMenuItemIdentifierInspectElement" }
     }
@@ -134,6 +154,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     private var loadingDeadline: DispatchWorkItem?
     private var document = Document.waiting(.blank) {
         didSet {
+            cancelMenu()
             if document.loading != oldValue.loading { updateLoadingDeadline() }
             renderDocument()
             answers.forEach { $0.documentChanged() }
@@ -288,6 +309,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func showPause() {
+        if pause.shielded { cancelMenu() }
         if !pause.shielded { inspector.release() }
         (browser as? WebviewBrowser)?.shielded = pause.shielded
         if shield.isHidden == pause.shielded {
@@ -343,6 +365,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
             case .loading, .loaded: break
             }
         }
+        if !shown { cancelMenu() }
         presented = shown
         if let selection {
             if presented { pane?.recordSelected(selection.id) }
@@ -547,6 +570,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         config.userContentController.add(bridge, contentWorld: .page, name: "koFocus")
         config.userContentController.add(bridge, contentWorld: .page, name: "koSelect")
         config.userContentController.add(bridge, contentWorld: .page, name: "koComposer")
+        config.userContentController.addScriptMessageHandler(bridge, contentWorld: Self.menuWorld, name: "koMenu")
         browser = WebviewBrowser(frame: .zero, configuration: config)
         inspector = PageInspector(browser)
         super.init(frame: .zero)
@@ -574,6 +598,9 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         updateLoadingDeadline()
         updateTheme()
         NotificationCenter.default.addObserver(self, selector: #selector(updateTheme), name: NSColor.systemColorsDidChangeNotification, object: nil)
+        for name in [NSWindow.didResignKeyNotification, NSWindow.didBecomeKeyNotification, NSApplication.didResignActiveNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(menuFocusChanged(_:)), name: name, object: nil)
+        }
         if let rules = Self.rules {
             config.userContentController.add(rules)
             ready = true
@@ -624,8 +651,14 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         needsLayout = true
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow !== window { cancelMenu() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func viewDidHide() {
         super.viewDidHide()
+        cancelMenu()
         cover(resize: nil, pick: nil)
     }
 
@@ -776,6 +809,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         answers.forEach { $0.end(.released) }
         pause.close()
         stopped = true
+        cancelMenu()
         keepFields()
         dropRefused()
         firstShow = nil
@@ -791,7 +825,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         loadingDeadline = nil
         placeholder.cancel()
         cover(resize: nil, pick: nil)
-        NotificationCenter.default.removeObserver(self, name: NSColor.systemColorsDidChangeNotification, object: nil)
+        NotificationCenter.default.removeObserver(self)
         browser.stopLoading()
         for fetch in tasks.values { fetch.transfer?.cancel() }
         tasks = [:]
@@ -803,6 +837,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koFocus", contentWorld: .page)
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koSelect", contentWorld: .page)
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "koComposer", contentWorld: .page)
+        browser.configuration.userContentController.removeScriptMessageHandler(forName: "koMenu", contentWorld: Self.menuWorld)
         browser.navigationDelegate = nil
         browser.uiDelegate = nil
         browser.removeFromSuperview()
@@ -1107,11 +1142,16 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         controller.addUserScript(WKUserScript(source: "window.__koNativeWebSocket=window.WebSocket", injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         if let visualFeedScript { controller.addUserScript(WKUserScript(source: visualFeedScript, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)) }
         #endif
-        controller.addUserScript(WKUserScript(source: Self.socketScript.replacingOccurrences(of: "__KO_DOCUMENT__", with: pendingDocument?.generation ?? generation), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        func current(_ source: String) -> String {
+            source.replacingOccurrences(of: "__KO_DOCUMENT__", with: pendingDocument?.generation ?? generation)
+        }
+        controller.addUserScript(WKUserScript(source: current(Self.socketScript), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
         controller.addUserScript(WKUserScript(source: themeScript(), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        controller.addUserScript(WKUserScript(source: current(Self.menuScript), injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Self.menuWorld))
+        controller.addUserScript(WKUserScript(source: Self.pageMenuScript, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         let start = seed().map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) } ?? "null"
         // The seed goes in last, because an id can read as another placeholder.
-        let script = Self.selectionScript.replacingOccurrences(of: "__KO_DOCUMENT__", with: pendingDocument?.generation ?? generation)
+        let script = current(Self.selectionScript)
             .replacingOccurrences(of: "__KO_SERIAL__", with: String(serial)).replacingOccurrences(of: "__KO_SEED__", with: start)
         controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
     }
@@ -1223,9 +1263,14 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    private func currentBody(_ message: WKScriptMessage) -> [String: Any]? {
+        guard !stopped, message.webView === browser, message.frameInfo.isMainFrame, allowed(message.frameInfo.request.url),
+              let data = message.body as? [String: Any], data["document"] as? String == generation else { return nil }
+        return data
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard !stopped, message.frameInfo.isMainFrame, allowed(message.frameInfo.request.url),
-              let data = message.body as? [String: Any], data["document"] as? String == generation else { return }
+        guard let data = currentBody(message) else { return }
         if message.name == "koPreview" { preview(data); return }
         if message.name == "koFocus" { focusPane(data); return }
         if message.name == "koSelect" {
@@ -1294,6 +1339,120 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
             dispatch(id, generation: generation, ["type": "buffer", "amount": socket.bufferedAmount, "sent": 0])
         }
     }
+
+    private static let menuWorld = WKContentWorld.world(name: "koMenu")
+    private enum MenuState { case pressed(NSEvent, token: String, monitor: Any), tracking(PageMenu) }
+    private var menuState: MenuState?
+    private static weak var tracking: PageMenu?
+
+    private func acceptsMenu(_ event: NSEvent) -> Bool {
+        guard case .loaded(_, .finished) = document, let window, window === event.window, window.isKeyWindow, window.isVisible else { return false }
+        return Self.tracking == nil && NSApp.isActive && !stopped && serving && presented && !pause.shielded &&
+            browser.window === window && !browser.isHiddenOrHasHiddenAncestor && browser.alphaValue > 0 && !browser.visibleRect.isEmpty
+    }
+
+    fileprivate func press(_ event: NSEvent) {
+        cancelMenu()
+        guard event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
+              acceptsMenu(event) else { return }
+        guard let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown], handler: { [weak self] next in
+            if next.type != .keyDown || next.keyCode == 53 { self?.cancelMenu() }
+            return next
+        }) else { return }
+        let token = UUID().uuidString
+        menuState = .pressed(event, token: token, monitor: monitor)
+        browser.evaluateJavaScript("window.menuPress='\(token)'", in: nil, in: Self.menuWorld)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            if case .pressed(_, let active, _) = self?.menuState, active == token { self?.cancelMenu() }
+        }
+    }
+
+    @objc private func menuFocusChanged(_ note: Notification) {
+        guard menuState != nil else { return }
+        if let other = note.object as? NSWindow {
+            if note.name == NSWindow.didResignKeyNotification {
+                guard case .pressed = menuState, other === window else { return }
+            } else if other === window || String(describing: type(of: other)) == "NSPopupMenuWindow" { return }
+        }
+        cancelMenu()
+    }
+
+    fileprivate func cancelMenu() {
+        let state = menuState
+        menuState = nil
+        switch state {
+        case .pressed(_, _, let monitor): NSEvent.removeMonitor(monitor)
+        case .tracking(let menu): menu.cancelTracking()
+        case nil: break
+        }
+    }
+
+    fileprivate func contextMenu(_ message: WKScriptMessage) -> String? {
+        guard case .pressed(let event, let token, _) = menuState,
+              let data = currentBody(message), data["press"] as? String == token else { return nil }
+        cancelMenu()
+        guard acceptsMenu(event), let items = data["items"] as? [[String: String]], (1...32).contains(items.count) else { return nil }
+        let menu = PageMenu()
+        menu.autoenablesItems = false
+        var ids = Set<String>()
+        for item in items {
+            guard let id = item["id"], (1...128).contains(id.utf8.count), ids.insert(id).inserted,
+                  let title = item["title"], title.utf8.count <= 256, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  title.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return nil }
+            let entry = menu.addItem(withTitle: title, action: #selector(PageMenu.choose(_:)), keyEquivalent: "")
+            entry.target = menu
+            entry.representedObject = id
+        }
+        menuState = .tracking(menu)
+        Self.tracking = menu
+        NSMenu.popUpContextMenu(menu, with: event, for: browser)
+        Self.tracking = nil
+        guard case .tracking = menuState else { return nil }
+        menuState = nil
+        return menu.choice
+    }
+
+    private static let menuScript = #"""
+    (()=>{
+      const bridge=window.webkit.messageHandlers.koMenu;
+      let pending;
+      addEventListener('contextmenu',event=>{
+        if(event.isTrusted&&(event.button===2||event.button===0&&event.ctrlKey)){
+          pending={click:new WeakRef(event),press:window.menuPress};
+          window.menuPress=null;
+        }
+      },true);
+      addEventListener('ko-menu',async request=>{
+        const click=pending?.click.deref();
+        if(!click?.isTrusted||!click.eventPhase||!click.defaultPrevented||typeof request.detail!=='string'||request.detail.length>65536)return;
+        const {press}=pending;
+        pending=null;
+        const {serial,items}=JSON.parse(request.detail);
+        request.preventDefault();
+        let choice=null;
+        try{choice=await bridge.postMessage({document:'__KO_DOCUMENT__',press,items})??null}catch{}
+        dispatchEvent(new CustomEvent('ko-menu-'+serial,{detail:choice}));
+      },true);
+    })();
+    """#
+
+    private static let pageMenuScript = #"""
+    (()=>{
+      let click,serial=0;
+      addEventListener('contextmenu',event=>{if(event.isTrusted)click=new WeakRef(event)},true);
+      Object.defineProperty(window.ko??={},'contextMenu',{value(event,items){
+        if(!event?.isTrusted||event!==click?.deref()||!event.eventPhase||!event.defaultPrevented)return Promise.resolve(null);
+        click=null;
+        const name='ko-menu-'+(++serial);
+        return new Promise(resolve=>{
+          const reply=event=>resolve(event.detail);
+          const request=new CustomEvent('ko-menu',{cancelable:true,detail:JSON.stringify({serial,items})});
+          addEventListener(name,reply,{once:true,capture:true});
+          if(dispatchEvent(request)){removeEventListener(name,reply,true);resolve(null)}
+        });
+      }});
+    })();
+    """#
 
     // The limits are those of ko_wire/src/ids.rs, as `ShownRecord(json:)` has them.
     private static let selectionScript = #"""
