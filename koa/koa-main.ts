@@ -18,7 +18,7 @@ import { send } from "./koa-feed.ts";
 
 import { bind, refuse, type Access, type Api, type PickerRpc, type PickerScope, type Program, type Rpc, type Scope } from "./koa-program.ts";
 import { packageCommands } from "./koa-packages.ts";
-import { onInit, onVoice, UsageError, type StopReason, type Voice } from "../webview/app/app.ts";
+import { onInit, onVoice, UsageError, type ArgSpec, type StopReason, type Voice } from "../webview/app/app.ts";
 import { decodeSeenTimes } from './koa-seen.ts';
 import { cleanLine, replaceControlCharacters, utf8Prefix } from "./line.ts";
 import { errorText, isRecord } from "./text.ts";
@@ -33,7 +33,7 @@ import type { Step } from './koa-records.ts';
 import { koaDirs, loadSdk, programName } from "./koa-sdk.ts";
 import { checkFile, listSessions, lockFile, openStore, storedPlace, type StoredPlace } from "./koa-store.ts";
 import { forkSession } from "./koa-fork.ts";
-import { importSession, sourceSession } from "./koa-import.ts";
+import { importNotice, importSession, selectImport, sourceSession } from "./koa-import.ts";
 import { loggedIn, openSession } from "./koa-session.ts";
 import { createHostEnv, openEnv, runtimePrompt, shellRun } from "./koa-env.ts";
 import { attachRun, runDir, startRun } from "./koa-job-run.ts";
@@ -122,12 +122,27 @@ onVoice({
   request: (location, text, signal) => program(signal).voice.request(location, text, signal),
 });
 
-export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD", "KOA_TREE"], commands: packageCommands, options: {
+export const commands = {
+  ...packageCommands,
+  import: { usage: 'import FILE', help: 'Import a pi session without opening it. Print the absolute SQLite path.', async run(args, { cwd, write }) {
+    const [file] = args;
+    if (args.length !== 1 || !file || file.startsWith('-')) throw new UsageError('Usage: import FILE');
+    const sdk = await loadSdk(), { dirs } = sdk, settings = sdk.settings({ dirs, cwd, trusted: false });
+    for (const { scope, error } of settings.drainErrors()) process.stderr.write(`settings (${scope}): ${errorText(error)}\n`);
+    const imported = await selectImport(file, { dirs, cwd, sessionDirectory: settings.getSessionDir() }, { listSessions, importSession }, 'only');
+    const notice = importNotice(imported, 'only');
+    if (notice) process.stderr.write(`${notice}\n`);
+    write(`${imported.file}\n`);
+    return 0;
+  } },
+} satisfies NonNullable<ArgSpec['commands']>;
+
+export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD", "KOA_TREE"], commands, options: {
   resume: { type: "flag", short: "r", help: "Select a session" },
   continue: { type: "flag", short: "c", help: "Continue the latest session" },
   session: { type: "value", value: "FILE", help: "Open a session file" },
   fork: { type: "value", value: "FILE", help: "Start from a copy of a session file" },
-  import: { type: "value", value: "FILE", help: "Start from a copy of a pi session" },
+  import: { type: "value", value: "FILE", help: "Import and open a pi session" },
   name: { type: "value", short: "n", value: "NAME", help: "Name the agent" },
   metrics: { type: "value", value: "PATH", help: "Write rendering metrics" },
   "session-id": { type: "value", value: "ID", help: "Use this id for a new session" },

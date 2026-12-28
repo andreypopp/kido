@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import { open, stat } from 'node:fs/promises';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
@@ -7,10 +9,10 @@ import type { CompactionEntry, CustomEntry, CustomMessageEntry, SessionEntry, Se
 import { createRegistry, Harness, recordUsage, type ContextEdit, type EntryDraft, type EntryId, type ModelRef, type Tx } from '@earendil-works/pi-durable';
 import { BRANCH_WRAPPER, COMPACTION_WRAPPER, customDraft, CUSTOM, SESSION, USER } from './extension/entries.ts';
 import { agentDetails } from './koa-delivery.ts';
-import type { ImportSession } from './koa-contract.ts';
+import type { ImportSession, ListSessions } from './koa-contract.ts';
 import { isThinkingLevel, type ThinkingLevel } from './koa-records.ts';
 import { SEEN } from './koa-seen.ts';
-import { bashDraft, buildSession, openStore } from './koa-store.ts';
+import { allSessions, bashDraft, buildSession, openStore, rootSessionFile, type SessionDirectories } from './koa-store.ts';
 import { POST_ANNOTATIONS, AGENT, JOB, MESSAGE, TOPIC } from './koa-topics.ts';
 import { bashOwners, detailsTopic, messageKey, messageLine, messageTopicEntry, noPiTopics, stepPiTopics, type MessageKey } from './koa-import-topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
@@ -111,7 +113,7 @@ async function survey(source: string, size: number, branch?: ReadonlySet<string>
   return {
     topics, header, linear: branch !== undefined || chain.size === parents.size, chain, claim: topics.claim, started, edited, missingParent: !!next && !parents.has(next),
     unsent: new Set([...calls].filter(call => !results.get(call))), unanswered: new Set([...calls].filter(call => !results.has(call))),
-    agents: [...agents].map(([session, name]) => ({ name, session })), agent: { model, thinkingLevel, cwd: header.cwd },
+    agents: [...agents].map(([session, name]) => ({ name, session })), agent: { model, thinkingLevel },
     bash: bashOwners(topics),
   };
 }
@@ -144,24 +146,56 @@ type Place = { imported: boolean; before?: EntryId; after?: EntryId };
 type MovedKey = Exclude<MessageKey, { type: 'post' }>;
 
 export async function sourceSession(source: string): Promise<string | undefined> {
-  const { size } = await stat(source);
-  for await (const lines of read(source, size)) for (const line of lines) return line.type === 'session' ? line.id : undefined;
+  const info = await stat(source);
+  if (!info.isFile()) throw Error(`${source} is not a regular file`);
+  for await (const lines of read(source, info.size)) for (const line of lines) {
+    if (line.type !== 'session') return;
+    if (line.version !== 3) throw Error(`${source} is not a pi session of version 3`);
+    return line.id;
+  }
 }
 
-export const importSession: ImportSession = async ({ source, target, id }) => {
+type Selection = { type: 'existing'; file: string; at: number; newer: boolean } | { type: 'new'; file: string; left: string[] };
+
+type ImportMode = 'open' | 'only';
+
+export async function selectImport(file: string, place: SessionDirectories, kit: { listSessions: ListSessions; importSession: ImportSession }, mode: ImportMode): Promise<Selection> {
+  const source = resolve(place.cwd, file), session = await sourceSession(source);
+  const copy = (await kit.listSessions(allSessions(place), AbortSignal.timeout(15000))).find(({ imported }) => imported && imported.session === session);
+  if (copy?.imported) {
+    const { at } = copy.imported;
+    return { type: 'existing', file: copy.file, at, newer: (await stat(source)).mtimeMs > at };
+  }
+  const id = randomUUID(), target = rootSessionFile(place, id), { left } = await kit.importSession({ source, target, id, cwd: mode === 'only' ? place.cwd : undefined });
+  return { type: 'new', file: target, left };
+}
+
+const notImported = (part: string): string => {
+  const at = part.lastIndexOf(': '), kind = part.slice(0, at), count = Number(part.slice(at + 2)), one = count === 1;
+  return kind === 'missing parent' ? 'the history before a gap in the file'
+    : kind === 'broken line' ? `${count} ${one ? 'line that is' : 'lines that are'} not valid JSON` : `${count} ${one ? 'entry' : 'entries'} of the type ${kind}`;
+};
+
+export function importNotice(selection: Selection, mode: ImportMode): string | undefined {
+  if (selection.type === 'new') return selection.left.length ? `Some parts of the file were not imported: ${selection.left.map(notImported).join(', ')}.` : undefined;
+  const { at, file, newer } = selection;
+  return `This session was imported on ${new Date(at).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' })}. ${mode === 'open' ? 'Opened that copy' : 'Using that copy'}: ${file}${newer ? '\nThe old file has changed since then; its newer messages are not in the copy. To import it again, delete the copy first.' : ''}`;
+}
+
+export const importSession: ImportSession = async ({ source, target, id, cwd }) => {
   // A later start compares this with the time of the source, to find what the old koa wrote after it.
   const at = Date.now(), { size } = await stat(source);
   let plan = await survey(source, size);
   if (!plan.linear) plan = await survey(source, size, plan.chain);
-  const { header, chain, claim } = plan;
+  const { header, chain, claim } = plan, agent = { ...plan.agent, cwd: cwd ?? header.cwd };
   const context = BACKGROUND_CONTEXT, left = new Map<string, number>(plan.missingParent ? [[MISSING_PARENT, 1]] : []);
   let entries = 0;
   await buildSession(target, async part => {
-    const store = await openStore(part, { id, cwd: header.cwd });
+    const store = await openStore(part, { id, cwd: agent.cwd });
     if ('type' in store) throw Error(`The session file ${part} is in use`);
     try {
       const harness = await Harness.open(store.storage, { models: createModels(), registry: createRegistry() }, context);
-      const conversation = await harness.root(context, { agent: plan.agent });
+      const conversation = await harness.root(context, { agent });
       const places = new Map<string, Place>(), waiting: Place[] = [];
       const counts = new Map<string, number>(), messages = new Map<string, EntryId>(), moves = new Map<string, { topic: TopicId; at: number }[]>();
       const originals = new Map<string, readonly Message[]>();
@@ -272,7 +306,7 @@ export const importSession: ImportSession = async ({ source, target, id }) => {
           if (line.type === 'session') continue;
           if (line.type === BROKEN_LINE) { skip(BROKEN_LINE); continue; }
           if (chain.has(line.id)) await step(tx, line);
-          const spend = spent(line), { model } = plan.agent;
+          const spend = spent(line), { model } = agent;
           if (spend?.usage) await recordUsage(tx, conversation.id, spend.bucket, spend.key ?? (model ? `${model.provider}/${model.modelId}` : 'pi/summary'), spend.usage);
         }
       }, context);

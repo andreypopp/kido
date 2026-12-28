@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { rm, stat } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir, hostname } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -15,10 +15,10 @@ import { koaDirs, koaSettings, programName, type Sdk } from './koa-sdk.ts';
 import { agentExtension, gitCommonDir, quitChildren, writeEdge, type AgentPart } from './koa-agent.ts';
 import { createJobs, endSessionRuns, QUIT_KILL_MS, quitJobs, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
 import { openInbox, type Inbox } from './koa-inbox.ts';
-import { sourceSession } from './koa-import.ts';
+import { importNotice, selectImport } from './koa-import.ts';
 import { messageDraft } from './extension/entries.ts';
 import { withParent, type Guards } from './koa-native.ts';
-import { conversationOf, sessionFile } from './koa-store.ts';
+import { allSessions, conversationOf, rootSessionFile, sessionFile, type SessionDirectories } from './koa-store.ts';
 import { activeTools } from './koa-tools.ts';
 import { placeOf, placeText, readPlace, samePlace, writePlace, type Place } from './koa-place.ts';
 import { setWorkTopics, type Small } from './koa-topics.ts';
@@ -160,21 +160,12 @@ export type TreeOptions = {
   closeRoot(): 'ack' | 'refuse';
 };
 
-type SessionDirectories = { dirs: Dirs; cwd: string; sessionDirectory: string | undefined };
-const allSessions = ({ dirs, sessionDirectory }: Omit<SessionDirectories, 'cwd'>): string => sessionDirectory ?? join(dirs.state, 'sessions');
-
 export async function sessionRows(kit: Pick<Kit, 'listSessions'>, dirs: SessionDirectories, scope: SessionScope, signal: AbortSignal): Promise<SessionRow[]> {
   const rows = await kit.listSessions(allSessions(dirs), signal);
   return rows.filter(row => !row.empty && (scope === 'all' || resolve(row.cwd) === resolve(dirs.cwd))).sort((a, b) => b.at - a.at)
     .map(row => ({ path: row.file, id: row.id, cwd: row.cwd, ...(row.name ? { name: row.name } : {}), firstMessage: (row.first.split(/\r?\n/, 1)[0] ?? '').slice(0, 200) || '(no messages)', modified: row.at, messageCount: row.messages }));
 }
 
-// `left` of importSession(): "kind: count".
-const notImported = (part: string): string => {
-  const at = part.lastIndexOf(': '), kind = part.slice(0, at), count = Number(part.slice(at + 2)), one = count === 1;
-  return kind === 'missing parent' ? 'the history before a gap in the file'
-    : kind === 'broken line' ? `${count} ${one ? 'line that is' : 'lines that are'} not valid JSON` : `${count} ${one ? 'entry' : 'entries'} of the type ${kind}`;
-};
 
 type Routing = { type: 'host' } | { type: 'runtime'; env: { readonly name: string; readonly cwd: string } } | { type: 'refused'; message: string };
 type Member = Omit<{ -readonly [Key in keyof Agent]: Agent[Key] }, 'parent' | 'children' | 'extension' | 'commands'> & Pick<Agent, 'extension' | 'commands'> & {
@@ -743,7 +734,7 @@ export function createTree(options: TreeOptions): Tree {
   records = createPublisher({ env: facts.env, cwd: facts.cwd, active: !!facts.pane && facts.insideKo, pane: facts.pane ?? '', changed: () => setWorkTopics(root.view.topics, workTopics(root)), derive: (budget, bytes) => deriveRecords(ended ? undefined : root, budget, bytes) });
   records.changed(true);
 
-  const newFile = (id: string, cwd = facts.cwd): string => sessionDirectory ? join(sessionDirectory, `${id}.sqlite`) : sessionFile(dirs.state, 'root', cwd, id);
+  const newFile = (id: string, cwd = facts.cwd): string => rootSessionFile({ dirs, cwd, sessionDirectory }, id);
   const newStore = (id: string = randomUUID(), cwd = facts.cwd): Promise<Store> => openStore(newFile(id, cwd), { id, cwd });
   const saved = () => kit.listSessions(allSessions({ dirs, sessionDirectory }), AbortSignal.timeout(15000));
   const locate = async (wanted: string): Promise<string> => {
@@ -769,16 +760,12 @@ export function createTree(options: TreeOptions): Tree {
         return openStore(target);
       }
       case 'import': {
-        const source = resolve(facts.cwd, selection.file), session = await sourceSession(source);
-        const copy = (await saved()).find(({ imported }) => imported && imported.session === session);
-        if (copy?.imported) {
-          const store = await openStore(copy.file), { at } = copy.imported, newer = (await stat(source)).mtimeMs > at;
-          note(`This session was imported on ${new Date(at).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' })}. Opened that copy: ${copy.file}${newer ? '\nThe old file has changed since then; its newer messages are not in the copy. To import it again, delete the copy first.' : ''}`);
-          return store;
-        }
-        const id = randomUUID(), target = newFile(id), { left } = await kit.importSession({ source, target, id });
-        if (left.length) note(`Some parts of the file were not imported: ${left.map(notImported).join(', ')}.`);
-        return openStore(target);
+        const imported = await selectImport(selection.file, { dirs, cwd: facts.cwd, sessionDirectory }, kit, 'open');
+        const notice = importNotice(imported, 'open');
+        if (imported.type === 'new' && notice) note(notice);
+        const store = await openStore(imported.file);
+        if (imported.type === 'existing' && notice) note(notice);
+        return store;
       }
     }
   };

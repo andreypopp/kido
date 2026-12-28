@@ -56,7 +56,7 @@ export type Store = {
 export type OpenStore = (file: string, create?: SessionFacts) => Promise<Store | { type: 'busy' }>;   // takes the lock; Harness.close() releases it
 export type ListSessions = (dir: string, signal: AbortSignal) => Promise<SessionRow[]>;
 export type ForkSession = (plan: { source: string; target: string; facts: SessionFacts }) => Promise<void>;
-export type ImportSession = (plan: { source: string; target: string; id: string }) => Promise<{ entries: number; left: string[] }>;
+export type ImportSession = (plan: { source: string; target: string; id: string; cwd?: string }) => Promise<{ entries: number; left: string[] }>;
 
 // Runtimes: koa/koa-env.ts
 export type OpenEnv = (plan: { ko: string; runtime: string; cwd: string; env: NodeJS.ProcessEnv }) => Promise<{ env: ExecutionEnv; extensions: Extension[] }>;   // extensions: grep, find, ls

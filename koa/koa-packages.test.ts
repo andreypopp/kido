@@ -140,7 +140,7 @@ test('the built program runs the commands in the terminal, in and outside a pane
   await mkdir(pack, { recursive: true });
   await writeFile(join(bin, 'ko'), `#!/bin/sh\necho "$*" >> '${join(home, 'asked')}'\n`, { mode: 0o755 });
   const program = (args: string[], more: NodeJS.ProcessEnv = {}) => run(launcher, args, { cwd, timeout: 15000, env: { HOME: home, PATH: process.env.PATH, PI_CODING_AGENT_DIR: join(home, 'pi'), ...more } });
-  assert.match((await program(['--help'])).stdout, /\n {2}install SOURCE {2}.*\n {2}remove SOURCE {2}.*\n {2}update \[SOURCE\] {2}.*\n {2}list {2}.*\n$/);
+  assert.match((await program(['--help'])).stdout, /\n {2}install SOURCE {2}.*\n {2}remove SOURCE {2}.*\n {2}update \[SOURCE\] {2}.*\n {2}list {2}.*\n {2}import FILE {2}.*\n$/);
   assert.equal((await program(['install', './pack'])).stdout, `Installing ./pack...\nInstalled ./pack. ${RELOAD}`);
   assert.deepEqual(await saved(), { packages: [pack] });
   assert.equal((await program(['list'], { KO_PANE: 'pane_1', KO_SOCKET: '/none', PATH: `${bin}:${process.env.PATH}` })).stdout, `${pack}\n  ${pack}\n`);

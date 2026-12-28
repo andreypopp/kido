@@ -12,7 +12,7 @@ import { defineDoc, type Conversation, type ConversationId, type EntryDraft, typ
 import { CURRENT_SQLITE_SCHEMA_VERSION, SqliteStorage } from '@earendil-works/pi-durable/storage/sqlite';
 import { openNodeSqliteDatabase } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { BASH, CUSTOM, object, sessionEntry, USER, type BashExecution } from './extension/entries.ts';
-import type { Input, ListSessions, OpenStore, Problem, Session, SessionRow } from './koa-contract.ts';
+import type { Dirs, Input, ListSessions, OpenStore, Problem, Session, SessionRow } from './koa-contract.ts';
 import { diskError, hasSession, indexDatabase, readSession } from './koa-index.ts';
 import { programName, shellCommand } from './koa-sdk.ts';
 import { errorText, isRecord } from './text.ts';
@@ -64,6 +64,10 @@ export function sessionFile(state: string, role: 'root' | 'subagent', cwd: strin
   if (!SESSION_ID.test(id)) throw Error(`The session id ${JSON.stringify(id)} is not a file name`);
   return join(resolve(state), role === 'root' ? 'sessions' : 'agents', `--${resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`, `${id}.sqlite`);
 }
+
+export type SessionDirectories = { dirs: Dirs; cwd: string; sessionDirectory: string | undefined };
+export const allSessions = ({ dirs, sessionDirectory }: Omit<SessionDirectories, 'cwd'>): string => sessionDirectory ? resolve(sessionDirectory) : resolve(dirs.state, 'sessions');
+export const rootSessionFile = (place: SessionDirectories, id: string): string => place.sessionDirectory ? join(allSessions(place), `${id}.sqlite`) : sessionFile(place.dirs.state, 'root', place.cwd, id);
 
 // Durable's own read-only mode can migrate a file below another host.
 export function openRead(file: string): DatabaseSync {

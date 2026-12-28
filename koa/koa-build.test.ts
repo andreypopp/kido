@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 import { appPlugin } from '../webview/app/build.ts';
 import { share } from './koa-build-fixture.ts';
-import { packageCommands } from './koa-packages.ts';
+import { commands } from './koa-main.ts';
 import { programName } from './koa-sdk.ts';
 import { lockFile } from './koa-store.ts';
 import pkg from './package.json' with { type: 'json' };
@@ -36,7 +36,7 @@ test('the installed launcher attaches with the host variables', async () => {
 });
 test('the launcher runs the commands of koa in the terminal', async () => {
   const launcher = await readFile(join(out, 'bin', programName), 'utf8');
-  assert.ok(launcher.includes(`\n  ${Object.keys(packageCommands).join('|')}) own "$@" ;;\n`));
+  assert.ok(launcher.includes(`\n  ${Object.keys(commands).join('|')}) own "$@" ;;\n`));
 });
 test('an install keeps the files of a running host and removes unused builds later', async t => {
   const dir = await realpath(await mkdtemp('/tmp/koa-install-'));

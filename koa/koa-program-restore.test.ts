@@ -1,15 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { postTool, realFixture, savedEntries, writeSession } from './koa-program-fixture.ts';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, utimes, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { isRecord } from './text.ts';
 import { visibleRows, waitNotice } from './testdata/row-assertions.ts';
 import { A, finished, send, state } from './testdata/topic-program.ts';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { programName } from './koa-sdk.ts';
+import { share } from './koa-build-fixture.ts';
+import { xdgEnv } from './koa-fake-provider.ts';
+import { sessionFile, storedPlace } from './koa-store.ts';
 import { gatedCommand, ofType, pollUntil, selfPane } from './koa-agent-fixture.ts';
 import type { Reply } from './koa-fake-provider.ts';
 
@@ -243,6 +246,74 @@ for (const start of ['the address of the page', '--session FILE']) test(`a sessi
   const { life } = await app.until(ofType('state', record => record.life.type === 'failed'));
   assert.equal(life.type === 'failed' && life.message, `${old} is a session of an older koa or of pi. To bring it over: koa --import ${old}`);
   assert.deepEqual([await readFile(old, 'utf8'), await readdir(join(old, '..'))], [text, ['old.jsonl']]);
+});
+
+test('koa import runs without a page and prints the path of a copy that koa can open', async t => {
+  const app = await realFixture(t, { replies: [], settings: { sessionDir: undefined }, setup: async ({ dir, cwd }) => {
+    const env = xdgEnv(dir), state = join(env.XDG_STATE_HOME, 'koa');
+    const sessions = dirname(sessionFile(state, 'root', cwd, 'test'));
+    const launcher = join(share, '../../bin', programName), hook = join(dir, 'headless.mjs');
+    await writeFile(hook, `import childProcess from 'node:child_process';
+import { Server, Socket } from 'node:net';
+import { syncBuiltinESMExports } from 'node:module';
+const refuse = () => { process.stderr.write('Unexpected process or network use\\n'); process.exit(99); };
+Server.prototype.listen = Socket.prototype.connect = childProcess.spawn = childProcess.spawnSync = childProcess.execFile = childProcess.execFileSync = refuse;
+syncBuiltinESMExports();
+`);
+    const run = (...args: string[]) => spawnSync(launcher, args, { cwd, env: {
+      ...env, HOME: join(dir, 'home'), PATH: process.env.PATH, NODE_OPTIONS: `--import=${hook}`,
+    }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 });
+    for (const [args, help] of [[['--help'], /import FILE/], [['import', '--help'], /without opening it/]] as const) {
+      const { status, stdout, stderr } = run(...args);
+      assert.deepEqual([status, stderr], [0, '']);
+      assert.match(stdout, help);
+    }
+    await writeFile(join(cwd, 'invalid.jsonl'), 'not a session\n');
+    for (const [args, code, error] of [
+      [[], 124, /Usage: import FILE/], [['absent.jsonl'], 1, /absent\.jsonl/],
+      [['.'], 1, /not a regular file/], [['invalid.jsonl'], 1, /not a pi session of version 3/],
+    ] as const) {
+      const { status, stdout, stderr } = run('import', ...args);
+      assert.deepEqual([status, stdout], [code, ''], stderr);
+      assert.match(stderr, error);
+    }
+
+    const name = 'old session.jsonl', source = join(cwd, name), timestamp = '2026-01-01T00:00:00.000Z';
+    const original = [
+      JSON.stringify({ type: 'session', version: 3, id: 'old', timestamp, cwd: dir }),
+      JSON.stringify({ type: 'message', id: 'first', parentId: null, timestamp, message: { role: 'user', content: 'imported question', timestamp: Date.parse(timestamp) } }),
+      '{broken', '',
+    ].join('\n');
+    await writeFile(source, original);
+    await mkdir(dirname(sessions), { recursive: true });
+    await writeFile(sessions, 'blocked');
+    const blocked = run('import', name);
+    assert.deepEqual([blocked.status, blocked.stdout], [1, ''], blocked.stderr);
+    assert.ok(blocked.stderr.includes(sessions), blocked.stderr);
+    await rm(sessions);
+
+    const first = run('import', name);
+    assert.equal(first.status, 0, first.stderr);
+    const file = first.stdout.trimEnd();
+    assert.equal(file, join(sessions, basename(file)));
+    assert.match(file, /\.sqlite$/);
+    assert.equal(first.stdout, `${file}\n`);
+    assert.equal(first.stderr, 'Some parts of the file were not imported: 1 line that is not valid JSON.\n');
+    assert.equal((await storedPlace(file)).cwd, cwd);
+    await utimes(source, new Date(), new Date(Date.now() + 60_000));
+    const repeat = run('import', name);
+    assert.equal(repeat.status, 0, repeat.stderr);
+    assert.equal(repeat.stdout, first.stdout);
+    assert.match(repeat.stderr, /This session was imported on .*Using that copy:/);
+    assert.match(repeat.stderr, /its newer messages are not in the copy/);
+    assert.deepEqual((await readdir(sessions)).filter(name => name.endsWith('.sqlite')), [basename(file)]);
+    assert.equal(await readFile(source, 'utf8'), original);
+    return ['--session', file];
+  } });
+  const { cwd, sessionFile: opened } = state(app);
+  assert.equal(cwd, app.cwd);
+  assert.ok(opened);
+  assert.match(JSON.stringify(await savedEntries(opened)), /imported question/);
 });
 
 test('--import starts from a copy of a pi session and does not change the source', async t => {
