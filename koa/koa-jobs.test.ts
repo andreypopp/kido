@@ -715,6 +715,26 @@ for (const first of ['user', 'tool'] as const) test(`competing stops while disco
   assert.equal((await fx.custom('ko-notice')).length, first === 'user' ? 1 : 0);
 });
 
+for (const stop of [{ type: 'stopped' }, 'silent'] as const) test(`a stored silent stop (${JSON.stringify(stop)}) stops the job on reattach without a notice`, async t => {
+  const fx = await fixture(t);
+  await fx.start('exec sleep 30');
+  const { id } = fx.job(), { harness } = fx.session;
+  const State = defineDoc<{ jobs: Record<string, JsonObject> }>({ kind: 'koa.jobs', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({ jobs: {} }), checkpointWhen: () => true });
+  await harness.commit(async tx => {
+    const { jobs } = await tx.doc(State, ROOT_CONVERSATION_ID);
+    const record = jobs[id];
+    assert.ok(record);
+    record.stop = stop;
+  }, BACKGROUND_CONTEXT);
+  await fx.reopen();
+  await fx.when('stop announced', () => fx.job().announced);
+  assert.deepEqual(fx.runs.starts, ['exec sleep 30']);
+  assert.equal(fx.runs.runs[1]?.end?.type, 'signal');
+  assert.deepEqual(fx.job().end, { type: 'stopped' });
+  assert.deepEqual(await fx.custom('ko-notice'), []);
+  assert.equal(fx.ends, 1);
+});
+
 test('a quit stops a job whose start is not finished', async t => {
   const filed = Promise.withResolvers<void>(), fx = await fixture(t, { sink: { fileJob: () => filed.promise } });
   const { result } = await fx.call(['async_bash', { topic: 'work', command: 'while :; do :; done', name: 'build' }]);

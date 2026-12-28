@@ -34,7 +34,8 @@ type JobRecord = {
 type Log = { log: string; logged: number; complete: number; tail: Buffer };   // complete: the end of its last whole line
 export type BackgroundJob = JobRecord & Log & { readonly id: string };
 export type UserCommand = { id: string; command: string; data: JsonValue };
-type State = { jobs: Record<string, JobRecord>; commands: Record<string, Omit<UserCommand, 'id'> & { startedAt: number; stop?: true }> };
+type StoredJobRecord = Omit<JobRecord, 'stop'> & { stop?: JobRecord['stop'] | { type: 'stopped' } };
+type State = { jobs: Record<string, StoredJobRecord>; commands: Record<string, Omit<UserCommand, 'id'> & { startedAt: number; stop?: true }> };
 
 type BashOutcome = Awaited<ReturnType<Sdk['executeBashWithOperations']>>;
 
@@ -278,7 +279,7 @@ export function createJobs(options: JobsOptions): Jobs {
     const at = conversation;
     await session.harness.commit(async tx => { change(await tx.doc(JobsState, at)); }, BACKGROUND_CONTEXT);
   };
-  const edit = async (job: BackgroundJob, change: (record: JobRecord) => void): Promise<void> => {
+  const edit = async (job: BackgroundJob, change: (record: StoredJobRecord) => void): Promise<void> => {
     await commit(({ jobs }) => { const record = jobs[job.id]; if (record) change(record); });
     change(job);
   };
@@ -691,7 +692,9 @@ export function createJobs(options: JobsOptions): Jobs {
       const adopted: Promise<void>[] = [];
       const stored = Object.entries(state?.jobs ?? {}).sort(([, a], [, b]) => (a.endedAt ?? Infinity) - (b.endedAt ?? Infinity) || a.startedAt - b.startedAt);
       for (const [id, record] of stored) {
-        const job: BackgroundJob = { id, ...structuredClone(record), log: join(record.dir, 'log'), logged: 0, complete: record.read, tail: Buffer.alloc(0) };
+        const { stop, ...facts } = structuredClone(record);
+        const intent = typeof stop === 'string' ? stop : stop?.type === 'stopped' ? 'silent' : undefined;
+        const job: BackgroundJob = { id, ...facts, ...(intent === undefined ? {} : { stop: intent }), log: join(record.dir, 'log'), logged: 0, complete: record.read, tail: Buffer.alloc(0) };
         jobs.set(id, job);
         if (job.end !== undefined) {
           const end = job.size ?? 0;
