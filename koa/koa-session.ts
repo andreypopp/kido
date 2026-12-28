@@ -866,6 +866,23 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       // From the arrival of a prompt, over the time that its entry is held for the index, to agent_settled.
       get working() { return running() || arriving.size > 0 || !shownPause.quiet && canStart(doc.inbox(), shownPause).length > 0; },
       get queued() { return queued(); },
+      async lastOutcome() {
+        if (session.working || session.queued.length) return;
+        const live = doc.live(), failure = live.runFailure;
+        let cursor: Cursor | undefined, aborted = wasAborted(live);
+        do {
+          const page = await store.storage.scanTasks({ conversationId: root.id, order: 'descending' }, 8, cursor, context);
+          for (const { id, kind, owner, state } of page.items) {
+            if (kind === CompactionTask.definition.name && failure?.reason === 'model_error' && owner === failure.taskId && state.status === 'terminal' && state.outcome.status === 'aborted') aborted = true;
+            if (kind !== GenerationTask.definition.name) continue;
+            if (state.status !== 'terminal') return;
+            if (failure?.taskId === id) return lostToCompaction(live) === undefined && settledEvent(live, aborted).failure ? 'error' : undefined;
+            const { outcome } = state;
+            return outcome.status === 'completed' && isRecord(outcome.result) && typeof outcome.result.entryId === 'number' ? 'done' : undefined;
+          }
+          cursor = page.next;
+        } while (cursor);
+      },
       get waits() { return waits(); },
       get model() { return model(); },
       get thinking() { return thinking(); },

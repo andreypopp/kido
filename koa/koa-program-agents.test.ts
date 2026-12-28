@@ -357,6 +357,7 @@ test("a tree of three levels refuses a fourth, offers a record for each agent, a
 
 test("after an execve restart a child is live again under its name, and a message continues its history", async t => {
   const app = await realFixture(t, {
+    panes: [selfPane()],
     replies: [
       { when: "spawn one", tools: [postTool("Work", "Started"), tool("spawn_agent", { topic: "Work", name: "kid", task: "kidwork" })] },
       { when: "spawn one", text: "spawned" },
@@ -370,15 +371,21 @@ test("after an execve restart a child is live again under its name, and a messag
   });
   await send(app, "spawn one");
   await waitForReport(app);
+  const id = sidebarId(app, 'kid');
+  const revisions = (await app.statusRevisions()).length;
   const urls = () => app.urls();
   assert.equal((await send(app, '/restart')).status, 200);
   await pollUntil(() => urls().length === 2, 15000, "the new koa incarnation");
   const base = urls()[1] ?? "";
-
-
   const page = await fresh({ base }, t);
   const ready = await page.until(ofType("state", record => record.life.type === "ready" && record.agents.length > 0));
   assert.deepEqual(ready.agents.map(({ name }) => name), ["kid"]);
+  await page.until(ofType('state', record => 'children' in record && !!record.children?.some(child => child.id === id && child.state === 'done')));
+  await pollUntil(async () => (await app.statusRevisions()).slice(revisions).at(-1)?.status.records.some(row => row.id === id && row.state === 'done') ?? false, 5000, 'the restored done record');
+  const history = await savedEntries(sessionFile(app.dirs.state, 'subagent', app.cwd, viewOf(ready, 'kid')));
+  assert.equal(history.filter(entry => entry.type === 'message' && entry.message.role === 'assistant').length, 1);
+  assert.ok(ready.sessionFile);
+  assert.equal((await savedEntries(ready.sessionFile)).filter(entry => entry.type === 'custom' && entry.customType === 'koa.report').length, 1);
   const prompt = (text: string) => rpc(base, 'koa-api/prompt', { sessionId: ready.sessionId, topic: 'aaaaaaaa', text, mode: 'prompt', attachments: [] });
   assert.equal((await prompt("continue kid")).status, 200);
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("carry on")), 10000, "the child's next turn");

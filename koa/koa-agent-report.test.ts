@@ -145,14 +145,20 @@ for (const last of ["same result", ""]) test(`an interim child report holds the 
 test("an error is told once to the parent as a notice; an abort and a stop say nothing", async t => {
   const s = await agentFixture(t), aborted = hold("late"), stopped = hold("late words");
   const notices = async () => (await s.custom(s.root, "ko-notice")).map(({ text }) => text);
-  const kid = await s.spawn("worker", "the task", failing("provider down"));
+  let kid = await s.spawn("worker", "the task", failing("provider down"));
   await pollUntil(async () => (await notices()).length === 1, 5000, "the error notice");
   assert.equal(at(await notices(), 0), "notice from worker (a subagent or background job's report, not the user):\nsubagent stopped on an error: provider down\nmessage it to retry, or stop_agent to end it");
+  await s.reopen();
+  kid = s.agent("worker");
+  assert.equal(kid.view.root.value, "error");
   s.on("abort this", aborted.step);
   await s.say(kid, "abort this");
   await aborted.entered;
   await kid.session?.abort();
   await s.idle(kid);
+  await s.reopen();
+  kid = s.agent("worker");
+  assert.equal(kid.view.root.value, "idle");
   s.on("stop this", stopped.step);
   await s.say(kid, "stop this");
   await stopped.entered;

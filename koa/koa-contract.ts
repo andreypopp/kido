@@ -105,6 +105,7 @@ export type Session = {
   usage(): Promise<Usage>;
   counts(): Promise<{ user: number; assistant: number; toolCalls: number; toolResults: number; total: number }>;   // of the messages, for /session; the first call reads the whole session
   interrupt(edit: (tx: Tx, conversation: ConversationId) => Promise<void>): Promise<boolean>;   // before resume(): the stored work ends as interrupted, and nothing starts until a new input of the user or one with `wakes`, also in the next process. The user's inputs in the queue wait for withdraw(). edit is in the first commit. false: there was nothing to stop
+  lastOutcome(): Promise<'done' | 'error' | undefined>;
   readonly waits: boolean;                              // interrupt() still holds the session: nothing starts until an input wakes it; changes with a 'queue' event
   resume(): void;                                       // starts the work that the open found: call it when all agents of the tree are open
   annotate(markdown: string): Promise<unknown[]> | undefined;   // of a post of this agent (docs/reply-annotations.md); undefined: no producer

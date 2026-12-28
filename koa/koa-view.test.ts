@@ -62,7 +62,7 @@ async function fakeSession(t: TestContext, ...drafts: EntryDraft[]) {
   };
   const live: { working: boolean; running: boolean; queued: Input[]; usage: Mock<Session['usage']> } = { working: false, running: false, queued: [], usage: t.mock.fn(async (): Promise<Usage> => ({ tokens: 1, window: 100, cost: 0, total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } })) };
   const session: Session = Object.assign(Object.create(null), {
-    store, harness: store.harness, thinking: 'off', levels: ['off'], usage: live.usage,
+    store, harness: store.harness, thinking: 'off', levels: ['off'], usage: live.usage, lastOutcome: async () => undefined,
     commit: (edits: Parameters<Session['commit']>[0]) => write(...edits.map(({ type, data }) => customDraft(type, data, Date.now()))),
     append: async (...[customType, data, text = '', display]: Parameters<Session['append']>) => (await write({ kind: 'koa.custom', data: { at: Date.now(), customType, display: display ?? true, details: data }, model: [{ role: 'user', content: text, timestamp: Date.now() }] }))[0],
     recordCommand: async ({ id: _, topic, sendId, ...message }: Parameters<Session['recordCommand']>[0]) => (await write(bashDraft(message, { topic, sendId })))[0],
@@ -368,6 +368,18 @@ test('a change that the load has is not applied to its rows again', async t => {
   await fake.deliver(user('After', 300, { topic: A }));
   assert.deepEqual(view.feed.items().map(({ kind, topic }) => [kind, topic]), [['user', B], ['user', C], ['user', A]]);
   await sameAsNewLoad(view, fake);
+});
+for (const newer of ['queued work', 'an abort']) test(`${newer} at attach takes precedence over the stored answer`, async t => {
+  const fake = await fakeSession(t, piDraft(answer('Done', 200))), { view } = createTestView(t, { root: undefined });
+  fake.session.lastOutcome = async () => 'done';
+  const release = fake.store.hold(), loading = view.attach(fake.session);
+  if (newer === 'an abort') fake.emit({ type: 'agent_start' }, { type: 'agent_settled', aborted: true });
+  else {
+    fake.live.queued = [prompt('next', 'Next')];
+    fake.emit({ type: 'queue', inputs: fake.live.queued });
+  }
+  release(); await loading;
+  assert.equal(view.root.value, 'idle');
 });
 test('only a run that works at the attach has a turn from its last input', async t => {
   for (const working of [true, false]) {

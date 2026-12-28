@@ -1092,6 +1092,13 @@ const SMALL: FixtureOptions = { models: [{ id: 'small', contextWindow: 1000, max
 const ends = (events: readonly SessionEvent[]) => events.flatMap(event => event.type === 'agent_start' ? ['start'] : event.type === 'compaction_end' ? [event.aborted ? 'cancelled' : event.errorMessage ?? 'compacted'] : event.type === 'agent_settled' ? [event.aborted ? 'aborted' : event.failure ?? 'done'] : event.type === 'entry' && event.entry.type === 'message' && event.entry.message.role === 'assistant' ? [event.entry.message.stopReason] : []);
 const AUTO = 'Auto-compaction failed: Summarization failed: no summary', WARNING = 'The session was not compacted: Summarization failed: no summary';
 
+test('a completed generation with no tool calls counts as an answer even with toolUse', async t => {
+  const { session, until, reopen } = await sessionFixture(t, { replies: [fauxAssistantMessage('done', { stopReason: 'toolUse' })] });
+  await session.submit(prompt('p')); await until(settled);
+  const next = await reopen();
+  assert.equal(await next.session.lastOutcome(), 'done');
+});
+
 test('a failed automatic compaction costs no answer, at a prompt and between tool rounds', async t => {
   const requests: string[][] = [], { session, until, events, faux, store, notices } = await sessionFixture(t, { ...SMALL, extensions: [echo], replies: [fauxAssistantMessage('one')] });
   await session.submit(prompt('p')); await until(settled);
@@ -1138,6 +1145,7 @@ for (const over of ['the threshold', 'an overflow']) test(`a run whose compactio
   await until(settled, from);
   assert.deepEqual(ends(events.slice(from)), ['start', ...over === 'an overflow' ? ['error'] : [], 'cancelled', 'aborted']);
   const next = await reopen();
+  assert.equal(await next.session.lastOutcome(), undefined);
   await turns();
   assert.deepEqual([next.events.filter(settled), next.faux.getPendingResponseCount(), (await rows(store).catch(() => rows(next.store))).at(-1)], [[], 1, over === 'an overflow' ? 'assistant: ' : 'user: q']);
 });

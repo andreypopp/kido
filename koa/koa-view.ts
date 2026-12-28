@@ -483,11 +483,12 @@ export function createView(options: ViewOptions) {
     owner.stops.push(session.subscribe(event => { receive(owner, event); }));
     readModel(session); nameAgent(store.facts().name); setQueue(owner, session.queued);
     if (!owner.held) { owner.held = []; owner.loading = inTurn(owner, () => settle(owner)); }
-    await loaded(owner);
+    const [, outcome] = await Promise.all([loaded(owner), options.root ? undefined : session.lastOutcome()]);
     if (!current(owner)) return;
     await loadNotices(owner);
     if (!current(owner)) return;
     if (session.working) startTurn(owner);
+    else if (outcome && root.value === 'idle' && !state.aborted && !state.turn && !session.queued.length) status(outcome, lastText);
     owner.ready = true; setLife({ type: "ready" });
     options.title(own()); sampleContext(owner); publish();
   };

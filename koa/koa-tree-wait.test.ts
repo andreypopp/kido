@@ -44,6 +44,7 @@ for (const reloads of [false, true]) test(`a subagent whose job runs reports onl
   if (reloads) {
     await tree.close('reload');
     ({ tree } = await start(undefined, reload));
+    assert.equal(kidOf(tree).view.root.value, 'done');
     assert.deepEqual([owes(tree.root, kidOf(tree)), await reports(tree.root)], [true, []]);
   }
   await writeFile(gate, 'built\n');
@@ -111,6 +112,8 @@ for (const reloads of [false, true]) test(`a subagent whose own subagent works r
     ({ tree } = again);
     assert.deepEqual(again.continued.sort(), ['kid', 'sub']);
     assert.equal(kidOf(tree, 'sub').parent, kidOf(tree));
+    assert.deepEqual([kidOf(tree).view.root.value, kidOf(tree, 'sub').view.root.value], ['done', 'working']);
+    assert.deepEqual(await reports(tree.root), []);
   }
   finish.resolve('a part');
   await eventually(() => owes(tree.root, kidOf(tree)) === false, 'the report');
@@ -631,18 +634,25 @@ test('resume_from continues a stopped subagent in its own session', async t => {
 });
 
 test('a forked subagent has the history of its caller and does only its own task', async t => {
-  const { start } = await treeFixture(t, { answer: ({ text, context }) => {
+  const { start, kit } = await treeFixture(t, { answer: ({ text, context }) => {
     if (text === 'the secret is blue') return 'noted';
     if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'kid', fork: true, task: 'do the work' });
     if (text.includes('do the work')) return JSON.stringify(context.messages).includes('the secret is blue') ? 'blue' : 'unknown';
     return 'waiting';
   } });
   const { tree } = await start(), root = tree.root, idle = settled(open(root));
+  let beforeTask: string | undefined;
+  kit.openSession = (make => async plan => {
+    const session = await make(plan), { submit } = session;
+    session.submit = input => { beforeTask = kidOf(tree).view.root.value; return submit(input); };
+    return session;
+  })(kit.openSession);
   await open(root).submit(prompt('the secret is blue'));
   await idle;
   await open(root).submit(prompt('go'));
   await eventually(() => children(tree).length && owes(root, kidOf(tree)) === false, 'the report');
   const edge = (await entriesOf(kidOf(tree))).filter(entry => entry.type === 'custom' && entry.customType === 'koa.edge').at(-1);
+  assert.equal(beforeTask, 'idle');
   assert.deepEqual([await reports(root), children(tree).length], [['blue'], 1]);
   assert.equal(edge?.type === 'custom' && isRecord(edge.data) && edge.data.owner, kidOf(tree).id);
 });
