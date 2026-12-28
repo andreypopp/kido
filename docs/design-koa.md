@@ -476,9 +476,10 @@ then apply.
 - `withdraw` takes back named inputs and returns them with the text as it
   was typed. The page's Stop calls it for the prompts of its topic before
   the abort ("Composer, commands and queue").
-- **After an abort, a failed run, a compaction or an open** one waiting
+- **After an abort, a failed run, a compaction or an open** one eligible
   input starts alone, a steer before the others. The others follow by the
-  user's modes.
+  user's modes. The wait after `interrupt()` still applies ("A session
+  in another place").
 - A run that failed does not hold the queue. koa starts the next run and
   not durable (`afterFailedRun: "keep"`), because a run that durable
   starts in the same commit would keep the failure of the old one.
@@ -1063,7 +1064,8 @@ Otherwise `interrupt()` of the session ends the stored work:
 - **Nothing starts** until the user sends an input or an input with
   `wakes` comes. Messages and steers of agents have it. Notices, reports
   and the output of jobs do not: they wait in the queue, and the next run
-  takes them. The wait is stored, so a new process keeps it.
+  takes them. This includes the notice that the user stopped a job.
+  The wait is stored, so a new process keeps it.
 - **The user's old prompts stay in the queue also after that,** until the
   user takes them back or removes them: they were written for the old
   place. A move into the field would need a new field in the page's
@@ -1439,7 +1441,8 @@ The composer, abort, queue, dialogs, pickers, user shell commands and
 session-local commands act on the agent that the request names. The
 page binds each request to the view and the session of the state
 that it shows when it sends (`sessionOf` in `koa/koa-records.ts`), so a
-later switch does not redirect it. Process and root
+later switch does not redirect it. The topic widget uses the root's
+view and session even when the page shows a child. Process and root
 session commands remain root-only. A job view refuses agent actions;
 no key in it aborts the job owner's turn.
 
@@ -3463,10 +3466,11 @@ catch-up: the log keeps the last output. A different epoch resets the
 view.
 
 A job view exists only while its job runs in its owner's registry.
-The page supplies an id, not a log path. Stop uses the job's stop
-path; the end of the job sends every stream of the view its gone
-record ("Views"). A transcript job
-card has its `open` link only while the job runs: each agent state
+The page supplies an id, not a log path. Stop (`jobStop`) must name
+that view's job. It requests a user stop ("Background jobs"). The
+end of the job, not the stop request, sends every stream of the view
+its gone record ("Views"). A transcript job card has its `open`
+link only while the job runs: each agent state
 names the running jobs of that agent, so an ended job's link goes
 with the next state.
 
@@ -3548,7 +3552,7 @@ prompt, including one that expands a prompt template or skill.
 The composer sends slash input without an id first. If the server
 refuses it because it needs a topic, the composer mints an id and
 sends it again. A prompt or `!` command makes the topic when the
-session does not know its id; the edit routes refuse an unknown id.
+session does not know its id. The page's edit routes never make one.
 No request has a "new" case and no answer returns an id.
 
 Everything that koa knows of topics is in the root's session. A prompt
@@ -4067,10 +4071,16 @@ move are `topicsName`, `topicsArchive`, `topicsMerge` and
 `topicsTurn` of `koa/koa-api.ts`; each appends one topic entry, and a
 merge or a move also appends read state where the change would
 otherwise make a read post unread or an unread post read ("The read
-state"). A merged id
-acts on its target, an unknown or dropped id is refused, and a
-request that changes nothing appends nothing. A topic can be archived
-while the session works.
+state"). By default a merged id acts on its target and an unknown
+or dropped id is refused. A request that changes nothing appends
+nothing. A topic can be archived while the session works.
+
+The widget's context menu sends `topicsArchive` with `exact: true`
+and the desired `archived` value. Under the same lock as the edit,
+the host looks for that id in the current list, without following a
+merge. If a valid id is not listed, the request succeeds without an
+edit or notice. This also applies when a move emptied the topic. So a
+late choice cannot archive or restore the target of a merge.
 
 An archive, a restore, a rename, a merge and the move of a message
 (not of a post) from another topic tell the agent: after the
@@ -4389,8 +4399,7 @@ while a dialog of the agent is open on it or one of its children
 waits. A waiting topic's mark takes the time's slot; a working topic
 has no mark of its own and shows what an idle one shows, so the
 widget has no working dots (user decision). A topic that works or
-waits can be archived like any other, by its own control or by
-"archive all" (user decision).
+waits can be archived like any other (user decision).
 
 A topic's subagents and jobs stand under it in the widget; the
 designer's notes ("Subagents and jobs under their topic" in
@@ -4424,6 +4433,35 @@ stands before one whose subtree has only ended members, at every
 level and in a stable order (`koa/page/topics.ts`), and "+ N more"
 folds only the rows after the sixth and after the last live one
 (`kidFold` in `webview/ui/topic-row.ts`).
+
+**Context menus.** In the wide list and the narrow popup, a
+right-click or Control-click opens a native menu with one item:
+"Archive Topic" on a listed live topic, "Unarchive Topic" on an
+archived topic, and "Close" on an individual subagent or job, also
+the one in view. It does not select the row. The Inbox, a provisional
+topic, a topic being renamed, the child dots, buttons and folds have
+no such menu. Text selection works in the rename field but not on
+the rows.
+Without `ko.contextMenu` the page leaves the default menu alone
+([Context menus](design-node-app.md#context-menus)).
+
+The page checks the row before it opens the menu and again when the
+choice comes back. It needs the same ready root view and session,
+with no switch in progress. A topic must still be listed under its
+own id with the same archive state. A child must still have the same
+record, view id, kind and topic. A dismissal or a stale choice sends
+nothing. The page ignores `stale` and `view_gone` refusals and shows
+other errors only while the same root is current.
+
+The topic choice uses the exact archive ("The user's changes").
+`childClose` names the child's record path (`record`) and view id
+(`child`). The host requires the current root view and session. Both
+ids must match one live, closeable child in `liveRecords`, before the
+sidebar's budget applies. Empty ids and missing or mismatched rows
+change nothing. In particular, an empty record cannot close the pane.
+A match has the same effect as a sidebar close: stop the subagent's
+subtree and tell its parent, or request a user stop of the job
+("Background jobs").
 
 The order is the newest activity first, and it follows every
 activity. A topic's activity is the later of the time of its newest
@@ -4507,8 +4545,8 @@ Inbox it only focuses. Control-N stays the composer's line move.
 The key does nothing while a dialog, a lightbox, the model picker,
 the session picker or the Control-G editor is open. Kido.app's New Agent has no
 key, so the key reaches the page; a plain browser keeps it (user
-decision). koa gives the focus back to
-the composer after a pointer action of the widget and after a show.
+decision). koa gives the focus back to the composer after a show
+and after a pointer action in the widget, except a context menu.
 
 The list is a listbox with `aria-activedescendant`, and Tab reaches
 it ("Keyboard navigation"). At a keyboard focus its mark starts on
@@ -4572,8 +4610,9 @@ child's row has the neutral strong band and bar, and no other row is
 marked, also not its topic (the designer's ruling: one marked row).
 The child's topic is open, also past "+ N more" when the child is
 under it. A topic row or "Inbox"
-returns to the root view with that topic, a child row shows that
-child, and the shown child's row does nothing. Control-Tab from a
+returns to the root view with that topic. A click on a child row
+shows that child; a click on the shown child does nothing. Its
+context menu still offers "Close". Control-Tab from a
 child goes to the next topic in the root view, also from a job view,
 which has no composer. Rename, archive and merge name the root's view
 and session; a topic row or "Inbox" returns to the root on that
@@ -4611,7 +4650,7 @@ reply that arrives meanwhile is unread, and the counts go on.
   the move before the state. On a reconnect the state comes first, so a page that showed
   the emptied topic shows the receiving topic with its normal
   landing: that user did not see the move happen.
-- Rename, archive, merge and a message's move have no keys.
+- A merge and a message's move have no keys.
 
 ## Voice
 
@@ -4797,12 +4836,13 @@ Registered child names are addresses; changing a session title does
 not rename its registration.
 
 A normal message queues for the next turn; a steer can interleave
-with current work. Interrupt-and-steer aborts first and then stores its
-text. A repeat of it aborts nothing, because its id is known.
-An idle receiver starts a turn. Notices and job batches steer. In
-the root, a delivery for a child or a job carries its work topic
-when it has one. An agent message or steer to the root without a
-topic is unfiled ("Topics", "The agent's view of topics"). Only
+with current work. Interrupt-and-steer stores its text before it aborts
+("The queue of the session"). A repeat aborts nothing, because its id
+is known. Notices and job batches steer. They start a turn in an idle
+receiver unless it waits after `interrupt()` ("A session in another
+place"). In the root, a delivery for a child or a job carries its
+work topic when it has one. An agent message or steer to the root
+without a topic is unfiled ("Topics", "The agent's view of topics"). Only
 user prompts enter as the user's own words; agent messages identify
 their sender and relation.
 
@@ -4816,13 +4856,16 @@ targets are refused. During a reload ko keeps the messages, and the
 new host reads them.
 The extension never pastes model text into another pane.
 
-The host dispatches user prompts by status-record address. User
-close actions stop subagents and jobs; a pane-sent close is ignored.
+The host dispatches user prompts by status-record address. The inbox
+accepts a close only from the user, not from another pane.
 koa takes no `select` message: each client
 keeps its own view ("Views"), and Kido.app drives its pages through
-the selection hook. Closing a child from the sidebar stops
-its subtree and informs its parent. Closing an unknown agent record
-clears that record. A stop message for the pane shuts down the root.
+the selection hook. The sidebar names a record alone. It uses the
+same live children as `childClose`. A close of a subagent stops its
+subtree and informs its parent. A close of a job waits for the stop
+request to be stored, not for the job to end. An unknown record
+causes a fresh publication. A stop message for the pane shuts down
+the root.
 
 ### The registry and reporting
 
@@ -4848,13 +4891,13 @@ fact through its parent; there is no duplicate child-side store.
 Work includes text sent by the user in the child's page view.
 
 A child reports the final text of a turn that ends without a tool
-call, when it has work to report, no non-service job running and no
-live own child that owes a report. It reports at the end of the run. A
-turn's end also reports when external input is queued, whoever sent
-it: a message or steer from the parent, a sibling, a peer or an agent
-with no relation, or a steer or follow-up that the user typed in the
-child's page. The session starts the next turn at once, so the earlier
-result would be lost. That turn's own
+call, when it has work to report, no non-service job running or still
+to be announced, and no live own child that owes a report. It reports
+at the end of the run. It also reports at the end of a turn when
+external input is queued: a message or steer from the parent, a
+sibling, a peer or an agent with no relation, or a steer or follow-up
+that the user typed in the child's page. The session starts the next
+turn at once, so the earlier result would be lost. The next turn's
 final text is a further report. A report made while work input is
 still queued (the parent's, the user's or an agent's plain text) is
 interim: the parent records and shows it, but it does not cover the
@@ -4868,9 +4911,14 @@ continues its own work, so the child does not report before it. Aborted or
 interrupted turns do not report. Provider errors send an error notice
 instead. Empty or repeated text does not duplicate a result. While
 live work holds the report, a later final text replaces the held
-one. A job's end that sends a notice starts the turn that reports. A
-stopped job sends no notice, so only its end checks whether a settled
-child can now report the held text.
+one.
+
+Only a silent stop can release the held text at the end of a job
+without another turn. koa checks then whether the child can report.
+If the user stops the job, its owner gets an ending notice as for an
+ordinary end. The child reports the result of the turn that handles
+the notice, not the held text. Its parent gets the report, not the
+job notice.
 
 The id of a report is the child and the number of its answer. The parent
 stores the capped notice as an input with that id, and then the report's
@@ -5020,12 +5068,45 @@ lost. A lost job gives a notice that the command can still run.
   reasons `reload` and `lost` only detaches ("Reload, restart and
   failure").
 
+**Who stopped the job.** Stop in the job view, Close in the topic
+widget and a sidebar close of the job are explicit user stops. They
+request a stop, not an abort of the owner's turn. `stop_async_bash`
+and stops as part of a quit, a session change or a subtree stop are
+silent. The first stop that koa stores decides which rule applies.
+A repeat, a competing stop or a reload does not change it.
+
+**The stop and the end.** koa uses one queue to attach to runs,
+request stops and store ends. A separate queue delivers batches and
+notices, so a slow delivery does not delay a stop.
+
+- An end that koa has already seen wins over a new stop, even while
+  koa reads the last bytes of the log, before it stores the end.
+- Without contact with the run, koa stores a user stop as `pending-user`.
+  If the run has ended when koa attaches, the actual end counts. If it
+  still runs, koa changes `pending-user` to `user` before it sends the
+  stop. With contact, koa stores `user` directly.
+- `user` and `silent` count as issued stops. A silent stop has no
+  pending state, even without contact. koa stores the mark before it
+  sends the stop. On recovery it sends the stop again if the command
+  still runs. The end counts as `stopped` even if koa finds the exit
+  only after a restart. A lost run is always a failure, never `stopped`.
+
 **The ending notice.** An ordinary end gives one notice, with the ending
-and a bounded cleaned tail. A stop suppresses it. The notice is an
-input with an id from the job, and the job counts as announced only after
-that input is stored, so a crash between the two gives no second
-notice and loses none. The notices of an agent go one after the other, in
-the order in which the jobs ended. Every running job and every unannounced end
+and a bounded cleaned tail. A user stop gives one `ko-notice` to the
+owner, not a user prompt. It names the job and log and says, "The user
+stopped this job. Do not restart it unless the user asks." The tail is
+in the details, not in that text. The notice carries the job's topic
+if it has one. It starts a turn for an idle owner or steers a busy
+one. It does not lift the wait after `interrupt()` ("A session in
+another place").
+
+Only a silent stop stores `announced` with the end and sends no
+ending notice. The quit mark is separate ("Reload, restart and
+failure"). For other ends the notice is an input with an id from the
+job, and the job counts as announced only after that input is stored.
+So a crash between the two gives no second notice and loses none.
+The notices of an agent go one after the other, in the order in which
+the jobs ended. Every running job and every unannounced end
 remains listed; of the announced ends the newest 20 stay. Names
 can be reused after a job ends; name lookup prefers a running job,
 then the newest ended one.
@@ -5039,9 +5120,12 @@ not a service.
 a due batch goes at a tool boundary; while idle, a timer delivers it.
 koa stores the end of a batch before it sends it and reads the text from
 the log, so a batch that is sent again has the same text and the same
-id. The final partial line goes before the ending notice, without the
-normal throttle. Escape stripping is not a terminal emulator; raw bytes
-remain in the log.
+id. For an ordinary end the final batch includes any partial line and
+goes before the notice, without the normal throttle. A stop blocks
+new batches, also one that koa is still reading. A job that ends as
+`stopped` sends no final batch, also after recovery. A batch already
+submitted stays submitted. Escape stripping is not a terminal emulator;
+raw bytes remain in the log.
 
 **The directories.** The directory of a `bash` call goes when its result
 is stored, and that of a `!` command after its entry. The one of a job
@@ -5109,9 +5193,9 @@ entry one idle record with its name (or "New topic") and colour. The
 pane's own row is the Inbox (`app/design/sidebar/topic-rows.html`,
 form 1). `addressOf` in `koa/koa-status.ts` defines its address,
 `topic/<key>`, from the topic's id alone (user decision): the key is
-the id, or a short form of it for a UUID. So a selection, a close or a
-prompt that names a record survives an archive, a restore and a
-reorder. No client reads the form of an id. The replacement's array gives the
+the id, or a short form of it for a UUID. So a topic keeps its
+address through an archive, a restore and a reorder. No client reads
+the form of an id. The replacement's array gives the
 sidebar's order (design-program-status.md, "The record set"): the
 topics in the widget's order, newest activity first, without the
 widget's holds, each topic followed by its children in id order, then
@@ -5210,16 +5294,16 @@ the next is tried. Beyond the budget, children and topics are not
 published; the widget still lists them. A 409 for capacity, because another
 writer added records, makes the next attempt read the pane again.
 
-A job's record exists only while the job runs; its end removes the
-record, and the agent still gets the ending notice. A close of a job
-record stops the job. Omitting a row for the budget does not stop the
-job.
+A job's end removes its record. A close of the job record requests a
+user stop ("Background jobs"). The request and its acknowledgement
+leave the record in place. Omitting a row for the budget does not
+stop the job.
 
 A stop goes to the command supervisor ("The command supervisor"), which
 first requests termination and then escalates at its deadline. The
-result distinguishes a completed stop from a
-request that is still pending. A process that leaves its group can
-survive. This is an accepted limit, not a
+`stop_async_bash` result distinguishes a completed stop from a request
+that is still pending and from a job that had already ended. A process
+that leaves its group can survive. This is an accepted limit, not a
 reason to signal unverified pids. The harness does not send a
 remote signal frame or search for escaped descendants.
 
