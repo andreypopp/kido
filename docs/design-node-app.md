@@ -717,6 +717,35 @@ on the check.
 The measured start of koa through `koapp run`, to its first URL:
 639 ms cold, 186 ms warm.
 
+## Dashboard presentation
+
+`webview/app/dashboard/view.tsx` shows the apps and services of one
+project. The page starts on Apps. Each tile asks the host to open an
+app by ID in a new tab of the same session. The dashboard stays open.
+The host must bind the launch action to the inventory of that view
+for the life of the mount. A directory can have a name that ends in
+`.ts`. A new directory must not take the place of a single file at
+launch.
+
+Each view keeps its filter when the user changes views. Services
+counts all connections and distinct tool names before it filters the
+rows. A load failure is not a connection. Its reason is searchable,
+but only the inspector of the selected failure shows it. If the feed
+stops, the page removes the rows and counts. It keeps the selection by
+connection identity for recovery.
+
+Tab follows the order of the controls. `/` puts focus in the filter.
+Escape clears it. From the filter, Down moves to the first match and
+Return activates it. Arrow keys move focus between tiles or service
+rows. Focus and selection are separate: Return or Space opens the app
+or selects the service. Back restores focus to the Services button.
+
+For the presentation checks, use the test dependencies of `webview/ui`,
+`webview/app` and `koa`. Run `webview/ui/node_modules/.bin/tsc -p
+webview/app/dashboard` and `node webview/app/dashboard/check.mjs`
+from the checkout root. The WebKit check writes its captures to a
+new temporary directory and prints the path.
+
 ## Dashboard admission
 
 `ko_app_broker/` admits a foreground dashboard before the app starts.

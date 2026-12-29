@@ -1,0 +1,345 @@
+import assert from 'node:assert/strict';
+import { mkdtemp } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { build } from '../node_modules/esbuild/lib/main.js';
+import { webkit } from '../../../koa/node_modules/playwright/index.mjs';
+import { expect } from '../../../koa/node_modules/playwright/test.mjs';
+
+const output = await mkdtemp('/tmp/koapp-dashboard-');
+const { outputFiles } = await build({
+  entryPoints: [fileURLToPath(new URL('fixture.tsx', import.meta.url))],
+  outdir: output,
+  write: false,
+  bundle: true,
+  target: 'safari18',
+  tsconfigRaw: { compilerOptions: { jsx: 'react-jsx' } },
+  nodePaths: [fileURLToPath(new URL('../../ui/node_modules', import.meta.url))],
+});
+const bundle = outputFiles.find(file => file.path.endsWith('.js')).text;
+const css = outputFiles.find(file => file.path.endsWith('.css')).text;
+const browser = await webkit.launch({ timeout: 5000 });
+try {
+  const page = await browser.newPage({ viewport: { width: 520, height: 600 }, locale: 'en-US', timezoneId: 'UTC' });
+  page.setDefaultTimeout(2500);
+  const verify = expect.configure({ timeout: 2500 });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.setContent('<!doctype html><html lang="en"><head></head><body><div id="root"></div></body></html>');
+  await page.addStyleTag({ content: css });
+  await page.addScriptTag({ content: bundle });
+  const heading = name => page.getByRole('heading', { name });
+  const services = page.getByRole('button', { name: 'Services', exact: true });
+  const back = page.getByRole('button', { name: 'Back to Apps' });
+  const appFilter = page.getByRole('textbox', { name: 'Filter apps' });
+  const serviceFilter = page.getByRole('textbox', { name: 'Filter services and tools' });
+  const inspector = page.getByRole('region', { name: 'Service details' });
+  const selected = page.getByRole('button', { pressed: true });
+  const update = name => page.evaluate(name => window.fixture.update(name), name);
+  const opened = () => page.evaluate(() => window.fixture.opened);
+  const shot = name => page.screenshot({ path: `${output}/${name}.png`, fullPage: true });
+  const failed = page.getByRole('button', { name: 'reminders.ts Failed', exact: true });
+  const todo = page.getByRole('button', { name: 'Todo Ready 3 tools', exact: true });
+  const calendar = page.getByRole('button', { name: /^calendar.*Ready 2 tools$/i });
+  const inViewport = locator => verify.poll(() => locator.evaluate(node => {
+    const { top, bottom } = node.getBoundingClientRect();
+    return Math.max(-top, bottom - window.innerHeight);
+  })).toBeLessThanOrEqual(1);
+  const firstTile = page.locator('.launch').first();
+  const overflow = async width => {
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    assert.deepEqual(await page.locator('.dashboard, header, .ko-row, .ko-band').evaluateAll(nodes => nodes.filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.className)), []);
+  };
+
+  await verify(heading('Apps')).toBeVisible();
+  const boxes = await page.locator('.launch').evaluateAll(nodes => nodes.slice(0, 2).map(node => node.getBoundingClientRect().toJSON()));
+  assert.equal(boxes[0].y, boxes[1].y);
+  assert.equal(boxes[0].height, boxes[1].height);
+  assert.ok(boxes[0].right < boxes[1].left);
+  for (const dark of [false, true]) {
+    await page.evaluate(dark => document.documentElement.toggleAttribute('data-browser-dark', dark), dark);
+    await update('duplicates');
+    await verify(page.getByTitle('Open .koapp/apps/todo.ts in a new tab')).toBeVisible();
+    await shot(`apps-520-${dark ? 'dark' : 'light'}`);
+    await update('initial');
+    await verify(page.getByTitle('Open .koapp/apps/todo.ts in a new tab')).toHaveCount(0);
+    await services.click();
+    await verify(serviceFilter).toBeFocused();
+    await verify(page.locator('.dir')).toHaveAttribute('title', '/Users/user/Workspace/agenda/.koapp/db');
+    await verify(page.locator('.totals')).toHaveText('3 connections · 2 ready · 5 tools · 1 failed');
+    await verify(failed).toBeVisible();
+    await verify(page.getByText('Cannot find module', { exact: false })).toHaveCount(0);
+    await todo.click();
+    await verify(inspector.getByText('todo.complete')).toBeVisible();
+    await shot(`services-520-${dark ? 'dark' : 'light'}`);
+    await failed.click();
+    await verify(inspector).toContainText('Cannot find module');
+    await shot(`services-failed-520-${dark ? 'dark' : 'light'}`);
+    await todo.click();
+    await back.click();
+    await verify(services).toBeFocused();
+  }
+
+  await page.keyboard.press('/');
+  await verify(appFilter).toBeFocused();
+  await appFilter.fill('YESTERDAY');
+  await appFilter.press('Enter');
+  assert.deepEqual(await opened(), ['standup']);
+  await services.click();
+  await verify(selected).toHaveText(/Todo/);
+  await page.keyboard.press('/');
+  await verify(serviceFilter).toBeFocused();
+  await serviceFilter.fill('TODO.COMPLETE');
+  await verify(selected).toHaveText(/Todo/);
+  await back.click();
+  await verify(appFilter).toHaveValue('YESTERDAY');
+  await services.click();
+  await verify(serviceFilter).toHaveValue('TODO.COMPLETE');
+  await serviceFilter.press('Escape');
+  await verify(serviceFilter).toBeFocused();
+  await verify(serviceFilter).toHaveValue('');
+  await page.keyboard.press('Shift+Tab');
+  await verify(back).toBeFocused();
+  await page.keyboard.press('Tab');
+  await verify(serviceFilter).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await verify(calendar).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await verify(selected).toHaveText(/Todo/);
+  await verify(failed).toBeFocused();
+  await page.keyboard.press('Space');
+  await verify(failed).toHaveAttribute('aria-pressed', 'true');
+  await verify(inspector).toContainText('/Users/user/Workspace/agenda/.koapp/services/reminders.ts');
+  await verify(inspector).toContainText('<script>not markup</script>');
+  await shot('services-failure-selected');
+  await calendar.focus();
+  await page.keyboard.press('Enter');
+  await verify(inspector).toContainText('calendar.list');
+  await verify(page.getByText('Cannot find module', { exact: false })).toHaveCount(0);
+  await serviceFilter.fill('mail.ts');
+  await verify(selected).toHaveText('reminders.tsFailed');
+  await verify(inspector).toContainText('Cannot find module');
+  await serviceFilter.fill('/Users/user/Workspace/agenda');
+  await verify(inspector).toHaveCount(0);
+  await shot('services-no-matches');
+  await page.getByRole('button', { name: 'Clear filter' }).click();
+  await verify(serviceFilter).toBeFocused();
+
+  await update('duplicates');
+  await verify(page.locator('.totals')).toHaveText('4 connections · 3 ready · 5 tools · 1 failed');
+  await page.getByRole('button', { name: 'calendar-copy Ready 1 tool', exact: true }).click();
+  await verify(selected).toContainText('calendar-copy');
+  for (const width of [280, 520]) {
+    await page.setViewportSize({ width, height: 600 });
+    await verify(page.getByRole('button', { name: 'calendar Ready 2 tools', exact: true }).locator('.ko-row-info')).toHaveText('calendar');
+    await shot(`services-duplicate-titles-${width}`);
+    await update('sameNames');
+    await verify(page.locator('.short-time')).toHaveCount(2);
+    const times = await page.locator('.short-time').allTextContents();
+    assert.notEqual(times[0], times[1]);
+    const dotPositions = await page.locator('.service .ko-dot').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().x));
+    assert.equal(new Set(dotPositions).size, 1, `State dots align at ${width}px`);
+    await verify(page.locator('.amount').last()).toHaveText('10000 tools');
+    await overflow(width);
+    await shot(`services-duplicate-names-${width}`);
+    await update('duplicates');
+    await verify(page.locator('.short-time')).toHaveCount(0);
+  }
+  await page.getByRole('button', { name: 'calendar-copy Ready 1 tool', exact: true }).click();
+  await serviceFilter.fill('calendar');
+  await update('reconnecting');
+  await verify(page.getByRole('status')).toHaveText('Disconnected');
+  await verify(page.locator('.ko-band')).toContainText('Connection refused. Reconnecting…');
+  await verify(page.locator('.totals, .service, .inspector')).toHaveCount(0);
+  await shot('services-reconnecting');
+  await update('reordered');
+  await verify(serviceFilter).toHaveValue('calendar');
+  await verify(selected).toContainText('calendar-copy');
+  await update('disconnected');
+  await verify(page.locator('.ko-band')).toHaveText('Cannot reach the broker.Connection refused.');
+  await shot('services-disconnected');
+  await update('duplicates');
+  await serviceFilter.press('Escape');
+  await calendar.focus();
+  await page.keyboard.press('Enter');
+  await update('removeFirstCalendar');
+  await verify(selected).toContainText('koa');
+  await verify(selected).toBeFocused();
+  await verify(inspector).toContainText('No tools registered');
+  await verify(inspector.getByText('ID', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Calendar Ready 1 tool', exact: true }).click();
+  await update('removeLastCalendar');
+  await verify(selected).toHaveText('TodoReady3 tools');
+  await update('filterNeighbors');
+  await page.getByRole('button', { name: 'koa Connected 0 tools', exact: true }).click();
+  await serviceFilter.fill('schedule');
+  await verify(selected).toContainText('Todo');
+  await serviceFilter.press('Escape');
+  await verify(selected).toContainText('Todo');
+  await todo.focus();
+  await update('movedFocus');
+  await verify(page.getByRole('button', { name: 'client-29 Connected 0 tools' })).toBeAttached();
+  await verify(todo).toBeFocused();
+  await inViewport(todo);
+  for (const [mode, text] of [
+    ['emptyServices', 'No services are connected.'], ['connecting', 'Connecting…'],
+    ['brokerFailed', 'Cannot open the database. Permission denied.'], ['onlyFailure', '0 connections · 0 ready · 0 tools · 1 failed'],
+  ]) {
+    await update(mode);
+    await verify(page.getByText(text, { exact: mode !== 'onlyFailure' })).toBeVisible();
+    await shot(`services-${mode}`);
+  }
+
+  await back.click();
+  await update('emptyApps');
+  await verify(appFilter).toHaveCount(0);
+  await verify(page.getByText('No apps yet')).toBeVisible();
+  await verify(page.getByText('todo.ts', { exact: true })).toBeVisible();
+  await verify(page.getByText('todo/page.ts', { exact: true })).toBeVisible();
+  await verify(services).toBeFocused();
+  await page.keyboard.press('Enter');
+  await verify(serviceFilter).toBeFocused();
+  await update('emptyServices');
+  await verify(back).toBeFocused();
+  await page.keyboard.press('Space');
+  await update('emptyApps');
+  await verify(services).toBeFocused();
+  await shot('apps-empty');
+  await update('whitespaceApp');
+  await appFilter.press('Escape');
+  const whitespace = page.locator('[title="Open .koapp/apps/  spaced.ts  /page.ts in a new tab"]');
+  await verify(whitespace).toBeVisible();
+  assert.equal(await whitespace.locator('.app-name').textContent(), '  spaced.ts  ');
+  await update('issues');
+  await verify(page.getByText('Cannot read entry: <example>')).toBeVisible();
+  await appFilter.fill('unmatched');
+  await verify(page.locator('.nomatch')).toContainText('No matches');
+  await shot('apps-no-matches-and-discovery-issue');
+  await page.keyboard.press('Tab');
+  await verify(page.getByRole('button', { name: 'Clear filter' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await verify(appFilter).toBeFocused();
+  await update('duplicates');
+  await appFilter.fill('todo.ts');
+  const file = page.getByTitle('Open .koapp/apps/todo.ts in a new tab');
+  const directory = page.getByTitle('Open .koapp/apps/todo/page.ts in a new tab');
+  await verify(file.locator('code')).toHaveText('todo.ts');
+  await verify(directory).toHaveCount(0);
+  await appFilter.press('Escape');
+  await verify(directory.locator('code')).toHaveText('todo/');
+  await shot('apps-duplicate-titles');
+  await appFilter.fill('todo/');
+  await verify(directory.locator('code')).toHaveText('todo/');
+  await verify(file).toHaveCount(0);
+  await appFilter.press('Escape');
+  await page.keyboard.press('ArrowDown');
+  await verify(firstTile).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await verify(page.locator('.launch').nth(1)).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await verify(file).toBeFocused();
+  await appFilter.fill('todo.ts');
+  await appFilter.press('Enter');
+  await verify(file).toHaveAttribute('aria-disabled', 'true');
+  await appFilter.press('Enter');
+  assert.deepEqual(await opened(), ['standup', 'todo.ts']);
+  await page.evaluate(() => window.fixture.rejectLaunch());
+  await verify(page.getByRole('alert')).toContainText('Cannot open this app: <example>');
+  await shot('apps-launch-error');
+  await appFilter.press('Escape');
+  await directory.focus();
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  assert.deepEqual(await opened(), ['standup', 'todo.ts', 'todo']);
+  await verify(heading('Apps')).toBeVisible();
+
+  for (const width of [280, 320, 1440]) {
+    await page.setViewportSize({ width, height: 600 });
+    await overflow(width);
+    const tile = await firstTile.boundingBox();
+    const next = await page.locator('.launch').nth(1).boundingBox();
+    if (width < 400) {
+      assert.ok(tile.y < next.y);
+      await appFilter.focus();
+      await page.keyboard.press('ArrowDown');
+      await verify(firstTile).toBeFocused();
+      await page.keyboard.press('ArrowRight');
+      await verify(firstTile).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await verify(page.locator('.launch').nth(1)).toBeFocused();
+      await page.keyboard.press('ArrowUp');
+      await page.keyboard.press('ArrowUp');
+      await verify(appFilter).toBeFocused();
+    } else assert.equal(tile.y, next.y);
+    await shot(`apps-${width}`);
+    await services.focus();
+    await page.keyboard.press('Enter');
+    await serviceFilter.fill('reminders.ts');
+    await page.keyboard.press('Enter');
+    await verify(failed).toHaveAttribute('aria-pressed', 'true');
+    await serviceFilter.press('Escape');
+    await verify(inspector).toContainText('Cannot find module');
+    await overflow(width);
+    await shot(`services-${width}`);
+    await back.click();
+  }
+  await directory.focus();
+  await page.setViewportSize({ width: 320, height: 245 });
+  await verify(directory).toBeFocused();
+  await inViewport(directory);
+  await verify.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  const appsScroll = await page.evaluate(() => window.scrollY);
+  await services.evaluate(node => node.focus({ preventScroll: true }));
+  await page.keyboard.press('Enter');
+  await update('longFailure');
+  await serviceFilter.fill('reminders.ts');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Space');
+  await verify(inspector).toHaveAttribute('tabindex', '0');
+  await page.keyboard.press('Tab');
+  await verify(inspector).toBeFocused();
+  await page.keyboard.press('End');
+  await verify.poll(() => inspector.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  await shot('services-inspector-keyboard-scroll');
+  const inspectorTop = await inspector.evaluate(node => node.scrollTop);
+  await update('longerFailures');
+  await verify(inspector).toContainText('Caused by a missing import.');
+  assert.equal(await inspector.evaluate(node => node.scrollTop), inspectorTop);
+  await serviceFilter.press('Escape');
+  await page.getByRole('button', { name: 'another.ts Failed', exact: true }).press('Enter');
+  await verify(inspector).toContainText('another.ts');
+  assert.equal(await inspector.evaluate(node => node.scrollTop), 0);
+  await page.keyboard.press('Tab');
+  await verify(inspector).toBeFocused();
+  await page.evaluate(() => {
+    const outside = document.createElement('input');
+    outside.setAttribute('aria-label', 'Outside dashboard');
+    document.body.append(outside);
+  });
+  await page.keyboard.press('Tab');
+  const outside = page.getByRole('textbox', { name: 'Outside dashboard' });
+  await verify(outside).toBeFocused();
+  await update('disconnectedWithApps');
+  await verify(outside).toBeFocused();
+  await back.focus();
+  await page.keyboard.press('Enter');
+  await verify(services).toBeFocused();
+  assert.equal(await page.evaluate(() => window.scrollY), appsScroll);
+  await page.keyboard.press('/');
+  await appFilter.fill('ab');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('/');
+  await verify(appFilter).toHaveValue('a/b');
+  await page.evaluate(() => window.addEventListener('keydown', event => {
+    if (event.ctrlKey && event.key === 'd') document.body.dataset.controlD = String(event.defaultPrevented);
+  }));
+  await page.keyboard.press('Control+d');
+  await verify(page.locator('body')).toHaveAttribute('data-control-d', 'false');
+  assert.deepEqual(errors, []);
+  console.log(output);
+} finally {
+  await browser.close();
+}

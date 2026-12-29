@@ -1,0 +1,12 @@
+{
+  "extends": "../../ui/tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "react": ["../../ui/node_modules/@types/react/index.d.ts"],
+      "react/jsx-runtime": ["../../ui/node_modules/@types/react/jsx-runtime.d.ts"],
+      "react-dom/client": ["../../ui/node_modules/@types/react-dom/client.d.ts"]
+    }
+  },
+  "include": ["*.tsx", "../css.d.ts"],
+  "exclude": []
+}

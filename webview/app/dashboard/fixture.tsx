@@ -1,0 +1,67 @@
+import { mount, type DashboardSnapshot } from './view.tsx';
+
+const live = {
+  kind: 'live',
+  rows: [
+    { kind: 'ready', key: 'calendar-1', name: 'calendar', title: 'Calendar', description: 'Schedule and list workspace events.', id: '3573441a-58da-4407-b8a0-75b6918d5fa1', connectedAt: Date.UTC(2025, 11, 29, 10, 21, 4), tools: ['calendar.list', 'calendar.schedule'] },
+    { kind: 'connected', key: 'koa', name: 'koa', connectedAt: Date.UTC(2025, 11, 29, 10, 23, 15), tools: [] },
+    { kind: 'failed', path: '/Users/user/Workspace/agenda/.koapp/services/reminders.ts', error: 'Cannot find module \'./mail.ts\'.\n  <script>not markup</script>' },
+    { kind: 'ready', key: 'todo', name: 'todo', title: 'Todo', description: 'Add, list, and complete todo items.', id: 'ae299e1e-c294-41b8-897d-63f4351a33f9', connectedAt: Date.UTC(2025, 11, 29, 10, 21, 5), tools: ['todo.add', 'todo.complete', 'todo.list'] },
+    { kind: 'ready', key: 'calendar-2', name: 'calendar-copy', title: 'Calendar', connectedAt: Date.UTC(2025, 11, 29, 10, 24), tools: ['calendar.list'] },
+  ],
+} as const;
+const initial: DashboardSnapshot = {
+  project: '/Users/user/Workspace/agenda',
+  apps: [
+    { id: 'calendar', kind: 'directory', name: 'Calendar', description: 'See meetings and deadlines for the week.' },
+    { id: 'daily-notes', kind: 'directory', name: 'Daily notes', description: 'Read the team log and add an entry.' },
+    { id: 'inbox', kind: 'directory', name: 'inbox', description: '' },
+    { id: 'release', kind: 'directory', name: 'Release checklist', description: '' },
+    { id: 'standup', kind: 'directory', name: 'standup', description: 'See what changed since yesterday.' },
+    { id: 'timer.ts', kind: 'file', name: 'timer', description: '' },
+    { id: 'todo', kind: 'directory', name: 'Todo', description: 'Assign tasks and track work in progress.' },
+  ],
+  issues: [],
+  services: { kind: 'live', rows: live.rows.slice(0, -1) },
+};
+const duplicateApps = [...initial.apps, { id: 'todo.ts', kind: 'file', name: 'todo', description: '' } as const];
+const longError = Array.from({ length: 30 }, (_, i) => `Import failed at frame ${i + 1}.`).join('\n');
+const sameName = { ...live.rows[4], key: 'calendar-3', name: 'calendar', connectedAt: Date.UTC(2025, 11, 29, 10, 25, 30) };
+const presets = {
+  initial: {},
+  duplicates: { apps: duplicateApps, services: live },
+  disconnectedWithApps: { apps: duplicateApps, services: { kind: 'disconnected', reason: 'Connection refused.' } },
+  emptyApps: { apps: [] },
+  whitespaceApp: { apps: [{ id: '  spaced.ts  ', kind: 'directory', name: '  spaced.ts  ', description: '' }] },
+  filterNeighbors: { services: { kind: 'live', rows: [live.rows[0], live.rows[1], { ...live.rows[3], description: 'Schedule tasks.' }] } },
+  sameNames: { services: { kind: 'live', rows: [live.rows[0], live.rows[4], sameName, { ...live.rows[3], tools: Array.from({ length: 10000 }, (_, i) => `todo.task${i}`) }] } },
+  movedFocus: { services: { kind: 'live', rows: [...Array.from({ length: 30 }, (_, i) => ({ ...live.rows[1], key: `client-${i}`, name: `client-${i}` })), ...live.rows] } },
+  issues: { issues: [{ id: 'broken.ts', message: 'Cannot read entry: <example>' }] },
+  emptyServices: { services: { kind: 'live', rows: [] } },
+  onlyFailure: { services: { kind: 'live', rows: [live.rows[2]] } },
+  longFailure: { services: { kind: 'live', rows: [{ ...live.rows[2], error: longError }] } },
+  longerFailures: { services: { kind: 'live', rows: [{ ...live.rows[2], error: `${longError}\nCaused by a missing import.` }, { ...live.rows[2], path: '/project/.koapp/services/another.ts', error: longError }] } },
+  connecting: { services: { kind: 'connecting' } },
+  disconnected: { services: { kind: 'disconnected', reason: 'Connection refused.' } },
+  reconnecting: { services: { kind: 'reconnecting', reason: 'Connection refused.' } },
+  brokerFailed: { services: { kind: 'failed', reason: 'Cannot open the database. Permission denied.' } },
+  reordered: { services: { kind: 'live', rows: [live.rows[4], live.rows[0], { ...live.rows[1], kind: 'ready' }, live.rows[2], live.rows[3]] } },
+  removeFirstCalendar: { services: { kind: 'live', rows: live.rows.slice(1) } },
+  removeLastCalendar: { services: { kind: 'live', rows: live.rows.slice(1, -1) } },
+} satisfies Record<string, Partial<DashboardSnapshot>>;
+const opened: string[] = [];
+let rejectLaunch: ((error: Error) => void) | undefined;
+const dashboard = mount(document.querySelector<HTMLElement>('#root')!, {
+  async launch(id) {
+    opened.push(id);
+    if (id === 'todo.ts') await new Promise<void>((_, reject) => { rejectLaunch = reject; });
+  },
+});
+Object.assign(window, {
+  fixture: {
+    opened,
+    rejectLaunch: () => rejectLaunch?.(new Error('Cannot open this app: <example>')),
+    update: (name: keyof typeof presets) => dashboard.update({ ...initial, ...presets[name] }),
+  },
+});
+dashboard.update(initial);
