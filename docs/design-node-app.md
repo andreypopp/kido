@@ -484,6 +484,57 @@ input. kodiff uses the hook for module replacements inside
 "Development and checks"). The runtime has no configuration file on
 purpose; a plugin flag keeps the build a fact of the command line.
 
+## Dashboard directory trust
+
+The dashboard requires trust in the launch directory. This check is
+not part of `koapp run`. After admission to a host terminal, the
+supervisor must get approval from `webview/app/dashboard-trust.ts`
+before it starts the dashboard, opens or connects to a database, or
+reads project configuration or code. The gate uses only filesystem
+metadata from the project. It does not create `.koapp`.
+
+The terminal shows the resolved directory and the access that approval
+gives. Services run as the user. Pages, apps and agents in the session
+can read and change the data and call tools without restriction. Trust
+includes future edits. It is not a sandbox. Only an explicit answer
+can give trust. No answer, an invalid answer or end of input cancels
+the start.
+
+A grant applies to one canonical path and directory identity, not to
+its parent, its children as separate projects, or a replacement at
+the same path. Trust once lasts for one launch. Always trust saves the
+decision outside the project in `koapp/trust` under the user's state
+directory (`XDG_STATE_HOME` or `~/.local/state`). The gate checks the
+owner and permissions and refuses links in the path. If it cannot use
+that state safely or the filesystem supplies no reliable creation
+time, Always trust fails. The user can start again and trust once.
+Trust once does not require a creation time. For remembered trust,
+the creation time from the supervisor's open directory must agree
+with the gate's filesystem check. A change time is not a substitute.
+
+An external target of `.koapp/services` needs separate approval on
+each launch, even for a remembered project. The terminal shows the
+resolved target. Approval covers only that directory and its subtree.
+An open directory prevents reuse of its inode. The supervisor holds
+the launch directory open. The gate holds the external directory open
+from before the prompt until the supervisor opens the same directory,
+checks its identity and acknowledges the handoff. The supervisor keeps
+both directories open for the life of the grant. The gate awaits the
+runner's `handoff` callback before it releases its handle. The runner
+must wait for explicit acknowledgment within the handoff deadline.
+The supervisor must see the final success response, end of input and a
+clean exit before it starts work.
+The service host must call `checkProject` at discovery and use the
+canonical paths from `servicePath` for each load or reload, including
+the resolved imports. A changed external target or an input outside
+both approved trees stops the load. The host must not ask for terminal
+input from a running page.
+
+No answer permits a link in place of `.koapp`, the database file
+`.koapp/db` or its SQLite sidecars. The launch check does not secure
+a later open. The storage owner must check these paths again when it
+opens the database and protect them until it closes it.
+
 ## Run and the cache
 
 `koapp run PAGE [args…]` starts an app from its source. The page is
