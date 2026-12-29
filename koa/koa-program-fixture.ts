@@ -100,9 +100,13 @@ export async function stopChild(child: ChildProcess, closed: Promise<unknown>, m
 }
 export type After = { after(hook: () => unknown): void };
 const SERVE_TIMEOUT_MS = 15000;
-export async function serveChild(t: After, dir: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd?: string; label: 'koa' | 'replay'; ready?: (signal: AbortSignal) => Promise<string> }) {
+export async function serveChild(t: After, dir: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd?: string; program?: Real['program']; label: 'koa' | 'replay'; ready?: (signal: AbortSignal) => Promise<string> }) {
   await writeFile(join(dir, process.platform === "darwin" ? "open" : "xdg-open"), '#!/bin/sh\nprintf "%s\\n" "$1" >> "$OPEN_LOG"\n', { mode: 0o700 });
-  const child = spawn(process.execPath, ['--enable-source-maps', ...args], { env: { ...options.env, PATH: `${dir}:${options.env.PATH ?? process.env.PATH}` }, stdio: "pipe", cwd: options.cwd });
+  const { program } = options;
+  const [command, ...argv] = program && typeof program === 'object' && 'launcher' in program
+    ? [program.launcher, ...args] as const
+    : [process.execPath, '--enable-source-maps', ...typeof program === 'string' ? [program] : program ?? [], ...args] as const;
+  const child = spawn(command, argv, { env: { ...options.env, PATH: `${dir}:${options.env.PATH ?? process.env.PATH}` }, stdio: "pipe", cwd: options.cwd });
   let stdout = "";
   let stderr = "";
   const urls = () => stdout.match(/http:\/\/127\.0\.0\.1:\d+\/(?=\n)/g) ?? [];
@@ -124,15 +128,17 @@ export async function serveChild(t: After, dir: string, args: string[], options:
   });
   return { child, base, close, stdout: () => stdout, stderr: () => stderr, urls };
 }
-async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv, args: string[], program: string | string[], page = false) {
+async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv, args: string[], program: NonNullable<Real['program']>, page = false) {
+  let hosts = 1;
   const ready = page ? async (signal: AbortSignal) => {
     let socketPath = "";
     while (!socketPath) {
       const lines = (await readFile(join(dir, "ko-log"), { encoding: "utf8", signal }).catch(() => "")).trim().split("\n");
       signal.throwIfAborted();
+      let count = 0;
       for (const line of lines.filter(Boolean)) {
         const args: string[] = JSON.parse(line);
-        if (args[0] === "webview" && args[1] === "serve") socketPath = args[args.indexOf("--socket") + 1] ?? "";
+        if (args[0] === "webview" && args[1] === "serve" && ++count === hosts) socketPath = args[args.indexOf("--socket") + 1] ?? "";
       }
       if (!socketPath) await scheduler.wait(5, { signal });
     }
@@ -150,12 +156,12 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
     assert.ok(address && typeof address !== "string");
     return `http://127.0.0.1:${address.port}/`;
   } : undefined;
-  const { child, base, close, stdout, stderr, urls } = await serveChild(t, dir, [...(typeof program === 'string' ? [program] : program), ...(page ? [] : ["--ko-browser"]), ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
+  const { child, base, close, stdout, stderr, urls } = await serveChild(t, dir, page ? args : ["--ko-browser", ...args], { program, env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
   const connect = async (base: string, build?: string) => {
     const controller = new AbortController();
     t.after(() => controller.abort());
     const activeBuild = async (signal = AbortSignal.timeout(2000)) => {
-      if (build !== undefined || typeof program === 'string') return build ?? buildId();
+      if (build !== undefined || !Array.isArray(program)) return build ?? buildId();
       const text = await fetch(base, { signal }).then(response => response.text()).catch(cause => {
         throw new Error(`koa fixture: could not read the page at ${base}\n${stderr()}`, { cause });
       });
@@ -200,10 +206,9 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
       subscribe: (view: string, cursor?: RowCursor | null) => subscribe(view, feedUrl(base, view, cursor)),
       subscribeJob: (view: string, cursor?: JobCursor | null) => subscribe(view, eventsUrl(base, view, cursor)), until, readRows, untilRows, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), ended: () => stream.ended, base };
   };
-  let hosts = 1;
-  // The host after a /reload or /restart, which prints its URL again.
   const next = async (build?: string) => {
     hosts++;
+    if (ready) return connect(await ready(AbortSignal.timeout(SERVE_TIMEOUT_MS)), build);
     await pollUntil(() => urls().length >= hosts, 20000, `host ${hosts}`).catch(error => { throw Error(`${error.message}; stderr=${stderr()}`); });
     const address = urls()[hosts - 1]; assert.ok(address);
     return connect(address, build);
@@ -258,7 +263,7 @@ export async function copiedBuild(t: After, name = programName): Promise<string>
   return copy;
 }
 
-export type Real = { surfacePath?: () => string; page?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string | string[]; ko?: string; setup?: (paths: { dir: string; cwd: string; sessions: string; config: string }) => Promise<string[] | void>; start?: boolean };
+export type Real = { surfacePath?: () => string; page?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string | string[] | { launcher: string }; ko?: string; setup?: (paths: { dir: string; cwd: string; sessions: string; config: string }) => Promise<string[] | void>; start?: boolean };
 // The text of a native extension with these parts. `before` has its imports and what all agents share.
 export const nativeSource = (parts: string, before = '', options = '{}') => `import { defineTool, extension, hook, obj, GenerationTask } from 'koa:extension';\n${before}\nexport default extension(koa => (${parts}), ${options});\n`;
 

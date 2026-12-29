@@ -88,7 +88,7 @@ test("a command runs in the terminal without a page, and the launcher does not a
   await writeFile(page, 'export * from "./main.ts";\n');
   await writeFile(join(dir, "main.ts"), `"use server";
 import { onInit, UsageError } from "ko:app";
-onInit({ take: ["SECRET"], positionals: [{ type: "optional", name: "file", help: "A file" }], commands: { add: { usage: "add WORD", help: "Add a word", async run(args, { env, cwd, write }) {
+onInit({ take: ["SECRET"], options: { solo: { type: "flag", help: "Run alone" } }, positionals: [{ type: "optional", name: "file", help: "A file" }], commands: { add: { usage: "add WORD", help: "Add a word", async run(args, { env, cwd, write }) {
   if (!args.length) throw new UsageError("Usage: add WORD");
   if (args[0] === "bad") throw new Error("no such word");
   write(JSON.stringify({ args, cwd, secret: env.SECRET, own: env.OWN }) + "\\n");
@@ -98,7 +98,12 @@ export async function read() { return 1; }
 `);
   for (const value of ["", "Add", "--add", "add,"]) await assert.rejects(cli(["build", page, "--out", dir, `--ko-command=${value}`]), { code: 124 });
   await assert.rejects(cli(["check", page, "--ko-command=add"]), { code: 124 });
-  await cli(["build", page, "--name", "fixture", "--out", dir, "--ko-shared=HOME", "--ko-command=add,other"]);
+  const own = "--ko-own-flag=solo";
+  for (const flags of [[own], ["--ko-shared", own, own], ...["", "Solo", "--solo", "one,two", "x|*", "help", "ko-browser", "ko-test"].map(name => ["--ko-shared", `--ko-own-flag=${name}`])]) {
+    await assert.rejects(cli(["build", page, "--out", dir, ...flags]), { code: 124 });
+  }
+  for (const command of ["run", "check", "schema"]) await assert.rejects(cli([command, page, "--ko-shared", own]), { code: 124 });
+  await cli(["build", page, "--name", "fixture", "--out", dir, "--ko-shared=HOME", "--ko-command=add,other", own]);
   const launcher = join(dir, "bin/fixture"), bin = join(dir, "fake");
   await mkdir(bin);
   await writeFile(join(bin, "ko"), '#!/bin/sh\necho "ko $*"\n', { mode: 0o755 });
@@ -106,6 +111,9 @@ export async function read() { return 1; }
   assert.deepEqual(JSON.parse((await run(launcher, ["add", "--ko-browser"], options).catch(error => error)).stdout), { args: ["--ko-browser"], cwd: dir, own: "y" });
   for (const [args, code, stderr] of [[["add", "one", "two"], 2, ""], [["add"], 124, "Usage: add WORD\n"], [["add", "bad"], 1, "fixture: no such word\n"]] as const) await assert.rejects(run(launcher, [...args], options), { code, stderr });
   assert.equal((await run(launcher, ["add", "--help"], options)).stdout, "Usage: add WORD\nAdd a word\n");
+  assert.match((await run(launcher, ["--solo", "--help"], options)).stdout, /--solo  Run alone/);
+  assert.equal((await run(launcher, ["--ko-check", "--solo"], options)).stdout, "[]\n");
+  assert.match((await run(launcher, ["--isolated"], options)).stdout, /^ko webview attach .* -- --isolated\n$/);
   assert.match((await run(launcher, ["file", "add"], options)).stdout, /^ko webview attach .* -- file add\n$/);
   assert.match((await run(launcher, ["--ko-browser", "--help"], options)).stdout, /\nCommands, as the first word:\n  add WORD  Add a word\n$/);
   await assert.rejects(run(process.execPath, [join(root, "cli.ts"), "run", page, "add", "one"], { ...options, env: { ...env, XDG_CACHE_HOME: join(dir, "cache") } }), { code: 1, stdout: `${JSON.stringify({ args: ["one"], cwd: dir, own: "y" })}\n`, stderr: "" });

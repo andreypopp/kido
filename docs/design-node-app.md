@@ -277,9 +277,10 @@ page of every tree.
 **The shared host.** A build with `--ko-shared` ("The build") is one
 process for the panes of one ko session (the plan's decisions are
 in the design of koa, docs/design-koa.md, "One document, one
-process"). Its launcher has three paths. With `--ko-browser`, or
-outside a pane, or when no `ko` is on `PATH`, it runs Node as a
-plain app. With `--ko-host=SOCKET` it runs the host, with
+process"). Its launcher has three paths. With `--ko-browser`, with
+the app's own-process flag ("The build"), outside a pane, or when
+no `ko` is on `PATH`, it runs Node as a plain app. With
+`--ko-host=SOCKET` it runs the host, with
 `--max-old-space-size` at half of the physical memory, because one
 heap holds every tree. Otherwise it replaces itself with `ko webview
 attach` (docs/protocol.md, section 16), which starts no Node. The key
@@ -308,6 +309,17 @@ exists in `KO_APP_CWD`: the directory of the tree by its path, else
 the `cwd` of the app's `restart` answer, else the home directory. The
 launcher goes there only when its present directory does not resolve.
 The shell of the launcher then prints one `getcwd` error first.
+
+For both the check and the move of an attached tree, the runtime
+looks for the launcher on the stub's `PATH`. Relative and empty
+entries start at the stub's launch directory, not at the host's
+directory. If the launch directory is gone, the stub needs an
+absolute entry: it must find the launcher before the launcher can
+repair the directory. The check process starts in the directory
+that `KO_APP_CWD` names. If another directory now has the original
+path, the host sees the new directory, but the stub can still be in
+the deleted one. The host has only the path and cannot detect that
+difference.
 
 **The start of Node.** The launcher starts Node one time. Node loads
 `start.cjs` before the imports of `server.js`: it refuses a Node
@@ -443,6 +455,13 @@ commands never changes its meaning. `start` in
 asks ko for anything. koapp does not compare the two lists, because the
 specification exists only when the bundle runs. A test of the app must:
 koa's is in `koa/koa-build.test.ts`.
+
+`--ko-own-flag=NAME` (`build` with `--ko-shared` only) names one
+flag of the app. The launcher runs Node without a stub if it finds
+`--NAME` as a whole argument before `--`, also for `--ko-check`.
+It passes the arguments unchanged. The app declares the flag in its
+specification and keeps it in its restart answer. The flag selects
+the process, not the browser.
 
 `--ko-plugin=PATH` (`build`, `check` and `run`; it can repeat) is
 the one build hook. PATH is a module whose default export is one

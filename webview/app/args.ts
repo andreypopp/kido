@@ -28,10 +28,12 @@ export function findCommand(specs: readonly ArgSpec[], name: string | undefined)
   return found;
 }
 
+export const reservedName = (name: string) => name === "help" || name.startsWith("ko-");
+
 export function parse(specs: readonly ArgSpec[], raw: readonly string[]) {
   const names = new Set<string>();
   const add = (name: string) => {
-    if (name === "help" || name.startsWith("ko-") || names.has(name)) throw new Error(`Conflicting argument name: ${name}`);
+    if (reservedName(name) || names.has(name)) throw new Error(`Conflicting argument name: ${name}`);
     names.add(name);
   };
   const options = new Map<string, Entry>();

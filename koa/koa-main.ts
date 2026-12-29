@@ -150,6 +150,7 @@ async function invocationExtension(value: string | undefined, launch: string, or
 }
 
 export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD", "KOA_TREE", "KOA_EXTENSION_NAME"], commands, options: {
+  isolated: { type: "flag", help: "Run this pane in its own process" },
   extension: { type: "value", short: "e", value: "PATH", help: "Load a local koa extension file for this session only" },
   resume: { type: "flag", short: "r", help: "Select a session" },
   continue: { type: "flag", short: "c", help: "Continue the latest session" },

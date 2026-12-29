@@ -409,7 +409,7 @@ export async function writeApp(dir: string, { build, server, document, code, ser
   return { document: documentHash([document]), map: mapHash };
 }
 
-export async function installApp({ out, name, shared, commands = [] }: { out: string; name: string; shared?: BuildFlags["shared"]; commands?: readonly string[] }, assembled: Awaited<ReturnType<typeof assemble>>) {
+export async function installApp({ out, name, shared, commands = [], ownFlag }: { out: string; name: string; shared?: BuildFlags["shared"]; commands?: readonly string[]; ownFlag?: string }, assembled: Awaited<ReturnType<typeof assemble>>) {
   if (!/^[\w-][\w.-]*$/.test(name)) throw new Error(`Invalid app name: ${name}`);
   const share = join(out, "share", name), bin = join(out, "bin");
   // Node loads this before the imports of server.js, which need the version and gain from the cache.
@@ -446,7 +446,7 @@ fi
 for a do
   case $a in
     --) break ;;
-    --ko-browser) own "$@" ;;
+    --ko-browser${ownFlag ? `|--${ownFlag}` : ""}) own "$@" ;;
   esac
 done
 [ -n "\${KO_PANE-}" ] && command -v ko >/dev/null 2>&1 || own "$@"

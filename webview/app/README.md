@@ -918,6 +918,13 @@ gives its arguments to the shared program; with one of these names as
 the first word it runs Node in the terminal instead. `koapp` does not
 compare the names with the specification: a test of the app must.
 
+With `--ko-shared`, use `--ko-own-flag=NAME` to let the user start
+one pane in its own process. Declare `NAME` as a flag in the app's
+specification. For example, with `--ko-own-flag=isolated`, the launcher
+runs the app in its own process when it sees `--isolated` before `--`.
+The app gets the flag too. Keep it in the restart arguments to stay
+in that mode. Unlike `--ko-browser`, it does not change the view.
+
 A build over a running app does not change that app until it
 restarts or calls `refresh()`.
 

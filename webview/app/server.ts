@@ -548,12 +548,12 @@ export function saveGeneration(id: string, env: NodeJS.ProcessEnv, cwd: string) 
   } finally { rmSync(temporary, { force: true }); }
 }
 
-export function checkCommand(path: string | undefined) {
+export function checkCommand(path: string | undefined, stubCwd: string | undefined) {
   const type = app?.install.type;
-  return type === "watch" || type === "placeholder" ? undefined : restartCommand("fresh", path);
+  return type === "watch" || type === "placeholder" ? undefined : restartCommand("fresh", path, stubCwd);
 }
 
-export function restartCommand(mode: RestartMode, path = process.env.PATH) {
+export function restartCommand(mode: RestartMode, path = process.env.PATH, stubCwd?: string) {
   if (!app) throw new Error("App is not registered");
   const { install, document } = app;
   switch (install.type) {
@@ -563,7 +563,7 @@ export function restartCommand(mode: RestartMode, path = process.env.PATH) {
       return [process.execPath, cli, "run", page, ...flags];
     }
     case "bundle": {
-      const file = findOnPath(install.name, path, "cwd");
+      const file = findOnPath(install.name, path, "cwd", stubCwd);
       if (!file) throw new Error(`${install.name} was not found on PATH`);
       return [file];
     }

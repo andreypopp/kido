@@ -56,7 +56,7 @@ type CheckTree = {
   state: { type: "running" | "holding"; timer: ReturnType<typeof setTimeout> } | { type: "stopping" };
 };
 type Tree = AppTree | CheckTree;
-type Answer = { args: string[]; env: NodeJS.ProcessEnv };
+type Answer = { args: string[]; env: NodeJS.ProcessEnv & { KO_APP_CWD: string } };
 type Replacement = { type: "own"; mode: RestartMode; command: string[]; answer?: Answer }
   | { type: "attached"; collected(): void; ready: Promise<void> }
   | { type: "moved"; answer: Answer };
@@ -362,15 +362,16 @@ async function grow(binding: Binding, raw: string[], env: NodeJS.ProcessEnv, cwd
       }
     }
     if (stopping()) return;
+    const stubCwd = binding.type === "attached" ? tree.cwd : undefined;
     const generation: Init["generation"] = {
       id: tree.generation,
       async check(id) {
         const answer = generationAnswer(tree, id);
-        const command = checkCommand(answer.env.PATH);
-        return command ? checkHost([...command, "--ko-check", ...binding.type === "own" ? ownArgs(binding, answer.args) : answer.args], answer.env, answer.env.KO_APP_CWD!) : [];
+        const command = checkCommand(answer.env.PATH, stubCwd);
+        return command ? checkHost([...command, "--ko-check", ...binding.type === "own" ? ownArgs(binding, answer.args) : answer.args], answer.env, answer.env.KO_APP_CWD) : [];
       },
       prepare(id) {
-        const answer = generationAnswer(tree, id), command = restartCommand("fresh", answer.env.PATH);
+        const answer = generationAnswer(tree, id), command = restartCommand("fresh", answer.env.PATH, stubCwd);
         if (view.url) answer.env.KO_APP_PORT = new URL(view.url).port;
         return () => {
           if (stopping()) return;

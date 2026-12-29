@@ -1,13 +1,76 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { App } from './testdata/topic-program.ts';
 import { ofType } from './koa-agent-fixture.ts';
+import { share } from './koa-build-fixture.ts';
+import { xdgEnv } from './koa-fake-provider.ts';
+import { programName } from './koa-sdk.ts';
 import { nativeSource, realFixture, writeSession } from './koa-program-fixture.ts';
 
 const source = (version: string) => nativeSource(`{ commands: [{ name: 'zztest', description: '${version}', run: async (_args, ui) => ui.notify('${version}') }] }`,
   `import { writeFileSync } from 'node:fs'; writeFileSync(import.meta.filename + '.loaded', '${version}');`);
+
+type Host = Pick<App, 'call' | 'until' | 'count'>;
+const send = async (host: Host, text: string) => assert.equal((await host.call('prompt', { topic: undefined, text, mode: 'prompt', attachments: [] })).status, 200);
+const notify = async (host: Host, version: string) => {
+  const from = host.count();
+  await send(host, '/zztest');
+  await host.until(ofType('notices', record => record.notices.some(({ text }) => text.text === version)), from);
+};
+const refuseBroken = async (host: Host, path: string) => {
+  await writeFile(path, "throw Error('bad file at ' + import.meta.url);");
+  const from = host.count();
+  await send(host, '/reload');
+  await host.until(ofType('notices', record => record.notices.some(({ level, text }) => level === 'error' && text.text.endsWith('--extension: bad file at --extension'))), from);
+};
+
+test('the installed --isolated pane keeps -e through /reload and /restart without moving ordinary panes', async t => {
+  const launcher = join(share, '../../bin', programName);
+  const run = (dir: string, ...args: string[]) => execFileSync(launcher, args, { cwd: dir, timeout: 5000, encoding: 'utf8', env: {
+    ...xdgEnv(dir), HOME: join(dir, 'home'), KO_PANE: 'pane_1', PATH: `${dir}/tools:${process.env.PATH}`,
+  } });
+  const generation = (dir: string) => join(xdgEnv(dir).XDG_STATE_HOME, programName, 'generation');
+  let ordinary = '';
+  const app = await realFixture(t, { replies: [], page: true, program: { launcher }, async setup({ dir, cwd }) {
+    await mkdir(join(dir, 'tools'));
+    await writeFile(join(dir, 'tools/ko'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+    await mkdir(join(generation(dir), '..'), { recursive: true });
+    await writeFile(generation(dir), 'ordinary\n');
+    ordinary = run(dir);
+    assert.match(ordinary, /^webview\nattach\n--key\n.*:generation=ordinary\n/);
+    for (const args of [['-e', 'once.ts'], ['--extension=--isolated'], ['--isolated=yes'], ['--', '--isolated']]) {
+      assert.equal(run(dir, ...args), ordinary + args.join('\n') + '\n');
+    }
+    for (const args of [['-e', 'once.ts'], ['--extension=once.ts']]) {
+      assert.match(run(dir, ...args, '--isolated', '--help'), /--isolated +Run this pane in its own process/);
+    }
+    await writeFile(join(cwd, 'once.ts'), source('private'));
+    return ['--isolated', '-e', 'once.ts'];
+  } });
+  let host: Host = app;
+  const file = app.records().findLast(ofType('state'))?.sessionFile;
+  assert.ok(file);
+  const target = join(app.cwd, 'once.ts');
+  await refuseBroken(host, target);
+  await notify(host, 'private');
+  assert.equal(await readFile(generation(app.dir), 'utf8'), 'ordinary\n');
+  for (const [command, version] of [['/reload', 'second'], ['/restart', 'third']] as const) {
+    await writeFile(target, source(version));
+    await send(host, command);
+    host = await app.next();
+    assert.equal((await host.until(ofType('state', record => record.life.type === 'ready'))).sessionFile, file);
+    assert.equal(await readFile(generation(app.dir), 'utf8'), 'ordinary\n');
+    await notify(host, version);
+  }
+  await send(host, '/quit');
+  await app.close;
+  assert.equal(run(app.dir), ordinary);
+  assert.doesNotMatch(await readFile(join(app.dir, 'ko-log'), 'utf8'), /"webview","attach"/);
+});
 
 test('a restored page ignores -e in its saved creation command, also after /new', async t => {
   let saved = '';
@@ -47,16 +110,12 @@ test('-e resolves before a picker choice, loads after it and stays only for this
   } });
   const target = join(app.cwd, 'only.ts'), link = join(app.cwd, 'link.ts');
   const ready = ofType('state', record => record.life.type === 'ready');
-  type Host = Awaited<ReturnType<typeof app.next>>;
   const has = async (host: Host) => (await (await host.call('complete', { text: '/zztest', pos: 7 })).json()).options.some(({ label }: { label: string }) => label === '/zztest');
-  const send = async (host: Host, text: string) => assert.equal((await host.call('prompt', { topic: undefined, text, mode: 'prompt', attachments: [] })).status, 200);
   const check = async (host: Host, version: string) => {
     const state = await host.until(ready);
     assert.deepEqual([state.cwd, state.sessionFile], [other, file]);
     assert.equal(await has(host), true);
-    const from = host.count();
-    await send(host, '/zztest');
-    await host.until(ofType('notices', record => record.notices.some(({ text }) => text.text === version)), from);
+    await notify(host, version);
   };
   await app.until(ofType('state', record => record.life.type === 'picking'));
   assert.equal(existsSync(target + '.loaded'), false);
@@ -64,9 +123,7 @@ test('-e resolves before a picker choice, loads after it and stays only for this
   await check(app, 'first');
   assert.deepEqual(await (await app.call('sessionsSwitch', { path: file })).json(), { cancelled: true });
   assert.equal((await app.call('sessionsSwitch', { path: file + '.missing' })).ok, false);
-  await writeFile(target, "throw Error('bad file at ' + import.meta.url);");
-  await send(app, '/reload');
-  await app.until(ofType('notices', record => record.notices.some(({ level, text }) => level === 'error' && text.text.endsWith('--extension: bad file at --extension'))));
+  await refuseBroken(app, target);
   await check(app, 'first');
   await writeFile(target, source('second'));
   await send(app, '/reload');

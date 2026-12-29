@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -62,7 +62,7 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
     assert.deepEqual(await closed, [0, null]);
   }));
   async function boot(path = socket) {
-    const child = spawn(launcher, [`--ko-host=${path}`], { env: { ...env, PATH: fakeBrowserPath(dir) }, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(launcher, [`--ko-host=${path}`], { cwd: dir, env: { ...env, PATH: fakeBrowserPath(dir) }, stdio: ["ignore", "ignore", "pipe"] });
     const closed = once(child, "close");
     let stderr = "";
     child.stderr.setEncoding("utf8").on("data", part => { stderr += part; });
@@ -182,7 +182,8 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
   `, { mode: 0o700 });
   const [current, next] = await Promise.all([boot(), boot(nextSocket)]);
   const paneEnv = { KO_PANE: "pane_1", HOME: dir, PATH: `${bin}:${env.PATH}` };
-  const [moving, staying] = await Promise.all([tree("first", ["--"], { ...paneEnv, NEXT_SOCKET: nextSocket }), tree("second", [], paneEnv)]);
+  await symlink(join(dir, "bin"), join(dir, "first/tools"));
+  const [moving, staying] = await Promise.all([tree("first", ["--"], { ...paneEnv, NEXT_SOCKET: nextSocket, PATH: `tools/../bin:${bin}:/usr/bin:/bin` }), tree("second", [], paneEnv)]);
   assert.deepEqual(await (await staying.call("prepare", "g2")).json(), [{ path: launcher, message: "no host" }]);
   assert.equal((await staying.call("prepare", "g 2")).status, 500);
   assert.deepEqual(await (await moving.call("prepare", "g2")).json(), []);
@@ -196,7 +197,19 @@ test("a shared shelf launcher and host serve independent trees", { timeout: 3500
     assert.deepEqual(JSON.parse(output.data).map((found: { path: string; message: string }) => ({ ...found, path: found.path.replace("/bin/../", "/") })), [problem]);
     assert.deepEqual(await check.read(), { type: "exit", code: 1, message: "" });
   }
-  const lost = await tree("lost", [], { ...paneEnv, PATH: "/usr/bin:/bin" });
+  const local = await tree("local", [], { ...paneEnv, PATH: `:${bin}:/usr/bin:/bin`, NEXT_SOCKET: nextSocket });
+  await symlink(launcher, join(local.cwd, "shelf"));
+  assert.deepEqual(await (await local.call("prepare", "g2")).json(), []);
+  local.close();
+  await local.closed;
+  const deleted = await tree("deleted", [], { ...paneEnv, PATH: "bin:../bin" });
+  await rm(deleted.cwd, { recursive: true });
+  for (const method of ["prepare", "reload"]) assert.match(await (await deleted.call(method, "g2")).text(), /shelf was not found on PATH/);
+  assert.equal(await (await deleted.call("pid")).json(), deleted.pid);
+  deleted.close();
+  await deleted.closed;
+  await symlink(launcher, join(dir, "shelf"));
+  const lost = await tree("lost", [], { ...paneEnv, PATH: ":bin" });
   assert.match(await (await lost.call("reload", "g2")).text(), /shelf was not found on PATH/);
   assert.equal((await lost.call("list")).status, 200);
   lost.close();

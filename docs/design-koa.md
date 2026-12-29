@@ -43,7 +43,7 @@ extensions, runtimes, commands, tree and reload. It has only types, so
 a part can be tested with a fake of its neighbour.
 
 An installed koa is a shared app of `ko:app` (design-node-app.md,
-"The shared host"): the koa panes of one ko session are trees of one
+"The shared host"): by default the koa panes of one ko session are trees of one
 host process, keyed by the build, by the generation ("Reload, restart
 and failure"), by `HOME` and the three `XDG_*` variables, which
 give koa's directories ("The directories"), and by `PI_OFFLINE`, which pi reads from the
@@ -60,6 +60,13 @@ the completion cap, the loop sampler). Two trees of one host
 are peers through ko only. Browser mode, the watch, a checkout's
 `koa/koa` and a koa outside a pane are their own process, a host
 with one tree.
+
+`koa --isolated` gives the pane its own process from the start.
+Its subagents run in that process. A new peer pane starts as usual.
+The flag selects neither a browser nor separate files. For example,
+`koa --isolated -e ./tool.ts` loads the extension for this root in
+its own process. `-e` alone does not select a process. Both `/reload`
+and `/restart` keep the private process mode.
 
 The host mediates inside the process. ko mediates between panes.
 Neither the extension nor the host reads ko's state directory or
@@ -786,14 +793,15 @@ Node cannot unload a module, and an old extension would keep its timers
 and patches, so a reload inside the process would be a second mechanism
 that covers only a part.
 
-What stays is small: ko, the pane's stub, the session files and the
+What stays is small: ko, the stub of a shared pane, the session files and the
 command supervisor ("The command supervisor"). No code of an agent is in
 it. The app layer has the mechanism of the two hosts
 (design-node-app.md, "Generations"); koa has the steps in
 `koa/koa-generation.ts` and `moveTree` in `koa/koa-main.ts`:
 
-1. **Check.** The new host starts and loads the extensions and the MCP
-   configuration and looks at the session file. A problem that the
+1. **Check.** The new host loads the extensions and the MCP
+   configuration and looks at the session file. With `--isolated`, a
+   child process does this check and exits. A problem that the
    running tree does not have ends the reload here, and the tree keeps
    working.
 2. **Wait** while a dialog or the external editor is open, with no
@@ -806,8 +814,11 @@ it. The app layer has the mechanism of the two hosts
    cannot run again finish. A command of `bash` and a job do not hold
    the drain, because the new host attaches to them. An input that
    arrives stays in the queue. After 60 s the move cuts what still runs.
-4. **Close** the whole tree with the reason `reload` and move the pane's
-   stub. The new host opens the tree as at each start.
+4. **Close** the whole tree with the reason `reload`. A shared pane
+   writes the generation file and moves its stub to the new host.
+   With `--isolated`, the program replaces itself without a stub or a
+   write to the generation file. The new host opens the tree as at
+   each start.
 
 **A tool that the close cuts runs again in the next koa.** The agent tools
 (`spawn_agent`, `message_agent`, `post_message` and the others) are
@@ -1323,7 +1334,7 @@ are reload boundaries, not support for old record formats.
 **One host for each ko session.** A koa process has a fixed cost of
 about 175 MiB before its own data (pi's SDK, the extensions and V8's
 young generation), and a further idle agent in the same process
-costs less than 1 MiB. So the koa panes of a ko session share one
+costs less than 1 MiB. So by default the koa panes of a ko session share one
 host, and a pane's program is a stub of about 2.4 MiB. Measured
 with 7 idle panes in one session (physical footprint): 197 MiB
 shared against 2358 MiB with one process for each pane. The heap of

@@ -1,12 +1,13 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import { UsageError } from "./args.ts";
+import { reservedName, UsageError } from "./args.ts";
 import type { AppInput } from "./build.ts";
 import { formatCheck } from "./dev-diagnostics.ts";
 
 const flags = "[--ko-external PKG]… [--ko-shared[=VAR,…]] [--ko-host-file=PATH]… [--ko-plugin=PATH]…";
-const usage = `Usage: koapp build PAGE --out DIR [--name N] [--ko-command=NAME,…] ${flags}\n       koapp check PAGE ${flags}\n       koapp schema PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
+const usage = `Usage: koapp build PAGE --out DIR [--name N] [--ko-command=NAME,…] [--ko-own-flag=NAME] ${flags}\n       koapp check PAGE ${flags}\n       koapp schema PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
 
+const launcherName = /^[a-z][a-z0-9-]*$/;
 const real = (path: string) => existsSync(path) ? realpathSync(path) : path;
 
 function parseArgs([command, page, ...options]: string[]) {
@@ -21,7 +22,7 @@ function parseArgs([command, page, ...options]: string[]) {
   const external: string[] = [], args: string[] = [];
   const values = new Map<string, string>();
   const hostFiles: string[] = [], plugins: string[] = [];
-  let vars: string[] | undefined, commands: string[] | undefined;
+  let vars: string[] | undefined, commands: string[] | undefined, ownFlag: string | undefined;
   let watch = false, prepared: string | undefined;
   for (let i = 0; i < options.length; i++) {
     const option = options[i];
@@ -47,7 +48,10 @@ function parseArgs([command, page, ...options]: string[]) {
       if (!vars.every(value => /^[A-Z_][A-Z0-9_]*$/.test(value) && !["PATH", "KO_PANE", "KO_PANE_TOKEN", "KO_SOCKET"].includes(value))) throw new UsageError(usage);
     } else if (command === "build" && flag === "--ko-command") {
       commands = inline?.split(",");
-      if (!commands?.every(value => /^[a-z][a-z0-9-]*$/.test(value))) throw new UsageError(usage);
+      if (!commands?.every(value => launcherName.test(value))) throw new UsageError(usage);
+    } else if (flag === "--ko-own-flag") {
+      if (command !== "build" || ownFlag || !inline || !launcherName.test(inline) || reservedName(inline)) throw new UsageError(usage);
+      ownFlag = inline;
     } else if (flag === "--ko-host-file") {
       if (!inline) throw new UsageError(usage);
       hostFiles.push(real(resolve(inline)));
@@ -63,7 +67,7 @@ function parseArgs([command, page, ...options]: string[]) {
   }
   const name = basename(given, extname(given));
   const html = join(pageDir, `${basename(entry, extname(entry))}.html`);
-  if (!vars && hostFiles.length) throw new UsageError(usage);
+  if (!vars && (hostFiles.length || ownFlag)) throw new UsageError(usage);
   const app = { root, entry, html: existsSync(html) ? html : undefined, external, plugins, shared: vars && { vars, hostFiles } } satisfies AppInput;
   if (command === "run") {
     if (prepared && !watch) throw new UsageError(usage);
@@ -73,7 +77,7 @@ function parseArgs([command, page, ...options]: string[]) {
   if (command === "build") {
     const out = values.get("--out");
     if (!out) throw new UsageError(usage);
-    return { command, app: bundled, out: resolve(out), name: values.get("--name") ?? name, commands } as const;
+    return { command, app: bundled, out: resolve(out), name: values.get("--name") ?? name, commands, ownFlag } as const;
   }
   return { command, app: bundled, name } as const;
 }

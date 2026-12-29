@@ -126,8 +126,10 @@ are text and JSON imports inside the bundle. `koa/scripts/ship.ts` then
 copies `koa/extension/` and `koa/skills/` beside `server.js` and adds their
 hash to the manifest, so an install sees a change of them. The build passes
 `--ko-shared` and `--ko-host-file` (`SHARED` in `koa/Makefile`), so the
-installed launcher attaches a pane to its session's host (design-koa.md,
-"Ownership"); `make -C koa koapp-check` runs the process check of that flag.
+installed launcher normally attaches a pane to its session's host
+(design-koa.md, "Ownership"). Only the build also passes
+`--ko-own-flag=isolated`, so `koa --isolated` runs without a stub.
+`make -C koa koapp-check` checks the rules for a shared process.
 A host's log is `HEX.log` in the `ko-app` directory (protocol.md, section
 16). The release ships this tree prebuilt, so an installed host runs no npm.
 The bundle is unminified for WebKit inspection and is not committed.
