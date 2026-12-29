@@ -448,7 +448,6 @@ fn sql_error(error: rusqlite::Error) -> io::Error {
 }
 
 mod catalog;
-pub use catalog::{CatalogRejection, ServiceMetadata};
 
 #[cfg(test)]
 mod tests;

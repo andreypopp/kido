@@ -926,6 +926,19 @@ lost lease stops the start. The supervisor watches the storage
 connection while the host runs, including while it waits for an API
 command. An unexpected message or loss of the child ends the dashboard.
 
+After it reports the database identity, the child accepts one catalog
+operation at a time on the same connection. It uses the open database
+and the transaction checks in "Service catalog". A sequence number
+identifies the operation on this connection only. It must increase
+even after a refusal. It is not a request ID from a service. The
+child returns the sequence and either the effective service metadata
+or a refusal. A name conflict or an invalid credential does not end
+the connection. A framing error, a repeated sequence or a storage
+error ends it. The caller must wait for the full reply before it sends
+another request. The child checks for early input even while it waits
+for space to write a reply. A lost reply does not mean that the write
+failed. The child never retries the operation.
+
 On shutdown the supervisor stops the host first. It finishes storage
 cleanup before it stops the grant. The child closes the database before
 it confirms the close. A normal stop requires this confirmation, the
