@@ -1,4 +1,5 @@
-.PHONY: typecheck test build install dashboard
+.PHONY: typecheck test test-dashboard build install dashboard dashboard-deps
+DASHBOARD_NESTED_TESTS := 'dashboard-services/**/*.test.ts' 'tools/**/*.test.ts'
 OUT ?= ../../build/koapp
 PREFIX ?= $(HOME)/.local
 OS ?= $(shell node -p process.platform)
@@ -10,14 +11,20 @@ typecheck: node_modules/.package-lock.json
 	./bin/koapp check examples/shelf/page.ts
 
 test: node_modules/.package-lock.json
-	node --test --test-timeout=10000 *.test.ts 'dashboard-services/**/*.test.ts' 'tools/**/*.test.ts'
+	node --test --test-timeout=10000 *.test.ts $(DASHBOARD_NESTED_TESTS)
+
+test-dashboard: dashboard-deps
+	../ui/node_modules/.bin/tsc -p dashboard
+	node --test --test-timeout=10000 dashboard-*.test.ts $(DASHBOARD_NESTED_TESTS)
 
 node_modules/.package-lock.json: package-lock.json package.json
 	npm ci --silent
 	@touch $@
 
-dashboard: node_modules/.package-lock.json
+dashboard-deps: node_modules/.package-lock.json
 	$(MAKE) -C ../ui node_modules/.package-lock.json
+
+dashboard: dashboard-deps
 	node dashboard/build.mjs ../../build/koapp/share/koapp-dashboard
 
 build:

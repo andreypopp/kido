@@ -14,8 +14,7 @@ describes the build. Kido.app's checks are in design-app.md,
 their commands and the default list with its order: a scrubbed build,
 the static Linux build, lint (`lint-rs` is lint without
 `scripts/lint.sh`, `lint-sh` only that script), ko's cargo tests,
-ko's e2e, the TypeScript suite (`ts`; `make -C koa typecheck test`
-also checks and tests `webview/app/`) and Verus. `STAGES=` selects
+ko's e2e, the TypeScript suite (`ts`) and Verus. `STAGES=` selects
 stages, and `E2E=client_` limits the e2e stage to the tests whose
 names contain the text (a cargo test filter). `scripts/lint.sh docs`
 runs only the doc reference and Markdown checks, with no build. The
@@ -220,14 +219,30 @@ the pane's terminal. It runs 20 random cases under `cargo test`;
 
 See [dev-koa.md](dev-koa.md) for the TypeScript suite, fake ko, fake model and replay fixtures.
 
-The repository's checks call the targets of `koa/`, `kodiff/` and
-`webview/ui/`: `scripts/lint.sh` calls `make -C koa lint`, and the
-`ts` stage of `scripts/verify.sh` names the commands of the suite.
+The repository's checks call the targets of `koa/`, `kodiff/`,
+`webview/app/` and `webview/ui/`. `scripts/lint.sh` calls
+`make -C koa lint`. The `ts` stage of `scripts/verify.sh` names the
+commands of the suite.
 The table of `scripts/checks.sh` selects the `ts` stage and the page
 visual stages from the changed paths; a change of the shared UI or
 the theme selects the checks of both koa and kodiff. CI runs the
 `ts` stage and the installs of the "CI" section, and no page visual
 stage.
+
+In `ts`, `make -C koa typecheck test` checks the app runtime and runs
+its ordinary tests. Then `make -C webview/app test-dashboard` checks
+the dashboard page types and runs `dashboard-*.test.ts` in
+`webview/app` and all tests under `webview/app/dashboard-services`
+and `webview/app/tools`. The target prepares the app and UI packages
+when run on its own. Add new ordinary app tests to the list in
+`koa/scripts/test.sh`. Do not run the full app test target in `ts`:
+it would repeat the ordinary tests.
+
+The two dashboard WebKit checks are optional. They need Playwright's
+WebKit browser. Run `node webview/app/dashboard/check.mjs` for the
+presentation. For the built page, run `make -C webview/app dashboard`
+first. See [Dashboard presentation](design-node-app.md#dashboard-presentation)
+for the packages and the built-page check.
 
 ## The e2e suite
 
