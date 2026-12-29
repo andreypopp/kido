@@ -254,6 +254,14 @@ pub(crate) struct Target {
     pub(crate) caller: Option<Caller>,
 }
 
+fn same_server(
+    own: &std::path::Path,
+    dir: &std::path::Path,
+    canonicalize: impl Fn(&std::path::Path) -> PathBuf,
+) -> bool {
+    own.as_os_str() == dir.as_os_str() || canonicalize(own) == canonicalize(dir)
+}
+
 pub(crate) fn target(server: Option<PathBuf>) -> Target {
     let own = std::env::var_os("KO_SOCKET")
         .map(PathBuf::from)
@@ -263,7 +271,10 @@ pub(crate) fn target(server: Option<PathBuf>) -> Target {
     let pane = std::env::var("KO_PANE")
         .ok()
         .and_then(|pane| pane.parse::<PaneId>().ok())
-        .filter(|_| own.as_deref().map(same) == Some(same(&dir)));
+        .filter(|_| {
+            own.as_deref()
+                .is_some_and(|own| same_server(own, &dir, same))
+        });
     let caller = pane.and_then(|pane| {
         let token = std::env::var("KO_PANE_TOKEN").ok()?.parse().ok()?;
         Some(Caller { pane, token })
@@ -893,5 +904,20 @@ fn main() -> ExitCode {
         Command::Prompt { target, topic } => prompt::prompt(cli.server, target, topic),
         Command::Webview(args) => webview::run(args, cli.server),
         Command::Page(args) => page::run(args, cli.server),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn same_server_does_not_resolve_an_exact_socket_parent_twice() {
+        let parent = Path::new("/tmp/ko");
+        assert!(same_server(parent, parent, |_| unreachable!()));
+        let alias = Path::new("/private/tmp/ko");
+        assert!(same_server(parent, alias, |_| alias.to_owned()));
+        assert!(!same_server(parent, alias, Path::to_owned));
     }
 }
