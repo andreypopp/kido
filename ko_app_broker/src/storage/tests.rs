@@ -5,10 +5,10 @@ use std::fs;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 
 #[derive(Debug)]
-struct Project(PathBuf);
+pub(super) struct Project(PathBuf);
 
 impl Project {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let path = Path::new("/tmp").canonicalize().unwrap().join(
             random_id(&File::open("/dev/urandom").unwrap())
                 .unwrap()
@@ -19,7 +19,7 @@ impl Project {
         Self(path)
     }
 
-    fn target(&self) -> Target {
+    pub(super) fn target(&self) -> Target {
         let metadata = self.0.metadata().unwrap();
         Target {
             root: self.0.clone(),
@@ -28,11 +28,11 @@ impl Project {
         }
     }
 
-    fn state(&self) -> PathBuf {
+    pub(super) fn state(&self) -> PathBuf {
         self.0.join(".koapp")
     }
 
-    fn open(&self) -> Database {
+    pub(super) fn open(&self) -> Database {
         Database::open(&self.target()).unwrap()
     }
 }
@@ -104,7 +104,7 @@ fn rejects_unrelated_sqlite_corruption_and_bad_metadata() {
     fs::remove_file(&path).unwrap();
 
     for corruption in [
-        "PRAGMA user_version=2",
+        &format!("PRAGMA user_version={}", FORMAT + 1),
         "UPDATE koapp_database SET id='not-a-uuid'",
         "DELETE FROM koapp_database",
         "ALTER TABLE koapp_database RENAME TO old; CREATE TABLE koapp_database AS SELECT * FROM old UNION ALL SELECT * FROM old",

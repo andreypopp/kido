@@ -655,6 +655,7 @@ dependencies = [
  "libc",
  "rusqlite",
  "serde",
+ "sha2",
  "time",
  "uuid",
 ]

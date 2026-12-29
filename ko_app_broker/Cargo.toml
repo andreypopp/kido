@@ -10,6 +10,7 @@ ko_wire = { path = "../ko_wire" }
 libc.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
+sha2.workspace = true
 time.workspace = true
 uuid.workspace = true
 

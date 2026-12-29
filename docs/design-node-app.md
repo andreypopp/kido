@@ -951,6 +951,41 @@ deterministic function. A transaction has a separate SQLite progress
 budget from the wait for a database lock. The progress check applies
 only to that job. A failed operation rolls back before the next job.
 
+## Service catalog
+
+`ko_app_broker/src/storage/catalog.rs` owns the permanent service
+identities in one dashboard database. Database creation installs the
+catalog in the transaction that assigns the database identity. An
+older format or a missing catalog is an error. The owner must not
+repair it by creating an empty catalog. That would let a different
+service take an enrolled name.
+
+The project can supply an existing database. Before it reads the
+identities, the owner checks the definitions of both private tables.
+A matching table name and column list are not sufficient: a view can
+supply a false identity, and a trigger can change other data during
+enrollment. At open, the owner checks all service rows and the
+integrity of the catalog and its indexes in one read snapshot with a
+progress budget. Each write transaction checks the schema again and
+compares the database identity with the one from open. It checks only
+the service rows that the operation addresses. Invalid stored values
+are database errors, not evidence that a name is available.
+
+Enrollment reserves a name and assigns a random service ID. The
+client supplies a random secret. The catalog stores only the SHA-256
+digest of its lowercase hexadecimal text. If the reply is lost, the
+client can enroll again with the same name and secret to get the same
+ID. A different secret cannot take the name. Authentication checks
+the name, ID and secret together. A failure does not identify which
+part was wrong. Neither operation has a force option.
+
+Each operation checks the credential and applies the supplied metadata
+in one transaction. On first enrollment, the title defaults to the
+service name and the description to empty text. Later, an omitted
+value keeps its stored value. Explicit empty text clears it. The
+result includes the effective metadata for use by live connections.
+Readiness, tools and connection identities do not persist here.
+
 ## Local tools protocol
 
 `ko_wire/src/protocol/tools.rs` and `webview/app/tools/wire.ts` define
@@ -974,9 +1009,9 @@ and readiness apply to one connection only. A list has one row for
 each authenticated connection, even when several use the same service
 identity. Use the connection, not the service ID, as the row key.
 
-When a service supplies no title, use its name. When it supplies no
-description, use empty text. The producer sorts the tool names and
-removes duplicates. The codecs check the names, not the order.
+List the effective metadata from the service catalog, even when the
+client omitted it. The producer sorts the tool names and removes
+duplicates. The codecs check the names, not the order.
 Match the complete service name before the separator:
 a service name can itself contain a period. No list or diagnostic
 may include a pane token, grant or enrollment secret.

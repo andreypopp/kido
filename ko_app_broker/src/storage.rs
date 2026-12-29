@@ -17,7 +17,11 @@ use crate::admission::{Pinned, Target};
 
 const WAL_FILES: [&str; 2] = ["db-wal", "db-shm"];
 const JOURNAL: &str = "db-journal";
-const FORMAT: i64 = 1;
+const FORMAT: i64 = 2;
+const DATABASE_DDL: &str = "CREATE TABLE koapp_database (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    id TEXT NOT NULL
+) STRICT";
 
 #[derive(Debug)]
 pub struct Database {
@@ -113,12 +117,8 @@ impl Database {
                 .map_err(sql_error)?;
             store.files.pin_created_wal()?;
             store.transaction(Duration::from_secs(8), |tx| {
-                tx.execute_batch(
-                    "CREATE TABLE koapp_database (
-                        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-                        id TEXT NOT NULL
-                    ) STRICT;",
-                )?;
+                tx.execute(DATABASE_DDL, [])?;
+                tx.execute(catalog::SERVICES_DDL, [])?;
                 tx.execute(
                     "INSERT INTO koapp_database VALUES (1, ?1)",
                     [id.to_string()],
@@ -127,7 +127,15 @@ impl Database {
             })?;
             id
         } else {
-            let id = read_id(&store.connection)?;
+            let snapshot = store.connection.transaction().map_err(sql_error)?;
+            let id = with_budget(&snapshot, Duration::from_secs(8), || {
+                let id = read_id(&snapshot)
+                    .map_err(sql_error)?
+                    .ok_or_else(|| invalid("unknown database format"))?;
+                catalog::validate_contents(&snapshot).map_err(sql_error)?;
+                Ok::<_, io::Error>(id)
+            })?;
+            snapshot.commit().map_err(sql_error)?;
             let mode: String = store
                 .connection
                 .pragma_query_value(None, "journal_mode", |row| row.get(0))
@@ -287,33 +295,25 @@ fn verify_private(path: &Path, pin: Option<&File>) -> io::Result<()> {
     }
 }
 
-fn read_id(db: &Connection) -> io::Result<Uuid> {
-    let version: i64 = db
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(sql_error)?;
+fn read_id(db: &Connection) -> rusqlite::Result<Option<Uuid>> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != FORMAT {
-        return Err(invalid("unknown database format"));
+        return Ok(None);
     }
-    db.query_row(
-        "SELECT 1 FROM sqlite_schema WHERE name = 'koapp_database' AND type = 'table'",
-        [],
-        |_| Ok(()),
-    )
-    .map_err(sql_error)?;
-    let (singleton, text): (i64, String) = db
-        .query_one("SELECT singleton, id FROM koapp_database", [], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .map_err(sql_error)?;
-    let id = Uuid::parse_str(&text).map_err(|_| invalid("invalid database ID"))?;
+    catalog::validate_schema(db)?;
+    let (singleton, text): (i64, String) =
+        db.query_one("SELECT singleton, id FROM main.koapp_database", [], |row| {
+            Ok((row.get(0)?, catalog::bounded_text(row, 1, 36)?))
+        })?;
+    let id = Uuid::parse_str(&text).map_err(|_| function_error("invalid database ID"))?;
     if singleton != 1
         || id.get_version() != Some(Version::Random)
         || id.get_variant() != Variant::RFC4122
         || id.to_string() != text
     {
-        return Err(invalid("invalid database metadata"));
+        return Err(function_error("invalid database metadata"));
     }
-    Ok(id)
+    Ok(Some(id))
 }
 
 #[derive(Debug)]
@@ -332,19 +332,26 @@ impl Store {
         let db = &self.connection;
         let tx =
             Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(sql_error)?;
-        let start = Instant::now();
-        db.progress_handler(10_000, Some(move || start.elapsed() >= budget));
-        let result = work(&tx).map_err(sql_error);
-        let result = self.files.verify().and(result).and_then(|value| {
-            tx.execute_batch("COMMIT").map_err(sql_error)?;
-            Ok(value)
+        let result = with_budget(db, budget, || {
+            let result = work(&tx).map_err(sql_error);
+            self.files.verify().and(result).and_then(|value| {
+                tx.execute_batch("COMMIT").map_err(sql_error)?;
+                Ok(value)
+            })
         });
-        db.progress_handler(0, None::<fn() -> bool>);
         if result.is_err() {
             tx.finish().map_err(sql_error)?;
         }
         result
     }
+}
+
+fn with_budget<T>(db: &Connection, budget: Duration, work: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    db.progress_handler(10_000, Some(move || start.elapsed() >= budget));
+    let result = work();
+    db.progress_handler(0, None::<fn() -> bool>);
+    result
 }
 
 fn random_id(mut entropy: &File) -> io::Result<Uuid> {
@@ -418,6 +425,9 @@ fn sql_error(error: rusqlite::Error) -> io::Error {
         None => invalid("invalid database data"),
     }
 }
+
+mod catalog;
+pub use catalog::{CatalogRejection, ServiceMetadata};
 
 #[cfg(test)]
 mod tests;
