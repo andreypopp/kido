@@ -3,6 +3,8 @@
 use super::*;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
+use std::os::unix::net::UnixStream;
+use std::thread::{self, JoinHandle};
 
 #[derive(Debug)]
 pub(super) struct Project(PathBuf);
@@ -32,7 +34,7 @@ impl Project {
         self.0.join(".koapp")
     }
 
-    fn session_lock(&self) -> File {
+    pub(super) fn session_lock(&self) -> File {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -54,6 +56,20 @@ impl Drop for Project {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+pub(super) fn start_worker(
+    session_lock: File,
+    record_timeout: Duration,
+) -> (UnixStream, JoinHandle<io::Result<()>>) {
+    let (client, stream) = UnixStream::pair().unwrap();
+    let startup = Duration::from_secs(2);
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    client.set_write_timeout(Some(startup)).unwrap();
+    let worker = thread::spawn(move || worker::run(stream, session_lock, startup, record_timeout));
+    (client, worker)
 }
 
 fn private_file(path: &Path, bytes: &[u8]) {
@@ -94,7 +110,6 @@ fn directory_lock_releases_with_a_duplicate_descriptor_open() {
 fn worker_closes_before_ack_and_on_parent_eof_or_path_replacement() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::Shutdown;
-    use std::os::unix::net::UnixStream;
 
     let project = Project::new();
     let open = format!(
@@ -103,17 +118,9 @@ fn worker_closes_before_ack_and_on_parent_eof_or_path_replacement() {
     );
     let mut previous = None;
     for action in ["close", "eof", "partial", "replace"] {
-        let timeout = Duration::from_secs(2);
-        let (mut client, stream) = UnixStream::pair().unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        client.set_write_timeout(Some(timeout)).unwrap();
         let parent_lock = project.session_lock();
         let inherited = parent_lock.try_clone().unwrap();
-        let worker = std::thread::spawn(move || {
-            worker::run(stream, inherited, timeout, Duration::from_millis(40))
-        });
+        let (mut client, worker) = start_worker(inherited, Duration::from_millis(40));
         client.write_all(open.as_bytes()).unwrap();
         let mut reader = BufReader::new(client.try_clone().unwrap());
         let mut line = String::new();
@@ -177,7 +184,6 @@ fn worker_closes_before_ack_and_on_parent_eof_or_path_replacement() {
 fn worker_rejects_invalid_bootstrap_without_opening_storage() {
     use std::io::Write;
     use std::net::Shutdown;
-    use std::os::unix::net::UnixStream;
 
     let project = Project::new();
     let open = format!(
@@ -187,6 +193,13 @@ fn worker_rejects_invalid_bootstrap_without_opening_storage() {
     for (record, error) in [
         (
             "{\"type\":\"close\"}\n".to_owned(),
+            io::ErrorKind::InvalidData,
+        ),
+        (
+            format!(
+                "{{\"type\":\"enroll\",\"sequence\":1,\"name\":\"example\",\"secret\":\"{:064}\"}}\n",
+                1
+            ),
             io::ErrorKind::InvalidData,
         ),
         (format!("{open}\n{open}\n"), io::ErrorKind::InvalidData),

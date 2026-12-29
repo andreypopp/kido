@@ -1,5 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
+use std::num::NonZeroU64;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -10,10 +11,11 @@ use ko_sys::retry::retry;
 use ko_sys::signal::Signals;
 use ko_sys::sock;
 use ko_sys::spawn::{self, Env};
-use ko_wire::protocol;
-use serde::{Deserialize, Serialize};
+use ko_wire::protocol::{self, tools as wire};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
+use super::catalog::{CatalogRejection, ServiceMetadata};
 use super::{Database, parse_id};
 use crate::admission::{Grant, Target, verify_session_lock};
 use crate::ipc::{append_record, record, until};
@@ -21,14 +23,65 @@ use crate::ipc::{append_record, record, until};
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    Open { project: Target },
+    Open {
+        project: Target,
+    },
+    Enroll {
+        sequence: NonZeroU64,
+        name: wire::ServiceName,
+        secret: wire::EnrollmentSecret,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        title: Option<wire::Title>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        description: Option<wire::Description>,
+    },
+    Auth {
+        sequence: NonZeroU64,
+        credential: wire::Credential,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        title: Option<wire::Title>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        description: Option<wire::Description>,
+    },
     Close {},
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Reply {
-    Ready { database: String },
+    Ready {
+        database: String,
+    },
+    Accepted {
+        sequence: NonZeroU64,
+        service: wire::Service,
+        title: wire::Title,
+        description: wire::Description,
+    },
+    Rejected {
+        sequence: NonZeroU64,
+        kind: CatalogRejection,
+    },
     Closed {},
 }
 
@@ -321,29 +374,37 @@ fn next(
     }
 }
 
-fn reply(stream: &UnixStream, value: &Reply, deadline: Instant) -> io::Result<()> {
+fn reply(stream: &UnixStream, value: &Reply, deadline: Instant) -> io::Result<bool> {
     let mut output = record(value)?;
     loop {
         remaining(deadline)?;
+        let eof = trailing(stream)?;
+        if eof && !matches!(value, Reply::Closed {}) {
+            return Ok(false);
+        }
         flush(stream, &mut output)?;
         if output.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
-        fd::wait(
+        if fd::wait(
             stream.as_fd(),
             Want::Write,
-            None,
+            (!eof).then(|| stream.as_fd()),
             Some(remaining(deadline)?),
-        )?;
+        )? == Waited::TimedOut
+        {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
     }
 }
 
 pub fn run(
-    stream: UnixStream,
+    control: UnixStream,
     session_lock: File,
     startup: Duration,
     record_timeout: Duration,
 ) -> io::Result<()> {
+    let stream = control;
     let bootstrap = until(startup)?;
     stream.peer_addr()?;
     if sock::peer_uid(stream.as_fd())? != sock::uid() {
@@ -357,30 +418,73 @@ pub fn run(
     if trailing(&stream)? {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    let database = Database::open(&project)?;
+    let mut database = Database::open(&project)?;
     let action = (|| {
-        if trailing(&stream)? {
-            return Ok(false);
-        }
-        reply(
+        if !reply(
             &stream,
             &Reply::Ready {
                 database: database.id().to_string(),
             },
             bootstrap,
-        )?;
-        match next(&stream, None, record_timeout)? {
-            Some(Request::Close {}) => {
-                trailing(&stream)?;
-                Ok(true)
-            }
-            Some(Request::Open { .. }) => Err(io::ErrorKind::InvalidData.into()),
-            None => Ok(false),
+        )? {
+            return Ok(false);
         }
+        let mut previous = None;
+        while let Some(request) = next(&stream, None, record_timeout)? {
+            let eof = trailing(&stream)?;
+            let (sequence, result) = match request {
+                Request::Open { .. } => return Err(io::ErrorKind::InvalidData.into()),
+                Request::Close {} => return Ok(true),
+                Request::Enroll { sequence, .. } | Request::Auth { sequence, .. }
+                    if Some(sequence) <= previous =>
+                {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                _ if eof => return Ok(false),
+                Request::Enroll {
+                    sequence,
+                    name,
+                    secret,
+                    title,
+                    description,
+                } => (
+                    sequence,
+                    database.enroll(&name, &secret, title.as_ref(), description.as_ref()),
+                ),
+                Request::Auth {
+                    sequence,
+                    credential,
+                    title,
+                    description,
+                } => (
+                    sequence,
+                    database.authenticate(&credential, title.as_ref(), description.as_ref()),
+                ),
+            };
+            previous = Some(sequence);
+            let response = match result.map_err(|error| {
+                io::Error::new(error.kind(), "dashboard storage operation failed")
+            })? {
+                Ok(ServiceMetadata {
+                    service,
+                    title,
+                    description,
+                }) => Reply::Accepted {
+                    sequence,
+                    service,
+                    title,
+                    description,
+                },
+                Err(kind) => Reply::Rejected { sequence, kind },
+            };
+            if !reply(&stream, &response, until(record_timeout)?)? {
+                return Ok(false);
+            }
+        }
+        Ok(false)
     })();
     let close = database.close();
     if close.and(action)? {
-        trailing(&stream)?;
         reply(&stream, &Reply::Closed {}, until(startup)?)?;
     }
     Ok(())
@@ -390,12 +494,305 @@ pub fn run(
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::{BufRead, BufReader, Write};
     use std::net::Shutdown;
     use std::os::unix::fs::PermissionsExt;
 
     use crate::admission::tests::{SIGNAL_TEST, grant_fixture};
+    use crate::ipc::RECORD_LIMIT;
+    use crate::storage::tests::{Project, start_worker};
     use ko_sys::signal::Signal;
     use ko_wire::ids::Instance;
+
+    fn send(client: &mut BufReader<UnixStream>, request: &Request) {
+        let mut line = protocol::json(request);
+        line.push('\n');
+        client.get_mut().write_all(line.as_bytes()).unwrap();
+    }
+
+    fn receive_reply(client: &mut BufReader<UnixStream>) -> Reply {
+        let mut line = String::new();
+        client.read_line(&mut line).unwrap();
+        protocol::decode(line.as_bytes()).unwrap()
+    }
+
+    fn open(
+        project: &Project,
+    ) -> (
+        BufReader<UnixStream>,
+        std::thread::JoinHandle<io::Result<()>>,
+        String,
+    ) {
+        let (client, worker) = start_worker(project.session_lock(), Duration::from_secs(2));
+        let mut client = BufReader::new(client);
+        send(
+            &mut client,
+            &Request::Open {
+                project: project.target(),
+            },
+        );
+        let Reply::Ready { database } = receive_reply(&mut client) else {
+            panic!("expected Ready");
+        };
+        (client, worker, database)
+    }
+
+    fn finish(
+        client: &mut BufReader<UnixStream>,
+        worker: std::thread::JoinHandle<io::Result<()>>,
+    ) -> io::Result<()> {
+        let mut rest = Vec::new();
+        assert_eq!(client.read_to_end(&mut rest).unwrap(), 0);
+        worker.join().unwrap()
+    }
+
+    fn seq(value: u64) -> NonZeroU64 {
+        NonZeroU64::new(value).unwrap()
+    }
+
+    fn enroll(sequence: u64, digit: u8) -> Request {
+        Request::Enroll {
+            sequence: seq(sequence),
+            name: wire::ServiceName::try_from("example".to_owned()).unwrap(),
+            secret: wire::EnrollmentSecret::try_from(format!("{digit:064}")).unwrap(),
+            title: None,
+            description: None,
+        }
+    }
+
+    #[test]
+    fn catalog_exchanges_preserve_identity_and_continue_after_rejection() {
+        let project = Project::new();
+        let (mut client, worker, database) = open(&project);
+        let request = enroll(1, 1);
+        let Request::Enroll { secret, .. } = &request else {
+            unreachable!()
+        };
+        let mut line = protocol::json(&request);
+        assert!(!line.contains("title"));
+        assert!(!line.contains("description"));
+        assert!(!format!("{request:?}").contains(secret.as_ref()));
+        line.extend(std::iter::repeat_n(' ', RECORD_LIMIT - line.len() - 1));
+        client.get_mut().write_all(line.as_bytes()).unwrap();
+        client.get_mut().write_all(b"\n").unwrap();
+        let Reply::Accepted {
+            sequence,
+            service,
+            title,
+            description,
+        } = receive_reply(&mut client)
+        else {
+            panic!("expected acceptance");
+        };
+        assert_eq!(sequence, seq(1));
+        assert_eq!(service.name.as_ref(), "example");
+        assert_eq!(title.as_ref(), "example");
+        assert_eq!(description.as_ref(), "");
+        let accepted = |sequence, title, description| Reply::Accepted {
+            sequence: seq(sequence),
+            service: service.clone(),
+            title,
+            description,
+        };
+        let credential = wire::Credential {
+            service: service.clone(),
+            secret: secret.clone(),
+        };
+        let description = wire::Description::try_from("preserved".to_owned()).unwrap();
+        let mut retry = enroll(2, 1);
+        if let Request::Enroll {
+            description: field, ..
+        } = &mut retry
+        {
+            *field = Some(description.clone());
+        }
+        send(&mut client, &retry);
+        assert_eq!(
+            receive_reply(&mut client),
+            accepted(2, title, description.clone())
+        );
+        let title = wire::Title::try_from(String::new()).unwrap();
+        let auth = |sequence, credential, title| Request::Auth {
+            sequence: seq(sequence),
+            credential,
+            title,
+            description: None,
+        };
+        send(
+            &mut client,
+            &auth(3, credential.clone(), Some(title.clone())),
+        );
+        assert_eq!(
+            receive_reply(&mut client),
+            accepted(3, title.clone(), description.clone())
+        );
+        let mut wrong_secret = credential.clone();
+        wrong_secret.secret = wire::EnrollmentSecret::try_from(format!("{:064}", 2)).unwrap();
+        let mut wrong_id = credential.clone();
+        wrong_id.service.id =
+            wire::ServiceId::try_from("00000000-0000-4000-8000-000000000000".to_owned()).unwrap();
+        for (request, sequence, kind) in [
+            (auth(4, wrong_secret, None), 4, CatalogRejection::Credential),
+            (auth(5, wrong_id, None), 5, CatalogRejection::Credential),
+            (enroll(6, 2), 6, CatalogRejection::Conflict),
+        ] {
+            send(&mut client, &request);
+            assert_eq!(
+                receive_reply(&mut client),
+                Reply::Rejected {
+                    sequence: seq(sequence),
+                    kind
+                }
+            );
+        }
+        send(&mut client, &auth(7, credential.clone(), None));
+        assert_eq!(
+            receive_reply(&mut client),
+            accepted(7, title.clone(), description.clone())
+        );
+        send(&mut client, &Request::Close {});
+        client.get_mut().shutdown(Shutdown::Write).unwrap();
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+
+        let (mut client, worker, reopened) = open(&project);
+        assert_eq!(database, reopened);
+        send(&mut client, &auth(1, credential, None));
+        assert_eq!(receive_reply(&mut client), accepted(1, title, description));
+        client.get_mut().shutdown(Shutdown::Write).unwrap();
+        finish(&mut client, worker).unwrap();
+        project.session_lock();
+    }
+
+    #[test]
+    fn catalog_rejects_bad_frames_and_out_of_phase_requests() {
+        let project = Project::new();
+        let record = protocol::json(&enroll(2, 1));
+        let duplicate_open = protocol::json(&Request::Open {
+            project: project.target(),
+        });
+        let auth = format!(
+            "{{\"type\":\"auth\",\"sequence\":2,\"credential\":{{\"service\":{{\"id\":\"00000000-0000-4000-8000-000000000000\",\"name\":\"example\"}},\"secret\":\"{:064}\"}}",
+            1
+        );
+        for invalid in [
+            format!("{record}\n{record}\n"),
+            format!("{record}\n{{"),
+            format!("{duplicate_open}\n"),
+            format!("{record},\n"),
+            format!("{},\"title\":null}}\n", record.trim_end_matches('}')),
+            format!("{auth},\"description\":null}}\n"),
+            format!(
+                "{},\"title\":\"{}\"}}\n",
+                record.trim_end_matches('}'),
+                "x".repeat(257)
+            ),
+            format!("{},\"force\":true}}\n", record.trim_end_matches('}')),
+            format!("{},\"sequence\":3}}\n", record.trim_end_matches('}')),
+            record.replace("\"sequence\":2", "\"sequence\":0") + "\n",
+            record.replace("\"sequence\":2", "\"sequence\":\"2\"") + "\n",
+            record.replace("\"sequence\":2", "\"sequence\":18446744073709551616") + "\n",
+            " ".repeat(RECORD_LIMIT),
+        ] {
+            let (mut client, worker, _) = open(&project);
+            client.get_mut().write_all(invalid.as_bytes()).unwrap();
+            assert_eq!(
+                finish(&mut client, worker).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        for stale in [1, 2] {
+            let (mut client, worker, _) = open(&project);
+            send(&mut client, &enroll(2, 2));
+            assert!(matches!(receive_reply(&mut client), Reply::Accepted { .. }));
+            send(&mut client, &enroll(stale, 2));
+            assert_eq!(
+                finish(&mut client, worker).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_storage_failure_closes_without_a_reply() {
+        let project = Project::new();
+        let (mut client, worker, _) = open(&project);
+        let database = rusqlite::Connection::open(project.state().join("db")).unwrap();
+        database
+            .execute_batch("DELETE FROM koapp_database")
+            .unwrap();
+        drop(database);
+        send(&mut client, &enroll(1, 1));
+        let error = finish(&mut client, worker).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "dashboard storage operation failed");
+        project.session_lock();
+        File::open(project.state()).unwrap().try_lock().unwrap();
+    }
+
+    fn fill_output(stream: &UnixStream) {
+        stream.set_nonblocking(true).unwrap();
+        let end = until(Duration::from_secs(2)).unwrap();
+        let mut queue = Queue::new(vec![b'x'; RECORD_LIMIT]);
+        loop {
+            remaining(end).unwrap();
+            flush(stream, &mut queue).unwrap();
+            if !queue.is_empty() {
+                break;
+            }
+            queue = Queue::new(vec![b'x'; RECORD_LIMIT]);
+        }
+        loop {
+            remaining(end).unwrap();
+            match sock::send(stream.as_fd(), b"x") {
+                Ok(1) => (),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                result => panic!("unexpected socket write: {result:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn reply_times_out_when_the_peer_does_not_read() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        fill_output(&stream);
+        let end = until(Duration::from_millis(40)).unwrap();
+        assert_eq!(
+            reply(&stream, &Reply::Closed {}, end).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn blocked_catalog_reply_rejects_input_before_flushing() {
+        for eof in [false, true] {
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            fill_output(&stream);
+            peer.set_write_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let end = until(Duration::from_secs(2)).unwrap();
+            let worker = std::thread::spawn(move || {
+                reply(
+                    &stream,
+                    &Reply::Rejected {
+                        sequence: seq(1),
+                        kind: CatalogRejection::Credential,
+                    },
+                    end,
+                )
+            });
+            if eof {
+                peer.shutdown(Shutdown::Write).unwrap();
+                assert!(!worker.join().unwrap().unwrap());
+            } else {
+                peer.write_all(b"{\"type\":\"close\"}\n").unwrap();
+                assert_eq!(
+                    worker.join().unwrap().unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+            }
+        }
+    }
 
     #[test]
     fn spawned_worker_inherits_session_lock_until_exit() {

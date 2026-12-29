@@ -6,6 +6,7 @@ use ko_wire::protocol::tools::{
     Credential, Description, EnrollmentSecret, Service, ServiceId, ServiceName, Title,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params, types::ValueRef};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{DATABASE_DDL, Database, function_error, read_id};
@@ -19,14 +20,15 @@ pub(super) const SERVICES_DDL: &str = "CREATE TABLE koapp_services (
 ) STRICT";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServiceMetadata {
-    pub service: Service,
-    pub title: Title,
-    pub description: Description,
+pub(super) struct ServiceMetadata {
+    pub(super) service: Service,
+    pub(super) title: Title,
+    pub(super) description: Description,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CatalogRejection {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CatalogRejection {
     Conflict,
     Credential,
 }
@@ -41,7 +43,7 @@ impl fmt::Display for CatalogRejection {
 }
 
 impl Database {
-    pub fn enroll(
+    pub(super) fn enroll(
         &mut self,
         name: &ServiceName,
         secret: &EnrollmentSecret,
@@ -103,7 +105,7 @@ impl Database {
         })
     }
 
-    pub fn authenticate(
+    pub(super) fn authenticate(
         &mut self,
         credential: &Credential,
         title: Option<&Title>,
