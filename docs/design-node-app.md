@@ -535,6 +535,42 @@ No answer permits a link in place of `.koapp`, the database file
 a later open. The storage owner must check these paths again when it
 opens the database and protect them until it closes it.
 
+## Dashboard app discovery
+
+After approval, `listApps` in `webview/app/dashboard-apps.ts` checks
+project identity before and after it scans the immediate entries of
+`.koapp/apps`. It accepts two forms:
+
+- A regular `*.ts` file, except `*.d.ts`, is a page-only app. The ID
+  is the filename. The display name omits the final `.ts`. This form
+  has no manifest or companion HTML file.
+- A directory with a regular `page.ts` file is an app. Its ID is the
+  directory name. Discovery ignores directories without `page.ts`.
+
+For example, `todo.ts` and `todo/page.ts` have different IDs, `todo.ts`
+and `todo`, but both have the default display name `todo`. Discovery
+checks each page file but does not read, build or run it. It does not
+inspect packages.
+A missing `.koapp/apps` gives an empty list. An invalid apps directory
+or a change to the approved project stops discovery. A problem in one
+app gives an issue for that app and does not hide the other apps.
+Discovery rejects symbolic links, even to an approved services
+directory. It checks the app directory identity again before it reads
+an open manifest and before it lists the app. These checks do not lock
+the project against changes during the scan.
+
+For a directory app, the optional `app.json` is a UTF-8
+JSON object of at most 16 KiB. Its optional `name` and `description`
+are strings. Discovery ignores other fields. The defaults are the
+directory name and an empty description. A name must not be blank.
+It must fit a window name: at most 256 UTF-8 bytes and no control
+characters. Apps can have the same display name. The list sorts by
+name and then by ID. Each entry contains the ID, name, description
+and kind (`file` or `directory`), not paths or launch options. A
+directory name can end in `.ts`. A launch must check the ID and kind
+again, not infer the kind from the name. A list entry does not
+authorize a later launch.
+
 ## Run and the cache
 
 `koapp run PAGE [args…]` starts an app from its source. The page is
