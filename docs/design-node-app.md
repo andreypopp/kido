@@ -919,16 +919,36 @@ pane and session IDs on a private socket. The host uses the packaged
 app modules, not modules from the project. The browser bundle includes
 the dashboard view, not the test fixture. It shows one scan for this
 host. To list new apps, stop the dashboard and start it again. The
-Services view says that this build does not run services. The Node
-host has no database connection and does not load a service.
+view host has no database connection and does not load a service.
 
-The page can request a snapshot or ask to open one listed ID. It
-cannot supply an executable, a path, a session or pane credentials.
+The page can read the app inventory, read the current service list or
+ask to open one listed ID. It cannot supply an executable, a path, a
+session or pane credentials.
 The host uses a new build ID for each run. A page from an earlier run
 cannot issue a launch against a new inventory. The host accepts one
-launch at a time. It does not queue a second request or retry a launch
+launch at a time. It does not queue a second launch or retry a launch
 after a lost reply. The supervisor owns the observer and sends the
 request to ko.
+
+When the supervisor offers Services at startup, the page starts with
+Connecting and requests a complete list. It waits one second after
+one request ends before it makes the next. The host shares a read in
+progress between callers. If a launch is in progress, one shared read
+can wait for it. If a read is in progress, one launch can wait for it.
+The host checks the launch only when it can send it. Neither operation
+can pass one that is already waiting.
+
+The host checks the connection rows with the same codec as the tools
+client. It keeps the order of the connections and
+puts load failures after them. The dashboard is not a tools client, so
+it does not add a connection to the list. A supervisor without Services
+leaves the view unavailable. In this case the page makes no list requests.
+
+After three seconds without an answer, the page hides the old list but
+keeps the request open. The deadline allows for a launch and a read.
+The page can retry a failed HTTP read while the grant is active. It
+never retries a launch. A missing route or a build mismatch stops the
+reads without a page reload.
 
 Control-D stops the dashboard. The page keeps a pending stop request
 only for this run, so a reload can complete it but a new grant cannot
@@ -955,7 +975,10 @@ counts all connections and distinct tool names before it filters the
 rows. A load failure is not a connection. Its reason is searchable,
 but only the inspector of the selected failure shows it. If the feed
 stops, the page removes the rows and counts. It keeps the selection by
-connection identity for recovery.
+connection identity for recovery. A live list with no rows clears the
+selection. Recovery does not move focus. The same view stays mounted
+while an app opens and while Services updates. A late launch error
+appears only in Apps.
 
 Tab follows the order of the controls. `/` puts focus in the filter.
 Escape clears it. From the filter, Down moves to the first match and
@@ -1053,15 +1076,24 @@ session. It can write the webview commands to the terminal. It must not
 read terminal input or change terminal settings.
 
 The host uses a new private socket on descriptor 3. Each message is
-one JSON line of at most 65,536 bytes including the line feed. The
-supervisor sends `init` with the approved `project`, `owner` and
-`session`. The host can then send one `open` with the `NewWindow`
-body. It must wait for `opened` with a placement or `error` before
-it sends another request. There is no general API proxy. The supervisor
-checks the launch and the lease before it sends the request ("Open a
-dashboard app"). A broken exchange ends the connection. An idle view
+one JSON line. The limits in `webview/app/dashboard-host.ts` include
+the line feed. Only a Services reply can use the larger limit.
+The supervisor sends `init` with the
+approved `project`, `owner` and `session`. The host can then send
+`open` with the `NewWindow` body. It must wait for `opened` with a
+placement or `error` before it sends another request. There is no
+general API proxy. The supervisor checks the launch and the lease
+before it sends the request ("Open a dashboard app"). A broken exchange ends the connection. An idle view
 has no time limit. A request has ten seconds from its first byte, even
 if the host sends only part of the record.
+
+Only if the supervisor offers Services in `init` can the host request
+a list on the same socket. The host limits both the wait for the full
+reply and the time from the first byte to the last. A list that does not fit
+has its own refusal. A refusal removes the old list from the view but
+does not end the grant. An invalid reply or a timeout on the private
+socket ends the grant. No launch or list request can interrupt a
+request that is on the socket.
 
 The supervisor closes the socket on lease loss, before it waits for
 an API command to stop. The host then closes the webview. On a normal
@@ -1624,8 +1656,10 @@ refusal of bad arguments before the function runs. The
 browser target of the SDK strips request headers that start with
 `kido-`, so the header has another name. A call without the header
 is refused, so no request that another origin can make is a call;
-another identity is 409 with `reload`. The reply is the result as
-JSON, or 204 for none. The client refuses a body over ko's request
+another identity is 409 with `reload`. Ordinary apps reload the page
+on this reply. Dashboard calls keep the status instead. An old page
+must not follow a new grant. The reply to a successful call is the
+result as JSON, or 204 for none. The client refuses a body over ko's request
 limit (`MAX_BODY`) before it sends.
 
 **The stop** for an ordinary app is `POST /@rpc/@stop` with the build identity and

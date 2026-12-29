@@ -6,16 +6,26 @@ import { Socket } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
 import { webview, type Webview } from "../index.ts";
 import type { components } from "../ko-api.d.ts";
-import { appView } from "./dashboard-launch.ts";
+import { appView, wireId } from "./dashboard-launch.ts";
 import type { Approved } from "./dashboard-trust.ts";
 import type { DashboardSnapshot } from "./dashboard-types.ts";
 import { renderDashboard } from "./dashboard/document.ts";
 import { dispatcher, rpcAdmission } from "./server.ts";
+import { isServiceRow } from "./tools/wire.ts";
 
 type NewWindow = components["schemas"]["NewWindow"];
 type Placement = components["schemas"]["Placement"];
-type Init = { type: "init"; project: Approved; owner: string; session: string };
+type Init = { type: "init"; project: Approved; owner: string; session: string; services?: true };
+type Services = DashboardSnapshot["services"];
+type Pending = { kind: "open"; reply: ReturnType<typeof Promise.withResolvers<Placement>> }
+  | { kind: "services"; reply: ReturnType<typeof Promise.withResolvers<Services>> };
 const limit = 65536;
+const servicesLimit = 4194304;
+const disabled = { kind: "unavailable", reason: "This build does not run services." } satisfies Services;
+
+function fields(value: Record<string, unknown>, ...keys: string[]): boolean {
+  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -31,22 +41,54 @@ function directory(value: unknown): value is Omit<Approved, "type" | "external">
 }
 
 function init(value: unknown): value is Init {
-  if (!record(value) || value.type !== "init" || typeof value.owner !== "string"
-      || typeof value.session !== "string" || !record(value.project)) return false;
+  if (!record(value) || value.type !== "init" || !wireId(value.owner, "pane_")
+      || !wireId(value.session, "session_") || !record(value.project)
+      || (value.services !== undefined && value.services !== true)
+      || !fields(value, "type", "owner", "session", "project", ...(value.services ? ["services"] : []))) return false;
   const { project } = value;
-  return project.type === "approved" && (project.external === undefined || directory(project.external)) && directory(project);
+  const { external } = project;
+  return project.type === "approved" && fields(project, "type", "root", "device", "inode", ...(external === undefined ? [] : ["external"]))
+    && directory(project) && (external === undefined || record(external) && fields(external, "root", "device", "inode") && directory(external));
 }
 
-export function supervisor(socket: Socket, owner: string, deadlines = { init: 3000, partial: 3000, open: 12000 }) {
+function serviceSnapshot(value: Record<string, unknown>): Services | undefined {
+  const directory = ".koapp/services";
+  if (value.type === "services_unavailable" && fields(value, "type")) {
+    return { kind: "unavailable", reason: "The service snapshot is too large." };
+  }
+  if (value.type !== "services" || !fields(value, "type", "rows", "failures")
+    || !Array.isArray(value.rows) || value.rows.length > 128 || !value.rows.every(isServiceRow)
+    || !Array.isArray(value.failures) || value.failures.length > 2048) return;
+  if (new Set(value.rows.map(row => row.connection)).size !== value.rows.length) return;
+  const rows: Extract<Services, { kind: "live" }>["rows"][number][] = value.rows.map(row => ({
+    kind: row.ready ? "ready" : "connected", key: row.connection, id: row.id, name: row.name,
+    title: row.title, description: row.description, connectedAt: Date.parse(row.connected_at), tools: row.tools,
+  }));
+  for (const failure of value.failures) {
+    if (!record(failure) || !fields(failure, "kind", "path", "error") || failure.kind !== "failed"
+      || typeof failure.path !== "string" || !failure.path.isWellFormed() || /[\p{Cc}\p{Cf}]/u.test(failure.path)
+      || typeof failure.error !== "string" || !failure.error || Buffer.byteLength(failure.error) > 1024
+      || !failure.error.isWellFormed() || /[\p{Cc}\p{Cf}]/u.test(failure.error)) return;
+    if (failure.path !== directory) {
+      const name = failure.path.slice(directory.length + 1);
+      if (!failure.path.startsWith(`${directory}/`) || !name || name === "." || name === ".." || name.length > 512 || name.includes("/")) return;
+    }
+    rows.push({ kind: "failed", path: failure.path, error: failure.error });
+  }
+  if (Buffer.byteLength(JSON.stringify({ type: "report", failures: value.failures })) + 1 > limit) return;
+  return { kind: "live", rows };
+}
+
+export function supervisor(socket: Socket, owner: string, deadlines: { init: number; partial: number; open: number; services?: number } = { init: 3000, partial: 3000, open: 12000 }) {
   const life = new AbortController();
   const { promise: ready, resolve, reject } = Promise.withResolvers<Init>();
   const unavailable = new Error("Dashboard authorization ended.");
   const refused = new Error("Cannot open this app.");
-  let starting = true;
-  let pending: ReturnType<typeof Promise.withResolvers<Placement>> | undefined;
+  let grant: Init | undefined;
+  let pending: Pending | undefined;
   let timeout = setTimeout(fail, deadlines.init);
   let partial: NodeJS.Timeout | undefined;
-  const line = Buffer.alloc(limit);
+  let line = Buffer.alloc(limit);
   let used = 0;
 
   function fail() {
@@ -55,7 +97,7 @@ export function supervisor(socket: Socket, owner: string, deadlines = { init: 30
     clearTimeout(partial);
     life.abort(unavailable);
     reject(unavailable);
-    pending?.reject(unavailable);
+    pending?.reply.reject(unavailable);
     pending = undefined;
     socket.pause();
   }
@@ -63,11 +105,12 @@ export function supervisor(socket: Socket, owner: string, deadlines = { init: 30
   socket.on("data", (chunk: Buffer) => {
     if (life.signal.aborted) return;
     const lf = chunk.indexOf(10);
-    if (used + chunk.length > limit || (lf !== -1 && lf !== chunk.length - 1)) { fail(); return; }
+    const frameLimit = pending?.kind === "services" ? servicesLimit : limit;
+    if ((grant && !pending) || used + chunk.length > frameLimit || (lf !== -1 && lf !== chunk.length - 1)) { fail(); return; }
     chunk.copy(line, used);
     used += chunk.length;
     if (lf === -1) {
-      if (used === limit || (!starting && !pending)) { fail(); return; }
+      if (used === frameLimit) { fail(); return; }
       partial ??= setTimeout(fail, deadlines.partial);
       return;
     }
@@ -75,44 +118,102 @@ export function supervisor(socket: Socket, owner: string, deadlines = { init: 30
     partial = undefined;
     try {
       const bytes = line.subarray(0, used - 1);
-      if (!isUtf8(bytes)) { fail(); return; }
+      if (!isUtf8(bytes) || bytes.includes(13)) { fail(); return; }
       const value: unknown = JSON.parse(bytes.toString());
       used = 0;
-      if (starting && init(value) && value.owner === owner) {
-        starting = false;
-        clearTimeout(timeout);
+      if (!grant && init(value) && value.owner === owner) {
+        grant = value;
         resolve(value);
-      } else if (pending && record(value) && value.type === "opened" && record(value.placement)) {
-        clearTimeout(timeout);
-        pending.resolve(value.placement as Placement);
-        pending = undefined;
-      } else if (pending && record(value) && value.type === "error") {
-        clearTimeout(timeout);
-        pending.reject(refused);
-        pending = undefined;
-      } else fail();
+      } else if (pending?.kind === "services" && grant && record(value)) {
+        const snapshot = serviceSnapshot(value);
+        if (!snapshot) { fail(); return; }
+        pending.reply.resolve(snapshot);
+      } else if (pending?.kind === "open" && grant && record(value)) {
+        const { placement } = value;
+        if (value.type === "opened" && fields(value, "type", "placement") && record(placement)
+          && fields(placement, "session", "window", "pane") && placement.session === grant.session
+          && wireId(placement.window, "window_") && wireId(placement.pane, "pane_")) {
+          pending.reply.resolve({ session: grant.session, window: placement.window, pane: placement.pane });
+        } else if (value.type === "error" && fields(value, "type")) pending.reply.reject(refused);
+        else { fail(); return; }
+      } else { fail(); return; }
+      clearTimeout(timeout);
+      pending = undefined;
     } catch { fail(); }
   });
   return {
     ready, signal: life.signal, stop: fail,
     async open(body: NewWindow, signal?: AbortSignal): Promise<Placement> {
       life.signal.throwIfAborted();
-      if (starting || pending) throw refused;
+      if (!grant || pending) throw refused;
       const bytes = Buffer.from(JSON.stringify({ type: "open", body }) + "\n");
       if (bytes.length > limit) throw refused;
       signal?.throwIfAborted();
-      pending = Promise.withResolvers<Placement>();
-      const { promise } = pending;
+      const reply = Promise.withResolvers<Placement>();
+      pending = { kind: "open", reply };
       timeout = setTimeout(fail, deadlines.open);
       socket.write(bytes, error => { if (error) fail(); });
-      return promise;
+      return reply.promise;
+    },
+    async services(signal?: AbortSignal): Promise<Services> {
+      life.signal.throwIfAborted();
+      signal?.throwIfAborted();
+      if (!grant?.services || pending) throw unavailable;
+      const reply = Promise.withResolvers<Services>();
+      if (line.length !== servicesLimit) line = Buffer.alloc(servicesLimit);
+      pending = { kind: "services", reply };
+      timeout = setTimeout(fail, deadlines.services ?? 5000);
+      socket.write('{"type":"services"}\n', error => { if (error) fail(); });
+      return reply.promise;
     },
   };
 }
 
+export function dashboardCalls(edge: ReturnType<typeof supervisor>, snapshot: DashboardSnapshot, inventory: Awaited<ReturnType<typeof appView>>) {
+  let opening: Promise<void> | undefined;
+  let reading: { reply: Promise<Services>; subscribe(signal: AbortSignal): void } | undefined;
+  return {
+    snapshot: { values: 0, uploads: false, async run() { return snapshot; } },
+    services: { values: 0, uploads: false, async run(signal: AbortSignal): Promise<Services> {
+      if (snapshot.services.kind === "unavailable") return snapshot.services;
+      signal.throwIfAborted();
+      if (!reading) {
+        let subscribers: Map<AbortSignal, () => void> | undefined = new Map();
+        const reply = Promise.resolve(opening).catch(() => {}).then(() => {
+          const active = subscribers;
+          subscribers = undefined;
+          if (active?.size) {
+            for (const [signal, cancel] of active) signal.removeEventListener("abort", cancel);
+            return edge.services();
+          }
+          throw new Error("Service read canceled.");
+        }).catch((): Services => ({ kind: "disconnected", reason: "The service feed ended." }))
+          .finally(() => { reading = undefined; });
+        reading = { reply, subscribe(signal) {
+          if (!subscribers || subscribers.has(signal)) return;
+          const cancel = () => { subscribers?.delete(signal); };
+          subscribers.set(signal, cancel);
+          signal.addEventListener("abort", cancel, { once: true });
+        } };
+      }
+      reading.subscribe(signal);
+      return reading.reply;
+    } },
+    open: { values: 1, uploads: false, async run(id: string, signal: AbortSignal) {
+      if (opening) throw new Error("An app is already opening.");
+      return opening = Promise.resolve(reading?.reply).then(async () => {
+        signal.throwIfAborted();
+        edge.signal.throwIfAborted();
+        await inventory.open(id, signal);
+      }).catch(() => { throw new Error("Cannot open this app."); })
+        .finally(() => { opening = undefined; });
+    } },
+  } as const;
+}
+
 async function host() {
   const { HOME, KO_SOCKET, KO_PANE, KO_PANE_TOKEN, KO_DASHBOARD_KO: ko } = process.env;
-  if (!process.stdout.isTTY || !path(ko) || !path(KO_SOCKET) || !KO_PANE || !/^pane_(0|[1-9][0-9]{0,19})$/.test(KO_PANE)
+  if (!process.stdout.isTTY || !path(ko) || !path(KO_SOCKET) || !wireId(KO_PANE, "pane_")
     || !KO_PANE_TOKEN || !/^[0-9a-f]{32}$/.test(KO_PANE_TOKEN)) throw new Error();
   const socket = new Socket({ fd: 3, readable: true, writable: true, allowHalfOpen: true });
   const edge = supervisor(socket, KO_PANE);
@@ -121,7 +222,7 @@ async function host() {
   let view: Webview | null = null;
   let showing: Promise<void> | undefined;
   try {
-    const { project, owner, session } = await edge.ready;
+    const { project, owner, session, services } = await edge.ready;
     edge.signal.throwIfAborted();
     const build = randomUUID();
     const asset = join(import.meta.dirname, "../../build/koapp/share/koapp-dashboard/index.html");
@@ -131,23 +232,13 @@ async function host() {
     const inventory = await appView(project, { owner, session, postIfCurrent: edge.open });
     const snapshot = {
       project: project.root, apps: inventory.apps, issues: inventory.issues,
-      services: { kind: "unavailable", reason: "This build does not run services." },
+      services: services ? { kind: "connecting" } : disabled,
     } satisfies DashboardSnapshot;
     edge.signal.throwIfAborted();
     const admission = rpcAdmission();
     edge.signal.addEventListener("abort", admission.stop, { once: true });
-    let opening = false;
-    const dispatch = dispatcher({ dashboard: { streams: {}, bytes: {}, calls: {
-      snapshot: { values: 0, uploads: false, async run() { return snapshot; } },
-      open: { values: 1, uploads: false, async run(id: string, signal: AbortSignal) {
-        if (opening) throw new Error("An app is already opening.");
-        opening = true;
-        try {
-          await inventory.open(id, signal);
-        } catch { throw new Error("Cannot open this app."); }
-        finally { opening = false; }
-      } },
-    } } }, build, undefined, { admission, bindCall() {}, restarting: () => false, end: edge.stop, voices: new Set(), stopScope: "build" });
+    const dispatch = dispatcher({ dashboard: { streams: {}, bytes: {}, calls: dashboardCalls(edge, snapshot, inventory) } },
+      build, undefined, { admission, bindCall() {}, restarting: () => false, end: edge.stop, voices: new Set(), stopScope: "build" });
     const server = createServer((request, response) => {
       response.setHeader("Cache-Control", "no-store");
       if (edge.signal.aborted) response.writeHead(503).end();

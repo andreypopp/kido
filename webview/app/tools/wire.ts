@@ -89,6 +89,8 @@ const serviceRow: Check<Checked<typeof rowShape>> = (value): value is Checked<ty
     && /^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(tool.slice(prefix.length)));
 };
 
+export { serviceRow as isServiceRow };
+
 const checks = {
   clientHello: oneOf(
     record({ type: literal("hello"), version, instance, session, pane, token: instance }, { database: uuid }),

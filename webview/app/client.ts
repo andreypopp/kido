@@ -148,28 +148,28 @@ function getTarget(target: string, args: unknown[]) {
   return address;
 }
 
-async function checkResponse(response: Response, expected: number): Promise<void> {
+async function checkResponse(response: Response, expected: number, reload = true): Promise<void> {
   if (response.status === expected) return;
   if (response.status === 500) throw serverError(await response.json().catch(() => undefined), response.status);
-  if (response.status === 409 && (await response.json().catch(() => undefined))?.reload === true) {
+  if (reload && response.status === 409 && (await response.json().catch(() => undefined))?.reload === true) {
     location.reload();
     throw reloadError();
   }
   throw new TransportError("RPC request failed", { type: "failed", status: response.status });
 }
 
-async function readResult(response: Response): Promise<unknown> {
+async function readResult(response: Response, reload?: boolean): Promise<unknown> {
   if (response.status === 204) return undefined;
-  await checkResponse(response, 200);
+  await checkResponse(response, 200, reload);
   return response.json();
 }
 
-export function call(module: string, name: string): (...args: unknown[]) => Promise<unknown> {
+export function call(module: string, name: string, options?: { reload: false }): (...args: unknown[]) => Promise<unknown> {
   return async (...args) => {
     const signal = splitSignal(args);
     try {
       const { list, u } = argumentsFor(args);
-      return await readResult(await post(rpcPath(module, name), signal, { json: list, u }));
+      return await readResult(await post(rpcPath(module, name), signal, { json: list, u }), options?.reload);
     } catch (error) {
       throw callError(error);
     }

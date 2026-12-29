@@ -245,6 +245,16 @@ test("client call sends the signal outside the JSON arguments and reloads for a 
   assert.equal(fetch.mock.callCount(), 1);
   assert.equal(reloaded, true);
   fetch.mock.restore();
+  reloaded = false;
+  const stale = t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    assert.equal(options.body, "[]");
+    return Response.json({ reload: true }, { status: url.endsWith("/missing") ? 404 : 409 });
+  });
+  for (const [name, status] of [["stale", 409], ["missing", 404]] as const) {
+    await assert.rejects(call("fixture", name, { reload: false })(), { cause: { type: "failed", status } });
+  }
+  assert.equal(reloaded, false);
+  stale.mock.restore();
   const sized = t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
     assert.equal(Buffer.byteLength(String(options.body)), 1 << 20);
     return new Response(null, { status: 204 });
