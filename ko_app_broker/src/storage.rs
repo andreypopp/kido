@@ -1,0 +1,423 @@
+use std::fs::{DirBuilder, File, Metadata, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use rusqlite::config::DbConfig;
+use rusqlite::functions::FunctionFlags;
+use rusqlite::limits::Limit;
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
+use time::{OffsetDateTime, UtcOffset};
+use uuid::{Uuid, Variant, Version};
+
+use crate::admission::{Pinned, Target};
+
+const WAL_FILES: [&str; 2] = ["db-wal", "db-shm"];
+const JOURNAL: &str = "db-journal";
+const FORMAT: i64 = 1;
+
+#[derive(Debug)]
+pub struct Database {
+    store: Store,
+    id: Uuid,
+}
+
+impl Database {
+    pub fn open(project: &Target) -> io::Result<Self> {
+        let root = project.clone().pin()?;
+        root.verify()?;
+
+        let state = project.root.join(".koapp");
+        match DirBuilder::new().mode(0o700).create(&state) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error),
+        }
+        let directory = open_directory(&state)?;
+        verify_directory(&state, &directory)?;
+        directory.try_lock()?;
+        root.verify()?;
+        verify_directory(&state, &directory)?;
+
+        let mut wal = [None, None];
+        for (name, slot) in WAL_FILES.into_iter().zip(&mut wal) {
+            *slot = open_private(&state.join(name))?;
+        }
+        let journal = open_private(&state.join(JOURNAL))?;
+        let path = state.join("db");
+        let database = open_private(&path)?;
+        let length = match &database {
+            Some(file) => file.metadata()?.len(),
+            None => 0,
+        };
+        // SQLite reports a one-byte database as empty and can delete its WAL.
+        if (1..100).contains(&length) {
+            return Err(invalid("truncated database header"));
+        }
+        let empty = length == 0;
+        if empty && (journal.is_some() || wal.iter().any(Option::is_some)) {
+            return Err(invalid(
+                "database sidecars exist without an initialized database",
+            ));
+        }
+        root.verify()?;
+        verify_directory(&state, &directory)?;
+        let database = match database {
+            Some(file) => file,
+            None => OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)?,
+        };
+        let mut files = Files {
+            state,
+            database,
+            wal,
+            journal,
+            root,
+            directory,
+            stale: false,
+        };
+        let entropy = File::open("/dev/urandom")?;
+        let new_id = if empty {
+            Some(random_id(&entropy)?)
+        } else {
+            None
+        };
+        files.verify()?;
+        let connection = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(sql_error)?;
+        configure(&connection, entropy).map_err(sql_error)?;
+        let mut store = Store { connection, files };
+        let id = if let Some(id) = new_id {
+            let mode: String = store
+                .connection
+                .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+                .map_err(sql_error)?;
+            if mode != "wal" {
+                return Err(invalid("database does not support WAL"));
+            }
+            store
+                .connection
+                .query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(sql_error)?;
+            store.files.pin_created_wal()?;
+            store.transaction(Duration::from_secs(8), |tx| {
+                tx.execute_batch(
+                    "CREATE TABLE koapp_database (
+                        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                        id TEXT NOT NULL
+                    ) STRICT;",
+                )?;
+                tx.execute(
+                    "INSERT INTO koapp_database VALUES (1, ?1)",
+                    [id.to_string()],
+                )?;
+                tx.pragma_update(None, "user_version", FORMAT)
+            })?;
+            id
+        } else {
+            let id = read_id(&store.connection)?;
+            let mode: String = store
+                .connection
+                .pragma_query_value(None, "journal_mode", |row| row.get(0))
+                .map_err(sql_error)?;
+            if mode != "wal" {
+                return Err(invalid("database is not in WAL mode"));
+            }
+            store.files.pin_created_wal()?;
+            id
+        };
+        Ok(Self { store, id })
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub fn close(self) -> io::Result<()> {
+        let mut store = self.store;
+        let checkpoint = store.files.verify().and_then(|()| {
+            let busy: i64 = store
+                .connection
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                .map_err(sql_error)?;
+            if busy != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "database checkpoint is busy",
+                ));
+            }
+            store.files.verify()
+        });
+        let closed = store
+            .connection
+            .close()
+            .map_err(|(_, error)| sql_error(error));
+        checkpoint.and(closed)
+    }
+}
+
+#[derive(Debug)]
+struct Files {
+    state: PathBuf,
+    database: File,
+    wal: [Option<File>; 2],
+    journal: Option<File>,
+    root: Pinned,
+    directory: File,
+    stale: bool,
+}
+
+impl Files {
+    fn verify(&mut self) -> io::Result<()> {
+        if self.stale {
+            return Err(invalid("database paths changed"));
+        }
+        let result = (|| {
+            self.root.verify()?;
+            verify_directory(&self.state, &self.directory)?;
+            verify_private(&self.state.join("db"), Some(&self.database))?;
+            for (name, file) in WAL_FILES.into_iter().zip(&self.wal) {
+                verify_private(&self.state.join(name), file.as_ref())?;
+            }
+            verify_private(&self.state.join(JOURNAL), self.journal.as_ref())?;
+            if let Some(journal) = &self.journal
+                && journal.metadata()?.len() != 0
+            {
+                return Err(invalid("database has a nonempty rollback journal"));
+            }
+            Ok(())
+        })();
+        self.stale = result.is_err();
+        result
+    }
+
+    fn pin_created_wal(&mut self) -> io::Result<()> {
+        for (name, slot) in WAL_FILES.into_iter().zip(&mut self.wal) {
+            if slot.is_none() {
+                *slot = Some(
+                    open_private(&self.state.join(name))?
+                        .ok_or_else(|| invalid("missing WAL sidecar"))?,
+                );
+            }
+        }
+        self.verify()
+    }
+}
+
+fn open_directory(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+fn verify_directory(path: &Path, directory: &File) -> io::Result<()> {
+    let entry = path.symlink_metadata()?;
+    if !entry.is_dir()
+        || entry.uid() != ko_sys::sock::uid()
+        || entry.mode() & 0o7022 != 0
+        || !same_identity(&entry, &directory.metadata()?)
+    {
+        return Err(invalid("invalid .koapp directory"));
+    }
+    Ok(())
+}
+
+fn same_identity(a: &Metadata, b: &Metadata) -> bool {
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+fn is_private(entry: &Metadata) -> bool {
+    entry.is_file()
+        && entry.uid() == ko_sys::sock::uid()
+        && entry.mode() & 0o7777 == 0o600
+        && entry.nlink() == 1
+}
+
+fn metadata(path: &Path) -> io::Result<Option<Metadata>> {
+    match path.symlink_metadata() {
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn open_pin(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+fn open_private(path: &Path) -> io::Result<Option<File>> {
+    let Some(entry) = metadata(path)? else {
+        return Ok(None);
+    };
+    if !is_private(&entry) {
+        return Err(invalid("unsafe database file"));
+    }
+    let pin = open_pin(path)?;
+    if !same_identity(&entry, &pin.metadata()?) {
+        return Err(invalid("database file changed"));
+    }
+    Ok(Some(pin))
+}
+
+fn verify_private(path: &Path, pin: Option<&File>) -> io::Result<()> {
+    match (metadata(path)?, pin) {
+        (None, None) => Ok(()),
+        (Some(entry), Some(pin))
+            if is_private(&entry) && same_identity(&entry, &pin.metadata()?) =>
+        {
+            Ok(())
+        }
+        _ => Err(invalid("unsafe or replaced database file")),
+    }
+}
+
+fn read_id(db: &Connection) -> io::Result<Uuid> {
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(sql_error)?;
+    if version != FORMAT {
+        return Err(invalid("unknown database format"));
+    }
+    db.query_row(
+        "SELECT 1 FROM sqlite_schema WHERE name = 'koapp_database' AND type = 'table'",
+        [],
+        |_| Ok(()),
+    )
+    .map_err(sql_error)?;
+    let (singleton, text): (i64, String) = db
+        .query_one("SELECT singleton, id FROM koapp_database", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(sql_error)?;
+    let id = Uuid::parse_str(&text).map_err(|_| invalid("invalid database ID"))?;
+    if singleton != 1
+        || id.get_version() != Some(Version::Random)
+        || id.get_variant() != Variant::RFC4122
+        || id.to_string() != text
+    {
+        return Err(invalid("invalid database metadata"));
+    }
+    Ok(id)
+}
+
+#[derive(Debug)]
+struct Store {
+    connection: Connection,
+    files: Files,
+}
+
+impl Store {
+    fn transaction<T>(
+        &mut self,
+        budget: Duration,
+        work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> io::Result<T> {
+        self.files.verify()?;
+        let db = &self.connection;
+        let tx =
+            Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(sql_error)?;
+        let start = Instant::now();
+        db.progress_handler(10_000, Some(move || start.elapsed() >= budget));
+        let result = work(&tx).map_err(sql_error);
+        let result = self.files.verify().and(result).and_then(|value| {
+            tx.execute_batch("COMMIT").map_err(sql_error)?;
+            Ok(value)
+        });
+        db.progress_handler(0, None::<fn() -> bool>);
+        if result.is_err() {
+            tx.finish().map_err(sql_error)?;
+        }
+        result
+    }
+}
+
+fn random_id(mut entropy: &File) -> io::Result<Uuid> {
+    let mut bytes = [0; 16];
+    entropy.read_exact(&mut bytes)?;
+    Ok(uuid::Builder::from_random_bytes(bytes).into_uuid())
+}
+
+fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)?;
+    db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
+    db.busy_timeout(Duration::from_secs(1))?;
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;",
+    )?;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;
+    db.create_scalar_function("gen_random_uuid", 0, flags, move |_| {
+        random_id(&entropy)
+            .map(|id| id.to_string())
+            .map_err(|_| function_error("cannot generate UUID"))
+    })?;
+    let pure = flags | FunctionFlags::SQLITE_DETERMINISTIC;
+    db.create_scalar_function("kodb_uuid", 1, pure, |ctx| {
+        ctx.get_raw(0)
+            .as_str_or_null()?
+            .map(|s| {
+                Uuid::parse_str(s)
+                    .map(|id| id.to_string())
+                    .map_err(|_| function_error("invalid UUID"))
+            })
+            .transpose()
+    })?;
+    db.create_scalar_function("kodb_timestamp", 1, pure, |ctx| {
+        ctx.get_raw(0).as_str_or_null()?.map(timestamp).transpose()
+    })?;
+    Ok(())
+}
+
+fn timestamp(s: &str) -> rusqlite::Result<String> {
+    let error = || function_error("invalid timestamp");
+    if s.as_bytes().get(10) != Some(&b'T') || s.ends_with('z') {
+        return Err(error());
+    }
+    let date = OffsetDateTime::parse(s, &Rfc3339)
+        .map_err(|_| error())?
+        .checked_to_offset(UtcOffset::UTC)
+        .ok_or_else(error)?;
+    if !(1..=9999).contains(&date.year()) {
+        return Err(error());
+    }
+    date.format(format_description!(
+        "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]Z"
+    ))
+    .map_err(|_| error())
+}
+
+fn function_error(message: &'static str) -> rusqlite::Error {
+    rusqlite::Error::UserFunctionError(Box::new(invalid(message)))
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn sql_error(error: rusqlite::Error) -> io::Error {
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::OperationInterrupted) => io::ErrorKind::TimedOut.into(),
+        Some(code) => io::Error::other(format!("database operation failed: {code:?}")),
+        None => invalid("invalid database data"),
+    }
+}
+
+#[cfg(test)]
+mod tests;

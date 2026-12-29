@@ -2,4 +2,5 @@
 
 pub mod admission;
 pub mod lease;
+pub mod storage;
 pub mod supervisor;

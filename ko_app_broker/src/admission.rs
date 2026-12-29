@@ -35,13 +35,13 @@ pub struct Target {
 }
 
 #[derive(Debug)]
-struct Pinned {
+pub(crate) struct Pinned {
     target: Target,
     directory: File,
 }
 
 impl Pinned {
-    fn verify(&self) -> io::Result<()> {
+    pub(crate) fn verify(&self) -> io::Result<()> {
         let path = &self.target.root;
         let held = self.directory.metadata()?;
         let current = path.metadata()?;
@@ -65,7 +65,7 @@ impl Target {
         Self::deserialize(input).map(Some)
     }
 
-    fn pin(self) -> io::Result<Pinned> {
+    pub(crate) fn pin(self) -> io::Result<Pinned> {
         if !self.root.is_absolute() {
             return Err(io::ErrorKind::InvalidData.into());
         }

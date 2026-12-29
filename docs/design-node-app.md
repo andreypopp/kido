@@ -897,6 +897,60 @@ exit. It stops the host's process group so that an SDK command cannot
 survive a host failure. It reaps its children before it releases the grant.
 It does not stop pages that the server has already created.
 
+## Dashboard storage
+
+`ko_app_broker/src/storage.rs` owns the project's SQLite database.
+The storage owner does blocking work. It must run outside the
+supervisor's event loop and start only after admission. The supervisor
+keeps the grant while the storage owner uses the approved project.
+The supervisor must take the project from `Grant::project` and send it
+on a private inherited connection. The target record alone is not
+proof of approval. A client must never supply it.
+
+The session lock does not exclude a dashboard in another session.
+The storage owner checks the project against the grant and locks the
+open `.koapp` directory before it opens `.koapp/db`. It keeps this
+lock until SQLite closes, including on an error. SQLite's own locks
+protect transactions, not ownership of the project. The directory can
+contain checked-in apps and services, so it can be readable by others.
+Its Unix mode must not permit group or other writes. The database and
+its sidecars must be regular files of the current user, with owner
+read and write permissions only and a link count of one. Storage uses
+restrictive modes at creation. It checks ownership and Unix mode bits,
+not extended access control lists. A project with an ACL that gives
+additional access does not have the same protection.
+
+The database identity belongs to the data, not the directory or the
+session. Creation writes a random identity and the format version in
+one transaction. A later open must find a supported format and one
+valid identity. It must not repair unknown data by assigning another
+identity. A new database at the same path gets a new identity.
+
+SQLite uses a write-ahead log (WAL). A committed transaction can still
+be in that log after a crash. The storage owner leaves recovery to
+SQLite. It does not discard the log to get past a failed open.
+A missing or empty database with any sidecar requires manual recovery.
+Without sidecars, an empty private file can be the result of a stop
+between file creation and initialization. A nonempty rollback journal
+is not part of this format. Storage refuses it without cleanup.
+
+The owner checks the project and the database paths again before a
+transaction, before commit and before the final checkpoint. An
+observed replacement stops work. The owner must not checkpoint or
+remove files through a replacement path. It disables SQLite's automatic
+checkpoint on close and requests a checkpoint on a checked path instead.
+A clean close can thus leave the WAL and its shared memory file in
+place. These checks do not exclude an attack by a process that runs
+as the same user and changes a path during a filesystem call.
+
+`configure` in `ko_app_broker/src/storage.rs` sets the connection
+limits and registers the SQL functions. UUID and timestamp conversion
+preserve nulls. Timestamp conversion gives UTC text of fixed width so
+text order matches time order. Random UUID generation is not a
+deterministic function. A transaction has a separate SQLite progress
+budget from the wait for a database lock. The progress check applies
+only to that job. A failed operation rolls back before the next job.
+
 ## The installed koapp
 
 `make -C webview/app install PREFIX=DIR` installs `bin/koapp` and

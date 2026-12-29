@@ -120,6 +120,11 @@ drops `-Wl,--fix-cortex-a53-843419`, which zig's linker refuses, and
 the `--target=` that the `cc` crate adds, which would override zig's
 target.
 
+`ko_app_broker` uses `rusqlite` with bundled SQLite for dashboard
+storage. The C compiler builds the SQLite source from `libsqlite3-sys`.
+The broker does not depend on the host's SQLite version or build
+options. Neither `ko` nor `ko-pane` links this copy of SQLite.
+
 BoringSSL (the crate `boring-sys`) builds with cmake, a C and C++
 compiler, and libclang for its bindgen step. `quiche`, the QUIC and
 HTTP/3 implementation, uses that same BoringSSL through its feature

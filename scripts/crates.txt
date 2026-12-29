@@ -36,6 +36,7 @@ cpufeatures
 crypto-common
 data-encoding
 debug_panic
+deranged
 digest
 dyn-clone
 either
@@ -43,9 +44,12 @@ enum_dispatch
 equivalent
 errno
 fake_ko
+fallible-iterator
+fallible-streaming-iterator
 fastrand
 find-msvc-tools
 fnv
+foldhash
 foreign-types
 foreign-types-macros
 foreign-types-shared
@@ -56,6 +60,7 @@ generator
 getrandom
 glob
 hashbrown
+hashlink
 heck
 http
 httparse
@@ -86,6 +91,7 @@ libc
 libfuzzer-sys
 libloading
 libm
+libsqlite3-sys
 linux-raw-sys
 log
 loom
@@ -95,11 +101,14 @@ minimal-lexical
 miniz_oxide
 nom
 nu-ansi-term
+num-conv
 num-traits
 octets
 once_cell
 openssl-macros
 pin-project-lite
+pkg-config
+powerfmt
 proc-macro-crate
 proc-macro2
 proptest
@@ -115,6 +124,7 @@ ref-cast-impl
 regex
 regex-automata
 regex-syntax
+rusqlite
 rustc-hash
 rustix
 rustversion
@@ -142,6 +152,9 @@ tempfile
 thiserror
 thiserror-impl
 thread_local
+time
+time-core
+time-macros
 toml_datetime
 toml_edit
 toml_parser
@@ -153,7 +166,9 @@ tungstenite
 typenum
 unarray
 unicode-ident
+uuid
 valuable
+vcpkg
 verus_builtin
 verus_builtin_macros
 verus_prettyplease
