@@ -2,7 +2,15 @@ use std::fmt;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
 
-use crate::retry::check;
+use crate::retry::{check, retry};
+
+pub fn is_foreground(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    // SAFETY: fd is open for the borrow. A descriptor without a controlling terminal gives an error.
+    let foreground = retry(|| check(unsafe { libc::tcgetpgrp(fd.as_raw_fd()) }))?;
+    // SAFETY: getpgrp has no preconditions and cannot fail.
+    let group = unsafe { libc::getpgrp() };
+    Ok(foreground == group)
+}
 
 pub struct Saved(libc::termios);
 
@@ -57,4 +65,19 @@ pub fn size(fd: BorrowedFd<'_>) -> Option<Size> {
         xpixel: size.ws_xpixel,
         ypixel: size.ws_ypixel,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsFd;
+
+    #[test]
+    fn a_pipe_is_not_a_controlling_terminal() {
+        let (reader, _) = io::pipe().unwrap();
+        assert_eq!(
+            is_foreground(reader.as_fd()).unwrap_err().raw_os_error(),
+            Some(libc::ENOTTY)
+        );
+    }
 }

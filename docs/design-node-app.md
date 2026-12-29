@@ -629,6 +629,65 @@ on the check.
 The measured start of koa through `koapp run`, to its first URL:
 639 ms cold, 186 ms warm.
 
+## Dashboard admission
+
+`ko_app_broker/` admits a foreground dashboard before the app starts.
+There is no resume path. A restored page can start in a different
+working directory, so neither the directory nor a saved command is
+proof that the user started the dashboard. The broker requires an
+interactive terminal and a complete pane identity. The broker's process
+group must be in the foreground on the controlling terminal for input
+and output. A background job must not take the lock and then stop when
+it reads the prompt. The broker never lets `ko` fall back to a request
+as the user.
+
+The broker starts the installed `ko api --stream /client` as a passive
+observer. The welcome identifies the server instance. The first full
+layout must put the live host terminal in an open session. Its webview
+must be free at the start. The dashboard can then use it without loss
+of the lease. A float belongs to its session as a tile does. The broker
+locks the pair of instance and session in a private directory of the
+user. It keeps the file descriptor open and leaves the file in place:
+an unlink could let a second broker lock another file with the same
+name.
+
+The observer stays connected. Each layout replaces the topology, but
+only the rows that it supplies replace old rows (protocol.md, section
+6). Peers can be terminals or pages. A peer that dies, leaves the
+session or enters a runtime loses access. Before work on each turn,
+the supervisor must refresh the lease and compare each peer's current
+membership with the one from admission. A return in the same batch of
+events gives a new membership. If the observer still has events to
+read, work must wait.
+
+Loss of the owner's membership ends the lease. A refusal, an invalid
+stream or the end of the observer also ends it. The broker never
+reconnects to infer that a lease survived the gap. It stops and reaps
+the observer explicitly: end of input does not stop `ko api`. The
+supervisor owns the broker's poll and signal pipe for its lifetime.
+It must stop the grant when it ends, also after a refresh error.
+
+Only after it takes the lock can the broker start the trust gate.
+The gate uses the terminal for the prompt and a private socket for
+its answer. The broker checks the root against the directory that it
+held from the start. Only that directory's creation time, when the OS
+reports it, can supply the gate with evidence for a remembered grant.
+The gate holds any external service directory open from before its
+prompt until the broker opens the same directory
+and acknowledges the grant. The broker keeps both directories open
+for the life of the grant. This prevents reuse of an inode during the
+handoff and while the host uses the grant.
+
+The gate reads a full line in the terminal's normal mode. It must not
+change terminal settings: the broker can stop it without notice.
+`ko_app_broker/src/admission.rs` defines the gate protocol. For every
+grant, the broker sends an acknowledgement and closes its half of the
+socket for writes. The gate must see both before it releases its hold
+and confirms success. Cancellation needs no acknowledgement. Admission
+requires one grant, the confirmation, end of stream, a successful gate
+exit and a lease that is still valid. No project code, database or
+webview starts on cancellation or failure.
+
 ## The installed koapp
 
 `make -C webview/app install PREFIX=DIR` installs `bin/koapp` and

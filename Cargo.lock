@@ -605,6 +605,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ko_app_broker"
+version = "0.0.0"
+dependencies = [
+ "ko_sys",
+ "ko_wire",
+ "libc",
+ "serde",
+]
+
+[[package]]
 name = "ko_bench"
 version = "0.0.0"
 dependencies = [

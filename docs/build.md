@@ -38,6 +38,9 @@ directory, with the underscore.
   and their cleanup). It never depends on `ko_vt`, libghostty-vt or
   `ko_server` (only the macOS FFI tests take `ko_server` as a
   dev-dependency, for a real server).
+- `ko_app_broker/` is the foreground admission library for the koapp
+  dashboard (design-node-app.md, "Dashboard admission"). It uses the
+  installed `ko` command, not a second connection to the server socket.
 - `ko_tui/` is the terminal client that `ko` runs without a command:
   the mirror, the renderer, the input and the tty.
 - `ko_shell/` is the crate `ko_shell` that `ko shell`, `ko ssh` and

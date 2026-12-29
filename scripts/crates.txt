@@ -67,6 +67,7 @@ itertools
 itoa
 jobserver
 ko
+ko_app_broker
 ko_bench
 ko_client
 ko_config
