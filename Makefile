@@ -84,9 +84,11 @@ SHARE := bin webview shim.sh terminfo nvim
 ZIG_CACHE := $(CURDIR)/target/zig-cache
 TERMINFO := $(KO)/share/ko/terminfo
 build: $(TERMINFO)/x/xterm-ghostty
-	$(CARGO) build --locked --release --bin ko --bin ko-pane
-	rm -f $(KO)/bin/ko $(KO)/bin/ko-pane
+	$(CARGO) build --locked --release --bin ko --bin ko-pane --bin koapp-broker
+	rm -f $(KO)/bin/ko $(KO)/bin/ko-pane build/koapp/bin/koapp-broker
 	cp target/release/ko target/release/ko-pane $(KO)/bin/
+	mkdir -p build/koapp/bin
+	cp target/release/koapp-broker build/koapp/bin/
 	rm -rf $(KO)/share/ko/bin $(KO)/share/ko/webview $(KO)/share/ko/nvim
 	cp -R share/ko/bin $(KO)/share/ko/bin
 	mkdir -p $(KO)/share/ko/nvim

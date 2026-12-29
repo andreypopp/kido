@@ -598,8 +598,10 @@ deadline. It must refuse the request on observer loss or a change to
 the server instance, session or owner membership. This check and
 pane creation are not one atomic server operation. The supervisor
 must send one `POST /panes` with the owner's pane credentials and the
-original session ID. It
-must not follow a moved owner to another session or retry a request
+original session ID. The command reads the entire body before it sends
+the request. The supervisor checks the lease again before it closes
+the command's input. It must not follow a moved owner to another
+session or retry a request
 whose outcome is unknown. A placement confirms creation, not a
 successful app build.
 
@@ -812,6 +814,40 @@ and confirms success. Cancellation needs no acknowledgement. Admission
 requires one grant, the confirmation, end of stream, a successful gate
 exit and a lease that is still valid. No project code, database or
 webview starts on cancellation or failure.
+
+### The foreground supervisor
+
+The checkout builds `build/koapp/bin/koapp-broker`. Its four arguments
+are the absolute paths of ko, Node, the trust gate and the dashboard
+host, in that order. The checkout uses `build/ko/bin/ko` and keeps the
+dashboard page at `build/koapp/share/koapp-dashboard/index.html`.
+The supervisor keeps the launch directory. Only a grant lets it start
+the host. The host gets the terminal descriptors, the pane's
+credentials, `HOME`, the absolute path of ko as `KO_DASHBOARD_KO` and
+a `PATH` that contains only the directory of ko. The host does not
+inherit Node options or a module search path. It runs in its own OS
+session. It can write the webview commands to the terminal. It must not
+read terminal input or change terminal settings.
+
+The host uses a new private socket on descriptor 3. Each message is
+one JSON line of at most 65,536 bytes including the line feed. The
+supervisor sends `init` with the approved `project`, `owner` and
+`session`. The host can then send one `open` with the `NewWindow`
+body. It must wait for `opened` with a placement or `error` before
+it sends another request. There is no general API proxy. The supervisor
+checks the launch and the lease before it sends the request ("Open a
+dashboard app"). A broken exchange ends the connection. An idle view
+has no time limit. A request has ten seconds from its first byte, even
+if the host sends only part of the record.
+
+The supervisor closes the socket on lease loss, before it waits for
+an API command to stop. The host then closes the webview. On a normal
+stop the host closes the webview first and then closes the socket.
+This stop can interrupt a launch. It does not undo a request that ko
+already accepted. The supervisor gives the host five seconds to
+exit. It stops the host's process group so that an SDK command cannot
+survive a host failure. It reaps its children before it releases the grant.
+It does not stop pages that the server has already created.
 
 ## The installed koapp
 

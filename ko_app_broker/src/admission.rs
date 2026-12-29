@@ -195,12 +195,17 @@ impl Observer {
         }
     }
 
-    fn finish(mut self, result: io::Result<Option<(Approval, File)>>) -> io::Result<Option<Grant>> {
+    fn finish(
+        mut self,
+        result: io::Result<Option<(Approval, File)>>,
+        env: Vec<Vec<u8>>,
+    ) -> io::Result<Option<Grant>> {
         match result {
             Ok(Some((approval, held))) => Ok(Some(Grant {
                 approval,
                 observer: self,
                 _lock: held,
+                env,
             })),
             other => {
                 self.child.stop(&self.signals)?;
@@ -257,11 +262,17 @@ impl Observer {
     }
 }
 
-#[derive(Debug)]
 pub struct Grant {
     approval: Approval,
     observer: Observer,
     _lock: File,
+    env: Vec<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Grant {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Grant").finish_non_exhaustive()
+    }
 }
 
 impl Grant {
@@ -279,6 +290,18 @@ impl Grant {
 
     pub fn poll(&mut self) -> &mut Poll {
         &mut self.observer.poll
+    }
+
+    pub(crate) fn verify(&self) -> io::Result<()> {
+        self.approval.verify()
+    }
+
+    pub(crate) fn env(&self) -> &[Vec<u8>] {
+        &self.env
+    }
+
+    pub(crate) fn signals(&self) -> &Signals {
+        &self.observer.signals
     }
 
     pub fn refresh(&mut self) -> io::Result<Option<&Lease>> {
@@ -401,7 +424,6 @@ pub fn admit(
         Env::Only(&env),
         None,
     )?));
-    drop(env);
     drop(input);
     drop(output);
     let mut observer = Observer::new(child, read, signals, owner);
@@ -466,7 +488,30 @@ pub fn admit(
         }
         Ok(approval.map(|approval| (approval, held)))
     })();
-    observer.finish(admission)
+    observer.finish(admission, env)
+}
+
+pub(crate) const RECORD_LIMIT: usize = 65536;
+
+pub(crate) fn append_record<'a>(
+    bytes: &'a mut Vec<u8>,
+    chunk: &[u8],
+) -> io::Result<Option<&'a [u8]>> {
+    let last = chunk.strip_suffix(b"\n");
+    let invalid = io::ErrorKind::InvalidData;
+    if bytes.len().saturating_add(chunk.len()) > RECORD_LIMIT
+        || last.unwrap_or(chunk).contains(&b'\n')
+    {
+        return Err(invalid.into());
+    }
+    bytes.extend_from_slice(chunk);
+    if let Some(line) = bytes.strip_suffix(b"\n") {
+        return Ok(Some(line));
+    }
+    if bytes.len() == RECORD_LIMIT {
+        return Err(invalid.into());
+    }
+    Ok(None)
 }
 
 #[derive(Debug)]
@@ -491,17 +536,9 @@ impl Handoff {
                 root,
                 cwd,
             } => {
-                if bytes.len().saturating_add(chunk.len()) > 65536 {
-                    return Err(invalid.into());
-                }
-                bytes.extend_from_slice(chunk);
-                if !chunk.contains(&b'\n') {
+                let Some(line) = append_record(&mut bytes, chunk)? else {
                     return Ok(Self::Record { bytes, root, cwd });
-                }
-                let line = bytes
-                    .strip_suffix(b"\n")
-                    .filter(|line| !line.contains(&b'\n'))
-                    .ok_or(invalid)?;
+                };
                 let Decision::Approved {
                     root: approved,
                     device,
@@ -615,11 +652,33 @@ fn authorize(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::lease::tests::{LAYOUT, WELCOME};
     use ko_wire::ids::Instance;
     use std::io::PipeWriter;
+
+    #[test]
+    fn a_split_record_counts_the_line_feed_in_its_bound() {
+        let prefix = vec![b'x'; RECORD_LIMIT.saturating_sub(1)];
+        let mut bytes = Vec::new();
+        assert_eq!(append_record(&mut bytes, &prefix).unwrap(), None);
+        assert_eq!(
+            append_record(&mut bytes, b"\n").unwrap(),
+            Some(prefix.as_slice())
+        );
+        bytes.clear();
+        assert_eq!(append_record(&mut bytes, &prefix).unwrap(), None);
+        assert_eq!(
+            append_record(&mut bytes, b"x\n").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        bytes.clear();
+        assert_eq!(
+            append_record(&mut bytes, b"a\nb\n").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 
     #[test]
     fn a_background_terminal_is_not_admitted() {
@@ -714,6 +773,36 @@ mod tests {
         }
     }
 
+    pub(crate) static SIGNAL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    pub(crate) fn grant_fixture(root: &Path) -> (Grant, PipeWriter, PipeWriter) {
+        let (observer, keep, output) = fixture();
+        let directory = File::open(root).unwrap();
+        let meta = directory.metadata().unwrap();
+        let approval = Approval {
+            project: Pinned {
+                target: Target {
+                    root: root.to_owned(),
+                    device: meta.dev().to_string(),
+                    inode: meta.ino().to_string(),
+                },
+                directory,
+            },
+            external: None,
+        };
+        let (_, env) = identity(
+            Some("/tmp/fake-ko/socket".into()),
+            Some("pane_1".into()),
+            Some("0123456789abcdef0123456789abcdef".into()),
+        )
+        .unwrap();
+        let grant = observer
+            .finish(Ok(Some((approval, File::open(root).unwrap()))), env)
+            .unwrap()
+            .unwrap();
+        (grant, keep, output)
+    }
+
     fn fixture() -> (Observer, PipeWriter, PipeWriter) {
         let signals = Signals::install(&[Signal::Child]).unwrap();
         let (input, keep) = io::pipe().unwrap();
@@ -767,7 +856,10 @@ mod tests {
             File::open(".")?,
         );
         assert_eq!(pid.try_wait().unwrap(), Waited::NoChild);
-        let grant = observer.finish(outcome.map(|approval| approval.map(|a| (a, held))));
+        let grant = observer.finish(
+            outcome.map(|approval| approval.map(|a| (a, held))),
+            Vec::new(),
+        );
         if !matches!(grant, Ok(Some(_))) {
             assert_eq!(observer_pid.try_wait().unwrap(), Waited::NoChild);
         }
@@ -776,6 +868,7 @@ mod tests {
 
     #[test]
     fn private_result_and_live_observer_must_agree_at_handoff() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
         let limit = Duration::from_secs(5);
         for script in [
             "exit 1",

@@ -38,8 +38,8 @@ directory, with the underscore.
   and their cleanup). It never depends on `ko_vt`, libghostty-vt or
   `ko_server` (only the macOS FFI tests take `ko_server` as a
   dev-dependency, for a real server).
-- `ko_app_broker/` is the foreground admission library for the koapp
-  dashboard (design-node-app.md, "Dashboard admission"). It uses the
+- `ko_app_broker/` admits and supervises the foreground koapp dashboard
+  (design-node-app.md, "Dashboard admission"). It uses the
   installed `ko` command, not a second connection to the server socket.
 - `ko_tui/` is the terminal client that `ko` runs without a command:
   the mirror, the renderer, the input and the tty.
@@ -213,6 +213,11 @@ binary with a new file, because macOS kills a process whose executable
 was overwritten in place after an earlier run (`Killed: 9`). `make
 install PREFIX=<prefix>` copies that layout under `<prefix>/bin` and
 `<prefix>/share/ko` (default `~/.local`), Homebrew's `pkgshare` layout.
+
+For a checkout, `make build` also writes `build/koapp/bin/koapp-broker`,
+the private dashboard supervisor. It stays outside `build/ko/` because
+Kido.app copies that tree. Neither Kido.app nor `make install` ships
+the dashboard. It belongs to koapp, not to ko.
 
 `make build` installs `share/ko/bin` (the `ko` and `ssh` shims),
 `share/ko/shim.sh`, the SDK `webview/` with `ko-api.d.ts` (in
