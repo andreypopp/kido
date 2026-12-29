@@ -571,6 +571,45 @@ directory name can end in `.ts`. A launch must check the ID and kind
 again, not infer the kind from the name. A list entry does not
 authorize a later launch.
 
+## Open a dashboard app
+
+`appView` in `webview/app/dashboard-launch.ts` keeps the listed IDs
+and their kinds for one view. The browser sends only an ID to `open`.
+The adapter checks that ID against the view, then scans the project
+again. The ID and kind must still match. The adapter takes the name
+from the new list and checks the project and entry paths again. For a
+directory app, an optional `page.html` must also be a regular file,
+not a symbolic link. A file app has no companion file.
+
+The adapter requests a new window (tab) with one page pane in the
+original session. The working directory is the approved project root.
+The adapter runs the installed runner directly with the dashboard's
+Node executable and the absolute entry path. It uses no shell or
+executable search and clears the Node options and module search path.
+A file app requires a runner that enforces `--ko-page-only`. It must
+not fall back to an ordinary directory app launch. The request does
+not replace the dashboard or change any client's selection.
+
+The host must discard the old view's handler when it replaces or
+closes that view. The private supervisor operation `postIfCurrent`
+must refresh the admission observer just before dispatch. If
+`Grant::refresh` has no current lease yet, it must wait within the
+deadline. It must refuse the request on observer loss or a change to
+the server instance, session or owner membership. This check and
+pane creation are not one atomic server operation. The supervisor
+must send one `POST /panes` with the owner's pane credentials and the
+original session ID. It
+must not follow a moved owner to another session or retry a request
+whose outcome is unknown. A placement confirms creation, not a
+successful app build.
+
+The parent is the terminal pane that started the dashboard. The new
+app can continue when the dashboard job exits and the shell returns.
+It closes when its parent dies or is removed. The server does not save
+child panes, so session restore cannot replay this launch. The child
+gets its own pane credentials. It does not inherit the dashboard's
+permission to use a running service.
+
 ## Run and the cache
 
 `koapp run PAGE [args…]` starts an app from its source. The page is
