@@ -10,18 +10,44 @@ extension NSPasteboard.PasteboardType {
 enum PaneDropPlace: Equatable {
     case panes
     case rows(WindowID)
+    case newWindow(KoSchema.Edit, footer: CGRect)
     case refuses
+}
+
+enum PaneDropRoute {
+    case tiled(arrived: WindowID?)
+    case float
+}
+
+struct PaneDragOffer {
+    struct NewWindow {
+        let mark: PaneDragMarks.NewWindow
+        let edit: KoSchema.Edit
+    }
+    let pane: PaneID
+    let allowed: Set<WindowID>?
+    var newWindow: NewWindow? = nil
+
+    func marks(_ target: PaneDragMarks.Target? = nil) -> PaneDragMarks {
+        PaneDragMarks(pane: pane, target: target, allowed: allowed, newWindow: newWindow?.mark)
+    }
 }
 
 struct PaneDragMarks: Equatable {
     enum Target: Equatable {
         case rows(WindowID)
         case panes(WindowID)
-        fileprivate var window: WindowID { switch self { case .rows(let id), .panes(let id): id } }
+        case newWindow
+        fileprivate var window: WindowID? { switch self { case .rows(let id), .panes(let id): id; case .newWindow: nil } }
+    }
+    struct NewWindow: Equatable {
+        let scope: SessionMenuRow.Target
+        let sessionName: String
     }
     let pane: PaneID
     let target: Target?
-    let allowed: Set<WindowID>
+    let allowed: Set<WindowID>?
+    let newWindow: NewWindow?
 }
 
 final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
@@ -72,22 +98,35 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         var filled = false
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func draw(_ dirtyRect: NSRect) {
-            if filled {
-                NSGraphicsContext.saveGraphicsState()
-                NSGraphicsContext.current?.cgContext.setAlpha(0.08)
-                accent.setFill()
-                bounds.fill()
-                NSGraphicsContext.restoreGraphicsState()
-            }
+            if filled { Chrome.fillPaneDrop(accent) { bounds.fill() } }
             Chrome.strokeSelection(bounds, color: accent)
         }
     }
     private final class FilterControl: NSView {
         weak var list: SidebarView?
         var metrics: SidebarMetrics { didSet { needsLayout = true; needsDisplay = true } }
-        var filter = SidebarFilter.session { didSet { label.stringValue = filter.label; needsDisplay = true } }
+        var filter = SidebarFilter.session { didSet { updateLabels() } }
+        struct Destination: Equatable {
+            let name: String
+            let hovered: Bool
+        }
+        var destination: Destination? { didSet {
+            if destination?.name != oldValue?.name { updateLabels() }
+            else if destination != oldValue { needsDisplay = true }
+        } }
+        var bottomRadius: CGFloat = 0 { didSet { if bottomRadius != oldValue { needsDisplay = true } } }
         var theme = Chrome.defaultTheme { didSet { needsDisplay = true } }
         private let label = NSTextField(labelWithString: SidebarFilter.session.label)
+        private let sessionName = NSTextField(labelWithString: "")
+
+        private func updateLabels() {
+            label.stringValue = destination == nil ? filter.label : "New Window"
+            sessionName.stringValue = destination.map { " · " + $0.name } ?? ""
+            sessionName.isHidden = destination == nil || !filter.grouped
+            setAccessibilityRole(destination == nil ? .popUpButton : .staticText)
+            needsLayout = true
+            needsDisplay = true
+        }
         private var hovered = false { didSet { needsDisplay = true } }
         private var menuOpen = false { didSet { needsDisplay = true } }
 
@@ -96,15 +135,22 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             super.init(frame: .zero)
             label.lineBreakMode = .byTruncatingTail
             label.maximumNumberOfLines = 1
+            sessionName.maximumNumberOfLines = 1
+            sessionName.lineBreakMode = .byTruncatingTail
             addSubview(label)
+            addSubview(sessionName)
             setAccessibilityElement(true)
-            setAccessibilityRole(.popUpButton)
+            updateLabels()
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
         override var isFlipped: Bool { true }
         override var acceptsFirstResponder: Bool { Sidebar.allowsFirstResponder(self, in: window) }
-        override func accessibilityLabel() -> String? { filter.label }
-        override func accessibilityPerformPress() -> Bool { openMenu(); return true }
+        override func accessibilityLabel() -> String? { destination == nil ? filter.label : label.stringValue + (sessionName.isHidden ? "" : sessionName.stringValue) }
+        override func accessibilityPerformPress() -> Bool {
+            guard destination == nil else { return false }
+            openMenu()
+            return true
+        }
         override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
         override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }
         override func resignFirstResponder() -> Bool { needsDisplay = true; return super.resignFirstResponder() }
@@ -124,10 +170,34 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
                                  width: max(0, bounds.width - metrics.paneTitleX - metrics.markInset + 4), height: metrics.actionLine)
             let baseline = metrics.capitalBaseline(metrics.actionFont, center: (bounds.height + metrics.locationLine) / 2)
             label.frame.origin.y = baseline - label.firstBaselineOffsetFromTop
+            if destination != nil {
+                label.frame.size.width = ceil(label.fittingSize.width)
+                sessionName.font = label.font
+                sessionName.frame = NSRect(x: label.frame.maxX - 4, y: 0,
+                                           width: max(0, bounds.width - label.frame.maxX - 4), height: metrics.actionLine)
+                sessionName.frame.origin.y = baseline - sessionName.firstBaselineOffsetFromTop
+            }
         }
         override func draw(_ dirtyRect: NSRect) {
             theme.line.setFill()
             NSRect(x: 0, y: 0, width: bounds.width, height: metrics.locationLine).fill()
+            if let destination {
+                if destination.hovered { drawDropHighlight() }
+                label.textColor = theme.accent
+                sessionName.textColor = theme.secondary
+                theme.accent.setStroke()
+                let x = metrics.numberRight - 5.425
+                let y = label.frame.minY + label.firstBaselineOffsetFromTop - metrics.actionFont.capHeight / 2
+                let plus = NSBezierPath()
+                plus.lineWidth = 1.25
+                plus.lineCapStyle = .round
+                plus.move(to: NSPoint(x: x - 4, y: y))
+                plus.line(to: NSPoint(x: x + 4, y: y))
+                plus.move(to: NSPoint(x: x, y: y - 4))
+                plus.line(to: NSPoint(x: x, y: y + 4))
+                plus.stroke()
+                return
+            }
             let ink = hovered || menuOpen ? theme.ink : theme.secondary
             label.textColor = ink
             ink.setStroke()
@@ -146,6 +216,26 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
                 Chrome.strokeSelection(bounds, color: theme.accent)
             }
         }
+        private func drawDropHighlight() {
+            let inset: CGFloat = 1.5
+            let body = bounds.insetBy(dx: inset, dy: inset)
+            let radius = max(0, bottomRadius - inset)
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: body.minX, y: body.minY))
+            path.line(to: NSPoint(x: body.maxX, y: body.minY))
+            if radius > 0 {
+                path.appendArc(from: NSPoint(x: body.maxX, y: body.maxY), to: NSPoint(x: body.minX, y: body.maxY), radius: radius)
+                path.appendArc(from: NSPoint(x: body.minX, y: body.maxY), to: NSPoint(x: body.minX, y: body.minY), radius: radius)
+            } else {
+                path.line(to: NSPoint(x: body.maxX, y: body.maxY))
+                path.line(to: NSPoint(x: body.minX, y: body.maxY))
+            }
+            path.close()
+            Chrome.fillPaneDrop(theme.accent) { path.fill() }
+            theme.accent.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
         func makeMenu() -> NSMenu {
             let menu = NSMenu()
             menu.autoenablesItems = false
@@ -153,6 +243,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             return menu
         }
         private func openMenu() {
+            guard destination == nil else { return }
             let menu = makeMenu()
             menuOpen = true
             defer { menuOpen = false }
@@ -177,7 +268,8 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     var paneDrag: PaneDragMarks? {
         didSet {
             guard paneDrag != oldValue else { return }
-            if paneDrag?.pane != oldValue?.pane || paneDrag?.allowed != oldValue?.allowed { table.reloadData() }
+            if paneDrag?.allowed != oldValue?.allowed || paneDrag?.allowed != nil && paneDrag?.pane != oldValue?.pane { table.reloadData() }
+            updateNewWindowTarget()
             needsLayout = true
         }
     }
@@ -224,6 +316,10 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     let runtimeSection: RuntimeSection
     private var runtimeHeight: CGFloat { content.showsRuntimes ? runtimeSection.height : 0 }
     private let filterControl: FilterControl
+    var footerBottomRadius: CGFloat {
+        get { filterControl.bottomRadius }
+        set { filterControl.bottomRadius = newValue }
+    }
     var chooseFilter: (SidebarFilter) -> Void = { _ in }
     private var recenterAfterFilter = false
     var filter: SidebarFilter {
@@ -352,8 +448,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         table.setFrameSize(NSSize(width: scroll.contentSize.width, height: table.frame.height))
         positionInsertion()
         paneOutline.removeFromSuperview()
-        if let mark = paneDrag?.target, let target = content.selected {
-            let over = mark.window
+        if let mark = paneDrag?.target, let over = mark.window, let target = content.selected {
             if let rect = blockFrame(Source(target: target, window: over)) {
                 paneOutline.frame = rect
                 paneOutline.accent = theme.accent
@@ -364,11 +459,28 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         }
     }
 
-    func paneDropPlace(at point: NSPoint, source: PaneID, arrived: WindowID? = nil) -> PaneDropPlace {
+    private func acceptsPane(_ pane: PaneID, in scope: SessionMenuRow.Target) -> Bool {
+        content.selected == scope && content.availability(for: scope) == .ready
+            && content.projection(for: scope).placements[pane]?.session == scope.session
+    }
+
+    private func updateNewWindowTarget() {
+        filterControl.destination = if let marks = paneDrag, let offer = marks.newWindow, acceptsPane(marks.pane, in: offer.scope) {
+            .init(name: offer.sessionName, hovered: marks.target == .newWindow)
+        } else { nil }
+    }
+
+    func paneDropPlace(at point: NSPoint, source: PaneID, route: PaneDropRoute, newWindow: PaneDragOffer.NewWindow?) -> PaneDropPlace {
+        if let newWindow, let window = filterControl.window,
+           filterControl.bounds.contains(filterControl.convert(point, from: nil)), acceptsPane(source, in: newWindow.mark.scope) {
+            let footer = window.convertToScreen(filterControl.convert(filterControl.bounds, to: nil))
+            return .newWindow(newWindow.edit, footer: footer)
+        }
+        guard case .tiled(let arrived) = route,
+              scroll.contentView.bounds.contains(scroll.contentView.convert(point, from: nil)) else { return .refuses }
         let index = table.row(at: table.convert(point, from: nil))
-        guard let (target, row) = pane(index), target == content.selected,
-              content.projection(for: target).placements[source] != nil,
-              (row.root != shownWindow() || arrived == row.root), !zoomed(row.root), content.availability(for: target) == .ready else { return .refuses }
+        guard let (target, row) = pane(index), acceptsPane(source, in: target),
+              (row.root != shownWindow() || arrived == row.root), !zoomed(row.root) else { return .refuses }
         return .rows(row.root)
     }
 
@@ -419,6 +531,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         let availabilityChanged = Set(next.targets.filter { content.availability(for: $0) != next.availability(for: $0) })
         recenterAfterFilter = false
         content = next
+        updateNewWindowTarget()
         if !next.showsRuntimes {
             if window?.firstResponder === runtimeSection { focusFilter() }
             else { runtimeSection.selection = nil }
@@ -780,7 +893,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             let cell = tableView.makeView(withIdentifier: NewSessionCell.id, owner: nil) as? NewSessionCell ?? NewSessionCell(metrics)
             cell.metrics = metrics; cell.theme = theme; cell.gap = gap(before: index, in: items)
             cell.action = { [weak self] in self?.locationAction(.create(connection)) }
-            cell.alphaValue = paneDrag == nil ? 1 : theme.outageAlpha
+            cell.alphaValue = paneDrag?.allowed == nil ? 1 : theme.outageAlpha
             return cell
         case .location, .recent:
             let cell = tableView.makeView(withIdentifier: LocationCell.id, owner: nil) as? LocationCell ?? LocationCell(metrics)
@@ -795,12 +908,12 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             }
             cell.action = { [weak self] in self?.locationAction($0) }
             cell.contextMenu = { [weak self] in self?.locationMenu($0) }
-            cell.alphaValue = paneDrag == nil ? 1 : theme.outageAlpha
+            cell.alphaValue = paneDrag?.allowed == nil ? 1 : theme.outageAlpha
             return cell
         case .session(let header):
             let cell = tableView.makeView(withIdentifier: SessionHeaderCell.id, owner: nil) as? SessionHeaderCell ?? SessionHeaderCell(metrics)
             cell.metrics = metrics; cell.gap = gap(before: index, in: items); cell.theme = theme; cell.configure(header)
-            cell.refusesPaneDrag = paneDrag != nil && header.target != content.selected
+            cell.refusesPaneDrag = paneDrag?.allowed != nil && header.target != content.selected
             cell.fold = { [weak self] in self?.toggleSession($0) }
             cell.contextMenu = { [weak self] target in self?.sessionMenu(target) }
             cell.action = { [weak self] target, action in self?.sessionAction(target, action) }
@@ -811,9 +924,10 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             cell.theme = theme
             cell.appearanceState = content.availability(for: target) == .ready ? .ready : .outage
             cell.configure(row, now: now(target), closing: isClosing(target, row.id))
-            cell.refusesPaneDrag = paneDrag.map { marks in
+            cell.refusesPaneDrag = paneDrag.flatMap { marks in
+                guard let allowed = marks.allowed else { return nil }
                 let source: Bool = if case .pane(_, let pane) = row.id { pane == marks.pane } else { false }
-                return target != content.selected || !marks.allowed.contains(row.root) || source
+                return target != content.selected || !allowed.contains(row.root) || source
             } ?? false
             cell.press = { [weak self] in if let index = self?.items.firstIndex(where: { $0.id == .pane(target, row.id) }) { self?.activate(index, focus: .pane) } }
             cell.disclosure.invoke = { [weak self] in if case .branch(let expanded, _) = row.disclosure { self?.setExpanded(target, row.id, !expanded) } }

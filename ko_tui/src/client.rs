@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::clipboard;
 use ko_client::connect::{Backoff, PATIENCE};
-use ko_client::edit::{Edge, Edit};
+use ko_client::edit::{BreakWindow, Edge, Edit};
 use ko_client::launch;
 use ko_client::layout::{EditError, Edited};
 use ko_client::model::{Applied, Item, JoinError, Model, NavigationIds, Notice, Rejoin, cycle};
@@ -1412,7 +1412,22 @@ impl Client {
                 Edit::Swap { pane, other }
             }
             PaneEdit::Equalize => Edit::Equalize { pane },
-            PaneEdit::Break => Edit::BreakPane { pane },
+            PaneEdit::Break => {
+                let Some((session, source)) = self.model.layout.layout.locate(pane) else {
+                    return Ok(());
+                };
+                Edit::BreakPane {
+                    pane,
+                    session: session.id,
+                    source: match source {
+                        protocol::Spot::Tiled(window) => Some(BreakWindow {
+                            window: window.id,
+                            zoom: window.zoom,
+                        }),
+                        protocol::Spot::Float(_) => None,
+                    },
+                }
+            }
             PaneEdit::Float => {
                 if window.tree.contains(pane) {
                     Edit::Float {

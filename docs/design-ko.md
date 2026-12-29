@@ -877,8 +877,13 @@ edit of `ko_client`, so Kido.app and `ko layout edit` share it: a
 tiled pane leaves its window and becomes the tree of a new window
 after it, which takes the name of the window it leaves, and a float
 becomes a new window at the end of its session. A pane alone in its
-window is refused, because the result would be the same window. After a break the client selects
-the pane, so it shows the new window.
+window is refused, because the result would be the same window.
+`break_pane` names the expected session and source (a float or a
+specific window with its zoom state). The core checks them before it
+changes the layout, also on each `409` retry. A change of session,
+layer, tiled window or tiled zoom cancels the move. A float has no
+window, so a change of window zoom cannot prevent its move. After a
+break the client selects the pane, so it shows the new window.
 
 Resize mode (`C-a R`) is a state of the key machine: each key is one
 layout edit of the active pane, sent at once, so two fast keys are two

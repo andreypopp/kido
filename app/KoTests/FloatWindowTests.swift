@@ -1450,6 +1450,176 @@ import XCTest
         XCTAssertEqual(host.frame, moved)
     }
 
+    func testFloatMoveGripDropsIntoANewWindowWithoutMovingItsFrame() async throws {
+        let paneSpec = String(sleep.dropFirst(8).dropLast())
+        let (owner, client) = try await shownAsync(#""windows":[{"name":"a","tree":\#(split)},{"name":"b","tree":\#(sleep)}],"floats":[{"pane":\#(paneSpec),"x":12,"y":4,"cols":20,"rows":6}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let first = WindowID(number: 1), last = WindowID(number: 2), arrival = WindowID(number: 3)
+        let id = try XCTUnwrap(floats(client).first?.pane)
+        let pane = try XCTUnwrap(session.pane(id)), host = try XCTUnwrap(pane.window as? FloatWindow)
+        let layer = try XCTUnwrap(session.floatLayer(of: id))
+        let chrome = try XCTUnwrap(layer.visualChromes.first { $0.pane == id })
+        _ = try client.edit(.toggleZoom(.init(pane: PaneID(number: 1))))
+        await waitAsync("the tiled window is zoomed") { owner.testModel?.layout.layout.window(first)?.effectiveZoom != nil }
+        owner.sidebar.isCollapsed = false
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let list = owner.sidebar.list
+        let footer = try screen(list.visualFilterControl)
+        let end = NSPoint(x: footer.midX, y: footer.midY)
+        let button = try grip(chrome)
+        let buttonFrame = try screen(button)
+        let start = NSPoint(x: buttonFrame.midX, y: buttonFrame.midY)
+        let before = try client.model()
+        let pid = try XCTUnwrap(before.pane(id)?.pid)
+        var edits: [KoSchema.Edit] = []
+        let edit = session.edit, submit = session.editSelecting
+        session.edit = { edits.append($0); edit($0, $1) }
+        session.editSelecting = { edits.append($0); submit($0) }
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        NSApp.activate(ignoringOtherApps: true)
+        host.makeKeyAndOrderFront(nil)
+        await waitAsync("the float receives focus") { NSApp.isActive && host.isKeyWindow && owner.testModel?.selection.pane == id && owner.testNavigationIdle }
+        owner.window.orderFront(nil)
+        let home = host.frame
+        let approach = NSPoint(x: end.x, y: footer.maxY + 2)
+        host.sendEvent(try mouse(.leftMouseDown, start, in: host))
+        host.sendEvent(try mouse(.leftMouseDragged, approach, in: host))
+        XCTAssertTrue(host.frame.intersects(footer))
+        XCTAssertEqual(host.alphaValue, 1)
+        XCTAssertNotEqual(list.paneDrag?.target, .newWindow)
+        let approached = host.frame
+        host.sendEvent(try mouse(.leftMouseDragged, end, in: host, flags: .option))
+        XCTAssertEqual(list.paneDrag?.target, .newWindow)
+        XCTAssertEqual(host.frame, approached)
+        XCTAssertEqual(host.alphaValue, 0)
+        XCTAssertFalse(layer.visualSpringScheduled)
+        NSApp.sendEvent(try mouse(.leftMouseDragged, approach, in: owner.window))
+        XCTAssertEqual(host.alphaValue, 1)
+        host.sendEvent(try mouse(.leftMouseDragged, end, in: host))
+        XCTAssertEqual(host.alphaValue, 0)
+        try escape(in: host)
+        XCTAssertEqual(host.frame, home)
+        XCTAssertEqual(host.alphaValue, 1)
+        XCTAssertNil(list.paneDrag)
+        XCTAssertNil(session.reorder.gesture)
+        XCTAssertTrue(edits.isEmpty)
+        host.sendEvent(try mouse(.leftMouseUp, end, in: host))
+
+        host.sendEvent(try mouse(.leftMouseDown, start, in: host))
+        host.sendEvent(try mouse(.leftMouseUp, end, in: host, flags: .option))
+        XCTAssertEqual(edits, [.breakPane(.init(pane: id, session: SessionID(number: 1)))])
+        await waitAsync("the float arrives in the new tab with keyboard focus") {
+            owner.shownWindow == arrival && owner.testModel?.selection.pane == id && owner.testNavigationIdle
+                && owner.window.isKeyWindow && owner.window.firstResponder === pane.inputResponder
+        }
+        let after = try client.model()
+        let windows = try XCTUnwrap(after.layout.layout.openSessions.first?.windows)
+        XCTAssertEqual(windows.map(\.id), [first, last, arrival])
+        XCTAssertEqual(windows.last?.panes, [id])
+        XCTAssertEqual(after.pane(id)?.pid, pid)
+        XCTAssertEqual(after.pane(id)?.command, before.pane(id)?.command)
+        XCTAssertTrue(floats(client).isEmpty)
+        XCTAssertTrue(session.pane(id) === pane)
+        XCTAssertFalse(host.isVisible)
+        XCTAssertFalse(session.hostWindows.contains { $0 === host })
+        XCTAssertEqual(owner.testHistory.target(.back)?.window, first)
+        XCTAssertNil(session.reorder.gesture)
+        XCTAssertNil(list.paneDrag)
+    }
+
+    func testAnotherOwnerTakingKeyCancelsTheFloatFooterOffer() async throws {
+        let (owner, client) = try await shownAsync(twoFloats)
+        let (other, _) = try await shownAsync(#""windows":[{"name":"other","tree":\#(sleep)}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let id = try XCTUnwrap(floats(client).first?.pane)
+        let layer = try XCTUnwrap(session.floatLayer(of: id))
+        let host = try XCTUnwrap(session.pane(id)?.window as? FloatWindow)
+        let chrome = try XCTUnwrap(layer.visualChromes.first { $0.pane == id })
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        NSApp.activate(ignoringOtherApps: true)
+        owner.sidebar.isCollapsed = false
+        owner.window.orderFront(nil)
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        host.makeKeyAndOrderFront(nil)
+        await waitAsync("the dragged float is key") { NSApp.isActive && host.isKeyWindow && owner.testModel?.selection.pane == id }
+        let button = try screen(grip(chrome))
+        let footer = try screen(owner.sidebar.list.visualFilterControl)
+        let start = NSPoint(x: button.midX, y: button.midY), end = NSPoint(x: footer.midX, y: footer.midY)
+        let home = host.frame
+        let blocker = try XCTUnwrap(session.pane(PaneID(number: 3))?.window as? FloatWindow)
+        let blocked = blocker.convertToScreen(blocker.content.convert(blocker.content.chrome, to: nil))
+        let blockerHome = blocker.frame.origin
+        blocker.setFrameOrigin(NSPoint(x: blockerHome.x + end.x - blocked.midX, y: blockerHome.y + end.y - blocked.midY))
+        blocker.order(.above, relativeTo: owner.window.windowNumber)
+        host.sendEvent(try mouse(.leftMouseDown, start, in: host))
+        host.sendEvent(try mouse(.leftMouseDragged, end, in: host))
+        XCTAssertNotEqual(owner.sidebar.list.paneDrag?.target, .newWindow)
+        XCTAssertEqual(host.alphaValue, 1)
+        blocker.setFrameOrigin(blockerHome)
+        host.sendEvent(try mouse(.leftMouseDragged, end, in: host))
+        XCTAssertEqual(owner.sidebar.list.paneDrag?.target, .newWindow)
+        XCTAssertEqual(host.alphaValue, 0)
+        other.window.makeKeyAndOrderFront(nil)
+        host.sendEvent(try mouse(.leftMouseUp, end, in: host))
+        XCTAssertFalse(layer.visualPaneDragging)
+        XCTAssertEqual(host.alphaValue, 1)
+        XCTAssertTrue(other.window.isKeyWindow)
+        XCTAssertEqual(host.frame, home)
+        XCTAssertNil(owner.sidebar.list.paneDrag)
+        XCTAssertNil(session.reorder.gesture)
+        XCTAssertEqual(try client.model().layout.layout.openSessions.first?.windows.count, 1)
+        XCTAssertTrue(floats(client).contains { $0.pane == id })
+    }
+
+    func testPendingFooterDockRestoresTheFloatWhenItsHostTransfers() throws {
+        let (owner, client) = try shown(twoFloats)
+        let source = try XCTUnwrap(owner.testSession)
+        let id = PaneID(number: 2), window = WindowID(number: 1)
+        let pane = try XCTUnwrap(source.pane(id)), host = try XCTUnwrap(pane.window as? FloatWindow)
+        let layer = try XCTUnwrap(source.floatLayer(of: id))
+        let chrome = try XCTUnwrap(layer.visualChromes.first { $0.pane == id })
+        owner.sidebar.isCollapsed = false
+        owner.window.orderFront(nil)
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let gripFrame = try screen(grip(chrome))
+        let footer = try screen(owner.sidebar.list.visualFilterControl)
+        let start = NSPoint(x: gripFrame.midX, y: gripFrame.midY), end = NSPoint(x: footer.midX, y: footer.midY)
+        let entered = Latch()
+        let response = DispatchSemaphore(value: 0)
+        defer { response.signal() }
+        owner.testEditor { _ in
+            entered.set()
+            _ = response.wait(timeout: .now() + 5)
+            throw CocoaError(.userCancelled)
+        }
+        host.sendEvent(try mouse(.leftMouseDown, start, in: host))
+        host.sendEvent(try mouse(.leftMouseUp, end, in: host))
+        wait("the dock edit waits for its result") { entered.isSet && owner.testEditing }
+        guard case .awaitingDock = host.position else { return XCTFail("expected a pending dock") }
+        XCTAssertEqual(host.alphaValue, 0)
+
+        let destination = SessionView(runtime: source.runtime)
+        destination.client = client
+        destination.surface = source.surface
+        destination.frame = source.frame
+        try XCTUnwrap(source.superview).addSubview(destination)
+        defer { destination.close() }
+        destination.adoptFloats(from: source)
+        destination.update(try client.model().layout.layout.openSessions, shown: window, selected: nil, marks: [:])
+        destination.show(window)
+        XCTAssertTrue(destination.pane(id)?.window === host)
+        XCTAssertEqual(host.alphaValue, 1)
+        response.signal()
+        wait("the refused edit settles") { !owner.testEditing }
+        XCTAssertTrue(destination.pane(id)?.window === host)
+        XCTAssertEqual(host.alphaValue, 1)
+        XCTAssertTrue(floats(client).contains { $0.pane == id })
+    }
+
     func testAnotherFloatThatClosesLeavesTheGripWithItsDrag() throws {
         let (owner, client) = try shown(twoFloats)
         let session = try XCTUnwrap(owner.testSession)

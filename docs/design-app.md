@@ -1545,9 +1545,10 @@ chrome), the active pane of the shown window becomes first responder,
 unless the first responder is already a visible pane of that window or a
 control inside it, such as its find field, which then becomes the active
 pane on the server. A sheet over the window and docked sidebar keyboard
-focus keep the first responder; the floating sidebar leaves at resign
-key, so it never holds focus over an activation, and an open palette
-closes when the window becomes key. AppKit keeps a window's first
+focus keep the first responder. The floating sidebar closes when the
+window resigns key, except when the Move grip transfers key to a float
+of that owner. Then it stays open for the drop and closes when the
+gesture ends. An open palette closes when the window becomes key. AppKit keeps a window's first
 responder over resign and become key, so without this rule a stale
 responder (the window itself, a hidden pane) survives the activation and
 no pane takes typing. A window that becomes key while the session
@@ -1921,9 +1922,8 @@ keeps its position relative to the grip. Option over a target or over the
 source shows the ghost instead of the bar. The drop sends a `float` edit
 with the ghost's cell geometry (PaneLayout's inverse), and the float becomes
 the active pane. The last tiled pane shows no ghost. A drag by a float's
-grip moves the float, with no targets, so a float
-moved over the main window does not dock by accident. Only Option docks
-by drag: while Option is held (read on each move, on a change of the
+grip moves the float. Its only target without Option is New Window
+in the sidebar (below). While Option is held (read on each move, on a change of the
 modifiers and on the drop) and the pointer is over a tiled pane that a
 Kido main window of the float's connection shows, in a ko window of
 the float's session, the drag shows the bar of that pane's outer
@@ -2011,7 +2011,7 @@ chip is the dragged pane.
 its session by the sidebar. `Sidebar.paneDrop(at:source:)` names the
 place under the pointer as a `PaneDropPlace`: the pane area or
 outside the window (the plain drag), the rows of a window that can take
-the pane, or a place that refuses (the shown window's rows, the heads,
+the pane, New Window, or a place that refuses (the shown window's rows, the heads,
 the rows of another session, host or stopped session, "+ new
 session", empty space, the tabs band). From the first frame over the
 sidebar the drag's mark is a chip with the pane's name at the pointer,
@@ -2043,8 +2043,9 @@ its grip is hidden with its window, so from the sidebar on, the drag
 takes its events through a local event monitor of the source view,
 which consumes them, so no pane or row gets a click or a key during
 the drag. Every exit removes it. A release on a target sends `dock`
-or `dock_window` and arrives as the palette's move does (below). A
-release elsewhere, Escape and a second click cancel: the press
+or `dock_window` for an edge, or `break_pane` for New Window. It
+arrives as the palette's move does (below). A release elsewhere,
+Escape and a second click cancel: the press
 window is shown again and its pane gets the keyboard back, with no
 history entry. A layout that removes the source pane, or removes or
 zooms the shown destination, cancels too; inside a layout update the
@@ -2052,13 +2053,44 @@ press window is shown when the update ends, after the views adopted
 their panes. The last tiled pane of a window may move: its window
 goes with no alert, because no program ends.
 
+**New Window in the sidebar.** After 4pt of movement by the Move
+grip of a tiled pane or a float, the source owner's visible sidebar
+replaces the fixed filter control with “+ New Window”. It does not
+open a collapsed sidebar or move the list. In either grouped filter,
+“ · session name” identifies the source session, even when its rows
+are folded or out of view. Only the name can truncate. A sole tiled
+pane or a zoomed tiled source keeps the filter: the palette's New
+Window rule applies. A float belongs to the session and can move even
+if the shown window is zoomed. A resize or reorder keeps the filter.
+
+The target takes the closed hand, a 1pt accent outline and an 8%
+accent fill at once. The lower corners follow the floating card.
+It stops the spring-load timer and replaces all
+other destination marks, with or without Option. A tiled drag keeps
+its chip. Over the target, a float drag hides the float and shows
+the chip so that the float cannot cover the target. It does not
+spring-load rows. If the chip would extend below the screen, its
+body sits 4pt above the target instead. Away from the target the
+usual drag rules apply.
+The drop checks the source and target again. A different main window
+or float in front of the target blocks the drop. The dragged float
+and its chip do not. The drop sends one `break_pane` for the existing pane, not a
+request to start a program or open a macOS window. The drag and the
+palette name the source session and the unzoomed source window or
+float. The client core checks the source again on each layout retry.
+The new ko window follows the tiled source window, or comes last in
+the float's session.
+Every end of the drag restores the filter.
+
 **The arrival of a move to another window** (the drag and "Move Pane
 to Window…"). `WindowOwner.submitSelecting` sends the edit, then
 shows the destination and selects the moved pane. The source of the
 move is the window where the moved pane is tiled before the edit (a
 float's is the shown window); `Edit.movedPane` names the moved pane
 of `dock`, `dock_window`, `break_pane`, `float`, `unfloat` and
-`swap`.
+`swap`. When a key float moves to New Window, the owner gives the
+keyboard to the moved pane in its main window. The move must not take
+key back from a different owner.
 
 Not built: the title-bar tabs as spring-load targets; a tiled grip
 into the ko window that another Kido window shows; a float's Option
@@ -2071,10 +2103,9 @@ The commit drags (a tiled grip and a float's move or Option dock) send one edit
 on the drop, so a cancel restores the layout, the float's frame and the shown
 window of the press; a selection that the press made stays. The streamed
 drags are the one exception: a float's resize and a divider send their edits
-while they run, and a cancel keeps what the server applied. A float's move has
-no targets, so its release after 4pt commits at the release point wherever it
-is, the sidebar and the tabs band too; only Escape or a second click cancels
-it.
+while they run, and a cancel keeps what the server applied. Outside a
+drop target, release after a 4pt move commits the float's position,
+even over the sidebar or the tabs band.
 
 Every gesture is one typed `Edit` (`KoSchema.Edit`) through the window's
 `LayoutEditor` (`App/Ko/LayoutEditor.swift`). One edit is in flight, on
@@ -2086,7 +2117,8 @@ editor holds the gesture's optimistic state while an edit is in flight and
 until a layout event shows the revision of the last accepted edit; then
 it reports the gestures settled. A failure ends the hold and shows the
 core's message. A divider drag is a `resize_pair` edit, a float move or
-resize a `float` edit, a grip drop a `swap`, `dock` or `dock_window` edit.
+resize a `float` edit, a grip drop a `swap`, `dock`, `dock_window` or
+`break_pane` edit.
 The pane commands map to `split`, `resize_by`, `toggle_zoom`, `float`,
 `unfloat` and `equalize` edits. One menu item (⌥⌘F) floats or docks the
 focused pane. On a tiled pane its title is "Float Pane", and it sends
@@ -4208,8 +4240,8 @@ docked pane; the source owner selects the server's repaired focus of the
 window that it shows, a repair that records nothing. One relayout never
 records two entries.
 
-A move of a tiled pane to another ko window, by the sidebar drag or
-by "Move Pane to Window…", is one step of Back: before the moved
+A move to another ko window by the sidebar drag (including a float
+to New Window) or by "Move Pane to Window…" is one step of Back: before the moved
 pane's position, the arrival pushes the source window's position at
 its `focus` in the layout that the edit returned (the server's
 repaired focus). An entry follows its pane, so without it, when the

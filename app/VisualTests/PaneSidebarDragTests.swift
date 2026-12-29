@@ -13,6 +13,112 @@ import XCTest
     func testPaneDragRefusingRows() async throws { try await scene(.refuses) }
     func testPaneDragAfterTheDrop() async throws { try await scene(.dropped) }
 
+    func testNewWindowFooterWindowed() async throws { try await newWindowFooter(.windowed) }
+    func testNewWindowFooterGrouped() async throws { try await newWindowFooter(.grouped) }
+    func testNewWindowFooterFloatingFullScreen() async throws { try await newWindowFooter(.floating) }
+    func testNewWindowFooterWithASoleTiledPane() async throws { try await newWindowFooter(.sole) }
+
+    private enum FooterScene { case windowed, grouped, floating, sole }
+
+    private func applyTheme(dark: Bool, to window: NSWindow) async {
+        guard dark else { window.appearance = NSAppearance(named: .aqua); return }
+        let changed = expectation(description: "the dark theme is applied")
+        let previous = runtime.onConfigChange
+        runtime.onConfigChange = { previous(); changed.fulfill() }
+        defer { runtime.onConfigChange = previous }
+        window.appearance = NSAppearance(named: .darkAqua)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await fulfillment(of: [changed], timeout: 20)
+    }
+
+    private func newWindowFooter(_ scene: FooterScene, file: StaticString = #filePath, testName: String = #function) async throws {
+        NSApp.appearance = NSAppearance(named: .aqua)
+        try loadRuntime()
+        let pane = koPane("printf '\\033]2;make test\\007'; exec /bin/sleep 60")
+        let tree = scene == .sole || scene == .floating ? pane : #"{"split":"h","children":[\#(pane),\#(pane)]}"#
+        let floats = scene == .floating ? #","floats":[{"pane":\#(pane.dropFirst(8).dropLast()),"x":12,"y":4,"cols":24,"rows":8}]"# : ""
+        let name = scene == .grouped ? "a-long-session-name-for-the-window-move" : "work"
+        _ = try await KoServer.launch(dir: directory.path)
+        try await koPut(directory.path, #"[{"name":"\#(name)","windows":[{"name":"Shell","tree":\#(tree)},{"name":"Docs","tree":\#(pane)}]\#(floats)}]"#)
+        let app = AppDelegate(runtime: runtime)
+        app.testConfigureConnection = { $0.testServerDir = self.directory.path; $0.testEndpoint = .unix(self.directory.path + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        owner.window.orderFront(nil)
+        let first = WindowID(number: 1), id = PaneID(number: scene == .sole ? 1 : scene == .floating ? 3 : 2)
+        try await wait("the source window is ready") { owner.testSession?.windows[first]?.visualGeometryReady == true }
+        owner.sidebar.list.chooseFilter(scene == .grouped ? .all : .session)
+        owner.window.setContentSize(NSSize(width: 1100, height: 740))
+        owner.sidebar.isCollapsed = false
+        let session = try XCTUnwrap(owner.testSession)
+        if scene == .floating {
+            try await wait("the fixture float has its saved geometry") {
+                let float = owner.testModel?.layout.layout.openSessions.first?.floats.first
+                return session.pane(id)?.window is FloatWindow && session.floatLayer(of: id)?.visualGeometryReady == true
+                    && float?.pane == id && float?.x == 12 && float?.y == 4 && float?.cols == 24 && float?.rows == 8
+            }
+            owner.window.makeKeyAndOrderFront(nil)
+            let entered = expectation(description: "fullscreen entered")
+            let observer = NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: owner.window, queue: .main) { _ in entered.fulfill() }
+            owner.window.toggleFullScreen(nil)
+            await fulfillment(of: [entered], timeout: 10)
+            NotificationCenter.default.removeObserver(observer)
+            owner.sidebar.isCollapsed = true
+        }
+        let driver = try XCTUnwrap(scene == .floating ? session.floatLayer(of: id) : session.windows[first])
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        let list = owner.sidebar.list
+        for dark in [false, true] {
+            await applyTheme(dark: dark, to: owner.window)
+            if scene == .floating {
+                owner.sidebar.dismissFloating()
+                owner.window.makeKeyAndOrderFront(nil)
+                owner.sidebar.focusSidebar(nil)
+                XCTAssertTrue(owner.sidebar.isFloating)
+            }
+            root.layoutSubtreeIfNeeded()
+            list.layoutSubtreeIfNeeded()
+            let chrome = try XCTUnwrap(driver.visualChromes.first { $0.pane == id })
+            let source = try XCTUnwrap(chrome.window)
+            let start = chrome.convert(NSPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.midY), to: nil)
+            let footer = list.visualFilterControl
+            let footerFrame = owner.window.convertToScreen(footer.convert(footer.bounds, to: nil))
+            let end = NSPoint(x: footerFrame.midX, y: footerFrame.midY)
+            func event(_ type: NSEvent.EventType, _ screen: NSPoint) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: source.convertPoint(fromScreen: screen), modifierFlags: [], timestamp: 0,
+                    windowNumber: source.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            }
+            let point = source.convertPoint(toScreen: start)
+            try driver.beginDrag(id, event(.leftMouseDown, point))
+            try driver.continueDrag(event(.leftMouseDragged, NSPoint(x: point.x + 12, y: point.y)))
+            if scene != .sole { XCTAssertNotNil(list.paneDrag?.newWindow) }
+            for view in session.views where !view.isHidden || view === driver {
+                for pane in view.displayedPanes where !pane.isHidden { await presentedFrame(pane) }
+            }
+            for hover in [false, true] {
+                if hover {
+                    if scene == .floating {
+                        try driver.continueDrag(event(.leftMouseDragged, NSPoint(x: end.x, y: footerFrame.maxY + 2)))
+                    }
+                    try driver.continueDrag(event(.leftMouseDragged, end))
+                    if scene == .floating {
+                        XCTAssertEqual(source.alphaValue, 0)
+                        let body = try XCTUnwrap(driver.visualChipBody)
+                        XCTAssertEqual(body.minY, footerFrame.maxY + 4, accuracy: 0.5)
+                    }
+                }
+                XCTAssertEqual(list.paneDrag?.target, hover && scene != .sole ? .newWindow : nil)
+                list.layoutSubtreeIfNeeded()
+                let chip = [driver.visualChipWindow].compactMap { $0 }
+                let image = if scene == .floating { try fullscreenHostImage(owner, root: root, overlays: chip) }
+                    else { familyImage(of: root, hosts: chip, extend: true) }
+                checkSnapshot { verifySnapshot(of: image, as: .pixels, named: "\(dark ? "dark" : "light")-\(hover ? "hover" : "rest")", record: $0, file: file, testName: testName) }
+            }
+            driver.cancelDrag()
+            XCTAssertEqual(list.visualFilterControl.accessibilityLabel(), list.filter.label)
+        }
+    }
+
     private func scene(_ state: State, file: StaticString = #filePath, testName: String = #function) async throws {
         NSApp.appearance = NSAppearance(named: .aqua)
         try loadRuntime()
@@ -24,6 +130,7 @@ import XCTest
         app.testConfigureConnection = { $0.testServerDir = self.directory.path; $0.testEndpoint = .unix(self.directory.path + "/socket") }
         let owner = try XCTUnwrap(app.open(.local))
         defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        owner.window.orderFront(nil)
         owner.sidebar.list.chooseFilter(.all)
         try await wait("the drag fixture is ready") { owner.testSession?.windows[WindowID(number: 1)]?.visualGeometryReady == true }
         owner.window.setContentSize(NSSize(width: 1100, height: 740))
@@ -74,15 +181,7 @@ import XCTest
             }
         }
         for dark in [false, true] {
-            if dark {
-                let changed = expectation(description: "the dark theme is applied")
-                let previous = runtime.onConfigChange
-                runtime.onConfigChange = { previous(); changed.fulfill() }
-                owner.window.appearance = NSAppearance(named: .darkAqua)
-                NSApp.appearance = NSAppearance(named: .darkAqua)
-                await fulfillment(of: [changed], timeout: 20)
-                runtime.onConfigChange = previous
-            } else { owner.window.appearance = NSAppearance(named: .aqua) }
+            await applyTheme(dark: dark, to: owner.window)
             root.layoutSubtreeIfNeeded()
             list.layoutSubtreeIfNeeded()
             if state == .rows || state == .refuses { try driver.continueDrag(event(.leftMouseDragged, row)) }
