@@ -85,9 +85,9 @@ function stubLine(id: string, e: ServerExport, names: { call: string; stream: st
   return `export const ${e.name} = ${names[e.kind.type]}(${args});`;
 }
 
-export function appPlugin({ root, build, typescript, tsconfig, found, ast: astApi, api: owner, runtime, track, text, external = [] }: {
+export function appPlugin({ root, build, typescript, tsconfig, found, ast: astApi, api: owner, runtime, track, text, pageOnly, external = [] }: {
   root: string; build?: string; typescript: typeof Sync; tsconfig: string; found?: (module: ServerModule) => void;
-  ast?: typeof Ast; api?: Sync.API; runtime?: AppOptions["runtime"]; track?: Set<string>; text?: Set<string>; external?: string[];
+  pageOnly?: boolean; ast?: typeof Ast; api?: Sync.API; runtime?: AppOptions["runtime"]; track?: Set<string>; text?: Set<string>; external?: string[];
 }): Plugin {
   return {
     name: "kido-app",
@@ -181,6 +181,7 @@ export function appPlugin({ root, build, typescript, tsconfig, found, ast: astAp
         const directive = file.statements.findIndex((statement) => ast.isExpressionStatement(statement)
           && ast.isStringLiteral(statement.expression) && statement.expression.text === "use server");
         if (directive < 0) return;
+        if (pageOnly) throw new Error(`Page-only runs cannot import server modules: ${path}`);
         if (directive !== 0) throw new Error(`${path}: "use server" must be the first statement`);
         for (const statement of file.statements) {
           if (ast.isExportDeclaration(statement)) {
@@ -258,8 +259,10 @@ function appConfig(root: string, api: Sync.API, track?: Set<string>) {
 export const buildSources = [import.meta.filename, join(runtime, "control-d.ts"), join(runtime, "slot.ts"), join(runtime, "package.json"), join(runtime, "package-lock.json"),
   fileURLToPath(new URL("../document.ts", import.meta.url))];
 
-export type AppInput = BuildFlags & { root: string; entry: string; html?: string };
-export type AppOptions = AppInput & ({ runtime: "bundled" } | { runtime: "external"; dir: string } | { runtime: "source"; dir: string; inputs: Set<string> });
+export type AppInput = Extract<BuildFlags, { pageOnly?: false }> & { root: string; entry: string; html?: string };
+export type PageOnlyInput = Extract<BuildFlags, { pageOnly: true }> & { root: string; entry: string; html?: never };
+type SourceOptions = { runtime: "source"; dir: string; inputs: Set<string> };
+export type AppOptions = (AppInput & ({ runtime: "bundled" } | { runtime: "external"; dir: string } | SourceOptions)) | (PageOnlyInput & SourceOptions);
 type AppGraph = { modules: ServerModule[]; browserInputs: string[]; serverInputs: { path: string; kind: "app" | "runtime" }[]; config: ReturnType<typeof appConfig>; text: string[] };
 type AppBuild = AppGraph & { script: string; style: string; code: string; serverMap: string; dir: string };
 
@@ -270,10 +273,13 @@ async function updateFile(path: string, text: string) {
 }
 
 export async function buildApp(o: AppOptions): Promise<AppBuild> {
+  if (o.pageOnly && (o.runtime !== "source" || o.plugins || o.shared || o.external)) {
+    throw new Error("Page-only builds require a source run without plugins, shared mode, or externals");
+  }
   const [{ build: bundle }, typescript, ast] = await Promise.all([import("esbuild"), import("typescript/unstable/sync"), import("typescript/unstable/ast")]);
   const { root } = o;
   const plugins: Plugin[] = [];
-  for (const path of o.plugins) plugins.push((await import(pathToFileURL(path).href)).default);
+  for (const path of o.plugins ?? []) plugins.push((await import(pathToFileURL(path).href)).default);
   const entry = resolve(root, o.entry);
   const source = o.runtime === "source" ? o : undefined;
   const dir = o.runtime === "bundled" ? checkDir(o) : o.dir;
@@ -297,7 +303,7 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
     const text = new Set<string>();
     const browser = await bundle({ ...common, entryPoints: [entry], platform: "browser", target: "safari26", outdir: output,
       define: { "process.env.NODE_ENV": '"production"' },
-      plugins: [...plugins, appPlugin({ root, typescript, tsconfig, ast, api, found: module => modules.push(module), track: tracked, text })] });
+      plugins: [...plugins, appPlugin({ root, typescript, tsconfig, ast, api, pageOnly: o.pageOnly, found: module => modules.push(module), track: tracked, text })] });
     modules.sort((a, b) => a.path.localeCompare(b.path));
     const imports = o.runtime === "external" ? [] : [`import { register } from ${quote(server)};`, `import { start } from ${quote(lifecycle)};`];
     const registry = modules.map(({ id, path, exports }, i) => {

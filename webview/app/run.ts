@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
-import type { AppInput } from "./build.ts";
+import type { AppInput, PageOnlyInput } from "./build.ts";
 import { buildFlags, missing, publishTree, readCurrent, replaceCurrent, slot, sweep, touchTree, treePath, treesPath, type Stamp } from "./slot.ts";
 
 const cli = join(import.meta.dirname, "cli.ts");
@@ -34,10 +34,11 @@ async function hit(dir: string) {
 
 export type RunInput = AppInput & { candidateHtml: string };
 
-export async function run(o: RunInput, args: string[], watch?: {
+export async function run(o: RunInput | PageOnlyInput, args: string[], watch?: {
   prepared?: string; report(error: unknown): string;
 }) {
   if (watch) {
+    if (o.pageOnly) throw new Error("Page-only runs cannot use watch");
     const { watchRun } = await import("./dev.ts");
     return watchRun(o, args, watch.prepared, watch.report);
   }
@@ -50,8 +51,8 @@ export async function run(o: RunInput, args: string[], watch?: {
     const temporary = await mkdtemp(join(dir, ".build-")), stage = join(temporary, "app");
     try {
       const started = BigInt(Date.now()) * 1_000_000n + 999_999n;
-      const inputs = new Set([o.entry, cli, import.meta.filename, ...buildSources, ...o.plugins]);
-      const optional = new Set([o.candidateHtml, schemaPath(o.root), join(o.root, "tsconfig.json"), join(import.meta.dirname, "node_modules/.package-lock.json")]);
+      const inputs = new Set([o.entry, cli, import.meta.filename, ...buildSources, ...(o.plugins ?? [])]);
+      const optional = new Set([...(o.pageOnly ? [] : [o.candidateHtml]), schemaPath(o.root), join(o.root, "tsconfig.json"), join(import.meta.dirname, "node_modules/.package-lock.json")]);
       const tracked = new Set<string>();
       const source = { ...o, runtime: "source", dir: temporary, inputs: tracked } as const;
       const result = await buildApp(source);

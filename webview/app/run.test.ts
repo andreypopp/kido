@@ -10,6 +10,107 @@ import { browserChild, buildId, scratch } from "./app-fixture.ts";
 
 const cli = join(import.meta.dirname, "cli.ts");
 
+function pageOnlyFixture(cwd: string) {
+  const cache = join(cwd, "cache");
+  const env: NodeJS.ProcessEnv = { ...process.env, XDG_CACHE_HOME: cache };
+  delete env.KO_PANE;
+  delete env.KO_PANE_TOKEN;
+  const invoke = (...args: string[]) => promisify(execFile)(process.execPath, [cli, ...args], { cwd, env, timeout: 8000 });
+  return { cache, invoke };
+}
+
+test("page-only run rejects server modules even with a warm unrestricted slot", { timeout: 20000 }, async t => {
+  const cwd = await scratch(t);
+  const page = join(cwd, "page.ts"), server = join(cwd, "rpc.ts"), marker = join(cwd, "node-ran");
+  const effect = `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "executed");`;
+  await Promise.all([
+    writeFile(join(cwd, "package.json"), "{}"), writeFile(page, 'import "./rpc.ts";'),
+    writeFile(server, `"use server"; ${effect} export async function read() { return 1; }`),
+    writeFile(join(cwd, "bridge.ts"), 'void import("./rpc.ts");'),
+  ]);
+  const { invoke } = pageOnlyFixture(cwd);
+  const run = (...flags: string[]) => invoke("run", page, ...flags, "--help");
+  await run();
+  assert.equal(await readFile(marker, "utf8"), "executed");
+  await rm(marker);
+  const reject = async () => {
+    await assert.rejects(run("--ko-page-only"), { code: 1, stderr: /Page-only runs cannot import server modules: .*rpc\.ts/ });
+    await assert.rejects(stat(marker), { code: "ENOENT" });
+  };
+  await reject();
+  await writeFile(page, 'import "./bridge.ts";');
+  await reject();
+  await writeFile(server, `"use server"; ${effect}`);
+  await reject();
+});
+
+test("page-only run ignores companion HTML and isolates its cache slot", { timeout: 20000 }, async t => {
+  const cwd = await scratch(t);
+  const { cache, invoke } = pageOnlyFixture(cwd);
+  const slots = join(cache, "koapp");
+  const page = join(cwd, "page.ts"), html = join(cwd, "page.html");
+  await Promise.all([
+    writeFile(join(cwd, "package.json"), "{}"),
+    writeFile(page, 'import { title } from "./title.ts"; import "./page.css"; document.title = title;'),
+    writeFile(join(cwd, "title.ts"), 'export const title = "page-only browser import";'),
+    writeFile(join(cwd, "page.css"), "body { color: red; }"),
+    symlink(cwd, html),
+  ]);
+  const socket = join(cwd, "host.sock");
+  const run = (...flags: string[]) => invoke("run", page, "--help", ...flags);
+  await using child = browserChild(process.execPath, [cli, "run", "page.ts", "--ko-page-only", "--ko-browser"], { cwd, env: { XDG_CACHE_HOME: cache } });
+  const url = await child.address();
+  const reply = await fetch(url, { signal: AbortSignal.timeout(2000) });
+  assert.equal(reply.status, 200);
+  const served = await reply.text();
+  const [key] = await readdir(slots);
+  const dir = join(slots, key), stamp = join(dir, "current");
+  const { tree, inputs, flags } = JSON.parse(await readFile(stamp, "utf8"));
+  assert.deepEqual(flags, ["--ko-page-only"]);
+  assert.equal(Object.hasOwn(inputs, html), false);
+  const document = await readFile(join(dir, "trees", tree, "index.html"), "utf8");
+  assert.equal(served, document);
+  assert.match(document, /<div id="root"><\/div>/);
+  assert.match(document, /page-only browser import/);
+  assert.match(document, /color: red/);
+  const before = (await stat(stamp)).ino;
+  await rm(html);
+  await writeFile(html, "Invalid companion HTML without insertion markers");
+  await run("--ko-page-only", "--", `--ko-host=${socket}`);
+  assert.equal((await stat(stamp)).ino, before);
+  await assert.rejects(stat(socket), { code: "ENOENT" });
+  await writeFile(html, '<title>Ordinary companion HTML</title><!-- style --><!-- script -->');
+  await run("--", "--ko-page-only");
+  const keys = await readdir(slots);
+  assert.equal(keys.length, 2);
+  const ordinary = join(slots, keys.find(value => value !== key)!);
+  const current = JSON.parse(await readFile(join(ordinary, "current"), "utf8"));
+  assert.deepEqual(current.flags, []);
+  assert.ok(current.inputs[html]);
+  assert.match(await readFile(join(ordinary, "trees", current.tree, "index.html"), "utf8"), /Ordinary companion HTML/);
+});
+
+test("page-only run rejects incompatible options before loading plugins", { timeout: 15000 }, async t => {
+  const cwd = await scratch(t);
+  const page = join(cwd, "page.ts"), plugin = join(cwd, "plugin.mjs"), marker = join(cwd, "plugin-ran");
+  const { cache, invoke } = pageOnlyFixture(cwd), socket = join(cwd, "host.sock");
+  await Promise.all([
+    writeFile(page, "document.title = 'fixture';"),
+    writeFile(plugin, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "executed");`),
+  ]);
+  for (const flags of [["--ko-watch"], ["--ko-watch-restart=/tmp/prepared"], [`--ko-plugin=${plugin}`],
+    ["--ko-shared"], ["--ko-shared=FOO", `--ko-host-file=${page}`], [`--ko-host-file=${page}`], ["--ko-external", "fixture"], [`--ko-host=${socket}`], ["--ko-page-only"]]) {
+    await assert.rejects(invoke("run", page, ...flags, "--ko-page-only"), { code: 124 });
+  }
+  await assert.rejects(invoke("run", page, "--ko-page-only="), { code: 124 });
+  for (const command of ["build", "check", "schema"]) {
+    await assert.rejects(invoke(command, page, "--ko-page-only"), { code: 124 });
+  }
+  await assert.rejects(stat(marker), { code: "ENOENT" });
+  await assert.rejects(stat(socket), { code: "ENOENT" });
+  await assert.rejects(stat(cache), { code: "ENOENT" });
+});
+
 test("run publishes and reuses a source install", { timeout: 20000 }, async t => {
   const cwd = await scratch(t);
   const tooling = join(cwd, "tooling/app");

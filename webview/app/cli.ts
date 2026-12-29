@@ -3,6 +3,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { reservedName, UsageError } from "./args.ts";
 import type { AppInput } from "./build.ts";
 import { formatCheck } from "./dev-diagnostics.ts";
+import { pageOnlyFlag } from "./slot.ts";
 
 const flags = "[--ko-external PKG]… [--ko-shared[=VAR,…]] [--ko-host-file=PATH]… [--ko-plugin=PATH]…";
 const usage = `Usage: koapp build PAGE --out DIR [--name N] [--ko-command=NAME,…] [--ko-own-flag=NAME] ${flags}\n       koapp check PAGE ${flags}\n       koapp schema PAGE ${flags}\n       koapp run PAGE [--ko-watch] ${flags} [args…]`;
@@ -23,11 +24,16 @@ function parseArgs([command, page, ...options]: string[]) {
   const values = new Map<string, string>();
   const hostFiles: string[] = [], plugins: string[] = [];
   let vars: string[] | undefined, commands: string[] | undefined, ownFlag: string | undefined;
-  let watch = false, prepared: string | undefined;
+  let watch = false, pageOnly = false, prepared: string | undefined;
   for (let i = 0; i < options.length; i++) {
     const option = options[i];
     if (command === "run" && option === "--") { args.push(...options.slice(i)); break; }
     const [flag, inline] = option.split(/=(.*)/s, 2);
+    if (flag === pageOnlyFlag) {
+      if (command !== "run" || pageOnly || inline !== undefined) throw new UsageError(usage);
+      pageOnly = true;
+      continue;
+    }
     if (command === "run" && flag === "--ko-watch") {
       if (watch || inline !== undefined) throw new UsageError(usage);
       watch = true;
@@ -66,6 +72,12 @@ function parseArgs([command, page, ...options]: string[]) {
     } else throw new UsageError(usage);
   }
   const name = basename(given, extname(given));
+  if (pageOnly) {
+    const end = args.indexOf("--");
+    const host = args.some((arg, i) => (end < 0 || i < end) && arg.startsWith("--ko-host="));
+    if (watch || prepared || plugins.length || vars || hostFiles.length || external.length || host) throw new UsageError(usage);
+    return { command: "run", app: { root, entry, pageOnly }, args, watch: false } as const;
+  }
   const html = join(pageDir, `${basename(entry, extname(entry))}.html`);
   if (!vars && (hostFiles.length || ownFlag)) throw new UsageError(usage);
   const app = { root, entry, html: existsSync(html) ? html : undefined, external, plugins, shared: vars && { vars, hostFiles } } satisfies AppInput;

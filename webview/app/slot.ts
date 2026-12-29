@@ -4,7 +4,10 @@ import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, ut
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
-export type BuildFlags = { external: string[]; plugins: string[]; shared?: { vars: string[]; hostFiles: string[] } };
+export const pageOnlyFlag = "--ko-page-only";
+export type BuildFlags =
+  | { pageOnly?: false; external: string[]; plugins: string[]; shared?: { vars: string[]; hostFiles: string[] } }
+  | { pageOnly: true; external?: never; plugins?: never; shared?: never };
 export type Stamp = { tree: string; cli: string; page: string; flags: string[];
   inputs: Record<string, { size: string; mtime: string; hash: string } | null> };
 
@@ -37,6 +40,7 @@ export function missing(error: NodeJS.ErrnoException) {
 }
 
 export function buildFlags(o: BuildFlags) {
+  if (o.pageOnly) return [pageOnlyFlag];
   return [...o.external.map(value => `--ko-external=${value}`), ...o.plugins.map(path => `--ko-plugin=${path}`), ...(o.shared ? [
     `--ko-shared${o.shared.vars.length ? `=${o.shared.vars.join(",")}` : ""}`,
     ...o.shared.hostFiles.map(path => `--ko-host-file=${path}`),

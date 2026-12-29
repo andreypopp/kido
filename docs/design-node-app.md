@@ -590,6 +590,19 @@ nothing. `paths` is the one way to map a package, because esbuild
 and TypeScript read it alike: a package with separate types maps to
 its types first and its code second, since TypeScript takes the
 first target and esbuild passes over a target with no code.
+
+For a single-file app, the dashboard launcher selects the internal
+`--ko-page-only` mode of `koapp run`. A path or file name never
+selects this mode. Browser imports and styles work as usual. The
+build uses the default document. It does not look for a companion
+HTML file or track one in the cache. If the browser graph reaches a
+koapp server module, even through another import or with no exports,
+the build stops before it generates RPC stubs for that module. Only the built-in
+runtime serves the page. This mode does not accept watch, plugin,
+shared host or external package options. The mode is part of the
+cache key and the restart command, so a start cannot reuse a build
+from the other mode.
+
 The build options are the `--ko-` flags of `build`, `check` and
 `run`; `run` removes them before the app's arguments, which reach
 the app unchanged. An app reads a file of its own through a text or
