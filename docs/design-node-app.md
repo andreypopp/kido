@@ -668,6 +668,48 @@ from `main()` gets cleanup, not a second start. The deadlines limit
 asynchronous work only. The supervisor must stop a service process
 that blocks its JavaScript thread.
 
+## Service host process
+
+`webview/app/dashboard-services/process.ts` is the private Node entry
+for service modules. Run it in a separate process group with the
+approved root as its working directory. Connect the standard streams
+to the null device. Do not pass the dashboard's pane identity, Node
+options or project options in the environment. The process does not
+use the terminal or start a webview.
+
+Descriptor 3 is a private duplex Unix stream. Each message is one
+UTF-8 JSON object and a final LF, at most 65,536 bytes including the LF.
+The supervisor sends only `init`. It supplies the existing directory
+grant and the binding for the hosted tools client. The process checks
+the grant and the working directory before it looks for modules. The
+supervisor must keep the stream open. There is no acknowledgement
+from the supervisor and no renewal of the grant.
+
+`started` tells the supervisor that the host can start its first scan.
+It does not mean that any service is ready. `report` replaces the set
+of load failures after the first scan and after each change. An empty
+set clears previous failures. If the set is too large for one message,
+the host keeps whole entries and reports that it omitted others.
+A report must not include the grant or the text of an exception from
+a service. Only the broker can report live connections and readiness.
+
+The host schedules each scan after the last one finishes. It sends
+`alive` once a second independently of the scans. A blocked write
+must not cause an unlimited queue of reports or heartbeats. Keep only
+the latest pending report and one pending heartbeat. Give each a turn
+when the stream can accept writes again. A blocked JavaScript thread
+cannot send a heartbeat or enforce a deadline. The supervisor must stop and reap a
+host that stops responding.
+
+End of input after startup asks the host to stop. Stop new scans and
+reports before closing the services. Start cleanup for the remaining
+services even if a scan is waiting for another service to stop. Give
+asynchronous cleanup at most four seconds. The process must exit even
+if a service left a timer or a listener open. Failed cleanup at shutdown,
+invalid control input, loss of approval or a stalled control stream is a
+failure. The process cannot ask for approval or
+restart itself.
+
 ## Dashboard app discovery
 
 After approval, `listApps` in `webview/app/dashboard-apps.ts` checks

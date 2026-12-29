@@ -68,7 +68,7 @@ const message = text(1, 1024);
 const kind = literal("invalid", "refused", "credential", "conflict", "busy", "unavailable", "internal");
 const service = record({ id: uuid, name });
 const credential = record({ service, secret: capability });
-export { uuid as isUuid, name as isServiceName, capability as isSecret, service as isService, credential as isCredential };
+export { instance as isInstance, session as isSession, uuid as isUuid, name as isServiceName, capability as isSecret, service as isService, credential as isCredential };
 const connectedAt: Check<string> = (value): value is string => {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
   const date = new Date(value);
