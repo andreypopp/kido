@@ -535,6 +535,50 @@ No answer permits a link in place of `.koapp`, the database file
 a later open. The storage owner must check these paths again when it
 opens the database and protect them until it closes it.
 
+## Local service credentials
+
+`webview/app/tools/credentials.ts` selects a credential only after the
+client has verified the broker's welcome. Use the database UUID from
+that welcome and the exact service name. The client must enroll and
+authenticate on the same connection. A new endpoint or session for the
+same database must not give the service a new identity.
+
+The caller supplies the user's state directory. Keep credentials under
+`koapp/credentials` there, not in project configuration. A digest of
+the database UUID and the name selects the record. Check both values
+inside the record too. Neither the connection details nor the session's
+access grant belongs in the record.
+
+Before the first enrollment request, publish a private pending record
+with a random secret. Concurrent callers must use the same published
+secret. A lost reply can mean that the broker already accepted it.
+After a failure, leave the pending record for the next explicit call.
+There is no automatic retry. Save only an identity for the requested
+name. Once saved, use the credential without enrollment. Damaged state
+or an authentication failure is an error, not permission to replace a
+service.
+
+Publish each record by renaming a private directory that already holds
+the complete, flushed file. The destination of a successful publication
+is never empty, so a second rename cannot replace it. The pending
+record stays in place. A separate completion directory identifies a
+saved credential. A late reply must agree with the saved identity. No
+filesystem lock spans the call to the broker.
+
+Before it sends the pending secret, each caller must sync the directory
+chain from the entry to the root and check it again. A caller can see
+a directory that another caller has created but has not yet synced.
+If the filesystem cannot sync a directory, do not send the secret.
+
+Refuse links in the directory path and check ownership and permissions.
+The store and each entry are private to the user. Open only a small,
+single-link regular file, without following a final link. Check the
+path and the open file for replacement. Do not put file contents or
+system errors from the store in a diagnostic. The caller must select a
+state location where access control lists do not grant other users
+access to the store. The Node checks cover Unix ownership and mode
+bits, not access control lists.
+
 ## Dashboard service modules
 
 `webview/app/dashboard-services/host.ts` runs in a service process,
