@@ -535,6 +535,56 @@ No answer permits a link in place of `.koapp`, the database file
 a later open. The storage owner must check these paths again when it
 opens the database and protect them until it closes it.
 
+## Dashboard service modules
+
+`webview/app/dashboard-services/host.ts` runs in a service process,
+not in the page or the dashboard launcher. Its caller supplies the
+approved directories and the tools module. The process must not have
+the pane token or the dashboard owner's credentials.
+
+Each scan looks at the files directly in `.koapp/services`. A project
+without this directory has no services. Put helpers in subdirectories.
+Hidden files and TypeScript declarations are not entries. Two links to
+the same file start only one service.
+
+`webview/app/dashboard-services/compiler.ts` uses koapp's esbuild to
+make one CommonJS bundle per entry. Each start gets a new Node VM
+context. This separates globals and module state, not privileges. The
+services share the process, thread and Node built-ins. The host supplies
+`ko:app/tools` for that start only. It must release the connections of
+that start even if the service fails before it can return them. The SDK
+must register cleanup with the scope before it starts an asynchronous
+connection. Cleanup must cover a pending connection as well as an open
+one. The SDK must not start work after the scope aborts.
+
+A service exports `main()` and takes no arguments. It can return an
+object with `close()` for its own cleanup. It must not wait for shutdown.
+The end of the scan means that startup has finished or failed. It does
+not mean that a service has a connection or accepts calls. Only the
+broker can report that. The host reports load failures by path. A
+failure in one module does not prevent other modules from starting.
+
+The compiler reads each source through its approved canonical path.
+This includes package sources and `file:` imports. Esbuild can consult
+package metadata to resolve names. It does not use the project's
+TypeScript configuration. Only built-ins and the injected tools module
+can remain as runtime imports. The host checks the inputs again before
+it runs the bundle. This is not a guard against a trusted service that
+uses Node to read other files.
+
+A scan stops an entry that disappeared or whose inputs changed before
+it starts a replacement. A failed import can resolve on a later scan.
+The host watches the files of the bundle, not every possible import
+candidate. If a new file can take precedence over a file that still
+exists, edit the importing module to force a new build.
+A change to the project identity or the approved external directory
+stops all services and requires a new launch. A startup timeout or a
+failure to finish cleanup leaves resource ownership in doubt. The host
+then blocks both the entry and its target until restart. A late return
+from `main()` gets cleanup, not a second start. The deadlines limit
+asynchronous work only. The supervisor must stop a service process
+that blocks its JavaScript thread.
+
 ## Dashboard app discovery
 
 After approval, `listApps` in `webview/app/dashboard-apps.ts` checks

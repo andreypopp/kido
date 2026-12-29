@@ -1,0 +1,170 @@
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import { createRequire, isBuiltin } from "node:module";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Script } from "node:vm";
+import { build, type BuildOptions, type OnResolveArgs } from "esbuild";
+import { servicePath, type Approved } from "../dashboard-trust.ts";
+
+const toolsModule = "ko:app/tools";
+const requireBuiltin = createRequire(import.meta.url);
+const options = {
+  bundle: true, write: false, platform: "node", target: "node24", format: "cjs",
+  preserveSymlinks: true, tsconfigRaw: {}, logLevel: "silent", supported: { "dynamic-import": false },
+} satisfies BuildOptions;
+
+function identity(stat: BigIntStats): string {
+  return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.size}`;
+}
+
+export function fingerprint(path: string): string {
+  try {
+    const target = realpathSync.native(path);
+    return JSON.stringify([target, identity(statSync(target, { bigint: true }))]);
+  } catch (error) {
+    return String((error as NodeJS.ErrnoException).code);
+  }
+}
+
+function contains(root: string, path: string): boolean {
+  const tail = relative(root, path);
+  return !isAbsolute(tail) && tail !== ".." && !tail.startsWith(`..${sep}`);
+}
+
+function resolveArgs(args: OnResolveArgs) {
+  return {
+    kind: args.kind, importer: args.importer, resolveDir: args.resolveDir,
+    namespace: args.namespace, with: args.with, pluginData: bypass,
+  };
+}
+
+const bypass = Symbol();
+const loaders = {
+  ".ts": "ts", ".cts": "ts", ".mts": "ts", ".tsx": "tsx",
+  ".js": "js", ".mjs": "js", ".cjs": "js", ".jsx": "jsx", ".json": "json",
+} as const;
+
+export class ServiceInputs {
+  #project: Approved;
+  #entry: string;
+  #files = new Map<string, { kind: "source" | "watch"; version: string }>();
+  #fallback = new Map<string, string>();
+  #missing: OnResolveArgs[] = [];
+
+  constructor(project: Approved, entry: { path: string; target: string; version: string }, previous?: ServiceInputs) {
+    this.#project = project;
+    this.#entry = entry.target;
+    this.#files.set(entry.path, { kind: "source", version: entry.version });
+    this.#files.set(entry.target, { kind: "source", version: entry.version });
+    if (previous) for (const path of previous.#files.keys()) this.#fallback.set(path, fingerprint(path));
+  }
+
+  failed() {
+    for (const [path, version] of this.#fallback) {
+      if (!this.#files.has(path)) this.#files.set(path, { kind: "watch", version });
+    }
+    this.#fallback.clear();
+  }
+
+  changed(versionOf: (path: string) => string): boolean {
+    for (const [path, { version }] of this.#files) if (versionOf(path) !== version) return true;
+    return false;
+  }
+
+  check() {
+    for (const [path, { kind }] of this.#files) if (kind === "source") servicePath(this.#project, path);
+    if (this.changed(fingerprint)) throw new Error("Service input changed during build.");
+    this.#fallback.clear();
+  }
+
+  get hasMissing(): boolean { return this.#missing.length > 0; }
+
+  async missingResolved(): Promise<boolean> {
+    let resolved = false;
+    await build({
+      ...options, absWorkingDir: this.#project.root, stdin: { contents: "" },
+      plugins: [{ name: "service-probe", setup: plugin => {
+        plugin.onStart(async () => {
+          const results = await Promise.all(this.#missing.map(args => plugin.resolve(args.path, resolveArgs(args))));
+          resolved = results.some(result => !!result.path && !result.errors.length);
+        });
+      } }],
+    });
+    return resolved;
+  }
+
+  #watchManifests(path: string) {
+    const { root, external } = this.#project;
+    const tree = contains(root, path) ? root : external?.root;
+    if (!tree || !contains(tree, path)) return;
+    for (let dir = dirname(path); contains(tree, dir); dir = dirname(dir)) {
+      const manifest = join(dir, "package.json");
+      if (!this.#files.has(manifest)) this.#files.set(manifest, { kind: "watch", version: fingerprint(manifest) });
+      if (dir === tree) break;
+    }
+  }
+
+  async compile(signal: AbortSignal): Promise<Script> {
+    const entry = this.#entry;
+    const project = this.#project;
+    const result = await build({
+      ...options, absWorkingDir: project.root, entryPoints: [entry],
+      define: { "import.meta.main": "false", "import.meta.url": JSON.stringify(pathToFileURL(entry).href) },
+      plugins: [{ name: "service-inputs", setup: plugin => {
+        plugin.onResolve({ filter: /.*/ }, async args => {
+          signal.throwIfAborted();
+          if (args.pluginData === bypass) return;
+          if (args.path === toolsModule || isBuiltin(args.path)) return { path: args.path, external: true };
+          const path = args.path.startsWith("file:") ? fileURLToPath(args.path) : args.path;
+          const request = { ...args, path };
+          const resolved = await plugin.resolve(path, resolveArgs(request));
+          if (resolved.errors.length) this.#missing.push(request);
+          if (resolved.external) throw new Error("Expected a bundled service import.");
+          const { path: file, namespace, suffix, errors, warnings } = resolved;
+          return { path: file, namespace, suffix, errors, warnings };
+        });
+        plugin.onLoad({ filter: /.*/, namespace: "file" }, ({ path }) => {
+          signal.throwIfAborted();
+          const version = fingerprint(path);
+          const expected = this.#files.get(path);
+          if (expected && expected.version !== version) throw new Error("Service input changed before read.");
+          this.#files.set(path, { kind: "source", version });
+          this.#watchManifests(path);
+          const target = servicePath(project, path);
+          this.#watchManifests(target);
+          const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          try {
+            const stat = fstatSync(fd, { bigint: true });
+            if (!stat.isFile() || JSON.stringify([target, identity(stat)]) !== version || servicePath(project, path) !== target) {
+              throw new Error("Service input changed before read.");
+            }
+            const extension = /\.[^.\/]+$/.exec(path)?.[0];
+            const loader = loaders[extension as keyof typeof loaders];
+            if (!loader) throw new Error("Unsupported service import extension.");
+            return { contents: readFileSync(fd), loader, resolveDir: dirname(target) };
+          } finally { closeSync(fd); }
+        });
+      } }],
+    });
+    return new Script(result.outputFiles[0].text, { filename: entry });
+  }
+}
+
+export function evaluate(script: Script, path: string, tools: object): () => unknown {
+  const module: { exports: { main?: () => unknown } } = { exports: {} };
+  const globals = {
+    module, exports: module.exports, __filename: path, __dirname: dirname(path),
+    require(name: string) {
+      if (name === toolsModule) return tools;
+      if (isBuiltin(name)) return requireBuiltin(name);
+      throw new Error("Cannot load an unbundled service import.");
+    },
+    process, console, Buffer, URL, URLSearchParams, TextEncoder, TextDecoder,
+    AbortController, AbortSignal, DOMException, queueMicrotask, structuredClone,
+    setTimeout, clearTimeout, setInterval, clearInterval, setImmediate, clearImmediate,
+    fetch, crypto, performance, atob, btoa,
+  };
+  script.runInNewContext({ ...globals, get global() { return this; } }, { contextName: path });
+  if (typeof module.exports.main !== "function") throw new Error("Expected an exported main() function.");
+  return module.exports.main;
+}

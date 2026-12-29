@@ -10,7 +10,7 @@ typecheck: node_modules/.package-lock.json
 	./bin/koapp check examples/shelf/page.ts
 
 test: node_modules/.package-lock.json
-	node --test --test-timeout=10000 *.test.ts tools/*.test.ts
+	node --test --test-timeout=10000 *.test.ts 'dashboard-services/**/*.test.ts' 'tools/**/*.test.ts'
 
 node_modules/.package-lock.json: package-lock.json package.json
 	npm ci --silent
