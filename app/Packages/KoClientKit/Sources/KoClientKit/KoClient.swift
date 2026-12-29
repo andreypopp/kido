@@ -107,8 +107,17 @@ public enum KoWebviewSupport: Int32, Sendable {
     case none = 0, show = 1, inspect = 2
 }
 
+public final class KoSeen {
+    fileprivate let handle: OpaquePointer
+
+    fileprivate init(_ handle: OpaquePointer) { self.handle = handle }
+
+    deinit { ko_seen_close(handle) }
+}
+
 public struct KoHello {
     var selection: KoKeptSession?
+    var seen: KoSeen?
     var program: KoProgram
     var device: String?
     var remote: Bool
@@ -116,8 +125,9 @@ public struct KoHello {
     var viewport: KoSize?
     var webview: KoWebviewSupport
 
-    public init(program: KoProgram = .kido, device: String? = nil, remote: Bool = false, focused: Bool = false, viewport: KoSize? = nil, webview: KoWebviewSupport = .none, selection: KoKeptSession? = nil) {
+    public init(program: KoProgram = .kido, device: String? = nil, remote: Bool = false, focused: Bool = false, viewport: KoSize? = nil, webview: KoWebviewSupport = .none, selection: KoKeptSession? = nil, seen: KoSeen? = nil) {
         self.selection = selection
+        self.seen = seen
         self.program = program
         self.device = device
         self.remote = remote
@@ -271,7 +281,7 @@ private final class UploadReader: @unchecked Sendable {
                 (hello.selection?.idSpace.description ?? "").withCString { idSpace in
                     (hello.selection?.session.description ?? "").withCString { session in
                         withUnsafePointer(to: ko_kept_session(id_space: idSpace, session: session)) { selection in
-                            var greeting = ko_hello(cols: UInt16(hello.viewport?.cols ?? 80), rows: UInt16(hello.viewport?.rows ?? 24), focused: hello.focused, sizes_windows: hello.viewport != nil, remote: hello.remote, program: hello.program.rawValue, webview: hello.webview.rawValue, device: hello.device == nil ? nil : device, selection: hello.selection == nil ? nil : selection)
+                            var greeting = ko_hello(cols: UInt16(hello.viewport?.cols ?? 80), rows: UInt16(hello.viewport?.rows ?? 24), focused: hello.focused, sizes_windows: hello.viewport != nil, remote: hello.remote, program: hello.program.rawValue, webview: hello.webview.rawValue, device: hello.device == nil ? nil : device, selection: hello.selection == nil ? nil : selection, seen: hello.seen?.handle)
                             return ko_client_connect(endpoint, .main, { user, event in
                                 let client = Unmanaged<KoClient>.fromOpaque(user!).takeUnretainedValue()
                                 let event = event!.pointee
@@ -282,6 +292,7 @@ private final class UploadReader: @unchecked Sendable {
                 }
             }
         }
+        withExtendedLifetime(hello.seen) {}
         handle.set(pointer)
         guard code == KO_OK else {
             user.release()
@@ -500,6 +511,11 @@ private final class UploadReader: @unchecked Sendable {
         return KoSchema.Version(version)
     }
 
+    public func keepSeen() -> KoSeen? {
+        guard let kept = try? handle.call({ ko_client_keep_seen($0) }) else { return nil }
+        return KoSeen(kept)
+    }
+
     // A snapshot of the core's model: read it again after an event.
     public func model() throws -> KoModel {
         var buffer = ko_buffer()
@@ -572,10 +588,10 @@ private final class UploadReader: @unchecked Sendable {
         _ = try? handle.call { ko_client_path_changed($0) }
     }
 
-    public func observe(_ panes: [PaneID], attending: Bool) throws {
+    public func observe(_ panes: [PaneID], instance: String, attending: Bool) throws {
         let pointers: [UnsafePointer<CChar>?] = panes.map { UnsafePointer(strdup($0.description)) }
         defer { pointers.forEach { $0.map { free(UnsafeMutablePointer(mutating: $0)) } } }
-        try handle.call { pointer in try check(pointers.withUnsafeBufferPointer { ko_client_observe(pointer, $0.baseAddress, $0.count, attending) }) }
+        try handle.call { pointer in try check(pointers.withUnsafeBufferPointer { ko_client_observe(pointer, instance, $0.baseAddress, $0.count, attending) }) }
     }
 
     // These block until the server answers, so they are not main-actor calls:

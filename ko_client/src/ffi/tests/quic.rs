@@ -337,6 +337,7 @@ fn connect(fixture: &Fixture, endpoint: Endpoint) -> ClientGuard {
         record,
         User(std::ptr::from_ref(fixture.probe).cast_mut().cast()),
         crate::wire::WATCHDOG,
+        None,
     )
     .unwrap();
     fixture.probe.client.store(handle, Ordering::SeqCst);

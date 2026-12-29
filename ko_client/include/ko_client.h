@@ -126,6 +126,7 @@ extern "C" {
  */
 
 typedef struct ko_client ko_client;
+typedef struct ko_seen ko_seen;
 typedef struct ko_view ko_view;
 
 typedef enum ko_code {
@@ -462,6 +463,7 @@ typedef struct ko_hello {
     int webview;
     const char *device;
     const ko_kept_session *selection;
+    const ko_seen *seen; /* optional; valid through ko_client_connect */
 } ko_hello;
 
 /*
@@ -664,6 +666,14 @@ ko_code ko_config_set_theme(const char *path, const char *light, const char *dar
  * references name the components of share/ko/openapi.json.
  */
 ko_code ko_client_model(const ko_client *client, ko_buffer *out);
+
+/*
+ * Takes an immutable snapshot of seen marks, or returns NULL if none is
+ * available. The caller owns it and may pass it in ko_hello, even after the
+ * client closes. A greeting restores it only on the same instance and ID space.
+ */
+ko_seen *ko_client_keep_seen(const ko_client *client);
+void ko_seen_close(ko_seen *seen);
 
 enum {
     KO_SELECT_SESSION = 1,
@@ -1023,12 +1033,16 @@ ko_code ko_client_image(const ko_client *client,
 
 /*
  * The seen record: the panes that the window shows now, and whether the user
- * attends to it (the window is key and the app active). When `attending`
- * is false nothing becomes seen. The core keeps them until the next call and
- * marks each later outcome of a shown pane seen as it arrives; call it when
- * they change. A mark that the call changes posts KO_EVENT_MODEL.
+ * attends to it (the window is key and the app active). The required
+ * NUL-terminated `instance` names the server that supplied the displayed
+ * panes. A valid instance that does not match the model is ignored.
+ * When `attending` is false nothing becomes seen. The core keeps the
+ * observation until the next matching call or greeting and marks each
+ * later outcome of a shown pane seen as it arrives. A mark that the call
+ * changes posts KO_EVENT_MODEL.
  */
 ko_code ko_client_observe(const ko_client *client,
+                          const char *instance,
                           const char *const *panes,
                           size_t count,
                           bool attending);

@@ -68,6 +68,14 @@ pub struct Pane {
     pub vars: BTreeMap<VarName, Value>,
 }
 
+#[cfg(any(all(target_vendor = "apple", feature = "tls"), test))]
+#[derive(Debug)]
+pub(crate) struct KeptSeen {
+    instance: Instance,
+    id_space: IdSpace,
+    seen: Seen,
+}
+
 #[derive(Debug)]
 pub struct Model {
     pub client: ClientId,
@@ -278,12 +286,38 @@ impl Model {
         Ok(self.gate(joined))
     }
 
+    fn matches_seen_space(&self, instance: &Instance, id_space: &IdSpace) -> bool {
+        &self.instance == instance && &self.id_space == id_space
+    }
+
+    fn install_seen(&mut self, mut seen: Seen) {
+        seen.retain(&self.layout.layout.panes());
+        self.seen = seen;
+    }
+
     pub(crate) fn gate(&mut self, mut joined: Model) -> Rejoin {
-        if joined.instance == self.instance && joined.id_space == self.id_space {
-            joined.seen = std::mem::replace(&mut self.seen, Seen::new(joined.anchor.0));
+        if joined.matches_seen_space(&self.instance, &self.id_space) {
+            let seen = std::mem::replace(&mut self.seen, Seen::new(joined.anchor.0));
+            joined.install_seen(seen);
             Rejoin::Resume(joined)
         } else {
             Rejoin::Fresh(joined)
+        }
+    }
+
+    #[cfg(any(all(target_vendor = "apple", feature = "tls"), test))]
+    pub(crate) fn kept_seen(&self) -> KeptSeen {
+        KeptSeen {
+            instance: self.instance.clone(),
+            id_space: self.id_space.clone(),
+            seen: self.seen.clone(),
+        }
+    }
+
+    #[cfg(any(all(target_vendor = "apple", feature = "tls"), test))]
+    pub(crate) fn restore_seen(&mut self, kept: &KeptSeen) {
+        if self.matches_seen_space(&kept.instance, &kept.id_space) {
+            self.install_seen(kept.seen.clone());
         }
     }
 
@@ -388,7 +422,13 @@ impl Model {
         let LayoutPanes { snapshot, panes } = announced;
         let in_layout = snapshot.layout.panes();
         self.layout = snapshot;
-        self.panes.retain(|pane| in_layout.contains(&pane.row.id));
+        self.panes.retain(|pane| {
+            let present = in_layout.contains(&pane.row.id);
+            if !present {
+                self.seen.remove(pane.row.id);
+            }
+            present
+        });
         self.add(panes);
     }
 
@@ -1412,6 +1452,15 @@ mod tests {
         assert_eq!(names(&rejoined), ["c"], "the new Welcome replaces the list");
     }
 
+    fn failed_status(end: u64) -> protocol::PaneStatus {
+        serde_json::from_value(json!({
+            "kind": {"type": "host", "pane": {"type": "terminal", "phase": {"type": "idle", "last":
+                {"code": 1, "command": "false", "started_at": 1500, "ended_at": end}}}},
+            "program_status": {"serial": end, "records": []}, "title": "sh", "since": 0
+        }))
+        .unwrap()
+    }
+
     #[test]
     fn an_outcome_of_a_watched_pane_is_seen_as_it_arrives_and_others_stay_marked() {
         let mut model = model(Layout { sessions: vec![] });
@@ -1419,16 +1468,11 @@ mod tests {
         model.apply(announced(layout, vec![entry(1, &[]), entry(2, &[])]));
         assert!(!model.observe(&[pane(1)], true), "no mark changed");
         let failed = |number| {
-            ClientEvent::Status(
-                serde_json::from_value(json!({
-                    "pane": pane(number), "now": 2000, "status": {
-                        "kind": {"type": "host", "pane": {"type": "terminal", "phase": {"type": "idle", "last":
-                            {"code": 1, "command": "false", "started_at": 1500, "ended_at": 1600}}}},
-                        "program_status": {"serial": 0, "records": []},
-                        "title": "zsh", "since": 0}
-                }))
-                .unwrap(),
-            )
+            ClientEvent::Status(protocol::StatusChange {
+                pane: pane(number),
+                now: 2000,
+                status: failed_status(1600),
+            })
         };
         model.apply(failed(1));
         model.apply(failed(2));
@@ -1438,6 +1482,72 @@ mod tests {
             model.observe(&[pane(2)], true),
             "showing pane 2 acknowledges its failure"
         );
+    }
+
+    #[test]
+    fn kept_seen_restores_only_the_matching_space_and_current_panes() {
+        let listing = |number, end| {
+            let mut listing = entry(number, &[]);
+            listing.row.status = Some(failed_status(end));
+            listing
+        };
+        let populate = |panes: &[u64]| {
+            let mut model = model(Layout { sessions: vec![] });
+            model.apply(announced(
+                one_pane_layout(panes),
+                panes.iter().map(|&number| listing(number, 1600)).collect(),
+            ));
+            model
+        };
+        let marks = |model: &Model| {
+            model
+                .panes
+                .iter()
+                .map(|pane| (model.mark(pane), model.seen.records_seen(pane)))
+                .collect::<Vec<_>>()
+        };
+        let quiet = (Mark::None, true);
+        let failed = (Mark::Failed, false);
+        let mut old = populate(&[1, 2, 3]);
+        assert!(old.observe(&[pane(1), pane(2)], true));
+        let kept = old.kept_seen();
+        let mut kept_join = populate(&[1, 3]);
+        kept_join.seen = Seen::new(2000);
+        kept_join.restore_seen(&kept);
+        assert_eq!(marks(&kept_join), [quiet, failed]);
+        kept_join.apply(announced(
+            one_pane_layout(&[1, 2, 3]),
+            vec![listing(1, 1700), listing(2, 1600)],
+        ));
+        assert_eq!(marks(&kept_join), [failed; 3]);
+
+        let mut wrong_instance = populate(&[1]);
+        wrong_instance.instance = "fedcba9876543210fedcba9876543210".parse().unwrap();
+        wrong_instance.restore_seen(&kept);
+        assert_eq!(marks(&wrong_instance), [failed]);
+        let mut wrong_space = populate(&[1]);
+        wrong_space.id_space = "fedcba9876543210fedcba9876543210".parse().unwrap();
+        wrong_space.restore_seen(&kept);
+        assert_eq!(marks(&wrong_space), [failed]);
+        assert!(matches!(old.gate(wrong_space), Rejoin::Fresh(_)));
+
+        old.apply(announced(one_pane_layout(&[1, 3]), vec![]));
+        old.observe(&[pane(1)], false);
+        old.apply(announced(
+            one_pane_layout(&[1, 2, 3]),
+            vec![listing(2, 1600)],
+        ));
+        assert_eq!(marks(&old), [quiet, failed, failed]);
+        old.observe(&[pane(1)], true);
+        let Rejoin::Resume(mut resumed) = old.gate(populate(&[1, 2, 3])) else {
+            panic!("expected a same-instance rejoin");
+        };
+        assert_eq!(marks(&resumed), [quiet, failed, failed]);
+        resumed.apply(announced(
+            one_pane_layout(&[1, 2, 3]),
+            vec![listing(1, 1700)],
+        ));
+        assert_eq!(marks(&resumed), [failed; 3]);
     }
 
     #[test]

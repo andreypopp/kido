@@ -44,7 +44,7 @@ use ko_wire::protocol::{
 
 use crate::bounded::Budget;
 use crate::handles::{AcquireError, CallPermit, DeliveryPermit, Gate, Registry};
-use crate::model::{Model, Notice};
+use crate::model::{KeptSeen, Model, Notice};
 use crate::resume::Restored;
 use view::View;
 
@@ -301,7 +301,11 @@ pub struct HelloIn {
     pub webview: c_int,
     pub device: *const c_char,
     pub selection: *const KeptSessionIn,
+    pub seen: *const SeenHandle,
 }
+
+#[derive(Debug)]
+pub enum SeenHandle {}
 
 #[repr(C)]
 #[derive(Debug)]
@@ -664,6 +668,7 @@ impl Drop for Call {
 #[derive(Debug)]
 enum HandleEntry {
     Client(Arc<Client>),
+    Seen(Arc<KeptSeen>),
     View(Arc<ViewHandle>),
     Webview(Arc<webview::WebviewHandle>),
 }
@@ -1310,7 +1315,16 @@ unsafe fn connect(
         webview: 0,
         device: std::ptr::null(),
         selection: std::ptr::null(),
+        seen: std::ptr::null(),
     });
+    let seen = if hello.seen.is_null() {
+        None
+    } else {
+        match locked(&HANDLES).get(hello.seen.addr()) {
+            Some(HandleEntry::Seen(kept)) => Some(Arc::clone(kept)),
+            _ => return Code::Argument,
+        }
+    };
     let (Some(cols), Some(rows)) = (frame::Dim::new(hello.cols), frame::Dim::new(hello.rows))
     else {
         return Code::Argument;
@@ -1374,6 +1388,7 @@ unsafe fn connect(
         callback,
         User(user),
         crate::wire::WATCHDOG,
+        seen,
     ) {
         Ok(handle) => {
             // SAFETY: out is non-null and writable by contract.
@@ -1391,6 +1406,7 @@ fn start(
     callback: Callback,
     user: User,
     watchdog: Duration,
+    seen: Option<Arc<KeptSeen>>,
 ) -> Result<*mut Client, Code> {
     let reservation = Reservation::new().ok_or(Code::Io)?;
     let handle_id = reservation.0;
@@ -1439,7 +1455,7 @@ fn start(
     let worker = Arc::clone(&shared);
     let Ok(worker) = std::thread::Builder::new()
         .name("ko-client".to_owned())
-        .spawn(move || engine::run(&worker))
+        .spawn(move || engine::run(&worker, seen))
     else {
         return Err(Code::Io);
     };
@@ -1530,6 +1546,29 @@ pub unsafe extern "C" fn ko_client_close(client: *mut Client) -> Code {
     };
     client.close();
     Code::Ok
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ko_client_keep_seen(handle: *const Client) -> *mut SeenHandle {
+    let Ok(client) = client(handle) else {
+        return std::ptr::null_mut();
+    };
+    let Some(seen) = locked(&client.shared.model).as_ref().map(Model::kept_seen) else {
+        return std::ptr::null_mut();
+    };
+    let Some(reservation) = Reservation::new() else {
+        return std::ptr::null_mut();
+    };
+    let id = reservation.0;
+    match reservation.publish(HandleEntry::Seen(Arc::new(seen))) {
+        Ok(()) => std::ptr::without_provenance_mut(id),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ko_seen_close(handle: *mut SeenHandle) {
+    remove_handle(handle.addr(), |entry| matches!(entry, HandleEntry::Seen(_)));
 }
 
 /// # Safety
@@ -1926,11 +1965,13 @@ pub unsafe extern "C" fn ko_client_page_view(
 
 /// # Safety
 ///
-/// `client` is a live handle. `panes` is null with `count` 0, or points to
-/// `count` NUL-terminated strings.
+/// `client` is a live handle. `instance` points to a NUL-terminated string
+/// that stays readable until this call returns. `panes` is null with `count`
+/// 0, or points to `count` NUL-terminated strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ko_client_observe(
     client_: *const Client,
+    instance: *const c_char,
     panes: *const *const c_char,
     count: usize,
     attending: bool,
@@ -1938,7 +1979,11 @@ pub unsafe extern "C" fn ko_client_observe(
     let client = client_call!(client_);
     let scope = ();
     // SAFETY: ko_client.h requires these inputs to remain readable for this call.
-    let panes_texts = unsafe { texts_of(panes, count, &scope) };
+    let (instance, panes_texts) =
+        unsafe { (text_of(instance, &scope), texts_of(panes, count, &scope)) };
+    let Some(instance) = instance.and_then(|instance| instance.parse().ok()) else {
+        return Code::Argument;
+    };
 
     let ids: Option<Vec<PaneId>> =
         panes_texts.and_then(|names| names.iter().map(|name| name.parse().ok()).collect());
@@ -1946,7 +1991,8 @@ pub unsafe extern "C" fn ko_client_observe(
         return Code::Argument;
     };
     let changed = match locked(&client.shared.model).as_mut() {
-        Some(model) => model.observe(&ids, attending),
+        Some(model) if model.instance == instance => model.observe(&ids, attending),
+        Some(_) => return Code::Ok,
         None => return Code::Closed,
     };
     if changed && !client.shared.model_pending.swap(true, Ordering::SeqCst) {
@@ -2521,6 +2567,7 @@ mod tests {
                 record,
                 User(std::ptr::from_ref(self.probe).cast_mut().cast()),
                 watchdog,
+                None,
             )
             .unwrap();
             self.probe.client.store(handle, Ordering::SeqCst);
@@ -4347,30 +4394,50 @@ mod tests {
             80
         );
 
-        let observe = |panes: &[&CStr], attending: bool| {
+        let instance = string(INSTANCE);
+        let observe = |instance: &CStr, panes: &[&CStr], attending: bool| {
             let pointers: Vec<*const c_char> = panes.iter().map(|pane| pane.as_ptr()).collect();
             // SAFETY: the client is live and the pointers are NUL-terminated strings.
-            unsafe { ko_client_observe(client, pointers.as_ptr(), pointers.len(), attending) }
+            unsafe {
+                ko_client_observe(
+                    client,
+                    instance.as_ptr(),
+                    pointers.as_ptr(),
+                    pointers.len(),
+                    attending,
+                )
+            }
         };
-        assert_eq!(observe(&[c"pane_1"], false), Code::Ok);
+        assert_eq!(
+            observe(c"fedcba9876543210fedcba9876543210", &[c"pane_1"], true),
+            Code::Ok
+        );
+        assert_eq!(
+            marks(client).0[0].2,
+            "failed",
+            "attendance from an earlier instance sees nothing"
+        );
+        assert_eq!(observe(&instance, &[c"pane_1"], false), Code::Ok);
         assert_eq!(marks(client).0[0].2, "failed", "not attending sees nothing");
-        assert_eq!(observe(&[c"pane_2"], true), Code::Ok);
+        assert_eq!(observe(&instance, &[c"pane_2"], true), Code::Ok);
         assert_eq!(
             marks(client).0[0].2,
             "failed",
             "a pane that is not shown stays unseen"
         );
         assert!(fixture.quiet().is_empty(), "no mark changed");
-        assert_eq!(observe(&[c"pane_1", c"pane_2"], true), Code::Ok);
+        assert_eq!(observe(&instance, &[c"pane_1", c"pane_2"], true), Code::Ok);
         assert_eq!(
             fixture.quiet(),
             [Seen::Model],
             "a changed mark is a model event"
         );
         assert_eq!(marks(client).0[0].2, "none");
-        assert_eq!(observe(&[c"nonsense"], true), Code::Argument);
-        // SAFETY: the client is live; a null list with count 0 is allowed.
-        let code = unsafe { ko_client_observe(client, std::ptr::null(), 0, true) };
+        assert_eq!(observe(&instance, &[c"nonsense"], true), Code::Argument);
+        assert_eq!(observe(c"nonsense", &[], true), Code::Argument);
+        // SAFETY: the client and instance are valid; a null list with count 0 is allowed.
+        let code =
+            unsafe { ko_client_observe(client, instance.as_ptr(), std::ptr::null(), 0, true) };
         assert_eq!(code, Code::Ok);
         close(client);
     }
@@ -6010,6 +6077,7 @@ mod tests {
             webview: 0,
             device: std::ptr::null(),
             selection: std::ptr::null(),
+            seen: std::ptr::null(),
         };
         for hello in [
             HelloIn { cols: 0, ..valid },
@@ -6023,6 +6091,10 @@ mod tests {
             },
             HelloIn {
                 webview: 3,
+                ..valid
+            },
+            HelloIn {
+                seen: std::ptr::dangling(),
                 ..valid
             },
         ] {
@@ -6070,7 +6142,13 @@ mod tests {
             );
             assert_eq!(ko_client_focus(std::ptr::null(), true), Code::Argument);
             assert_eq!(
-                ko_client_observe(std::ptr::null(), std::ptr::null(), 0, true),
+                ko_client_observe(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    true
+                ),
                 Code::Argument
             );
             assert_eq!(

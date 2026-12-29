@@ -171,14 +171,14 @@ import UserNotifications
     }
 
     struct Seen: Equatable {
+        let instance: ServerInstance
         let shown: [PaneID]
         let attending: Bool
     }
 
-    // The panes that the attended windows of the host show, which every window of the host marks seen.
-    func seen(host: Host) -> Seen {
-        let attended = owners.allObjects.filter { $0.alive && $0.host == host && $0.attended }
-        return Seen(shown: Set(attended.flatMap(\.attendedPanes)).sorted { $0.number < $1.number }, attending: !attended.isEmpty)
+    func seen(host: Host, instance: ServerInstance) -> Seen {
+        let attended = owners.allObjects.filter { $0.alive && $0.host == host && $0.displayedInstance == instance && $0.attended }
+        return Seen(instance: instance, shown: Set(attended.flatMap(\.attendedPanes)).sorted { $0.number < $1.number }, attending: !attended.isEmpty)
     }
 
     func observeSeen(host: Host) {
@@ -187,6 +187,7 @@ import UserNotifications
 
     func forget(_ owner: WindowOwner) {
         owners.remove(owner)
+        observeSeen(host: owner.host)
         update(host: owner.host)
     }
 

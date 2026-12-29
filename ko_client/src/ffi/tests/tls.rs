@@ -237,6 +237,7 @@ fn tls_client(fixture: &Fixture, target: Arc<crate::endpoint::Tls>) -> *mut Clie
         record,
         User(std::ptr::from_ref(fixture.probe).cast_mut().cast()),
         crate::wire::WATCHDOG,
+        None,
     )
     .unwrap();
     fixture.probe.client.store(client, Ordering::SeqCst);

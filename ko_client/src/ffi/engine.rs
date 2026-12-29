@@ -26,7 +26,7 @@ use crate::links::{
     At, Carrier, Class, Due as LinkDue, End, Failed as JoinFailed, Hint, Limits as LinkLimits,
     Links, Lost, Opened, Probed, Rejoin as LinkRejoin, Step, Verdict,
 };
-use crate::model::{Applied, Greeting, JoinError, Model, Rejoin};
+use crate::model::{Applied, Greeting, JoinError, KeptSeen, Model, Rejoin};
 use crate::wire::quic::Migration;
 use crate::wire::quic::h3::{Connection as Quic, StreamFailure};
 use crate::wire::{self, Connecting, Link, Next, READ_TIMEOUT, UpgradeStep, buffered, text};
@@ -153,6 +153,7 @@ struct Open {
 
 struct Engine<'a> {
     shared: &'a Arc<Shared>,
+    seen: Option<Arc<KeptSeen>>,
     poll: Poll,
     events: Events,
     wake: Token,
@@ -219,13 +220,14 @@ fn at(started: Instant, instant: Instant) -> At {
     At::new(nanos(instant.saturating_duration_since(started)))
 }
 
-pub(super) fn run(shared: &Arc<Shared>) {
+pub(super) fn run(shared: &Arc<Shared>, seen: Option<Arc<KeptSeen>>) {
     let started = Instant::now();
     let mut poll = Poll::new();
     let wake = poll.watch(shared.wake.fd(), Interest::Read);
     poll.watch(shared.cancel.fd(), Interest::Read);
     let mut engine = Engine {
         shared,
+        seen,
         events: Events::default(),
         wake,
         deadline: poll.timer(),
@@ -870,11 +872,18 @@ impl Engine<'_> {
         }
     }
 
-    fn joined(&mut self, link: Box<Link>, token: Token, joined: Model, applied: Applied) {
+    fn joined(&mut self, link: Box<Link>, token: Token, mut joined: Model, applied: Applied) {
         let shared = self.shared;
-        let (rejoin, first) = match locked(&shared.model).as_mut() {
+        let layout = Posted::Layout(layout_of(&joined));
+        let mut installed = locked(&shared.model);
+        let (rejoin, first) = match installed.as_mut() {
             Some(earlier) => (earlier.gate(joined), false),
-            None => (Rejoin::Fresh(joined), true),
+            None => {
+                if let Some(seen) = self.seen.take() {
+                    joined.restore_seen(&seen);
+                }
+                (Rejoin::Fresh(joined), true)
+            }
         };
         let (model, fresh) = match rejoin {
             Rejoin::Resume(model) => (model, false),
@@ -892,8 +901,8 @@ impl Engine<'_> {
             instance: string(&model.instance.to_string()),
             fresh,
         };
-        let layout = Posted::Layout(layout_of(&model));
-        *locked(&shared.model) = Some(model);
+        *installed = Some(model);
+        drop(installed);
         self.links
             .greeted(at(self.started, session.link.received()));
         self.connection = Connection::Established(session);

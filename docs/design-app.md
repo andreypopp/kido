@@ -3748,20 +3748,38 @@ re-derived from raw program records. A tab's mark summarizes its window's
 row statuses in error > waiting > running > unseen done > quiet
 order; docked tabs show only error and waiting marks.
 
-The core owns seen. When the union of the panes that the attended
-windows of the host show on screen, or `attending`, changes, the owner calls
-`ko_client_observe` with it. A window is attended while the app is active
-and the window is key, not minimized and visible; a float window on
-screen counts while the app is active ([Float windows](#float-windows)).
-`Notifier.seen(host:)`
-computes the union. The core acknowledges on every change and posts a
-model event when a mark changes, so no owner reads its model only to push
-observe. Each pane's `mark` (none, running, waiting, done or failed) is
+The core owns the seen marks. `Notifier.seen(host:instance:)` takes the
+union of the panes that attended windows show for that host and server
+instance. A window is attended while the app is active and the window
+is key, not minimized and visible; a float window on screen counts while
+the app is active ([Float windows](#float-windows)). A window that closes
+or switches places leaves the old host's union.
+
+The owner calls `ko_client_observe` with the displayed server instance,
+the union and `attending` when any of them changes. After a fresh welcome
+it waits until the window shows the panes. On a resume it calls again
+at the welcome. The core ignores an observation if the instance differs
+from the model's. It acknowledges new outcomes in attended panes as they
+arrive and posts a model event when a mark changes.
+
+Each pane's `mark` (none, running, waiting, done or failed) is
 the core's, and a report wins over a full-screen program; an unseen
 success draws a checkmark and an unseen failure red. A program record's
-done or error outcome becomes quiet when its pane's outcome is seen
-(the core's `records_seen`). Seen is not persisted across launches. The sidebar is visible by
-default; it does not automatically collapse at narrow widths.
+done or error outcome becomes quiet when the record set's serial matches
+the one from the last visit (the core's `records_seen`).
+
+When a window switches from place A to B, `WindowOwner` saves A's seen
+marks (`KoSeen`) before it closes A's client. When the same window
+returns to A, the new client restores the [exact keys and original start
+time](design-program-status.md#clients) before its first snapshot, but
+only if the server instance and `id_space` both match. An outcome that
+the user saw stays quiet. New outcomes and command exits while the
+window was away count as unseen. The window keeps the marks in memory
+until the user disconnects the host or closes the window. They do not
+go on the wire or into the configuration.
+
+The sidebar is visible by default; it does not automatically collapse
+at narrow widths.
 
 ### The list filter
 
@@ -3866,11 +3884,11 @@ session menu's; the host then returns as a recent row.
 The directory supplies the session list, order, names and open or closed
 state. For each open session on the window's connection, the sidebar
 uses the window client's snapshot if it has that session open on the
-same server instance. Thus a change of session keeps the client's seen
-marks on pane rows, program records and folded summaries. For other
-connections, or if the window has no matching session yet, the rows
-come from the directory. If only the window client loses its link, the
-selected session keeps its read-only view. The live directory supplies
+same server instance. Thus a change of session or a return to the same
+place shows the window's seen marks on pane rows, program records and
+folded summaries. For other connections, or if the window has no matching
+session yet, the rows come from the directory. If only the window client
+loses its link, the selected session keeps its read-only view. The live directory supplies
 the other sessions until the window client reconnects. Each session's
 snapshot also determines which record disclosures and pending closes
 are still valid. Only the selected session gets the window's
@@ -4908,7 +4926,7 @@ one host post a notification once. The windows give only attendance:
 `shown` is the union of the panes that the host's attended windows
 display (app active, key, not miniaturized, visible). A window that
 closes or switches to another place leaves that union and re-steps its
-old host. The seen record stays with each window's own client; the
+old host. Each window keeps its own seen marks for each place. The
 directory client never observes, and an acknowledged reason does not
 post again when its window goes away.
 Per entry the states are absent, posted(reason) and acknowledged(reason).

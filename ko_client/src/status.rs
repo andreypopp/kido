@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use ko_wire::ids::PaneId;
@@ -32,7 +32,7 @@ struct Keys {
     records: Option<u64>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Seen {
     started: u64,
     keys: BTreeMap<PaneId, Keys>,
@@ -66,6 +66,14 @@ impl Seen {
             started,
             keys: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn remove(&mut self, pane: PaneId) {
+        self.keys.remove(&pane);
+    }
+
+    pub(crate) fn retain(&mut self, panes: &BTreeSet<PaneId>) {
+        self.keys.retain(|pane, _| panes.contains(pane));
     }
 
     pub fn observe(&mut self, shown: &[PaneId], attending: bool, panes: &[Pane]) {

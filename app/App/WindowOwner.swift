@@ -305,15 +305,17 @@ private class AlertEscape: NSView {
         pendingJump = (pane, Date().addingTimeInterval(2))
     }
     struct History {
-        private(set) var idSpace: IDSpace
+        private(set) var idSpace: IDSpace?
         var navigation = NavigationHistory()
         var sessionPanes: [SessionID: PaneID] = [:]
+        var seen: KoSeen?
 
         mutating func join(_ idSpace: IDSpace) -> Bool {
-            guard self.idSpace == idSpace else {
+            if let current = self.idSpace, current != idSpace {
                 self = History(idSpace: idSpace)
                 return false
             }
+            self.idSpace = idSpace
             return true
         }
     }
@@ -650,7 +652,8 @@ private class AlertEscape: NSView {
         return shownPanes.filter { session?.pane($0)?.window is FloatWindow || mainAttended }
     }
 
-    private var presentedPanes: [PaneID] = []
+    private var presented: (instance: ServerInstance, panes: [PaneID])?
+    var displayedInstance: ServerInstance? { presented?.instance }
     private var observed: Notifier.Seen?
 
     // The server's focus: the window is key in the active app and a pane of the shown window has
@@ -673,13 +676,12 @@ private class AlertEscape: NSView {
         Notifier.shared.update(host: host)
     }
 
-    // Tells the core what the attended windows of the host show, when that changed.
     func observeSeen() {
-        guard let client = attachment.client else { return }
-        let seen = Notifier.shared.seen(host: host)
+        guard let client = attachment.client, let instance = displayedInstance else { return }
+        let seen = Notifier.shared.seen(host: host, instance: instance)
         guard seen != observed else { return }
         observed = seen
-        try? client.observe(seen.shown, attending: seen.attending)
+        try? client.observe(seen.shown, instance: instance.description, attending: seen.attending)
     }
 
     private enum Attachment {
@@ -1418,7 +1420,7 @@ private class AlertEscape: NSView {
                case .closed(let closed) = connection.model?.layout.layout.sessionEntry(selection.session) {
                 openingSessions.greeting(session: closed.id, name: closed.name)
             }
-            let hello = KoHello(device: Foundation.Host.current().localizedName, remote: host != .local, viewport: KoSize(cols: 80, rows: 24, cell: nil), webview: runtime.values.webview.enabled ? .inspect : .none, selection: selection)
+            let hello = KoHello(device: Foundation.Host.current().localizedName, remote: host != .local, viewport: KoSize(cols: 80, rows: 24, cell: nil), webview: runtime.values.webview.enabled ? .inspect : .none, selection: selection, seen: histories[host]?.seen)
             let client = try KoClient.connect(endpoint: endpoint, hello: hello, fetches: host.imageFetches) { [weak self] event in
                 guard let self, accepts(generation) else { return }
                 handle(event)
@@ -1600,10 +1602,14 @@ private class AlertEscape: NSView {
                 if welcomed { resetSession() }
             }
             if let client = attachment.client { attachment = .welcomed(client, checkedPreference: false) }
+            histories[host]?.seen = nil
             markAttach("welcome")
             ready()
-            if !fresh { session?.retryImages() }
-            observeSeen()
+            observed = nil
+            if !fresh {
+                session?.retryImages()
+                observeSeen()
+            }
         case .layout:
             receiveSoon()
         case .model:
@@ -1744,9 +1750,9 @@ private class AlertEscape: NSView {
         receiving = true
         let generation = generation
         DispatchQueue.main.async { [weak self] in
-            guard let self, receiving else { return }
+            guard let self, accepts(generation), receiving else { return }
             receiving = false
-            guard accepts(generation), let client = attachment.client else { return }
+            guard let client = attachment.client else { return }
             receive(client)
         }
     }
@@ -1764,8 +1770,7 @@ private class AlertEscape: NSView {
         }
         let idSpace = ko.idSpace
         if welcomed { _ = openingSessions.selected(request: nil, session: ko.selection.session) }
-        if histories[host] == nil { histories[host] = History(idSpace: idSpace) }
-        else if histories[host]?.join(idSpace) == false {
+        if !histories[host, default: History()].join(idSpace) {
             switch initialSelection {
             case .requested(let target) where target.instance == ServerInstance(ko.instance): break
             default: initialSelection = .automatic
@@ -1894,6 +1899,7 @@ private class AlertEscape: NSView {
         case .waiting: previousMoved
         }
         if interrupted { navigationPhase = .idle }
+        if displayedInstance != snapshot?.serverInstance { presented = nil }
         received = Received(ko: ko, model: model, snapshot: snapshot, projection: projection)
         if let snapshot, snapshot.client.session != previous?.client.session || previous?.serverInstance != snapshot.serverInstance {
             keptSession = .init(idSpace: idSpace, session: snapshot.client.session)
@@ -2106,12 +2112,17 @@ private class AlertEscape: NSView {
         }
         view.show(model.window)
         if focusTarget != nil { focusSelected() }
-        let shown = shownPanes
-        if shown != presentedPanes {
-            presentedPanes = shown
-            DispatchQueue.main.async { [weak self] in self.map { Notifier.shared.observeSeen(host: $0.host) } }
-        }
         ready()
+        let shown = shownPanes
+        let instance = snapshot?.serverInstance
+        if displayedInstance != instance || presented?.panes != shown {
+            presented = instance.map { ($0, shown) }
+            let generation = generation
+            DispatchQueue.main.async { [weak self] in
+                guard let self, accepts(generation) else { return }
+                Notifier.shared.observeSeen(host: host)
+            }
+        }
     }
 
     var canPrompt: Bool {
@@ -2803,6 +2814,8 @@ private class AlertEscape: NSView {
         focusTarget = nil
         navigationPhase = .idle
         generation += 1
+        receiving = false
+        presented = nil
         stoppingRuntimes = []
         updateRuntimeSection()
         uploads.values.forEach { $0.task.cancel() }
@@ -2819,6 +2832,9 @@ private class AlertEscape: NSView {
         reorder.state.reset()
         editor = nil
         session?.endAnswers()
+        if alive, let seen = attachment.client?.keepSeen() {
+            histories[host, default: History()].seen = seen
+        }
         attachment.client?.close()
         attachment = .absent
         if keepingSnapshot {
@@ -2840,6 +2856,7 @@ private class AlertEscape: NSView {
         guard alive, notification.object as? NSWindow === window else { return }
         saveFrame()
         alive = false
+        histories.removeAll()
         reconcileFloats()
         notices.stop()
         notices.close()

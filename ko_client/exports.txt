@@ -22,6 +22,8 @@ _ko_client_launch
 #endif
 _ko_client_limits
 _ko_client_model
+_ko_client_keep_seen
+_ko_seen_close
 _ko_client_observe
 _ko_client_path_changed
 _ko_client_probe

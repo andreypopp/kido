@@ -259,7 +259,7 @@ final class Decoded: @unchecked Sendable {
         let request = try connection.select(KO_SELECT_WINDOW, window)
         wait("the selection") { recorder.events.contains(.selected(request: request, session: session, window: window, pane: pane, error: nil)) }
         try connection.focus(true)
-        try connection.observe([pane], attending: true)
+        try connection.observe([pane], instance: model.instance, attending: true)
 
         let offMain = Outcome()
         DispatchQueue.global().async {

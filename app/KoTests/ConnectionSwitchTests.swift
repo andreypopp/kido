@@ -314,6 +314,12 @@ import XCTest
         XCTAssertEqual(target.instance, original.serverInstance)
     }
 
+    private func report(_ state: String, pane: PaneID, on dir: String) throws {
+        let input = dir + "/status.json"
+        try #"{"type":"set","id":"build","state":"\#(state)"}"#.write(toFile: input, atomically: true, encoding: .utf8)
+        try run(["api", "--input", input, "/panes/\(pane)/status"], dir: dir)
+    }
+
     func testGroupedSidebarKeepsSeenOutcomesAcrossSessionSwitches() throws {
         let dir = try server()
         let pane = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#
@@ -340,13 +346,8 @@ import XCTest
             app.activateSession(.init(target: target, selection: .session), in: owner)
             wait("session selected") { owner.testNavigationIdle && owner.snapshot?.client.session == target.session && list.visualTarget == target }
         }
-        func report(_ state: String) throws {
-            let input = dir + "/status.json"
-            try #"{"type":"set","id":"build","state":"\#(state)"}"#.write(toFile: input, atomically: true, encoding: .utf8)
-            try run(["api", "--input", input, "/panes/\(id)/status"], dir: dir)
-        }
         wait("third session selected in the other window") { other.testBanner.isHidden && other.sidebar.list.visualTarget?.session == snapshot.sessions[2].id }
-        try report("error")
+        try report("error", pane: id, on: dir)
         wait("unseen failure in both windows") {
             rows(owner).first?.status == .error && rows(other).first?.status == .error && owner.connection.model?.pane(id)?.mark == .failed
         }
@@ -366,13 +367,13 @@ import XCTest
         XCTAssertEqual(rows(owner).map(\.status), [.quiet, .quiet])
         list.chooseFilter(.location)
         select(b)
-        try report("done")
+        try report("done", pane: id, on: dir)
         wait("new success while away") { rows(owner).map(\.status) == [.done, .done] && owner.connection.model?.pane(id)?.mark == .done }
         select(a)
         wait("success seen") { rows(owner).map(\.status) == [.quiet, .quiet] }
         select(b)
         XCTAssertEqual(rows(owner).map(\.status), [.quiet, .quiet])
-        try report("error")
+        try report("error", pane: id, on: dir)
         wait("new failure while away") {
             rows(owner).map(\.status) == [.error, .error] && rows(other).first?.status == .error && owner.connection.model?.pane(id)?.mark == .failed
         }
@@ -763,6 +764,159 @@ import XCTest
         wait("last departure closes local float") { second.testBanner.isHidden && !floating.isVisible }
         XCTAssertEqual(first.testSession?.hostWindows.count, 0)
         XCTAssertEqual(second.testSession?.hostWindows.count, 0)
+    }
+
+    func testServerSwitchUpdatesAttendanceInBothWindows() throws {
+        let local = try server(), remote = try serverWithWindows([1])
+        let pane = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"a","windows":[{"name":"watched","tree":\#(pane)}]},{"name":"other","windows":[{"name":"unattended","tree":\#(pane)}]}]}}"#, dir: local)
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(local + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local, start: false))
+        let origin = owner.connection
+        owner.testAttended = false
+        owner.begin(.launch)
+        defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        wait("the watched session") { owner.testBanner.isHidden && owner.snapshot?.sessions.count == 2 }
+        let initial = try XCTUnwrap(owner.snapshot)
+        let paneID = initial.client.pane
+        let localTarget = WindowOwner.InitialTarget(instance: initial.serverInstance, session: initial.client.session)
+        let otherTarget = WindowOwner.InitialTarget(instance: initial.serverInstance, session: initial.sessions[1].id)
+        let other = try XCTUnwrap(app.open(.local, start: false, initialTarget: otherTarget))
+        other.testAttended = false
+        other.begin(.launch)
+        wait("the other session") { other.testBanner.isHidden && other.snapshot?.client.session == otherTarget.session }
+        func mark(_ window: WindowOwner) -> KoSchema.Mark? {
+            window.snapshot?.sessions.flatMap(\.items).first { $0.id == paneID }?.pane.mark
+        }
+        try report("done", pane: paneID, on: local)
+        wait("the success is unseen in both windows") { mark(owner) == .done && mark(other) == .done }
+        owner.testAttended = true
+        wait("the attended window marks the success seen in both") { mark(owner) == KoSchema.Mark.none_ && mark(other) == KoSchema.Mark.none_ }
+        let connection = Connection(host: .remote("attendance-remote"))
+        connection.testEndpoint = .unix(remote + "/socket")
+        connection.start()
+        defer { connection.close() }
+        wait("remote directory") { connection.model?.layout.layout.openSessions.first != nil }
+        let directory = try XCTUnwrap(connection.model)
+        let remoteTarget = WindowOwner.InitialTarget(instance: ServerInstance(directory.instance), session: try XCTUnwrap(directory.layout.layout.openSessions.first?.id))
+        owner.switchConnection(connection, intent: .session(remoteTarget))
+        wait("remote attachment") { owner.testBanner.isHidden && owner.snapshot?.serverInstance == remoteTarget.instance }
+        try report("error", pane: paneID, on: local)
+        wait("the new failure reaches the unattended window") {
+            if case .error? = other.testModel?.pane(paneID)?.status?.programStatus.records.first { return true }
+            return false
+        }
+        XCTAssertEqual(mark(other), .failed, "the departed window no longer watches the pane")
+        owner.switchConnection(origin, intent: .session(localTarget))
+        wait("the attended window returns") { owner.testBanner.isHidden && owner.snapshot?.serverInstance == initial.serverInstance }
+        wait("the attended return acknowledges the failure without another action") {
+            mark(owner) == KoSchema.Mark.none_ && mark(other) == KoSchema.Mark.none_
+        }
+    }
+
+    func testFirstSnapshotOnServerReturnKeepsOnlySeenOutcomes() throws {
+        let local = try server(), remote = try server()
+        let pane = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#
+        let exit = #"if IFS= read -r -t 45 line; then printf '\033]133;C;cmdline_url=false\007\033]133;D;1\007\033]133;A\007'; fi; exec cat"#
+        let argv = try String(decoding: JSONSerialization.data(withJSONObject: ["/bin/bash", "-c", exit]), as: UTF8.self)
+        let exitPane = #"{"pane":{"new":{"command":{"type":"argv","argv":\#(argv)}}}}"#
+        for (dir, lastPane) in [(local, exitPane), (remote, pane)] {
+            try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"visited","tree":{"split":"h","children":[\#(pane),\#(pane),\#(pane),\#(pane)]}},{"name":"other","tree":{"split":"h","children":[\#(pane),\#(lastPane)]}}]}]}}"#, dir: dir)
+        }
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(($0.host == .local ? local : remote) + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local, start: false))
+        let origin = owner.connection
+        owner.testAttended = false
+        owner.begin(.launch)
+        defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        func panes(_ snapshot: Snapshot?) -> [KoSchema.PaneJson] {
+            snapshot?.sessions.flatMap(\.items).map(\.pane).sorted { $0.id.number < $1.id.number } ?? []
+        }
+        wait("local attachment") { owner.testBanner.isHidden && panes(owner.snapshot).count == 6 }
+        let initial = try XCTUnwrap(owner.snapshot)
+        let ids = panes(initial).map(\.id)
+        guard ids.count == 6 else { return XCTFail("Expected six panes") }
+        let seenSuccess = ids[0], seenFailure = ids[1], turnsFailed = ids[2], turnsDone = ids[3]
+        let unseenFailure = ids[4], newExit = ids[5]
+        let oldClient = try XCTUnwrap(owner.testClient)
+        let oldID = try XCTUnwrap(owner.testClientID)
+        for (pane, state) in [(seenSuccess, "done"), (seenFailure, "error"), (turnsFailed, "done"), (turnsDone, "error"), (unseenFailure, "error")] {
+            try report(state, pane: pane, on: local)
+        }
+        wait("the initial outcomes") { panes(owner.snapshot).prefix(5).map(\.mark) == [.done, .failed, .done, .failed, .failed] }
+        owner.testAttended = true
+        wait("only the visited window's outcomes and records are seen") {
+            let rows = panes(owner.snapshot)
+            return rows.prefix(5).map(\.mark) == [.none_, .none_, .none_, .none_, .failed]
+                && rows.prefix(5).map(\.recordsSeen) == [true, true, true, true, false]
+        }
+        owner.testAttended = false
+        let otherWindow = try XCTUnwrap(owner.navigation.windows.last?.id)
+        owner.perform(.selectWindow(initial.client.session, otherWindow))
+        wait("the owner leaves the visited panes") { owner.testNavigationIdle && owner.navigation.window == otherWindow }
+        let connection = Connection(host: .remote("seen-remote"))
+        connection.testEndpoint = .unix(remote + "/socket")
+        connection.start()
+        defer { connection.close() }
+        wait("remote directory") { connection.model?.layout.layout.openSessions.first != nil }
+        let directory = try XCTUnwrap(connection.model)
+        let remoteTarget = WindowOwner.InitialTarget(instance: ServerInstance(directory.instance), session: try XCTUnwrap(directory.layout.layout.openSessions.first?.id))
+        let localTarget = WindowOwner.InitialTarget(instance: initial.serverInstance, session: initial.client.session)
+        owner.switchConnection(connection, intent: .session(remoteTarget))
+        wait("remote attachment") { owner.testBanner.isHidden && owner.snapshot?.serverInstance == remoteTarget.instance }
+        XCTAssertThrowsError(try oldClient.model()) { XCTAssertEqual(($0 as? KoError)?.code, KO_ERR_CLOSED) }
+        let independent = try XCTUnwrap(app.open(.local, start: false, initialTarget: localTarget))
+        independent.testAttended = false
+        independent.begin(.launch)
+        wait("another window did not inherit the first window's marks") {
+            independent.testBanner.isHidden && panes(independent.snapshot).prefix(5).map(\.mark) == [.done, .failed, .done, .failed, .failed]
+        }
+        try report("error", pane: turnsFailed, on: local)
+        try report("done", pane: turnsDone, on: local)
+        let input = local + "/input.json"
+        try #"{"type":"text","data":"Z28K"}"#.write(toFile: input, atomically: true, encoding: .utf8)
+        try run(["api", "--input", input, "/panes/\(newExit)/input"], dir: local)
+        wait("new success, failure and command exit while away") {
+            panes(independent.snapshot).map(\.mark) == [.done, .failed, .failed, .done, .failed, .failed]
+        }
+        var first: Snapshot?
+        owner.snapshotReceived = { [weak owner] in
+            guard first == nil, let snapshot = owner?.snapshot, snapshot.serverInstance == initial.serverInstance,
+                  !panes(snapshot).isEmpty else { return }
+            first = snapshot
+        }
+        owner.switchConnection(origin, intent: .session(localTarget))
+        wait("first local snapshot") { first != nil }
+        XCTAssertEqual(panes(first).map(\.mark), [.none_, .none_, .failed, .done, .failed, .failed])
+        XCTAssertEqual(panes(first).prefix(5).map(\.recordsSeen), [true, true, false, false, false])
+        XCTAssertNotEqual(try XCTUnwrap(owner.testClientID), oldID)
+
+        owner.switchConnection(connection, intent: .session(remoteTarget))
+        wait("remote attachment again") { owner.testBanner.isHidden && owner.snapshot?.serverInstance == remoteTarget.instance }
+        XCTAssertEqual(panes(owner.snapshot).map(\.id), ids)
+        try report("done", pane: seenSuccess, on: remote)
+        try report("error", pane: seenFailure, on: remote)
+        wait("outcomes on the replacement server") { panes(owner.snapshot).prefix(2).map(\.mark) == [.done, .failed] }
+        independent.close()
+        origin.testEndpoint = .unix(remote + "/socket")
+        origin.start()
+        wait("local directory now reaches the replacement server") { origin.model?.instance == directory.instance }
+        first = nil
+        owner.snapshotReceived = { [weak owner] in
+            guard first == nil, owner?.host == .local, let snapshot = owner?.snapshot, snapshot.serverInstance == remoteTarget.instance,
+                  !panes(snapshot).isEmpty else { return }
+            first = snapshot
+        }
+        owner.switchConnection(origin, intent: .session(remoteTarget))
+        wait("first snapshot on the replacement server") { first != nil }
+        XCTAssertEqual(panes(first).prefix(2).map(\.mark), [.done, .failed])
+        XCTAssertEqual(panes(first).prefix(2).map(\.recordsSeen), [false, false])
     }
 
     func testSwitchRoundTripRestoresHistoryAndDisposesViews() throws {

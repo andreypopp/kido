@@ -435,7 +435,12 @@ and the title; Kido.app shows the caption and the child rows too.
 A client makes each row from the title and the status
 (`ko_client/src/status.rs`): a glyph for running, waiting, or an
 unseen success or failure; a caption from the message and progress;
-the result of a dead pane. A visit
-acknowledges the shown pane's outcomes, and an exit that ended before
-the client started counts as seen. The seen state is the client's;
-nothing goes to the server.
+the result of a dead pane. A visit acknowledges the pane's current
+outcome, command exit and record set independently. Each stays quiet
+only while its key matches exactly. When a pane leaves the layout,
+the client drops its acknowledgements.
+
+An exit at or before the client's start time also counts as seen. On
+return to a place, the same Mac window can give its new client the
+original start time and keys ([Sidebar](design-app.md#sidebar)). The
+server receives none of this state.
