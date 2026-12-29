@@ -3033,8 +3033,8 @@ WORKSPACE_FILES = {
 CHECKOUT = Path(__file__).resolve().parent.parent
 KO_VERSION = '0.7.11'
 KO_SHA256 = 'c64a425f8e844d44210a07281d51c63a42de6685dddf9421b91aef44672eaa87'
-KOA_VERSION = '0.8.0'
-KOA_SHA256 = '6533f6993ae9eaa42049818d19bd791b6c2846bd22520a00c76d879e6ee548aa'
+KOA_VERSION = '0.8.2'
+KOA_SHA256 = 'edd9cfd898652b0db5e4e9ccfad0116e3c6b87b2f0628060b7473b38de77bbd3'
 REPOSITORY = 'https://api.github.com/repos/andreypopp/kido'
 RELEASE_VERSION = r'[0-9]+\.[0-9]+\.[0-9]+'
 
