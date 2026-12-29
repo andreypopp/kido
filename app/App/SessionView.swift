@@ -248,7 +248,7 @@ final class SessionView: NSView {
     var reorder = Reorder()
     var onPaneChange: () -> Void = {}
     var sidebarFocused: () -> Bool = { false }
-    var paneDrop: (NSPoint, PaneID, PaneDropRoute, PaneDragOffer.NewWindow?) -> PaneDropPlace = { _, _, _, _ in .refuses }
+    var paneDrop: (NSPoint, PaneID, PaneDropRoute, PaneDragOffer.NewWindow?, PaneDropMotion) -> PaneDropPlace = { _, _, _, _, _ in .refuses }
     var paneDragMarks: (PaneDragMarks?) -> Void = { _ in }
     var paneDragOffer: (PaneID, WindowView.Content) -> PaneDragOffer = { pane, content in
         let allowed: Set<WindowID>? = if case .window = content { [] } else { nil }

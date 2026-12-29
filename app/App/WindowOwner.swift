@@ -585,7 +585,12 @@ private class AlertEscape: NSView {
     }
     enum VisitCause: Equatable {
         case user, automatic
+        case relocated(from: Snapshot.Position)
         case history(NavigationHistory.Step, to: Snapshot.Position)
+
+        var userVisit: Bool {
+            switch self { case .user, .relocated: true; case .automatic, .history: false }
+        }
     }
     private struct SelectionWait {
         var focus: SelectionFocus
@@ -798,6 +803,7 @@ private class AlertEscape: NSView {
             } else { confirmClose(.window(tab.id), name: tab.name) }
         }
         sidebar.tabs.addWindow.invoke = { [weak self] in self?.newWindow(running: .clicked(NSApp.currentEvent)) }
+        sidebar.list.dragGeometryChanged = { [weak self] in self?.session?.views.forEach { $0.recheckSidebarDrag() } }
         sidebar.focusTerminal = { [weak self] in self?.focusSelected() }
         let focusChanged: (NSResponder?, NSResponder?) -> Void = { [weak self] old, next in
             guard let self else { return }
@@ -1518,10 +1524,13 @@ private class AlertEscape: NSView {
         view.paneTitle = { [weak self] in self?.koModel?.pane($0)?.label ?? "" }
         if let client = attachment.client { view.client = client }
         view.sidebarFocused = { [weak sidebar] in sidebar?.list.containsFocus == true }
-        view.paneDrop = { [weak self] point, source, route, offer in
+        view.paneDrop = { [weak self] point, source, route, offer, motion in
             guard let self else { return .refuses }
-            let place = sidebar.paneDrop(at: point, source: source, route: route, newWindow: offer)
-            guard case .newWindow = place else { return place }
+            let hit = sidebar.paneDrop(at: point, source: source, route: route, newWindow: offer)
+            switch hit.place {
+            case .newWindow, .scrolling: break
+            case .rows, .panes, .refuses: return hit.place
+            }
             let screen = window.convertPoint(toScreen: point)
             let dragged = movingFloat?.movingFloatHost
             let front = NSApp.orderedWindows.first { native in
@@ -1531,7 +1540,8 @@ private class AlertEscape: NSView {
                 }
                 return Self.nativeOwner(native, at: screen) != nil
             }
-            return front === window ? place : .refuses
+            guard front === window else { return .refuses }
+            return motion == .step ? hit.step?() ?? hit.place : hit.place
         }
         sidebar.list.shownWindow = { [weak self] in self?.shownWindow }
         sidebar.list.zoomed = { [weak self] in self?.koModel?.layout.layout.window($0)?.effectiveZoom != nil }
@@ -1715,7 +1725,15 @@ private class AlertEscape: NSView {
                 }
             }
             switch wait.cause {
-            case .user: if let position = pane.flatMap({ projection.placements[$0] }) { history.push(position) }
+            case .user, .relocated:
+                if let position = pane.flatMap({ projection.placements[$0] }) {
+                    if case .relocated(let source) = wait.cause,
+                       let window = koModel?.layout.layout.openSessions.first(where: { $0.id == source.session })?.windows.first(where: { $0.id == source.window }) {
+                        let focus = window.panes.contains(source.pane) ? source.pane : window.focus
+                        history.push(.init(session: source.session, window: window.id, pane: focus))
+                    }
+                    history.push(position)
+                }
             case .history(let step, let target): history.go(step, to: target)
             case .automatic: break
             }
@@ -2338,13 +2356,15 @@ private class AlertEscape: NSView {
             case .float: window = source
             }
             guard let window else { return }
-            let cause: VisitCause = switch edit {
-            case .float, .unfloat, .dock, .dockWindow, .swap: source == window ? .automatic : .user
-            default: .user
-            }
+            let cause: VisitCause
             if source != window, let source, let left = edited.snapshot.layout.window(source),
                let session = edited.snapshot.layout.openSessions.first(where: { $0.windows.contains { $0.id == source } }) {
-                history.push(.init(session: session.id, window: source, pane: left.focus))
+                cause = .relocated(from: .init(session: session.id, window: source, pane: left.focus))
+            } else {
+                cause = switch edit {
+                case .float, .unfloat, .dock, .dockWindow, .swap: source == window ? .automatic : .user
+                default: .user
+                }
             }
             if keyFloat != nil, NSApp.keyWindow == nil || NSApp.keyWindow === keyFloat || owns(NSApp.keyWindow) {
                 self.window.makeFirstResponder(nil)
@@ -2737,11 +2757,11 @@ private class AlertEscape: NSView {
         supersedeIntent()
         if case .releaseSideFocus = navigation { return sidebar.list.leave() }
         guard let client = attachment.client else { return }
-        if cause == .user { seedHistory() }
+        if cause.userVisit { seedHistory() }
         let wait = SelectionWait(focus: focus, cause: cause)
         defer {
             if let request = navigationPhase.request {
-                if cause == .user { pendingRecordPick = nil }
+                if cause.userVisit { pendingRecordPick = nil }
                 if let transition {
                     cancelInitialAction()
                     transition.supersede()

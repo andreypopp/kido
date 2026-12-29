@@ -2013,7 +2013,8 @@ place under the pointer as a `PaneDropPlace`: the pane area or
 outside the window (the plain drag), the rows of a window that can take
 the pane, New Window, or a place that refuses (the shown window's rows, the heads,
 the rows of another session, host or stopped session, "+ new
-session", empty space, the tabs band). From the first frame over the
+session", gaps between entries, the fixed controls, the tabs band).
+From the first frame over the
 sidebar the drag's mark is a chip with the pane's name at the pointer,
 to the end of the drag, with no ghost and no pop out; the route never
 returns to the plain drag. The rows of every window that can take
@@ -2054,24 +2055,38 @@ their panes. The last tiled pane of a window may move: its window
 goes with no alert, because no program ends.
 
 **New Window in the sidebar.** After 4pt of movement by the Move
-grip of a tiled pane or a float, the source owner's visible sidebar
-replaces the fixed filter control with “+ New Window”. It does not
-open a collapsed sidebar or move the list. In either grouped filter,
-“ · session name” identifies the source session, even when its rows
-are folded or out of view. Only the name can truncate. A sole tiled
-pane or a zoomed tiled source keeps the filter: the palette's New
-Window rule applies. A float belongs to the session and can move even
-if the shown window is zoomed. A resize or reorder keeps the filter.
+grip of a tiled pane or a float, all free space below the last entry
+of the source owner's sidebar list becomes one drop target. It follows
+all child rows, other groups, stopped sessions, recent hosts and
+“+ new session”. None of those rows is part of the target.
+The scroller, Runtimes and the fixed filter stay outside it. The rule
+is the same in a docked or floating sidebar. A collapsed sidebar
+stays closed. A sole tiled pane or a zoomed tiled source has no such
+target, as in the palette. A float can move even if the shown window
+is zoomed. A resize or reorder has no such target.
 
-The target takes the closed hand, a 1pt accent outline and an 8%
-accent fill at once. The lower corners follow the floating card.
-It stops the spring-load timer and replaces all
-other destination marks, with or without Option. A tiled drag keeps
-its chip. Over the target, a float drag hides the float and shows
-the chip so that the float cannot cover the target. It does not
-spring-load rows. If the chip would extend below the screen, its
-body sits 4pt above the target instead. Away from the target the
+The first row of the target shows “+ New Window”. In either grouped
+filter, “ · session name” identifies the source session, even when its
+rows are folded or out of view. Only the name can truncate. The list
+reserves at least one drop row after its last entry, including the
+usual bottom padding. It adds scroll space without moving any row or
+changing the size of the viewport. The bottom 24pt of the viewport
+scroll the list down even under a still pointer, until the full drop
+row is in view. `app/App/SidebarView.swift` sets the step and bounds;
+`app/App/WindowView.swift` owns the timer.
+Each step checks the pointer again. No row spring-loads during the
+scroll. Leaving the edge, loss of eligibility or the end of the drag
+stops the scroll. A row can then start a full 600ms wait again.
+
+The closed hand, 1pt inset accent outline and 8% accent fill apply
+to the entire visible target at once, with or without Option. Its
+corners are square. It replaces all other destination marks. A tiled
+drag keeps its chip. Over the target, a float drag hides the float
+and shows the chip. It does not spring-load rows. The chip follows
+the pointer. It moves above the pointer to avoid the screen edge or
+the label and clears the label by 4pt. Away from the target the
 usual drag rules apply.
+
 The drop checks the source and target again. A different main window
 or float in front of the target blocks the drop. The dragged float
 and its chip do not. The drop sends one `break_pane` for the existing pane, not a
@@ -2080,7 +2095,8 @@ palette name the source session and the unzoomed source window or
 float. The client core checks the source again on each layout retry.
 The new ko window follows the tiled source window, or comes last in
 the float's session.
-Every end of the drag restores the filter.
+The end of the drag removes the extra scroll space. The list keeps
+its offset unless it is past the new end.
 
 **The arrival of a move to another window** (the drag and "Move Pane
 to Window…"). `WindowOwner.submitSelecting` sends the edit, then
@@ -4241,10 +4257,15 @@ window that it shows, a repair that records nothing. One relayout never
 records two entries.
 
 A move to another ko window by the sidebar drag (including a float
-to New Window) or by "Move Pane to Window…" is one step of Back: before the moved
-pane's position, the arrival pushes the source window's position at
-its `focus` in the layout that the edit returned (the server's
-repaired focus). An entry follows its pane, so without it, when the
+to New Window) or by "Move Pane to Window…" is one step of Back.
+The selection wait carries the source window's `focus` from the
+layout that the edit returned (the server's repaired focus). When the
+selection is confirmed, the owner records the source position and the
+arrival together, in that order. If the source pane left that window
+in the meantime, the owner uses the window's current tiled focus.
+The layout can arrive before the
+edit reply, so a change of keyboard focus must not see a history that
+records only the departure. An entry follows its pane, so without it, when the
 moved pane was the selected one, its entry would follow it to the
 destination and Back would have no target. Back after the move thus
 returns to the source window; when the moved pane was its last tiled

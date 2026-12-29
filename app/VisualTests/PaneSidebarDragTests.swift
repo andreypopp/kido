@@ -13,12 +13,14 @@ import XCTest
     func testPaneDragRefusingRows() async throws { try await scene(.refuses) }
     func testPaneDragAfterTheDrop() async throws { try await scene(.dropped) }
 
-    func testNewWindowFooterWindowed() async throws { try await newWindowFooter(.windowed) }
-    func testNewWindowFooterGrouped() async throws { try await newWindowFooter(.grouped) }
-    func testNewWindowFooterFloatingFullScreen() async throws { try await newWindowFooter(.floating) }
-    func testNewWindowFooterWithASoleTiledPane() async throws { try await newWindowFooter(.sole) }
+    func testNewWindowListTailWindowed() async throws { try await newWindowListTail(.windowed) }
+    func testNewWindowListTailGrouped() async throws { try await newWindowListTail(.grouped) }
+    func testNewWindowListTailFloatingFullScreen() async throws { try await newWindowListTail(.floating) }
+    func testNewWindowListTailWithASoleTiledPane() async throws { try await newWindowListTail(.sole) }
 
-    private enum FooterScene { case windowed, grouped, floating, sole }
+    func testNewWindowListTailWithAFullList() async throws { try await newWindowListTail(.full) }
+
+    private enum TailScene { case windowed, grouped, floating, sole, full }
 
     private func applyTheme(dark: Bool, to window: NSWindow) async {
         guard dark else { window.appearance = NSAppearance(named: .aqua); return }
@@ -31,15 +33,16 @@ import XCTest
         await fulfillment(of: [changed], timeout: 20)
     }
 
-    private func newWindowFooter(_ scene: FooterScene, file: StaticString = #filePath, testName: String = #function) async throws {
+    private func newWindowListTail(_ scene: TailScene, file: StaticString = #filePath, testName: String = #function) async throws {
         NSApp.appearance = NSAppearance(named: .aqua)
         try loadRuntime()
         let pane = koPane("printf '\\033]2;make test\\007'; exec /bin/sleep 60")
         let tree = scene == .sole || scene == .floating ? pane : #"{"split":"h","children":[\#(pane),\#(pane)]}"#
+        let extra = scene == .full ? (3...26).map { #",{"name":"w\#($0)","tree":\#(pane)}"# }.joined() : ""
         let floats = scene == .floating ? #","floats":[{"pane":\#(pane.dropFirst(8).dropLast()),"x":12,"y":4,"cols":24,"rows":8}]"# : ""
         let name = scene == .grouped ? "a-long-session-name-for-the-window-move" : "work"
         _ = try await KoServer.launch(dir: directory.path)
-        try await koPut(directory.path, #"[{"name":"\#(name)","windows":[{"name":"Shell","tree":\#(tree)},{"name":"Docs","tree":\#(pane)}]\#(floats)}]"#)
+        try await koPut(directory.path, #"[{"name":"\#(name)","windows":[{"name":"Shell","tree":\#(tree)},{"name":"Docs","tree":\#(pane)}\#(extra)]\#(floats)}]"#)
         let app = AppDelegate(runtime: runtime)
         app.testConfigureConnection = { $0.testServerDir = self.directory.path; $0.testEndpoint = .unix(self.directory.path + "/socket") }
         let owner = try XCTUnwrap(app.open(.local))
@@ -70,6 +73,11 @@ import XCTest
         let list = owner.sidebar.list
         for dark in [false, true] {
             await applyTheme(dark: dark, to: owner.window)
+            if scene == .full {
+                let scroll = list.visualScroll
+                scroll.contentView.scroll(to: .zero)
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
             if scene == .floating {
                 owner.sidebar.dismissFloating()
                 owner.window.makeKeyAndOrderFront(nil)
@@ -81,30 +89,42 @@ import XCTest
             let chrome = try XCTUnwrap(driver.visualChromes.first { $0.pane == id })
             let source = try XCTUnwrap(chrome.window)
             let start = chrome.convert(NSPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.midY), to: nil)
-            let footer = list.visualFilterControl
-            let footerFrame = owner.window.convertToScreen(footer.convert(footer.bounds, to: nil))
-            let end = NSPoint(x: footerFrame.midX, y: footerFrame.midY)
             func event(_ type: NSEvent.EventType, _ screen: NSPoint) throws -> NSEvent {
                 try XCTUnwrap(NSEvent.mouseEvent(with: type, location: source.convertPoint(fromScreen: screen), modifierFlags: [], timestamp: 0,
                     windowNumber: source.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
             }
             let point = source.convertPoint(toScreen: start)
             try driver.beginDrag(id, event(.leftMouseDown, point))
-            try driver.continueDrag(event(.leftMouseDragged, NSPoint(x: point.x + 12, y: point.y)))
+            let rest: NSPoint
+            if scene == .floating {
+                let tail = owner.window.convertToScreen(list.convert(list.visualTailFrame, to: nil))
+                rest = NSPoint(x: tail.midX, y: tail.maxY + 2)
+            } else {
+                rest = NSPoint(x: point.x + 12, y: point.y)
+            }
+            try driver.continueDrag(event(.leftMouseDragged, rest))
             if scene != .sole { XCTAssertNotNil(list.paneDrag?.newWindow) }
+            XCTAssertEqual(list.visualFilterControl.accessibilityLabel(), list.filter.label)
+            if scene == .full { XCTAssertTrue(list.visualListTail.isHidden) }
             for view in session.views where !view.isHidden || view === driver {
                 for pane in view.displayedPanes where !pane.isHidden { await presentedFrame(pane) }
             }
             for hover in [false, true] {
                 if hover {
-                    if scene == .floating {
-                        try driver.continueDrag(event(.leftMouseDragged, NSPoint(x: end.x, y: footerFrame.maxY + 2)))
+                    if scene == .full {
+                        let scroll = list.visualScroll, clip = scroll.contentView
+                        let beyondEnd = clip.bounds.offsetBy(dx: 0, dy: clip.documentRect.height)
+                        clip.scroll(to: clip.constrainBoundsRect(beyondEnd).origin)
+                        scroll.reflectScrolledClipView(clip)
+                        XCTAssertEqual(list.visualTailFrame.height, list.metrics.filterHeight, accuracy: 1)
                     }
+                    let tail = owner.window.convertToScreen(list.convert(list.visualTailFrame, to: nil))
+                    let end = NSPoint(x: tail.midX, y: scene == .floating ? tail.maxY - 5 : tail.midY)
                     try driver.continueDrag(event(.leftMouseDragged, end))
                     if scene == .floating {
                         XCTAssertEqual(source.alphaValue, 0)
                         let body = try XCTUnwrap(driver.visualChipBody)
-                        XCTAssertEqual(body.minY, footerFrame.maxY + 4, accuracy: 0.5)
+                        XCTAssertEqual(body.minY, tail.maxY + 4, accuracy: 0.5)
                     }
                 }
                 XCTAssertEqual(list.paneDrag?.target, hover && scene != .sole ? .newWindow : nil)
@@ -112,7 +132,11 @@ import XCTest
                 let chip = [driver.visualChipWindow].compactMap { $0 }
                 let image = if scene == .floating { try fullscreenHostImage(owner, root: root, overlays: chip) }
                     else { familyImage(of: root, hosts: chip, extend: true) }
-                checkSnapshot { verifySnapshot(of: image, as: .pixels, named: "\(dark ? "dark" : "light")-\(hover ? "hover" : "rest")", record: $0, file: file, testName: testName) }
+                checkSnapshot { record in
+                    withSnapshotTesting(record: record ? .all : .never) {
+                        verifySnapshot(of: image, as: .pixels, named: "\(dark ? "dark" : "light")-\(hover ? "hover" : "rest")", file: file, testName: testName)
+                    }
+                }
             }
             driver.cancelDrag()
             XCTAssertEqual(list.visualFilterControl.accessibilityLabel(), list.filter.label)

@@ -232,16 +232,16 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     }
     private let cardEdge = CardEdge()
     private let cardMask = CAShapeLayer()
-    func paneDrop(at point: NSPoint, source: PaneID, route: PaneDropRoute = .tiled(arrived: nil), newWindow: PaneDragOffer.NewWindow? = nil) -> PaneDropPlace {
-        guard let window = view.window else { return .refuses }
+    func paneDrop(at point: NSPoint, source: PaneID, route: PaneDropRoute = .tiled(arrived: nil), newWindow: PaneDragOffer.NewWindow? = nil) -> PaneDropHit {
+        guard let window = view.window else { return .init(place: .refuses) }
         let screen = window.convertPoint(toScreen: point)
-        if !window.frame.contains(screen) { return .panes }
+        if !window.frame.contains(screen) { return .init(place: .panes) }
         if content.bounds.contains(content.convert(point, from: nil)),
-           !(isFloating && cardEdge.bounds.contains(cardEdge.convert(point, from: nil))) { return .panes }
+           !(isFloating && cardEdge.bounds.contains(cardEdge.convert(point, from: nil))) { return .init(place: .panes) }
         if !isCollapsed, !list.isHiddenOrHasHiddenAncestor, list.bounds.contains(list.convert(point, from: nil)) {
-            return list.paneDropPlace(at: point, source: source, route: route, newWindow: newWindow)
+            return list.paneDropHit(at: point, source: source, route: route, newWindow: newWindow)
         }
-        return .refuses
+        return .init(place: .refuses)
     }
     #if KIDO_VISUAL
     var visualCard: NSView { cardEdge }
@@ -602,8 +602,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         list.frame = isFloating ? dock.convert(cardEdge.bounds.insetBy(dx: separatorWidth, dy: separatorWidth), from: cardEdge) : dock.bounds
         list.dockedPaneTop = hasPaneHeader ? nil : list.convert(terminalHost.bounds, from: terminalHost).minY
         list.clipsToBounds = true
-        list.footerBottomRadius = isFloating ? 18 - separatorWidth : 0
-        list.layer?.cornerRadius = list.footerBottomRadius
+        list.layer?.cornerRadius = isFloating ? 18 - separatorWidth : 0
         list.layer?.masksToBounds = isFloating
         list.layer?.borderWidth = 0
         if let outside, let root = outside.superview, let glass = dockedGlass {

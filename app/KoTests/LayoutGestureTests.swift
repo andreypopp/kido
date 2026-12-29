@@ -475,7 +475,7 @@ import XCTest
         try assertPaneClick(owner, target)
     }
 
-    func testPaneGripDropsIntoANewWindowFromTheFooter() throws {
+    func testPaneGripDropsIntoANewWindowFromTheListTail() throws {
         let (owner, client) = try shown(#"[{"name":"source","windows":[{"name":"a","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}},{"name":"b","tree":\#(sleep)}]},{"name":"other","windows":[{"name":"c","tree":\#(sleep)}]}]"#)
         let source = PaneID(number: 2), first = WindowID(number: 1), second = WindowID(number: 2)
         let session = try XCTUnwrap(owner.testSession)
@@ -485,7 +485,11 @@ import XCTest
         owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
         owner.window.orderFront(nil)
         let grip = try paneGrip(session, source)
-        let footer = list.visualFilterControl
+        let filterControl = list.visualFilterControl
+        func tailPoint(deep: Bool = false) -> NSPoint {
+            let frame = list.visualTailFrame
+            return list.convert(NSPoint(x: frame.midX, y: deep ? frame.maxY - 5 : frame.minY + 5), to: nil)
+        }
         func event(_ type: NSEvent.EventType, at view: NSView) throws -> NSEvent {
             try event(type, at: view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
         }
@@ -515,11 +519,26 @@ import XCTest
             owner.refreshSidebar()
             list.layoutSubtreeIfNeeded()
             grip.mouseDown(with: try event(.leftMouseDown, at: grip))
-            grip.mouseDragged(with: try event(.leftMouseDragged, at: footer))
-            XCTAssertEqual(footer.accessibilityLabel(), filter.grouped ? "New Window · source" : "New Window")
+            grip.mouseDragged(with: try event(.leftMouseDragged, at: filterControl))
+            XCTAssertNotEqual(list.paneDrag?.target, .newWindow)
+            XCTAssertEqual(filterControl.accessibilityLabel(), filter.label)
+            if filter.grouped {
+                let index = try XCTUnwrap(list.visualEntries.firstIndex { if case .newSession = $0 { true } else { false } })
+                let rect = list.table.rect(ofRow: index)
+                let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: index, makeIfNecessary: true))
+                driver.continueDrag(try event(.leftMouseDragged, at: list.table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)))
+                XCTAssertNotEqual(list.paneDrag?.target, .newWindow)
+                XCTAssertEqual(cell.alphaValue, list.theme.outageAlpha)
+            } else if !list.runtimeSection.isHidden {
+                driver.continueDrag(try event(.leftMouseDragged, at: list.runtimeSection))
+                XCTAssertNotEqual(list.paneDrag?.target, .newWindow)
+            }
+            driver.continueDrag(try event(.leftMouseDragged, at: tailPoint(deep: filter.grouped)))
+            XCTAssertEqual(list.visualListTail.accessibilityLabel(), filter.grouped ? "New Window · source" : "New Window")
             XCTAssertEqual(list.paneDrag?.target, .newWindow)
-            NSApp.sendEvent(try event(.keyDown, at: footer))
-            XCTAssertEqual(footer.accessibilityLabel(), filter.label)
+            NSApp.sendEvent(try event(.keyDown, at: filterControl))
+            XCTAssertTrue(list.visualListTail.isHidden)
+            XCTAssertEqual(filterControl.accessibilityLabel(), filter.label)
             XCTAssertNil(session.reorder.gesture)
             XCTAssertFalse(driver.visualSidebarDragMonitoring)
         }
@@ -527,15 +546,15 @@ import XCTest
         owner.refreshSidebar()
         list.layoutSubtreeIfNeeded()
         grip.mouseDown(with: try event(.leftMouseDown, at: grip))
-        grip.mouseDragged(with: try event(.leftMouseDragged, at: footer))
+        grip.mouseDragged(with: try event(.leftMouseDragged, at: tailPoint()))
         let current = owner.currentSidebarContent
         let target = try XCTUnwrap(current.target)
         for foreign in [SessionMenuRow.Target(place: UUID(), instance: target.instance, session: target.session),
                         .init(place: target.place, instance: target.instance, session: SessionID(number: 2))] {
             list.show(.current(.init(target: foreign, snapshot: current.snapshot, scope: current.scope, projection: current.projection)))
-            XCTAssertEqual(footer.accessibilityLabel(), list.filter.label)
+            XCTAssertTrue(list.visualListTail.isHidden)
         }
-        grip.mouseUp(with: try event(.leftMouseUp, at: footer))
+        grip.mouseUp(with: try event(.leftMouseUp, at: tailPoint()))
         XCTAssertTrue(edits.isEmpty)
         XCTAssertEqual(owner.testHistory, history)
         owner.refreshSidebar()
@@ -550,26 +569,26 @@ import XCTest
         grip.mouseDown(with: try event(.leftMouseDown, at: grip))
         grip.mouseDragged(with: try springEvent())
         XCTAssertTrue(driver.visualSpringScheduled)
-        driver.continueDrag(try event(.leftMouseDragged, at: footer))
+        driver.continueDrag(try event(.leftMouseDragged, at: tailPoint()))
         XCTAssertEqual(list.paneDrag?.target, .newWindow)
         XCTAssertFalse(driver.visualSpringScheduled)
-        NSApp.sendEvent(try event(.keyDown, at: footer))
+        NSApp.sendEvent(try event(.keyDown, at: filterControl))
 
         session.springLoadDelay = 0.01
         grip.mouseDown(with: try event(.leftMouseDown, at: grip))
         grip.mouseDragged(with: try springEvent())
         wait("the second window spring-loads") { owner.shownWindow == second }
-        driver.continueDrag(try event(.leftMouseDragged, at: footer))
+        driver.continueDrag(try event(.leftMouseDragged, at: tailPoint()))
         XCTAssertEqual(list.paneDrag?.target, .newWindow)
         XCTAssertFalse(driver.visualSpringScheduled)
-        NSApp.sendEvent(try event(.keyDown, at: footer))
+        NSApp.sendEvent(try event(.keyDown, at: filterControl))
         XCTAssertEqual(owner.shownWindow, first)
         XCTAssertEqual(owner.testHistory, history)
 
         grip.mouseDown(with: try event(.leftMouseDown, at: grip))
         grip.mouseDragged(with: try springEvent())
         wait("the second window spring-loads again") { owner.shownWindow == second }
-        NSApp.sendEvent(try event(.leftMouseUp, at: footer))
+        NSApp.sendEvent(try event(.leftMouseUp, at: tailPoint(deep: true)))
         XCTAssertEqual(edits, [.breakPane(.init(pane: source, session: SessionID(number: 1), source: .init(window: first)))])
         wait("the moved pane receives focus in its new window") {
             owner.testNavigationIdle && owner.testModel?.selection.pane == source && owner.shownWindow == WindowID(number: 4)
@@ -588,7 +607,7 @@ import XCTest
         XCTAssertFalse(driver.visualSidebarDragMonitoring)
     }
 
-    func testNewWindowFooterRefusesTheLastTiledPaneEvenWithAFloat() throws {
+    func testListTailRefusesTheLastTiledPaneEvenWithAFloat() throws {
         let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"a","tree":{"split":"h","children":[\#(sleep),\#(sleep),\#(sleep)]}},{"name":"b","tree":\#(sleep)}]}]"#)
         let session = try XCTUnwrap(owner.testSession)
         let source = PaneID(number: 1), peer = PaneID(number: 2), floating = PaneID(number: 3)
@@ -600,15 +619,15 @@ import XCTest
         owner.sidebar.isCollapsed = false
         owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
         let list = owner.sidebar.list
-        let footer = list.visualFilterControl
-        func event(_ type: NSEvent.EventType, at view: NSView) throws -> NSEvent {
-            let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        let tail = list.visualTailFrame
+        let end = list.convert(NSPoint(x: tail.midX, y: tail.midY), to: nil)
+        func event(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
             return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
                 windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         }
         var button = try paneGrip(session, source)
-        button.mouseDown(with: try event(.leftMouseDown, at: button))
-        button.mouseDragged(with: try event(.leftMouseDragged, at: footer))
+        button.mouseDown(with: try event(.leftMouseDown, at: button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)))
+        button.mouseDragged(with: try event(.leftMouseDragged, at: end))
         XCTAssertEqual(list.paneDrag?.target, .newWindow)
         _ = try client.edit(.float(.init(pane: source)))
         wait("a layer change cancels the offered drop") { session.pane(source)?.window is FloatWindow && list.paneDrag == nil }
@@ -617,22 +636,212 @@ import XCTest
         _ = try client.edit(.unfloat(.init(edge: .left, pane: source, target: peer)))
         wait("the source returns to its tiled window") { session.pane(source)?.window === owner.window && owner.testModel?.layout.layout.window(first)?.panes.count == 2 }
         button = try paneGrip(session, source)
-        button.mouseDown(with: try event(.leftMouseDown, at: button))
-        button.mouseDragged(with: try event(.leftMouseDragged, at: footer))
+        button.mouseDown(with: try event(.leftMouseDown, at: button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)))
+        button.mouseDragged(with: try event(.leftMouseDragged, at: end))
         XCTAssertEqual(list.paneDrag?.target, .newWindow)
         try client.delete(KO_DELETE_PANE, peer)
-        wait("the footer returns to the filter when only one tiled pane remains") {
-            owner.testModel?.layout.layout.window(first)?.panes == [source] && footer.accessibilityLabel() == list.filter.label
+        wait("the list tail hides when only one tiled pane remains") {
+            owner.testModel?.layout.layout.window(first)?.panes == [source] && list.visualListTail.isHidden
         }
         var edits: [KoSchema.Edit] = []
         session.editSelecting = { edits.append($0) }
-        button.mouseUp(with: try event(.leftMouseUp, at: footer))
+        button.mouseUp(with: try event(.leftMouseUp, at: end))
         XCTAssertTrue(edits.isEmpty)
         XCTAssertEqual(windows(client).map(\.panes), [[source], [PaneID(number: 4)]])
         XCTAssertEqual(floats(client).map(\.pane), [floating])
         XCTAssertNil(list.paneDrag)
         XCTAssertNil(session.reorder.gesture)
         XCTAssertFalse(driver.visualSidebarDragMonitoring)
+    }
+
+    func testTiledMoveGripScrollsToTheListTail() throws {
+        let extra = (2...24).map { #",{"name":"w\#($0)","tree":\#(sleep)}"# }.joined()
+        let (owner, client) = try shown(#"[{"name":"source","windows":[{"name":"first","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}\#(extra)]}]"#)
+        let first = WindowID(number: 1), source = PaneID(number: 2)
+        let session = try XCTUnwrap(owner.testSession)
+        let driver = try XCTUnwrap(session.windows[first])
+        let grip = try paneGrip(session, source)
+        let list = owner.sidebar.list
+        owner.sidebar.isCollapsed = false
+        owner.window.orderFront(nil)
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let scroll = list.visualScroll, clip = scroll.contentView
+        let last = list.table.rect(ofRow: list.table.numberOfRows - 1)
+        let start = grip.convert(NSPoint(x: grip.bounds.midX, y: grip.bounds.midY), to: nil)
+        let edge = clip.convert(NSPoint(x: clip.bounds.midX, y: clip.bounds.maxY - 2), to: nil)
+        let exit = list.visualFilterControl.convert(NSPoint(x: clip.bounds.midX, y: 10), to: nil)
+        let padding = scroll.contentInsets.bottom
+        func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        func begin() throws {
+            grip.mouseDown(with: try event(.leftMouseDown, start))
+            grip.mouseDragged(with: try event(.leftMouseDragged, edge))
+        }
+        clip.scroll(to: NSPoint(x: 0, y: max(0, last.maxY - clip.bounds.height - 78)))
+        scroll.reflectScrolledClipView(clip)
+        let original = clip.bounds
+        XCTAssertTrue(list.visualTailFrame.isEmpty)
+        session.springLoadDelay = 0.01
+        try begin()
+        XCTAssertTrue(driver.visualSidebarScrolling)
+        NSApp.sendEvent(try event(.leftMouseUp, edge))
+        XCTAssertFalse(driver.visualSidebarScrolling)
+        XCTAssertNil(list.paneDrag)
+        XCTAssertEqual(clip.bounds, original)
+        XCTAssertEqual(owner.shownWindow, first)
+
+        try begin()
+        let scroller = try XCTUnwrap(scroll.verticalScroller)
+        let track = scroller.convert(NSPoint(x: scroller.bounds.midX, y: scroller.bounds.maxY - 2), to: nil)
+        NSApp.sendEvent(try event(.leftMouseDragged, track))
+        XCTAssertFalse(driver.visualSidebarScrolling)
+        XCTAssertNotEqual(list.paneDrag?.target, .newWindow)
+        NSApp.sendEvent(try event(.leftMouseUp, track))
+
+        try begin()
+        XCTAssertEqual(clip.bounds, original)
+        XCTAssertEqual(list.table.rect(ofRow: list.table.numberOfRows - 1), last)
+        XCTAssertEqual(scroll.contentInsets.bottom, list.metrics.filterHeight)
+        XCTAssertTrue(driver.visualSidebarScrolling)
+        XCTAssertFalse(driver.visualSpringScheduled)
+        wait("the still pointer scrolls the rows") { clip.bounds.minY > original.minY }
+        NSApp.sendEvent(try event(.leftMouseDragged, exit))
+        XCTAssertFalse(driver.visualSidebarScrolling)
+        XCTAssertNotEqual(list.paneDrag?.target, .newWindow)
+        XCTAssertEqual(owner.shownWindow, first)
+        NSApp.sendEvent(try event(.leftMouseUp, exit))
+        XCTAssertNil(list.paneDrag)
+        XCTAssertEqual(scroll.contentInsets.bottom, padding)
+
+        try begin()
+        XCTAssertTrue(driver.visualSidebarScrolling)
+        let current = owner.currentSidebarContent
+        let target = try XCTUnwrap(current.target)
+        let foreign = SessionMenuRow.Target(place: UUID(), instance: target.instance, session: target.session)
+        list.show(.current(.init(target: foreign, snapshot: current.snapshot, scope: current.scope, projection: current.projection)))
+        let afterLoss = clip.bounds.origin
+        wait("the timer stops after loss of scope") { !driver.visualSidebarScrolling }
+        XCTAssertEqual(clip.bounds.origin, afterLoss)
+        NSApp.sendEvent(try event(.leftMouseUp, edge))
+        XCTAssertEqual(owner.shownWindow, first)
+        owner.refreshSidebar()
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        clip.scroll(to: original.origin)
+        scroll.reflectScrolledClipView(clip)
+
+        try begin()
+        wait("part of the list tail enters under the still pointer") {
+            let height = list.visualTailFrame.height
+            return height > 2 && height < list.metrics.filterHeight && list.paneDrag?.target == .newWindow
+        }
+        XCTAssertFalse(driver.visualSpringScheduled)
+        wait("one full drop row is visible and scrolling stops") { !driver.visualSidebarScrolling }
+        XCTAssertEqual(list.visualTailFrame.height, list.metrics.filterHeight, accuracy: 1)
+        XCTAssertEqual(owner.shownWindow, first)
+        let cancel = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: edge, modifierFlags: [], timestamp: 0,
+            windowNumber: owner.window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        let extendedEnd = clip.bounds.minY
+        NSApp.sendEvent(cancel)
+        XCTAssertFalse(driver.visualSidebarScrolling)
+        XCTAssertTrue(list.visualListTail.isHidden)
+        XCTAssertLessThan(clip.bounds.minY, extendedEnd)
+        XCTAssertEqual(list.visualTailFrame.height, padding, accuracy: 1)
+
+        let pid = try XCTUnwrap(client.model().pane(source)?.pid)
+        try begin()
+        wait("the end is offered again") { list.paneDrag?.target == .newWindow && !driver.visualSidebarScrolling }
+        NSApp.sendEvent(try event(.leftMouseUp, edge))
+        wait("the dropped pane receives focus") { owner.testModel?.selection.pane == source && owner.shownWindow == WindowID(number: 25) }
+        XCTAssertEqual(try client.model().pane(source)?.pid, pid)
+        XCTAssertNil(list.paneDrag)
+        XCTAssertFalse(driver.visualSidebarScrolling)
+    }
+
+    func testSidebarTailKeepsLegacyGutterAndRechecksAStillPointer() async throws {
+        let extra = (2...12).map { #",{"name":"w\#($0)","tree":\#(sleep)}"# }.joined()
+        let dir = try stateDir()
+        try FileManager.default.createDirectory(atPath: dir + "/.config/ko", withIntermediateDirectories: true)
+        try "runtimes:\n  deb: {command: {}}\n".write(toFile: dir + "/.config/ko/config.yaml", atomically: true, encoding: .utf8)
+        _ = try server(at: dir, environment: ["KO_RUNTIME_COMMAND_KIND": "1"])
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"source","windows":[{"name":"first","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}\#(extra)]}]}}"#, dir: dir)
+        let owner = try owner(dir)
+        await waitAsync("the owner shows the layout at its own size") {
+            owner.testSession?.windows[WindowID(number: 1)]?.visualGeometryReady == true
+                && owner.sidebar.list.runtimeSection.rows.count == 1
+        }
+        let session = try XCTUnwrap(owner.testSession), source = PaneID(number: 2)
+        let driver = try XCTUnwrap(session.windows[WindowID(number: 1)])
+        let grip = try paneGrip(session, source)
+        let list = owner.sidebar.list, scroll = list.visualScroll, clip = scroll.contentView
+        let runtime = list.runtimeSection
+        let wasCollapsed = runtime.collapsed
+        defer { runtime.collapsed = wasCollapsed }
+        owner.sidebar.isCollapsed = false
+        owner.window.orderFront(nil)
+        scroll.scrollerStyle = .legacy
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        root.layoutSubtreeIfNeeded()
+        runtime.collapsed = false
+        list.layoutSubtreeIfNeeded()
+        let expandedHeight = runtime.frame.height
+        runtime.collapsed = true
+        list.layoutSubtreeIfNeeded()
+        let runtimeDelta = expandedHeight - runtime.frame.height
+        XCTAssertGreaterThan(runtimeDelta + 10, 24)
+        let last = list.table.rect(ofRow: list.table.numberOfRows - 1)
+        var frame = owner.window.frame
+        let free = (scroll.contentInsets.bottom + list.metrics.filterHeight) / 2
+        let delta = last.maxY + free - clip.bounds.height
+        frame.origin.y -= delta
+        frame.size.height += delta
+        owner.window.setFrame(frame, display: true)
+        root.layoutSubtreeIfNeeded()
+        let viewport = clip.frame, first = list.table.rect(ofRow: 0)
+        XCTAssertEqual(list.visualTailFrame.height, free, accuracy: 1)
+        XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
+        XCTAssertEqual(viewport.width, scroll.bounds.width)
+        XCTAssertTrue(scroll.autohidesScrollers)
+        XCTAssertTrue(scroll.hasVerticalScroller)
+        let start = grip.convert(NSPoint(x: grip.bounds.midX, y: grip.bounds.midY), to: nil)
+        let point = clip.convert(NSPoint(x: clip.bounds.midX, y: clip.bounds.maxY - runtimeDelta - 10), to: nil)
+        func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        session.springLoadDelay = 60
+        grip.mouseDown(with: try event(.leftMouseDown, start))
+        grip.mouseDragged(with: try event(.leftMouseDragged, point))
+        XCTAssertEqual(clip.frame, viewport)
+        XCTAssertEqual(list.table.rect(ofRow: 0), first)
+        XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
+        XCTAssertEqual(scroll.contentInsets.bottom, list.metrics.filterHeight)
+        XCTAssertFalse(driver.visualSidebarScrolling)
+        XCTAssertNotEqual(list.paneDrag?.target, .newWindow)
+
+        runtime.collapsed = false
+        list.layoutSubtreeIfNeeded()
+        XCTAssertEqual(clip.frame.height, viewport.height - runtimeDelta, accuracy: 1)
+        XCTAssertEqual(clip.bounds.maxY - clip.convert(point, from: nil).y, 10, accuracy: 1)
+        XCTAssertTrue(driver.visualPaneDragging)
+        await waitAsync("the smaller viewport scrolls to the full tail under the still pointer") {
+            list.paneDrag?.target == .newWindow && !driver.visualSidebarScrolling
+        }
+        XCTAssertGreaterThan(clip.bounds.minY, 0)
+        XCTAssertEqual(list.visualTailFrame.height, list.metrics.filterHeight, accuracy: 1)
+        XCTAssertFalse(driver.visualSpringScheduled)
+        runtime.collapsed = true
+        list.layoutSubtreeIfNeeded()
+        await waitAsync("the larger viewport clears the hover without another drag event") {
+            list.paneDrag?.target != .newWindow && !driver.visualSidebarScrolling
+        }
+        NSApp.sendEvent(try event(.leftMouseUp, point))
+        XCTAssertNil(list.paneDrag)
+        XCTAssertEqual(clip.frame, viewport)
+        XCTAssertEqual(list.table.rect(ofRow: 0), first)
+        XCTAssertTrue(scroll.autohidesScrollers)
+        XCTAssertTrue(scroll.hasVerticalScroller)
     }
 
     func testPaneDragKeepsArrivalWhileHoveringAndRefusesItsSource() throws {
@@ -769,11 +978,11 @@ import XCTest
         session.update(edited.snapshot.layout.openSessions, shown: first, selected: source, marks: [:])
         XCTAssertFalse(driver.visualSpringScheduled)
         XCTAssertTrue(driver.visualSidebarDragMonitoring)
-        XCTAssertEqual(owner.sidebar.paneDrop(at: row, source: source), .refuses)
+        XCTAssertEqual(owner.sidebar.paneDrop(at: row, source: source).place, .refuses)
         XCTAssertEqual(owner.shownWindow, first)
         XCTAssertTrue(driver.visualSidebarDragMonitoring)
         XCTAssertNil(list.paneDrag?.target)
-        XCTAssertEqual(owner.sidebar.paneDrop(at: row, source: source), .refuses)
+        XCTAssertEqual(owner.sidebar.paneDrop(at: row, source: source).place, .refuses)
     }
 
     func testPaneDragArrivalRejectsCentreAcceptsWindowEdgeAndClosesEmptySource() throws {
@@ -812,12 +1021,12 @@ import XCTest
         owner.refreshSidebar()
         owner.sidebar.list.layoutSubtreeIfNeeded()
         for refused in [first, WindowID(number: 3), WindowID(number: 4)] {
-            XCTAssertEqual(try owner.sidebar.paneDrop(at: row(refused), source: source), .refuses)
+            XCTAssertEqual(try owner.sidebar.paneDrop(at: row(refused), source: source).place, .refuses)
         }
         let list = owner.sidebar.list
         let head = try XCTUnwrap(list.visualEntries.firstIndex { if case .session(let header) = $0 { header.target != list.visualTarget } else { false } })
         let headRect = list.table.rect(ofRow: head)
-        XCTAssertEqual(owner.sidebar.paneDrop(at: list.table.convert(CGPoint(x: headRect.midX, y: headRect.midY), to: nil), source: source), .refuses)
+        XCTAssertEqual(owner.sidebar.paneDrop(at: list.table.convert(CGPoint(x: headRect.midX, y: headRect.midY), to: nil), source: source).place, .refuses)
         session.springLoadDelay = 0.01
         let history = owner.testHistory
         var edits: [KoSchema.Edit] = []
