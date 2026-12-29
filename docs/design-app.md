@@ -3863,18 +3863,27 @@ every sidebar, the session menu and the palette
 the list, so the row goes and no location appears. Disconnect is the
 session menu's; the host then returns as a recent row.
 
-The window's own session is a projection of its owner's snapshot, as
-in the `current session` filter; every other session is a projection of its
-connection's directory model with an unselected scope
-(`SidebarScope` in `SidebarFeed/Rows.swift`), so the directory's
-fallback selection never marks a row. The entries
+The directory supplies the session list, order, names and open or closed
+state. For each open session on the window's connection, the sidebar
+uses the window client's snapshot if it has that session open on the
+same server instance. Thus a change of session keeps the client's seen
+marks on pane rows, program records and folded summaries. For other
+connections, or if the window has no matching session yet, the rows
+come from the directory. If only the window client loses its link, the
+selected session keeps its read-only view. The live directory supplies
+the other sessions until the window client reconnects. Each session's
+snapshot also determines which record disclosures and pending closes
+are still valid. Only the selected session gets the window's
+selection. All other sessions have an unselected scope (`SidebarScope`
+in `SidebarFeed/Rows.swift`), so no fallback selection marks a row. The entries
 (`SidebarEntry` in `app/App/SidebarSessions.swift`) are a session
 header or a pane row, each with the session's target (connection,
 server instance and session); the folds, the record disclosures and
 the closes are keyed by that target, because two
-places can have the same ids. A connection reports every model read of
-its directory client, so a status or a title of another session
-changes the list at once.
+places can have the same ids. Each directory update refreshes the
+session list and the rows that use the directory. A window client
+update refreshes the rows that use that client, also for sessions
+that are not selected.
 
 A click on a header row, except on its controls, folds the session to
 its name and one dot for each pane row of a tiled pane. The folds

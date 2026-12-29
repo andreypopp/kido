@@ -467,6 +467,31 @@ import XCTest
         XCTAssertEqual(folds, 1)
     }
 
+    private func recordSnapshot(_ session: SessionID, pane: PaneID, root: WindowID, instance: ServerInstance) -> Snapshot {
+        let value = KoSchema.PaneJson(command: [], cwd: "/tmp", id: pane, inbox: true, label: "Pane", mark: .running, recordsSeen: false, started: 0,
+            status: .init(kind: .host(.init(pane: .koaAgent(.init(session: "agent", status: .init(since: 0, state: .idle(.init())))))), programStatus: .init(records: [.idle(.init(closeable: true, id: "record", selectable: true))], serial: 0), since: 0, title: "Pane"), surface: .terminal(.init()), title: "Pane", vars: [:])
+        return Snapshot(clock: .init(now: 0, local: 0), client: .init(session: session, window: root, pane: pane), serverInstance: instance,
+                        sessions: [.init(id: session, name: "session", nodes: [.item(Item(pane: value), root)])])
+    }
+
+    func testUnselectedSessionsKeepDisclosuresFromTheirOwnSnapshots() throws {
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        let place = UUID(), instance = ServerInstance("same-instance")
+        let sections = [UInt32(1), 2].map { number in
+            let session = SessionID(number: number), pane = PaneID(number: number), window = WindowID(number: number)
+            let snapshot = recordSnapshot(session, pane: pane, root: window, instance: instance)
+            return SessionSection(target: .init(place: place, instance: instance, session: session), name: "session", place: .local, presence: .unshown,
+                                  snapshot: snapshot, scope: SidebarScope(session: session, presentation: .unselected, windows: [window]), projection: PaneProjection(snapshot))
+        }
+        list.show(.sections([.local(place, .ready, sections)]))
+        for section in sections {
+            let pane = try XCTUnwrap(section.snapshot?.client.pane)
+            list.setExpanded(section.target, .pane(section.target.session, pane), true)
+        }
+        let records: [SessionID] = list.visualRows.compactMap { row in if case .program = row.id { row.id.session } else { nil } }
+        XCTAssertEqual(records, sections.map(\.target.session))
+    }
+
     func testQualifiedFoldsClosingAndKeyboardAcrossSections() throws {
         let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
         let list = SidebarView(metrics: metrics)
@@ -479,10 +504,7 @@ import XCTest
         let instance = ServerInstance("same-instance")
         let first = SessionMenuRow.Target(place: UUID(), instance: instance, session: session)
         let second = SessionMenuRow.Target(place: UUID(), instance: instance, session: session)
-        let value = KoSchema.PaneJson(command: [], cwd: "/tmp", id: pane, inbox: true, label: "Pane", mark: .running, recordsSeen: false, started: 0,
-            status: .init(kind: .host(.init(pane: .koaAgent(.init(session: "agent", status: .init(since: 0, state: .idle(.init())))))), programStatus: .init(records: [.idle(.init(closeable: true, id: "record", selectable: true))], serial: 0), since: 0, title: "Pane"), surface: .terminal(.init()), title: "Pane", vars: [:])
-        let snapshot = Snapshot(clock: .init(now: 0, local: 0), client: .init(session: session, window: root, pane: pane), serverInstance: instance,
-                                sessions: [.init(id: session, name: "session", nodes: [.item(Item(pane: value), root)])])
+        let snapshot = recordSnapshot(session, pane: pane, root: root, instance: instance)
         let selected = SidebarScope(session: session, presentation: .selected(window: root, pane: snapshot.client), windows: [root])
         let sections = [first, second].map { target in
             SessionSection(target: target, name: "session", place: .local, presence: target == first ? .selected : .unshown,

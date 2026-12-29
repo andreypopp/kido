@@ -19,14 +19,18 @@ public struct SidebarScope: Equatable, Sendable {
     }
 }
 
-extension Snapshot {
+extension SessionNodes {
     public var sidebarRowIDs: Set<SidebarRow.ID> {
-        Set(sessions.flatMap { session in session.items.flatMap { item in
-            [SidebarRow.ID.pane(session.id, item.id)] + (item.pane.status?.programStatus.records ?? []).filter { !$0.id.isEmpty }.map {
-                SidebarRow.ID.program(session.id, item.id, Data($0.id.utf8))
+        Set(items.flatMap { item in
+            [SidebarRow.ID.pane(id, item.id)] + (item.pane.status?.programStatus.records ?? []).filter { !$0.id.isEmpty }.map {
+                SidebarRow.ID.program(id, item.id, Data($0.id.utf8))
             }
-        } })
+        })
     }
+}
+
+extension Snapshot {
+    public var sidebarRowIDs: Set<SidebarRow.ID> { Set(sessions.flatMap(\.sidebarRowIDs)) }
 }
 
 public struct SidebarRow: Equatable, Sendable {

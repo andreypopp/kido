@@ -314,6 +314,85 @@ import XCTest
         XCTAssertEqual(target.instance, original.serverInstance)
     }
 
+    func testGroupedSidebarKeepsSeenOutcomesAcrossSessionSwitches() throws {
+        let dir = try server()
+        let pane = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"a","windows":[{"name":"one","tree":\#(pane)}]},{"name":"b","windows":[{"name":"two","tree":\#(pane)}]},{"name":"c","windows":[{"name":"three","tree":\#(pane)}]}]}}"#, dir: dir)
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        owner.testAttended = false
+        let list = owner.sidebar.list
+        list.chooseFilter(.all)
+        wait("first session selected") { owner.testBanner.isHidden && list.visualRows.count == 3 && list.visualTarget?.session == SessionID(number: 1) }
+        let snapshot = try XCTUnwrap(owner.snapshot)
+        let a = try XCTUnwrap(list.visualTarget)
+        let b = SessionMenuRow.Target(place: a.place, instance: a.instance, session: snapshot.sessions[1].id)
+        let other = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: a.instance, session: snapshot.sessions[2].id)))
+        let id = snapshot.client.pane
+        func rows(_ window: WindowOwner) -> [SidebarRow] {
+            window.sidebar.list.visualRows.filter { $0.id.session == a.session }
+        }
+        func select(_ target: SessionMenuRow.Target) {
+            app.activateSession(.init(target: target, selection: .session), in: owner)
+            wait("session selected") { owner.testNavigationIdle && owner.snapshot?.client.session == target.session && list.visualTarget == target }
+        }
+        func report(_ state: String) throws {
+            let input = dir + "/status.json"
+            try #"{"type":"set","id":"build","state":"\#(state)"}"#.write(toFile: input, atomically: true, encoding: .utf8)
+            try run(["api", "--input", input, "/panes/\(id)/status"], dir: dir)
+        }
+        wait("third session selected in the other window") { other.testBanner.isHidden && other.sidebar.list.visualTarget?.session == snapshot.sessions[2].id }
+        try report("error")
+        wait("unseen failure in both windows") {
+            rows(owner).first?.status == .error && rows(other).first?.status == .error && owner.connection.model?.pane(id)?.mark == .failed
+        }
+        list.setExpanded(a, .pane(a.session, id), true)
+        XCTAssertEqual(rows(owner).map(\.status), [.error, .error])
+        owner.testAttended = true
+        wait("the pane and its record are seen") { rows(owner).map(\.status) == [.quiet, .quiet] }
+        XCTAssertEqual(owner.connection.model?.pane(id)?.mark, .failed)
+        select(b)
+        XCTAssertEqual(rows(owner).map(\.status), [.quiet, .quiet])
+        XCTAssertFalse(rows(owner).contains { $0.focused || $0.grouped })
+        list.toggleSession(a)
+        guard case .session(let header)? = list.visualEntries.first else { return XCTFail("Expected the first session header") }
+        XCTAssertEqual(header.disclosure, .folded([.init(status: .quiet)]))
+        list.toggleSession(a)
+        select(a)
+        XCTAssertEqual(rows(owner).map(\.status), [.quiet, .quiet])
+        list.chooseFilter(.location)
+        select(b)
+        try report("done")
+        wait("new success while away") { rows(owner).map(\.status) == [.done, .done] && owner.connection.model?.pane(id)?.mark == .done }
+        select(a)
+        wait("success seen") { rows(owner).map(\.status) == [.quiet, .quiet] }
+        select(b)
+        XCTAssertEqual(rows(owner).map(\.status), [.quiet, .quiet])
+        try report("error")
+        wait("new failure while away") {
+            rows(owner).map(\.status) == [.error, .error] && rows(other).first?.status == .error && owner.connection.model?.pane(id)?.mark == .failed
+        }
+        select(a)
+        wait("new failure seen in both windows") { rows(owner).map(\.status) == [.quiet, .quiet] && rows(other).first?.status == .quiet }
+        select(b)
+        XCTAssertEqual(rows(owner).map(\.status), [.quiet, .quiet])
+
+        let selectedRow = try XCTUnwrap(list.visualRows.first { $0.id.session == b.session })
+        owner.testReceive(.failed(code: KO_ERR_SILENT, message: "window link lost"))
+        mainQueueDrained()
+        XCTAssertEqual(rows(owner).map(\.status), [.error, .error])
+        var directory = try XCTUnwrap(owner.connection.model)
+        for index in directory.panes.indices { directory.panes[index].label = "Directory update" }
+        owner.connection.testDirectoryModel = directory
+        mainQueueDrained()
+        XCTAssertEqual(rows(owner).first?.title, "Directory update")
+        XCTAssertEqual(list.visualRows.first { $0.id.session == b.session }?.title, selectedRow.title)
+    }
+
     func testConfirmedBusyPaneCloseInAnotherSidebarSession() throws {
         let dir = try server()
         let pane = #"{"pane":{"new":{"command":{"type":"shell","command":"printf '\\033]133;C\\007'; exec /bin/sleep 60"}}}}"#

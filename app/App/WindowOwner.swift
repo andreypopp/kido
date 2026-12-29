@@ -327,7 +327,7 @@ private class AlertEscape: NSView {
         case waiting(Task<Void, Never>), shown
     }
     private var reconnectBanner: ReconnectBanner?
-    private var welcomed: Bool { if case .welcomed = attachment { true } else { false } }
+    var welcomed: Bool { if case .welcomed = attachment { true } else { false } }
     struct InitialTarget: Equatable {
         var instance: ServerInstance
         let session: SessionID
@@ -1694,6 +1694,7 @@ private class AlertEscape: NSView {
             switch (connection.state, Connection.ClientFailure(code: code, detail: message)) {
             case (.up, .retrying), (.connecting(.directory), .retrying), (.down(_, .retrying), .retrying):
                 attachment = .retrying(client, detail: detail)
+                refreshSidebar()
                 updateReconnectBanner()
             default:
                 attachment = .failed(client)

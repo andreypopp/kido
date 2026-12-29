@@ -435,15 +435,9 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         let origin = scroll.contentView.bounds.origin
         let first = table.rows(in: table.visibleRect).location
         let anchor = origin.y > 0 ? entry(first).map { ($0.id, origin.y - table.rect(ofRow: first).minY) } : nil
-        let targets = content.targets
-        var directoryIDs: [UUID: Set<SidebarRow.ID>] = [:]
-        for target in targets {
+        for (target, var state) in states where !state.expanded.isEmpty || !state.closing.isEmpty {
             guard let snapshot = content.snapshot(for: target) else { continue }
-            let valid: Set<SidebarRow.ID>
-            if target == content.selected { valid = snapshot.sidebarRowIDs }
-            else if let cached = directoryIDs[target.place] { valid = cached }
-            else { valid = snapshot.sidebarRowIDs; directoryIDs[target.place] = valid }
-            var state = states[target] ?? State()
+            let valid = snapshot.sessions.first { $0.id == target.session }?.sidebarRowIDs ?? []
             state.expanded.formIntersection(valid)
             state.closing = state.closing.filter { valid.contains($0.key) }
             states[target] = state

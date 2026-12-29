@@ -524,7 +524,9 @@ import SidebarFeed
             let header = LocationHeader(host: connection.host, connection: connection.id, name: connection.host.label, state: connection.model == nil && connection.sessionPresentation == .ready ? .recovering : connection.sessionPresentation)
             guard let directory = place.snapshot else { return connection.host == .local ? .local(connection.id, header.state, []) : .location(header, []) }
             let instance = directory.serverInstance
-            let projection = place.projection
+            let attached = current.snapshot.flatMap { owner.connection === connection && $0.serverInstance == instance ? $0 : nil }
+            var attachedNodes: [SessionID: [SidebarFeed.Node]] = [:]
+            for case .open(let id, _, let nodes, _) in attached?.sessions ?? [] { attachedNodes[id] = nodes }
             if connection.sessionPresentation == .ready {
                 owner.sidebar.list.pruneSessions(place: connection.id, instance: instance, sessions: Set(directory.sessions.map(\.id)))
             }
@@ -535,14 +537,17 @@ import SidebarFeed
                     return SessionSection(target: target, name: session.name, place: place.place, content: starting ? .opening : .closed)
                 }
                 let selected = target == current.target
-                let snapshot = selected ? current.snapshot ?? directory : directory
-                let scope = selected ? current.scope ?? SidebarScope(session: session.id, presentation: .unselected, windows: session.nodes.map(\.window))
-                    : SidebarScope(session: session.id, presentation: .unselected, windows: session.nodes.map(\.window))
+                let (snapshot, nodes, projection) = if let attached, let nodes = attachedNodes[session.id],
+                                                      selected || owner.welcomed || header.state != .ready {
+                    (attached, nodes, current.projection)
+                } else {
+                    (directory, session.nodes, place.projection)
+                }
+                let scope = (selected ? current.scope : nil) ?? SidebarScope(session: session.id, presentation: .unselected, windows: nodes.map(\.window))
                 return SessionSection(target: target, name: session.name,
                                       place: place.place,
                                       presence: selected ? .selected : elsewhere.contains(target) ? .elsewhere : .unshown,
-                                      snapshot: snapshot, scope: scope,
-                                      projection: selected ? current.projection : projection)
+                                      snapshot: snapshot, scope: scope, projection: projection)
             }
             return connection.host == .local ? .local(connection.id, header.state, sessions) : .location(header, sessions)
         }
