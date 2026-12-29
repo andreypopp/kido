@@ -951,6 +951,42 @@ deterministic function. A transaction has a separate SQLite progress
 budget from the wait for a database lock. The progress check applies
 only to that job. A failed operation rolls back before the next job.
 
+## Local tools protocol
+
+`ko_wire/src/protocol/tools.rs` and `webview/app/tools/wire.ts` define
+one local protocol. Both test suites use `webview/app/tools/wire.json`.
+This protocol is separate from the page RPC and the ko HTTP API.
+
+Each frame is one UTF-8 JSON object and a final LF. The size limit
+includes the LF. Use the smaller limit until authentication succeeds.
+Send compact JSON with unique keys and decimal integer tokens. Do not
+send null for an absent field. Duplicate keys are outside the protocol:
+serde rejects duplicate record fields, but `JSON.parse` keeps the last
+value. Never forward the original frame. Encode the checked value.
+
+A client identifies a live pane and can require a particular database.
+The private host uses a separate grant. It must not give the owner's
+pane token to a service. A refusal ends the handshake. A welcome names
+the database and the connection. It does not authenticate a service.
+Enrollment establishes a permanent service identity. The client can
+then authenticate on the same connection or close it. Authentication
+and readiness apply to one connection only. A list has one row for
+each authenticated connection, even when several use the same service
+identity. Use the connection, not the service ID, as the row key.
+
+When a service supplies no title, use its name. When it supplies no
+description, use empty text. The producer sorts the tool names and
+removes duplicates. The codecs check the names, not the order.
+Match the complete service name before the separator:
+a service name can itself contain a period. No list or diagnostic
+may include a pane token, grant or enrollment secret.
+
+The codecs check complete frames. They do not prove the caller's
+identity, check the order of requests or enforce a deadline. The
+transport must collect fragments within the size limit, bound the
+queue, enforce the handshake and authentication sequence, and check
+that request IDs increase on each connection.
+
 ## The installed koapp
 
 `make -C webview/app install PREFIX=DIR` installs `bin/koapp` and

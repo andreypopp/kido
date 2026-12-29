@@ -50,6 +50,7 @@ pub(crate) fn request_target_bytes(value: &str) -> bool {
 
 pub mod binary;
 pub mod page_view;
+pub mod tools;
 pub mod webview;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

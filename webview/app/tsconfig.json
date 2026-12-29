@@ -10,6 +10,6 @@
     "erasableSyntaxOnly": true,
     "types": ["node"]
   },
-  "include": ["*.ts"],
+  "include": ["*.ts", "tools/*.ts"],
   "exclude": ["capture-overlay.ts"]
 }
