@@ -231,14 +231,16 @@ export function applyTopics(topics: Topics, { items, topics: rows, floor }: { it
   if (changes.length) data.sink?.(changes);
 }
 type TopicRef = { type: 'known'; topic: TopicId } | { type: 'new'; name: TopicName } | { type: 'unknown' } | { type: 'ambiguous'; topics: TopicId[] };
-export function resolveTopicRef(topics: Topics, text: string): TopicRef {
+export function resolveTopicRef(topics: Topics, text: string, use: 'work' | 'existing' = 'work'): TopicRef {
   const id = parseTopicId(text);
+  if (id && use === 'existing' && topicKnown(topics, id)) return liveRow(topics[state], id) ? { type: 'known', topic: id } : { type: 'unknown' };
   if (id && hasTopic(topics, id)) return { type: 'known', topic: resolveTopic(topics, id) };
   const name = parseTopicName(text);
   const data = topics[state], normalized = name && nameKey(name);
   const matching = normalized ? data.names.get(normalized) : undefined;
   if (matching && matching.size > 1) return { type: 'ambiguous', topics: data.positions.flatMap(({ id }) => matching.has(id) ? [id] : []) };
   if (matching) for (const topic of matching) return { type: 'known', topic };
+  if (use === 'existing') return { type: 'unknown' };
   const alias = normalized ? data.aliases.get(normalized)?.topic : undefined;
   if (alias !== undefined && hasTopic(topics, alias)) return { type: 'known', topic: resolveTopic(topics, alias) };
   return !id && name ? { type: 'new', name } : { type: 'unknown' };

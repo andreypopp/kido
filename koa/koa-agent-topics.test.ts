@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { hook, ToolTask } from '@earendil-works/pi-durable';
 import type { Context } from '@earendil-works/pi-ai';
 import { agentFixture, at, failing, get, hold, pollUntil, text, type AgentFixture } from './koa-agent-fixture.ts';
 import { deriveRecords, liveRecords } from './koa-status.ts';
@@ -307,6 +308,205 @@ test('identical steers keep distinct references across steps and only the answer
   const topic = (name: string) => `[topic ${allTopics(s.root.view.topics).find(row => row.name === name)?.id}: ${name}]`;
   assert.deepEqual(lines, [[first, second], [first, second], [first, topic('Second')], [topic('First'), topic('Second')]]);
   assert.equal(count(s), 3);
+});
+
+const notices = (s: AgentFixture) => s.custom(s.root, 'koa.topic-notice');
+
+test('manual archive wakes the root once for a settled child and leaves it in place', async t => {
+  const s = await agentFixture(t), kid = await s.spawn('kid', 'finish', 'finished'), { view } = s.root;
+  await pollUntil(async () => (await reports(s)).length === 1);
+  await s.idle(s.root);
+  const topic = s.root.extension?.childTopic(kid.id);
+  assert.ok(topic);
+  let requests = 0, lines: string[] = [];
+  s.on('The user archived', ({ context }) => {
+    requests++;
+    lines = context.messages.flatMap(message => message.role === 'user' ? [contentText(message.content, '')] : []);
+    return 'ok';
+  });
+  const archive = () => view.archiveTopic(topic, true, true);
+  assert.deepEqual(await Promise.all([archive(), archive()]), [{ type: 'changed' }, { type: 'unchanged' }]);
+  await pollUntil(() => requests === 1);
+  await s.idle(s.root);
+  const [notice] = await notices(s);
+  assert.deepEqual(notice.details, { topic });
+  assert.ok(notice.text.startsWith(`[topic ${topic}: work] The user archived`));
+  assert.ok(notice.text.includes(`subagent kid (${kid.id})`));
+  assert.match(notice.text, /list_topics.*Do not post.*later reports or notices.*restores.*only if work must continue/);
+  assert.equal(lines.at(-1), notice.text);
+  assert.doesNotMatch(lines.at(-2) ?? '', /^\[(topic|unfiled input) /);
+  const entries = (await s.entries(s.root)).flatMap(entry => entry.type === 'custom_message' && entry.customType === 'koa.topic-notice' ? [entry.display] : []);
+  assert.deepEqual(entries, [false]);
+  assert.deepEqual([archived(s, topic), s.agent('kid').id, view.unreadCounts().size, await reminded(s), await s.data(s.root, MESSAGE)], [true, kid.id, 0, 0, []]);
+  await view.archiveTopic(topic, false);
+  await pollUntil(async () => (await notices(s)).length === 2);
+  assert.deepEqual([requests, open(s.root).working], [1, false]);
+  await archive();
+  await pollUntil(() => requests === 2);
+  await s.idle(s.root);
+  assert.equal((await notices(s)).length, 3);
+});
+
+test('a failed cleanup admission leaves the manual archive uncommitted', async t => {
+  const s = await agentFixture(t), kid = await s.spawn('kid', 'finish'), { session, view } = s.root;
+  await pollUntil(async () => (await reports(s)).length === 1);
+  await s.idle(s.root);
+  const topic = s.root.extension?.childTopic(kid.id);
+  assert.ok(topic && session);
+  const { storage } = session.store, commit = storage.commit.bind(storage);
+  let includesEdit = false;
+  storage.commit = (batches, ...args) => {
+    const admission = batches.find(batch => batch.some(write => write.type === 'submission' && write.value.type === 'input'));
+    if (!admission) return commit(batches, ...args);
+    includesEdit = admission.some(write => write.type === 'entry' && write.value.kind === TOPIC);
+    return Promise.reject(Error('cannot store cleanup'));
+  };
+  await assert.rejects(view.archiveTopic(topic, true, true), /cannot store cleanup/);
+  assert.deepEqual([includesEdit, archived(s, topic)], [true, false]);
+});
+
+test('manual archive steers a busy root for a service without aborting or retrying cleanup', async t => {
+  const s = await agentFixture(t), { view } = s.root, topic = await view.workTopic('Serve'), end = s.gate('end');
+  await s.run(s.root, 'async_bash', { name: 'serve', topic, command: end.wait, service: true });
+  const busy = hold(call('list_topics', {}, 'still-working')), cleanup = hold('unused');
+  s.on('busy', busy.step);
+  s.on('The user archived', cleanup.step);
+  await s.say(s.root, 'busy', { topic });
+  await busy.entered;
+  await view.archiveTopic(topic, true);
+  await view.archiveTopic(topic, true);
+  await pollUntil(() => open(s.root).queued.length === 1);
+  assert.deepEqual(open(s.root).queued.map(({ mode, topic, line, unfiled, sendId }) => [mode, topic, line, unfiled, sendId]), [['steer', undefined, undefined, undefined, undefined]]);
+  busy.open();
+  await cleanup.entered;
+  assert.ok((await s.entries(s.root)).some(entry => entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolCallId === 'still-working' && !entry.message.isError));
+  assert.match((await notices(s))[0].text, /service serve/);
+  assert.equal(liveRecords(s.root).children.length, 1);
+  await open(s.root).abort();
+  await s.idle(s.root);
+  await end.open();
+  await pollUntil(async () => (await s.custom(s.root, 'ko-notice')).some(({ text }) => text.includes('serve')));
+  await s.idle(s.root);
+  assert.deepEqual([archived(s, topic), (await notices(s)).length, await reminded(s)], [true, 1, 0]);
+});
+
+test('manual archive resolves nested work through a merge and skips stale, ended and unrelated work', async t => {
+  const s = await agentFixture(t), { view } = s.root, kid = await s.spawn('kid', 'start'), end = s.gate('end');
+  const source = s.root.extension?.childTopic(kid.id), target = await view.workTopic('Target'), other = await view.workTopic('Other');
+  assert.ok(source);
+  await s.run(kid, 'spawn_agent', { name: 'nested', task: 'finish' });
+  await s.run(kid, 'async_bash', { name: 'build', command: end.wait });
+  await s.run(s.root, 'async_bash', { name: 'unrelated', topic: other, command: end.wait });
+  await s.run(s.root, 'async_bash', { name: 'ended', topic: source, command: 'true' });
+  await pollUntil(async () => (await s.custom(s.root, 'ko-notice')).some(({ text }) => text.includes('"ended"')));
+  await s.idle(s.root);
+  await view.mergeTopic(source, target);
+  assert.deepEqual(await view.archiveTopic(source, true, true), { type: 'unchanged' });
+  assert.equal(archived(s, target), false);
+  await view.archiveTopic(source, true);
+  await pollUntil(async () => (await notices(s)).length >= 2);
+  await s.idle(s.root);
+  const cleanup = (await notices(s)).filter(({ text }) => text.includes('The user archived'));
+  assert.equal(cleanup.length, 1);
+  assert.ok(cleanup[0].text.startsWith(`[topic ${target}: Target]`));
+  for (const work of ['job build', 'subagent nested']) assert.ok(cleanup[0].text.includes(work));
+  assert.ok(cleanup[0].text.includes(`of kid (${kid.id})`));
+  assert.doesNotMatch(cleanup[0].text, /unrelated|job ended/);
+});
+
+test('only the root can edit existing topics; the tools do not notify, list hidden topics or restore', async t => {
+  const s = await agentFixture(t), kid = await s.spawn('kid', 'finish'), { view } = s.root;
+  await pollUntil(async () => (await reports(s)).length === 1);
+  await s.idle(s.root);
+  const names = ['archive_topic', 'rename_topic', 'restore_topic'];
+  for (const agent of [s.root, kid]) assert.deepEqual(names.filter(name => open(agent).tools.includes(name)), agent === kid ? [] : names.slice(0, 2));
+  const [row] = view.topicsState().topics, topic = row.id;
+  const before = (await s.data(s.root, TOPIC)).length;
+  const archive = (topic: string) => s.run(s.root, 'archive_topic', { topic });
+  const name = (topic: string, name: string) => s.run(s.root, 'rename_topic', { topic, name });
+  assert.ok(text(await archive('WORK')).includes(topic));
+  assert.ok(text(await name(topic, '  Better   name  ')).includes('Better name'));
+  assert.ok(text(await archive(topic)).includes(topic));
+  assert.ok(text(await name('Better name', 'Better name')).includes(topic));
+  for (const bad of ['', 'a\nb']) assert.match(text(await name(topic, bad)), /valid topic name/);
+  assert.match(text(await archive('work')), /Unknown/);
+  assert.match(text(await name('Missing', 'Fresh')), /Unknown/);
+  assert.match(text(await archive('dddddddd')), /Unknown/);
+  await s.idle(s.root);
+  assert.deepEqual(view.topicsState().topics, [{ ...row, name: 'Better name', archived: true }]);
+  assert.deepEqual((await s.data(s.root, TOPIC)).slice(before).map(edit => edit.change), [{ type: 'archive', archived: true }, { type: 'name', name: 'Better name', by: 'model' }]);
+  assert.deepEqual([count(s), await notices(s), view.unreadCounts().size, await reminded(s)], [1, [], 0, 0]);
+  const other = await view.workTopic('Other');
+  assert.ok(text(await name(other, 'deadbeef')).includes(other));
+  assert.ok(text(await archive('deadbeef')).includes(other));
+  assert.ok(text(await name(other, 'Better name')).includes(other));
+  assert.deepEqual(view.topicsState().topics.map(({ id }) => id), [topic]);
+  assert.deepEqual([archived(s, other), await notices(s)], [true, []]);
+  assert.match(text(await archive('Better name')), /Ambiguous/);
+  await s.run(s.root, 'spawn_agent', { topic: other, name: 'second', task: 'finish' });
+  assert.match(text(await archive('Better name')), /Ambiguous/);
+  await view.mergeTopic(topic, other);
+  await name(other, topic);
+  assert.match(text(await archive(topic)), /Unknown/);
+  assert.match(text(await name(topic, 'Wrong')), /Unknown/);
+  assert.deepEqual(view.topicsState().topics.map(({ name, archived }) => [name, archived]), [[topic, false]]);
+});
+
+test('archive suppresses only archived chat reminders; rename and rejected edits still need a post', async t => {
+  const s = await agentFixture(t), { view } = s.root, a = await view.workTopic('Alpha'), b = await view.workTopic('Beta');
+  const ask = async (question: string, action: ReturnType<typeof call>) => {
+    s.on(question, action);
+    await s.say(s.root, question, { topic: a });
+    await s.idle(s.root);
+    return reminded(s);
+  };
+  assert.equal(await ask('rename this', call('rename_topic', { topic: a, name: 'New' })), 1);
+  assert.equal(await ask('invalid archive', call('archive_topic', { topic: 'Unknown' })), 2);
+  assert.equal(await ask('archive this', call('archive_topic', { topic: a })), 2);
+  assert.equal(archived(s, a), true);
+  const held = hold(call('list_topics', {}));
+  s.on('live question', held.step);
+  s.on('archive again', call('archive_topic', { topic: a }));
+  await s.say(s.root, 'live question', { topic: b });
+  await held.entered;
+  await s.say(s.root, 'archive again', { mode: 'steer', topic: a });
+  held.open();
+  await s.idle(s.root);
+  const reminders = await s.custom(s.root, 'koa.post-reminder');
+  assert.equal(reminders.length, 3);
+  assert.ok(reminders.at(-1)?.text.includes(b));
+  assert.deepEqual([archived(s, a), archived(s, b), await notices(s)], [true, false, []]);
+});
+
+for (const action of ['archive', 'rename', 'unchanged'] as const) test(`a replayed ${action} after a lost host keeps the user's later topic edit`, async t => {
+  const committed = Promise.withResolvers<string>();
+  let attempts = 0;
+  const s = await agentFixture(t, { plugins: () => [{ name: 'cut', hooks: [hook(ToolTask, {
+    async afterTool(call, result, _api, { abortSignal }) {
+      if (call.id !== 'edit' || ++attempts > 1) return;
+      assert.ok(abortSignal);
+      committed.resolve(contentText(result.output ?? []));
+      await new Promise<void>(resolve => abortSignal.addEventListener('abort', () => resolve(), { once: true }));
+    },
+  })] }] }), { view } = s.root, topic = await view.workTopic('Alpha');
+  await s.say(s.root, '/seed', { topic });
+  await s.idle(s.root);
+  if (action === 'unchanged') await s.run(s.root, 'archive_topic', { topic });
+  s.on('edit now', action === 'rename' ? call('rename_topic', { topic: 'Alpha', name: 'Beta' }, 'edit') : call('archive_topic', { topic: 'Alpha' }, 'edit'));
+  await s.say(s.root, 'edit now');
+  const result = await committed.promise;
+  assert.ok(result.includes(topic));
+  if (action !== 'rename') assert.deepEqual(await view.archiveTopic(topic, false), { type: 'changed' });
+  const name = parseTopicName('User choice');
+  assert.ok(name);
+  await view.nameTopic(topic, name);
+  const before = await s.data(s.root, TOPIC);
+  await s.reopen('lost');
+  const results = async () => (await s.entries(s.root)).flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.toolCallId === 'edit' ? [text(entry.message)] : []);
+  await pollUntil(async () => (await results()).length > 0);
+  assert.deepEqual([attempts, await results()], [2, [result]]);
+  assert.deepEqual(await s.data(s.root, TOPIC), before);
+  assert.deepEqual(s.root.view.topicsState().topics.map(({ name, archived }) => [name, archived]), [['User choice', false]]);
 });
 
 test('a move after the run gives a notice, but no row, no unread post and no run', async t => {

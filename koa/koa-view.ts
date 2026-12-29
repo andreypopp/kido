@@ -1,5 +1,6 @@
+import type { TaskId } from '@earendil-works/pi-durable';
 import { SEEN, type SeenEdit } from './koa-seen.ts';
-import { TOPIC_NOTICE, noTopics, loadTopics, applyTopics, nameSession, topicSnapshot, topicRow, firstTopic, NEW_TOPIC, storedLine, allTopics, hasTopic, topicKnown, messageTopic, fallbackTopic, postMessage, newestPostAt, seenAt, MESSAGE, POST_ANNOTATIONS, resolveTopic, TOPIC, JOB, nameTopic, chooseTopic, nameable, resolveTopicRef, topicLabel, type JobTopic, type TopicEdit, type Topics, type Small } from './koa-topics.ts';
+import { TOPIC_NOTICE, noTopics, loadTopics, applyTopics, nameSession, topicSnapshot, topicRow, firstTopic, NEW_TOPIC, storedLine, allTopics, hasTopic, topicKnown, messageTopic, fallbackTopic, postMessage, newestPostAt, seenAt, MESSAGE, POST_ANNOTATIONS, resolveTopic, TOPIC, JOB, nameTopic, chooseTopic, nameable, resolveTopicRef, topicLabel, topicLine, type JobTopic, type TopicEdit, type Topics, type Small } from './koa-topics.ts';
 import { newTopicId, parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -14,7 +15,7 @@ import { later } from "./koa-timer.ts";
 import { cleanLine, replaceControlCharacters } from "./line.ts";
 import { errorText, contentText } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
-import { isThinkingLevel, newestActivityFirst, THINKING_LEVELS, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type DialogAnswer, type Item, type QueuedPrompt, type SessionStats } from "./koa-records.ts";
+import { isThinkingLevel, newestActivityFirst, THINKING_LEVELS, type Topic, type SeenTime, type Life, type AbortTarget, type StateDraft, type StateData, type Dialog, type DialogAnswer, type Item, type QueuedPrompt, type SessionStats } from "./koa-records.ts";
 import { agentDetails } from './koa-delivery.ts';
 import { refuse } from './koa-program.ts';
 
@@ -24,8 +25,9 @@ type Root = { value: "idle" | "working" | "done" | "error"; message: string };
 export type Own = Omit<StateData, "agents" | "edit" | "pathEditor" | "jobs">;
 type Turn = NonNullable<StateData['turn']>;
 type RowsChange = Extract<IndexChange, { type: 'rows' }>;
+type Remaining = (topic: TopicId) => string[];
 // A store whose rows the view shows; attach() adds its session. missed: the newest change before the session's events came, so with no entry event.
-type Shown = { store: Store; session?: Session; ready?: true; edits: Promise<unknown>; loading?: Promise<void>; stops: (() => void)[]; held?: (RowsChange | SessionEvent)[]; kept: RowsChange[]; applied: number; missed: number; placed?: boolean; continues: boolean; loaded: ReadonlySet<string | undefined>; told?: ReturnType<Store['repair']> };
+type Shown = { store: Store; remaining?: Remaining; session?: Session; ready?: true; edits: Promise<unknown>; loading?: Promise<void>; stops: (() => void)[]; held?: (RowsChange | SessionEvent)[]; kept: RowsChange[]; applied: number; missed: number; placed?: boolean; continues: boolean; loaded: ReadonlySet<string | undefined>; told?: ReturnType<Store['repair']> };
 type Bound = Shown & { session: Session };
 const isBound = (owner: Shown | undefined): owner is Bound => owner?.session !== undefined;
 type TopicResult = { type: 'changed' | 'unchanged' | 'unknown' } | { type: 'refused'; reason: 'same' | 'stale' | 'row' };
@@ -172,8 +174,9 @@ export function createView(options: ViewOptions) {
     if (!isBound(owner)) throw refuse('the session changed', { kind: 'stale' });
     return inTurn(owner, run);
   };
+  const cancelName = (topic: TopicId) => { naming.get(topic)?.abort(); naming.delete(topic); };
   const commit = async (owner: Bound, edits: readonly TopicEdit[], others: readonly Edit[] = []) => {
-    for (const { topic, change } of edits) if (change.type === 'merge' || change.type === 'dropped' || change.type === 'name' && change.by === 'user') { naming.get(topic)?.abort(); naming.delete(topic); }
+    for (const { topic, change } of edits) if (change.type === 'merge' || change.type === 'dropped') cancelName(topic);
     const all = [...edits.map((data): Edit => ({ type: TOPIC, data })), ...others];
     if (all.length) await owner.session.commit(all);
     if (current(owner) && others.some(({ type }) => type === SEEN)) feed.seenChanged();
@@ -184,9 +187,10 @@ export function createView(options: ViewOptions) {
     while (topicKnown(topics, topic)) topic = newTopicId();
     return topic;
   };
+  const topicError = (text: string, ref: { type: 'unknown' | 'ambiguous' }) => `${ref.type === 'ambiguous' ? 'Ambiguous' : 'Unknown'} topic: ${text}\n${allTopics(topics).map(row => topicLabel(topics, row.id)).join('\n')}`;
   const openTopic = (text: string, ref: ReturnType<typeof resolveTopicRef>, use: 'restore' | 'resolve' = 'restore', by: 'user' | 'model' = 'model'): { topic: TopicId; edits: TopicEdit[] } => {
     if (ref.type === 'known') return { topic: ref.topic, edits: use === 'restore' ? restored(ref.topic) : [] };
-    if (ref.type !== 'new') throw Error(`${ref.type === 'ambiguous' ? 'Ambiguous' : 'Unknown'} topic: ${text}\n${allTopics(topics).map(row => topicLabel(topics, row.id)).join('\n')}`);
+    if (ref.type !== 'new') throw Error(topicError(text, ref));
     const topic = mintTopic();
     return { topic, edits: [{ topic, change: { type: 'made' } }, { topic, change: { type: 'name', name: ref.name, by } }] };
   };
@@ -482,8 +486,8 @@ export function createView(options: ViewOptions) {
     bound.ready = true; setLife({ type: "ready" });
     options.title(own()); sampleContext(bound); publish();
   };
-  const attach = async (session: Session, deferReady = false): Promise<void> => {
-    const { store } = session, owner: Bound = Object.assign(bound?.store === store && !bound.session ? bound : open(store), { session });
+  const attach = async (session: Session, deferReady = false, remaining?: Remaining): Promise<void> => {
+    const { store } = session, owner: Bound = Object.assign(bound?.store === store && !bound.session ? bound : open(store), { session, remaining });
     owner.continues = session.running;
     owner.stops.push(session.subscribe(event => { receive(owner, event); }));
     readModel(session); nameAgent(store.facts().name); setQueue(owner, session.queued);
@@ -559,7 +563,34 @@ export function createView(options: ViewOptions) {
     notify,
     shutdown: () => options.shutdown(),
   };
-  const notice = (owner: Bound, topic: TopicId, name: string, text: string) => follow(owner, owner.session.append(TOPIC_NOTICE, { topic }, `[topic ${topic}: ${name}] ${text}`, false));
+  const notice = (owner: Bound, topic: TopicId, name: string, text: string) => follow(owner, owner.session.append(TOPIC_NOTICE, { topic }, `${topicLine({ id: topic, name })} ${text}`, false));
+  type Action = { type: 'name'; name: TopicName } | { type: 'archive'; archived: boolean };
+  const topicEdit = (row: Topic, action: Action, by: 'user' | 'model'): TopicEdit | undefined => {
+    if (action.type === 'archive') return row.archived === action.archived ? undefined : { topic: row.id, change: action };
+    if (row.name === action.name) return;
+    cancelName(row.id);
+    return { topic: row.id, change: { ...action, by } };
+  };
+  const userEdit = (id: TopicId, action: Action, exact = false): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
+    const row = exact ? listedTopics().topics.find(topic => topic.id === id) : lookupTopic(id);
+    if (!row) return { type: exact ? 'unchanged' : 'unknown' };
+    const edit = topicEdit(row, action, 'user');
+    if (!edit) return { type: 'unchanged' };
+    const remaining = action.type === 'archive' && action.archived ? owner.remaining?.(row.id) : undefined;
+    if (remaining?.length) {
+      await owner.session.submit({
+        type: 'custom', id: randomUUID(), mode: 'steer', customType: TOPIC_NOTICE, details: { topic: row.id }, display: false, wakes: true,
+        content: `${topicLine(row)} The user archived this topic. Check what still needs to run and clean up what is no longer needed: ${remaining.join('; ')}. If the topic may have changed, check list_topics first. Do not post about cleanup, even when later reports or notices arrive. A post restores the topic. Post there only if work must continue there.`,
+      }, { edit: { type: TOPIC, data: edit } });
+    } else {
+      await commit(owner, [edit]);
+      if (current(owner)) {
+        if (action.type === 'name') notice(owner, row.id, action.name, `The user renamed this topic from "${row.name ?? NEW_TOPIC}" to "${action.name}".`);
+        else notice(owner, row.id, row.name ?? NEW_TOPIC, action.archived ? 'The user archived this topic. Post into it only when it has new input.' : 'The user restored this topic from the archive.');
+      }
+    }
+    return { type: 'changed' };
+  });
   return {
     feed, attached, state, hooks, own, show, attach, ready, detach,
     unreadCounts: (): ReadonlyMap<TopicId, number> => published,
@@ -653,21 +684,15 @@ export function createView(options: ViewOptions) {
         case 'turn': await bound?.session?.abort(); return 'done';
       }
     },
-    nameTopic: (id: TopicId, name: TopicName): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
-      const row = lookupTopic(id); if (!row) return { type: 'unknown' };
-      if (row.name === name) return { type: 'unchanged' };
-      await commit(owner, [{ topic: row.id, change: { type: 'name', name, by: 'user' } }]);
-      notice(owner, row.id, name, `The user renamed this topic from "${row.name ?? 'New topic'}" to "${name}".`);
-      return { type: 'changed' };
-    }),
-    archiveTopic: (id: TopicId, archived: boolean, exact = false): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
-      const row = exact ? listedTopics().topics.find(topic => topic.id === id) : lookupTopic(id);
-      if (!row) return { type: exact ? 'unchanged' : 'unknown' };
-      if (row.archived === archived) return { type: 'unchanged' };
-      await commit(owner, [{ topic: row.id, change: { type: 'archive', archived } }]);
-      notice(owner, row.id, row.name ?? 'New topic', archived ? 'The user archived this topic. Post into it only when it has new input.' : 'The user restored this topic from the archive.');
-      return { type: 'changed' };
-    }),
+    nameTopic: (id: TopicId, name: TopicName) => userEdit(id, { type: 'name', name }),
+    archiveTopic: (id: TopicId, archived: boolean, exact = false) => userEdit(id, { type: 'archive', archived }, exact),
+    editTopic: (task: TaskId, text: string, action: { type: 'archive' } | { type: 'name'; name: TopicName }) => locked(owner => owner.session.commitToolEdit(task, () => {
+      const ref = resolveTopicRef(topics, text, 'existing');
+      const row = ref.type === 'known' ? topicRow(topics, ref.topic) : undefined;
+      if (!row) return { error: topicError(text, { type: ref.type === 'ambiguous' ? 'ambiguous' : 'unknown' }) };
+      const edit = topicEdit(row, action.type === 'archive' ? { type: 'archive', archived: true } : action, 'model');
+      return { text: action.type === 'archive' ? `Topic ${row.id} is archived.` : `Topic ${row.id} is named "${action.name}".`, ...(edit && { edit: { type: TOPIC, data: edit } }) };
+    })),
     mergeTopic: (source: TopicId, target: TopicId): Promise<TopicResult> => locked(async (owner): Promise<TopicResult> => {
       const from = lookupTopic(source), into = lookupTopic(target);
       if (!from || !into) return { type: 'unknown' };

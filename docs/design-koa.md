@@ -383,10 +383,15 @@ that a listener can rely on:
   row. A user's message comes only as an entry.
 - A method that writes resolves after its commit and after its events, so
   a caller reads its own write.
-- One action of the user is one `commit`: a post to a new topic stores
-  the topic, its name and the message together, and gives one change.
+- `commit` stores related edits together and gives one change. For
+  example, a post to a new topic stores the topic, its name and the
+  message together. `commitToolEdit` stores a topic edit and the
+  result of its tool task together ("The agent's edits").
 - `append` with text for the model starts no run. In a run the text waits
-  for the next step, so a tool never waits for it.
+  for the next step, so a tool never waits for it. When a user's archive
+  needs cleanup, the view uses `submit` instead. One commit admits the
+  cleanup input and stores the archive edit. If admission fails, the
+  topic stays as it was.
 
 **The order of an open.** After the extensions are loaded ("Binding and
 readiness"), koa makes those of the agent (`create`), the Harness opens,
@@ -454,10 +459,10 @@ history. The input is stored first, so an exit does not lose it.
 ### The queue of the session
 
 All inputs go through `submit`: prompts of the page, messages and
-reports of agents, and notices of jobs. The id of an input is its
-request id in durable, so an input that arrives twice is stored once.
-For a prompt it is the page's send id, and for a message from ko the
-message's id.
+reports of agents, notices of jobs and archive cleanup requests. The
+id of an input is its request id in durable, so an input that arrives
+twice is stored once. For a prompt it is the page's send id, and for
+a message from ko the message's id.
 
 Durable's inbox is the queue. koa keeps no second list, because an input
 could get lost between the two. Durable gives all waiting inputs of the
@@ -1111,9 +1116,10 @@ Otherwise `interrupt()` of the session ends the stored work:
   second notice. Background jobs are not part of the turn: they go on,
   and koa attaches to them.
 - **Nothing starts** until the user sends an input or an input with
-  `wakes` comes. Messages and steers of agents have it. Notices, reports
-  and the output of jobs do not: they wait in the queue, and the next run
-  takes them. This includes the notice that the user stopped a job.
+  `wakes` comes. Messages and steers of agents and the cleanup steer
+  of a user's archive have it ("The user's changes"). Reports, job
+  output and ordinary notices do not: they wait in the queue, and the
+  next run takes them. This includes the notice that the user stopped a job.
   The wait is stored, so a new process keeps it.
 - **The user's old prompts stay in the queue also after that,** until the
   user takes them back or removes them: they were written for the old
@@ -3578,12 +3584,13 @@ keeps its normal rule. koa supplies no annotation-producing model.
 ## Topics
 
 A root session's conversation has topics, as a Zulip stream has.
-Topics organise the messages between the user and the agent, and
-nothing else: a user's message has the topic of the chat that sent
-it, and a run, a step, a job and a subagent have none. The chat
-shows one topic or the Inbox ("The page"). A subagent's
-view and a job's view have no topics of their own; they show the
-root's widget ("The widget in a child's view"). `koa/koa-topics.ts` owns the
+Topics organise messages and work. A user's message has the topic
+of the chat that sent it. A run and a step have no fixed topic
+("Where the work shows"). The root tracks which subagents and jobs
+belong to each topic ("Topics of work"). The chat shows one topic or
+the Inbox ("The page"). A subagent's view and a job's view have no
+topics of their own. They show the root's widget ("The widget in a
+child's view"). `koa/koa-topics.ts` owns the
 session side (the topics in memory, the agent's topic references and
 the small model), `koa/runs.ts` the one rule of what a topic shows,
 and `koa/page/topics.ts` the page's selection. The widget is the
@@ -3604,7 +3611,7 @@ The composer sends slash input without an id first. If the server
 refuses it because it needs a topic, the composer mints an id and
 sends it again. A prompt or `!` command makes the topic when the
 session does not know its id. The page's edit routes never make one.
-No request has a "new" case and no answer returns an id.
+These requests have no "new" case and their replies give no topic id.
 
 Everything that koa knows of topics is in the root's session. A prompt
 and a `!` command have their topic in their own entry, because koa
@@ -3630,11 +3637,11 @@ subagent), and `koa.seen` ("The read state"). `decodeFact` in
   makes a new topic with that name, named by the user, so the small
   model never renames it. koa never refuses a prompt for its topic,
   so `ko prompt` stays a plain send.
-- A root input with no topic, such as `ko prompt` without `--topic`
-  or an agent message or steer without a work topic, is stored as
-  unfiled. Delivery does not wait for a topic. It starts a turn but
-  adds no topic to the turn's set. The receiving root decides if the
-  user needs a post and where it belongs. Only a post that names the
+- The root stores `ko prompt` without `--topic` and agent messages
+  and steers without a work topic as unfiled. Delivery does not wait
+  for a topic. It starts a turn but adds no topic to the turn's set.
+  The receiving root decides if the user needs a post and where it
+  belongs. Only a post that names the
   input in `input_refs` files it ("The agent's posts"). If no post
   names it, it stays unfiled, also after a reload. It does not count
   for the post reminder.
@@ -3695,8 +3702,8 @@ reads them only once, at the load. The rules that a change can break:
   message that comes back shows it again with its colour and name.
 
 One index maps normalized names to topic ids, so a name lookup does not
-scan the topics; the resolution order is id, unique current name,
-ambiguous, alias.
+scan the topics. Posts and work can use old names ("Topics of work");
+the agent's edits can use only ids and current names ("The agent's edits").
 
 ### Rows
 
@@ -3892,8 +3899,8 @@ the row is a step. The topic only gives the model's context its line.
   is in `execute` and in the argument's description. A given topic
   replaces the record, because the agent can give a child new work.
   A resume and `message_agent` otherwise keep the recorded topic.
-- `resolveTopicRef` is the one parser of a topic that the agent
-  names. A known id is that topic, a merged id its target. Else a
+- For posts and work, `resolveTopicRef` takes a known id to mean
+  that topic, and a merged id to mean its target. Else a
   name that exactly one topic has (compared without case, among
   every topic that is not dropped or merged, also a hidden one) is
   that topic; a name of two topics is ambiguous. Else a name that a
@@ -3903,11 +3910,12 @@ the row is a step. The topic only gives the model's context its line.
   that is not dropped. A current name always wins over an alias, and
   an alias never makes a topic. The model gets no notice of it; the
   user's rename and merge notices ("The user's changes") tell it the
-  old names. Else a text that is a valid name is a new topic: the view mints an id and appends the
-  `made` edit and a name edit by the model. A text in the form of an
-  id that no topic has is unknown, not a name. An ambiguous or
-  unknown text is an error that holds the topic list, and the tool
-  starts nothing.
+  old names. If nothing matches, a valid name makes a new topic:
+  the view mints an id and appends the `made` edit and a name edit
+  by the model. Text in the form of an id can match a name but
+  cannot make a new topic. An ambiguous or unknown reference gives
+  an error with the topic list, and the tool starts nothing.
+  The edit tools use the stricter `existing` rule ("The agent's edits").
 - A topic that only a child or a job names holds no message; it is
   listed while that work lives ("Identity and entries").
   `spawn_agent` and `async_bash` restore an archived topic when they
@@ -3932,8 +3940,8 @@ text block of the model's message is a block of type `output`. So each dispatch 
 reads prose only, and an `output` block is a step wherever a step is
 made. A subagent's transcript has no topics: its text is prose, also
 the text that a fork copied from a root, and a copied `post_message`
-call is a plain tool step. A subagent has neither `post_message` nor
-`list_topics`, and its instruction says so.
+call is a plain tool step. Only the root has `post_message`,
+`list_topics`, `archive_topic` and `rename_topic`.
 
 A post is an item of the existing kind `assistant`, with one `text`
 block and `post` naming its call, placed after the model's item. So
@@ -3960,19 +3968,30 @@ post that answers none of them. Inputs that need no post can stay
 unfiled. An input can be filed by a later turn if it is still unfiled.
 The same rules apply to a direct call and a call through `codemode`.
 
-If a root turn contains chat input, including a steer, koa expects a
-`post_message` call after the last user message. Every stored call
-counts: a direct call, also one that fails, and a post of a script. At
-the end of a run (`onRunEnd`) koa reads the entries of the run, and with
-no such call it submits a hidden reminder, which starts one more run.
-When the queue continues the work at once, the check waits for the end
-of the last run (the document `koa.unsettled`). The id of the reminder
-has the answer's number, so a crash cannot send it twice. The reminder
-does not count as user input and
-cannot cause another reminder by itself. A turn with only slash or
-`!` commands does not need a post. Peer input and `ko prompt` with no
-topic do not count. koa does not send a reminder after an abort, an
-error, or a stop.
+**The post reminder.** At the end of a root run (`onRunEnd`), koa
+checks for a post after the last user message that needs one. When
+the queue continues the work at once, the check waits for the end of
+the last run (the document `koa.unsettled`). koa reads the entries in
+order, after the last abort mark:
+
+- Only user messages that came with a topic count, including user
+  steers. koa uses the message's current topic after moves and merges.
+  It skips messages in archived topics. An archive thus leaves a
+  request in another live topic pending. A rename or a refused edit
+  does not remove the need for a post.
+- Peer input, unfiled input, reports and notices, including a cleanup
+  steer, do not count. Until the first user message that counts, koa
+  skips typed input that starts with `/` or `!`, but not spoken input.
+- Each message that counts sets the pending topic. A stored
+  `post_message` call, even one that fails, or a stored post from a
+  script clears it, whatever the post's topic. Neither edit tool counts
+  as a post.
+
+If a post is still missing, koa submits a hidden reminder that names
+that topic by id and current name. It starts one more run. Its id has
+the answer's number, so a crash cannot send it twice. It cannot cause
+another reminder by itself. koa sends none after an abort, an error
+or a stop.
 
 - **The stream.** pi-ai parses a tool call's partial arguments on each
   delta, but a partial string does not say whether it is complete: a
@@ -4040,13 +4059,44 @@ one line; its step shows that name as plain text, with no colour and
 no link. A post into a topic that is not on the screen is unread until
 that topic shows it.
 
-`list_topics` gives one line for each listed topic, archived ones
-too, in the form of the context's line. A turn that ends with text
-and no post shows only its `output` step; the page adds no hint, and
-the hidden reminder of "The agent's posts" is the one nudge. A
-post gets the question controls of `pi-infer-questions` as a reply
-does: koa asks the producer for the annotations of the post's text and
-stores them under the post's call id ("Reply annotations").
+A turn that ends with text and no post shows only its `output` step;
+the page adds no hint. A post gets the question controls of
+`pi-infer-questions` as a reply does: koa asks the producer for the
+annotations of the post's text and stores them under the post's call
+id ("Reply annotations").
+
+### The agent's edits
+
+`list_topics` gives one line for each listed topic: `topic ID: NAME`,
+with `(archived)` after the name of an archived topic. Only the root
+can use `archive_topic(topic)` and `rename_topic(topic, name)`. There
+is no restore tool. A rename keeps the archive state and records the
+name as the model's. Before lookup, the tool checks the new name as
+the page does: after normalization, 1 to 200 characters and no
+control characters.
+
+Under the view lock, `resolveTopicRef` with `existing` checks the id
+first. A known id must still name its own topic. A dropped or merged
+id is an error, even if it is now another topic's name. If the text
+is not a known id, even if it has the form of one, it must match
+exactly one current name after normalization, without regard to case.
+Archived and hidden topics count. The lookup does not use aliases
+or search context lines. An unknown or ambiguous reference gives an
+error with the topics and their ids. Neither edit creates a topic,
+restores one or makes a hidden topic appear in the list.
+
+Before it resolves the topic, `commitToolEdit` checks the receipt
+for this tool task (`koa.tool-edit`, keyed by `api.taskId`). On the
+first call, one commit stores the result and any `koa.topic` edit.
+A success names the topic id. An unchanged value and a lookup error
+also get receipts, but no edit. A replay returns the stored text or
+error without another lookup or edit. So a replay after a crash
+cannot undo a later change by the user.
+
+Neither tool posts, sends a topic notice or asks for cleanup. Before
+it archives a topic, the root must post any answer the user needs and
+clean up unneeded subagents and jobs. The same rule for silence applies
+as for a user's archive ("The user's changes").
 
 ### The agent's view of topics
 
@@ -4081,9 +4131,8 @@ the topic of a line with that name gets it. "New topic" counts only in
 the lines of the current run. When two topics had the name, the tool
 gives an error with their ids. An id always wins.
 
-One guideline tells the root
-that it works in a chat with topics, what the line means and how to
-post.
+One guideline tells the root what the lines mean, how to post and
+how to edit a topic and clean up its work.
 
 ### The small model
 
@@ -4096,13 +4145,13 @@ each with the naming deadline, one warning for each tree on a
 failure, and no call under `off`; `koa/koa-topics.ts` holds their
 prompts and parsers.
 
-A name. At the first user
-message of a topic that the model may name (no name, or the name of a
-`!` command; never a topic with a saved first-topic claim and never
-after the user's name),
-koa asks for a name from that message and does not wait. One call for
-each topic at a time; the user's name, a merge, a drop and a change of
-the session end it. Until then the topic reads "New topic". A
+A name. At the first user message of a topic with no name or only
+the name of a `!` command, koa asks for a name from that message
+and does not wait. A saved first-topic claim prevents the call. Only
+one call can run for each topic. A rename by the user or by
+`rename_topic` cancels a pending call, so its answer cannot replace
+that name. A merge of the topic into another, a drop and a change of
+session also cancel it. A topic with no name reads "New topic". A
 failure, a timeout and an answer that cannot be used give no name.
 
 The topic of a moved job, in a turn whose set has several members.
@@ -4119,39 +4168,61 @@ from earlier exchanges with its sender.
 
 ### The user's changes
 
-The page's calls for a name, an archive, a merge and a message's
-move are `topicsName`, `topicsArchive`, `topicsMerge` and
-`topicsTurn` of `koa/koa-api.ts`; each appends one topic entry, and a
-merge or a move also appends read state where the change would
-otherwise make a read post unread or an unread post read ("The read
-state"). By default a merged id acts on its target and an unknown
-or dropped id is refused. A request that changes nothing appends
-nothing. A topic can be archived while the session works.
+The page's calls for a name, an archive or restore, a merge and a
+message's move are `topicsName`, `topicsArchive`, `topicsMerge` and
+`topicsTurn` of `koa/koa-api.ts`. A change writes a `koa.topic` entry
+or, for a move, a `koa.message` entry. A merge or a move also writes
+read state where necessary ("The read state"). By default a merged
+id acts on its target and an unknown or dropped id is refused.
 
-The widget's context menu sends `topicsArchive` with `exact: true`
-and the desired `archived` value. Under the same lock as the edit,
+**The exact topic.** Every archive and restore from the page sends
+`exact: true` and the desired `archived` value. Under the view lock,
 the host looks for that id in the current list, without following a
-merge. If a valid id is not listed, the request succeeds without an
-edit or notice. This also applies when a move emptied the topic. So a
-late choice cannot archive or restore the target of a merge.
+merge. If a valid id is no longer listed, for example after a merge
+or a move that emptied the topic, the request succeeds without a
+change. A request that changes nothing writes no edit, sends no
+notice and wakes no agent.
 
-An archive, a restore, a rename, a merge and the move of a message
-(not of a post) from another topic tell the agent: after the
-edit the view sends one hidden custom message (`koa.topic-notice`)
-with `append`, which names the
-topic as the context's line does (a merge names its target) and says
-what the user did: archived it (post into it only when it has new
-input), restored it, renamed it from the old name, merged the source,
-by name and id, into it, or moved a message, by its first words, from
-the source into it. The notice has no `topic` in its details, so
-the hook adds no line to it: its text keeps the names of the
-moment it was sent, and a later rename or merge sends its own notice
-that links the old name to the new one. It starts no turn, and in a run
-it waits for the next step. It shows no row. A request that changes nothing sends
-nothing. Only the user's requests send one: the agent's own restore by
-a post, and a name from the small model, a command or a post, send
-none. A
-compaction can summarize it away; `list_topics` is the state.
+**An archive with live work.** The user can archive a topic while the
+session works. Under the same lock, the view checks the root's live
+work in that topic (`liveWork` in `koa/koa-status.ts`). It counts
+all open subagents, even those that have reported, and all running
+jobs, including services. Nested work takes the topic of the root's
+direct child. The check follows merges and skips subtrees that are
+stopping, ended jobs and work in other topics.
+
+If work remains, the view submits one hidden `koa.topic-notice` as
+a steer with `wakes: true` instead of appending a notice. The session
+admits the steer and stores the archive in one commit ("The session").
+The notice wakes an idle root, also after a change of place, or steers
+a busy root without an abort. The archive itself stops nothing. An
+abort after delivery does not send the steer again.
+
+The notice gives the name and id of each subagent, job and service,
+and the owner of nested work. The root checks what must continue and
+cleans up only what is no longer needed. If the topic may have
+changed, it checks `list_topics` first.
+
+Cleanup is silent. The root must not post about it, even when later
+reports or notices arrive. It posts there only if work must continue
+there: a post restores the topic. The steer is not a user message or
+an unfiled input. It makes no chat row, unread post or post reminder.
+
+**Passive notices.** For an archive without live work, a restore, a
+rename, a merge or a move of a message from another topic (not a
+post), the view uses `append` after the edit. The hidden notice
+starts no run and has no row. In a run it waits for the next step.
+An archive notice says to post there only with new input. A rename
+gives the old name, a merge names the source by name and id, and a
+move gives the first words of the message and its source.
+
+Both kinds of `koa.topic-notice` carry the topic id in `details.topic`
+and start with `[topic ID: NAME]` in their own text. A merge names its
+target. The context hook adds no second line. The names stay as they
+were at the change. A compaction can summarize a notice away;
+`list_topics` gives the current list. Only the user's changes send
+these notices, not the agent's edits, an automatic restore or a name
+from the small model, a command or a post.
 
 A move names its row by the feed's epoch and seq. A user's message,
 a filed agent message with no work topic of its own, and a post

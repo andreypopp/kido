@@ -1246,7 +1246,7 @@ function renderTopics() {
   const inboxHref = '?' + new URLSearchParams({ ...(root.sessionFile && { session: root.sessionFile }), topic: 'all' });
   topicsView.render({ rows, inboxHref, agent: root.name || 'koa', current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, now: today, focus: () => bottomEditor.focus(), onShow: showTopic,
     onName(id, name) { const topic = parseTopicId(id); if (topic) void calls.topicsName({ ...binding, topic, name }, callSignal()).catch(reportError); },
-    onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void calls.topicsArchive({ ...binding, topic, archived }, callSignal()).catch(reportError); },
+    onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void calls.topicsArchive({ ...binding, topic, archived, exact: true }, callSignal()).catch(reportError); },
     onTitleArchive(id, archived, keyboard) { const topic = parseTopicId(id); if (topic) archiveThread(topic, archived, keyboard); },
     onMerge(source, target) { const from = parseTopicId(source), into = parseTopicId(target); if (from && into) void calls.topicsMerge({ ...binding, from, into }, callSignal()).catch(reportError); },
     onDrag(id) { draggedTopic = id === undefined ? undefined : parseTopicId(id); clearTopicOver(); },

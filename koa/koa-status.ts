@@ -44,7 +44,7 @@ type Entry = { owner: Agent; record: Api["StatusRecord"]; topic?: TopicId } & (
   { kind: "topic"; topic: TopicId } | ({ group: string; parent?: string } & ({ kind: "agent"; agent: Agent } | { kind: "job"; job: BackgroundJob }))
 );
 type LiveWork = { topic?: TopicId; top?: Agent } & ({ kind: 'agent'; agent: Agent; owner: Agent } | { kind: 'job'; job: BackgroundJob; owner: Agent });
-function* liveWork(agent: Agent, top?: Agent): Generator<LiveWork> {
+export function* liveWork(agent: Agent, top?: Agent): Generator<LiveWork> {
   if (agent.stopping) return;
   if (agent.parent) {
     top ??= agent;

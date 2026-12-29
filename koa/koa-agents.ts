@@ -26,7 +26,7 @@ import type { AgentView, TopicModels } from './koa-view.ts';
 import type { SessionRow, SessionScope } from './koa-records.ts';
 import type { AgentEnd, InProcessMessage, JobPlace, TopicId } from './records.ts';
 import type { AgentRow } from './agents.ts';
-import { createPublisher, deriveRecords, jobRecord, liveRecords, workTopics } from './koa-status.ts';
+import { createPublisher, deriveRecords, jobRecord, liveRecords, liveWork, workTopics } from './koa-status.ts';
 import type { CompletionContext } from './completion-context.ts';
 import { which } from './koa-child.ts';
 import { contentText, errorText, isRecord } from './text.ts';
@@ -475,7 +475,11 @@ export function createTree(options: TreeOptions): Tree {
       agent.started = first && isRecord(first.data) && typeof first.data.at === 'number' ? first.data.at : first?.model?.[0]?.timestamp ?? Date.now();
       agent.session = session;
       await agent.part.attach(session);
-      await view.attach(session, plan.waitsForPage);
+      await view.attach(session, plan.waitsForPage, agent.parent ? undefined : topic => Array.from(liveWork(agent)).filter(child => child.topic === topic).map(child => {
+        const owner = child.owner === agent ? '' : ` of ${child.owner.name} (${child.owner.id})`;
+        return child.kind === 'agent' ? `subagent ${child.agent.name} (${child.agent.id})${owner}`
+          : `${child.job.service ? 'service' : 'job'} ${child.job.name} (${child.job.id})${owner}`;
+      }));
       // The root shows the notices of its own directory.
       if (agent.parent) for (const { text, level } of [...problems, ...cwd === root.cwd ? [] : loaded.notices.filter(({ level }) => level === 'warning')]) view.hooks.notify(text, level);
       if (agent.moved) view.hooks.notify((agent.parent ? agent.moved.text : movedText(agent.moved)) + (session.queued.some(input => input.type === 'user' && input.sendId !== undefined) ? '\nWaiting prompts stay in the queue. Press Option-Up in their chat to get them back, then send them.' : ''), 'warning');

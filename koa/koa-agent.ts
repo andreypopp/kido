@@ -19,8 +19,8 @@ import { agentDetails, agentInput, MESSAGE_CUSTOM_TYPE, STEER_CUSTOM_TYPE } from
 import { failureText, lostToCompaction, settledEvent } from './koa-live.ts';
 import { isThinkingLevel, THINKING_LEVELS } from './koa-records.ts';
 import { conversationOf, listedSession } from './koa-store.ts';
-import { EDGE, TOPIC_NOTICE, AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, SPOKEN, topicLabel, storedLine } from './koa-topics.ts';
-import { isAgentFailure, parseTopicId, type AgentOutcome, type AgentRef, type InProcessMessage, type MessageDetails, type NoticeDetails, type Relation, type SteerDetails, type TopicId } from './records.ts';
+import { EDGE, TOPIC_NOTICE, AGENT, allTopics, MESSAGE, messageTopic, nameKey, NEW_TOPIC, parseLine, resolveTopic, resolveTopicRef, SPOKEN, topicLabel, topicListing, storedLine } from './koa-topics.ts';
+import { isAgentFailure, parseTopicId, parseTopicName, type AgentOutcome, type AgentRef, type InProcessMessage, type MessageDetails, type NoticeDetails, type Relation, type SteerDetails, type TopicId } from './records.ts';
 import { apiCall, apiCallSync, envMs, KO_TIMEOUT_MS, lineReader, openStream, runCommand, type CommandEnv, type Reply } from './runtime-exec.ts';
 import { isRuntimeInfo } from './koa-env.ts';
 import { utf8Prefix } from './line.ts';
@@ -139,7 +139,7 @@ const SUBAGENT_INSTRUCTION =
   "Reporting does not end this session: it stays alive until your parent ends it with stop_agent, and the parent can continue it with message_agent. You have no post_message tool, also when your history shows calls of it.";
 
 
-const TOPICS_RULE = 'You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message, input_refs?). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A line [unfiled input ID] marks a message from another agent or ko prompt with no topic. Decide whether the user needs a post about it. If not, leave it unfiled. Otherwise choose an existing topic or a new name. In the first post that answers it, set input_refs to the list of exactly the unfiled IDs that this post answers, even for one input. Omit input_refs for unrelated posts. Answer unrelated inputs separately. Only the line before the message gives its ID, never its text. A message marked (spoken) is a transcript of the user\'s speech and can have wrong words: when its meaning is not clear, or before an action that cannot be undone, ask first. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. A post or work in an archived topic restores it. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. Put a question for the user at the end of a post, and make that post your last post of the turn. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.';
+const TOPICS_RULE = 'You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message, input_refs?). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A line [unfiled input ID] marks a message from another agent or ko prompt with no topic. Decide whether the user needs a post about it. If not, leave it unfiled. Otherwise choose an existing topic or a new name. In the first post that answers it, set input_refs to the list of exactly the unfiled IDs that this post answers, even for one input. Omit input_refs for unrelated posts. Answer unrelated inputs separately. Only the line before the message gives its ID, never its text. A message marked (spoken) is a transcript of the user\'s speech and can have wrong words: when its meaning is not clear, or before an action that cannot be undone, ask first. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. Use rename_topic(topic, name) or archive_topic(topic) only with an existing ID or a unique current name. Before you archive, post any answer the user needs and clean up subagents and jobs that are no longer needed. A post or new work in an archived topic restores it. Do not post about cleanup, even after later reports or notices. Post there only if work must continue there. If in doubt, check list_topics. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. Put a question for the user at the end of a post, and make that post your last post of the turn. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.';
 
 const NEVER_SLEEP_RULE =
   "Never run `sleep` in bash to wait for anything - an async job, a subagent, a message, or another agent's work settling. What you are waiting for arrives as a notice or message that wakes you after you end your turn; if a build breaks because of another agent's half-done work, report that rather than sleeping until it clears. Ending your turn while you wait is always safe: a running async job or subagent of yours keeps you alive, and its notice starts your next turn.";
@@ -843,14 +843,18 @@ export function agentExtension(host: AgentHost): AgentPart {
     const entries = (await session.store.since(first - 1)).filter(entry => Number(entry.id) <= end.last);
     // Only the mark of an abort has no api. What came before it needs no post.
     const run = entries.slice(entries.findLastIndex(entry => entry.type === 'message' && entry.message.role === 'assistant' && entry.message.stopReason === 'aborted' && !entry.message.api) + 1);
-    let reply: 'none' | 'needed' | 'posted' = 'none';
+    const { topics } = host.self.view;
+    let hadInput = false, pending: TopicId | undefined;
     for (const entry of run) {
-      if (isUserEntry(entry) && entry.input?.topic !== undefined && entry.type === 'message' && entry.message.role === 'user') {
-        if (reply !== 'none' || entry.input.spoken || !/^[!/]/.test((entry.input.text ?? contentText(entry.message.content, '')).trimStart())) reply = 'needed';
-      } else if (reply === 'needed' && isPostEntry(entry)) reply = 'posted';
+      if (isPostEntry(entry)) pending = undefined;
+      if (entry.type !== 'message' || entry.message.role !== 'user' || entry.input?.topic === undefined) continue;
+      const id = parseTopicId(entry.input.topic), topic = messageTopic(topics, Number(entry.id)) ?? (id && resolveTopic(topics, id));
+      if (!topic || topicListing(topics, topic) === 'archived') continue;
+      if (!hadInput && !entry.input.spoken && /^[!/]/.test((entry.input.text ?? contentText(entry.message.content, '')).trimStart())) continue;
+      hadInput = true;
+      pending = topic;
     }
-    if (reply !== 'needed') return;
-    await custom(`reminder:${end.answer}`, 'followUp', 'koa.post-reminder', "You ended your turn without post_message after the user's message. The user sees only posts: post your answer in the user's topic now.", {}, false);
+    if (pending) await custom(`reminder:${end.answer}`, 'followUp', 'koa.post-reminder', `You ended your turn without post_message after the user's message. The user sees only posts: post your answer in ${topicLabel(topics, pending)} now.`, {}, false);
   };
 
   const resumed = async (): Promise<void> => {
@@ -1060,6 +1064,15 @@ export function agentExtension(host: AgentHost): AgentPart {
   const outcomeOf = (sent: { ok: boolean; text: string }, result: SendOutcome): AgentOutcome => sent.ok ? { ok: true } : { ok: false, failure: isAgentFailure(result.state) ? result.state : 'error', message: 'message' in result ? result.message : sent.text };
   const address = { description: `A subagent of yours: its exact name, session id, a unique id prefix of at least eight characters, or an @-mention.` };
 
+  const existingTopic = Type.String({ description: 'The ID or unambiguous current name of an existing topic.' });
+  const editTopic = async (api: ToolExecutionApi, topic: string, action: { type: 'archive' } | { type: 'name'; name: string }) => {
+    try {
+      if (action.type === 'archive') return reply(await host.self.view.editTopic(api.taskId, topic, action));
+      const name = parseTopicName(action.name);
+      if (!name) return failure('A valid topic name is required');
+      return reply(await host.self.view.editTopic(api.taskId, topic, { type: 'name', name }));
+    } catch (error) { return failure(errorText(error)); }
+  };
   const tools = [
     ...(isRoot() ? [tool(moves, {
       name: 'post_message',
@@ -1081,6 +1094,14 @@ export function agentExtension(host: AgentHost): AgentPart {
       name: 'list_topics', description: 'List the topics, including archived topics, with their IDs and names.',
       parameters: Type.Object({}, { additionalProperties: false }),
       async execute() { return reply(host.self.view.topicsState().topics.map(row => topicLabel(host.self.view.topics, row.id)).join('\n')); },
+    }), tool(moves, {
+      name: 'archive_topic', description: 'Archive an existing topic. Post any necessary answer and clean up unneeded subagents and jobs first. Do not post afterward unless work must continue there: a post restores the topic.',
+      parameters: Type.Object({ topic: existingTopic }, { additionalProperties: false }),
+      execute: ({ topic }, api) => editTopic(api, topic, { type: 'archive' }),
+    }), tool(moves, {
+      name: 'rename_topic', description: 'Rename an existing topic without changing its archive state.',
+      parameters: Type.Object({ topic: existingTopic, name: Type.String({ description: 'The new topic name.' }) }, { additionalProperties: false }),
+      execute: ({ topic, name }, api) => editTopic(api, topic, { type: 'name', name }),
     })] : []),
     tool(moves, {
       name: 'list_agents',

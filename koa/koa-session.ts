@@ -96,6 +96,7 @@ const isEntry = (value: unknown): value is EntryRecord => isRecord(value) && typ
 const entriesOf = (values: readonly unknown[]): EntryRecord[] => values.filter(isEntry);
 // input: it found the session idle for long, so a compaction comes before its answer; `old` is a failure from before. without: the task that goes on without the compaction that failed.
 type Submit = NonNullable<Parameters<Session['submit']>[1]>;
+const ToolEdit = defineDoc<{ result?: { text: string } | { error: string } }>({ kind: 'koa.tool-edit', version: 1, scope: 'task', initial: () => ({}), checkpointWhen: () => true });
 const IdleDoc = defineDoc<Idle>({ kind: 'koa.idle', version: 1, scope: 'conversation', history: 'latest', fork: 'initial', initial: () => ({}), checkpointWhen: () => true });
 // After interrupt(). quiet: nothing starts until an input wakes the session, and an open ends the stored work first. kept: the old prompts of the user, which only withdraw() takes from the queue.
 type Waiting = { quiet?: true; kept?: number[] };
@@ -791,13 +792,14 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
       await pump();
     };
     const known = (id: string) => harness.commit(async tx => await tx.submissionByRequest(root.id, id) !== undefined, context);
-    const admit = async (input: Input, { aborts, draft }: Submit, sent?: { text: string; images: ImageContent[] }) => {
+    const admit = async (input: Input, { aborts, draft, edit }: Submit, sent?: { text: string; images: ImageContent[] }) => {
       const arrival = { id: input.id }, at = Date.now();
       arriving.add(arrival);
       try {
         const entry = inputEntry(input, sent?.text ?? '', at);
         const body = input.type === 'custom' ? await fitContent(input.content) : [{ type: 'text' as const, text: sent?.text ?? input.text }, ...sent?.images ?? []];
         const content = input.unfiled ? markInput(body, input.id) : body;
+        const editEntry = edit && customDraft(edit.type, edit.data, at);
         const due = !doc.live().run && await parts.idleCompactionDue({ now: at, ...await measure(), settings, store });
         const add = () => harness.commit(async tx => {
           if (await tx.submissionByRequest(root.id, input.id)) return false;
@@ -807,6 +809,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
             const { id } = await tx.createSubmission({ conversationId: root.id, requestId: input.id, type: 'input', status: 'queued' }), { items } = await tx.doc(InboxDoc, root.id);
             items.push({ id, mode, content, entry, onAbort: 'keep' });
             holdBehindSteer(items, pause);
+            if (editEntry) await tx.appendEntry(root.id, editEntry);
             return true;
           }
           if (await inputsWait(tx)) return undefined;
@@ -821,6 +824,7 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
           holdBehindSteer((await tx.doc(InboxDoc, root.id)).items, pause);
           await wake(tx);
           if (draft) await clearIn(tx, root.id, draft);
+          if (editEntry) await tx.appendEntry(root.id, editEntry);
           stopped = run !== undefined && ends.includes(run.taskId);
           return true;
         }, context);
@@ -894,6 +898,20 @@ export async function openSession(plan: Parameters<OpenSession>[0], parts: Sessi
         const done = typing.then(() => typed(input, options));
         typing = done.catch(() => {});
         return untilClosed(done);
+      },
+      async commitToolEdit(task, decide) {
+        const result = await untilClosed(harness.commit(async tx => {
+          const receipt = await tx.doc(ToolEdit, task);
+          if (!receipt.result) {
+            const decision = decide();
+            if ('edit' in decision && decision.edit) await tx.appendEntry(root.id, customDraft(decision.edit.type, decision.edit.data, Date.now()));
+            receipt.result = 'error' in decision ? decision : { text: decision.text };
+          }
+          return { ...receipt.result };
+        }, context));
+        if ('error' in result) throw Error(result.error);
+        await settled();
+        return result.text;
       },
       commit(edits) { const at = Date.now(); return untilClosed(add(edits.map(({ type, data }) => customDraft(type, data, at)))); },
       append(customType, data, content, display = true) {

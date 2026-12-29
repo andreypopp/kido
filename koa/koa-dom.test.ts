@@ -2192,7 +2192,7 @@ test('the topics widget switches drafts and wires rename archive and merge route
   assert.equal(evaluate('editor.text()'),'Alpha draft');
   const calls: unknown[]=[];Object.assign(app.context,{rpc:async(path:string,options:{body:string})=>{calls.push([path,JSON.parse(options.body)]);return{}}});
   evaluate('window.topicsShown.onName("aaaaaaaa","Renamed");window.topicsShown.onArchive("bbbbbbbb",true);window.topicsShown.onMerge("bbbbbbbb","aaaaaaaa")');
-  assert.deepEqual(calls,[['/topicsName',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:A,name:'Renamed'}],['/topicsArchive',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:B,archived:true}],['/topicsMerge',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,from:B,into:A}]]);
+  assert.deepEqual(calls,[['/topicsName',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:A,name:'Renamed'}],['/topicsArchive',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,topic:B,archived:true,exact:true}],['/topicsMerge',{view:'00000000-0000-7000-8000-000000000001',sessionId:session,from:B,into:A}]]);
   assert.equal(evaluate('editor.hasFocus()'),true);
 });
 test('topic titles link to Inbox and the Inbox title names the agent', async () => {
