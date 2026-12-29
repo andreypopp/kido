@@ -1,0 +1,855 @@
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
+use std::num::NonZeroU64;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
+
+use ko_sys::fd::{self, Queue, Waited, Want};
+use ko_sys::pid::{Exit, Program};
+use ko_sys::retry::retry;
+use ko_sys::signal::Signals;
+use ko_sys::sock;
+use ko_sys::spawn::{self, Env};
+use ko_wire::protocol::{self, tools as wire};
+use serde::{Deserialize, Deserializer, Serialize};
+use uuid::Uuid;
+
+use super::catalog::{CatalogRejection, ServiceMetadata};
+use super::{Database, parse_id};
+use crate::admission::{Grant, Target, verify_session_lock};
+use crate::ipc::{append_record, record, until};
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Open {
+        project: Target,
+    },
+    Enroll {
+        sequence: NonZeroU64,
+        name: wire::ServiceName,
+        secret: wire::EnrollmentSecret,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        title: Option<wire::Title>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        description: Option<wire::Description>,
+    },
+    Auth {
+        sequence: NonZeroU64,
+        credential: wire::Credential,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        title: Option<wire::Title>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        description: Option<wire::Description>,
+    },
+    Close {},
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Reply {
+    Ready {
+        database: String,
+    },
+    Accepted {
+        sequence: NonZeroU64,
+        service: wire::Service,
+        title: wire::Title,
+        description: wire::Description,
+    },
+    Rejected {
+        sequence: NonZeroU64,
+        kind: CatalogRejection,
+    },
+    Closed {},
+}
+
+#[derive(Debug)]
+enum Input<T> {
+    Pending,
+    Eof,
+    Record(T),
+}
+
+fn read(mut stream: &UnixStream, bytes: &mut [u8]) -> io::Result<usize> {
+    retry(|| stream.read(bytes))
+}
+
+fn receive<T: Serialize + serde::de::DeserializeOwned>(
+    stream: &UnixStream,
+    bytes: &mut Vec<u8>,
+) -> io::Result<Input<T>> {
+    let mut chunk = [0; 8192];
+    match read(stream, &mut chunk) {
+        Ok(0) if bytes.is_empty() => Ok(Input::Eof),
+        Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
+        Ok(n) => match append_record(bytes, chunk.get(..n).ok_or(io::ErrorKind::InvalidData)?)? {
+            Some(line) => {
+                let value = protocol::decode(line).map_err(|_| io::ErrorKind::InvalidData)?;
+                bytes.clear();
+                Ok(Input::Record(value))
+            }
+            None => Ok(Input::Pending),
+        },
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(Input::Pending),
+        Err(error) => Err(error),
+    }
+}
+
+fn trailing(stream: &UnixStream) -> io::Result<bool> {
+    match read(stream, &mut [0]) {
+        Ok(0) => Ok(true),
+        Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn flush(stream: &UnixStream, queue: &mut Queue) -> io::Result<()> {
+    queue.flush_with(|bytes| sock::send(stream.as_fd(), bytes))
+}
+
+#[derive(Debug)]
+pub(crate) struct Link {
+    stream: UnixStream,
+    child: Program,
+    state: State,
+}
+
+#[derive(Debug)]
+enum State {
+    Opening { open: Queue, reply: Vec<u8> },
+    Ready { database: Uuid },
+}
+
+#[derive(Debug)]
+pub(crate) enum Stopped {
+    Reaped(io::Result<Exit>),
+    Reap {
+        child: Program,
+        grace: Duration,
+        result: io::Result<()>,
+    },
+}
+
+pub(crate) fn start(grant: &Grant) -> io::Result<Link> {
+    let open = record(&Request::Open {
+        project: grant.project().clone(),
+    })?;
+    start_program(&std::env::current_exe()?, grant, open)
+}
+
+fn start_program(executable: &std::path::Path, grant: &Grant, open: Queue) -> io::Result<Link> {
+    let (stream, private) = UnixStream::pair()?;
+    stream.set_nonblocking(true)?;
+    let null = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")?;
+    let child = spawn::grouped(
+        executable,
+        &["--storage"],
+        &[
+            (null.as_fd(), 0),
+            (null.as_fd(), 1),
+            (null.as_fd(), 2),
+            (private.as_fd(), 3),
+            (grant.session_lock(), 4),
+        ],
+        Env::Only(&[]),
+        None,
+    )?;
+    Ok(Link::opening(stream, child, open))
+}
+
+impl AsFd for Link {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.stream.as_fd()
+    }
+}
+
+impl Link {
+    pub(crate) fn opening(stream: UnixStream, child: Program, open: Queue) -> Self {
+        Self {
+            stream,
+            child,
+            state: State::Opening {
+                open,
+                reply: Vec::new(),
+            },
+        }
+    }
+
+    pub(crate) fn writing_open(&self) -> bool {
+        matches!(&self.state, State::Opening { open, .. } if !open.is_empty())
+    }
+
+    pub(crate) fn advance(&mut self, live: bool) -> io::Result<bool> {
+        let State::Opening { open, reply } = &mut self.state else {
+            return Ok(true);
+        };
+        if !open.is_empty() {
+            if trailing(&self.stream)? || self.child.peek_exit()?.is_some() {
+                return Err(io::Error::other(
+                    "dashboard storage process ended before open",
+                ));
+            }
+            if live {
+                flush(&self.stream, open)?;
+            }
+            return Ok(false);
+        }
+        match receive(&self.stream, reply)? {
+            Input::Record(Reply::Ready { database }) => {
+                self.state = State::Ready {
+                    database: parse_id(&database)?,
+                };
+                self.quiet()?;
+                Ok(true)
+            }
+            Input::Pending if self.child.peek_exit()?.is_none() => Ok(false),
+            _ => Err(io::Error::other("dashboard storage did not become ready")),
+        }
+    }
+
+    pub(crate) fn quiet(&self) -> io::Result<()> {
+        if trailing(&self.stream)? || self.child.peek_exit()?.is_some() {
+            return Err(io::Error::other("dashboard storage process ended"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn stop(self, signals: &Signals, timeout: Duration) -> Stopped {
+        if let State::Ready {
+            database: _database,
+        } = self.state
+        {
+            let result = until(timeout).and_then(|end| self.close(signals, end));
+            if result.is_ok() {
+                return Stopped::Reaped(self.child.reap());
+            }
+            Stopped::Reap {
+                child: self.child,
+                grace: Duration::ZERO,
+                result,
+            }
+        } else {
+            Stopped::Reap {
+                child: self.child,
+                grace: timeout,
+                result: Ok(()),
+            }
+        }
+    }
+
+    fn close(&self, signals: &Signals, deadline: Instant) -> io::Result<()> {
+        let mut output = record(&Request::Close {})?;
+        let mut bytes = Vec::new();
+        let mut pending = Vec::new();
+        let mut phase = Closing::Send;
+        loop {
+            remaining(deadline)?;
+            signals.take(&mut pending)?;
+            pending.clear();
+            let exit = self.child.peek_exit()?;
+            if exit.is_some_and(|exit| exit != Exit::Exited(0)) {
+                return Err(io::Error::other("dashboard storage close failed"));
+            }
+            let want = match phase {
+                Closing::Send => {
+                    if exit.is_some() || trailing(&self.stream)? {
+                        return Err(io::Error::other(
+                            "dashboard storage process ended before close",
+                        ));
+                    }
+                    flush(&self.stream, &mut output)?;
+                    if output.is_empty() {
+                        phase = Closing::Ack;
+                        continue;
+                    }
+                    Want::Write
+                }
+                Closing::Ack => {
+                    match receive(&self.stream, &mut bytes)? {
+                        Input::Record(Reply::Closed {}) => {
+                            phase = Closing::Eof;
+                            continue;
+                        }
+                        Input::Pending => (),
+                        _ => {
+                            return Err(io::Error::other(
+                                "missing dashboard storage close confirmation",
+                            ));
+                        }
+                    }
+                    Want::Read
+                }
+                Closing::Eof => {
+                    if trailing(&self.stream)? {
+                        phase = Closing::Exit;
+                        continue;
+                    }
+                    Want::Read
+                }
+                Closing::Exit if exit.is_some() => return Ok(()),
+                Closing::Exit => {
+                    fd::wait(signals.fd(), Want::Read, None, Some(remaining(deadline)?))?;
+                    continue;
+                }
+            };
+            fd::wait(
+                self.stream.as_fd(),
+                want,
+                Some(signals.fd()),
+                Some(remaining(deadline)?),
+            )?;
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Closing {
+    Send,
+    Ack,
+    Eof,
+    Exit,
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(left)
+}
+
+fn next(
+    stream: &UnixStream,
+    mut deadline: Option<Instant>,
+    timeout: Duration,
+) -> io::Result<Option<Request>> {
+    let mut bytes = Vec::new();
+    loop {
+        if let Some(deadline) = deadline {
+            remaining(deadline)?;
+        }
+        match receive(stream, &mut bytes)? {
+            Input::Eof => return Ok(None),
+            Input::Record(request) => return Ok(Some(request)),
+            Input::Pending => (),
+        }
+        if !bytes.is_empty() && deadline.is_none() {
+            deadline = Some(until(timeout)?);
+        }
+        if fd::wait(
+            stream.as_fd(),
+            Want::Read,
+            None,
+            deadline.map(remaining).transpose()?,
+        )? == Waited::TimedOut
+        {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+    }
+}
+
+fn reply(stream: &UnixStream, value: &Reply, deadline: Instant) -> io::Result<bool> {
+    let mut output = record(value)?;
+    loop {
+        remaining(deadline)?;
+        let eof = trailing(stream)?;
+        if eof && !matches!(value, Reply::Closed {}) {
+            return Ok(false);
+        }
+        flush(stream, &mut output)?;
+        if output.is_empty() {
+            return Ok(true);
+        }
+        if fd::wait(
+            stream.as_fd(),
+            Want::Write,
+            (!eof).then(|| stream.as_fd()),
+            Some(remaining(deadline)?),
+        )? == Waited::TimedOut
+        {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+    }
+}
+
+pub fn run(
+    control: UnixStream,
+    session_lock: File,
+    startup: Duration,
+    record_timeout: Duration,
+) -> io::Result<()> {
+    let stream = control;
+    let bootstrap = until(startup)?;
+    stream.peer_addr()?;
+    if sock::peer_uid(stream.as_fd())? != sock::uid() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    verify_session_lock(&session_lock)?;
+    stream.set_nonblocking(true)?;
+    let Some(Request::Open { project }) = next(&stream, Some(bootstrap), record_timeout)? else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    if trailing(&stream)? {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    let mut database = Database::open(&project)?;
+    let action = (|| {
+        if !reply(
+            &stream,
+            &Reply::Ready {
+                database: database.id().to_string(),
+            },
+            bootstrap,
+        )? {
+            return Ok(false);
+        }
+        let mut previous = None;
+        while let Some(request) = next(&stream, None, record_timeout)? {
+            let eof = trailing(&stream)?;
+            let (sequence, result) = match request {
+                Request::Open { .. } => return Err(io::ErrorKind::InvalidData.into()),
+                Request::Close {} => return Ok(true),
+                Request::Enroll { sequence, .. } | Request::Auth { sequence, .. }
+                    if Some(sequence) <= previous =>
+                {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                _ if eof => return Ok(false),
+                Request::Enroll {
+                    sequence,
+                    name,
+                    secret,
+                    title,
+                    description,
+                } => (
+                    sequence,
+                    database.enroll(&name, &secret, title.as_ref(), description.as_ref()),
+                ),
+                Request::Auth {
+                    sequence,
+                    credential,
+                    title,
+                    description,
+                } => (
+                    sequence,
+                    database.authenticate(&credential, title.as_ref(), description.as_ref()),
+                ),
+            };
+            previous = Some(sequence);
+            let response = match result.map_err(|error| {
+                io::Error::new(error.kind(), "dashboard storage operation failed")
+            })? {
+                Ok(ServiceMetadata {
+                    service,
+                    title,
+                    description,
+                }) => Reply::Accepted {
+                    sequence,
+                    service,
+                    title,
+                    description,
+                },
+                Err(kind) => Reply::Rejected { sequence, kind },
+            };
+            if !reply(&stream, &response, until(record_timeout)?)? {
+                return Ok(false);
+            }
+        }
+        Ok(false)
+    })();
+    let close = database.close();
+    if close.and(action)? {
+        reply(&stream, &Reply::Closed {}, until(startup)?)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::Shutdown;
+    use std::os::unix::fs::PermissionsExt;
+
+    use crate::admission::tests::{SIGNAL_TEST, grant_fixture};
+    use crate::ipc::RECORD_LIMIT;
+    use crate::storage::tests::{Project, start_worker};
+    use ko_sys::signal::Signal;
+    use ko_wire::ids::Instance;
+
+    fn send(client: &mut BufReader<UnixStream>, request: &Request) {
+        let mut line = protocol::json(request);
+        line.push('\n');
+        client.get_mut().write_all(line.as_bytes()).unwrap();
+    }
+
+    fn receive_reply(client: &mut BufReader<UnixStream>) -> Reply {
+        let mut line = String::new();
+        client.read_line(&mut line).unwrap();
+        protocol::decode(line.as_bytes()).unwrap()
+    }
+
+    fn open(
+        project: &Project,
+    ) -> (
+        BufReader<UnixStream>,
+        std::thread::JoinHandle<io::Result<()>>,
+        String,
+    ) {
+        let (client, worker) = start_worker(project.session_lock(), Duration::from_secs(2));
+        let mut client = BufReader::new(client);
+        send(
+            &mut client,
+            &Request::Open {
+                project: project.target(),
+            },
+        );
+        let Reply::Ready { database } = receive_reply(&mut client) else {
+            panic!("expected Ready");
+        };
+        (client, worker, database)
+    }
+
+    fn finish(
+        client: &mut BufReader<UnixStream>,
+        worker: std::thread::JoinHandle<io::Result<()>>,
+    ) -> io::Result<()> {
+        let mut rest = Vec::new();
+        assert_eq!(client.read_to_end(&mut rest).unwrap(), 0);
+        worker.join().unwrap()
+    }
+
+    fn seq(value: u64) -> NonZeroU64 {
+        NonZeroU64::new(value).unwrap()
+    }
+
+    fn enroll(sequence: u64, digit: u8) -> Request {
+        Request::Enroll {
+            sequence: seq(sequence),
+            name: wire::ServiceName::try_from("example".to_owned()).unwrap(),
+            secret: wire::EnrollmentSecret::try_from(format!("{digit:064}")).unwrap(),
+            title: None,
+            description: None,
+        }
+    }
+
+    #[test]
+    fn catalog_exchanges_preserve_identity_and_continue_after_rejection() {
+        let project = Project::new();
+        let (mut client, worker, database) = open(&project);
+        let request = enroll(1, 1);
+        let Request::Enroll { secret, .. } = &request else {
+            unreachable!()
+        };
+        let mut line = protocol::json(&request);
+        assert!(!line.contains("title"));
+        assert!(!line.contains("description"));
+        assert!(!format!("{request:?}").contains(secret.as_ref()));
+        line.extend(std::iter::repeat_n(' ', RECORD_LIMIT - line.len() - 1));
+        client.get_mut().write_all(line.as_bytes()).unwrap();
+        client.get_mut().write_all(b"\n").unwrap();
+        let Reply::Accepted {
+            sequence,
+            service,
+            title,
+            description,
+        } = receive_reply(&mut client)
+        else {
+            panic!("expected acceptance");
+        };
+        assert_eq!(sequence, seq(1));
+        assert_eq!(service.name.as_ref(), "example");
+        assert_eq!(title.as_ref(), "example");
+        assert_eq!(description.as_ref(), "");
+        let accepted = |sequence, title, description| Reply::Accepted {
+            sequence: seq(sequence),
+            service: service.clone(),
+            title,
+            description,
+        };
+        let credential = wire::Credential {
+            service: service.clone(),
+            secret: secret.clone(),
+        };
+        let description = wire::Description::try_from("preserved".to_owned()).unwrap();
+        let mut retry = enroll(2, 1);
+        if let Request::Enroll {
+            description: field, ..
+        } = &mut retry
+        {
+            *field = Some(description.clone());
+        }
+        send(&mut client, &retry);
+        assert_eq!(
+            receive_reply(&mut client),
+            accepted(2, title, description.clone())
+        );
+        let title = wire::Title::try_from(String::new()).unwrap();
+        let auth = |sequence, credential, title| Request::Auth {
+            sequence: seq(sequence),
+            credential,
+            title,
+            description: None,
+        };
+        send(
+            &mut client,
+            &auth(3, credential.clone(), Some(title.clone())),
+        );
+        assert_eq!(
+            receive_reply(&mut client),
+            accepted(3, title.clone(), description.clone())
+        );
+        let mut wrong_secret = credential.clone();
+        wrong_secret.secret = wire::EnrollmentSecret::try_from(format!("{:064}", 2)).unwrap();
+        let mut wrong_id = credential.clone();
+        wrong_id.service.id =
+            wire::ServiceId::try_from("00000000-0000-4000-8000-000000000000".to_owned()).unwrap();
+        for (request, sequence, kind) in [
+            (auth(4, wrong_secret, None), 4, CatalogRejection::Credential),
+            (auth(5, wrong_id, None), 5, CatalogRejection::Credential),
+            (enroll(6, 2), 6, CatalogRejection::Conflict),
+        ] {
+            send(&mut client, &request);
+            assert_eq!(
+                receive_reply(&mut client),
+                Reply::Rejected {
+                    sequence: seq(sequence),
+                    kind
+                }
+            );
+        }
+        send(&mut client, &auth(7, credential.clone(), None));
+        assert_eq!(
+            receive_reply(&mut client),
+            accepted(7, title.clone(), description.clone())
+        );
+        send(&mut client, &Request::Close {});
+        client.get_mut().shutdown(Shutdown::Write).unwrap();
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+
+        let (mut client, worker, reopened) = open(&project);
+        assert_eq!(database, reopened);
+        send(&mut client, &auth(1, credential, None));
+        assert_eq!(receive_reply(&mut client), accepted(1, title, description));
+        client.get_mut().shutdown(Shutdown::Write).unwrap();
+        finish(&mut client, worker).unwrap();
+        project.session_lock();
+    }
+
+    #[test]
+    fn catalog_rejects_bad_frames_and_out_of_phase_requests() {
+        let project = Project::new();
+        let record = protocol::json(&enroll(2, 1));
+        let duplicate_open = protocol::json(&Request::Open {
+            project: project.target(),
+        });
+        let auth = format!(
+            "{{\"type\":\"auth\",\"sequence\":2,\"credential\":{{\"service\":{{\"id\":\"00000000-0000-4000-8000-000000000000\",\"name\":\"example\"}},\"secret\":\"{:064}\"}}",
+            1
+        );
+        for invalid in [
+            format!("{record}\n{record}\n"),
+            format!("{record}\n{{"),
+            format!("{duplicate_open}\n"),
+            format!("{record},\n"),
+            format!("{},\"title\":null}}\n", record.trim_end_matches('}')),
+            format!("{auth},\"description\":null}}\n"),
+            format!(
+                "{},\"title\":\"{}\"}}\n",
+                record.trim_end_matches('}'),
+                "x".repeat(257)
+            ),
+            format!("{},\"force\":true}}\n", record.trim_end_matches('}')),
+            format!("{},\"sequence\":3}}\n", record.trim_end_matches('}')),
+            record.replace("\"sequence\":2", "\"sequence\":0") + "\n",
+            record.replace("\"sequence\":2", "\"sequence\":\"2\"") + "\n",
+            record.replace("\"sequence\":2", "\"sequence\":18446744073709551616") + "\n",
+            " ".repeat(RECORD_LIMIT),
+        ] {
+            let (mut client, worker, _) = open(&project);
+            client.get_mut().write_all(invalid.as_bytes()).unwrap();
+            assert_eq!(
+                finish(&mut client, worker).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        for stale in [1, 2] {
+            let (mut client, worker, _) = open(&project);
+            send(&mut client, &enroll(2, 2));
+            assert!(matches!(receive_reply(&mut client), Reply::Accepted { .. }));
+            send(&mut client, &enroll(stale, 2));
+            assert_eq!(
+                finish(&mut client, worker).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_storage_failure_closes_without_a_reply() {
+        let project = Project::new();
+        let (mut client, worker, _) = open(&project);
+        let database = rusqlite::Connection::open(project.state().join("db")).unwrap();
+        database
+            .execute_batch("DELETE FROM koapp_database")
+            .unwrap();
+        drop(database);
+        send(&mut client, &enroll(1, 1));
+        let error = finish(&mut client, worker).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "dashboard storage operation failed");
+        project.session_lock();
+        File::open(project.state()).unwrap().try_lock().unwrap();
+    }
+
+    fn fill_output(stream: &UnixStream) {
+        stream.set_nonblocking(true).unwrap();
+        let end = until(Duration::from_secs(2)).unwrap();
+        let mut queue = Queue::new(vec![b'x'; RECORD_LIMIT]);
+        loop {
+            remaining(end).unwrap();
+            flush(stream, &mut queue).unwrap();
+            if !queue.is_empty() {
+                break;
+            }
+            queue = Queue::new(vec![b'x'; RECORD_LIMIT]);
+        }
+        loop {
+            remaining(end).unwrap();
+            match sock::send(stream.as_fd(), b"x") {
+                Ok(1) => (),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                result => panic!("unexpected socket write: {result:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn reply_times_out_when_the_peer_does_not_read() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        fill_output(&stream);
+        let end = until(Duration::from_millis(40)).unwrap();
+        assert_eq!(
+            reply(&stream, &Reply::Closed {}, end).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn blocked_catalog_reply_rejects_input_before_flushing() {
+        for eof in [false, true] {
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            fill_output(&stream);
+            peer.set_write_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let end = until(Duration::from_secs(2)).unwrap();
+            let worker = std::thread::spawn(move || {
+                reply(
+                    &stream,
+                    &Reply::Rejected {
+                        sequence: seq(1),
+                        kind: CatalogRejection::Credential,
+                    },
+                    end,
+                )
+            });
+            if eof {
+                peer.shutdown(Shutdown::Write).unwrap();
+                assert!(!worker.join().unwrap().unwrap());
+            } else {
+                peer.write_all(b"{\"type\":\"close\"}\n").unwrap();
+                assert_eq!(
+                    worker.join().unwrap().unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn spawned_worker_inherits_session_lock_until_exit() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let root = std::path::Path::new("/tmp")
+            .canonicalize()
+            .unwrap()
+            .join(Instance::mint().unwrap().to_string());
+        fs::create_dir(&root).unwrap();
+        let executable = root.join("worker");
+        fs::write(
+            &executable,
+            "#!/bin/sh\n: <&4 || exit 1\nprintf x >&3\nIFS= read -r line <&3\nexit 0\n",
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        for eof in [false, true] {
+            let (grant, _input, _output) = grant_fixture(&root);
+            let link = start_program(&executable, &grant, Queue::default()).unwrap();
+            let end = until(Duration::from_secs(2)).unwrap();
+            assert_eq!(
+                fd::wait(
+                    link.as_fd(),
+                    Want::Read,
+                    None,
+                    Some(remaining(end).unwrap())
+                )
+                .unwrap(),
+                Waited::Ready
+            );
+            let mut hello = [0];
+            assert_eq!(read(&link.stream, &mut hello).unwrap(), 1);
+            assert_eq!(hello, [b'x']);
+            grant.stop().unwrap();
+            let lock = File::open(root.join("session.lock")).unwrap();
+            assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+            let signals = Signals::install(&[Signal::Child]).unwrap();
+            if eof {
+                link.stream.shutdown(Shutdown::Write).unwrap();
+            } else {
+                sock::send(link.as_fd(), b"close\n").unwrap();
+            }
+            let mut pending = Vec::new();
+            while link.child.peek_exit().unwrap().is_none() {
+                fd::wait(
+                    signals.fd(),
+                    Want::Read,
+                    None,
+                    Some(remaining(end).unwrap()),
+                )
+                .unwrap();
+                signals.take(&mut pending).unwrap();
+                pending.clear();
+            }
+            assert_eq!(link.child.reap().unwrap(), Exit::Exited(0));
+            lock.try_lock().unwrap();
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

@@ -3,12 +3,14 @@
 use super::*;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
+use std::os::unix::net::UnixStream;
+use std::thread::{self, JoinHandle};
 
 #[derive(Debug)]
-struct Project(PathBuf);
+pub(super) struct Project(PathBuf);
 
 impl Project {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let path = Path::new("/tmp").canonicalize().unwrap().join(
             random_id(&File::open("/dev/urandom").unwrap())
                 .unwrap()
@@ -19,7 +21,7 @@ impl Project {
         Self(path)
     }
 
-    fn target(&self) -> Target {
+    pub(super) fn target(&self) -> Target {
         let metadata = self.0.metadata().unwrap();
         Target {
             root: self.0.clone(),
@@ -28,11 +30,24 @@ impl Project {
         }
     }
 
-    fn state(&self) -> PathBuf {
+    pub(super) fn state(&self) -> PathBuf {
         self.0.join(".koapp")
     }
 
-    fn open(&self) -> Database {
+    pub(super) fn session_lock(&self) -> File {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.0.join("session.lock"))
+            .unwrap();
+        file.try_lock().unwrap();
+        file
+    }
+
+    pub(super) fn open(&self) -> Database {
         Database::open(&self.target()).unwrap()
     }
 }
@@ -41,6 +56,20 @@ impl Drop for Project {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+pub(super) fn start_worker(
+    session_lock: File,
+    record_timeout: Duration,
+) -> (UnixStream, JoinHandle<io::Result<()>>) {
+    let (client, stream) = UnixStream::pair().unwrap();
+    let startup = Duration::from_secs(2);
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    client.set_write_timeout(Some(startup)).unwrap();
+    let worker = thread::spawn(move || worker::run(stream, session_lock, startup, record_timeout));
+    (client, worker)
 }
 
 fn private_file(path: &Path, bytes: &[u8]) {
@@ -53,6 +82,162 @@ fn private_file(path: &Path, bytes: &[u8]) {
         .unwrap()
         .write_all(bytes)
         .unwrap();
+}
+
+#[test]
+fn directory_lock_releases_with_a_duplicate_descriptor_open() {
+    let project = Project::new();
+    let db = project.open();
+    let duplicate = db.store.files.directory.0.try_clone().unwrap();
+    assert_eq!(
+        Database::open(&project.target()).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    db.close().unwrap();
+    project.open().close().unwrap();
+    drop(duplicate);
+
+    let db = project.open();
+    let duplicate = db.store.files.directory.0.try_clone().unwrap();
+    let journal = project.state().join(JOURNAL);
+    private_file(&journal, b"unexpected journal");
+    assert_eq!(db.close().unwrap_err().kind(), io::ErrorKind::InvalidData);
+    File::open(project.state()).unwrap().try_lock().unwrap();
+    drop(duplicate);
+}
+
+#[test]
+fn worker_closes_before_ack_and_on_parent_eof_or_path_replacement() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::Shutdown;
+
+    let project = Project::new();
+    let open = format!(
+        "{{\"type\":\"open\",\"project\":{}}}\n",
+        ko_wire::protocol::json(&project.target())
+    );
+    let mut previous = None;
+    for action in ["close", "eof", "partial", "replace"] {
+        let parent_lock = project.session_lock();
+        let inherited = parent_lock.try_clone().unwrap();
+        let (mut client, worker) = start_worker(inherited, Duration::from_millis(40));
+        client.write_all(open.as_bytes()).unwrap();
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let worker::Reply::Ready { database } = ko_wire::protocol::decode(line.as_bytes()).unwrap()
+        else {
+            panic!("expected Ready")
+        };
+        assert_eq!(previous.get_or_insert_with(|| database.clone()), &database);
+        drop(parent_lock);
+        let session = File::open(project.0.join("session.lock")).unwrap();
+        assert!(matches!(
+            session.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        let state = project.state();
+        let held = File::open(&state).unwrap();
+        assert!(matches!(held.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        if action == "replace" {
+            fs::rename(&state, project.0.join("original")).unwrap();
+            fs::create_dir(&state).unwrap();
+            private_file(&state.join("db"), b"replacement");
+        }
+        if action == "eof" {
+            client.shutdown(Shutdown::Write).unwrap();
+        } else if action == "partial" {
+            client.write_all(b"{").unwrap();
+        } else {
+            client.write_all(b"{\"type\":\"close\"}\n").unwrap();
+        }
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        if action == "close" {
+            assert!(matches!(
+                ko_wire::protocol::decode(line.as_bytes()).unwrap(),
+                worker::Reply::Closed {}
+            ));
+            held.try_lock().unwrap();
+            line.clear();
+            assert_eq!(reader.read_line(&mut line).unwrap(), 0);
+        } else {
+            assert!(line.is_empty());
+            held.try_lock().unwrap();
+        }
+        assert_eq!(
+            worker.join().unwrap().err().map(|error| error.kind()),
+            match action {
+                "replace" => Some(io::ErrorKind::InvalidData),
+                "partial" => Some(io::ErrorKind::TimedOut),
+                _ => None,
+            }
+        );
+        session.try_lock().unwrap();
+        if action == "replace" {
+            assert_eq!(fs::read(state.join("db")).unwrap(), b"replacement");
+        }
+    }
+}
+
+#[test]
+fn worker_rejects_invalid_bootstrap_without_opening_storage() {
+    use std::io::Write;
+    use std::net::Shutdown;
+
+    let project = Project::new();
+    let open = format!(
+        "{{\"type\":\"open\",\"project\":{}}}",
+        ko_wire::protocol::json(&project.target())
+    );
+    for (record, error) in [
+        (
+            "{\"type\":\"close\"}\n".to_owned(),
+            io::ErrorKind::InvalidData,
+        ),
+        (
+            format!(
+                "{{\"type\":\"enroll\",\"sequence\":1,\"name\":\"example\",\"secret\":\"{:064}\"}}\n",
+                1
+            ),
+            io::ErrorKind::InvalidData,
+        ),
+        (format!("{open}\n{open}\n"), io::ErrorKind::InvalidData),
+        (format!("{open}extra\n"), io::ErrorKind::InvalidData),
+        (open.clone(), io::ErrorKind::UnexpectedEof),
+    ] {
+        let (mut client, stream) = UnixStream::pair().unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        client.write_all(record.as_bytes()).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(
+            worker::run(
+                stream,
+                project.session_lock(),
+                Duration::from_secs(2),
+                Duration::from_secs(2)
+            )
+            .unwrap_err()
+            .kind(),
+            error
+        );
+        assert!(!project.state().exists());
+    }
+    let (_client, stream) = UnixStream::pair().unwrap();
+    assert_eq!(
+        worker::run(
+            stream,
+            project.session_lock(),
+            Duration::from_millis(25),
+            Duration::from_millis(25)
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::TimedOut
+    );
+    assert!(!project.state().exists());
 }
 
 #[test]
@@ -104,7 +289,7 @@ fn rejects_unrelated_sqlite_corruption_and_bad_metadata() {
     fs::remove_file(&path).unwrap();
 
     for corruption in [
-        "PRAGMA user_version=2",
+        &format!("PRAGMA user_version={}", FORMAT + 1),
         "UPDATE koapp_database SET id='not-a-uuid'",
         "DELETE FROM koapp_database",
         "ALTER TABLE koapp_database RENAME TO old; CREATE TABLE koapp_database AS SELECT * FROM old UNION ALL SELECT * FROM old",

@@ -1,0 +1,680 @@
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use ko_sys::event::Mode;
+use ko_wire::protocol;
+use ko_wire::protocol::tools::FrameLimit;
+
+use super::*;
+use crate::lease::{
+    Stream,
+    tests::{LAYOUT, WELCOME},
+};
+
+#[derive(Debug)]
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let path = PathBuf::from(format!("/tmp/kt-{}", ko_sys::entropy::hex(8).unwrap()));
+        DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+}
+
+fn lock(dir: &Path, stem: &str) -> File {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join(format!("{stem}.lock")))
+        .unwrap();
+    file.try_lock().unwrap();
+    file
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[derive(Debug)]
+struct Harness {
+    tools: Tools,
+    poll: Poll,
+    events: Events,
+    observer: Stream,
+    path: PathBuf,
+    held: File,
+    dir: Scratch,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let dir = Scratch::new();
+        let mut observer = Stream::Starting(PaneId::new(1));
+        for event in [WELCOME, LAYOUT] {
+            observer
+                .apply(protocol::decode(event.as_bytes()).unwrap(), true)
+                .unwrap();
+        }
+        let Stream::Live(lease) = &observer else {
+            panic!("expected lease")
+        };
+        let database =
+            DatabaseId::try_from("00000000-0000-4000-8000-000000000000".to_owned()).unwrap();
+        let bound = Tools::binding(database, lease).unwrap();
+        let stem = format!("{}-{}", lease.instance(), lease.session());
+        let path = dir.0.join(format!("{stem}.sock"));
+        let held = lock(&dir.0, &stem);
+        let socket = Socket::bind_session(&dir.0, &stem, &held.metadata().unwrap()).unwrap();
+        let mut poll = Poll::new();
+        let tools = Tools::watch(bound, socket, &mut poll);
+        Self {
+            tools,
+            poll,
+            events: Events::default(),
+            observer,
+            path,
+            held,
+            dir,
+        }
+    }
+
+    fn tick(&mut self) {
+        self.poll.turn(Mode::Peek, &mut self.events).unwrap();
+        let Stream::Live(lease) = &self.observer else {
+            panic!("expected lease")
+        };
+        self.tools.advance(lease, &self.events).unwrap();
+        self.tools.sync(&mut self.poll, &self.events).unwrap();
+    }
+
+    fn connect(&mut self) -> UnixStream {
+        let peer = UnixStream::connect(&self.path).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        peer.set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        self.tick();
+        peer
+    }
+
+    fn pane_hello(&self, pane: u64) -> ClientHello {
+        ClientHello::Hello {
+            version: Version,
+            instance: self.tools.instance.clone(),
+            session: self.tools.session,
+            pane: PaneId::new(pane),
+            token: HelloToken::try_from("0".repeat(32)).unwrap(),
+            database: Some(self.tools.database.clone()),
+        }
+    }
+
+    fn proof(&mut self) -> Option<Proof> {
+        self.tick();
+        let Stream::Live(lease) = &self.observer else {
+            panic!("expected lease")
+        };
+        self.tools.take_proof(lease)
+    }
+
+    fn complete_proof(&mut self, ticket: Ticket, instance: Option<Instance>) {
+        let Stream::Live(lease) = &self.observer else {
+            panic!("expected lease")
+        };
+        self.tools.complete_proof(ticket, instance, lease).unwrap();
+    }
+
+    fn catalog(&mut self) -> Option<Call> {
+        self.tick();
+        let Stream::Live(lease) = &self.observer else {
+            panic!("expected lease")
+        };
+        self.tools.take_catalog(lease)
+    }
+
+    fn complete_catalog(&mut self, ticket: Ticket, result: Result<Metadata, Rejection>) {
+        let Stream::Live(lease) = &self.observer else {
+            panic!("expected lease")
+        };
+        self.tools.complete_catalog(ticket, result, lease).unwrap();
+    }
+
+    fn rows(&mut self) -> Vec<ServiceRow> {
+        let Stream::Live(lease) = &self.observer else {
+            panic!("expected lease")
+        };
+        self.tools.rows(lease)
+    }
+
+    fn line(&mut self, peer: &UnixStream) -> Vec<u8> {
+        self.tick();
+        self.tick();
+        let mut frame = Vec::new();
+        BufReader::new(peer).read_until(b'\n', &mut frame).unwrap();
+        frame
+    }
+
+    fn welcome(&mut self, peer: &UnixStream) -> ConnectionId {
+        match ServerHello::decode(&self.line(peer)).unwrap() {
+            ServerHello::Welcome {
+                connection,
+                database,
+                ..
+            } => {
+                assert_eq!(database, self.tools.database);
+                connection
+            }
+            other => panic!("expected welcome: {other:?}"),
+        }
+    }
+
+    fn reply(&mut self, peer: &UnixStream) -> Reply {
+        Reply::decode(&self.line(peer), FrameLimit::Established).unwrap()
+    }
+
+    fn host(&mut self, grant: &HostGrant) -> UnixStream {
+        let mut peer = self.connect();
+        peer.write_all(
+            &ClientHello::HostHello {
+                version: Version,
+                grant: grant.clone(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+        peer
+    }
+
+    fn direct(&mut self) -> UnixStream {
+        let mut peer = self.connect();
+        let hello = self.pane_hello(2).encode().unwrap();
+        let (first, rest) = hello.split_at(19);
+        peer.write_all(first).unwrap();
+        assert!(self.proof().is_none());
+        peer.write_all(rest).unwrap();
+        let proof = self.proof().unwrap();
+        assert_eq!(proof.pane, PaneId::new(2));
+        self.complete_proof(proof.ticket, Some(self.tools.instance.clone()));
+        peer
+    }
+
+    fn move_peer(&mut self) {
+        for runtime in [r#""box""#, "null"] {
+            let event = format!(r#"{{"type":"pane_runtime","pane":"pane_2","runtime":{runtime}}}"#);
+            self.observer
+                .apply(protocol::decode(event.as_bytes()).unwrap(), true)
+                .unwrap();
+        }
+    }
+}
+
+fn id(value: u32) -> RequestId {
+    RequestId::try_from(value).unwrap()
+}
+
+fn metadata(name: &str, number: u8, title: &str) -> Metadata {
+    Metadata {
+        service: Service {
+            id: format!("00000000-0000-4000-8000-0000000000{number:02x}")
+                .try_into()
+                .unwrap(),
+            name: name.to_owned().try_into().unwrap(),
+        },
+        title: title.to_owned().try_into().unwrap(),
+        description: String::new().try_into().unwrap(),
+    }
+}
+
+fn send(mut peer: &UnixStream, request: Request) {
+    peer.write_all(&request.encode(FrameLimit::PreAuth).unwrap())
+        .unwrap();
+}
+
+fn auth(peer: &UnixStream, request: u32, metadata: &Metadata) {
+    send(
+        peer,
+        Request::Auth {
+            id: id(request),
+            credential: Credential {
+                service: metadata.service.clone(),
+                secret: "0".repeat(64).try_into().unwrap(),
+            },
+            title: Some(metadata.title.clone()),
+            description: None,
+        },
+    );
+}
+
+#[test]
+fn direct_and_hosted_connections_have_independent_rows_and_shared_metadata() {
+    let mut h = Harness::new();
+    let direct = h.direct();
+    let direct_id = h.welcome(&direct);
+    let a = metadata("z:dir.with.dot", 1, "Original");
+    auth(&direct, 1, &a);
+    let call = h.catalog().unwrap();
+    assert!(
+        matches!(call.op, Operation::Auth { credential, .. } if credential.service == a.service)
+    );
+    h.complete_catalog(call.ticket, Ok(a.clone()));
+    assert_eq!(
+        h.reply(&direct),
+        Reply::Authenticated {
+            id: id(1),
+            service: a.service.clone()
+        }
+    );
+    send(&direct, Request::ListServices { id: id(2) });
+    let rows = h.rows();
+    assert_eq!((rows.len(), rows[0].as_ref().ready), (1, false));
+    assert_eq!(h.reply(&direct), Reply::Services { id: id(2), rows });
+
+    let grant = HostGrant::try_from("1".repeat(64)).unwrap();
+    h.tools.set_host(Some(grant.clone()));
+    let hosted = h.host(&grant);
+    let hosted_id = h.welcome(&hosted);
+    assert_ne!(direct_id, hosted_id);
+    let updated = metadata("z:dir.with.dot", 1, "Updated");
+    auth(&hosted, 1, &updated);
+    let call = h.catalog().unwrap();
+    h.complete_catalog(call.ticket, Ok(updated.clone()));
+    assert_eq!(
+        h.reply(&hosted),
+        Reply::Authenticated {
+            id: id(1),
+            service: a.service
+        }
+    );
+    send(&hosted, Request::Ready { id: id(2) });
+    assert_eq!(h.reply(&hosted), Reply::Ready { id: id(2) });
+
+    let other = h.host(&grant);
+    h.welcome(&other);
+    let b = metadata("a", 2, "A");
+    send(
+        &other,
+        Request::Enroll {
+            id: id(1),
+            name: b.service.name.clone(),
+            secret: "2".repeat(64).try_into().unwrap(),
+            title: None,
+            description: None,
+        },
+    );
+    let call = h.catalog().unwrap();
+    assert!(matches!(call.op, Operation::Enroll { name, .. } if name == b.service.name));
+    h.complete_catalog(call.ticket, Ok(b.clone()));
+    assert_eq!(
+        h.reply(&other),
+        Reply::Enrolled {
+            id: id(1),
+            service: b.service.clone()
+        }
+    );
+    assert_eq!(h.rows().len(), 2);
+    auth(&other, 2, &b);
+    let call = h.catalog().unwrap();
+    h.complete_catalog(call.ticket, Ok(b.clone()));
+    h.reply(&other);
+    let rows = h.rows();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].as_ref().name, b.service.name);
+    for row in &rows[1..] {
+        let row = row.as_ref();
+        assert_eq!(row.title, updated.title);
+        assert_eq!(row.ready, row.connection == hosted_id);
+        assert_eq!(row.tools.len(), 0);
+    }
+    drop(other);
+    h.tick();
+    assert_eq!(h.rows().len(), 2);
+    h.tools.set_host(None);
+    assert_eq!(h.line(&hosted), b"");
+    assert_eq!(h.rows()[0].as_ref().connection, direct_id);
+}
+
+#[test]
+fn refuses_wrong_hello_and_discards_proof_after_membership_changes() {
+    let mut h = Harness::new();
+    let grant = HostGrant::try_from("1".repeat(64)).unwrap();
+    let wrong = HostGrant::try_from("2".repeat(64)).unwrap();
+    for (active, presented) in [
+        (None, &grant),
+        (Some(grant.clone()), &wrong),
+        (None, &grant),
+    ] {
+        h.tools.set_host(active);
+        let peer = h.host(presented);
+        assert!(matches!(
+            ServerHello::decode(&h.line(&peer)),
+            Ok(ServerHello::Refused {
+                kind: ErrorKind::Credential,
+                ..
+            })
+        ));
+        assert_eq!(h.line(&peer), b"");
+    }
+    for hello in [
+        h.pane_hello(99),
+        ClientHello::Hello {
+            version: Version,
+            instance: Instance::try_from("f".repeat(32)).unwrap(),
+            session: h.tools.session,
+            pane: PaneId::new(2),
+            token: "0".repeat(32).try_into().unwrap(),
+            database: None,
+        },
+        ClientHello::Hello {
+            version: Version,
+            instance: h.tools.instance.clone(),
+            session: SessionId::new(99),
+            pane: PaneId::new(2),
+            token: "0".repeat(32).try_into().unwrap(),
+            database: None,
+        },
+        ClientHello::Hello {
+            version: Version,
+            instance: h.tools.instance.clone(),
+            session: h.tools.session,
+            pane: PaneId::new(2),
+            token: "0".repeat(32).try_into().unwrap(),
+            database: Some(
+                "ffffffff-ffff-4fff-8fff-ffffffffffff"
+                    .to_owned()
+                    .try_into()
+                    .unwrap(),
+            ),
+        },
+    ] {
+        let mut peer = h.connect();
+        peer.write_all(&hello.encode().unwrap()).unwrap();
+        assert!(matches!(
+            ServerHello::decode(&h.line(&peer)),
+            Ok(ServerHello::Refused {
+                kind: ErrorKind::Refused,
+                ..
+            })
+        ));
+        assert!(h.proof().is_none());
+    }
+    let mut peer = h.connect();
+    peer.write_all(&h.pane_hello(2).encode().unwrap()).unwrap();
+    let proof = h.proof().unwrap();
+    h.move_peer();
+    let Stream::Live(lease) = &h.observer else {
+        panic!("expected lease")
+    };
+    assert!(!h.tools.current(proof.ticket, lease));
+    h.complete_proof(proof.ticket, Some(h.tools.instance.clone()));
+    assert_eq!(h.line(&peer), b"");
+}
+
+#[test]
+fn late_catalog_result_updates_metadata_without_resurrecting_peer() {
+    let mut h = Harness::new();
+    let grant = HostGrant::try_from("1".repeat(64)).unwrap();
+    h.tools.set_host(Some(grant.clone()));
+    let hosted = h.host(&grant);
+    h.welcome(&hosted);
+    let a = metadata("a", 1, "Old");
+    auth(&hosted, 1, &a);
+    let call = h.catalog().unwrap();
+    h.complete_catalog(call.ticket, Ok(a));
+    h.reply(&hosted);
+    let mut peer = h.direct();
+    h.welcome(&peer);
+    let updated = metadata("a", 1, "New");
+    auth(&peer, 1, &updated);
+    let call = h.catalog().unwrap();
+    peer.write_all(b"garbage").unwrap();
+    drop(peer);
+    h.complete_catalog(call.ticket, Ok(updated.clone()));
+    let rows = h.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].as_ref().title, updated.title);
+}
+
+#[test]
+fn closes_bad_frames_pipeline_and_expired_fragments() {
+    let mut h = Harness::new();
+    for input in [b"garbage\n".to_vec(), vec![b' '; 65_536]] {
+        let mut peer = h.connect();
+        for chunk in input.chunks(4096) {
+            peer.write_all(chunk).unwrap();
+            h.tick();
+        }
+        assert_eq!(h.line(&peer), b"");
+    }
+    let mut peer = h.connect();
+    peer.write_all(b"{").unwrap();
+    h.tick();
+    h.tools.peers.first_mut().unwrap().deadline = Some(Instant::now());
+    assert_eq!(h.line(&peer), b"");
+    let mut peer = h.direct();
+    h.welcome(&peer);
+    peer.write_all(b"{\"type\":\"ready\",\"id\":1}\n{\"type\":\"ready\",\"id\":2}\n")
+        .unwrap();
+    assert_eq!(h.line(&peer), b"");
+}
+
+#[test]
+fn bounds_proofs_and_keeps_fifo_with_a_rejected_proof() {
+    let mut h = Harness::new();
+    let mut peers = Vec::new();
+    let mut active = Vec::new();
+    for _ in 0..PROOFS.saturating_add(2) {
+        let mut peer = h.connect();
+        peer.write_all(&h.pane_hello(2).encode().unwrap()).unwrap();
+        peers.push(peer);
+        if let Some(proof) = h.proof() {
+            active.push(proof.ticket);
+        }
+    }
+    assert_eq!(active.len(), PROOFS);
+    assert!(h.proof().is_none());
+    h.complete_proof(active[0], None);
+    assert!(matches!(
+        ServerHello::decode(&h.line(&peers[0])),
+        Ok(ServerHello::Refused {
+            kind: ErrorKind::Credential,
+            ..
+        })
+    ));
+    let next = h.proof().unwrap();
+    assert!(h.proof().is_none());
+    h.tools.cancel(active[1]);
+    assert_eq!(h.line(&peers[1]), b"");
+    let last = h.proof().unwrap();
+    h.complete_proof(next.ticket, Some(h.tools.instance.clone()));
+    h.welcome(&peers[PROOFS]);
+    h.complete_proof(last.ticket, Some(h.tools.instance.clone()));
+    let peer = &peers[PROOFS + 1];
+    h.welcome(peer);
+    send(peer, Request::ListServices { id: id(1) });
+    assert!(matches!(
+        h.reply(peer),
+        Reply::Error {
+            kind: ErrorKind::Invalid,
+            ..
+        }
+    ));
+    assert_eq!(h.line(peer), b"");
+}
+
+#[test]
+fn suspended_watches_do_not_wake_for_peers_and_stop_removes_socket() {
+    let mut h = Harness::new();
+    let mut peer = h.connect();
+    peer.write_all(&h.pane_hello(2).encode().unwrap()).unwrap();
+    h.tools.interests(&mut h.poll, false).unwrap();
+    h.poll.turn(Mode::Peek, &mut h.events).unwrap();
+    assert_eq!(h.events.ready(), &[]);
+    h.tools.interests(&mut h.poll, true).unwrap();
+    assert!(h.proof().is_some());
+    let database = h.tools.database.clone();
+    h.tools.unwatch(&mut h.poll).unwrap();
+    assert!(!h.path.exists());
+    assert_eq!(BufReader::new(peer).fill_buf().unwrap(), b"");
+    let Stream::Live(lease) = &h.observer else {
+        panic!("expected lease")
+    };
+    let bound = Tools::binding(database, lease).unwrap();
+    let stem = format!("{}-{}", lease.instance(), lease.session());
+    let socket = Socket::bind_session(&h.dir.0, &stem, &h.held.metadata().unwrap()).unwrap();
+    h.tools = Tools::watch(bound, socket, &mut h.poll);
+    let peer = h.direct();
+    h.welcome(&peer);
+}
+
+#[test]
+fn cancellation_releases_a_catalog_slot_and_buffered_input_revokes_taken_work() {
+    let mut h = Harness::new();
+    let a = metadata("a", 1, "A");
+    let mut first = h.direct();
+    h.welcome(&first);
+    let second = h.direct();
+    h.welcome(&second);
+    auth(&first, 1, &a);
+    let call = h.catalog().unwrap();
+    first.write_all(b"xx").unwrap();
+    let Stream::Live(lease) = &h.observer else {
+        panic!("expected lease")
+    };
+    assert!(!h.tools.current(call.ticket, lease));
+    assert!(!h.tools.current(call.ticket, lease));
+    h.tools.cancel(call.ticket);
+    auth(&second, 1, &a);
+    let next = h.catalog().unwrap();
+    assert_ne!(next.ticket, call.ticket);
+    h.complete_catalog(next.ticket, Ok(a));
+    assert!(matches!(h.reply(&second), Reply::Authenticated { .. }));
+    assert_eq!(h.rows().len(), 1);
+}
+
+#[test]
+fn a_small_request_and_busy_reply_survive_input_and_output_spill_pressure() {
+    let mut h = Harness::new();
+    let mut a = metadata("a", 1, "A");
+    a.description = "\0".repeat(4096).try_into().unwrap();
+    let mut clients = Vec::new();
+    for _ in 0..2 {
+        let peer = h.direct();
+        h.welcome(&peer);
+        auth(&peer, 1, &a);
+        let call = h.catalog().unwrap();
+        h.complete_catalog(call.ticket, Ok(a.clone()));
+        h.reply(&peer);
+        clients.push(peer);
+    }
+    let rest = SPILL_BYTES
+        .saturating_sub(FRAME_BYTES.saturating_sub(PRE_AUTH_BYTES))
+        .saturating_add(PRE_AUTH_BYTES);
+    for (peer, bytes) in h.tools.peers.iter_mut().zip([FRAME_BYTES, rest]) {
+        peer.fill_buffers(bytes);
+    }
+    let third = h.direct();
+    h.welcome(&third);
+    auth(&third, 1, &a);
+    let call = h.catalog().unwrap();
+    h.complete_catalog(call.ticket, Ok(a));
+    h.reply(&third);
+    send(&third, Request::ListServices { id: id(2) });
+    assert!(matches!(
+        h.reply(&third),
+        Reply::Error {
+            kind: ErrorKind::Busy,
+            ..
+        }
+    ));
+    send(&third, Request::Ready { id: id(3) });
+    assert_eq!(h.reply(&third), Reply::Ready { id: id(3) });
+    assert_eq!(h.rows().len(), 3);
+}
+
+#[test]
+fn terminal_error_keeps_the_live_slot_until_its_reply_drains() {
+    let mut h = Harness::new();
+    let a = metadata("a", 1, "A");
+    let peer = h.direct();
+    h.welcome(&peer);
+    auth(&peer, 1, &a);
+    let call = h.catalog().unwrap();
+    h.complete_catalog(call.ticket, Ok(a));
+    h.reply(&peer);
+    send(&peer, Request::Ready { id: id(1) });
+    h.tick();
+    assert!(matches!(
+        h.tools.peers.first().unwrap().phase,
+        Phase::ClosingLive
+    ));
+    assert!(h.tools.peers.first().unwrap().phase.established());
+    assert!(h.rows().is_empty());
+    assert!(matches!(
+        h.reply(&peer),
+        Reply::Error {
+            kind: ErrorKind::Invalid,
+            ..
+        }
+    ));
+    assert_eq!(h.tools.peers.len(), 0);
+}
+
+#[test]
+fn refuses_a_replaced_or_linked_session_lock_without_touching_socket() {
+    let dir = Scratch::new();
+    let held = lock(&dir.0, "node");
+    let path = dir.0.join("node.lock");
+    let old = dir.0.join("old.lock");
+    let socket = dir.0.join("node.sock");
+    drop(UnixListener::bind(&socket).unwrap());
+    fs::rename(&path, &old).unwrap();
+    symlink(&old, &path).unwrap();
+    let bind = || Socket::bind_session(&dir.0, "node", &held.metadata().unwrap());
+    assert_eq!(bind().unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    fs::remove_file(&path).unwrap();
+    let _replacement = lock(&dir.0, "node");
+    assert_eq!(bind().unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert!(socket.exists());
+}
+
+#[test]
+fn cleanup_does_not_remove_other_files_or_replacements() {
+    let dir = Scratch::new();
+    let node = dir.0.join("node.sock");
+    let lock_path = dir.0.join("node.lock");
+    let mut held = lock(&dir.0, "node");
+    held.write_all(b"lock").unwrap();
+    let bind = || Socket::bind_session(&dir.0, "node", &held.metadata().unwrap());
+    symlink(&lock_path, &node).unwrap();
+    assert_eq!(bind().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(node.read_link().unwrap(), lock_path);
+    fs::remove_file(&node).unwrap();
+    drop(UnixListener::bind(&node).unwrap());
+    let mut socket = bind().unwrap();
+    assert_eq!(bind().unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    let old = dir.0.join("old.sock");
+    fs::rename(&node, &old).unwrap();
+    let _replacement = UnixListener::bind(&node).unwrap();
+    assert_eq!(
+        socket.unlink().unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    drop(socket);
+    assert!(node.exists());
+    assert!(old.exists());
+    assert_eq!(fs::read_to_string(&lock_path).unwrap(), "lock");
+    let other = lock(&dir.0, "other");
+    let socket = Socket::bind_session(&dir.0, "other", &other.metadata().unwrap()).unwrap();
+    drop(socket);
+    assert!(!dir.0.join("other.sock").exists());
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(bind().unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+}

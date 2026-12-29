@@ -1,7 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, PipeReader, Write};
 use std::net::Shutdown;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,7 @@ use ko_wire::protocol::page_view::{ClientProgram, WebviewSupport};
 use ko_wire::protocol::{self, ClientRequest, Hello, Sizing};
 use serde::{Deserialize, Serialize};
 
+use crate::ipc::{append_record, record};
 use crate::lease::{Lease, Stream};
 
 #[derive(Debug)]
@@ -296,12 +297,20 @@ impl Grant {
         self.approval.verify()
     }
 
+    pub(crate) fn session_lock(&self) -> BorrowedFd<'_> {
+        self._lock.as_fd()
+    }
+
     pub(crate) fn env(&self) -> &[Vec<u8>] {
         &self.env
     }
 
     pub(crate) fn signals(&self) -> &Signals {
         &self.observer.signals
+    }
+
+    pub(crate) fn held_lock_metadata(&self) -> io::Result<fs::Metadata> {
+        self._lock.metadata()
     }
 
     pub fn refresh(&mut self) -> io::Result<Option<&Lease>> {
@@ -336,12 +345,21 @@ fn lock(dir: &Path, lease: &Lease) -> io::Result<File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join(format!("{}-{}.lock", lease.instance(), lease.session())))?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
+    verify_session_lock(&file)?;
     file.try_lock()?;
     Ok(file)
+}
+
+pub(crate) fn verify_session_lock(file: &File) -> io::Result<()> {
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.uid() != ko_sys::sock::uid()
+        || meta.mode() & 0o7077 != 0
+        || meta.nlink() != 1
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
 }
 
 fn identity(
@@ -437,7 +455,7 @@ pub fn admit(
             focused: false,
             sizing: Sizing::Disabled,
         });
-        writeln!(hello, "{}", protocol::json(&request))?;
+        hello.write_all(&record(&request)?.bytes)?;
         drop(hello);
         let mut events = Events::default();
         let timeout = observer.poll.timer();
@@ -489,29 +507,6 @@ pub fn admit(
         Ok(approval.map(|approval| (approval, held)))
     })();
     observer.finish(admission, env)
-}
-
-pub(crate) const RECORD_LIMIT: usize = 65536;
-
-pub(crate) fn append_record<'a>(
-    bytes: &'a mut Vec<u8>,
-    chunk: &[u8],
-) -> io::Result<Option<&'a [u8]>> {
-    let last = chunk.strip_suffix(b"\n");
-    let invalid = io::ErrorKind::InvalidData;
-    if bytes.len().saturating_add(chunk.len()) > RECORD_LIMIT
-        || last.unwrap_or(chunk).contains(&b'\n')
-    {
-        return Err(invalid.into());
-    }
-    bytes.extend_from_slice(chunk);
-    if let Some(line) = bytes.strip_suffix(b"\n") {
-        return Ok(Some(line));
-    }
-    if bytes.len() == RECORD_LIMIT {
-        return Err(invalid.into());
-    }
-    Ok(None)
 }
 
 #[derive(Debug)]
@@ -659,28 +654,6 @@ pub(crate) mod tests {
     use std::io::PipeWriter;
 
     #[test]
-    fn a_split_record_counts_the_line_feed_in_its_bound() {
-        let prefix = vec![b'x'; RECORD_LIMIT.saturating_sub(1)];
-        let mut bytes = Vec::new();
-        assert_eq!(append_record(&mut bytes, &prefix).unwrap(), None);
-        assert_eq!(
-            append_record(&mut bytes, b"\n").unwrap(),
-            Some(prefix.as_slice())
-        );
-        bytes.clear();
-        assert_eq!(append_record(&mut bytes, &prefix).unwrap(), None);
-        assert_eq!(
-            append_record(&mut bytes, b"x\n").unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        bytes.clear();
-        assert_eq!(
-            append_record(&mut bytes, b"a\nb\n").unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-    }
-
-    #[test]
     fn a_background_terminal_is_not_admitted() {
         for (input, output) in [(true, false), (false, true), (false, false)] {
             assert_eq!(
@@ -796,8 +769,17 @@ pub(crate) mod tests {
             Some("0123456789abcdef0123456789abcdef".into()),
         )
         .unwrap();
+        let session = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(root.join("session.lock"))
+            .unwrap();
+        session.try_lock().unwrap();
         let grant = observer
-            .finish(Ok(Some((approval, File::open(root).unwrap()))), env)
+            .finish(Ok(Some((approval, session))), env)
             .unwrap()
             .unwrap();
         (grant, keep, output)
