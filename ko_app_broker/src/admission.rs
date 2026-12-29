@@ -304,6 +304,10 @@ impl Grant {
         &self.observer.signals
     }
 
+    pub(crate) fn held_lock_metadata(&self) -> io::Result<fs::Metadata> {
+        self._lock.metadata()
+    }
+
     pub fn refresh(&mut self) -> io::Result<Option<&Lease>> {
         match self.observer.check(true) {
             Err(error) => {

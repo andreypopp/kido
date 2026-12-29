@@ -1045,6 +1045,77 @@ deterministic function. A transaction has a separate SQLite progress
 budget from the wait for a database lock. The progress check applies
 only to that job. A failed operation rolls back before the next job.
 
+## Local tools transport
+
+`ko_app_broker/src/tools.rs` owns the local listener and the live
+connections. It does not own another server observer, open SQLite or
+run a command. The supervisor must hold the admission grant and wait
+for the storage owner to supply the database identity before it starts
+the listener.
+
+The socket is `/tmp/koapp-<uid>/<instance>-<session>.sock`, next to
+the session lock. Before and after it binds, the broker checks that
+the lock file in the private directory is the file it holds open. It
+accepts only connections from its own user. Under the lock it can remove a
+stale socket of that user, not a link or another type of file. At
+shutdown it removes only the socket that it bound. The supervisor must
+call `Tools::stop` with the same grant on every exit path, before it
+releases the lock.
+
+The supervisor owns the poll and the observer. It must drain the
+observer before it dispatches work, applies a result or lets a peer
+write a reply. A partial observer record defers work. Observer loss
+stops the broker. The transport checks the original instance and
+session and each pane's membership marker. A pane that leaves and
+returns loses its old connections even if both changes arrive on the
+same turn.
+
+There are two ways to get a welcome:
+
+- A pane must name that instance and session and have live membership.
+  If it names a database, that database must match. The transport
+  asks the supervisor for proof. The supervisor must run the installed
+  `ko api /version` with the broker's socket and the peer's pane ID
+  and token. It must check the exit status and the instance in the
+  reply. The peer cannot select a server or fall back to user access.
+- The service host uses a separate random grant. It has no pane token.
+  The grant belongs to one run of the host. A restart revokes the old
+  grant and closes the old host's connections.
+
+Both paths give the same welcome. The host opens one connection for
+each service. The host grant does not replace service authentication
+or permit a list before authentication.
+
+Each proof or catalog operation has a ticket, not a file descriptor.
+The supervisor takes work only when it has capacity. It must check
+that a ticket is current before dispatch. It must not use an obsolete
+result to authenticate a new connection. It must still drain the
+worker. A disconnect cannot undo a catalog write that already
+committed. A change to a service's title or description still applies
+to all its live rows. Enrollment creates no live row. Authentication
+adds one row with `ready` false. A list sorts the rows by
+service name, connection time and connection ID.
+
+Take at most four proofs and one catalog call at a time. Cancel work
+that was taken but never sent. For work that was sent, return every
+ticket to its completion method, even if the peer left. Otherwise the
+transport cannot release the slot. A storage error outside the catalog's
+rejection types must stop the broker.
+
+Run `Tools::turn` after deliveries and other changes, before the next
+poll wait. This arms the watches for replies and removes old watches.
+The caller must check child status on each wake. A grant refresh can
+already have read the signal pipe. The transport does not wait for a child.
+
+At most 32 connections can wait for authentication. At most 128 can
+hold or reserve an authenticated slot. Each peer sends one frame and
+waits for one reply. The handshake has five seconds. The next request
+before authentication, a partial frame and a blocked reply each have
+a deadline. An idle authenticated connection has none. Large partial
+frames cannot take the space reserved for small requests from other
+peers. If a list cannot fit the output budget, the broker can return
+`busy` without removing the authenticated connection.
+
 ## Local tools protocol
 
 `ko_wire/src/protocol/tools.rs` and `webview/app/tools/wire.ts` define
