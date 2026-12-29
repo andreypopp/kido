@@ -1,0 +1,102 @@
+import { addAbortListener } from "node:events";
+import { isAbsolute } from "node:path";
+import { credential } from "./credentials.ts";
+import { checkSignal, socketPath, ToolsSocket } from "./socket.ts";
+import { isServiceName, type Service as Identity, type ServiceRow } from "./wire.ts";
+
+type Binding = {
+  socket: string;
+  stateHome: string;
+  instance: string;
+  session: string;
+  database: string;
+  grant: string;
+};
+type Scope = { signal: AbortSignal; onDispose(fn: () => Promise<void>): void };
+type Options = { signal?: AbortSignal };
+type ConnectOptions = Options & { title?: string; description?: string };
+export type ConnectedService = Omit<ServiceRow, "connected_at"> & { connectedAt: string };
+export type Service = {
+  readonly identity: Readonly<Identity>;
+  readonly signal: AbortSignal;
+  ready(): Promise<void>;
+  listServices(options?: Options): Promise<ConnectedService[]>;
+  close(): Promise<void>;
+};
+
+export function hostTools(binding: Readonly<Binding>, scope: Scope) {
+  const { socket, stateHome, instance, session, database, grant } = binding;
+  const path = socketPath(socket);
+  if (typeof stateHome !== "string" || !isAbsolute(stateHome) || stateHome.includes("\0")) {
+    throw new Error("Invalid service host paths.");
+  }
+  const sockets = new Set<ToolsSocket>();
+  const acquisitions = new Set<Promise<unknown>>();
+  const { signal: lifetime } = scope;
+  let disposing: Promise<void> | undefined;
+  const dispose = () => disposing ??= Promise.resolve().then(async () => {
+    await Promise.allSettled([...acquisitions, ...[...sockets].map(link => link.close())]);
+  });
+  if (lifetime.aborted) throw new Error("Service host scope closed.");
+  const listener = addAbortListener(lifetime, () => { void dispose(); });
+  try {
+    scope.onDispose(async () => {
+      listener[Symbol.dispose]();
+      await dispose();
+    });
+  } catch (error) {
+    listener[Symbol.dispose]();
+    throw error;
+  }
+
+  return {
+    async enrollAndConnect(name: string, { title, description, signal }: ConnectOptions = {}): Promise<Service> {
+      if (disposing || lifetime.aborted) throw new Error("Service host scope closed.");
+      checkSignal(signal);
+      if (!isServiceName(name)) throw new Error("Invalid service name.");
+      const metadata = { title, description };
+      const link = new ToolsSocket(path);
+      sockets.add(link);
+      void link.closed.then(() => sockets.delete(link));
+      using caller = signal && addAbortListener(signal, () => { void link.close(); });
+      try {
+        const welcome = await link.hello({ type: "host_hello", version: 1, grant });
+        if (welcome.instance !== instance || welcome.session !== session || welcome.database !== database) {
+          throw new Error("Service broker welcome does not match the host binding.");
+        }
+        link.signal.throwIfAborted();
+        const stopped = Promise.withResolvers<never>();
+        using listener = addAbortListener(link.signal, () => stopped.reject(link.signal.reason));
+        const acquire = credential({
+          stateHome, database: welcome.database, name, signal: link.signal,
+          async enroll(name, secret) {
+            const { service } = await link.request({ type: "enroll", name, secret, ...metadata });
+            return service;
+          },
+        });
+        acquisitions.add(acquire);
+        const remove = () => { acquisitions.delete(acquire); };
+        void acquire.then(remove, remove);
+        const saved = await Promise.race([stopped.promise, acquire]);
+        const { service } = await link.request({ type: "auth", credential: saved, ...metadata });
+        if (service.id !== saved.service.id || service.name !== saved.service.name) {
+          throw new Error("Invalid service authentication identity.");
+        }
+        link.signal.throwIfAborted();
+        return {
+          identity: Object.freeze(service),
+          signal: link.signal,
+          async ready() { await link.request({ type: "ready" }); },
+          async listServices({ signal }: Options = {}) {
+            const { rows } = await link.request({ type: "list_services" }, signal);
+            return rows.map(({ connected_at, ...row }) => ({ ...row, connectedAt: connected_at }));
+          },
+          close: () => link.close(),
+        };
+      } catch (error) {
+        await link.close();
+        throw error;
+      }
+    },
+  };
+}

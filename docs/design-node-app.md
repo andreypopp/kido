@@ -535,6 +535,45 @@ No answer permits a link in place of `.koapp`, the database file
 a later open. The storage owner must check these paths again when it
 opens the database and protect them until it closes it.
 
+## The hosted tools client
+
+`webview/app/tools/client.ts` supplies `ko:app/tools` to one generation
+of a service module. The host gives the client a private binding. A
+module cannot select an endpoint through this API. Each call to
+`enrollAndConnect` opens a new connection to the bound Unix socket,
+even for a name that already has a connection. The client does not
+start a broker or look for one in the working directory.
+
+Use the host grant for the handshake. Check the instance, session and
+database against the binding before reading or creating credentials.
+Use one connection for the handshake, any enrollment and the subsequent
+authentication. Check both the name and the permanent ID in the
+authentication reply. Send metadata only when the caller supplied it.
+An empty string and an absent field have different meanings.
+
+The caller must call `ready()` explicitly. A service list keeps one
+entry per connection and the UTC timestamp from the broker. The service
+signal reports the end of the connection. The signal that a caller
+supplies to an operation applies only to that operation. The host's
+scope covers the whole connection, including startup ("Dashboard
+service modules"). Register cleanup before opening a socket. Closing
+a socket can cancel a caller's wait while credential publication is
+still in progress. Cleanup waits for both the socket and the pending
+credential work before the host can start a replacement.
+
+`webview/app/tools/socket.ts` permits one request at a time. It does
+not queue a second request. The handshake deadline includes the time
+to connect. Each request deadline includes the write and the complete
+reply. An idle authenticated connection has no deadline. The client
+checks the reply type and request ID. It does not show the broker's
+error text, which could contain private data.
+
+Cancellation before dispatch leaves the connection usable. Once the
+client has sent a request, cancellation closes the connection. The
+protocol has no cancel message. A late reply must not become the reply
+to a different request. Unexpected input, invalid frames, end of stream
+and timeouts also end the connection. There is no automatic reconnect.
+
 ## Local service credentials
 
 `webview/app/tools/credentials.ts` selects a credential only after the
