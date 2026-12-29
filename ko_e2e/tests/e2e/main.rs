@@ -7,6 +7,7 @@ mod clipboard;
 mod complete;
 mod config;
 mod container;
+mod dashboard;
 mod edits;
 mod forward;
 mod harness;

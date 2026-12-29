@@ -637,8 +637,9 @@ working directory, so neither the directory nor a saved command is
 proof that the user started the dashboard. The broker requires an
 interactive terminal and a complete pane identity. The broker's process
 group must be in the foreground on the controlling terminal for input
-and output. A background job must not take the lock and then stop when
-it reads the prompt. The broker never lets `ko` fall back to a request
+and output. Input must be in canonical mode so that the terminal
+delivers a line at a time. A background job must not take the lock
+and then stop when it reads the prompt. The broker never lets `ko` fall back to a request
 as the user.
 
 The broker starts the installed `ko api --stream /client` as a passive
@@ -678,8 +679,15 @@ and acknowledges the grant. The broker keeps both directories open
 for the life of the grant. This prevents reuse of an inode during the
 handoff and while the host uses the grant.
 
-The gate reads a full line in the terminal's normal mode. It must not
-change terminal settings: the broker can stop it without notice.
+`webview/app/dashboard-gate.ts` runs in a separate Node process. It
+imports only Node built-ins and the packaged trust module. The broker
+gives it the user's state location and terminal settings, not the
+pane token or the caller's Node options. The gate reads one bounded
+line in the terminal's normal mode. A partial line at end of input is
+not consent. The gate must not change terminal settings: the broker
+can stop it without notice. It reports messages from the trust policy
+but not raw system errors, which can include untrusted path names.
+
 `ko_app_broker/src/admission.rs` defines the gate protocol. For every
 grant, the broker sends an acknowledgement and closes its half of the
 socket for writes. The gate must see both before it releases its hold

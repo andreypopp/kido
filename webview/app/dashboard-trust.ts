@@ -5,22 +5,24 @@ import fs, {
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
+export class TrustError extends Error {}
+
 type Directory = Readonly<{ root: string; device: string; inode: string }>;
 export type Approved = Directory & { readonly type: "approved"; readonly external?: Directory };
 
 function canonical(path: string): string {
-  if (!isAbsolute(path)) throw new Error("Expected an absolute path");
+  if (!isAbsolute(path)) throw new TrustError("Expected an absolute path");
   let bytes: Buffer;
   try { bytes = realpathSync.native(path, { encoding: "buffer" }); }
-  catch { throw new Error("Cannot resolve the dashboard path. Check for broken links."); }
-  if (!isUtf8(bytes)) throw new Error("Invalid directory name");
+  catch { throw new TrustError("Cannot resolve the dashboard path. Check for broken links."); }
+  if (!isUtf8(bytes)) throw new TrustError("Invalid directory name");
   return bytes.toString();
 }
 
 function directory(path: string) {
   const root = canonical(path);
   const stat = metadata(root);
-  if (!stat?.isDirectory()) throw new Error("Expected a directory");
+  if (!stat?.isDirectory()) throw new TrustError("Expected a directory");
   const id = { root, device: String(stat.dev), inode: String(stat.ino) };
   return { id, birth: stat.birthtimeNs };
 }
@@ -36,21 +38,21 @@ function contains(root: string, path: string): boolean {
 
 function metadata(path: string) {
   try { return fs.lstatSync(path, { bigint: true, throwIfNoEntry: false }); }
-  catch { throw new Error("Cannot check the dashboard path. Check access permissions."); }
+  catch { throw new TrustError("Cannot check the dashboard path. Check access permissions."); }
 }
 
 function externalServices(project: Directory, launchCwd?: string): Directory | undefined {
   if (!same(directory(launchCwd ?? project.root).id, project)) {
-    throw new Error("Project directory changed. Start the dashboard again.");
+    throw new TrustError("Project directory changed. Start the dashboard again.");
   }
   const app = join(project.root, ".koapp");
   const dir = metadata(app);
   if (!dir) return;
-  if (!dir.isDirectory()) throw new Error("Expected a local .koapp directory");
+  if (!dir.isDirectory()) throw new TrustError("Expected a local .koapp directory");
   if (launchCwd !== undefined) {
     for (const name of ["db", "db-wal", "db-shm", "db-journal"]) {
       const file = metadata(join(app, name));
-      if (file && (!file.isFile() || file.nlink !== 1n)) throw new Error(`Unsafe .koapp/${name}`);
+      if (file && (!file.isFile() || file.nlink !== 1n)) throw new TrustError(`Unsafe .koapp/${name}`);
     }
   }
   const path = join(app, "services");
@@ -61,7 +63,7 @@ function externalServices(project: Directory, launchCwd?: string): Directory | u
 
 function checkExternal(expected: Directory | undefined, target: Directory | undefined): void {
   if (expected && target ? !same(expected, target) : expected !== target) {
-    throw new Error("Service directory changed. Start the dashboard again.");
+    throw new TrustError("Service directory changed. Start the dashboard again.");
   }
 }
 
@@ -73,10 +75,10 @@ export function servicePath(project: Approved, path: string): string {
   checkProject(project);
   const target = canonical(path);
   if (!contains(project.root, target) && !(project.external && contains(project.external.root, target))) {
-    throw new Error("Service path is outside the approved directories");
+    throw new TrustError("Service path is outside the approved directories");
   }
   const stat = metadata(target);
-  if (!stat?.isDirectory() && !stat?.isFile()) throw new Error("Invalid service path");
+  if (!stat?.isDirectory() && !stat?.isFile()) throw new TrustError("Invalid service path");
   return target;
 }
 
@@ -168,7 +170,7 @@ export async function authorize(cwd: string, edge: {
       try {
         pin = fs.openSync(external.root, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY);
         stat = fstatSync(pin, { bigint: true });
-      } catch { throw new Error("Cannot open the external services directory safely"); }
+      } catch { throw new TrustError("Cannot open the external services directory safely"); }
       checkExternal(external, { root: external.root, device: String(stat.dev), inode: String(stat.ino) });
       const answer = await consent(
         `Services for ${display(id.root)} use a directory outside the project:\n${display(external.root)}\n` +
@@ -180,7 +182,7 @@ export async function authorize(cwd: string, edge: {
     if (choice === "always") {
       let saved = false;
       try { saved = directory(cwd).birth === birth && trust(edge.stateHome, id, birth, "save"); } catch {}
-      if (!saved) throw new Error("Cannot save trust safely. Start the dashboard again and select Once.");
+      if (!saved) throw new TrustError("Cannot save trust safely. Start the dashboard again and select Once.");
     }
     const approved: Approved = { type: "approved", ...id, ...(external && { external }) };
     await edge.handoff(approved);

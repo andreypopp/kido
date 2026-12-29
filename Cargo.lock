@@ -664,6 +664,7 @@ name = "ko_e2e"
 version = "0.0.0"
 dependencies = [
  "httparse",
+ "ko_app_broker",
  "ko_pane_wire",
  "ko_sys",
  "ko_vt",

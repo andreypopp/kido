@@ -85,6 +85,35 @@ fn main() -> std::io::Result<()> {
     {
         return mismatch_server(dir);
     }
+    if let [mode, ko, node, gate, output @ ..] = args.as_slice()
+        && mode == "dashboard-admit"
+        && output.len() <= 1
+    {
+        use ko_app_broker::admission::{Programs, admit};
+        let programs = Programs {
+            ko: Path::new(ko),
+            node: Path::new(node),
+            gate: Path::new(gate),
+        };
+        let deadline = Duration::from_secs(5);
+        let result = match admit(programs, deadline, deadline) {
+            Ok(Some(grant)) => {
+                let external = grant.external().map(|target| target.root.clone());
+                grant.stop()?;
+                match external {
+                    Some(root) => format!("dashboard-external:{}\n", root.display()),
+                    None => "dashboard-approved\n".into(),
+                }
+            }
+            Ok(None) => "dashboard-cancelled\n".into(),
+            Err(error) => format!("dashboard-refused:{error}\n"),
+        };
+        if let [path] = output {
+            return std::fs::write(path, result);
+        }
+        emit(&result);
+        return Ok(());
+    }
     match name_of(&program) {
         "ko-app-host" => return app_host::run(&program, &args),
         "container" | "podman" => {

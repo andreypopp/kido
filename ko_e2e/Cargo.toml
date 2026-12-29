@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+ko_app_broker = { path = "../ko_app_broker" }
 ko_wire = { path = "../ko_wire" }
 serde_json.workspace = true
 

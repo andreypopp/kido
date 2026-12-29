@@ -368,7 +368,7 @@ pub fn admit(
     let stdout = io::stdout();
     let foreground = || {
         require_foreground(
-            ko_sys::tty::is_foreground(stdin.as_fd())?,
+            ko_sys::tty::is_foreground(stdin.as_fd())? && ko_sys::tty::is_canonical(stdin.as_fd())?,
             ko_sys::tty::is_foreground(stdout.as_fd())?,
         )
     };

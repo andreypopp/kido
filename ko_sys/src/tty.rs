@@ -20,11 +20,20 @@ impl fmt::Debug for Saved {
     }
 }
 
-pub fn raw(fd: BorrowedFd<'_>) -> io::Result<Saved> {
+fn attributes(fd: BorrowedFd<'_>) -> io::Result<libc::termios> {
     // SAFETY: an all-zero termios is valid, and tcgetattr fills it.
     let mut attributes: libc::termios = unsafe { std::mem::zeroed() };
     // SAFETY: fd is open for the borrow, and attributes is writable.
-    check(unsafe { libc::tcgetattr(fd.as_raw_fd(), &mut attributes) })?;
+    retry(|| check(unsafe { libc::tcgetattr(fd.as_raw_fd(), &mut attributes) }))?;
+    Ok(attributes)
+}
+
+pub fn is_canonical(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    Ok(attributes(fd)?.c_lflag & libc::ICANON != 0)
+}
+
+pub fn raw(fd: BorrowedFd<'_>) -> io::Result<Saved> {
+    let mut attributes = attributes(fd)?;
     let saved = Saved(attributes);
     attributes.c_lflag &= !(libc::ECHO | libc::ICANON | libc::ISIG | libc::IEXTEN);
     attributes.c_iflag &= !(libc::IXON | libc::ICRNL);
