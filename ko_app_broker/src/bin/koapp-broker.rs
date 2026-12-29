@@ -3,10 +3,27 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ko_app_broker::{admission::Programs, supervisor};
+use ko_app_broker::{admission::Programs, storage, supervisor};
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [mode] = args.as_slice()
+        && mode == "--storage"
+    {
+        return match (|| {
+            let socket = ko_sys::fd::inherited(3)?;
+            let lock = ko_sys::fd::inherited(4)?;
+            storage::storage_child(
+                socket.into(),
+                lock.into(),
+                Duration::from_secs(10),
+                Duration::from_secs(10),
+            )
+        })() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let [ko, node, gate, host] = args.as_slice() else {
         let _ = writeln!(io::stderr().lock(), "usage: koapp-broker KO NODE GATE HOST");
         return ExitCode::from(124);

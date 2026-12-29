@@ -832,14 +832,14 @@ before the ordinary CLI can inspect the project. The dashboard uses
 that terminal's webview. It does not create a second pane for itself,
 open a browser or start a listener on a TCP port.
 
-After admission, the supervisor starts `webview/app/dashboard-host.ts`
-with the approved directories and the bound pane and session IDs on a
-private socket. The host uses the packaged app modules, not modules
-from the project. The browser bundle includes the dashboard view, not
-the test fixture. It shows the result of one scan for the life of this
+The supervisor starts `webview/app/dashboard-host.ts` as described in
+"Dashboard storage". It sends the approved directories and the bound
+pane and session IDs on a private socket. The host uses the packaged
+app modules, not modules from the project. The browser bundle includes
+the dashboard view, not the test fixture. It shows one scan for this
 host. To list new apps, stop the dashboard and start it again. The
-Services view says that this build does not run services. This host
-does not start a database or load a service.
+Services view says that this build does not run services. The Node
+host has no database connection and does not load a service.
 
 The page can request a snapshot or ask to open one listed ID. It
 cannot supply an executable, a path, a session or pane credentials.
@@ -963,10 +963,10 @@ The checkout builds `build/koapp/bin/koapp-broker`. Its four arguments
 are the absolute paths of ko, Node, the trust gate and the dashboard
 host, in that order. The checkout uses `build/ko/bin/ko` and keeps the
 dashboard page at `build/koapp/share/koapp-dashboard/index.html`.
-The supervisor keeps the launch directory. Only a grant lets it start
-the host. The host gets the terminal descriptors, the pane's
-credentials, `HOME`, the absolute path of ko as `KO_DASHBOARD_KO` and
-a `PATH` that contains only the directory of ko. The host does not
+The supervisor keeps the launch directory. The host gets the terminal
+descriptors, the pane's credentials, `HOME`, the absolute path of ko
+as `KO_DASHBOARD_KO` and a `PATH` that contains only the directory
+of ko. The host does not
 inherit Node options or a module search path. It runs in its own OS
 session. It can write the webview commands to the terminal. It must not
 read terminal input or change terminal settings.
@@ -994,19 +994,48 @@ It does not stop pages that the server has already created.
 ## Dashboard storage
 
 `ko_app_broker/src/storage.rs` owns the project's SQLite database.
-The storage owner does blocking work. It must run outside the
-supervisor's event loop and start only after admission. The supervisor
-keeps the grant while the storage owner uses the approved project.
-The supervisor must take the project from `Grant::project` and send it
-on a private inherited connection. The target record alone is not
-proof of approval. A client must never supply it.
+The supervisor runs a second copy of its executable in a separate OS
+session for blocking storage work. It does not give that process the
+terminal, the pane credentials or the host's socket. The supervisor
+keeps the grant and sends only `Grant::project` over a private Unix
+socket on descriptor 3. The target record alone is not proof of
+approval. A client must never supply it. The child checks the user
+of its peer. This check does not authenticate the supervisor against
+another process of the same user.
+
+The child also gets a copy of the session lock on descriptor 4. It
+sets both descriptors to close on exec. The child gets no observer
+or directory descriptor. Neither process explicitly unlocks the
+session file. On macOS and Linux, the copies refer to the same lock.
+The last close releases it. If the supervisor dies or the child cannot
+exit before the shutdown deadline, a second dashboard still cannot
+take the session while storage runs.
+
+`ko_app_broker/src/storage/worker.rs` defines the private exchange.
+The supervisor checks the lease before it requests the database.
+The child checks the project and opens the database before it returns
+the database identity. The supervisor checks this reply and the lease
+before it starts the host. A missing reply, a malformed record or a
+lost lease stops the start. The supervisor watches the storage
+connection while the host runs, including while it waits for an API
+command. An unexpected message or loss of the child ends the dashboard.
+
+On shutdown the supervisor stops the host first. It finishes storage
+cleanup before it stops the grant. The child closes the database before
+it confirms the close. A normal stop requires this confirmation, the
+end of the stream and a successful child exit. Loss of the supervisor
+also closes the child's socket, so the child can close the database
+without a request. The idle connection has no time limit. Startup,
+partial records and shutdown have deadlines.
 
 The session lock does not exclude a dashboard in another session.
 The storage owner checks the project against the grant and locks the
 open `.koapp` directory before it opens `.koapp/db`. It keeps this
-lock until SQLite closes, including on an error. SQLite's own locks
-protect transactions, not ownership of the project. The directory can
-contain checked-in apps and services, so it can be readable by others.
+lock until SQLite closes, including on an error. It explicitly unlocks
+the directory because a duplicate descriptor can outlive the owner.
+SQLite's own locks protect transactions, not ownership of the project.
+The directory can contain checked-in apps and services, so it can be
+readable by others.
 Its Unix mode must not permit group or other writes. The database and
 its sidecars must be regular files of the current user, with owner
 read and write permissions only and a link count of one. Storage uses
@@ -1116,6 +1145,41 @@ frames cannot take the space reserved for small requests from other
 peers. If a list cannot fit the output budget, the broker can return
 `busy` without removing the authenticated connection.
 
+## Service catalog
+
+`ko_app_broker/src/storage/catalog.rs` owns the permanent service
+identities in one dashboard database. Database creation installs the
+catalog in the transaction that assigns the database identity. An
+older format or a missing catalog is an error. The owner must not
+repair it by creating an empty catalog. That would let a different
+service take an enrolled name.
+
+The project can supply an existing database. Before it reads the
+identities, the owner checks the definitions of both private tables.
+A matching table name and column list are not sufficient: a view can
+supply a false identity, and a trigger can change other data during
+enrollment. At open, the owner checks all service rows and the
+integrity of the catalog and its indexes in one read snapshot with a
+progress budget. Each write transaction checks the schema again and
+compares the database identity with the one from open. It checks only
+the service rows that the operation addresses. Invalid stored values
+are database errors, not evidence that a name is available.
+
+Enrollment reserves a name and assigns a random service ID. The
+client supplies a random secret. The catalog stores only the SHA-256
+digest of its lowercase hexadecimal text. If the reply is lost, the
+client can enroll again with the same name and secret to get the same
+ID. A different secret cannot take the name. Authentication checks
+the name, ID and secret together. A failure does not identify which
+part was wrong. Neither operation has a force option.
+
+Each operation checks the credential and applies the supplied metadata
+in one transaction. On first enrollment, the title defaults to the
+service name and the description to empty text. Later, an omitted
+value keeps its stored value. Explicit empty text clears it. The
+result includes the effective metadata for use by live connections.
+Readiness, tools and connection identities do not persist here.
+
 ## Local tools protocol
 
 `ko_wire/src/protocol/tools.rs` and `webview/app/tools/wire.ts` define
@@ -1139,9 +1203,9 @@ and readiness apply to one connection only. A list has one row for
 each authenticated connection, even when several use the same service
 identity. Use the connection, not the service ID, as the row key.
 
-When a service supplies no title, use its name. When it supplies no
-description, use empty text. The producer sorts the tool names and
-removes duplicates. The codecs check the names, not the order.
+List the effective metadata from the service catalog, even when the
+client omitted it. The producer sorts the tool names and removes
+duplicates. The codecs check the names, not the order.
 Match the complete service name before the separator:
 a service name can itself contain a period. No list or diagnostic
 may include a pane token, grant or enrollment secret.

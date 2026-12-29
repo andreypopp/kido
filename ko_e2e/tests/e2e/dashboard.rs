@@ -23,11 +23,17 @@ fn gate() -> PathBuf {
 }
 
 fn lock_file(s: &Server) -> PathBuf {
-    let version = s.ko(&["api", "/version"], "").json();
-    let instance: Instance = serde_json::from_value(version["instance"].clone()).unwrap();
     let layout = s.ko(&["layout"], "").json();
-    let session: SessionId =
-        serde_json::from_value(layout["layout"]["sessions"][0]["id"].clone()).unwrap();
+    session_lock(&instance(s), &layout["layout"]["sessions"][0]["id"])
+}
+
+fn instance(s: &Server) -> Instance {
+    let version = s.ko(&["api", "/version"], "").json();
+    serde_json::from_value(version["instance"].clone()).unwrap()
+}
+
+fn session_lock(instance: &Instance, session: &Value) -> PathBuf {
+    let session: SessionId = serde_json::from_value(session.clone()).unwrap();
     PathBuf::from(format!(
         "/tmp/koapp-{}/{instance}-{session}.lock",
         ko_sys::sock::uid()
@@ -119,23 +125,35 @@ fn dashboard_terminal_consent_and_external_grant() {
     fs::remove_file(lock_file(&s)).unwrap();
 }
 
-fn dashboard_pane(s: &Server, project: &Path, session: Option<&Value>) -> Value {
+fn dashboard_args() -> Vec<PathBuf> {
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../webview/app/bin/koapp");
+    vec![launcher, "dashboard".into()]
+}
+
+fn dashboard_pane(
+    s: &Server,
+    project: &Path,
+    session: Option<&Value>,
+    args: Vec<PathBuf>,
+) -> Value {
     let run = r#"
-        "$@"; printf 'DASHBOARD-DONE-1\n'
+        "$@"; printf 'DASHBOARD-DONE-1=%s\n' "$?"
         if IFS= read -r line && [ "$line" = 'again' ]; then
             printf '\033[2J\033[HDASHBOARD-AGAIN\n'
-            "$@"; printf 'DASHBOARD-DONE-2\n'
+            "$@"; printf 'DASHBOARD-DONE-2=%s\n' "$?"
         fi
         exec cat
     "#;
+    let argv: Vec<_> = ["/bin/sh", "-c", run, "sh"]
+        .into_iter()
+        .map(PathBuf::from)
+        .chain(args)
+        .collect();
     crate::panes::post(
         s,
         None,
         "/panes",
-        &json!({"session": session, "cwd": project, "command":{"type":"argv", "argv":[
-            "/bin/sh", "-c", run, "sh", launcher, "dashboard"
-        ]}}),
+        &json!({"session": session, "cwd": project, "command":{"type":"argv", "argv":argv}}),
     )
 }
 
@@ -156,7 +174,8 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
         node.canonicalize().unwrap().parent().unwrap().display()
     );
     let mut s = start_with(Path::new("/bin/sh"), &[("PATH", &path)], &[]);
-    let initial = dashboard_pane(&s, &project, None);
+    let instance = instance(&s);
+    let initial = dashboard_pane(&s, &project, None, dashboard_args());
     let cancelled = initial["pane"].as_str().unwrap();
     let session = &initial["session"];
     s.screen_has(cancelled, "[o] Once");
@@ -182,10 +201,10 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     )
     .unwrap();
 
-    let made = dashboard_pane(&s, &project, Some(session));
+    let made = dashboard_pane(&s, &project, Some(session), dashboard_args());
     let owner = made["pane"].as_str().unwrap();
     s.delete(&format!("/panes/{cancelled}")).ok();
-    let lock = lock_file(&s);
+    let lock = session_lock(&instance, session);
     let mut client = s.ws("/client");
     client.send(&json!({
         "type":"hello","program":"ko","device":"dashboard","remote":false,"webview":"inspect",
@@ -236,6 +255,31 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
         assert!(String::from_utf8(body).unwrap().contains(marker));
     };
     let build = enter(&s, owner);
+    let storage = project.join(".koapp");
+    assert!(storage.join("db").is_file());
+    assert_eq!(
+        fs::metadata(storage.join("db"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert!(matches!(
+        fs::File::open(&storage).unwrap().try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    let competing = dashboard_pane(&s, &project, None, dashboard_args());
+    assert_ne!(competing["session"], *session);
+    let other = competing["pane"].as_str().unwrap();
+    s.screen_has(other, "[o] Once");
+    s.text(other, "o\n");
+    s.screen_has(other, "DASHBOARD-DONE-1=1");
+    assert_eq!(s.row(other)["surface"]["webview"], Value::Null);
+    let other_lock = session_lock(&instance, &competing["session"]);
+    fs::File::open(&other_lock).unwrap().try_lock().unwrap();
+    s.delete(&format!("/panes/{other}")).ok();
+    fs::remove_file(other_lock).unwrap();
     let before = s.doc()["layout"].clone();
     let (status, body) = s.read_reply(rpc(&s, owner, &build, "dashboard/snapshot", b"[]"));
     assert_eq!(status, 200);
@@ -284,7 +328,8 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
     assert_eq!(s.row(owner)["surface"]["webview"]["page"]["path"], "/");
     assert_eq!(rpc_status(&s, owner, &build, "@stop", b""), 404);
     assert_eq!(rpc_status(&s, owner, &build, "@stop-build", b""), 204);
-    s.screen_has(owner, "DASHBOARD-DONE-1");
+    s.screen_has(owner, "DASHBOARD-DONE-1=0");
+    fs::File::open(&storage).unwrap().try_lock().unwrap();
     assert_eq!(s.row(owner)["surface"]["webview"], Value::Null);
     app(&s, child, "DASHBOARD_SINGLE_APP");
 
@@ -306,9 +351,9 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
         200
     );
     assert_eq!(rpc_status(&s, owner, &reused, "@stop-build", b""), 204);
-    s.screen_has(owner, "DASHBOARD-DONE-2");
+    s.screen_has(owner, "DASHBOARD-DONE-2=0");
 
-    let next = dashboard_pane(&s, &project, Some(session));
+    let next = dashboard_pane(&s, &project, Some(session), dashboard_args());
     let next_owner = next["pane"].as_str().unwrap();
     let next_build = enter(&s, next_owner);
     assert_eq!(
@@ -375,8 +420,20 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
         204
     );
     app(&s, retained, "DASHBOARD_DIRECTORY_APP");
-    assert!(!project.join(".koapp/db").exists());
+    fs::File::open(&storage).unwrap().try_lock().unwrap();
+    assert!(storage.join("db").is_file());
     saved_owner(destination);
+    s.text(next_owner, "again\n");
+    s.screen_has(next_owner, "DASHBOARD-AGAIN");
+    let recovered = enter(&s, next_owner);
+    assert_ne!(recovered, next_build);
+    assert_eq!(
+        rpc_status(&s, next_owner, &recovered, "@stop-build", b""),
+        204
+    );
+    s.screen_has(next_owner, "DASHBOARD-DONE-2=0");
+    fs::File::open(&storage).unwrap().try_lock().unwrap();
+    fs::remove_file(session_lock(&instance, &Value::from(destination))).unwrap();
 
     drop(client);
     s.ko(&["kill-server"], "").ok();
@@ -391,6 +448,85 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
             .iter()
             .any(|row| row["id"] == retained || row["parent"] == next_owner)
     );
+}
+
+#[test]
+fn dashboard_storage_failures_do_not_leave_locks_or_a_webview() {
+    let s = start(&[]);
+    let node = which("node").expect("dashboard needs Node 24 or later");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let broker = checkout.join("build/koapp/bin/koapp-broker");
+    let instance = instance(&s);
+    let host = s.scratch.join("host.cjs");
+    fs::write(
+        &host,
+        r#"
+const fs = require('node:fs');
+const b = Buffer.alloc(1);
+let line = '';
+while (fs.readSync(3, b, 0, 1, null) && b[0] !== 10) line += b.toString();
+const init = JSON.parse(line);
+if (init.type !== 'init' || !fs.existsSync('.koapp/db')) process.exit(8);
+console.log('HOST-SAW-DATABASE');
+if (process.cwd().endsWith('/replace')) {
+    fs.renameSync('.koapp', '.old');
+    fs.mkdirSync('.koapp', {mode: 0o700});
+    fs.writeFileSync('.koapp/db', 'substitute', {mode: 0o600});
+    process.exit(0);
+}
+process.exit(9);
+"#,
+    )
+    .unwrap();
+    for case in ["corrupt", "unsafe", "init", "replace"] {
+        let project = s.scratch.join(case);
+        let state = project.join(".koapp");
+        fs::create_dir_all(&state).unwrap();
+        let database = state.join("db");
+        if case == "corrupt" {
+            fs::write(&database, b"corrupt").unwrap();
+            fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+        } else if case == "unsafe" {
+            symlink(&host, &database).unwrap();
+        }
+        let args = if matches!(case, "init" | "replace") {
+            vec![
+                broker.clone(),
+                ko(),
+                node.clone(),
+                gate().canonicalize().unwrap(),
+                host.clone(),
+            ]
+        } else {
+            dashboard_args()
+        };
+        let made = dashboard_pane(&s, &project, None, args);
+        let pane = made["pane"].as_str().unwrap();
+        s.screen_has(pane, "[o] Once");
+        s.text(pane, "o\n");
+        s.screen_has(pane, "DASHBOARD-DONE-1=1");
+        assert_eq!(s.row(pane)["surface"]["webview"], Value::Null);
+        if matches!(case, "init" | "replace") {
+            s.screen_has(pane, "HOST-SAW-DATABASE");
+        }
+        match case {
+            "corrupt" => assert_eq!(fs::read(&database).unwrap(), b"corrupt"),
+            "unsafe" => assert_eq!(fs::read_link(&database).unwrap(), host),
+            "replace" => {
+                assert_eq!(fs::read(&database).unwrap(), b"substitute");
+                fs::File::open(project.join(".old"))
+                    .unwrap()
+                    .try_lock()
+                    .unwrap();
+            }
+            _ => (),
+        }
+        fs::File::open(&state).unwrap().try_lock().unwrap();
+        let lock = session_lock(&instance, &made["session"]);
+        fs::File::open(&lock).unwrap().try_lock().unwrap();
+        s.delete(&format!("/panes/{pane}")).ok();
+        fs::remove_file(lock).unwrap();
+    }
 }
 
 #[test]

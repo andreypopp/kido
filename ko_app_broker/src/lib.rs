@@ -1,6 +1,7 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 pub mod admission;
+mod ipc;
 pub mod lease;
 pub mod storage;
 pub mod supervisor;
