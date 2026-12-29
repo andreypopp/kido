@@ -21,7 +21,8 @@ use ko_wire::protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::admission::{Grant, RECORD_LIMIT, Target, append_record};
+use crate::admission::{Grant, Target};
+use crate::ipc::{RECORD_LIMIT, append_record};
 
 #[derive(Debug)]
 pub struct Launch<'a> {
