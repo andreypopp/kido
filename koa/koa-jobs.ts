@@ -71,6 +71,7 @@ export type Jobs = {
   attach(session: Session): Promise<void>;
   halt(reason: CloseReason): Promise<void>;   // stores and sends the stop of each command; the supervisor kills it also when koa is gone
   close(reason: CloseReason): Promise<void>;
+  runningJobs(): BackgroundJob[];
   running(name: string): boolean;
   liveWork(): boolean;
   job(key: string): BackgroundJob | undefined;
@@ -722,6 +723,7 @@ export function createJobs(options: JobsOptions): Jobs {
       await Promise.all(begun.map(async ({ run, leave }) => { const found = await run?.catch(() => undefined); leave(); found?.detach(); }));
       await deliver(async () => {});
     },
+    runningJobs: running,
     running: name => claims.has(name.toLowerCase()) || running().some(job => job.name.toLowerCase() === name.toLowerCase()),
     liveWork: () => [...jobs.values()].some(job => !job.service && !job.announced),
     job: key => jobs.get(key) ?? [...jobs.values()].find(job => options.path(job) === key),

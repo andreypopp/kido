@@ -177,13 +177,12 @@ export type AgentsDoc = {
 export type QuitMarks = { told: string[]; clear(tx: Tx): Promise<void> };
 
 // Reload: koa/koa-generation.ts
-export type MovableTree = {                             // Tree has these; close() replaces dispose()
+export type MoveKind = 'reload' | 'restart';
+export type MovableTree = {
+  working(): boolean;
+  checkDirectory(): void;
+  problems(): readonly Problem[];
   dialogs(): string[];                                  // open dialogs and external editors
   drain(): Drain;                                       // also for agents that open later
   close(reason: CloseReason): Promise<void>;
-};
-export type Move = { readonly done: Promise<'moved' | 'cancelled'>; cut(): void };   // cut: go now, for /restart
-export type Generations = {
-  start(id: string): Promise<Problem[]>;                // a new host, loaded and checked; [] is ready
-  move(tree: MovableTree, id: string, options: { waitMs: number; signal: AbortSignal }): Move;   // throws when the tree has a move; signal cancels before the close
 };

@@ -68,12 +68,14 @@ for (const changed of ['an extension', 'koa'] as const) test(`/reload runs the n
   }
   assert.equal(await version(app, next, 'version after'), `plugin ${now}`);
   assert.deepEqual([await lines('command'), await lines('job')], [['start'], ['start']]);
+  assert.equal(JSON.stringify(requestsOf(app, 'version after')[0].body.messages).match(/koa reloaded\./g)?.length, 1);
 
   const cursor = next.records().length;
   await writeFile(file('job.gate'), 'go\n');
   await pollUntil(() => requestsOf(app, 'notice from build').length > 0, 10000, 'the notice of the job');
   await writeFile(file('command.gate'), 'go\n');
   await pollUntil(() => requestsOf(app, 'notice from kid').length > 0, 10000, 'the report of the subagent');
+  assert.doesNotMatch(JSON.stringify(requestsOf(app, 'do the work').at(-1)?.body.messages), /koa reloaded\./);
   assert.match(toolResults(app, 'do the work'), new RegExp(`command output.*plugin ${now}`));
   await next.until(ofType('state', record => !record.turn && !record.jobs.length), cursor);
   assert.deepEqual([await lines('command'), await lines('job')], [['start', 'end'], ['start', 'end']]);

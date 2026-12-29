@@ -7,10 +7,10 @@ const SUPPORTED = ['model', 'thinking', 'compact', 'session', 'copy', 'name', 'r
 type Action = typeof SUPPORTED[number] | 'refuse';
 type Builtin = CompletionCommand & { action: Action };
 type Model = NonNullable<Session['model']>;
-const OWN: Partial<Record<Action, string>> = { restart: 'Restart koa now and continue the work', messages: 'Show the notices of this session' };
+const OWN: Partial<Record<Action, string>> = { reload: 'Reload all agents, extensions, settings and pages in this koa process; work continues', restart: 'Restart all agents in this koa process now and continue their work', messages: 'Show the notices of this session' };
 export function commandCatalog(slashCommands: Sdk['slashCommands']) {
   const entries = [...slashCommands, ...['debug', 'arminsayshi', 'dementedelves'].map(name => ({ name, description: 'Not available in koa' }))];
-  const catalog: Builtin[] = [...SUPPORTED.flatMap(name => { const description = OWN[name]; return description ? [{ name, description }] : entries.filter(value => value.name === name); }), ...entries.filter(value => !SUPPORTED.some(name => name === value.name))].map(value => ({ name: value.name, description: value.name === 'reload' ? 'Reload koa, extensions, settings and the page; the work continues' : value.description, source: 'builtin', action: SUPPORTED.find(name => name === value.name) ?? 'refuse' }));
+  const catalog: Builtin[] = [...SUPPORTED.flatMap(name => { const description = OWN[name]; return description ? [{ name, description }] : entries.filter(value => value.name === name); }), ...entries.filter(value => !SUPPORTED.some(name => name === value.name))].map(value => ({ name: value.name, description: value.description, source: 'builtin', action: SUPPORTED.find(name => name === value.name) ?? 'refuse' }));
   return { catalog, completion: catalog.filter(value => value.action !== 'refuse') };
 }
 

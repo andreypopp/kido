@@ -56,7 +56,7 @@ async function koaIn(cwd: string, name: string, ...args: string[]) {
   return output;
 }
 beforeEach(() => rm(config, { recursive: true, force: true }));
-const RELOAD = 'Use /reload in each open pane of koa.\n';
+const RELOAD = 'Use /reload once in each running koa process.\n';
 
 test('a local package is in the settings with its absolute path, and goes by each form of the path', async () => {
   const pack = join(cwd, 'pack'), other = join(home, 'other');

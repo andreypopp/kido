@@ -43,21 +43,20 @@ extensions, runtimes, commands, tree and reload. It has only types, so
 a part can be tested with a fake of its neighbour.
 
 An installed koa is a shared app of `ko:app` (design-node-app.md,
-"The shared host"): by default the koa panes of one ko session are trees of one
-host process, keyed by the build, by the generation ("Reload, restart
-and failure"), by `HOME` and the three `XDG_*` variables, which
-give koa's directories ("The directories"), and by `PI_OFFLINE`, which pi reads from the
-process. A tree is one pane's
+"The shared host"). By default, panes of one ko session share a host
+process when their keys match. The key has the server hash, the
+generation ("Reload, restart and failure"), `HOME` and the three
+`XDG_*` variables that give koa's directories ("The directories"),
+and `PI_OFFLINE`, which pi reads from the process. A tree is one pane's
 root, subagents, jobs, inbox, status publisher, feeds, identity,
 launch directory and environment, and it reads them from the init's
-context, never from `process`. The host shares only what Node
-shares: the modules of pi and of the extensions, the one model runtime,
-the sandbox of `codemode`, the command supervisor, the compile cache,
-the served page and the
-loop. Module-level state of koa is host
-state on purpose (the feeds' owners, the loaded code of the extensions,
-the completion cap, the loop sampler). Two trees of one host
-are peers through ko only. Browser mode, the watch, a checkout's
+context, never from `process`. Each tree has its own `codemode` sandbox.
+Trees share the modules of pi and of the extensions, the model runtime,
+the command supervisor, the compile cache, the served page and the
+event loop. Module-level state of koa
+belongs to the host: the feeds' owners, the completion cap, the loop
+sampler and the coordinator of `/reload` and `/restart`. The agents of
+two trees communicate through ko only. Browser mode, the watch, a checkout's
 `koa/koa` and a koa outside a pane are their own process, a host
 with one tree.
 
@@ -248,7 +247,7 @@ package, with the command that installs it.
   the state directory). pi's lock on the settings covers one write, and
   npm has none, so two installs would lose a package. The lock does not
   stop `pi --agent-dir`.
-- An open koa takes the change at `/reload`.
+- To load the change, use `/reload` once in each running koa process.
 
 **The model catalog.** pi refreshes its catalog only in its own
 interface. So each start of a root asks for a refresh in the background,
@@ -580,11 +579,11 @@ start, with a `tsconfig.json` that has the paths of the running build. It
 writes one into the `extensions/` of the configuration directory only when
 that directory has none.
 
-**What koa finds** (`koa/koa-sources.ts`; `koa/koa-plugins.ts` loads it,
-and the reload id stamps it): the packages of the settings,
-the extensions of koa, the memory and pi-claude-bridge. koa runs no other
-extension of pi. The user hears at the start of each package that is only
-for pi, is not installed or has another version than the settings name.
+**What koa finds.** `koa/koa-sources.ts` finds the packages in the
+settings, the extensions of koa, the memory and pi-claude-bridge.
+`koa/koa-plugins.ts` loads them. koa runs no other extension of pi.
+At startup koa names each package that is only for pi, is not installed
+or has a different version from the one in the settings.
 
 **`.pi/extensions` of a trusted project** does not load. The root shows one
 warning, and so does a subagent in another such project, with the names of
@@ -685,16 +684,18 @@ then opens in this order (`openRoot` and `openAgent` in
    the slow part runs.
 2. The trust of the directory, and then the load of the extensions.
 3. "The order of an open". The tree connects the view (`view.attach`)
-   after the session is open, and the life is then `ready`. The view
-   takes the dialogs and notices of the extensions before that, so a
-   `create` can ask a dialog.
-4. The subagents that have not ended, and then `resume()` ("Reload,
-   restart and failure").
+   after the session opens. The view takes dialogs and notices before
+   that, so an extension's `create` can ask a question.
+4. koa waits for the load of MCP and reopens the subagents that have
+   not ended. On a move it also writes any notice for the root's model
+   ("Reload, restart and failure"). Only then does `view.ready()` set
+   the root's life to `ready` on startup. koa calls `resume()` from
+   the leaves to the root.
 
-No request and no tool runs before the extensions are made, because one
-can be a guard. A switch of session has the same steps, without
-the wait for the page. A subagent has no first step: its rows come with
-`attach`.
+No model request or tool runs before the extensions are made, because
+one can be a guard. On a session switch the root does not wait for the
+page. A subagent has no first step: its rows come with `attach`. In
+both cases `attach` sets the view to `ready` itself.
 
 The load of the extensions blocks the event
 loop, so at a start or a reload of the program koa waits before it: at
@@ -786,39 +787,80 @@ arguments and shows the picker again.
 
 ### Reload, restart and failure
 
-A reload is a move of one tree to a new host process while its agents
-and commands work (user decision). It loads everything again: koa's
-program and page, the code of the extensions, settings and MCP servers.
-Node cannot unload a module, and an old extension would keep its timers
-and patches, so a reload inside the process would be a second mechanism
-that covers only a part.
+`/reload` and `/restart` move **all agent trees in the calling koa
+process**, including idle trees. They do not address a ko session or
+search for other processes. With `--isolated` only that pane and its
+subagents move. Work continues from the session files, and the command
+supervisor keeps the commands and jobs running. A new process loads
+koa, its page, the extensions, settings and MCP configuration again.
+Node cannot unload a module or remove an extension's timers and patches.
 
-What stays is small: ko, the stub of a shared pane, the session files and the
-command supervisor ("The command supervisor"). No code of an agent is in
-it. The app layer has the mechanism of the two hosts
-(design-node-app.md, "Generations"); koa has the steps in
-`koa/koa-generation.ts` and `moveTree` in `koa/koa-main.ts`:
+`koa/koa-main.ts` registers each root with the process coordinator in
+`koa/koa-generation.ts` when it starts to open a session. It stays
+registered until shutdown, even if the open fails. A `--resume` picker
+with no choice yet does not participate. It stays on the old host.
+During a move koa refuses session switches and new sessions, including
+a first choice in that picker.
 
-1. **Check.** The new host loads the extensions and the MCP
-   configuration and looks at the session file. With `--isolated`, a
-   child process does this check and exits. A problem that the
-   running tree does not have ends the reload here, and the tree keeps
-   working.
-2. **Wait** while a dialog or the external editor is open, with no
-   limit: only the user can answer. The agents work in this time. A
-   notice names what the reload waits for. An open login ends here
-   instead: the user can start it again, and its flow cannot move to
-   another process.
-3. **Drain.** Each agent stops before its next model request or tool
-   call, also an agent that opens now. A running answer and a tool that
-   cannot run again finish. A command of `bash` and a job do not hold
-   the drain, because the new host attaches to them. An input that
-   arrives stays in the queue. After 60 s the move cuts what still runs.
-4. **Close** the whole tree with the reason `reload`. A shared pane
-   writes the generation file and moves its stub to the new host.
-   With `--isolated`, the program replaces itself without a stub or a
-   write to the generation file. The new host opens the tree as at
-   each start.
+Both commands run only in a root view and answer at once. There is one
+move at a time. Until the close starts, `/reload` from any root cancels
+the move, and `/restart` changes it to a restart. A root that joins or
+leaves before the close cancels the move. The root that asked first gets
+session notices for a dialog or editor wait, an error or cancellation.
+In a group the notices identify the affected pane, agent and session
+when known. Cancellation discards late results but does not stop a
+check that is still running.
+
+1. **Check the group.** A starting, failed or switching root blocks
+   the whole group. Each root's working directory must still exist.
+   koa records which trees have work now
+   ("What the agent learns of a move" below). It chooses one fresh
+   random generation id and calls `generation.check(id)` for each root
+   in parallel (design-node-app.md, "Generations"). Each check uses
+   that root's launcher, arguments, directory and environment. It
+   resolves trust, loads the extensions (including `-e`) and MCP
+   configuration, and checks the root session file and its format.
+   It does not open the agents, call their extensions' `create` or
+   check each subagent's files. A shared pane checks in the candidate
+   host. With `--isolated`, a child process checks and exits. A watched
+   run skips the launch check.
+2. **Compare the results.** koa collects the failures of all checks.
+   A problem counts as known only if its path and message match a
+   problem of that same tree. One new problem or a failed check stops
+   the whole move. After the checks koa verifies the trees and their
+   directories again, then ends all open logins. A later cancellation
+   does not restore them.
+3. **Wait and drain.** `/reload` waits without a time limit for every
+   agent dialog and external draft editor to close. Agents can work
+   during this wait. Then koa starts all drains. Each agent, including
+   one that opens now, stops before its next model request or tool call. A
+   running answer and a tool that cannot run again have time to finish.
+   `bash` and jobs do not hold the drain. New input stays in the queue.
+   All drains share 60 s. If a dialog or editor is open at the end of
+   the drain, koa releases all drains, waits again and uses only the
+   remaining drain time. At the limit koa proceeds without waiting for
+   model requests or tools to finish. `/restart` starts all drains but
+   skips both waits. It does not skip the checks.
+4. **Prepare every move.** koa verifies each tree and directory again
+   and calls `generation.prepare(id)` for each root. This takes a new
+   restart answer and finds the launcher before any tree closes. A
+   failure or cancellation up to this point releases all drains and
+   leaves the trees running.
+5. **Close and move.** From here on, another command cannot change the
+   move. koa closes all trees together with the reason `reload`, waits
+   at most 10 s in all, then calls each prepared function. It logs a
+   close error, a timeout or a launch error and still tries the other
+   moves. There is no rollback. A shared pane writes the generation
+   file and its stub starts the launcher again. A private process
+   replaces itself without a stub or a write to that file.
+
+**Limits.** The checks do not reserve a build or freeze the files while
+koa waits. A start can still fail after the close. The same generation
+puts the panes on one new host only if the other parts of the host key
+match. For example, two panes can find different builds on their own
+`PATH`. The generation file sets the default for later launches that
+read it. It does not move a running process. A picker or a root that
+joins after the close starts can keep the old host alive.
 
 **A tool that the close cuts runs again in the next koa.** The agent tools
 (`spawn_agent`, `message_agent`, `post_message` and the others) are
@@ -833,28 +875,24 @@ one message, and a committed post is not made or filed again ("The
 agent's posts"). `bash` and `async_bash` follow
 the same rule and attach to their command.
 
-A second `/reload` cancels the first until step 4 and releases the
-drain. `/restart` is the same move with no wait, and during a reload it
-cuts the wait. Both move only their own tree, so another pane keeps its
-host until its own reload. A tree moves as a whole, so a parent and its
-subagent are never in two versions, and no message between them crosses
-one. Both are root-view commands, and both need the program on
-`PATH`: koa finds the command before it closes anything.
+**What the agent learns of a move.** A tree has work if any session in
+it is `working` or any agent has a running background job, including a
+service. A user shell command alone does not count. The decision at the
+start of the move stands even if work starts or ends during the checks
+or the wait. Only a tree that had work gets `KOA_MOVE_NOTICE`, the id
+of its root. The new koa checks both the session file and that id. After
+it reopens the subagents and before it marks the root ready, it appends
+one hidden `koa.move` message to the root session: "koa reloaded." or
+"koa restarted without waiting." The final command determines the text.
+The message is passive: it starts no turn, makes no visible row and
+goes to no subagent. It enters the model's context at the next step,
+not necessarily in a request that koa must replay. A reconnect or an
+ordinary open adds nothing.
 
-The call of `/reload` or `/restart` answers at once. An error, the wait
-for a dialog and a cancel are session notices ("Session notices"): they
-are about koa and not about the talk, so they get no row, with a topic
-or without one.
-
-The id of the new host is a hash of the installed build, the settings,
-`mcp.json`, `models.json` and the files of the extensions (`reloadId` in
-`koa/koa-reload.ts`), so the reloads of two panes after one change meet
-in one host. When nothing changed, or when the files are too many to
-read, the id is random, because a host that already runs would keep its
-loaded modules. `/restart` always takes a random id. A limit: in a package
-that is a git checkout the hash does not see a file that git ignores,
-except an entry file. When only such a file changed, a pane can join a host
-that has the old code; a second `/reload` loads the new one.
+Separately, each root that starts again gives the page a `reloaded` or
+`restarted` answer with the count of continuing subagents, if any. It
+uses the topic in that pane's location, or the session notices when
+there is no topic.
 
 A move keeps the id of the feed's `hello`, so the page keeps its
 document, its drafts and its files when the page's build is the same. A page of
@@ -873,8 +911,7 @@ the root. "Has not ended" is the test, and not "works": a subagent that
 waits for its job or for its own subagent has no live task. A subagent
 that cannot open stays in the tree as failed ("Spawn, resume and
 peers"). After a crash the model of each parent gets one line that names
-the subagents that continue; after a reload it gets none, because
-nothing was lost.
+the subagents that continue. A move does not add that list.
 
 | End | Work |
 | --- | --- |
@@ -968,25 +1005,26 @@ runs at a time: it holds the lock `share/koa-builds.lock`, and a second
 one stops with an error, because its cleanup could remove a build that
 the first has not linked yet.
 
-A move of an installed koa runs the
-`koa` that koa's own `PATH` names at that time, not the running
-bundle, so a `brew upgrade` or a `make install` takes effect. A koa
-from a checkout (`koa/koa`) runs `koapp run` again with the page and
-the flags of its cache stamp, which builds on a miss, so a program
-edit takes effect. koa does not ask a login shell: the new process
-inherits the tree's environment, so a lookup on that same `PATH`
-finds the program that a later start in it would run; for an attached
-tree the stub runs it. A host pane got
-that `PATH` from the login shell at its start (design.md, "Starting
-a koa agent"), and a koa in a runtime has the runtime's `PATH`,
-where the host's login files do not apply.
+An installed koa uses the `koa` on each pane's `PATH`, not the running
+bundle, so a `brew upgrade` or a `make install` takes effect. For a
+shared pane, the check and the move resolve relative and empty entries
+from the stub's launch directory, not the host's directory or the
+selected session's. For a deleted launch directory, see
+design-node-app.md, "The shared host".
+koa does not ask a login shell again. A host pane got its `PATH` from
+the login shell at its start (design.md, "Starting a koa agent"); a koa
+in a runtime has that runtime's `PATH`. A checkout (`koa/koa`) runs
+`koapp run` again, which builds a change of the program or page.
 
-The `restart` of koa's `onInit` result gives the arguments and the
-environment that only the new process gets: `KOA_RELOAD`, which says
-that no crash was before this start, `KOA_TREE` with the ids and the
-files of the sessions, the id of `hello` and the resume token. The
-watcher's restart takes the same answer, so a server edit under
-`--ko-watch` keeps the root's session.
+Each `restart` answer of `koa/koa-main.ts` keeps that pane's session,
+directory (`KOA_CWD`), `--isolated` flag, `hello` id (`KOA_UPLOADS`)
+and resume token. For a root with an active `-e`, it keeps the resolved
+file and the original name (`KOA_EXTENSION_NAME`). A session switch
+removes `-e`, not `--isolated`. `KOA_RELOAD` distinguishes a move
+from a crash. Only the handover, not the check, needs `KOA_TREE` with
+the session ids and files for cleanup and, for a tree with work,
+`KOA_MOVE_NOTICE`. A server edit under `--ko-watch` keeps the session
+but does not request a model notice.
 
 A failed session start keeps the transcript and offers Start again.
 The root retries from its session file or else from its arguments; a
@@ -1304,8 +1342,8 @@ koa removes `OSC7577_TOKEN` from its environment at the start of
 its init, before it loads the SDK or starts a child, and keeps the
 token only for its reports. So no job, tool, user shell command or
 helper of koa sees it, and no child can report for koa's pane. Only
-the `/restart` replacement, which is koa again, gets it back. The
-agent extension does not remove it: in plain pi, which does not
+koa's own restart answer gives it back. The agent extension does not
+remove it: in plain pi, which does not
 report, a child that reports speaks for the pane.
 
 ### One document, one process
@@ -1317,7 +1355,7 @@ build"). koa reads the shell-completion script at startup.
 
 The document is static, so a fact of the process reaches the page
 on the feed: the first record of every `events` stream is `hello`,
-with the process's id, the hash of koa's wire schema and, under
+with the pane's upload id, the hash of koa's wire schema and, under
 `--metrics`, the measure. The schema is `koa/openapi.json`, which
 `koapp schema` writes from koa's types (design-node-app.md, "The
 schema") and koa's lint compares; the hash is its `info.version`.
@@ -1325,13 +1363,14 @@ A client that was built from another schema refuses the feed; the
 page is of the host's own build and ignores it. The page document
 carries the same hash as `__APP_SCHEMA__` (design-node-app.md,
 "The build"), so a client sees the mismatch before it connects,
-also for a koa whose feed it cannot open. The id
-ties a page to one process, and a `/reload` keeps it: a later `hello` with another id, after a `/restart`,
-reloads the page. The build identity of the runtime ties a page to
-one build: a call or stream of another build gets `reload`. Both
-are reload boundaries, not support for old record formats.
+also for a koa whose feed it cannot open. The `process` field of
+`hello` keeps the same id across both `/reload` and `/restart`. A later
+`hello` with a different id reloads the page. The build identity of
+the runtime ties a page to one build: a call or stream of another
+build gets `reload`. Both are reload boundaries, not support for old
+record formats.
 
-**One host for each ko session.** A koa process has a fixed cost of
+**Sharing a host in a ko session.** A koa process has a fixed cost of
 about 175 MiB before its own data (pi's SDK, the extensions and V8's
 young generation), and a further idle agent in the same process
 costs less than 1 MiB. So by default the koa panes of a ko session share one
@@ -2938,9 +2977,10 @@ login and an API key, the user chooses.
   the login wins. The settings do not change. The notice names the model
   that the session uses now. The notice of an open that found no model
   tells of the start, so it stays true.
-- **The end.** A cancel, the end of the session or of koa, and an
-  accepted `/reload` end the login through one signal. It closes the
-  dialogs and pi's callback server and stores nothing. A provider has
+- **The end.** One signal ends the login on cancellation, when the
+  session or koa ends, or when `/reload` or `/restart` passes the
+  group checks. It closes the dialogs and pi's callback server and
+  stores nothing. A provider has
   one open login or logout in the host, because pi would let a second
   one wait without a word.
 
@@ -3692,8 +3732,10 @@ a stored row, live and after a load alike. The kinds:
   at once, also while the session works, and its entry has the topic. From the Inbox's
   composer a command makes a new topic and names it with its
   first line.
-- A row that a typed built-in command writes (`/model`, `/session`, the "reloaded" line) belongs to the topic in which it was typed and
-  shows in no other. These rows are koa's own items, so the topic is
+- A row that a typed built-in command writes (`/model`, `/session`)
+  belongs to the topic in which it was typed and shows in no other.
+  After a move the answer uses each pane's own location ("Reload,
+  restart and failure"). These rows are koa's own items, so the topic is
   on the item and lives as it does (over a new load of the session, not
   over a new process). A typed command never makes a topic; typed in
   the Inbox, its answer is a session notice.
@@ -5535,15 +5577,16 @@ fallback for a mismatched API.
 New Agent needs a matching pair: ko starts koa as a page pane and
 reads its route root and its serve stream's surface line, so ko,
 Kido.app and koa release together when that boundary changes, and
-users upgrade both before New Agent. The launcher of an installed koa
+users upgrade both before New Agent. For a shared pane, the launcher
 runs `ko webview attach`, and koa has no fallback for a ko without
 it, so ko, Kido.app, koa and kow's pins release together with this
-feature. After an install, a new pane gets a new host; an old host
-serves its trees until they end or until their `/reload`.
+feature. After an install, a new server hash selects a new host. The
+install does not change any running process.
 
-New panes resolve koa from the login PATH. Existing panes take a new
-program with `/reload` ("Reload, restart and failure"). koa ships
-its pi, so an upgrade of the installed pi does not change koa. A pane of
+New panes resolve koa from the login PATH. To move existing panes, use
+`/reload` once in each running koa process ("Reload, restart and
+failure"). koa ships its pi, so an upgrade of the installed pi does
+not change koa. A pane of
 a koa before 0.8 cannot take a new koa: dev-koa.md, "Move from the old
 koa", has the steps.
 

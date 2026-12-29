@@ -12,7 +12,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { call, children, entriesOf, eventually, open, prompt, settled, shownReports, spawning, treeFixture } from './koa-tree-fixture.ts';
 import { contentText, isRecord } from './text.ts';
 import { scheduler } from 'node:timers/promises';
-import { sessionRows, type Agent, type Tree } from './koa-agents.ts';
+import { sessionRows, type Agent, type Tree, type TreeOptions } from './koa-agents.ts';
 import { NoticesDoc } from './koa-notices.ts';
 import { loadPlugins } from './koa-plugins.ts';
 import { compactionDraft } from './koa-transcript-fixture.ts';
@@ -58,6 +58,46 @@ for (const deaf of [false, true]) test(`a reload while a subagent works continue
   await eventually(() => shownReports(tree.root), 'the report in the view');
   assert.equal(shownReports(tree.root), 1);
   assert.ok(!(await entriesOf(tree.root)).some(entry => entry.type === 'custom_message' && entry.customType === 'koa.continued'));
+});
+
+test('a failed handover attach leaves no move notice for an ordinary open', async t => {
+  const options: Partial<TreeOptions> = {};
+  const f = await treeFixture(t, { options, answer: () => 'idle' });
+  const { tree } = await f.start(), { id, file } = tree.root;
+  assert.ok(file);
+  await tree.close('reload');
+  options.moveNotice = { kind: 'restart', id };
+  const openSession = f.kit.openSession;
+  f.kit.openSession = async plan => {
+    const failed = f.trees.at(-1);
+    assert.ok(failed);
+    failed.root.view.attach = async () => { throw Error('attach failed'); };
+    return openSession(plan);
+  };
+  await assert.rejects(f.start({ type: 'session', file }, { KOA_RELOAD: 'restart' }), /attach failed/);
+  await f.trees.at(-1)?.close('lost');
+  delete options.moveNotice;
+  f.kit.openSession = openSession;
+  const next = await f.start({ type: 'session', file });
+  assert.equal(next.tree.root.id, id);
+  assert.ok(!(await entriesOf(next.tree.root)).some(entry => entry.type === 'custom_message' && entry.customType === 'koa.move'));
+});
+
+test('a working grandchild counts for a move when both parents are idle', async t => {
+  const { start } = await treeFixture(t, { answer: ({ text, role }) => {
+    if (text === 'go') return call('spawn_agent', { topic: 'Work', name: 'child', task: 'start leaf' });
+    if (role === 'user' && text.includes('start leaf')) return call('spawn_agent', { name: 'leaf', task: 'hold here' });
+    if (role === 'user' && text.includes('hold here')) return new Promise<string>(() => {});
+    return 'waiting';
+  } });
+  const { tree } = await start();
+  assert.equal(tree.working(), false);
+  await open(tree.root).submit(prompt('go'));
+  await eventually(() => {
+    const [root, child, leaf] = tree.all();
+    return leaf?.session?.working && !child.session?.working && !root.session?.working;
+  }, 'only the grandchild to work');
+  assert.equal(tree.working(), true);
 });
 
 test('a stopped subagent makes no report and does not open again', async t => {

@@ -42,10 +42,9 @@ import { loadPlugins } from "./koa-plugins.ts";
 import { loadMcp } from "./koa-mcp.ts";
 import { createLogins } from "./koa-login.ts";
 import { askTrust, resolveTrust } from "./koa-context.ts";
-import { createGenerations } from "./koa-generation.ts";
-import { newProblems, reloadId } from "./koa-reload.ts";
+import { moveParticipant } from "./koa-generation.ts";
 import { writeSkills } from "./koa-skills.ts";
-import type { CloseReason, Move } from "./koa-contract.ts";
+import type { CloseReason, MoveKind } from "./koa-contract.ts";
 import { endSessionRuns, QUIT_KILL_MS, type UserCommand } from "./koa-jobs.ts";
 import { dropTopics, submitPrompt, takenBack } from "./koa-submit.ts";
 import { shellComplete } from "./koa-shell.ts";
@@ -100,7 +99,6 @@ void thinkingLevelsMatch;
 
 const MAX_PENDING_BASH = 16;
 const QUIT_REPLY_MS = 1000;
-const DRAIN_MS = 60_000;
 const EDITOR_CLOSE_MS = 10_000;
 const uploadsOf = (sessionFile: string) => `${sessionFile}.files`;
 
@@ -149,7 +147,7 @@ async function invocationExtension(value: string | undefined, launch: string, or
   throw new UsageError('--extension requires a regular file');
 }
 
-export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_UPLOADS", "KOA_CWD", "KOA_TREE", "KOA_EXTENSION_NAME"], commands, options: {
+export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice: Voice } = onInit({ take: ["OSC7577_TOKEN", "KOA_RELOAD", "KOA_MOVE_NOTICE", "KOA_UPLOADS", "KOA_CWD", "KOA_TREE", "KOA_EXTENSION_NAME"], commands, options: {
   isolated: { type: "flag", help: "Run this pane in its own process" },
   extension: { type: "value", short: "e", value: "PATH", help: "Load a local koa extension file for this session only" },
   resume: { type: "flag", short: "r", help: "Select a session" },
@@ -266,7 +264,6 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
   teardown.push(() => rm(dir, { recursive: true, force: true }));
   const lifetime = new AbortController();
   const sandbox = new CodemodeSandbox();
-  const generations = createGenerations(ctx);
   // A koa that holds the lock of a session has its commands, so they end only with the lock or when our own tree holds it.
   const endMoved = async ({ id, file }: MovedSession, first: boolean): Promise<boolean> => {
     const lock = lockFile(realpathSync(file));
@@ -357,7 +354,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
     const publishDialogs = () => { for (const agent of active().tree.all()) agent.view.publish(true); publishRoot(); };
     const requestClose = () => {
       if (closeDialog || stopping()) return;
-      const busy = active().tree.all().some(agent => !agent.stopping && (!!agent.view.state.turn || agent.view.state.bash.some(command => command.phase !== "completed") || [...agent.host.jobs.jobs.values()].some(job => job.end === undefined)));
+      const busy = active().tree.all().some(agent => !agent.stopping && (!!agent.view.state.turn || agent.view.state.bash.some(command => command.phase !== "completed") || agent.host.jobs.runningJobs().length > 0));
       if (!busy) { stop('user'); return; }
       closeDialog = { id: randomUUID(), method: "close", title: "Close koa?", message: "A turn, a command or a job is still running." };
       publishDialogs();
@@ -428,7 +425,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
     const republishRoot = () => { if (rootRepublish) return; rootRepublish = true; queueMicrotask(() => { rootRepublish = false; root().view.publish(); }); };
     const compose = (agent: Agent) => (own: Own): StateDraft => {
       const view = agentViewOf(agent);
-      const common = { ...own, jobs: [...agent.host.jobs.jobs.values()].filter(job => job.end === undefined).map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === edit?.agent ? { edit: edit.editor.view() } : {}), agents: agentsFor(agent) };
+      const common = { ...own, jobs: agent.host.jobs.runningJobs().map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === edit?.agent ? { edit: edit.editor.view() } : {}), agents: agentsFor(agent) };
       if (view.type !== 'root') return { ...common, view: { ...view, type: 'subagent' } };
       const { children, snapshot } = topicProjection(agent);
       return { ...common, ...snapshot, topics: snapshot.topics.map(topic => ({ ...topic, record: addressOf(agent.view.topics, topic.id) })), children, view: { ...view, type: 'root' } };
@@ -503,6 +500,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
     const buildTree = ({ kit, dirs, sessionDirectory }: Awaited<ReturnType<typeof loadLibrary>>) => createTree({
       kit, dirs, sessionDirectory, ...(invocation && { invocation }), name: args.name, model: args.model, runtime: args.runtime, reloaded: reloaded !== undefined, facts, browser, pathEditor, skills: writeSkills(kit.library.pi, dirs), rootView,
+      ...(taken.KOA_MOVE_NOTICE && (reloaded === 'reload' || reloaded === 'restart') && file === args.session && { moveNotice: { id: taken.KOA_MOVE_NOTICE, kind: reloaded } }),
       makeView: (agent, name, cwd) => makeView({ type: 'child', agent, name, cwd }),
       jobOutput: job => feeds.get(job.id)?.feed.output(),
       jobChanged: (agent, job) => {
@@ -562,31 +560,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
       agent.view.feed.answer(textResult(`/${command}: only in @${rootName()}'s view`, 'warning'), topic, sendId);
       return true;
     };
-    type Moving = { type: 'move'; cut: boolean; move?: Move; cancel: AbortController };
-    let transition: Moving | { type: 'switch' } | undefined;
-    const moveTree = async (kind: 'reload' | 'restart', tell: (text: string, level: 'info' | 'warning' | 'error') => void) => {
-      if (transition?.type === 'switch') { tell(`/${kind}: the session is changing`, 'warning'); return; }
-      if (transition) {
-        if (kind === 'restart') { transition.cut = true; transition.move?.cut(); } else transition.cancel.abort();
-        return;
-      }
-      const current: Moving = transition = { type: 'move', cut: kind === 'restart', cancel: new AbortController() };
-      try {
-        const { tree, kit, dirs, logins } = active(), signal = AbortSignal.any([lifetime.signal, current.cancel.signal]), place = rootView.state;
-        if (!existsSync(place.cwd)) throw Error(missingDirectory(place.cwd, place.sessionFile));
-        const id = kind === 'restart' || tree.invocation ? randomUUID() : await reloadId({ library: kit.library, dirs, cwd: place.cwd, env, current: ctx.generation.id });
-        const problems = newProblems(await generations.start(id), tree.problems());
-        if (stopping()) return;
-        if (problems.length) { tell([`/${kind}: the new koa cannot start`, ...problems.map(({ path, message }) => `${path}: ${message}`)].join('\n'), 'error'); return; }
-        logins.end();
-        const open = current.cut ? [] : tree.dialogs();
-        if (open.length) tell(`the reload waits for a dialog or an editor of ${open.join(', ')} · /reload cancels it, /restart does it now`, 'warning');
-        const move = generations.move(tree, id, { waitMs: current.cut ? 0 : DRAIN_MS, signal });
-        current.move = move;
-        if (await move.done === 'cancelled' && !stopping()) tell('reload cancelled', 'info');
-      } catch (error) { if (!stopping()) tell(`/${kind}: ${errorText(error)}`, 'error'); }
-      finally { transition = undefined; }
-    };
+    let switching = false;
     let started = false, retries = false;
     const startRoot = async () => {
       const v = rootView, file = v.state.sessionFile;
@@ -599,6 +573,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
         }
         return;
       }
+      moves.join();
       try {
         v.detach();
         if (unread && retries) { selected = cwd = await firstPlace(); facts = hostFacts(env, cwd); }
@@ -949,7 +924,7 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
           if (action.type === 'quit') return { disposition: 'handled', action, row, ...await api.quit(req, value, signal) };
           if (action.type === 'reload' || action.type === 'restart') {
             owned(req, owner);
-            background(moveTree(action.type, v.feed.notice));
+            background(moves.request(action.type));
             return { disposition: 'handled', action: { type: 'none' }, row: false };
           }
           return { disposition: 'handled', action, row };
@@ -1068,22 +1043,24 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
       },
     };
     const switchSession = async (target: PickerReq, file: string | undefined, signal: AbortSignal) => {
-      if (target.type === 'picking') {
-        if (file !== undefined && !await stat(file).then(value => value.isFile(), () => false)) throw Error('That session file is gone');
-        const place = file === undefined ? undefined : (await storedPlace(file)).cwd;
-        if (place !== undefined && !existsSync(place)) throw Error(missingDirectory(place, file));
-        signal.throwIfAborted();
-        if (stopping() || rootView.life.type !== 'picking' || pendingLibrary !== target.library) throw refuse('the session changed', { kind: 'stale' });
-        selection = file !== undefined ? { type: 'session', file } : { type: 'new', id: undefined };
-        selected = undefined;
-        await startRoot();
-        return { cancelled: false };
-      }
-      const { tree } = active();
-      if (transition) throw Error('A reload or session change is in progress');
-      transition = { type: 'switch' };
-      try { return await (file ? tree.switchSession(file) : tree.newSession()); }
-      finally { transition = undefined; }
+      if (switching || moves.moving) throw Error('A reload or session change is in progress');
+      switching = true;
+      try {
+        if (target.type === 'picking') {
+          if (file !== undefined && !await stat(file).then(value => value.isFile(), () => false)) throw Error('That session file is gone');
+          const place = file === undefined ? undefined : (await storedPlace(file)).cwd;
+          if (place !== undefined && !existsSync(place)) throw Error(missingDirectory(place, file));
+          signal.throwIfAborted();
+          if (stopping() || rootView.life.type !== 'picking' || pendingLibrary !== target.library) throw refuse('the session changed', { kind: 'stale' });
+          if (moves.moving) throw Error('A reload is in progress');
+          selection = file !== undefined ? { type: 'session', file } : { type: 'new', id: undefined };
+          selected = undefined;
+          await startRoot();
+          return { cancelled: false };
+        }
+        const { tree } = active();
+        return await (file ? tree.switchSession(file) : tree.newSession());
+      } finally { switching = false; }
     };
     function enter(session: Partial<Session>, scope: Scope): Req;
     function enter(session: Session, scope: PickerScope): PickerReq;
@@ -1174,16 +1151,36 @@ export const program: (signal: AbortSignal) => ReturnType<typeof bind> & { voice
     view.on("supported", show);
     teardown.push(() => view.off("supported", show));
     show(view.supported);
+    let answering: { type: 'check' } | { type: 'move'; kind: MoveKind; notify: boolean } | undefined;
+    const moves = moveParticipant({
+      lifetime: lifetime.signal, tell: rootView.feed.notice,
+      check(id) {
+        answering = { type: 'check' };
+        try { return ctx.generation.check(id); } finally { answering = undefined; }
+      },
+      prepare(id, handover) {
+        answering = { type: 'move', ...handover };
+        try { return ctx.generation.prepare(id); } finally { answering = undefined; }
+      },
+      label: () => [facts.pane, rootView.state.name && '@' + rootView.state.name, rootView.state.sessionFile ?? rootView.state.cwd].filter(Boolean).join(' '),
+      tree() {
+        if (switching) throw Error('the session is changing');
+        if (!rootView.running()) throw Error(ageError(rootView));
+        return active().tree;
+      },
+      endLogin: () => active().logins.end(),
+    });
     background(startRoot());
     return { value: { ...instance, voice }, stop: shutdown, abandoned: () => closeTree('quit'), exit() { loaded?.tree.exit(); removeDir(); }, fault() {
       if (tty && facts.pane && facts.ko) { try { apiCallSync(facts, "PATCH", `/panes/${facts.pane}`, { close: "keep" }, 2000, facts.ko); } catch {} }
     }, restart: () => {
       const extension = rootView.state.sessionFile && loaded?.tree.invocation;
-      const sessions = started ? JSON.stringify(loaded?.tree.all().flatMap(({ id, file }) => file ? [{ id, file }] : [])) : taken.KOA_TREE;
+      const handover = answering?.type === 'move' ? answering : undefined;
+      const sessions = answering?.type === 'check' ? undefined : started || handover ? JSON.stringify(loaded?.tree.all().flatMap(({ id, file }) => file ? [{ id, file }] : [])) : taken.KOA_TREE;
       return {
         cwd: rootView.state.cwd,
         args: [...restartArgs(rootView.state.sessionFile), ...extension ? [`--extension=${extension.target}`] : []],
-        env: { KOA_RELOAD: transition?.type === 'move' && !transition.cut ? 'reload' : 'restart', KOA_UPLOADS: uploadLifetime, KOA_CWD: rootView.state.cwd,
+        env: { KOA_RELOAD: handover?.kind ?? 'restart', ...(handover?.notify && { KOA_MOVE_NOTICE: root().id }), KOA_UPLOADS: uploadLifetime, KOA_CWD: rootView.state.cwd,
           ...(sessions ? { KOA_TREE: sessions } : {}), ...(extension && { KOA_EXTENSION_NAME: extension.named }),
           ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}), ...(env.PI_CODING_AGENT_DIR === undefined ? {} : { PI_CODING_AGENT_DIR: env.PI_CODING_AGENT_DIR }) },
       };

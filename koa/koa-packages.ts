@@ -7,7 +7,7 @@ import { lockFile } from './koa-store.ts';
 type Command = NonNullable<ArgSpec['commands']>[string];
 type Context = Parameters<Command['run']>[1];
 
-const RELOAD = 'Use /reload in each open pane of koa.\n';
+const RELOAD = 'Use /reload once in each running koa process.\n';
 const usage = { install: 'install SOURCE', remove: 'remove SOURCE', update: 'update [SOURCE]', list: 'list' };
 function check(name: keyof typeof usage, args: string[], least: number, most: number) {
   if (args.length < least || args.length > most || args.some(arg => !arg || arg.startsWith('-'))) throw new UsageError(`Usage: ${usage[name]}`);

@@ -28,15 +28,16 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
   // The fake ko has no `webview attach`, which a move uses to check the new host.
   const { KO_FAKE_KO: fake } = process.env;
   if (!fake) throw Error('KO_FAKE_KO is not set; run make -C koa test');
-  await writeFile(join(dir, 'ko'), `#!/bin/sh\ncase " $* " in *' --ko-check '*) echo '[]'; exit 0 ;; esac\nexec '${fake}' "$@"\n`, { mode: 0o755 });
+  const forward = join(dir, 'check.cjs');
+  await writeFile(join(dir, 'ko'), `#!/bin/sh\ncase " $* " in *' --ko-check '*) for arg do if [ "$arg" = --ko-check ]; then if [ -f '${forward}' ]; then exec node '${forward}' "$@"; fi; exec node '${join(share, 'server.js')}' "$@"; fi; shift; done; exit 1 ;; esac\nexec '${fake}' "$@"\n`, { mode: 0o755 });
   await writeAgentDir(dirs.config, provider.baseUrl, { koa: { topics: { model: 'off' } } });
   const panes = join(dir, 'panes.json');
   await writeFile(panes, JSON.stringify(Array.from({ length: count }, (_, i) => selfPane({ id: `pane_${i + 1}` }))));
   const tools = `${resolve(share, '../../bin')}:${process.env.PATH ?? ''}`;
   let next = 0;
   const env = { HOME: home, TMPDIR: dir, PATH: `${dir}:${tools}`, ...xdgEnv(dir), PI_OFFLINE: '1', ...await setup?.(dir, dirs.config) };
-  async function boot() {
-    const child = spawn(process.execPath, ['--enable-source-maps', join(share, 'server.js'), `--ko-host=${socket}`], { env, cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] });
+  async function boot(path = socket) {
+    const child = spawn(process.execPath, ['--enable-source-maps', join(share, 'server.js'), `--ko-host=${path}`], { env, cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] });
     const closed = once(child, 'close');
     scope.after(() => stopChild(child, closed));
     let stderr = '';
@@ -44,7 +45,7 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
     const deadline = AbortSignal.timeout(5000);
     await pollUntil(async () => {
       if (child.exitCode !== null) throw Error(`Shared host exited: ${stderr}`);
-      const probe = createConnection(socket);
+      const probe = createConnection(path);
       try {
         await once(probe, 'connect', { signal: deadline });
         return true;
@@ -55,7 +56,7 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
         probe.destroy();
       }
     }, 5000, 'shared host to listen');
-    return { child, closed, stderr: () => stderr };
+    return { child, closed, stderr: () => stderr, socket: path };
   }
   let running = await boot();
   async function crash() {
@@ -64,7 +65,7 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
     await rm(socket, { force: true });
     running = await boot();
   }
-  async function attach(index: number, options: { terminal?: boolean; args?: string[]; metrics?: string; topic?: TopicId; env?: Record<string, string>; start?: boolean; model?: string; savedModel?: { provider: string; id: string; thinking?: string }; again?: { cwd: string; sessions: string; sessionFile: string } } = {}) {
+  async function attach(index: number, options: { terminal?: boolean; picker?: boolean; args?: string[]; metrics?: string; topic?: TopicId; env?: Record<string, string>; start?: boolean; model?: string; savedModel?: { provider: string; id: string; thinking?: string }; again?: { cwd: string; sessions: string; sessionFile: string } } = {}) {
     const own = ++next, slot = join(dir, `tree-${own}`), { cwd, sessions } = options.again ?? { cwd: join(slot, 'cwd'), sessions: join(slot, 'sessions') };
     for (const path of [slot, cwd, sessions]) await mkdir(path, { recursive: true });
     const name = `agent-${index}`, saved = options.savedModel;
@@ -75,7 +76,7 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
     const pane = `pane_${index}`, token = `token-for-${slot}`, pid = 10000 + own;
     const api = join(slot, 'api');
     const resumeToken = options.terminal ? 'shared-test-resume-token' : '';
-    const link = stub(scope, socket, { args: [`--session=${sessionFile}`, ...options.args ?? [], ...(options.model ? [`--model=${options.model}`] : []), ...(options.metrics ? ['--metrics', options.metrics] : [])], cwd, pid,
+    const link = stub(scope, running.socket, { args: [options.picker ? '--resume' : `--session=${sessionFile}`, ...options.args ?? [], ...(options.model ? [`--model=${options.model}`] : []), ...(options.metrics ? ['--metrics', options.metrics] : [])], cwd, pid,
       env: { ...env, PATH: `../..:${tools}`, KO_PANE: pane, KO_PANE_TOKEN: token, KO_SOCKET: join(dir, 'ko.sock'), KO_FAKE_PANES: panes, KO_FAKE_API_LOG: api,
         ...options.env, ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) } });
     const record = await link.read();
@@ -106,5 +107,24 @@ export async function sharedFixture(t: After, replies: Reply[], count: number, s
     return { ...link, pane, token, pid, cwd, sessions, sessionFile, resumeToken, ...stream, call,
       api: () => apiCalls(api) };
   }
-  return { dir, socket, provider, ...running, attach, crash };
+  async function candidate() {
+    const next = await boot(join(dir, 'next.sock'));
+    await writeFile(forward, `
+      const env = process.env;
+      if (env.KOA_MOVE_NOTICE || env.KOA_TREE) throw Error('The check received a handover payload');
+      const socket = require('node:net').connect(${JSON.stringify(next.socket)});
+      socket.write(JSON.stringify({ type: 'attach', args: process.argv.slice(2), cwd: process.cwd(), env, pid: process.pid }) + '\\n');
+      require('node:readline').createInterface({ input: socket }).on('line', line => {
+        const record = JSON.parse(line);
+        if (record.type === 'output') process.stdout.write(record.data);
+        if (record.type === 'exit') process.exit(record.code);
+      });
+    `);
+    return async () => {
+      assert.deepEqual(await running.closed, [0, null], running.stderr());
+      running = next;
+    };
+  }
+  return { dir, provider, attach, crash, candidate, get socket() { return running.socket; }, get child() { return running.child; },
+    get closed() { return running.closed; }, stderr: () => running.stderr() };
 }

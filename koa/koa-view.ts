@@ -477,7 +477,12 @@ export function createView(options: ViewOptions) {
     // A store that failed refuses each later save.
     if (current(owner)) feed.notices.load(stored, entries, value => { if (current(owner) && life.type !== 'failed') follow(owner, save(value)); });
   };
-  const attach = async (session: Session): Promise<void> => {
+  const ready = () => {
+    if (!isBound(bound) || !current(bound)) return;
+    bound.ready = true; setLife({ type: "ready" });
+    options.title(own()); sampleContext(bound); publish();
+  };
+  const attach = async (session: Session, deferReady = false): Promise<void> => {
     const { store } = session, owner: Bound = Object.assign(bound?.store === store && !bound.session ? bound : open(store), { session });
     owner.continues = session.running;
     owner.stops.push(session.subscribe(event => { receive(owner, event); }));
@@ -489,8 +494,7 @@ export function createView(options: ViewOptions) {
     if (!current(owner)) return;
     if (session.working) startTurn(owner);
     else if (outcome && root.value === 'idle' && !state.aborted && !state.turn && !session.queued.length) status(outcome, lastText);
-    owner.ready = true; setLife({ type: "ready" });
-    options.title(own()); sampleContext(owner); publish();
+    if (!deferReady) ready();
   };
   const removeDialog = (id: string, answer: DialogAnswer = { type: 'cancelled' }) => {
     clearTimeout(dialogTimers.get(id)); dialogTimers.delete(id);
@@ -557,7 +561,7 @@ export function createView(options: ViewOptions) {
   };
   const notice = (owner: Bound, topic: TopicId, name: string, text: string) => follow(owner, owner.session.append(TOPIC_NOTICE, { topic }, `[topic ${topic}: ${name}] ${text}`, false));
   return {
-    feed, attached, state, hooks, own, show, attach, detach,
+    feed, attached, state, hooks, own, show, attach, ready, detach,
     unreadCounts: (): ReadonlyMap<TopicId, number> => published,
     acceptSeen: (report: SeenTime[]): Promise<void> => locked(async owner => {
       const newest = feed.newestPosts(), accepted = new Map<TopicId, number>();

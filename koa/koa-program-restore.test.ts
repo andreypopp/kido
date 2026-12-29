@@ -423,7 +423,9 @@ for (const move of ['reload', 'restart']) test(`a start by /${move} is not a cra
   await app.close;
   await app.again(['--session', sessionFile], { KOA_RELOAD: move });
   await pollUntil(async () => JSON.stringify(await savedEntries(sessionFile)).includes('kid result'), 15000, 'the report');
-  assert.ok(!JSON.stringify(await savedEntries(sessionFile)).includes('koa stopped and started again'));
+  const entries = await savedEntries(sessionFile);
+  assert.ok(!JSON.stringify(entries).includes('koa stopped and started again'));
+  assert.ok(!entries.some(entry => entry.type === 'custom_message' && entry.customType === 'koa.move'));
 });
 
 for (const end of ['quit', 'crash', 'reload'] as const) test(`a user command that waits for its runtime at a ${end} never runs, and its row says so`, async t => {

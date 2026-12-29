@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rename, writeFile, rm, cp, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
+import { contentText } from './text.ts';
 import { pollUntil, ofType } from "./koa-agent-fixture.ts";
 import { manifest, share } from './koa-build-fixture.ts';
-import { copiedBuild, feedUrl, postTool, realFixture, rowFeed, upload, uploadOpen, writeSession, nativeSource } from "./koa-program-fixture.ts";
+import { copiedBuild, feedUrl, fresh, postTool, realFixture, rowFeed, savedEntries, upload, uploadOpen, writeSession, nativeSource } from "./koa-program-fixture.ts";
 import { programName } from './koa-sdk.ts';
 import type { NoticeData } from './koa-records.ts';
 import { allNotices, sessionWithTopic, visibleRows, waitNotice, waitRunStep } from './testdata/row-assertions.ts';
@@ -211,6 +212,25 @@ for (const [second, effect] of [['/reload', 'cancels'], ['/restart', 'cuts'], ['
   await waitRunStep(app, step => step.body?.text === 'still here');
 });
 
+test('a restart cuts a request and the next step sees one notice for the working root', async t => {
+  const dir = await copiedBuild(t);
+  const app = await realFixture(t, {
+    replies: [{ gate: 'cut', text: 'old answer' }, { tools: [postTool('Work', 'new answer')] }, { text: '' }],
+    program: join(dir, 'server.js'), setup: saved, env: onPath(dir),
+  });
+  assert.equal((await app.call('prompt', { text: 'work', mode: 'prompt', attachments: [] })).status, 200);
+  await pollUntil(() => app.provider.requests.length === 1, 5000, 'the first request');
+  assert.equal((await app.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);
+  const next = await app.next();
+  app.provider.release('cut');
+  await waitNotice(next, note('restarted'));
+  await pollUntil(() => app.provider.requests.length === 3, 5000, 'the step after the replayed request');
+  const message = JSON.stringify(app.provider.requests[2].body.messages);
+  assert.match(message, /new answer/);
+  assert.equal(message.match(/koa restarted without waiting\./g)?.length, 1);
+  assert.doesNotMatch(message, /old answer/);
+});
+
 test("/restart runs koa on PATH even while a job runs", async t => {
   const dir = await copiedBuild(t);
   const argsFile = join(dir, "args");
@@ -218,7 +238,7 @@ test("/restart runs koa on PATH even while a job runs", async t => {
   t.after(() => rm(bin, { recursive: true, force: true }));
   await writeFile(join(bin, programName), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\nexec '${process.execPath}' '${join(share, 'server.js')}' "$@"\n`, { mode: 0o700 });
   const app = await realFixture(t, {
-    replies: [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg" } }, postTool("Work", "Started")] }, { text: "started" }],
+    replies: [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg", service: true } }, postTool("Work", "Started")] }, { text: "started" }],
     program: join(dir, "server.js"), setup: saved, args: ['--name', 'restart-name', '--model', 'fake/fake-model'],
     models: [{ provider: 'fake', id: 'fake-model' }, { provider: 'fake', id: 'second' }], env: { PATH: `${bin}:${process.env.PATH}` },
   });
@@ -236,8 +256,16 @@ test("/restart runs koa on PATH even while a job runs", async t => {
   await app.until(ofType('state', record => record.name === 'renamed' && record.model?.id === 'second'));
   assert.equal((await app.call('prompt', { text: '/restart', mode: 'prompt', attachments: [] })).status, 200);
   await pollUntil(() => urls(app) === 2, 10000, "the restart with a running job");
-  const restarted = await (await app.next()).until(ofType('state', record => record.life.type === 'ready' && record.jobs.length === 1));
+  const next = await app.next();
+  const restarted = await next.until(ofType('state', record => record.life.type === 'ready' && record.jobs.length === 1));
   assert.deepEqual([restarted.name, restarted.model?.id], ['renamed', 'second']);
+  const file = restarted.sessionFile;
+  assert.ok(file);
+  await pollUntil(async () => (await savedEntries(file)).some(entry => entry.type === 'custom_message' && entry.customType === 'koa.move'), 5000, 'the restart notice for the service');
+  const reconnect = await fresh(next, t);
+  await reconnect.until(ofType('state', record => record.life.type === 'ready' && record.sessionFile === file));
+  assert.equal(app.provider.requests.length, 2);
+  assert.deepEqual((await savedEntries(file)).flatMap(entry => entry.type === 'custom_message' && entry.customType === 'koa.move' ? [[contentText(entry.content), entry.display]] : []), [['koa restarted without waiting.', false]]);
   assert.equal(new Set(app.urls()).size, 1);
   assert.deepEqual(await opened(), app.urls().slice(0, 1));
   const argv = (await readFile(argsFile, 'utf8')).trim().split('\n');

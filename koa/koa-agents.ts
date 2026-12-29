@@ -10,7 +10,7 @@ import type { SessionStartEvent } from '@earendil-works/pi-coding-agent';
 import { defineTool, hook, section, ToolTask, type Extension } from '@earendil-works/pi-durable';
 import { CLOSE_MS } from './extension/host.ts';
 import type { Command } from './extension/index.ts';
-import type { AttachRun, CloseReason, Dirs, Drain, ForkSession, ImportSession, Installed, InvocationExtension, ListSessions, LoadMcp, LoadPlugins, MovableTree, Notice, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, RootUi, Session, SessionFacts, StartRun, Store, Trust } from './koa-contract.ts';
+import type { AttachRun, CloseReason, Dirs, Drain, ForkSession, ImportSession, Installed, InvocationExtension, ListSessions, LoadMcp, LoadPlugins, MovableTree, MoveKind, Notice, OpenSession, OpenStore, Plugins, Problem, ResolveTrust, RootUi, Session, SessionFacts, StartRun, Store, Trust } from './koa-contract.ts';
 import { koaDirs, koaSettings, programName, type Sdk } from './koa-sdk.ts';
 import { agentExtension, gitCommonDir, quitChildren, writeEdge, type AgentPart } from './koa-agent.ts';
 import { createJobs, endSessionRuns, QUIT_KILL_MS, quitJobs, removeOldRuns, type BackgroundJob, type Jobs, type JobSink } from './koa-jobs.ts';
@@ -130,7 +130,6 @@ export type Tree = MovableTree & {
   readonly invocation: InvocationExtension | undefined;
   readonly root: Agent; readonly topicModels: TopicModels;
   all(): Agent[]; resolveView(id: string): ResolvedView | undefined;
-  problems(): readonly Problem[];
   changed(): void; retry(agent: Agent): Promise<void>; stop(agent: Agent, cause: AgentEnd): Promise<string>;
   start(selection: RootStart, cwd: string | undefined): Promise<{ continued: string[]; notices: Notice[] }>;
   newSession(): Promise<{ cancelled: boolean }>; switchSession(file: string): Promise<{ cancelled: boolean }>;
@@ -149,6 +148,7 @@ export type TreeOptions = {
   browser: boolean; pathEditor: boolean; skills: { ko: string; app: string; extension: string };
   facts: HostFacts;
   reloaded: boolean;                                    // by /reload or /restart, not after a crash
+  moveNotice?: { id: string; kind: MoveKind };
   rootView: AgentView;
   makeView(agent: () => Agent, name: string, cwd: string): AgentView;
   jobOutput(job: BackgroundJob): void;
@@ -475,7 +475,7 @@ export function createTree(options: TreeOptions): Tree {
       agent.started = first && isRecord(first.data) && typeof first.data.at === 'number' ? first.data.at : first?.model?.[0]?.timestamp ?? Date.now();
       agent.session = session;
       await agent.part.attach(session);
-      await view.attach(session);
+      await view.attach(session, plan.waitsForPage);
       // The root shows the notices of its own directory.
       if (agent.parent) for (const { text, level } of [...problems, ...cwd === root.cwd ? [] : loaded.notices.filter(({ level }) => level === 'warning')]) view.hooks.notify(text, level);
       if (agent.moved) view.hooks.notify((agent.parent ? agent.moved.text : movedText(agent.moved)) + (session.queued.some(input => input.type === 'user' && input.sendId !== undefined) ? '\nWaiting prompts stay in the queue. Press Option-Up in their chat to get them back, then send them.' : ''), 'warning');
@@ -784,6 +784,12 @@ export function createTree(options: TreeOptions): Tree {
     }
     const { agents, continued, after } = await reopenChildren(root);
     running();
+    const notice = options.moveNotice;
+    if (first && reason === 'reload' && notice?.id === root.id) {
+      await session.append('koa.move', { kind: notice.kind }, notice.kind === 'restart' ? 'koa restarted without waiting.' : 'koa reloaded.', false);
+      options.moveNotice = undefined;
+    }
+    if (first) root.view.ready();
     await resume(...agents, root);
     follow(after);
     void root.part.started().catch(error => { if (!ended) root.view.hooks.notify(errorText(error), 'error'); });
@@ -911,6 +917,8 @@ export function createTree(options: TreeOptions): Tree {
   return {
     async closeChild(record, child) { if (record && child) await closeRecord(record, child); },
     get invocation() { return invocation; },
+    working: () => all().some(agent => agent.session?.working || agent.host.jobs.runningJobs().length > 0),
+    checkDirectory() { if (!existsSync(root.cwd)) throw Error(missingDirectory(root.cwd, root.file)); },
     root, all, resolveView, problems: () => [...[...loadedProblems].flat(), ...mcp?.value?.problems ?? []], changed: () => records.changed(), retry, stop, dialogs, drain, close,
     topicModels: { get small() { return small; }, namingDeadlineMs: options.namingDeadlineMs ?? 15000, warning(error) { if (topicWarned) return; topicWarned = true; root.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } },
     // Without `given` the session works in its stored directory.

@@ -1,13 +1,27 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
+import { contentText } from './text.ts';
 import { ofType, pollUntil } from './koa-agent-fixture.ts';
-import { closePane, nativeSource, postTool, savedSession, writeSession } from './koa-program-fixture.ts';
+import { closePane, nativeSource, postTool, savedEntries, savedSession, writeSession } from './koa-program-fixture.ts';
 import { newTopicId } from './records.ts';
 import { sharedFixture } from './koa-shared-fixture.ts';
 
 const prompt = (text: string) => ({ text, mode: 'prompt', attachments: [] });
+
+type Attached = Awaited<ReturnType<Awaited<ReturnType<typeof sharedFixture>>['attach']>>;
+async function answer(tree: Attached) {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    assert.ok(Date.now() < deadline, `No restart for ${tree.pane}`);
+    const record = await tree.read();
+    assert.ok(record);
+    if (record.type === 'output') continue;
+    assert.ok(record.type === 'restart');
+    return record;
+  }
+}
 
 test('one host isolates the feeds, pane facts, and restart answers of two roots', { timeout: 35000 }, async t => {
   const topic = newTopicId();
@@ -48,30 +62,81 @@ test('one host isolates the feeds, pane facts, and restart answers of two roots'
   assert.equal((await one.call('sessionsSwitch', { path: nextSession })).status, 200);
   await one.until(ofType('state', record => record.sessionFile === nextSession && record.life.type === 'ready'), switching);
   assert.equal(await hasCommand(one), false);
-  for (const tree of [one, two]) {
-    const restart = await tree.call('prompt', prompt('/restart'));
-    assert.equal(restart.status, 200, restart.text);
-    const { token } = JSON.parse(restart.text);
-    if (token) await tree.call('leave', { token }).catch(() => undefined);
-    const deadline = Date.now() + 5000;
-    for (;;) {
-      assert.ok(Date.now() < deadline, `No restart for ${tree.pane}`);
-      const record = await tree.read();
-      assert.ok(record);
-      if (record.type === 'output') continue;
-      assert.ok(record.type === 'restart');
-      assert.deepEqual(record.args, [`--session=${tree === one ? nextSession : tree.sessionFile}`]);
-      assert.equal(record.env.KOA_EXTENSION_NAME, undefined);
-      assert.equal(record.env.OSC7577_TOKEN, tree === one ? one.resumeToken : undefined);
-      assert.ok(record.env.PATH.startsWith('../..:'));
-      assert.equal(record.env.KOA_RELOAD, 'restart');
-      assert.equal(record.env.KO_PANE_TOKEN, tree.token);
-      break;
-    }
-    if (tree === one) assert.equal((await two.call('history', { topic: 'all' })).status, 200);
+  assert.equal((await one.call('prompt', prompt('/restart'))).status, 200);
+  const answers = await Promise.all([answer(one), answer(two)]);
+  assert.ok(answers[0].env.KO_APP_GENERATION);
+  assert.equal(answers[0].env.KO_APP_GENERATION, answers[1].env.KO_APP_GENERATION);
+  for (const [i, tree] of [one, two].entries()) {
+    const record = answers[i];
+    assert.deepEqual(record.args, [`--session=${tree === one ? nextSession : tree.sessionFile}`]);
+    assert.equal(record.env.KOA_EXTENSION_NAME, undefined);
+    assert.equal(record.env.OSC7577_TOKEN, tree === one ? one.resumeToken : undefined);
+    assert.ok(record.env.PATH.startsWith('../..:'));
+    assert.equal(record.env.KOA_RELOAD, 'restart');
+    assert.equal(record.env.KO_PANE_TOKEN, tree.token);
+    assert.equal(record.env.KOA_MOVE_NOTICE, undefined);
   }
   await assert.rejects(stat(fx.socket), { code: 'ENOENT' });
   assert.deepEqual(await fx.closed, [0, null], fx.stderr());
+});
+
+test('a peer check blocks the process; a reload then moves the busy and idle roots to one new host', { timeout: 35000 }, async t => {
+  const topic = newTopicId();
+  const fx = await sharedFixture(t, [{ when: 'working', gate: 'finish', tools: [postTool(topic, 'done')] }, { text: '' }, { when: 'ask after the move', tools: [postTool(topic, 'done again')] }, { text: '' }], 3);
+  const extension = join(fx.dir, 'two.ts');
+  const source = nativeSource("{ commands: [{ name: 'zzpeer', description: 'two', run: async (_args, ui) => { await ui.select('Pick', ['a', 'b']); } }] }");
+  await writeFile(extension, source);
+  const one = await fx.attach(1), two = await fx.attach(2, { topic, args: ['--extension=../../two.ts'] });
+  await writeFile(extension, "throw Error('peer fault');\n");
+  assert.equal((await one.call('prompt', prompt('/reload'))).status, 200);
+  await one.until(ofType('notices', record => record.notices.some(({ level, text }) => level === 'error' && /pane_2.*--extension: .*peer fault/s.test(text.text))));
+  for (const tree of [one, two]) assert.equal((await tree.call('history', { topic: 'all' })).status, 200);
+  await writeFile(extension, source);
+  assert.equal((await two.call('prompt', prompt('/zzpeer'))).status, 200);
+  const { dialogs: [dialog] } = await two.until(ofType('state', record => record.dialogs.length === 1));
+  assert.equal((await one.call('prompt', prompt('/reload'))).status, 200);
+  await one.until(ofType('notices', record => record.notices.some(({ text }) => /editor of pane_2/.test(text.text))));
+  const picker = await fx.attach(3, { picker: true, start: false });
+  await picker.until(ofType('state', record => record.life.type === 'picking'));
+  assert.match((await picker.call('sessionsNew')).text, /reload or session change is in progress/);
+  picker.close();
+  await picker.closed;
+  assert.match((await two.call('sessionsNew')).text, /reload or session change is in progress/);
+  assert.equal((await two.call('prompt', prompt('/reload'))).status, 200);
+  await one.until(ofType('notices', record => record.notices.some(({ text }) => text.text === 'reload cancelled')));
+  assert.equal((await two.call('dialog', { id: dialog.id, type: 'cancelled' })).status, 200);
+  await writeFile(extension, `import { extension } from 'koa:extension';
+    export default extension(async koa => { await koa.ui.confirm('Continue?', 'Ready?'); return {}; });`);
+  const nextHost = await fx.candidate();
+  assert.equal((await two.call('prompt', prompt('working'))).status, 200);
+  await pollUntil(() => fx.provider.requests.length === 1, 5000, 'the second agent to work');
+  assert.equal((await one.call('prompt', prompt('/reload'))).status, 200);
+  fx.provider.release('finish');
+  const [idle, busy] = await Promise.all([answer(one), answer(two)]);
+  assert.ok(idle.env.KO_APP_GENERATION);
+  assert.equal(idle.env.KO_APP_GENERATION, busy.env.KO_APP_GENERATION);
+  assert.deepEqual([idle.env.KOA_RELOAD, busy.env.KOA_RELOAD], ['reload', 'reload']);
+  assert.equal(idle.env.KOA_MOVE_NOTICE, undefined);
+  assert.equal(busy.env.KOA_MOVE_NOTICE, basename(two.sessionFile, '.sqlite'));
+  assert.equal(busy.env.KOA_EXTENSION_NAME, extension);
+  assert.deepEqual(busy.args, [`--session=${two.sessionFile}`, `--extension=${await realpath(extension)}`]);
+  assert.ok(!idle.env.KOA_EXTENSION_NAME);
+  assert.notEqual(idle.env.KOA_UPLOADS, busy.env.KOA_UPLOADS);
+  await nextHost();
+  const next = await Promise.all([one, two].map((tree, i) => {
+    const { env, args } = [idle, busy][i];
+    return fx.attach(i + 1, { again: tree, env, args: args.slice(1), ...(i && { topic, start: false }) });
+  }));
+  const { dialogs: [startup] } = await next[1].until(ofType('state', record => record.dialogs[0]?.method === 'confirm'));
+  assert.equal((await next[1].call('dialog', { id: startup.id, type: 'confirmed', confirmed: true })).status, 200);
+  await next[1].until(ofType('state', record => record.life.type === 'ready'));
+  assert.equal((await next[1].call('prompt', prompt('ask after the move'))).status, 200);
+  await pollUntil(() => fx.provider.requests.length === 4, 5000, 'the new turn to finish its post');
+  const notices = async (tree: Attached) => (await savedEntries(tree.sessionFile)).flatMap(entry => entry.type === 'custom_message' && entry.customType === 'koa.move' ? [[contentText(entry.content), entry.display]] : []);
+  assert.deepEqual(await notices(one), []);
+  assert.deepEqual(await notices(two), [['koa reloaded.', false]]);
+  assert.equal(JSON.stringify(fx.provider.requests.at(-1)?.body.messages).match(/koa reloaded\./g)?.length, 1);
+  assert.deepEqual(fx.provider.violations, []);
 });
 
 test('each root can select a model of an extension that registers once for the host', { timeout: 15000 }, async t => {

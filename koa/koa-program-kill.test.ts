@@ -140,7 +140,9 @@ test('two reloads one after the other while a job runs: one start, one end and o
   await settled(file, 'the notice', ({ notices, answers }) => notices.length > 0 && answers.includes('noted'));
   assert.ok(next);
   await quiet(next);
-  const { notices } = read(await savedEntries(file));
+  const entries = await savedEntries(file), { notices } = read(entries);
+  assert.deepEqual(entries.flatMap(entry => entry.type === 'custom_message' && entry.customType === 'koa.move' ? [[contentText(entry.content), entry.display]] : []),
+    [['koa reloaded.', false], ['koa reloaded.', false]]);
   assert.equal(notices.length, 1);
   assert.match(notices[0] ?? '', / exit 0\n[^]*data of job\n/);
   await runs.once('job');

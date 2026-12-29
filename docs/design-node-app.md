@@ -257,9 +257,8 @@ page-only rebuild made it newer than the bundle's own. The watch's
 placeholder after a failed first build is its own case, with no
 manifest.
 
-**Refresh.** `refresh()` (server side, in `ko:app`) takes a
-newer install without a restart, for an app with a reload command
-such as koa's `/reload`. It answers from the installed manifest:
+**Refresh.** `refresh()` (server side, in `ko:app`) can take a newer
+page without a restart. It answers from the installed manifest:
 `server` when the server hash differs, and then nothing changes,
 because a page runs only beside the server bundle it was built
 with; `current` when the build is the served one; `page` after it
@@ -274,19 +273,19 @@ page swap goes through the same swap, so `refresh()` after it
 answers `current`. The page is the host's, so a swap reloads the
 page of every tree.
 
-**The shared host.** A build with `--ko-shared` ("The build") is one
-process for the panes of one ko session (the plan's decisions are
-in the design of koa, docs/design-koa.md, "One document, one
-process"). Its launcher has three paths. With `--ko-browser`, with
+**The shared host.** A build with `--ko-shared` ("The build") can
+share a process among panes with the same key in one ko session.
+Its launcher has three paths. With `--ko-browser`, with
 the app's own-process flag ("The build"), outside a pane, or when
 no `ko` is on `PATH`, it runs Node as a plain app. With
 `--ko-host=SOCKET` it runs the host, with
 `--max-old-space-size` at half of the physical memory, because one
 heap holds every tree. Otherwise it replaces itself with `ko webview
 attach` (docs/protocol.md, section 16), which starts no Node. The key
-that it gives is the server hash and the value of each variable that
-`--ko-shared` names, so a new server bundle gets a new host, and a
-page-only build keeps the host. Those variables also reach the
+contains the server hash, the value of each variable that `--ko-shared`
+names and the generation, if any ("Generations"). With the other
+parts equal, a new server bundle gets a new host, and a page-only
+build keeps the host. Those variables also reach the
 host's own environment; the rest of it is the login environment.
 The host listens on the socket (`0600`), grows an `attached` tree
 for each stub's `attach` record, and ends when its last tree ends,
@@ -295,9 +294,9 @@ before the teardowns, so a later stub starts a new host. A usage
 error and `--help` reach the stub as `exit` and `output` records.
 `restart()` replaces the host: it closes the listener, asks each
 tree's `restart` answer, and sends each stub its own `restart`
-record with the tree's whole environment, so all stubs meet in one
-new host. A restart answer that throws, and any uncaught exception,
-is a host fault: the stack goes to the log, the process exits 1, and
+record with the tree's whole environment. Stubs with the same new
+key meet in one host. If a restart answer throws or the host has an
+uncaught exception, the stack goes to the log, the process exits 1, and
 each stub ends with the log's tail. The SDK's `Remote` target lets
 the stub, not the SDK, run the serve bridge (docs/design-koa.md,
 "The webview SDK").
@@ -329,9 +328,13 @@ memory with `sysctl` or from `/proc/meminfo`. The `package.json`
 beside `server.js` only gives the module type, so that Node does not
 parse the bundle to find it.
 
-**Generations.** An app can move one tree to a new host while the
-other trees of its host stay: the reload of koa
-(docs/design-koa.md). A *generation* is an id that the app chooses.
+**Generations.** Unlike `restart()`, `Init.generation` acts on one
+tree. The app can leave the other trees on the old host or coordinate
+several moves with the same id. The runtime does not select a group
+or commit its moves together. For koa's process-wide policy, see
+design-koa.md, "Reload, restart and failure".
+
+A *generation* is an id that the app chooses.
 The launcher takes it from `KO_APP_GENERATION`, else from the file
 `NAME/generation` in `$XDG_STATE_HOME` or `~/.local/state`, and adds
 it to the key, so another generation is another host, with the same
@@ -342,22 +345,25 @@ and puts it back into each restart answer.
 `Init.generation` has the current `id` and two steps:
 
 1. `check(id)` runs the app's launcher with `--ko-check` and the
-   tree's restart answer. The stub starts the new host, as for a pane,
-   because only `ko webview attach` knows the name of its socket. The
+   tree's restart answer. For an attached tree the check stub starts
+   or joins a host, as for a pane, because only `ko webview attach`
+   knows the name of its socket. The
    host makes a *check tree*: it serves nothing, runs the optional
    `check` of each `onInit` with the parsed arguments, and prints the
-   problems as one JSON line. With no problem it stays, so that the
-   host does not end before a normal tree attaches; it goes at the
-   first one, or after 5 minutes. A check has 60 s. The stub's stdin
+   problems as one JSON line. A successful check tree stays if no
+   normal tree is live. It keeps the host alive until the first normal
+   tree attaches or 5 minutes pass. The host gives the check 60 s and
+   the caller waits up to 70 s for an answer. The stub's stdin
    is a FIFO that is open in both directions, because the stub of a
    page pane ends at the end of its stdin and must outlive the old
    host.
-2. `prepare(id)` takes the restart answer and finds the command, and
-   throws while the app still works. The function that it returns
-   writes the generation file and ends the tree with the `restart`
-   record to its stub only. So the pane joins the new host, and each
-   new pane finds it through the file. A file that cannot be written
-   is reported, and the pane still moves.
+2. `prepare(id)` asks for the restart answer again and finds the
+   command. A failure throws before the tree stops. For an attached
+   tree the returned function writes the generation file, then ends
+   the tree with the `restart`
+   record to its stub only. The file sets the default generation for
+   later launches that read it. It does not change any running tree.
+   A file that cannot be written is reported, and the pane still moves.
 
 The file is written at the move and not at the check, so a reload that
 is cancelled sends no new pane to the new host. An `own` tree writes no
@@ -366,9 +372,9 @@ is `execve`. In a browser it gives its port to the new process in
 `KO_APP_PORT`, and that process opens no new tab. No process listens
 between the two, so a tab must connect again, and a page that the user
 loads in that time fails. If the port is taken, the new process uses
-another one and opens a tab. A watched run has no check. An id that the running host
-has joins that host again, with its loaded modules, so a reload needs
-a new id.
+another one and opens a tab. A watched run has no check. Reuse of the
+same host key selects the same live host, with its loaded modules. An
+app that needs fresh modules can choose a new generation.
 
 A shared app keeps its state for a pane in its init's value, because
 a module-level variable is state of the host, shared by every pane.
@@ -544,8 +550,8 @@ in memory.
 
 A slot's tree is a source install: `refresh()` reads `current`
 once and takes another tree's page when its server hash equals the
-running one, so `/reload` takes a page that another start of the
-same page published. `onInit` is the one registration of the
+running one. This lets an app serve a page that another start
+published. `onInit` is the one registration of the
 lifecycle: its callback returns the app's `stop` and `restart`, and only one `onInit` may
 return a `restart`. That `restart` returns the arguments and the
 environment of the new process, and serves both the app's own

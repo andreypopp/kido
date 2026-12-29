@@ -33,8 +33,10 @@ Start at these owners rather than duplicating their contracts:
   document in the session.
 - `koa/koa-agents.ts`, `koa/koa-view.ts`, `koa/koa-inbox.ts`: the tree of
   agents, the view of a session and the pane's messages.
-- `koa/koa-generation.ts`, `koa/koa-reload.ts`: the move to a new host
-  and the id of that host.
+- `koa/koa-generation.ts`: one `/reload` or `/restart` for all agent
+  trees in the process. `koa/koa-main.ts` registers each root and gives
+  the runtime its check and restart answers. `koa/koa-agents.ts` drains
+  and closes a tree and writes the notice for its root's model.
 - `koa/koa-agent.ts`: the tools for agents and topics, and the registry.
 - `koa/koa-jobs.ts`, `koa/koa-job-run.ts`, `koa/koa-supervise.ts`: the
   tools for commands, koa's side of a supervised command, and the
@@ -129,7 +131,12 @@ hash to the manifest, so an install sees a change of them. The build passes
 installed launcher normally attaches a pane to its session's host
 (design-koa.md, "Ownership"). Only the build also passes
 `--ko-own-flag=isolated`, so `koa --isolated` runs without a stub.
-`make -C koa koapp-check` checks the rules for a shared process.
+Use it to try an extension in one pane, for example
+`koa --isolated -e ./tool.ts`. This keeps `/reload` and `/restart`
+local to that pane. It does not give the pane separate settings or
+session files. Without the flag, `-e` alone does not prevent a move
+of the other trees in the process. `make -C koa koapp-check` checks
+the rules for a shared process.
 A host's log is `HEX.log` in the `ko-app` directory (protocol.md, section
 16). The release ships this tree prebuilt, so an installed host runs no npm.
 The bundle is unminified for WebKit inspection and is not committed.
@@ -192,9 +199,9 @@ koa/koa --ko-watch
 
 A page edit swaps the document in every open page of that koa,
 without a process restart. A program edit restarts koa in place at
-once and ends its running work, so watch is for page work. Without
-watch, `/reload` runs `koapp run` again, which builds a change of the
-page or of the program, and the work continues in the new process.
+once, without the checks and waits of `/reload`. Use watch for page
+work. Without watch, `/reload` runs `koapp run` again, which builds a
+change of the page or of the program. Work continues in the new process.
 
 For an installed preview, install into a preview prefix and put its
 bin directory before Homebrew in the login shell's PATH. New Agent
@@ -317,9 +324,18 @@ Write the narrowest test that observes the rule:
   `koa/koa-tree-fixture.ts`.
 - Agent tools and the registry: `koa/koa-agent-fixture.ts`, a real tree
   with a scripted model and the fake ko.
+- The move of a group: `koa/koa-generation.test.ts` uses fake trees
+  and a controlled clock for cancellation, checks, late dialogs, the
+  shared drain and close limits, and failures before and after close.
+  `koa/koa-shared.test.ts` uses `koa/koa-shared-fixture.ts` for two
+  hosts, the checks and restart records of individual panes, and the
+  first ready state after a move.
 - Session, startup, reload and feed behaviour:
   `koa/koa-program-fixture.ts`, a real koa process with a scripted
-  model.
+  model. `koa/koa-program-extension.test.ts` runs the installed
+  launcher with `--isolated`. For the hidden `koa.move` message, check
+  the root's saved entries and the model requests, not the page's
+  `reloaded` or `restarted` answer.
 - An exit at a bad moment: the tests start a process that ends itself
   at a named point (`koa/testdata/session-exit.ts`,
   `koa/testdata/tree-exit.ts`), and `koa/koa-program-kill.test.ts` kills
