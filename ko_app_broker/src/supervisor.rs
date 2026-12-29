@@ -20,7 +20,10 @@ use ko_wire::protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::admission::{self, Grant, Programs, RECORD_LIMIT, Target, append_record};
+use crate::admission::{self, Grant, Programs, Target};
+use crate::ipc::{RECORD_LIMIT, append_record, record, until};
+use crate::lease::Lease;
+use crate::storage::worker::{self, Link, Stopped};
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -70,27 +73,12 @@ impl std::fmt::Display for HostEof {
 
 impl std::error::Error for HostEof {}
 
-fn record(reply: Reply<'_>) -> io::Result<Queue> {
-    let mut bytes = protocol::json(&reply).into_bytes();
-    if bytes.is_empty() || bytes.len() >= RECORD_LIMIT {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    bytes.push(b'\n');
-    Ok(Queue::new(bytes))
-}
-
 fn append(bytes: &mut Vec<u8>, chunk: &[u8]) -> io::Result<()> {
     if bytes.len().saturating_add(chunk.len()) > RECORD_LIMIT {
         return Err(io::ErrorKind::InvalidData.into());
     }
     bytes.extend_from_slice(chunk);
     Ok(())
-}
-
-fn until(timeout: Duration) -> io::Result<Instant> {
-    Instant::now()
-        .checked_add(timeout)
-        .ok_or(io::ErrorKind::InvalidInput.into())
 }
 
 #[derive(Debug)]
@@ -137,6 +125,7 @@ struct Supervisor<'a> {
     timeout: Duration,
     cleanup: Duration,
     events: Events,
+    storage: Option<(Link, Token)>,
 }
 
 impl Supervisor<'_> {
@@ -157,34 +146,83 @@ impl Supervisor<'_> {
         result
     }
 
-    fn send(&mut self, peer: &Peer, mut output: Queue) -> io::Result<()> {
-        let deadline = until(self.timeout)?;
+    fn refresh(&mut self) -> io::Result<Option<&Lease>> {
+        let lease = self.grant.refresh()?;
+        if let Some((storage, _)) = &self.storage {
+            storage.quiet()?;
+        }
+        Ok(lease)
+    }
+
+    fn verified(&mut self) -> io::Result<bool> {
+        if self.refresh()?.is_none() {
+            return Ok(false);
+        }
+        self.grant.verify()?;
+        Ok(self.refresh()?.is_some())
+    }
+
+    fn open_storage(&mut self, mut link: Link, deadline: Instant) -> io::Result<()> {
+        let watch = self.grant.poll().watch(link.as_fd(), Interest::Read);
+        let result = (|| {
+            loop {
+                let live = if link.writing_open() {
+                    self.verified()?
+                } else {
+                    self.grant.refresh()?.is_some()
+                };
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                let ready = link.advance(live)?;
+                self.grant
+                    .poll()
+                    .interest(watch, Interest::of(true, live && link.writing_open()));
+                if ready {
+                    return Ok(());
+                }
+                self.wait(Some(deadline))?;
+            }
+        })();
+        self.storage = Some((link, watch));
+        result
+    }
+
+    fn stop_storage(&mut self) -> io::Result<()> {
+        let Some((link, watch)) = self.storage.take() else {
+            return Ok(());
+        };
+        self.grant.poll().unwatch(watch);
+        match link.stop(self.grant.signals(), self.cleanup) {
+            Stopped::Reaped(result) => result.map(drop),
+            Stopped::Reap {
+                child,
+                grace,
+                result,
+            } => {
+                let stopped = self.teardown(child, None, grace);
+                result.and(stopped.map(drop))
+            }
+        }
+    }
+
+    fn send(&mut self, peer: &Peer, mut output: Queue, deadline: Instant) -> io::Result<()> {
         loop {
-            let ready = self.grant.refresh()?.is_some();
+            let ready = self.verified()?;
             peer.quiet()?;
             if Instant::now() >= deadline {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             if ready {
-                self.grant.verify()?;
-                let ready = self.grant.refresh()?.is_some();
-                peer.quiet()?;
-                if Instant::now() >= deadline {
-                    return Err(io::ErrorKind::TimedOut.into());
+                output.flush_with(|bytes| sock::send(peer.stream.as_fd(), bytes))?;
+                if output.is_empty() {
+                    self.grant.poll().interest(peer.watch, Interest::Read);
+                    return Ok(());
                 }
-                if ready {
-                    output.flush_with(|bytes| sock::send(peer.stream.as_fd(), bytes))?;
-                    if output.is_empty() {
-                        self.grant.poll().interest(peer.watch, Interest::Read);
-                        return Ok(());
-                    }
-                }
-                self.grant
-                    .poll()
-                    .interest(peer.watch, Interest::of(true, ready));
-            } else {
-                self.grant.poll().interest(peer.watch, Interest::Read);
             }
+            self.grant
+                .poll()
+                .interest(peer.watch, Interest::of(true, ready));
             self.wait(Some(deadline))?;
         }
     }
@@ -193,7 +231,7 @@ impl Supervisor<'_> {
         let mut bytes = Vec::new();
         let mut deadline = None;
         loop {
-            self.grant.refresh()?;
+            self.refresh()?;
             let mut chunk = [0; 8192];
             match peer.read(&mut chunk) {
                 Ok(0) if bytes.is_empty() => return Ok(None),
@@ -317,6 +355,7 @@ impl Supervisor<'_> {
         open: CheckedOpen,
         deadline: Instant,
     ) -> io::Result<Option<Placement>> {
+        self.refresh()?;
         let CheckedOpen { body, session } = open;
         let (input, reader) = UnixStream::pair()?;
         let (output, writer) = UnixStream::pair()?;
@@ -345,7 +384,7 @@ impl Supervisor<'_> {
             let mut eof = false;
             let mut dispatched = false;
             loop {
-                let ready = self.grant.refresh()?.is_some();
+                let ready = self.refresh()?.is_some();
                 peer.quiet()?;
                 if Instant::now() >= deadline {
                     return Ok(None);
@@ -364,8 +403,7 @@ impl Supervisor<'_> {
                 if request.is_empty() && !dispatched {
                     self.grant.poll().interest(write, Interest::Idle);
                     if ready {
-                        self.grant.verify()?;
-                        let ready = self.grant.refresh()?.is_some();
+                        let ready = self.verified()?;
                         peer.quiet()?;
                         if Instant::now() >= deadline {
                             return Ok(None);
@@ -439,6 +477,7 @@ impl Supervisor<'_> {
         let mut failure = None;
         let mut pending = Vec::new();
         let mut exited = false;
+        let mut storage = self.storage.is_some();
         for (kill, timeout) in [(false, grace), (true, self.cleanup)] {
             if kill && let Err(error) = child.signal(Signal::Kill) {
                 failure.get_or_insert(error);
@@ -449,8 +488,7 @@ impl Supervisor<'_> {
             let deadline = until(timeout)?;
             loop {
                 if let Some(peer) = active {
-                    if let Err(error) = self.grant.refresh().map(|_| ()).and_then(|()| peer.quiet())
-                    {
+                    if let Err(error) = self.refresh().map(|_| ()).and_then(|()| peer.quiet()) {
                         let _ = peer.stream.shutdown(Shutdown::Both);
                         active = None;
                         failure.get_or_insert(error);
@@ -460,6 +498,13 @@ impl Supervisor<'_> {
                         failure.get_or_insert(error);
                     }
                     pending.clear();
+                    if storage
+                        && let Some((link, _)) = &self.storage
+                        && let Err(error) = link.quiet()
+                    {
+                        storage = false;
+                        failure.get_or_insert(error);
+                    }
                 }
                 match child.peek_exit() {
                     Ok(Some(_)) => {
@@ -478,8 +523,14 @@ impl Supervisor<'_> {
                 let wait = if active.is_some() {
                     self.wait(Some(deadline))
                 } else {
-                    fd::wait(self.grant.signals().fd(), fd::Want::Read, None, Some(left))
-                        .map(|_| ())
+                    let watch = self.storage.as_ref().filter(|_| storage);
+                    fd::wait(
+                        self.grant.signals().fd(),
+                        fd::Want::Read,
+                        watch.map(|(link, _)| link.as_fd()),
+                        Some(left),
+                    )
+                    .map(|_| ())
                 };
                 if let Err(error) = wait {
                     failure.get_or_insert(error);
@@ -499,13 +550,21 @@ impl Supervisor<'_> {
         failure.map_or(exit, Err)
     }
 
-    fn supervise(&mut self, stream: UnixStream, child: Program) -> io::Result<()> {
+    fn supervise(
+        &mut self,
+        stream: UnixStream,
+        child: Program,
+        deadline: Instant,
+    ) -> io::Result<()> {
         let watch = self.grant.poll().watch(stream.as_fd(), Interest::Read);
-        let result = self.serve(&Peer {
-            stream,
-            watch,
-            child: &child,
-        });
+        let result = self.serve(
+            &Peer {
+                stream,
+                watch,
+                child: &child,
+            },
+            deadline,
+        );
         self.grant.poll().unwatch(watch);
         let status = self.teardown(child, None, self.cleanup);
         if let Err(error) = result
@@ -520,16 +579,15 @@ impl Supervisor<'_> {
         Ok(())
     }
 
-    fn serve(&mut self, peer: &Peer) -> io::Result<()> {
-        let deadline = until(self.timeout)?;
+    fn serve(&mut self, peer: &Peer, deadline: Instant) -> io::Result<()> {
         let (owner, session) = loop {
-            if let Some(lease) = self.grant.refresh()? {
+            if let Some(lease) = self.refresh()? {
                 break (lease.owner(), lease.session());
             }
             peer.quiet()?;
             self.wait(Some(deadline))?;
         };
-        let init = record(Reply::Init {
+        let init = record(&Reply::Init {
             project: Project::Approved {
                 target: self.grant.project(),
                 external: self.grant.external(),
@@ -537,7 +595,7 @@ impl Supervisor<'_> {
             owner,
             session,
         })?;
-        self.send(peer, init)?;
+        self.send(peer, init, deadline)?;
         while let Some((Request::Open { body }, deadline)) = self.receive(peer)? {
             let placement = match self.validate(body, owner, session) {
                 Ok(open) => self.post(peer, open, deadline)?,
@@ -547,7 +605,7 @@ impl Supervisor<'_> {
                 Some(placement) => Reply::Opened { placement },
                 None => Reply::Error {},
             };
-            self.send(peer, record(reply)?)?;
+            self.send(peer, record(&reply)?, until(self.timeout)?)?;
         }
         Ok(())
     }
@@ -603,11 +661,24 @@ pub fn run(
         timeout,
         cleanup: grace,
         events: Events::default(),
+        storage: None,
     };
     host_env.extend_from_slice(supervisor.grant.env());
     let result = (|| {
+        let deadline = until(timeout)?;
+        let storage = worker::start(&supervisor.grant)?;
+        supervisor.open_storage(storage, deadline)?;
         let (stream, private) = UnixStream::pair()?;
         stream.set_nonblocking(true)?;
+        loop {
+            if supervisor.verified()? {
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                break;
+            }
+            supervisor.wait(Some(deadline))?;
+        }
         let child = spawn::grouped(
             &supervisor.node,
             &[script],
@@ -620,10 +691,11 @@ pub fn run(
             None,
         )?;
         drop(private);
-        supervisor.supervise(stream, child)
+        supervisor.supervise(stream, child, deadline)
     })();
-    supervisor.grant.stop()?;
-    result
+    let storage = supervisor.stop_storage();
+    let grant = supervisor.grant.stop();
+    result.and(storage).and(grant)
 }
 
 #[cfg(test)]
@@ -635,6 +707,337 @@ mod tests {
     use crate::admission::tests::{SIGNAL_TEST, grant_fixture};
     use ko_sys::pid::Waited;
     use ko_wire::ids::Instance;
+
+    #[test]
+    fn storage_reply_order_deadlines_and_idle_loss() {
+        use std::io::Write;
+
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let root = Path::new("/tmp")
+            .canonicalize()
+            .unwrap()
+            .join(Instance::mint().unwrap().to_string());
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let ready = r#"{"type":"ready","database":"55555555-5555-4555-8555-555555555555"}"#;
+        let closed = r#"{"type":"closed"}"#;
+        for (start, end, stale, open_error, close_error) in [
+            (
+                format!("printf '%s\\n' '{ready}'"),
+                format!("printf '%s\\n' '{closed}'"),
+                false,
+                None,
+                None,
+            ),
+            (
+                format!("printf '%s\\n' '{ready}'"),
+                "IFS= read -r ignored <&3".into(),
+                false,
+                None,
+                Some(io::ErrorKind::TimedOut),
+            ),
+            (
+                format!("printf '%s\\n' '{ready}'"),
+                format!("printf '%s\\n' '{closed}' '{closed}'"),
+                false,
+                None,
+                Some(io::ErrorKind::InvalidData),
+            ),
+            (
+                format!("printf '%s\\n' '{ready}'"),
+                "exit 0".into(),
+                false,
+                None,
+                Some(io::ErrorKind::Other),
+            ),
+            (
+                format!("printf '%s\\n' '{ready}'"),
+                format!("printf '%s\\n' '{closed}'; exit 1"),
+                false,
+                None,
+                Some(io::ErrorKind::Other),
+            ),
+            (
+                "printf '{' >&3".into(),
+                ":".into(),
+                false,
+                Some(io::ErrorKind::TimedOut),
+                None,
+            ),
+            (
+                ":".into(),
+                ":".into(),
+                false,
+                Some(io::ErrorKind::TimedOut),
+                None,
+            ),
+            (
+                "printf '%s\\n' '{\"type\":\"ready\",\"database\":\"bad\"}'".into(),
+                ":".into(),
+                false,
+                Some(io::ErrorKind::InvalidData),
+                None,
+            ),
+            (
+                format!("printf '%s\\n' '{closed}'"),
+                ":".into(),
+                false,
+                Some(io::ErrorKind::Other),
+                None,
+            ),
+            (
+                format!("printf '%s\\n' '{ready}'"),
+                ":".into(),
+                true,
+                Some(io::ErrorKind::TimedOut),
+                None,
+            ),
+        ] {
+            let (grant, _keep, mut observer) = grant_fixture(&root);
+            let timeout = Duration::from_millis(250);
+            let mut supervisor = Supervisor {
+                grant,
+                ko: Path::new("/bin/sh"),
+                node: "/bin/sh".into(),
+                host_dir: &root,
+                timeout,
+                cleanup: timeout,
+                events: Events::default(),
+                storage: None,
+            };
+            if stale {
+                observer.write_all(b"{").unwrap();
+            }
+            let (stream, private) = UnixStream::pair().unwrap();
+            stream.set_nonblocking(true).unwrap();
+            let passed = root.join("received-open");
+            let script = format!(
+                "IFS= read -r open <&3 || exit 0; : > '{}'; {{ {start}; }} >&3; IFS= read -r close <&3 || exit 0; {{ {end}; }} >&3",
+                passed.display()
+            );
+            let child = spawn::grouped(
+                Path::new("/bin/sh"),
+                &["-c", &script],
+                &[(private.as_fd(), 3)],
+                Env::Only(&[]),
+                None,
+            )
+            .unwrap();
+            let pid = child.pid();
+            drop(private);
+            let link = Link::opening(stream, child, Queue::new(b"open\n".to_vec()));
+            let opened = supervisor.open_storage(link, until(timeout).unwrap());
+            assert_eq!(
+                opened.err().map(|error| error.kind()),
+                open_error,
+                "{start}"
+            );
+            let stopped = supervisor.stop_storage();
+            let actual = stopped.err().map(|error| error.kind());
+            if end.contains("; exit 1") {
+                assert!(actual.is_some(), "nonzero exit after Closed");
+            } else {
+                assert_eq!(actual, close_error, "{end}");
+            }
+            supervisor.grant.stop().unwrap();
+            assert_eq!(pid.try_wait().unwrap(), Waited::NoChild);
+            assert_eq!(passed.exists(), !stale);
+            if !stale {
+                fs::remove_file(passed).unwrap();
+            }
+        }
+        for exit in [
+            "exec 3>&-; IFS= read -r block <&4",
+            "exit 0",
+            "printf 'unexpected' >&3; IFS= read -r block <&4",
+        ] {
+            let (grant, _keep, _observer) = grant_fixture(&root);
+            let timeout = Duration::from_secs(2);
+            let mut supervisor = Supervisor {
+                grant,
+                ko: Path::new("/bin/sh"),
+                node: "/bin/sh".into(),
+                host_dir: &root,
+                timeout,
+                cleanup: timeout,
+                events: Events::default(),
+                storage: None,
+            };
+            let (release, trigger) = io::pipe().unwrap();
+            let (storage, private) = UnixStream::pair().unwrap();
+            storage.set_nonblocking(true).unwrap();
+            let script = format!(
+                "IFS= read -r open <&3 || exit 1; printf '%s\\n' '{ready}' >&3; IFS= read -r trigger <&4 || exit 1; {exit}"
+            );
+            let child = spawn::grouped(
+                Path::new("/bin/sh"),
+                &["-c", &script],
+                &[(private.as_fd(), 3), (release.as_fd(), 4)],
+                Env::Only(&[]),
+                None,
+            )
+            .unwrap();
+            drop((private, release));
+            supervisor
+                .open_storage(
+                    Link::opening(storage, child, Queue::new(b"open\n".to_vec())),
+                    until(timeout).unwrap(),
+                )
+                .unwrap();
+            let (host, private) = UnixStream::pair().unwrap();
+            host.set_nonblocking(true).unwrap();
+            let child = spawn::grouped(Path::new("/bin/sh"), &["-c", r#"IFS= read -r init <&3 || exit 1; printf 'now\n' >&4; exec /usr/bin/perl -e 'open my $fd, "<&=3" or exit 1; vec(my $read = "", fileno($fd), 1) = 1; exit 1 unless select($read, undef, undef, 2); exit(sysread($fd, my $b, 1) != 0)'"#], &[(private.as_fd(), 3), (trigger.as_fd(), 4)], Env::Only(&[]), None).unwrap();
+            drop((private, trigger));
+            let watch = supervisor.grant.poll().watch(host.as_fd(), Interest::Read);
+            let peer = Peer {
+                stream: host,
+                child: &child,
+                watch,
+            };
+            let deadline = until(timeout).unwrap();
+            supervisor
+                .send(&peer, Queue::new(b"init\n".to_vec()), deadline)
+                .unwrap();
+            let error = supervisor.receive(&peer).unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                io::ErrorKind::Other | io::ErrorKind::InvalidData
+            ));
+            drop(peer);
+            supervisor.grant.poll().unwatch(watch);
+            let _ = supervisor.teardown(child, None, timeout);
+            assert!(supervisor.stop_storage().is_err());
+            supervisor.grant.stop().unwrap();
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn storage_loss_stops_an_active_post_and_a_host_that_is_exiting() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let root = Path::new("/tmp")
+            .canonicalize()
+            .unwrap()
+            .join(Instance::mint().unwrap().to_string());
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let trigger = root.join("trigger");
+        let released = root.join("storage-eof");
+        let host_done = root.join("host-done");
+        let ko = root.join("ko");
+        fs::write(&ko, format!("#!/bin/sh\n/bin/cat >/dev/null || exit 1\nprintf '%s' \"$$\" > '{}'\nexec /usr/bin/perl -e 'select undef, undef, undef, 4'\n", trigger.display())).unwrap();
+        fs::set_permissions(&ko, fs::Permissions::from_mode(0o700)).unwrap();
+        let wait_for = |path: &Path| {
+            format!(
+                r#"/usr/bin/perl -MTime::HiRes=time -e '$d=time+3; until (-s $ARGV[0]) {{ exit 1 if time >= $d; select undef, undef, undef, 0.01 }}' '{}' || exit 2"#,
+                path.display()
+            )
+        };
+        for during_post in [true, false] {
+            let (grant, _keep, _observer) = grant_fixture(&root);
+            let timeout = Duration::from_secs(2);
+            let mut supervisor = Supervisor {
+                grant,
+                ko: &ko,
+                node: "/bin/sh".into(),
+                host_dir: &root,
+                timeout,
+                cleanup: timeout,
+                events: Events::default(),
+                storage: None,
+            };
+            let (storage, private) = UnixStream::pair().unwrap();
+            storage.set_nonblocking(true).unwrap();
+            let storage_script = format!(
+                r#"IFS= read -r open <&3 || exit 1
+printf '%s\n' '{{"type":"ready","database":"55555555-5555-4555-8555-555555555555"}}' >&3
+{}
+exec 3>&-
+printf 'closed' > '{}'
+"#,
+                wait_for(&trigger),
+                released.display()
+            );
+            let child = spawn::grouped(
+                Path::new("/bin/sh"),
+                &["-c", &storage_script],
+                &[(private.as_fd(), 3)],
+                Env::Only(&[]),
+                None,
+            )
+            .unwrap();
+            let storage_pid = child.pid();
+            drop(private);
+            supervisor
+                .open_storage(
+                    Link::opening(storage, child, Queue::new(b"open\n".to_vec())),
+                    until(timeout).unwrap(),
+                )
+                .unwrap();
+
+            let (host, private) = UnixStream::pair().unwrap();
+            host.set_nonblocking(true).unwrap();
+            let wait = if during_post {
+                r#"/usr/bin/perl -e 'open my $fd, "<&=3" or exit 1; vec(my $read = "", fileno($fd), 1) = 1; exit 1 unless select($read, undef, undef, 3); exit(sysread($fd, my $b, 1) != 0)' || exit 3"#.into()
+            } else {
+                format!("exec 3>&-\n{}", wait_for(&released))
+            };
+            let script = format!("{wait}\nprintf 'done' > '{}'", host_done.display());
+            let child = spawn::grouped(
+                Path::new("/bin/sh"),
+                &["-c", &script],
+                &[(private.as_fd(), 3)],
+                Env::Only(&[]),
+                None,
+            )
+            .unwrap();
+            let host_pid = child.pid();
+            drop(private);
+            let watch = supervisor.grant.poll().watch(host.as_fd(), Interest::Read);
+            let peer = Peer {
+                stream: host,
+                child: &child,
+                watch,
+            };
+            if during_post {
+                let session = SessionId::new(1);
+                let open = CheckedOpen {
+                    body: protocol::decode(br#"{"session":"session_1"}"#).unwrap(),
+                    session,
+                };
+                let error = supervisor
+                    .post(&peer, open, until(timeout).unwrap())
+                    .unwrap_err();
+                assert_eq!(error.to_string(), "dashboard storage process ended");
+                let request = fs::read_to_string(&trigger).unwrap().parse().unwrap();
+                assert_eq!(
+                    ko_sys::pid::Pid::new(request).unwrap().try_wait().unwrap(),
+                    Waited::NoChild
+                );
+            } else {
+                let deadline = until(timeout).unwrap();
+                assert_eq!(
+                    fd::wait(peer.stream.as_fd(), fd::Want::Read, None, Some(timeout)).unwrap(),
+                    fd::Waited::Ready
+                );
+                assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+                assert!(child.peek_exit().unwrap().is_none());
+                fs::write(&trigger, b"host socket closed").unwrap();
+                assert!(Instant::now() < deadline);
+            }
+            drop(peer);
+            supervisor.grant.poll().unwatch(watch);
+            let error = supervisor.teardown(child, None, timeout).unwrap_err();
+            assert_eq!(error.to_string(), "dashboard storage process ended");
+            assert!(supervisor.stop_storage().is_err());
+            supervisor.grant.stop().unwrap();
+            assert_eq!(host_pid.try_wait().unwrap(), Waited::NoChild);
+            assert_eq!(storage_pid.try_wait().unwrap(), Waited::NoChild);
+            assert_eq!(fs::read(&host_done).unwrap(), b"done");
+            for path in [&trigger, &released, &host_done] {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn private_host_open_errors_timeout_and_revocation() {
@@ -770,10 +1173,11 @@ case "$init" in '{{"type":"init","project":{{"type":"approved",'*'"owner":"pane_
                 timeout,
                 cleanup: Duration::from_secs(5),
                 events: Events::default(),
+                storage: None,
             };
             assert_eq!(
                 supervisor
-                    .supervise(stream, child)
+                    .supervise(stream, child, until(timeout).unwrap())
                     .err()
                     .map(|error| error.kind()),
                 error,

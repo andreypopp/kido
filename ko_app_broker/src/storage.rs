@@ -15,6 +15,9 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::admission::{Pinned, Target};
 
+pub(crate) mod worker;
+pub use worker::run as storage_child;
+
 const WAL_FILES: [&str; 2] = ["db-wal", "db-shm"];
 const JOURNAL: &str = "db-journal";
 const FORMAT: i64 = 2;
@@ -24,13 +27,13 @@ const DATABASE_DDL: &str = "CREATE TABLE koapp_database (
 ) STRICT";
 
 #[derive(Debug)]
-pub struct Database {
+struct Database {
     store: Store,
     id: Uuid,
 }
 
 impl Database {
-    pub fn open(project: &Target) -> io::Result<Self> {
+    fn open(project: &Target) -> io::Result<Self> {
         let root = project.clone().pin()?;
         root.verify()?;
 
@@ -43,8 +46,9 @@ impl Database {
         let directory = open_directory(&state)?;
         verify_directory(&state, &directory)?;
         directory.try_lock()?;
+        let directory = DirectoryLock(directory);
         root.verify()?;
-        verify_directory(&state, &directory)?;
+        verify_directory(&state, &directory.0)?;
 
         let mut wal = [None, None];
         for (name, slot) in WAL_FILES.into_iter().zip(&mut wal) {
@@ -68,7 +72,7 @@ impl Database {
             ));
         }
         root.verify()?;
-        verify_directory(&state, &directory)?;
+        verify_directory(&state, &directory.0)?;
         let database = match database {
             Some(file) => file,
             None => OpenOptions::new()
@@ -149,11 +153,11 @@ impl Database {
         Ok(Self { store, id })
     }
 
-    pub fn id(&self) -> Uuid {
+    fn id(&self) -> Uuid {
         self.id
     }
 
-    pub fn close(self) -> io::Result<()> {
+    fn close(self) -> io::Result<()> {
         let mut store = self.store;
         let checkpoint = store.files.verify().and_then(|()| {
             let busy: i64 = store
@@ -177,13 +181,22 @@ impl Database {
 }
 
 #[derive(Debug)]
+struct DirectoryLock(File);
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+#[derive(Debug)]
 struct Files {
     state: PathBuf,
     database: File,
     wal: [Option<File>; 2],
     journal: Option<File>,
     root: Pinned,
-    directory: File,
+    directory: DirectoryLock,
     stale: bool,
 }
 
@@ -194,7 +207,7 @@ impl Files {
         }
         let result = (|| {
             self.root.verify()?;
-            verify_directory(&self.state, &self.directory)?;
+            verify_directory(&self.state, &self.directory.0)?;
             verify_private(&self.state.join("db"), Some(&self.database))?;
             for (name, file) in WAL_FILES.into_iter().zip(&self.wal) {
                 verify_private(&self.state.join(name), file.as_ref())?;
@@ -305,15 +318,23 @@ fn read_id(db: &Connection) -> rusqlite::Result<Option<Uuid>> {
         db.query_one("SELECT singleton, id FROM main.koapp_database", [], |row| {
             Ok((row.get(0)?, catalog::bounded_text(row, 1, 36)?))
         })?;
-    let id = Uuid::parse_str(&text).map_err(|_| function_error("invalid database ID"))?;
-    if singleton != 1
-        || id.get_version() != Some(Version::Random)
+    if singleton != 1 {
+        return Err(function_error("invalid database metadata"));
+    }
+    parse_id(&text)
+        .map(Some)
+        .map_err(|_| function_error("invalid database ID"))
+}
+
+fn parse_id(text: &str) -> io::Result<Uuid> {
+    let id = Uuid::parse_str(text).map_err(|_| invalid("invalid database ID"))?;
+    if id.get_version() != Some(Version::Random)
         || id.get_variant() != Variant::RFC4122
         || id.to_string() != text
     {
-        return Err(function_error("invalid database metadata"));
+        return Err(invalid("invalid database metadata"));
     }
-    Ok(Some(id))
+    Ok(id)
 }
 
 #[derive(Debug)]
