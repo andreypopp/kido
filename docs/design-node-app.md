@@ -1030,6 +1030,34 @@ exit. It stops the host's process group so that an SDK command cannot
 survive a host failure. It reaps its children before it releases the grant.
 It does not stop pages that the server has already created.
 
+### Supervision of the service host
+
+`ko_app_broker/src/services.rs` manages a separate Node process for
+all service modules of one approved project. The supervisor must start
+it only after it has the database and the tools listener. The process
+starts in the approved directory, in its own OS session, with an empty
+environment and no terminal. It gets neither the dashboard connection
+nor the pane credentials. Only the private socket on descriptor 3
+carries the approval and the binding to the tools listener. The
+supervisor must register a fresh host grant with the listener before
+it lets the service host read that binding.
+
+The supervisor must continue to serve the dashboard and tools while
+modules start. The startup reply shows that the host can process
+messages, not that any service is ready. A heartbeat lets the broker
+detect a blocked JavaScript thread even during the first scan. A scan
+has no separate deadline. Each report replaces all load failures,
+including when there are none. Only the tools listener can report
+which services have authenticated and which accept calls.
+
+If the host fails, the supervisor must revoke the host grant and its
+connections and discard the reports. It must not restart the host or
+stop the dashboard for this failure alone. To stop the host, close the
+write side of the private socket. Keep the read side open during
+cleanup so that a report in progress does not get a broken pipe.
+Stop the process group before reaping its leader. Complete this step
+before closing storage or releasing the project grant.
+
 ## Dashboard storage
 
 `ko_app_broker/src/storage.rs` owns the project's SQLite database.
