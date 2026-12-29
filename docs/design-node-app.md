@@ -719,6 +719,52 @@ on the check.
 The measured start of koa through `koapp run`, to its first URL:
 639 ms cold, 186 ms warm.
 
+## Dashboard host
+
+To build the dashboard in a checkout, run `make build` and
+`make -C webview/app dashboard` at the repository root. The supervisor
+is `build/koapp/bin/koapp-broker`. The page is
+`build/koapp/share/koapp-dashboard/index.html`. Both stay outside
+`build/ko`, the tree that Kido.app copies. The ko executable remains
+`build/ko/bin/ko`. The page build records the absolute path of its
+Node executable beside the page. The launcher uses that path, not
+`PATH` from the project terminal. If Node moves, build the page again.
+This prevents a project executable named `node` from running the
+trust check.
+
+In a ko terminal, change to the project directory and run the checkout's
+`webview/app/bin/koapp dashboard`. It starts the foreground supervisor
+before the ordinary CLI can inspect the project. The dashboard uses
+that terminal's webview. It does not create a second pane for itself,
+open a browser or start a listener on a TCP port.
+
+After admission, the supervisor starts `webview/app/dashboard-host.ts`
+with the approved directories and the bound pane and session IDs on a
+private socket. The host uses the packaged app modules, not modules
+from the project. The browser bundle includes the dashboard view, not
+the test fixture. It shows the result of one scan for the life of this
+host. To list new apps, stop the dashboard and start it again. The
+Services view says that this build does not run services. This host
+does not start a database or load a service.
+
+The page can request a snapshot or ask to open one listed ID. It
+cannot supply an executable, a path, a session or pane credentials.
+The host uses a new build ID for each run. A page from an earlier run
+cannot issue a launch against a new inventory. The host accepts one
+launch at a time. It does not queue a second request or retry a launch
+after a lost reply. The supervisor owns the observer and sends the
+request to ko.
+
+Control-D stops the dashboard. The page keeps a pending stop request
+only for this run, so a reload can complete it but a new grant cannot
+inherit it. The dashboard accepts only the build-specific stop route
+and checks the run ID. Ordinary apps do not accept that route. A late
+request cannot stop the next program in the same terminal.
+
+Loss of the supervisor connection also ends the host. The host
+refuses new calls before it leaves webview mode. The terminal can then
+return to the shell.
+
 ## Dashboard presentation
 
 `webview/app/dashboard/view.tsx` shows the apps and services of one
@@ -745,8 +791,10 @@ or selects the service. Back restores focus to the Services button.
 For the presentation checks, use the test dependencies of `webview/ui`,
 `webview/app` and `koa`. Run `webview/ui/node_modules/.bin/tsc -p
 webview/app/dashboard` and `node webview/app/dashboard/check.mjs`
-from the checkout root. The WebKit check writes its captures to a
-new temporary directory and prints the path.
+from the checkout root. After the page build, run
+`node webview/app/dashboard/check-live.mjs` to check the built page's
+keyboard actions, RPC requests and stop key. Each WebKit check writes
+its captures to a new temporary directory and prints the path.
 
 ## Dashboard admission
 
@@ -1139,7 +1187,7 @@ another identity is 409 with `reload`. The reply is the result as
 JSON, or 204 for none. The client refuses a body over ko's request
 limit (`MAX_BODY`) before it sends.
 
-**The stop** is `POST /@rpc/@stop` with the build identity and
+**The stop** for an ordinary app is `POST /@rpc/@stop` with the build identity and
 `Content-Type: application/json`, and no body ("Control-D"). It
 does not wait for the inits, because an app that starts must end too,
 and it accepts each build identity, because a page of an old build must
@@ -1152,6 +1200,10 @@ process gets the key once. Two limits, both only in a browser: after
 so the old tab cannot reach it; and an app whose first calls use all
 connections of the browser while a slow init runs gets the key only when
 one of them ends.
+
+The dashboard uses `POST /@rpc/@stop-build` instead. It rejects a
+stop from a different build with 409. The dashboard page does not
+retry a stop after 404 or 409 ("Dashboard host").
 
 **A stream** is `GET /@rpc/MODULE/EXPORT?a=ARGS&b=BUILD` through
 `EventSource`, with the arguments as a JSON array in the URL; the

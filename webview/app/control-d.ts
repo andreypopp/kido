@@ -1,7 +1,9 @@
 import type {} from "./client.ts";
 
-export function controlD(build: string) {
-  const saved = "ko.control-d";
+export function controlD(build: string, scope?: "build") {
+  const scoped = scope === "build";
+  const saved = scoped ? `ko.control-d.${build}` : "ko.control-d";
+  const path = scoped ? "/@rpc/@stop-build" : "/@rpc/@stop";
   let sending = false;
   async function stop(until: number) {
     if (sending) return;
@@ -11,8 +13,8 @@ export function controlD(build: string) {
     const ready = window.__koBeforeStop;
     if (ready) await Promise.race([(async () => ready())().catch(() => {}), new Promise(resolve => setTimeout(resolve, 1000))]);
     while (Date.now() < until) {
-      const ended = await fetch("/@rpc/@stop", { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": build }, signal: AbortSignal.timeout(3000) })
-        .then(({ status }) => status === 204, () => false);
+      const ended = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-App-Build": build }, signal: AbortSignal.timeout(3000) })
+        .then(({ status }) => status === 204 || (scoped && (status === 404 || status === 409)), () => false);
       if (ended) break;
       await new Promise(resolve => setTimeout(resolve, 250));
     }

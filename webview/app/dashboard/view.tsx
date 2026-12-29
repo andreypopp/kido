@@ -6,23 +6,9 @@ import { Page } from '../../ui/page.tsx';
 import { TextButton } from '../../ui/text-button.tsx';
 import './view.css';
 
-type App = { id: string; kind: 'file' | 'directory'; name: string; description: string };
-type Connection = {
-  kind: 'connected' | 'ready'; key: string; id?: string; name: string;
-  title?: string; description?: string; connectedAt: number; tools: readonly string[];
-};
-type Failure = { kind: 'failed'; path: string; error: string };
-type Entry = Connection | Failure;
-type Feed =
-  | { kind: 'connecting' }
-  | { kind: 'live'; rows: readonly Entry[] }
-  | { kind: 'disconnected' | 'reconnecting' | 'failed'; reason: string };
-export type DashboardSnapshot = {
-  project: string;
-  apps: readonly App[];
-  issues: readonly { id: string; message: string }[];
-  services: Feed;
-};
+import type { DashboardApp as App, DashboardService as Entry, DashboardSnapshot } from '../dashboard-types.ts';
+
+type Connection = Exclude<Entry, { kind: 'failed' }>;
 
 type Actions = { launch(id: string): Promise<void> };
 const appIdLabel = (app: App) => app.id + (app.kind === 'directory' ? '/' : '');
@@ -258,12 +244,12 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
   const sameNamedServices = duplicates(connections.map(titleAndName));
   const filterLabel = home ? 'Filter apps' : 'Filter services and tools';
   const results = home ? appMatches.length : serviceMatches.length;
-  const health = services.kind === 'live' ? 'Live' : services.kind === 'connecting' ? 'Connecting…' : services.kind === 'failed' ? 'Failed' : 'Disconnected';
+  const health = services.kind === 'live' ? 'Live' : services.kind === 'connecting' ? 'Connecting…' : services.kind === 'failed' ? 'Failed' : services.kind === 'unavailable' ? 'Unavailable' : 'Disconnected';
   return <Page><div className={`dashboard ${view}`} ref={content} onKeyDown={moveFocus}>
     <header>
       {!home && <TextButton kind="rest" label="Back to Apps" onClick={navigate}>‹ Apps</TextButton>}
       <h1>{home ? 'Apps' : 'Services'}</h1>
-      <span className="dir" title={home ? project : `${project.replace(/\/$/, '')}/.koapp/db`}><bdi>{project}</bdi></span>
+      <span className="dir" title={home || services.kind === 'unavailable' ? project : `${project.replace(/\/$/, '')}/.koapp/db`}><bdi>{project}</bdi></span>
       {home ? <TextButton kind="rest" label="Services" onClick={navigate}>Services ›</TextButton> : <span className="health" role="status">{health}</span>}
     </header>
     {!home && services.kind === 'live' && rows.length > 0 && <div className="totals">
@@ -301,7 +287,7 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
       {rows.length === 0 && <div className="empty"><strong>No services are connected.</strong><div>koapp loads services from <code>.koapp/services</code>.</div></div>}
       {serviceMatches.length > 0 && <div className="service-index">{serviceMatches.map(row => <ServiceRow key={rowKey(row)} row={row} selected={row === selected} duplicate={duplicateServices.has(rowLabel(row))} sameName={row.kind !== 'failed' && sameNamedServices.has(titleAndName(row))} select={() => setSelection(rowKey(row))} />)}</div>}
       {selected && <Inspector row={selected} />}
-    </> : services.kind !== 'connecting' && <Band tint="neutral" bar="warning" width="pane">
+    </> : services.kind === 'unavailable' ? <div className="empty">{services.reason}</div> : services.kind !== 'connecting' && <Band tint="neutral" bar="warning" width="pane">
       <strong>{services.kind === 'failed' ? 'Cannot start the broker.' : 'Cannot reach the broker.'}</strong>
       <div className="reason secondary">{services.reason}{services.kind === 'reconnecting' && ' Reconnecting…'}</div>
     </Band>}

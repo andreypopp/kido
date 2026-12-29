@@ -1,4 +1,5 @@
-import { mount, type DashboardSnapshot } from './view.tsx';
+import type { DashboardSnapshot } from '../dashboard-types.ts';
+import { mount } from './view.tsx';
 
 const live = {
   kind: 'live',

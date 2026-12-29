@@ -356,8 +356,8 @@ export async function buildApp(o: AppOptions): Promise<AppBuild> {
 export const schemaPath = (root: string) => join(root, "openapi.json");
 
 // The key has its own script, so it works also when the script of the app fails.
-export function appDocument(source: string, style: string, script: string, build: string): string {
-  return inlineDocument(source.replace("<!-- script -->", key => `<script>(${controlD.toString()})(${quote(build)});</script>${key}`),
+export function appDocument(source: string, style: string, script: string, build: string, stopScope?: "build"): string {
+  return inlineDocument(source.replace("<!-- script -->", key => `<script>(${controlD.toString()})(${quote(build)}${stopScope ? `,${quote(stopScope)}` : ""});</script>${key}`),
     style, `const __APP_BUILD__ = ${quote(build)};\n${script}`);
 }
 

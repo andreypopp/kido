@@ -23,7 +23,7 @@ function checkDirectory(path: string): void {
 export async function appView(project: Approved, edge: {
   session: string;
   owner: string;
-  postIfCurrent(body: NewWindow): Promise<Placement>;
+  postIfCurrent(body: NewWindow, signal?: AbortSignal): Promise<Placement>;
 }) {
   const { session, owner } = edge;
   if (!wireId(session, "session_") || !wireId(owner, "pane_")) {
@@ -34,7 +34,8 @@ export async function appView(project: Approved, edge: {
   const kinds = new Map(inventory.apps.map(({ id, kind }) => [id, kind]));
   return {
     ...inventory,
-    async open(id: string): Promise<Placement> {
+    async open(id: string, signal?: AbortSignal): Promise<Placement> {
+      signal?.throwIfAborted();
       if (typeof id !== "string" || !id || id === "." || id === ".." || id.includes("/") || id.includes("\0")) {
         throw new Error("Invalid app ID.");
       }
@@ -69,7 +70,7 @@ export async function appView(project: Approved, edge: {
       const placement = await postIfCurrent({
         session, parent: owner, name: app.name, cwd, command: { type: "page", argv },
         env: [{ name: "NODE_OPTIONS", value: "" }, { name: "NODE_PATH", value: "" }],
-      });
+      }, signal);
       if (!placement || placement.session !== session || !wireId(placement.window, "window_") || !wireId(placement.pane, "pane_")) {
         throw new Error("Invalid app placement.");
       }

@@ -7,10 +7,10 @@ import { runInNewContext } from "node:vm";
 import { browserChild, buildId } from "./app-fixture.ts";
 import { controlD } from "./control-d.ts";
 
-function page(answers: (number | Error)[], saved = new Map<string, string>()) {
+function page(answers: (number | Error)[], saved = new Map<string, string>(), scope?: "build") {
   const requests: { path: string; method: string; headers: object }[] = [], window: { __koKeepsControlD?: boolean; __koBeforeStop?: () => Promise<void> } = {};
   let listen: ((event: object) => void) | undefined, now = 0;
-  runInNewContext(`(${controlD.toString()})("a-build");`, {
+  runInNewContext(`(${controlD.toString()})("a-build", ${JSON.stringify(scope)});`, {
     window, AbortSignal: { timeout() {} }, Date: { now: () => now },
     addEventListener(type: string, listener: typeof listen, options: object) { assert.deepEqual([type, { ...options }], ["keydown", { capture: true }]); listen = listener; },
     sessionStorage: { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value), removeItem: (key: string) => saved.delete(key) },
@@ -75,6 +75,16 @@ test("a key during a restart goes on until one process takes it, also in the nex
   assert.equal(lost.saved.size, 0);
 });
 
+test("a scoped stop does not retry when the next document refuses or does not recognize it", async () => {
+  for (const status of [404, 409]) {
+    const app = page([status, 204], new Map(), "build");
+    app.press();
+    await app.settled();
+    assert.deepEqual(app.requests.map(({ path }) => path), ["/@rpc/@stop-build"]);
+    assert.equal(app.saved.size, 0);
+  }
+});
+
 test("a stop request ends an app that runs, one that starts and the one after a restart, with the answer first", async t => {
   const dir = await mkdtemp("/tmp/koapp-stop-");
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -94,14 +104,15 @@ export async function again(): Promise<void> { setImmediate(restart); }
   const run = (...args: string[]) => browserChild(process.execPath, [join(import.meta.dirname, "cli.ts"), "run", "page.ts", ...args], { cwd: dir, env: { XDG_CACHE_HOME: dir } });
   const right = { "Content-Type": "application/json", "X-App-Build": "an old build" };
   // fetch() does not send an Origin that the caller gives.
-  const ask = (url: string, method: string, headers: OutgoingHttpHeaders) => new Promise<IncomingMessage>((resolve, reject) => {
-    request(`${url}@rpc/@stop`, { method, headers, signal: AbortSignal.timeout(5000) }, response => { response.resume(); resolve(response); }).on("error", reject).end();
+  const ask = (url: string, method: string, headers: OutgoingHttpHeaders, path = "@rpc/@stop") => new Promise<IncomingMessage>((resolve, reject) => {
+    request(`${url}${path}`, { method, headers, signal: AbortSignal.timeout(5000) }, response => { response.resume(); resolve(response); }).on("error", reject).end();
   });
   const stop = async (url: string) => (await ask(url, "POST", right)).statusCode;
   {
     await using child = run();
     const url = await child.address(), html = await (await fetch(url)).text();
     assert.ok(html.indexOf("/@rpc/@stop") < html.indexOf('<script type="module">'), "the key has its own script before the app's");
+    assert.equal((await ask(url, "POST", { ...right, "X-App-Build": buildId(html) }, "@rpc/@stop-build?previous=1")).statusCode, 404);
     for (const [method, headers, status] of [
       ["GET", right, 405], ["POST", { ...right, Origin: "http://foreign.example" }, 403], ["POST", { "Content-Type": "application/json" }, 400],
       ["POST", { ...right, "Content-Type": "text/plain" }, 415], ["POST", { "X-App-Build": "any" }, 415],

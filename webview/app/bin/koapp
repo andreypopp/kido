@@ -1,6 +1,37 @@
 #!/bin/sh
-self=$(readlink -f -- "$0")
+self=$(command -p readlink -f -- "$0")
 app=${self%/bin/koapp}
+if [ "${1-}" = dashboard ]; then
+  if [ "$#" -ne 1 ]; then
+    echo 'Usage: koapp dashboard' >&2
+    exit 124
+  fi
+  case "$app" in
+    */webview/app) ;;
+    *) echo 'koapp dashboard: run from a checkout' >&2; exit 1 ;;
+  esac
+  checkout=${app%/webview/app}
+  ko=$checkout/build/ko/bin/ko
+  broker=$checkout/build/koapp/bin/koapp-broker
+  if [ ! -x "$broker" ] || [ ! -x "$ko" ]; then
+    echo 'koapp dashboard: run make build in the checkout' >&2
+    exit 1
+  fi
+  assets=$checkout/build/koapp/share/koapp-dashboard
+  if ! { [ -f "$assets/node-path" ] && { IFS= read -r node && ! IFS= read -r extra && [ -z "$extra" ]; } < "$assets/node-path"; }; then
+    node=
+  fi
+  case "$node" in
+    /*) ;;
+    *) node= ;;
+  esac
+  if [ ! -f "$assets/index.html" ] || [ ! -f "$node" ] || [ ! -x "$node" ] ||
+    [ "$(command -p readlink -f -- "$node")" != "$node" ]; then
+    echo 'koapp dashboard: run make -C webview/app dashboard in the checkout' >&2
+    exit 1
+  fi
+  exec "$broker" "$ko" "$node" "$app/dashboard-gate.ts" "$app/dashboard-host.ts"
+fi
 if ! command -v node >/dev/null 2>&1; then
   echo 'koapp: node 24 or later is required on this host; none found on PATH' >&2
   exit 127

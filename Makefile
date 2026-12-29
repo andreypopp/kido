@@ -232,6 +232,7 @@ probe: build-bench
 
 # the e2e suite drives the built build/ko/bin/ko; E2E is a cargo test name filter
 e2e: build
+	$(MAKE) -C webview/app dashboard
 	$(CARGO) test --locked -p ko_e2e -- --test-threads=$(E2E_THREADS) $(E2E)
 
 # reproduces a CI-runner-only failure in a CPU/memory-capped Linux

@@ -22,7 +22,7 @@ const eventStream = { "Content-Type": "text/event-stream", "Cache-Control": "no-
 type Entry<T> = { run: (...args: never[]) => T; values: number };
 
 export type Module = {
-  calls: Record<string, Entry<Promise<unknown>>>;
+  calls: Record<string, Entry<Promise<unknown>> & { uploads?: false }>;
   streams: Record<string, Entry<AsyncGenerator<unknown>>>;
   bytes: Record<string, Entry<Promise<Blob>>>;
 };
@@ -75,7 +75,7 @@ function parameters(list: unknown, url: URL, values: number, signal: AbortSignal
   return list;
 }
 
-export type RpcTree = { admission: RpcAdmission; bindCall(signal: AbortSignal): void; restarting(): boolean; end(): void; voices: Set<ServerResponse> };
+export type RpcTree = { admission: RpcAdmission; bindCall(signal: AbortSignal): void; restarting(): boolean; end(): void; voices: Set<ServerResponse>; stopScope?: "build" };
 
 function routing(modules: Record<string, Module>, build: string, idleMs = 30_000, tree?: RpcTree) {
   const uploads = new Map<string, UploadCall>(), lifetime = new AbortController();
@@ -113,12 +113,14 @@ async function dispatch(request: IncomingMessage, response: ServerResponse, targ
     response.once("close", () => streams.delete(response));
     return;
   }
-  // Before the admission, because an app that starts ends too, and with no check of the build, because an old page must end the app.
-  if (tree && url.pathname === "/@rpc/@stop") {
-    if (request.method !== "POST") response.writeHead(405).end();
-    else if (!request.headers["x-app-build"]) response.writeHead(400).end();
-    else if (request.headers["content-type"] !== "application/json") response.writeHead(415).end();
-    else if (tree.restarting()) response.writeHead(503).end();
+  if (tree && (url.pathname === "/@rpc/@stop" || url.pathname === "/@rpc/@stop-build")) {
+    const scoped = tree.stopScope === "build";
+    if (scoped !== (url.pathname === "/@rpc/@stop-build")) { response.writeHead(404).end(); return; }
+    if (request.method !== "POST") { response.writeHead(405).end(); return; }
+    if (!request.headers["x-app-build"]) { response.writeHead(400).end(); return; }
+    if (request.headers["content-type"] !== "application/json") { response.writeHead(415).end(); return; }
+    if (scoped && !checkBuild(request, response, build)) return;
+    if (tree.restarting()) response.writeHead(503).end();
     else response.once("close", () => tree.end()).writeHead(204).end();
     return;
   }
@@ -205,6 +207,7 @@ async function runCall(request: IncomingMessage, response: ServerResponse, url: 
   if (input === undefined) { response.writeHead(400).end(); return; }
   if (signal.aborted) return;
   if (!Array.isArray(input)) {
+    if (call.uploads === false) { response.writeHead(400).end(); return; }
     if (lifetime.aborted) { json(response, 409, { reload: true }); return; }
     return runUploadOpen(response, input, url, call, uploads, idleMs, tree);
   }

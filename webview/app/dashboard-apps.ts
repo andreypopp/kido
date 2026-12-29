@@ -3,8 +3,7 @@ import { type BigIntStats, constants } from "node:fs";
 import fs from "node:fs/promises";
 import { join } from "node:path";
 import { type Approved, checkProject } from "./dashboard-trust.ts";
-
-export type DashboardApp = { kind: "file" | "directory"; id: string; name: string; description: string };
+import type { DashboardApp } from "./dashboard-types.ts";
 
 function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;

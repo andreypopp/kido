@@ -1,12 +1,12 @@
 use std::fs;
 use std::os::fd::AsFd;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use ko_wire::ids::{Instance, SessionId};
 use serde_json::{Value, json};
 
-use crate::harness::{Server, ko, poll, quote, start, text_of, which};
+use crate::harness::{Dir, Server, ko, poll, quote, start, start_with, text_of, which};
 
 fn admission(node: &Path, gate: &Path) -> Vec<PathBuf> {
     vec![
@@ -117,6 +117,280 @@ fn dashboard_terminal_consent_and_external_grant() {
     s.text(&reopened, "\n");
     s.screen_has(&reopened, "dashboard-cancelled");
     fs::remove_file(lock_file(&s)).unwrap();
+}
+
+fn dashboard_pane(s: &Server, project: &Path, session: Option<&Value>) -> Value {
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../webview/app/bin/koapp");
+    let run = r#"
+        "$@"; printf 'DASHBOARD-DONE-1\n'
+        if IFS= read -r line && [ "$line" = 'again' ]; then
+            printf '\033[2J\033[HDASHBOARD-AGAIN\n'
+            "$@"; printf 'DASHBOARD-DONE-2\n'
+        fi
+        exec cat
+    "#;
+    crate::panes::post(
+        s,
+        None,
+        "/panes",
+        &json!({"session": session, "cwd": project, "command":{"type":"argv", "argv":[
+            "/bin/sh", "-c", run, "sh", launcher, "dashboard"
+        ]}}),
+    )
+}
+
+#[test]
+fn dashboard_live_launch_lifetime_and_no_replay() {
+    let node = which("node").expect("dashboard needs Node 24 or later");
+    let scratch = Dir::new("ko-dash-path-");
+    let project = scratch.join("live-project");
+    let fake_bin = project.join("node_modules/.bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake = fake_bin.join("node");
+    fs::write(&fake, "#!/bin/sh\n: > path-node-ran\nexit 1\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!(
+        "{}:{}:{}:/usr/bin:/bin",
+        fake_bin.display(),
+        ko().canonicalize().unwrap().parent().unwrap().display(),
+        node.canonicalize().unwrap().parent().unwrap().display()
+    );
+    let mut s = start_with(Path::new("/bin/sh"), &[("PATH", &path)], &[]);
+    let initial = dashboard_pane(&s, &project, None);
+    let cancelled = initial["pane"].as_str().unwrap();
+    let session = &initial["session"];
+    s.screen_has(cancelled, "[o] Once");
+    s.text(cancelled, "\n");
+    s.screen_has(cancelled, "DASHBOARD-DONE-1");
+    assert_eq!(s.row(cancelled)["surface"]["webview"], Value::Null);
+    assert!(!project.join(".koapp").exists());
+    assert!(!project.join("path-node-ran").exists());
+
+    let apps = project.join(".koapp/apps");
+    fs::create_dir_all(apps.join("todo")).unwrap();
+    let single = apps.join("todo.ts");
+    let single_source = "document.body.textContent = 'DASHBOARD_SINGLE_APP';";
+    fs::write(&single, single_source).unwrap();
+    fs::write(
+        apps.join("todo/page.ts"),
+        "document.body.textContent = 'DASHBOARD_DIRECTORY_APP';",
+    )
+    .unwrap();
+    fs::write(
+        apps.join("todo/app.json"),
+        r#"{"name":"Todo list","description":"Real project app"}"#,
+    )
+    .unwrap();
+
+    let made = dashboard_pane(&s, &project, Some(session));
+    let owner = made["pane"].as_str().unwrap();
+    s.delete(&format!("/panes/{cancelled}")).ok();
+    let lock = lock_file(&s);
+    let mut client = s.ws("/client");
+    client.send(&json!({
+        "type":"hello","program":"ko","device":"dashboard","remote":false,"webview":"inspect",
+        "focused":false,"sizing":{"type":"disabled"}
+    }));
+    let welcome = client.welcome();
+    let headers = s.client_headers(welcome["client"].as_str().unwrap());
+    let enter = |s: &Server, pane: &str| {
+        s.screen_has(pane, "[o] Once");
+        s.text(pane, "o\n");
+        s.wait_row(pane, "dashboard document and serve stream", |row| {
+            let view = &row["surface"]["webview"];
+            view["page"]["path"] == "/" && view["serving"] == true
+        });
+        let (status, body) = s.exchange("GET", &format!("/panes/{pane}/webview/"), &headers, b"");
+        assert_eq!(status, 200);
+        let html = String::from_utf8(body).unwrap();
+        assert!(html.contains("<title>Dashboard</title>"));
+        html.split_once("const __APP_BUILD__ = \"")
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    let rpc = |s: &Server, pane: &str, build: &str, name: &str, args: &[u8]| {
+        let mut headers = headers.clone();
+        headers.push(("X-App-Build".into(), build.into()));
+        headers.push(("Content-Type".into(), "application/json".into()));
+        s.send_request(
+            "POST",
+            &format!("/panes/{pane}/webview/@rpc/{name}"),
+            &headers,
+            args,
+        )
+    };
+    let rpc_status = |s: &Server, pane: &str, build: &str, name: &str, args: &[u8]| {
+        let mut reply = rpc(s, pane, build, name, args);
+        s.read_head(&mut reply, &mut Vec::new()).status
+    };
+    let app = |s: &Server, pane: &str, marker: &str| {
+        s.wait_row(pane, "child app serves its document", |row| {
+            row["surface"]["serving"] == true
+        });
+        let (status, body) = s.exchange("GET", &format!("/panes/{pane}/webview/"), &headers, b"");
+        assert_eq!(status, 200);
+        assert!(String::from_utf8(body).unwrap().contains(marker));
+    };
+    let build = enter(&s, owner);
+    let before = s.doc()["layout"].clone();
+    let (status, body) = s.read_reply(rpc(&s, owner, &build, "dashboard/snapshot", b"[]"));
+    assert_eq!(status, 200);
+    let inventory: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        inventory["apps"],
+        json!([
+            {"id":"todo","kind":"directory","name":"Todo list","description":"Real project app"},
+            {"id":"todo.ts","kind":"file","name":"todo","description":""}
+        ])
+    );
+    assert_eq!(inventory["services"]["kind"], "unavailable");
+    assert_eq!(inventory["issues"], json!([]));
+    assert_eq!(s.rows().len(), 1);
+    assert_eq!(rpc_status(&s, owner, &build, "dashboard/open", br#"{"call":"55555555-5555-5555-5555-555555555555","args":[{"type":"text/plain","size":1}],"uploads":[0]}"#), 400);
+    assert_eq!(
+        rpc_status(&s, owner, &build, "dashboard/open", br#"["unknown"]"#),
+        500
+    );
+    fs::remove_file(&single).unwrap();
+    fs::create_dir(&single).unwrap();
+    fs::write(single.join("page.ts"), single_source).unwrap();
+    assert_eq!(
+        rpc_status(&s, owner, &build, "dashboard/open", br#"["todo.ts"]"#),
+        500
+    );
+    assert_eq!(s.doc()["layout"], before);
+    fs::remove_dir_all(&single).unwrap();
+    fs::write(&single, single_source).unwrap();
+
+    assert_eq!(
+        rpc_status(&s, owner, &build, "dashboard/open", br#"["todo.ts"]"#),
+        204
+    );
+    let child = s
+        .rows()
+        .into_iter()
+        .find(|row| row["parent"] == owner)
+        .unwrap();
+    let child = child["id"].as_str().unwrap();
+    let layout = &s.doc()["layout"]["sessions"];
+    assert_eq!(layout[0]["id"], *session);
+    assert_eq!(layout[0]["windows"].as_array().unwrap().len(), 2);
+    assert_eq!(layout[0]["windows"][1]["name"], "todo");
+    app(&s, child, "DASHBOARD_SINGLE_APP");
+    assert_eq!(s.row(owner)["surface"]["webview"]["page"]["path"], "/");
+    assert_eq!(rpc_status(&s, owner, &build, "@stop", b""), 404);
+    assert_eq!(rpc_status(&s, owner, &build, "@stop-build", b""), 204);
+    s.screen_has(owner, "DASHBOARD-DONE-1");
+    assert_eq!(s.row(owner)["surface"]["webview"], Value::Null);
+    app(&s, child, "DASHBOARD_SINGLE_APP");
+
+    s.text(owner, "again\n");
+    s.screen_has(owner, "DASHBOARD-AGAIN");
+    let reused = enter(&s, owner);
+    assert_ne!(reused, build);
+    assert_eq!(
+        rpc_status(&s, owner, &build, "dashboard/open", br#"["todo"]"#),
+        409
+    );
+    assert_eq!(rpc_status(&s, owner, &build, "@stop-build", b""), 409);
+    assert_eq!(
+        rpc_status(&s, owner, &build, "@stop-build?previous=1", b""),
+        409
+    );
+    assert_eq!(
+        rpc_status(&s, owner, &reused, "dashboard/snapshot", b"[]"),
+        200
+    );
+    assert_eq!(rpc_status(&s, owner, &reused, "@stop-build", b""), 204);
+    s.screen_has(owner, "DASHBOARD-DONE-2");
+
+    let next = dashboard_pane(&s, &project, Some(session));
+    let next_owner = next["pane"].as_str().unwrap();
+    let next_build = enter(&s, next_owner);
+    assert_eq!(
+        rpc_status(
+            &s,
+            next_owner,
+            &next_build,
+            "dashboard/open",
+            br#"["todo"]"#
+        ),
+        204
+    );
+    let retained = s
+        .rows()
+        .into_iter()
+        .find(|row| row["parent"] == next_owner)
+        .unwrap();
+    let retained = retained["id"].as_str().unwrap();
+    app(&s, retained, "DASHBOARD_DIRECTORY_APP");
+    s.delete(&format!("/panes/{owner}")).ok();
+    s.ko(&["api", &format!("/panes/{child}")], "")
+        .http_error(404);
+
+    let saved_owner = |session: &str| {
+        let saved = s.dir.join("sessions").join(session).join("layout.json");
+        poll(
+            "saved layout lists only the owner as a plain terminal",
+            || {
+                fs::read(&saved)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .is_some_and(|doc| {
+                        doc["panes"].as_array().is_some_and(|panes| {
+                            panes.len() == 1
+                                && panes[0]["id"] == next_owner
+                                && panes[0]["body"] == json!({"type":"terminal"})
+                        })
+                    })
+            },
+        );
+    };
+    saved_owner(session.as_str().unwrap());
+    let moved = s.edit(|layout| {
+        let sessions = layout["sessions"].as_array_mut().unwrap();
+        let windows = sessions[0]["windows"].as_array_mut().unwrap();
+        let index = windows
+            .iter()
+            .position(|window| window["id"] == next["window"])
+            .unwrap();
+        let window = windows.remove(index);
+        sessions.push(json!({"name":"moved owner", "windows":[window]}));
+    });
+    let destination = moved["layout"]["sessions"][1]["id"].as_str().unwrap();
+    s.screen_has(next_owner, "DASHBOARD-DONE-1");
+    assert_eq!(s.row(next_owner)["surface"]["webview"], Value::Null);
+    assert_ne!(
+        rpc_status(
+            &s,
+            next_owner,
+            &next_build,
+            "dashboard/open",
+            br#"["todo"]"#
+        ),
+        204
+    );
+    app(&s, retained, "DASHBOARD_DIRECTORY_APP");
+    assert!(!project.join(".koapp/db").exists());
+    saved_owner(destination);
+
+    drop(client);
+    s.ko(&["kill-server"], "").ok();
+    fs::remove_file(lock).unwrap();
+    s.start_again(&[]);
+    let (_client, _) = s.app_client(json!({"session":destination}), true, (80, 24));
+    s.text(next_owner, "printf 'RESTORED=%s\\n' shell\n");
+    s.screen_has(next_owner, "RESTORED=shell");
+    assert_eq!(s.row(next_owner)["surface"]["webview"], Value::Null);
+    assert!(
+        !s.rows()
+            .iter()
+            .any(|row| row["id"] == retained || row["parent"] == next_owner)
+    );
 }
 
 #[test]
