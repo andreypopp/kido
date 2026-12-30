@@ -46,6 +46,11 @@ impl Tools {
         self.peers.iter().any(|peer| peer.data_current(ticket))
     }
 
+    pub(crate) fn data_peer_current(&mut self, key: PeerKey, lease: &Lease) -> bool {
+        self.sweep(lease);
+        self.peers.iter().any(|peer| peer.data_key() == Some(key))
+    }
+
     pub fn take_data_cancel(&mut self) -> Option<Ticket> {
         self.peers.iter_mut().find_map(Peer::take_data_cancel)
     }

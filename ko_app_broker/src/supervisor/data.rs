@@ -1,0 +1,737 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::io;
+use std::os::fd::AsFd;
+use std::time::{Duration, Instant};
+
+use ko_sys::event::{Interest, Token};
+use ko_wire::protocol::tools::{
+    ErrorKind,
+    data::{Operation, Outcome, Watch},
+};
+
+use crate::admission::Grant;
+use crate::ipc::until;
+use crate::storage::data::{DataLink, Dispatch, Failure, PeerHandle, Receipt};
+use crate::tools::{PeerKey, Ticket, Tools};
+
+#[derive(Debug, Clone, Copy)]
+enum Work {
+    Client { ticket: Ticket, initial_watch: bool },
+    Reclaim,
+}
+
+#[derive(Debug)]
+struct Job {
+    peer: PeerKey,
+    work: Work,
+}
+
+#[derive(Debug)]
+enum Loss {
+    Control(io::Error),
+    Data(io::Error),
+}
+
+#[derive(Debug)]
+pub(super) struct Data {
+    link: DataLink,
+    watch: Option<Token>,
+    peers: BTreeMap<PeerKey, PeerHandle>,
+    jobs: BTreeMap<Receipt, Job>,
+    reclaim: VecDeque<(PeerKey, Watch)>,
+    loss: Option<Loss>,
+}
+
+impl Data {
+    pub(super) fn new(link: DataLink, grant: &mut Grant) -> Self {
+        let watch = grant.poll().watch(link.as_fd(), link.interest());
+        Self {
+            link,
+            watch: Some(watch),
+            peers: BTreeMap::new(),
+            jobs: BTreeMap::new(),
+            reclaim: VecDeque::new(),
+            loss: None,
+        }
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        if self.failed() {
+            None
+        } else {
+            self.link.deadline()
+        }
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.loss.is_some()
+    }
+
+    pub(super) fn stop(&mut self, grant: &mut Grant) -> io::Result<()> {
+        if let Some(watch) = self.watch.take() {
+            grant.poll().unwatch(watch);
+        }
+        self.jobs.clear();
+        self.reclaim.clear();
+        for (_, peer) in std::mem::take(&mut self.peers) {
+            self.link.retire_peer(peer)?;
+        }
+        Ok(())
+    }
+
+    fn retire(&mut self, key: PeerKey) -> io::Result<()> {
+        self.reclaim.retain(|(peer, _)| *peer != key);
+        if let Some(peer) = self.peers.remove(&key) {
+            self.link.retire_peer(peer)?;
+        }
+        Ok(())
+    }
+
+    fn local(&mut self, tools: &mut Tools) -> io::Result<bool> {
+        let mut changed = false;
+        while let Some(peer) = tools.take_retired() {
+            self.retire(peer)?;
+            changed = true;
+        }
+        while let Some(ticket) = tools.take_data_cancel() {
+            if let Some((receipt, _)) = self.jobs.iter().find(|(_, job)| {
+                matches!(job.work, Work::Client { ticket: client, .. } if client == ticket)
+            }) {
+                self.link.cancel(*receipt)?;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    fn advance(&mut self, grant: &mut Grant, tools: &mut Tools) {
+        let result = self.link.turn(Instant::now(), |receipt| {
+            let Some(job) = self.jobs.get(&receipt) else {
+                return Err(io::ErrorKind::InvalidData.into());
+            };
+            if grant.refresh()?.is_none() {
+                return Ok(Dispatch::Pending);
+            }
+            grant.verify()?;
+            let Some(lease) = grant.refresh()? else {
+                return Ok(Dispatch::Pending);
+            };
+            let current = match job.work {
+                Work::Client { ticket, .. } => tools.data_current(ticket, lease),
+                Work::Reclaim => tools.data_peer_current(job.peer, lease),
+            };
+            Ok(if current {
+                Dispatch::Live
+            } else {
+                Dispatch::Stale
+            })
+        });
+        if let Err(error) = result {
+            self.loss = Some(Loss::Data(error));
+        }
+    }
+
+    fn settle(&mut self, grant: &mut Grant, tools: &mut Tools) -> io::Result<bool> {
+        let mut changed = false;
+        while let Some(lease) = grant.refresh()? {
+            let Some(completion) = self.link.take_completion() else {
+                break;
+            };
+            changed = true;
+            let job = self
+                .jobs
+                .remove(&completion.receipt)
+                .ok_or(io::ErrorKind::InvalidData)?;
+            match job.work {
+                Work::Client {
+                    ticket,
+                    initial_watch,
+                } => {
+                    let watch = match &completion.result {
+                        Ok(Outcome::Reset { watch, .. }) if initial_watch => Some(*watch),
+                        _ => None,
+                    };
+                    if !tools.complete_data(ticket, completion.result.map_err(error_kind), lease)?
+                        && let Some(watch) = watch
+                        && self.peers.contains_key(&job.peer)
+                    {
+                        self.reclaim.push_back((job.peer, watch));
+                    }
+                }
+                Work::Reclaim if completion.result.is_err() => {
+                    tools.retire_data_peer(job.peer);
+                    self.retire(job.peer)?;
+                }
+                Work::Reclaim => {}
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(super) fn turn(
+        &mut self,
+        grant: &mut Grant,
+        tools: &mut Tools,
+        control_failure: Option<io::Error>,
+    ) -> io::Result<bool> {
+        let result = self.pump(grant, tools, control_failure);
+        if let Some(watch) = self.watch {
+            let interest = if self.failed() {
+                Interest::Idle
+            } else {
+                self.link.interest()
+            };
+            grant.poll().interest(watch, interest);
+        }
+        result
+    }
+
+    fn pump(
+        &mut self,
+        grant: &mut Grant,
+        tools: &mut Tools,
+        control_failure: Option<io::Error>,
+    ) -> io::Result<bool> {
+        let mut resume = self.local(tools)?;
+        if let Some(error) = control_failure {
+            self.loss = Some(Loss::Control(error));
+        }
+        if self.failed() {
+            return self.drain(grant, tools);
+        }
+        let capacity = self.link.capacity();
+        self.advance(grant, tools);
+        if self.failed() {
+            return self.drain(grant, tools);
+        }
+        resume |= !capacity && self.link.capacity();
+        resume |= self.settle(grant, tools)?;
+        let changed = self.local(tools)?;
+        resume |= changed;
+        let admitted = if self.link.capacity() {
+            self.admit(grant, tools)?
+        } else {
+            false
+        };
+        let after_admission = self.local(tools)?;
+        if changed || admitted || after_admission {
+            let capacity = self.link.capacity();
+            self.advance(grant, tools);
+            if self.failed() {
+                return self.drain(grant, tools);
+            }
+            resume |= !capacity && self.link.capacity();
+            resume |= self.settle(grant, tools)?;
+            resume |= self.local(tools)?;
+        }
+        Ok(resume || admitted || after_admission)
+    }
+
+    fn drain(&mut self, grant: &mut Grant, tools: &mut Tools) -> io::Result<bool> {
+        for _ in 0..16 {
+            self.settle(grant, tools)?;
+            self.local(tools)?;
+            if grant.refresh()?.is_none() {
+                return Ok(false);
+            }
+            if matches!(self.loss, Some(Loss::Control(_))) {
+                if matches!(self.link.receive_available(), Ok(true)) {
+                    continue;
+                }
+                if let Some(Loss::Control(error)) = self.loss.take() {
+                    self.link.fail();
+                    self.loss = Some(Loss::Data(error));
+                }
+                continue;
+            }
+            if self.jobs.is_empty()
+                && let Some(Loss::Data(error)) = self.loss.take()
+            {
+                return Err(error);
+            }
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn admit(&mut self, grant: &mut Grant, tools: &mut Tools) -> io::Result<bool> {
+        let Some(lease) = grant.refresh()? else {
+            return Ok(false);
+        };
+        if let Some((key, watch)) = self.reclaim.pop_front() {
+            if tools.data_peer_current(key, lease)
+                && let Some(peer) = self.peers.get(&key)
+            {
+                let deadline = until(Duration::from_secs(25))?;
+                match self
+                    .link
+                    .submit(*peer, Operation::Unwatch { watch }, deadline)
+                {
+                    Ok(receipt) => {
+                        self.jobs.insert(
+                            receipt,
+                            Job {
+                                peer: key,
+                                work: Work::Reclaim,
+                            },
+                        );
+                    }
+                    Err(_) => {
+                        tools.retire_data_peer(key);
+                        self.retire(key)?;
+                    }
+                }
+            }
+            return Ok(true);
+        }
+        let Some(call) = tools.take_data(lease) else {
+            return self.local(tools);
+        };
+        let peer = if let Some(peer) = self.peers.get(&call.peer) {
+            *peer
+        } else {
+            match self.link.open_peer(call.actor) {
+                Ok(peer) => {
+                    self.peers.insert(call.peer, peer);
+                    peer
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    tools.complete_data(call.ticket, Err(ErrorKind::Busy), lease)?;
+                    return Ok(true);
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let work = Work::Client {
+            ticket: call.ticket,
+            initial_watch: matches!(call.op, Operation::Watch { .. }),
+        };
+        let receipt = self.link.submit(peer, call.op, call.deadline)?;
+        self.jobs.insert(
+            receipt,
+            Job {
+                peer: call.peer,
+                work,
+            },
+        );
+        Ok(true)
+    }
+}
+
+fn error_kind(failure: Failure) -> ErrorKind {
+    match failure {
+        Failure::Invalid => ErrorKind::Invalid,
+        Failure::Busy => ErrorKind::Busy,
+        Failure::Conflict => ErrorKind::Conflict,
+        Failure::Refused => ErrorKind::Refused,
+        Failure::Cancelled => ErrorKind::Cancelled,
+        Failure::UnknownOutcome => ErrorKind::UnknownOutcome,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::{BufRead, BufReader, PipeWriter, Read, Write};
+    use std::net::Shutdown;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::net::UnixStream;
+    use std::path::{Path, PathBuf};
+
+    use ko_sys::event::{Events, Mode};
+    use ko_wire::ids::Instance;
+    use ko_wire::protocol::{
+        self,
+        tools::{DatabaseId, Reply, RequestId, ServerHello, Service},
+    };
+    use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+    use crate::admission::tests::{SIGNAL_TEST, tools_fixture};
+    use crate::lease::tests::LAYOUT;
+    use crate::tools::Metadata;
+
+    const TIMEOUT: Duration = Duration::from_secs(2);
+    const SERVICE: &str = "{\"id\":\"55555555-5555-4555-8555-555555555555\",\"name\":\"notes\"}";
+
+    #[derive(Debug)]
+    struct Harness {
+        grant: Grant,
+        tools: Tools,
+        data: Data,
+        worker: BufReader<UnixStream>,
+        observer: PipeWriter,
+        _observer_keep: PipeWriter,
+        root: PathBuf,
+        lock: PathBuf,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum WorkerRequest {
+        Prepare {
+            sequence: u64,
+            peer: u64,
+            actor: Service,
+            op: Operation,
+        },
+        Retire {
+            peer: u64,
+        },
+    }
+
+    fn send(stream: &UnixStream, frame: &str) {
+        writeln!(&*stream, "{frame}").unwrap();
+    }
+
+    fn read<T: Serialize + DeserializeOwned>(stream: &mut BufReader<UnixStream>) -> T {
+        let mut line = String::new();
+        assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+        protocol::decode(line.as_bytes()).unwrap()
+    }
+
+    fn id(n: u32) -> RequestId {
+        n.try_into().unwrap()
+    }
+
+    fn request(id: u32, kind: &str) -> String {
+        format!(
+            r#"{{"type":"data","id":{id},"op":{{"type":"{kind}","statement":{{"sql":"SELECT 1","params":[]}}}}}}"#
+        )
+    }
+
+    fn result(sequence: u64, outcome: &Outcome) -> String {
+        format!(
+            r#"{{"type":"result","sequence":{sequence},"outcome":{}}}"#,
+            protocol::json(outcome)
+        )
+    }
+
+    fn executed() -> Outcome {
+        protocol::decode(
+            br#"{"type":"executed","result":{"columns":[],"rows":[],"row_count":"1"}}"#,
+        )
+        .unwrap()
+    }
+
+    fn prepare(worker: &mut BufReader<UnixStream>) -> (u64, u64, Service, Operation) {
+        let WorkerRequest::Prepare {
+            sequence,
+            peer,
+            actor,
+            op,
+        } = read(worker)
+        else {
+            panic!("expected data preparation")
+        };
+        (sequence, peer, actor, op)
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let root = Path::new("/tmp")
+                .canonicalize()
+                .unwrap()
+                .join(Instance::mint().unwrap().to_string());
+            fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+            let (mut grant, observer_keep, observer, lock) = tools_fixture(&root);
+            let database =
+                DatabaseId::try_from("55555555-5555-4555-8555-555555555555".to_owned()).unwrap();
+            let mut tools = Tools::start(&mut grant, database).unwrap().unwrap();
+            tools.set_host(Some("1".repeat(64).try_into().unwrap()));
+            let (link, worker) = UnixStream::pair().unwrap();
+            link.set_nonblocking(true).unwrap();
+            worker.set_read_timeout(Some(TIMEOUT)).unwrap();
+            worker.set_write_timeout(Some(TIMEOUT)).unwrap();
+            let data = Data::new(DataLink::fixture(link).unwrap(), &mut grant);
+            Self {
+                grant,
+                tools,
+                data,
+                worker: BufReader::new(worker),
+                observer,
+                _observer_keep: observer_keep,
+                root,
+                lock,
+            }
+        }
+
+        fn peer_turn(&mut self) {
+            let mut events = Events::default();
+            self.grant.poll().turn(Mode::Peek, &mut events).unwrap();
+            self.tools.turn(&mut self.grant, &events).unwrap();
+        }
+
+        fn turn(&mut self) -> io::Result<bool> {
+            self.peer_turn();
+            let result = self.data.turn(&mut self.grant, &mut self.tools, None);
+            self.tools
+                .turn(&mut self.grant, &Events::default())
+                .unwrap();
+            self.peer_turn();
+            result
+        }
+
+        fn connect(&mut self) -> BufReader<UnixStream> {
+            let stream = UnixStream::connect(self.lock.with_extension("sock")).unwrap();
+            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            stream.set_write_timeout(Some(TIMEOUT)).unwrap();
+            send(
+                &stream,
+                &format!(
+                    r#"{{"type":"host_hello","version":1,"grant":"{}"}}"#,
+                    "1".repeat(64)
+                ),
+            );
+            self.peer_turn();
+            self.peer_turn();
+            self.peer_turn();
+            let mut peer = BufReader::new(stream);
+            assert!(matches!(
+                read::<ServerHello>(&mut peer),
+                ServerHello::Welcome { .. }
+            ));
+            send(
+                peer.get_ref(),
+                &format!(
+                    r#"{{"type":"auth","id":1,"credential":{{"service":{SERVICE},"secret":"{}"}}}}"#,
+                    "2".repeat(64)
+                ),
+            );
+            let end = until(TIMEOUT).unwrap();
+            let call = loop {
+                self.peer_turn();
+                let lease = self.grant.refresh().unwrap().unwrap();
+                if let Some(call) = self.tools.take_catalog(lease) {
+                    break call;
+                }
+                assert!(Instant::now() < end);
+            };
+            let lease = self.grant.refresh().unwrap().unwrap();
+            self.tools
+                .complete_catalog(
+                    call.ticket,
+                    Ok(Metadata {
+                        service: protocol::decode(SERVICE.as_bytes()).unwrap(),
+                        title: "Notes".to_owned().try_into().unwrap(),
+                        description: String::new().try_into().unwrap(),
+                    }),
+                    lease,
+                )
+                .unwrap();
+            self.tools
+                .turn(&mut self.grant, &Events::default())
+                .unwrap();
+            self.peer_turn();
+            assert!(matches!(
+                read::<Reply>(&mut peer),
+                Reply::Authenticated { .. }
+            ));
+            peer
+        }
+
+        fn decision(&mut self, expected: u8) {
+            let mut byte = [0];
+            self.worker.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, [expected]);
+        }
+
+        fn pending(&mut self) {
+            self.observer.write_all(b"{").unwrap();
+            assert!(self.grant.refresh().unwrap().is_none());
+        }
+
+        fn live(&mut self) {
+            writeln!(self.observer, "{}", &LAYOUT[1..]).unwrap();
+            assert!(self.grant.refresh().unwrap().is_some());
+        }
+
+        fn stop(mut self) {
+            self.data.stop(&mut self.grant).unwrap();
+            assert!(self.data.peers.is_empty());
+            self.tools.stop(&mut self.grant).unwrap();
+            self.grant.stop().unwrap();
+            fs::remove_file(self.lock).unwrap();
+            fs::remove_dir_all(self.root).unwrap();
+        }
+    }
+
+    #[test]
+    fn lease_recovery_rechecks_dispatch_and_settlement() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut peer = h.connect();
+        for (request_id, decision) in [(2, b'+'), (3, b'-')] {
+            send(peer.get_ref(), &request(request_id, "execute"));
+            h.peer_turn();
+            assert!(h.data.admit(&mut h.grant, &mut h.tools).unwrap());
+            h.pending();
+            h.data.advance(&mut h.grant, &mut h.tools);
+            let (sequence, worker_peer, _, _) = prepare(&mut h.worker);
+            assert!(h.worker.buffer().is_empty());
+            assert_eq!(h.data.link.interest(), ko_sys::event::Interest::Read);
+            if decision == b'-' {
+                h.tools.set_host(None);
+            }
+            h.live();
+            h.data.advance(&mut h.grant, &mut h.tools);
+            h.decision(decision);
+            if decision == b'+' {
+                h.pending();
+                send(h.worker.get_ref(), &result(sequence, &executed()));
+                assert!(!h.turn().unwrap());
+                assert_eq!(h.data.jobs.len(), 1);
+                h.live();
+                h.turn().unwrap();
+                assert_eq!(
+                    read::<Reply>(&mut peer),
+                    Reply::Data {
+                        id: id(request_id),
+                        outcome: executed()
+                    }
+                );
+            } else {
+                send(
+                    h.worker.get_ref(),
+                    &format!(r#"{{"type":"error","sequence":{sequence},"kind":"cancelled"}}"#),
+                );
+                h.turn().unwrap();
+                assert!(
+                    matches!(read::<WorkerRequest>(&mut h.worker), WorkerRequest::Retire { peer } if peer == worker_peer)
+                );
+                assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
+            }
+        }
+        h.stop();
+    }
+
+    #[test]
+    fn crossed_watch_reclaims_before_sibling_work_and_failure_retires_one_generation() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut a = h.connect();
+        let mut b = h.connect();
+        send(a.get_ref(), &request(2, "watch"));
+        assert!(h.turn().unwrap());
+        let (sequence, a_handle, actor, _) = prepare(&mut h.worker);
+        h.decision(b'+');
+        send(a.get_ref(), r#"{"type":"cancel","id":3,"target":2}"#);
+        send(b.get_ref(), &request(2, "execute"));
+        h.turn().unwrap();
+        assert_eq!(read::<Reply>(&mut a), Reply::CancelAck { id: id(3) });
+        let reset = protocol::decode(
+            br#"{"type":"reset","watch":"1","version":"1","columns":["n"],"items":[]}"#,
+        )
+        .unwrap();
+        send(h.worker.get_ref(), &result(sequence, &reset));
+        assert!(h.turn().unwrap());
+        let (sequence, cleanup, _, cleanup_op) = prepare(&mut h.worker);
+        h.decision(b'+');
+        assert_eq!(cleanup, a_handle);
+        assert_eq!(
+            cleanup_op,
+            Operation::Unwatch {
+                watch: "1".to_owned().try_into().unwrap()
+            }
+        );
+        assert!(matches!(
+            read::<Reply>(&mut a),
+            Reply::Error {
+                kind: ErrorKind::Cancelled,
+                ..
+            }
+        ));
+        send(
+            h.worker.get_ref(),
+            &format!(r#"{{"type":"error","sequence":{sequence},"kind":"refused"}}"#),
+        );
+        assert!(h.turn().unwrap());
+        assert!(
+            matches!(read::<WorkerRequest>(&mut h.worker), WorkerRequest::Retire { peer } if peer == a_handle)
+        );
+        h.turn().unwrap();
+        let (sequence, b_handle, b_actor, b_op) = prepare(&mut h.worker);
+        h.decision(b'+');
+        assert!(matches!(b_op, Operation::Execute { .. }));
+        assert_eq!(b_actor, actor);
+        assert_ne!(b_handle, a_handle);
+        send(h.worker.get_ref(), &result(sequence, &executed()));
+        h.turn().unwrap();
+        assert_eq!(a.read_line(&mut String::new()).unwrap(), 0);
+        assert_eq!(
+            read::<Reply>(&mut b),
+            Reply::Data {
+                id: id(2),
+                outcome: executed()
+            }
+        );
+        let mut again = h.connect();
+        send(again.get_ref(), &request(2, "execute"));
+        h.turn().unwrap();
+        let (sequence, handle, _, _) = prepare(&mut h.worker);
+        h.decision(b'+');
+        assert_ne!(handle, a_handle);
+        assert_ne!(handle, b_handle);
+        send(h.worker.get_ref(), &result(sequence, &executed()));
+        h.turn().unwrap();
+        assert_eq!(
+            read::<Reply>(&mut again),
+            Reply::Data {
+                id: id(2),
+                outcome: executed()
+            }
+        );
+        h.stop();
+    }
+
+    #[test]
+    fn worker_loss_drains_known_results_and_unknown_parked_next() {
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let mut h = Harness::new();
+        let mut a = h.connect();
+        let mut b = h.connect();
+        send(
+            a.get_ref(),
+            r#"{"type":"data","id":2,"op":{"type":"next","watch":"1","after":"1"}}"#,
+        );
+        h.turn().unwrap();
+        let (sequence, _, _, _) = prepare(&mut h.worker);
+        h.decision(b'+');
+        send(
+            h.worker.get_ref(),
+            &format!(r#"{{"type":"parked","sequence":{sequence}}}"#),
+        );
+        send(b.get_ref(), &request(2, "execute"));
+        h.turn().unwrap();
+        let (sequence, _, _, _) = prepare(&mut h.worker);
+        h.decision(b'+');
+        send(h.worker.get_ref(), &result(sequence, &executed()));
+        h.worker.get_ref().shutdown(Shutdown::Both).unwrap();
+        let end = until(TIMEOUT).unwrap();
+        loop {
+            match h.turn() {
+                Ok(_) => assert!(Instant::now() < end),
+                Err(error) => {
+                    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            read::<Reply>(&mut b),
+            Reply::Data {
+                id: id(2),
+                outcome: executed()
+            }
+        );
+        assert!(matches!(
+            read::<Reply>(&mut a),
+            Reply::Error {
+                kind: ErrorKind::UnknownOutcome,
+                ..
+            }
+        ));
+        assert!(h.data.jobs.is_empty());
+        h.stop();
+    }
+}
