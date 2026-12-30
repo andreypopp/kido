@@ -1,4 +1,5 @@
 import { dataAccess, dataExecute, type DataPort } from "./data-access.ts";
+import type { Operations } from "./definitions.ts";
 import { isDataResult } from "./data-wire.ts";
 import { invokeCalls, invokeDiscovery, type InvokePort } from "./invoke-calls.ts";
 import { isInvokeOutcome } from "./invoke-wire.ts";
@@ -91,7 +92,9 @@ const invokes: InvokePort = { signal, request: (op, caller, tx) => {
   return post({ lane: "invoke", op, tx }, caller).then(reply => { if (!isInvokeOutcome(reply)) throw pageError("invalid"); return reply; });
 } };
 export const { execute, executeBatch, watch } = dataAccess(data, pageWatchLimit);
-export const { call, client } = invokeCalls(invokes, signal);
+const calls = invokeCalls(invokes, signal);
+export const call: Operations["call"] = calls.call;
+export const client: Operations["client"] = calls.client;
 export const { search, describe } = invokeDiscovery(invokes, signal);
 const transactions = transactionClient({ signal,
   request: (op, caller) => post({ lane: "transaction", op }, caller).then(reply => {

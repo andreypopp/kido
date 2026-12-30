@@ -96,7 +96,10 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
   return authenticated;
 }
 
-export function hostTools(binding: Readonly<Binding>, scope: Scope) {
+export function hostTools(binding: Readonly<Binding>, scope: Scope):
+  Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "nullable"> & {
+    enrollAndConnect(name: string, options?: ConnectOptions): Promise<Service>;
+  } {
   const { socket, stateHome, instance, session, database, grant } = binding;
   const path = socketPath(socket);
   if (typeof stateHome !== "string" || !isAbsolute(stateHome) || stateHome.includes("\0")) {

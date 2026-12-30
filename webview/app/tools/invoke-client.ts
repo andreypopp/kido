@@ -1,7 +1,8 @@
 import { addAbortListener } from "node:events";
-import { toolHandler, type CallContext, type CheckedTools, type Options, type Tools } from "./definitions.ts";
+import { toolHandler, type CallContext, type CheckedTools, type Operations, type Options, type Tools } from "./definitions.ts";
 import { invokeCalls, invokeDiscovery, requestInvoke, type InvokePort } from "./invoke-calls.ts";
 import { interruptible } from "./interruptible.ts";
+import type { Service } from "./service-types.ts";
 import type { TxHandle } from "./transaction-wire.ts";
 import { decodeJson, isInvokeEvent, isInvokeOutcome, type InvocationId, type InvokeEvent, type InvokeOperation } from "./invoke-wire.ts";
 import type { transactionClient } from "./transactions.ts";
@@ -10,7 +11,7 @@ export { invokeCalls, type InvokePort } from "./invoke-calls.ts";
 
 export function invocationClient(port: InvokePort, transactions: Pick<ReturnType<typeof transactionClient>, "invocation">) {
   const lifetime = new AbortController();
-  const signal = AbortSignal.any([port.signal, lifetime.signal]);
+  const signal: AbortSignal = AbortSignal.any([port.signal, lifetime.signal]);
   const handlers = new Map<string, NonNullable<ReturnType<typeof toolHandler>>>();
   const active = new Map<InvocationId, { scope: AbortController; task: Promise<void> }>();
   const maxHandlers = 32;
@@ -198,5 +199,6 @@ export function invocationClient(port: InvokePort, transactions: Pick<ReturnType
 
   // The owner checks for an earlier abort and listens for later aborts.
   // Retire the transport only once, including if its teardown calls close().
-  return { signal, service: { register, ...invokeCalls(port, signal), ...invokeDiscovery(port, signal) }, ready, receive, close } as const;
+  const service: Operations & Pick<Service, "register"> = { register, ...invokeCalls(port, signal), ...invokeDiscovery(port, signal) };
+  return { signal, service, ready, receive, close } as const;
 }
