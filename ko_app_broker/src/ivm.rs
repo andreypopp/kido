@@ -16,6 +16,7 @@ mod outer;
 mod real_sum;
 mod semi;
 mod set;
+mod sides;
 mod top_k;
 
 pub use group::{Group, Totals, average};
@@ -27,6 +28,7 @@ pub use outer::{OuterJoin, OuterKind};
 pub use real_sum::{RealSum, average_real};
 pub use semi::{SemiJoin, SemiKind};
 pub use set::{SetKind, SetOperation};
+pub use sides::{JoinIndex, JoinSide, Snapshot, Staged, join_sides};
 pub use top_k::TopK;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
