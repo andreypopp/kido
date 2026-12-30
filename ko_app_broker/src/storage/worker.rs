@@ -730,13 +730,13 @@ mod tests {
     }
 
     fn wait_data(link: &data::DataLink, end: Instant) {
-        let left = remaining(end).unwrap();
         if link
             .deadline()
             .is_some_and(|deadline| deadline <= Instant::now())
         {
             return;
         }
+        let left = remaining(end).unwrap();
         let wait = if link.interest().writes() {
             Want::Write
         } else {
@@ -787,7 +787,8 @@ mod tests {
                 assert_eq!(completion.receipt, receipt);
                 return completion.result;
             }
-            wait_data(link, end);
+            // SQLite can wait for a lock much longer than its timeout. The link has the deadline.
+            wait_data(link, link.deadline().unwrap());
         }
     }
 

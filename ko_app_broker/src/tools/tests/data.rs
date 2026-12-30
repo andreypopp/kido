@@ -290,7 +290,7 @@ fn data_mux_retires_each_generation_and_late_tickets_cannot_cross_peers() {
     h.authenticate(&disconnected, &metadata);
     send(&disconnected, next(2));
     let disconnected_call = h.take_data(2);
-    drop(disconnected);
+    disconnect(disconnected);
     h.until(|tools| tools.data_retired.contains(&disconnected_call.peer));
     assert_eq!(h.tools.take_retired(), Some(disconnected_call.peer));
     assert_eq!(h.tools.take_retired(), None);
@@ -404,7 +404,7 @@ fn data_mux_drains_retirement_discovered_during_take_before_next_ticket() {
     h.authenticate(&peer, &metadata);
     send(&peer, next(2));
     h.until(|tools| tools.peers.iter().any(Peer::data_ready));
-    drop(departing);
+    disconnect(departing);
     let Stream::Live(lease) = &h.observer else {
         panic!("expected lease")
     };
