@@ -1571,6 +1571,16 @@ fn extra(annotations: &str, field: &str) -> Definition {
     decode(json.as_bytes()).unwrap()
 }
 
+fn table(name: &str) -> Definition {
+    let prefix = name.to_ascii_lowercase();
+    let json = format!(
+        r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,
+        "properties":{{"id":{{"type":"string","pattern":"^{prefix}_[0-9a-hjkmnp-tv-z]{{20}}$"}},
+        "a":{{"type":"string"}}}},"required":["id"]}}}}"#
+    );
+    decode(json.as_bytes()).unwrap()
+}
+
 fn second(db: &mut Database) -> rusqlite::Connection {
     let entropy = std::fs::File::open("/dev/urandom").unwrap();
     db.store.files.connect(entropy).unwrap()
@@ -1881,15 +1891,6 @@ fn a_rolled_back_define_leaves_no_root_page() {
     let (mut db, actor, _) = item(&project);
     let other = second(&mut db);
     let store = SchemaStore::default();
-    let table = |name: &str| -> Definition {
-        let prefix = name.to_ascii_lowercase();
-        let json = format!(
-            r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,
-            "properties":{{"id":{{"type":"string","pattern":"^{prefix}_[0-9a-hjkmnp-tv-z]{{20}}$"}},
-            "a":{{"type":"string"}}}},"required":["id"]}}}}"#
-        );
-        decode(json.as_bytes()).unwrap()
-    };
     let tx = write(&db.store.connection);
     define_new(&store, &tx, &actor, &table("A"));
     define_new(&store, &tx, &actor, &table("B"));
@@ -2088,11 +2089,6 @@ fn a_verdict_is_not_carried_over_a_rolled_back_define() {
     let (mut db, actor, _) = item(&project);
     let other = second(&mut db);
     let store = SchemaStore::default();
-    let table = |name: &str| {
-        let mut definition = extra("", r#""a":{"type":"string"}"#);
-        definition.name = name.into();
-        definition
-    };
     let sql = r#"SELECT id FROM "sales.a""#;
     let a = sources(&["sales.a"]);
     let tx = write(&db.store.connection);
