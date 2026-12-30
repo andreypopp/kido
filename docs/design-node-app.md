@@ -2288,6 +2288,23 @@ triggers included, and finds each table that the program opens. This
 check fails closed: an unknown opcode, root page or database refuses
 the statement. Its `OPCODES` list in `query.rs` must be examined at
 each SQLite upgrade.
+
+The tables that a program opens are remembered for each compiled
+schema, so a new schema version starts with nothing. The key is the
+exact text of the statement. Parameters are not in the key: they can
+change the index of a plan, but not its tables. A capture with tables
+in `temp`, which only the tests have, does not use this memory. The
+triggers of the other captures open no table. Only a result without
+error is stored. The authorizer and the checks of names run for each
+statement as before. The limit is 16 MiB for each compiled schema that
+is alive. A new entry is in a part with 1/8 of this limit, which is
+emptied when it is full, and moves to the used part at its first hit.
+A full used part becomes the old one, and the old one before it goes.
+A text that runs again in each such generation stays. An app that runs
+many large texts twice can thus remove the entries of others, which
+costs time and does not change a result. The check of a watch at its
+open does not use this memory.
+
 The checks of names read a text literal as a name, because SQLite
 accepts `'name'` as a table name. A literal that comes after `=`, `<`,
 `>` or `|` is not a name: no table name can be there. A statement that

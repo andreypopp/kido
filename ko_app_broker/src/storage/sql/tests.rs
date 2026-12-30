@@ -13,7 +13,7 @@ use ko_wire::protocol::{
 use rusqlite::Transaction;
 
 use super::*;
-use super::{Compiled, QueryContext, SchemaStore, define_in};
+use super::{Compiled, QueryContext, SchemaStore, define_in, verdicts};
 use crate::ivm_plan::SourceSpec;
 use crate::storage::{
     Database,
@@ -1619,6 +1619,16 @@ fn extra(annotations: &str, field: &str) -> Definition {
     decode(json.as_bytes()).unwrap()
 }
 
+fn table(name: &str) -> Definition {
+    let prefix = name.to_ascii_lowercase();
+    let json = format!(
+        r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,
+        "properties":{{"id":{{"type":"string","pattern":"^{prefix}_[0-9a-hjkmnp-tv-z]{{20}}$"}},
+        "a":{{"type":"string"}}}},"required":["id"]}}}}"#
+    );
+    decode(json.as_bytes()).unwrap()
+}
+
 fn second(db: &mut Database) -> rusqlite::Connection {
     let entropy = std::fs::File::open("/dev/urandom").unwrap();
     db.store.files.connect(entropy).unwrap()
@@ -1929,15 +1939,6 @@ fn a_rolled_back_define_leaves_no_root_page() {
     let (mut db, actor, _) = item(&project);
     let other = second(&mut db);
     let store = SchemaStore::default();
-    let table = |name: &str| -> Definition {
-        let prefix = name.to_ascii_lowercase();
-        let json = format!(
-            r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,
-            "properties":{{"id":{{"type":"string","pattern":"^{prefix}_[0-9a-hjkmnp-tv-z]{{20}}$"}},
-            "a":{{"type":"string"}}}},"required":["id"]}}}}"#
-        );
-        decode(json.as_bytes()).unwrap()
-    };
     let tx = write(&db.store.connection);
     define_new(&store, &tx, &actor, &table("A"));
     define_new(&store, &tx, &actor, &table("B"));
@@ -1971,6 +1972,396 @@ fn a_rolled_back_define_leaves_no_root_page() {
         let private = statement("SELECT name FROM koapp_services", vec![]);
         assert!(context.watch(&private).is_err());
     }
+}
+
+/// The sources of a run of `sql`, and the hits and misses of the verdicts.
+fn counted(
+    store: &SchemaStore,
+    tx: &Transaction<'_>,
+    sql: &str,
+    params: Vec<Scalar>,
+) -> (Option<BTreeSet<String>>, usize, usize) {
+    let compiled = latest(store, tx);
+    verdicts::HITS.set(0);
+    verdicts::MISSES.set(0);
+    let result = QueryContext::with(tx, &compiled).unwrap().run(
+        &statement(sql, params),
+        Mode::Execute,
+        &mut (1 << 20),
+    );
+    (
+        result.ok().map(|result| result.sources),
+        verdicts::HITS.get(),
+        verdicts::MISSES.get(),
+    )
+}
+
+fn stored(compiled: &Compiled, sql: &str) -> bool {
+    compiled.schema.verdicts.get(sql).is_some()
+}
+
+fn sources(names: &[&str]) -> Option<BTreeSet<String>> {
+    Some(names.iter().map(|&name| name.to_owned()).collect())
+}
+
+const BY_ID: &str = r#"SELECT done FROM "sales.item" WHERE id = ?"#;
+
+#[test]
+fn the_second_run_of_a_text_is_a_hit_on_every_connection() {
+    let project = Project::new();
+    let (mut db, _, _) = item(&project);
+    let crm = owner(&mut db, "crm");
+    let other = second(&mut db);
+    let pool = crate::storage::transactions::Pool::open(&mut db).unwrap();
+    let store = db.store.schema.clone();
+    let id = || vec![Scalar::Text(A.to_owned())];
+    let item = sources(&["sales.item"]);
+    // A write transaction does not store the schema that it compiles.
+    latest(&store, &read(&db.store.connection));
+    let tx = write(&db.store.connection);
+    assert_eq!(
+        counted(&store, &tx, BY_ID, id()),
+        (item.clone(), 0, 1),
+        "first"
+    );
+    assert_eq!(
+        counted(&store, &tx, BY_ID, id()),
+        (item.clone(), 1, 0),
+        "second"
+    );
+    tx.commit().unwrap();
+    for connection in [&other, pool.connection()] {
+        let tx = read(connection);
+        assert_eq!(counted(&store, &tx, BY_ID, id()), (item.clone(), 1, 0));
+    }
+    let mut registry = Registry::new(db.id());
+    verdicts::HITS.set(0);
+    let (results, _) = db
+        .capture_write_projected(&crm, &mut registry, &[statement(BY_ID, id())])
+        .unwrap();
+    assert_eq!(Some(results[0].sources.clone()), item);
+    assert_eq!(verdicts::HITS.get(), 1);
+    pool.close().unwrap();
+}
+
+#[test]
+fn each_text_and_each_schema_has_its_own_verdict() {
+    let project = Project::new();
+    let (mut db, actor, _) = item(&project);
+    let store = db.store.schema.clone();
+    let id = || vec![Scalar::Text(A.to_owned())];
+    let item = sources(&["sales.item"]);
+    let texts = [
+        BY_ID.to_owned(),
+        BY_ID.replace("SELECT", "select"),
+        BY_ID.replace(" = ", "  = "),
+        format!("{BY_ID} -- one"),
+    ];
+    let tx = read(&db.store.connection);
+    for text in &texts {
+        assert_eq!(counted(&store, &tx, text, id()), (item.clone(), 0, 1));
+        assert_eq!(counted(&store, &tx, text, id()), (item.clone(), 1, 0));
+    }
+    drop(tx);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            define(tx, &actor, &extra("", r#""a":{"type":"string"}"#))
+        })
+        .unwrap();
+    let tx = read(&db.store.connection);
+    assert_eq!(counted(&store, &tx, BY_ID, id()), (item, 0, 1));
+}
+
+#[test]
+fn a_refused_or_failing_text_stores_nothing() {
+    let project = Project::new();
+    let (db, _, _) = item(&project);
+    let store = db.store.schema.clone();
+    let tx = read(&db.store.connection);
+    let private = r#"SELECT i.id FROM "sales.item" i JOIN koapp_services USING (id)"#;
+    for sql in [
+        "SELECT name FROM koapp_services",
+        r#"SELECT nope FROM "sales.item""#,
+        private,
+    ] {
+        for _ in 0..2 {
+            assert_eq!(counted(&store, &tx, sql, vec![]).0, None, "{sql}");
+            assert!(!stored(&latest(&store, &tx), sql), "{sql}");
+        }
+    }
+    // Without the name scan, the program check is what refuses, at each run.
+    super::query::NAME_GUARD_OFF.set(true);
+    for _ in 0..2 {
+        assert_eq!(counted(&store, &tx, private, vec![]), (None, 0, 1));
+    }
+    super::query::NAME_GUARD_OFF.set(false);
+    assert!(!stored(&latest(&store, &tx), private));
+}
+
+#[test]
+fn parameters_that_choose_an_index_open_the_same_tables() {
+    let project = Project::new();
+    let (mut db, actor, _) = item(&project);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            define(tx, &actor, &extra("", r#""a":{"type":"string"}"#))
+        })
+        .unwrap();
+    let store = db.store.schema.clone();
+    let tx = read(&db.store.connection);
+    let sql = r#"SELECT i.id FROM "sales.item" AS i LEFT JOIN "sales.extra" AS e ON e.id = i.id
+        WHERE i.id LIKE ? OR e.a GLOB ?"#;
+    let both = sources(&["sales.extra", "sales.item"]);
+    let text = |value: &str| Scalar::Text(value.to_owned());
+    // Each hit reads the program again with these parameters.
+    for (at, params) in [
+        vec![text("00%"), text("a*")],
+        vec![text("%a"), text("*a")],
+        vec![Scalar::Null, Scalar::Integer(1)],
+        vec![text(""), Scalar::Null],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let hit = usize::from(at > 0);
+        assert_eq!(
+            counted(&store, &tx, sql, params),
+            (both.clone(), hit, 1 - hit)
+        );
+    }
+}
+
+#[test]
+fn a_verdict_is_not_carried_over_a_rolled_back_define() {
+    let project = Project::new();
+    let (mut db, actor, _) = item(&project);
+    let other = second(&mut db);
+    let store = SchemaStore::default();
+    let sql = r#"SELECT id FROM "sales.a""#;
+    let a = sources(&["sales.a"]);
+    let tx = write(&db.store.connection);
+    define_new(&store, &tx, &actor, &table("A"));
+    define_new(&store, &tx, &actor, &table("B"));
+    let rolled_back = latest(&store, &tx);
+    let context = QueryContext::with(&tx, &rolled_back).unwrap();
+    context
+        .run(&statement(sql, vec![]), Mode::Execute, &mut (1 << 20))
+        .unwrap();
+    assert!(stored(&rolled_back, sql));
+    drop(tx);
+    let tx = write(&db.store.connection);
+    define_new(&store, &tx, &actor, &table("B"));
+    define_new(&store, &tx, &actor, &table("A"));
+    tx.commit().unwrap();
+
+    for (connection, hit) in [(&db.store.connection, 0), (&other, 1)] {
+        let tx = read(connection);
+        assert_eq!(latest(&store, &tx).version, rolled_back.version);
+        assert_eq!(counted(&store, &tx, sql, vec![]), (a.clone(), hit, 1 - hit));
+    }
+}
+
+#[test]
+fn an_error_has_the_same_text_with_a_verdict_as_with_a_full_check() {
+    let project = Project::new();
+    let (db, _, _) = item(&project);
+    let store = db.store.schema.clone();
+    latest(&store, &read(&db.store.connection));
+    let tx = write(&db.store.connection);
+    insert(&tx, A).unwrap();
+    let copy = r#"INSERT INTO "sales.item" SELECT * FROM "sales.item""#;
+    // Each text, and whether the guard accepts it, so that only its run fails.
+    for (sql, accepted) in [
+        (copy, true),
+        (r#"UPDATE "sales.item" SET done = 5"#, true),
+        (r#"UPDATE "sales.item" SET id = 'x'"#, true),
+        (
+            r#"SELECT abs(-9223372036854775807 - 1) FROM "sales.item""#,
+            true,
+        ),
+        (r#"SELECT nothing FROM "sales.item""#, false),
+        (r#"SELECT id, id FROM "sales.item""#, false),
+        (r#"SELECT id FROM "sales.item" WHERE id = ?"#, false),
+        ("SELECT * FROM \"sales.nothing\"", false),
+        ("SELECT * FROM koapp_services", false),
+        ("SELECT load_extension('x')", false),
+        ("SELECT changes()", false),
+        ("SELECT\n 1 +", false),
+    ] {
+        let failing = statement(sql, vec![]);
+        let single = |compiled: &Compiled| {
+            let context = QueryContext::with(&tx, compiled).unwrap();
+            let result = context.run(&failing, Mode::Execute, &mut (1 << 20));
+            format!("{:?}", result.unwrap_err())
+        };
+        let batch = |compiled: &Compiled| {
+            let context = QueryContext::with(&tx, compiled).unwrap();
+            let statements = [statement("SELECT 1 AS n", vec![]), failing.clone()];
+            let result = context.run_prepared(&statements, true, &mut |_| Ok(()));
+            format!("{:?}", result.unwrap_err())
+        };
+        let runs: [&dyn Fn(&Compiled) -> String; 2] = [&single, &batch];
+        for run in runs {
+            let full = run(&compiled(&tx));
+            let kept = latest(&store, &tx);
+            for _ in 0..3 {
+                assert_eq!(run(&kept), full, "{sql}");
+            }
+            assert_eq!(stored(&kept, sql), accepted, "{sql}: {full}");
+        }
+    }
+}
+
+#[test]
+fn a_schema_of_a_ddl_transaction_has_verdicts_of_its_own() {
+    let project = Project::new();
+    let (mut db, actor, _) = item(&project);
+    let other = second(&mut db);
+    let store = SchemaStore::default();
+    let sql = r#"SELECT done FROM "sales.item""#;
+    let tx = read(&other);
+    let before = latest(&store, &tx);
+    drop(tx);
+    let tx = write(&db.store.connection);
+    let run = |compiled: &Compiled| {
+        verdicts::MISSES.set(0);
+        QueryContext::with(&tx, compiled)
+            .unwrap()
+            .run(&statement(sql, vec![]), Mode::Execute, &mut (1 << 20))
+            .unwrap();
+        verdicts::MISSES.get()
+    };
+    assert_eq!(run(&before), 1);
+    let schema = store.transaction();
+    define_in(&schema, &tx, &actor, &extra("", r#""a":{"type":"string"}"#)).unwrap();
+    let after = schema.load(&tx).unwrap();
+    assert!(!stored(&after, sql));
+    assert_eq!((run(&after), run(&after)), (1, 0));
+    assert!(!stored(&schema.load(&tx).unwrap(), sql));
+    drop(tx);
+    // Nothing of the DDL transaction is visible to another one.
+    let tx = read(&other);
+    assert!(std::sync::Arc::ptr_eq(&latest(&store, &tx), &before));
+}
+
+/// The opcodes of the trigger programs of `sql` which open a b-tree or a module.
+fn trigger_opens(db: &rusqlite::Connection, sql: &str) -> (bool, Vec<String>) {
+    let mut program = db.prepare(&format!("EXPLAIN {sql}")).unwrap();
+    let mut rows = program.raw_query();
+    let (mut first, mut trigger, mut opens) = (true, false, Vec::new());
+    while let Some(row) = rows.next().unwrap() {
+        trigger |= !first && row.get::<_, i64>(0).unwrap() == 0;
+        first = false;
+        let opcode: String = row.get(1).unwrap();
+        if trigger && (opcode.starts_with("Open") && opcode != "OpenEphemeral")
+            || trigger && ["ReopenIdx", "Clear", "TableLock", "VOpen"].contains(&opcode.as_str())
+        {
+            opens.push(opcode);
+        }
+    }
+    (trigger, opens)
+}
+
+#[test]
+fn a_rust_capture_shares_the_verdicts() {
+    let project = Project::new();
+    let (mut db, actor, mut registry, first) = watched_item(&project);
+    let store = db.store.schema.clone();
+    let id = || vec![Scalar::Text(A.to_owned())];
+    let item = sources(&["sales.item"]);
+    let run = |db: &Database| {
+        let tx = write(&db.store.connection);
+        counted(&store, &tx, BY_ID, id())
+    };
+    let write_row = |db: &mut Database, registry: &mut Registry| {
+        let insert = format!(
+            r#"INSERT OR REPLACE INTO "sales.item" (id, done, amount) VALUES ('{A}', 1, 2)"#
+        );
+        verdicts::HITS.set(0);
+        let (results, changes) = db
+            .capture_write_projected(
+                &actor,
+                registry,
+                &[statement(&insert, vec![]), statement(BY_ID, id())],
+            )
+            .unwrap();
+        registry.commit(changes);
+        (Some(results[1].sources.clone()), verdicts::HITS.get())
+    };
+    latest(&store, &read(&db.store.connection));
+    assert_eq!(run(&db), (item.clone(), 0, 1), "without a capture");
+    assert_eq!(
+        write_row(&mut db, &mut registry),
+        (item.clone(), 1),
+        "starts"
+    );
+    assert_eq!(run(&db), (item.clone(), 1, 0), "installed");
+    for sql in [
+        r#"INSERT INTO "sales.item" (id, done, amount) VALUES ('x', 1, 1)"#,
+        r#"UPDATE "sales.item" SET amount = 3"#,
+        r#"DELETE FROM "sales.item""#,
+    ] {
+        let (trigger, opens) = trigger_opens(&db.store.connection, sql);
+        assert!(trigger, "{sql} runs no capture trigger");
+        assert!(
+            opens.is_empty(),
+            "a capture trigger opens a table: put the capture into the key of sql/verdicts.rs, \
+             or this cache can hide a table from the opened-table guard: {sql}: {opens:?}"
+        );
+    }
+    let second = Peer::new(std::num::NonZeroU64::MAX);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            let query = statement(r#"SELECT id, amount FROM "sales.item" ORDER BY id"#, vec![]);
+            registry
+                .watch(tx, &compiled(tx), second, &actor, query)
+                .map_err(|_| crate::storage::function_error("watch failed"))?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(write_row(&mut db, &mut registry).1, 2, "changes");
+    assert_eq!(run(&db), (item.clone(), 1, 0), "changed");
+    registry.retire_peer(first);
+    registry.retire_peer(second);
+    write_row(&mut db, &mut registry);
+    assert_eq!(run(&db), (item, 1, 0), "stopped");
+}
+
+#[test]
+fn a_program_is_the_same_on_each_connection() {
+    let project = Project::new();
+    let (mut db, actor, _) = item(&project);
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            define(tx, &actor, &extra("", r#""a":{"type":"string"}"#))
+        })
+        .unwrap();
+    let reader = second(&mut db);
+    reader.pragma_update(None, "query_only", true).unwrap();
+    let pool = crate::storage::transactions::Pool::open(&mut db).unwrap();
+    let store = db.store.schema.clone();
+    let item = r#""sales.item""#;
+    let extra = r#""sales.extra""#;
+    for sql in [
+        format!("SELECT i.id FROM {item} AS i JOIN {extra} AS e ON e.id = i.id"),
+        format!("UPDATE {item} SET amount = 1 FROM {extra} AS e WHERE e.id = {item}.id"),
+        format!("DELETE FROM {item} WHERE id IN (SELECT id FROM {extra})"),
+        format!("INSERT INTO {extra} (id, a) SELECT id, label FROM {item} RETURNING id"),
+        format!("WITH c AS (SELECT id FROM {extra}) SELECT count(*) FROM c, {item}"),
+        format!("SELECT j.value FROM {item}, json_each('[1]') AS j"),
+    ] {
+        let tables = [&db.store.connection, &reader, pool.connection()].map(|connection| {
+            let tx = read(connection);
+            let compiled = latest(&store, &tx);
+            QueryContext::reading(&tx, &compiled)
+                .unwrap()
+                .opened(&sql, Some(&[]))
+                .unwrap()
+        });
+        assert!(!tables[0].is_empty(), "{sql}");
+        assert_eq!(tables, [(); 3].map(|()| tables[0].clone()), "{sql}");
+    }
+    pool.close().unwrap();
 }
 
 #[test]
