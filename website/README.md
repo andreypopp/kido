@@ -86,7 +86,7 @@ The text before the generated part of these three pages is markdown:
 headings go into the list at the right. The files are not in
 `src/pages/`, because Astro makes a page of each markdown file there.
 
-The pages of the group koapp (`src/pages/docs/koapp-*.astro`) are the
+The pages of the group "koapp: apps" (`src/pages/docs/koapp-*.astro`) are the
 guide to `koapp` and `ko:app`. Each one shows its introduction,
 `src/prose/koapp-*.md`, and then sections of `webview/app/README.md` of
 this checkout, the guide that koapp installs. `src/lib/koapp.ts` names
@@ -96,6 +96,17 @@ repository at GitHub, and replaces a reference to
 a named section is missing, and when the guide has a `##` section that
 has no page and is not in `omitted` there. So a new section of the
 guide needs one line in that file.
+
+The pages of the group "koapp: data" (`src/pages/docs/koapp-*.md`) are the
+guide to the dashboard, to services and to `ko:app/tools`. They are
+written by hand. Both groups use the topic colour of koapp. When one of
+their sources changes (`webview/app/tools/`, `webview/app/row-id.ts`,
+the dashboard files of `webview/app/`, the service SQL of
+`ko_app_broker/`), update them. A `ts` example whose first line is a
+comment with a path below `.koapp/` is a complete file: check it with
+`koapp check` in a scratch project. "Data in pages" replaces the section
+"Call dashboard services from a page" of the guide, which is in
+`omitted` in `src/lib/koapp.ts`.
 
 `src/pages/docs/apps.md` is the page "Webview SDK" of the group
 Kido.app: `ko webview`, the Node SDK `webview/index.ts` and

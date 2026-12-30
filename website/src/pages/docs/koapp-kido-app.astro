@@ -3,7 +3,7 @@ import KoappSource from '../../components/KoappSource.astro';
 import Docs from '../../layouts/Docs.astro';
 import { guide } from '../../lib/koapp';
 import { Content, getHeadings } from '../../prose/koapp-kido-app.md';
-export const frontmatter = { title: 'Kido.app integration', group: 'koapp', order: 3 } as const;
+export const frontmatter = { title: 'Kido.app integration', group: 'koapp: apps', order: 3 } as const;
 const { html, headings } = guide('koapp-kido-app');
 ---
 <Docs frontmatter={frontmatter} headings={[...getHeadings(), ...headings]}>

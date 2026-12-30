@@ -1,0 +1,181 @@
+---
+layout: ../../layouts/Docs.astro
+title: Tables
+group: 'koapp: data'
+order: 3
+---
+
+A service keeps its data in tables. You declare a table in the [service file](../koapp-services/#a-service-file) with a schema, and the dashboard makes the table in `.koapp/db` when it loads the service. You do not write `CREATE TABLE`.
+
+<!-- PENDING: service-form -->
+<!-- PENDING: indexes -->
+
+```ts
+// .koapp/services/billing.ts
+import { arr, bool, id, int, nullable, num, obj, opt, service, str, tool } from "ko:app/tools";
+
+const invoice = obj({
+  id: id("Invoice"),
+  number: int({ minimum: 1 }),
+  customerId: id("Customer"),
+  status: str({ minLength: 1 }),
+  total: num({ minimum: 0 }),
+  dueAt: str({ format: "date-time" }),
+  paid: bool(),
+  note: opt(str({ maxLength: 2000 })),
+  paidAt: nullable(str({ format: "date-time" })),
+});
+
+export default service("billing", {
+  tables: {
+    Invoice: {
+      schema: invoice,
+      indexes: [
+        ["customerId", "dueAt desc"],
+        { on: ["dueAt"], where: "status = 'open'" },
+      ],
+      unique: [["number"]],
+    },
+  },
+  tools: {
+    open: tool({
+      description: "List the numbers of the open invoices, the next due date first.",
+      input: obj({}),
+      output: arr(int()),
+      async run(_args, ctx) {
+        const { rows } = await ctx.execute<{ number: number }>(
+          `SELECT number FROM "billing.invoice" WHERE status = 'open' ORDER BY "dueAt", id`,
+        );
+        return rows.map(row => row.number);
+      },
+    }),
+  },
+});
+```
+
+The key in `tables` is the name of the table, here `Invoice`. It is the same name that `id("Invoice")` takes. A table without indexes can give only its schema: `tables: { Invoice: invoice }`. In SQL, the table has the name of the service, a period, and the table name in small letters: `"billing.invoice"`. Write it in double quotes.
+
+A table name and a field name start with a letter or `_` and have only letters, digits and `_`, 63 characters at most. A table has 128 fields at most.
+
+## Field types
+
+The schema of a table is one `obj({ ... })`. Each key is a field, and each field holds one simple value:
+
+| Schema | The field holds | Rules that you can add |
+| --- | --- | --- |
+| `str()` | Text | `minLength`, `maxLength`, `format`, `pattern: "\\S"` |
+| `int()` | An integer | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` |
+| `num()` | A number with a fraction | The same as `int()` |
+| `bool()` | `true` or `false` | |
+| `lit(value)` | Only this one value | |
+| `id("Table")` | A row id of that table | |
+
+`format` is one of `"date-time"`, `"date"`, `"time"`, `"uuid"`, `"email"` and `"uri"`.
+
+The dashboard applies these rules at each `INSERT` and `UPDATE`, from each service, page and agent. A value that breaks a rule fails the statement with an error of the kind `conflict`. The message names the table and the field. A rule in the table is thus stronger than a check in one tool.
+
+Some limits of the types:
+
+- An integer must be between -9007199254740991 and 9007199254740991, the integers that a JavaScript number holds exactly.
+- A number must be finite: no `NaN` and no `Infinity`.
+- `pattern` takes only `"\\S"`, which means "has a character that is not a space". Other regular expressions are not available in a table. They work in the `input` and `output` of a tool.
+- A field cannot hold an array or an object. Put a list in a second table with a reference to the first one.
+- A JSON column is not available.
+
+Each schema function also takes `title` and `description`. They are for people and agents and they are the only parts of a table that you can change later.
+
+## Optional and nullable
+
+```ts
+note: opt(str({ maxLength: 2000 })),                 // can be absent
+paidAt: nullable(str({ format: "date-time" })),      // can be null
+```
+
+In the table both are the same: a field that can be empty. An `INSERT` can leave such a field out. Each other field must get a value in each `INSERT`, except `id`.
+
+SQL has only one empty value, `NULL`, and a row that you read has `null` for it. This matters when you use the same schema for the table and for the `output` of a tool: a row with an empty `note` has `note: null`, and `opt(str())` does not accept `null`. For a field that a tool returns from a row, use `nullable()`, as the tutorial does for `dueTo`.
+
+## Row ids
+
+Each table has the field `id`, and you declare it as `id: id("Invoice")`, with the name of the table. The dashboard refuses a table without it, or with another form of `id`.
+
+A row id is the table name in small letters, `_`, and 20 characters:
+
+```
+invoice_01jgc3k9x2v7m4q8t5wz
+todo_01jgc3k9x2v7m4q8t5wz
+```
+
+- You do not set the id. An `INSERT` without `id` gets a new one. Use `RETURNING id` to read it.
+- The ids of one table sort in the order in which the rows were made. `ORDER BY id` is thus "the oldest first".
+- The prefix tells you the table. An id of one table is refused in the `id` field of another table.
+- An id shows when its row was made. If that must stay private, add a field `str({ format: "uuid" })` and fill it with `gen_random_uuid()` in SQL, and show that one.
+
+To make an id before the insert, call `newId("Invoice")` in TypeScript or `new_id('invoice')` in SQL, and give the value to the `INSERT`.
+
+## References
+
+To point from one row to another, declare a field with the id of the other table:
+
+```ts
+customerId: id("Customer"),          // each invoice has a customer
+eventId: nullable(id("Event")),      // a todo item can have an event
+```
+
+The field accepts only text of the form `customer_…`. That is all it checks. It is not a foreign key:
+
+- The dashboard does not check that the row exists.
+- When you delete the customer, its invoices stay, with the old id.
+- The other table can be in another service, and it does not have to exist.
+
+Keep references correct in your tools: delete or update the rows that point to a row in the same [transaction](../koapp-services/#transactions).
+
+## Indexes and unique lists
+
+<!-- PENDING: indexes -->
+
+An index makes a query fast that filters or sorts by the fields of the index. Without one, the database reads each row of the table. A table of some hundred rows needs none. The `id` field always has an index.
+
+```ts
+indexes: [
+  ["customerId", "dueAt desc"],
+  { on: ["dueAt"], where: "status = 'open'" },
+],
+unique: [["number"]],
+```
+
+`indexes` is a list. Each entry is one index:
+
+- A list of field names makes an index on those fields, in that order. `["customerId", "dueAt desc"]` serves `WHERE "customerId" = $1 ORDER BY "dueAt" DESC`. Add ` desc` to a name for the reverse order.
+- The form `{ on: [...], where: "..." }` makes an index of only the rows for which the condition is true. It is small and fast when most queries want few rows, such as the open invoices.
+
+`unique` is a list of the same form. Each entry names fields whose values, together, must not occur in two rows. `[["number"]]` means that no two invoices have the same number. An `INSERT` or `UPDATE` that would make a second such row fails with the kind `conflict`. With the form `{ on: [...], where: "..." }`, the rule applies only to the rows for which the condition is true.
+
+Both lists are optional. A name in a list must be a field of the table: a wrong name is an error that the **Services** view shows.
+
+## Change the indexes
+
+<!-- PENDING: indexes -->
+
+The two lists are the complete state that you want. To change the indexes, edit the lists and save the file. When the dashboard loads the service, it makes the table agree with them, before the service is ready. For a large table this can take some seconds, and the **Services** view shows the step.
+
+- An entry that is new in a list becomes a new index.
+- An entry that you removed from a list is dropped. The rows stay; only the index goes. A table for which you remove both lists loses all its indexes.
+- A new entry in `unique` is refused if the table already has two rows with the same values. Nothing changes then. Correct the rows, or remove the entry, and save again.
+
+## What you cannot change yet
+
+After the dashboard made a table, its fields are fixed. You cannot:
+
+- add or remove a field,
+- change the type of a field, or make it optional,
+- change a rule such as `minLength`, `maximum` or `format`,
+- give the table another name, or remove the table.
+
+If the schema in the file is different from the table, the service does not load, and the **Services** view shows a failure. Only `title` and `description` can change.
+
+Thus plan the fields before the first start. The tutorial puts the field `eventId` into its table some steps before it uses it, for this reason.
+
+While you develop, and the data has no value, you can start again from nothing: stop the dashboard, delete `.koapp/db`, `.koapp/db-wal` and `.koapp/db-shm`, and start the dashboard. This deletes the data of all services of the project.
+
+To change a table whose data you must keep, declare a new table with a new name beside the old one, and copy the rows with one `INSERT … SELECT` statement in a tool.
