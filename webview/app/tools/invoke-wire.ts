@@ -66,7 +66,8 @@ function builtinPrototype(prototype: object, name: "Array" | "Object"): boolean 
   const constructor: unknown = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
   return typeof constructor === "function"
     && Object.getOwnPropertyDescriptor(constructor, "prototype")?.value === prototype
-    && Function.prototype.toString.call(constructor) === `function ${name}() { [native code] }`;
+    // V8 puts the native code marker on one line. WebKit puts it on its own line.
+    && Function.prototype.toString.call(constructor).replace(/\s+/g, " ") === `function ${name}() { [native code] }`;
 }
 
 function jsonBudget(limit: number) {
