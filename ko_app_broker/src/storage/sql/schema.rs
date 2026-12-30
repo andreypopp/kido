@@ -4,15 +4,24 @@ use ko_wire::protocol::{
     decode, json,
     tools::{Service, ServiceId, ServiceName},
 };
-use rusqlite::{Transaction, params};
+use rusqlite::{
+    ErrorCode, Transaction, ffi,
+    hooks::{AuthAction, AuthContext, Authorization},
+    params,
+};
+use sha2::{Digest, Sha256};
 
-use super::super::{catalog::bounded_text, function_error};
+use super::super::{Incompatible, catalog::bounded_text, function_error};
 #[cfg(test)]
 use super::check_transaction;
 #[cfg(test)]
 use super::store::SchemaStore;
 use super::store::{Compiled, SchemaTx};
-use super::{Rejection, capture, check, row_id};
+use super::{
+    Rejection, capture, check,
+    query::{Class, class},
+    row_id,
+};
 
 pub(in crate::storage) const DEFINITIONS_DDL: &str = "CREATE TABLE koapp_definitions (
     source TEXT PRIMARY KEY NOT NULL,
@@ -186,14 +195,58 @@ impl Table {
             table: source.clone(),
             ddl,
         };
+        if !definition.indexes.is_sorted_by(|a, b| a < b) {
+            return Err(invalid());
+        }
+        let mut indexes = Vec::new();
+        for index in &definition.indexes {
+            let mut fields = BTreeSet::new();
+            if index.on.is_empty()
+                || !index.on.iter().all(|column| {
+                    schema.properties.contains_key(&column.field) && fields.insert(&column.field)
+                })
+                || index
+                    .condition
+                    .as_ref()
+                    .is_some_and(|text| text.is_empty() || text.contains('\0'))
+            {
+                return Err(invalid());
+            }
+            let digest = Sha256::digest(json(index));
+            let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+            let name = format!("{source}:{hex}");
+            let on: Vec<_> = index
+                .on
+                .iter()
+                .map(|column| {
+                    let order = if column.desc { " DESC" } else { "" };
+                    format!("\"{}\"{order}", column.field)
+                })
+                .collect();
+            let unique = if index.unique { "UNIQUE " } else { "" };
+            let condition = index
+                .condition
+                .as_ref()
+                .map_or(String::new(), |text| format!(" WHERE {text}"));
+            let ddl = format!(
+                "CREATE {unique}INDEX \"{name}\" ON \"{source}\" ({}){condition}",
+                on.join(", ")
+            );
+            indexes.push((name, ddl));
+        }
         let ddl = format!("CREATE TABLE \"{source}\" ({}) STRICT", columns.join(", "));
         if ddl.len() > MAX_DDL_BYTES {
             return Err(function_error("table DDL limit exceeded"));
         }
-        let schema = BTreeSet::from([
+        let mut schema = BTreeSet::from([
             entry("table", source.clone(), Some(ddl)),
             entry("index", format!("sqlite_autoindex_{source}_1"), None),
         ]);
+        schema.extend(
+            indexes
+                .into_iter()
+                .map(|(name, ddl)| entry("index", name, Some(ddl))),
+        );
         Ok((
             source,
             Self {
@@ -207,7 +260,11 @@ impl Table {
 
 pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, Table>> {
     let invalid = || function_error("invalid SQL schema");
-    let mut statement = tx.prepare("SELECT source, service_name, service_id, definition FROM main.koapp_definitions NOT INDEXED")?;
+    let incompatible = || rusqlite::Error::UserFunctionError(Box::new(Incompatible));
+    let mut statement = tx.prepare(
+        "SELECT source, service_name, service_id, definition, json_valid(definition)
+         FROM main.koapp_definitions NOT INDEXED",
+    )?;
     let mut rows = statement.query([])?;
     let mut tables = BTreeMap::new();
     while let Some(row) = rows.next()? {
@@ -221,10 +278,14 @@ pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, 
         };
         verify_owner(tx, &owner)?;
         let json = bounded_text(row, 3, MAX_DEFINITION_BYTES)?;
-        let definition = decode(json.as_bytes()).map_err(|_| invalid())?;
-        let (expected, table) = Table::compile(owner, definition)?;
-        if source != expected || tables.insert(source, table).is_some() {
+        // Text that is no JSON is damage, not the work of another version.
+        if !row.get::<_, bool>(4)? {
             return Err(invalid());
+        }
+        let definition = decode(json.as_bytes()).map_err(|_| incompatible())?;
+        let (expected, table) = Table::compile(owner, definition).map_err(|_| incompatible())?;
+        if source != expected || tables.insert(source, table).is_some() {
+            return Err(incompatible());
         }
     }
     let mut schema = tx.prepare(
@@ -248,11 +309,11 @@ pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, 
             },
         };
         if !expected.remove(&entry) {
-            return Err(invalid());
+            return Err(incompatible());
         }
     }
     if !expected.is_empty() {
-        return Err(invalid());
+        return Err(incompatible());
     }
     tx.query_one(
         "SELECT 1 WHERE NOT EXISTS (
@@ -309,6 +370,11 @@ enum Difference {
         table: Table,
         json: String,
     },
+    Indexes {
+        source: String,
+        table: Table,
+        json: String,
+    },
 }
 
 fn difference(
@@ -326,8 +392,10 @@ fn difference(
         return Err(Rejection::Invalid.into());
     }
     if let Some(existing) = tables.get(&source) {
+        let bare = without_annotations(&table.definition);
         if existing.owner != table.owner
-            || existing.definition != without_annotations(&table.definition)
+            || existing.definition.name != bare.name
+            || existing.definition.schema != bare.schema
         {
             return Err(Rejection::Conflict.into());
         }
@@ -337,6 +405,12 @@ fn difference(
             .query_one([&source], |row| bounded_text(row, 0, MAX_DEFINITION_BYTES))?;
         return Ok(if stored == json {
             Difference::None
+        } else if existing.definition.indexes != bare.indexes {
+            Difference::Indexes {
+                source,
+                table,
+                json,
+            }
         } else {
             Difference::Annotations { source, json }
         });
@@ -379,6 +453,12 @@ pub(in crate::storage) fn define_in(
     if capture::verified(tx, &compiled.schema.tables)?.is_some() {
         return Err(function_error("cannot define a table during capture"));
     }
+    let changed_version = || {
+        if schema.load(tx)?.version == compiled.version {
+            return Err(function_error("table change kept the schema version"));
+        }
+        Ok(())
+    };
     match difference {
         Difference::None => (),
         Difference::Annotations { source, json } => {
@@ -393,17 +473,105 @@ pub(in crate::storage) fn define_in(
             json,
         } => {
             schema.mark_ddl();
-            for ddl in table.schema.iter().filter_map(|entry| entry.ddl.as_ref()) {
-                tx.execute(ddl, [])?;
+            for entry in table.schema.iter().filter(|entry| entry.kind == "table") {
+                if let Some(ddl) = &entry.ddl {
+                    tx.execute(ddl, [])?;
+                }
+            }
+            for entry in table.schema.iter().filter(|entry| entry.kind == "index") {
+                create_index(tx, &table, entry)?;
             }
             tx.execute(
                 "INSERT INTO main.koapp_definitions VALUES (?1, ?2, ?3, ?4)",
                 params![source, owner.name.as_ref(), owner.id.as_ref(), json],
             )?;
-            if schema.load(tx)?.version == compiled.version {
-                return Err(function_error("table creation kept the schema version"));
-            }
+            changed_version()?;
         }
+        Difference::Indexes {
+            source,
+            table,
+            json,
+        } => {
+            let existing = compiled.schema.tables.get(&source);
+            let existing = &existing.ok_or(Rejection::Conflict)?.schema;
+            schema.mark_ddl();
+            for entry in existing.difference(&table.schema) {
+                tx.execute(&format!("DROP INDEX main.\"{}\"", entry.name), [])?;
+            }
+            for entry in table.schema.difference(existing) {
+                create_index(tx, &table, entry)?;
+            }
+            tx.execute(
+                "UPDATE main.koapp_definitions SET definition = ?2 WHERE source = ?1",
+                params![source, json],
+            )?;
+            changed_version()?;
+        }
+    }
+    Ok(())
+}
+
+/// Creates a secondary index. Its condition is SQL of the app.
+fn create_index(tx: &Transaction<'_>, table: &Table, entry: &Entry) -> rusqlite::Result<()> {
+    let Some(ddl) = &entry.ddl else {
+        return Ok(());
+    };
+    let (index, source) = (entry.name.clone(), entry.table.clone());
+    // SQLite also takes the rowid, which is no field.
+    let fields: BTreeSet<String> = table.definition.schema.properties.keys().cloned().collect();
+    tx.authorizer(Some(move |ctx: AuthContext<'_>| {
+        use AuthAction::*;
+        let catalog = |name: &str| name == "sqlite_master" || name == "sqlite_schema";
+        let allowed = match ctx.action {
+            CreateIndex {
+                index_name,
+                table_name,
+            } => index_name == index && table_name == source,
+            Insert { table_name } => catalog(table_name),
+            Read {
+                table_name,
+                column_name,
+            } => catalog(table_name) || table_name == source && fields.contains(column_name),
+            Reindex { index_name } => index_name == index,
+            // An index keeps results, so each function must give what its arguments alone
+            // give in each build and connection: a `Scalar` of SQLite itself, not of koapp
+            // (`koapp_`, `kodb_`), of the full-text module or about the library (`sqlite_`).
+            Function { function_name } => {
+                class(function_name) == Class::Scalar
+                    && !["koapp_", "kodb_", "fts5_", "sqlite_"]
+                        .iter()
+                        .any(|prefix| function_name.starts_with(prefix))
+            }
+            _ => false,
+        };
+        if allowed {
+            Authorization::Allow
+        } else {
+            Authorization::Deny
+        }
+    }))?;
+    let created = tx.execute(ddl, []);
+    tx.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+    created.map_err(|error| match &error {
+        rusqlite::Error::SqliteFailure(failure, _)
+        | rusqlite::Error::SqlInputError { error: failure, .. } => match failure.code {
+            ErrorCode::ConstraintViolation => Rejection::Conflict.into(),
+            ErrorCode::AuthorizationForStatementDenied => Rejection::Invalid.into(),
+            // Also the extended codes, such as for an unknown collation.
+            _ if failure.extended_code & 0xff == ffi::SQLITE_ERROR => Rejection::Invalid.into(),
+            _ => rusqlite::Error::SqliteFailure(*failure, None),
+        },
+        rusqlite::Error::MultipleStatement => Rejection::Invalid.into(),
+        _ => error,
+    })?;
+    // SQLite leaves a final `;` or comment out of the schema, so the next open would differ.
+    let stored: String = tx.query_one(
+        "SELECT sql FROM main.sqlite_schema WHERE name = ?1",
+        [&entry.name],
+        |row| row.get(0),
+    )?;
+    if stored != *ddl {
+        return Err(Rejection::Invalid.into());
     }
     Ok(())
 }

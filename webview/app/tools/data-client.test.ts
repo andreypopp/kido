@@ -301,3 +301,9 @@ test("returns real and negative integer cells as numbers", async () => {
   assert.deepEqual(await watch[Symbol.asyncIterator]().next(), { done: false, value: [expected] });
   await watch.close();
 });
+
+test("define refuses an option that it does not know before it sends", async () => {
+  const client = dataClient({ signal: new AbortController().signal, request: () => assert.fail("sent") });
+  await assert.rejects(client.define("table", obj({ id: id("table") }), { index: [["id"]] } as never),
+    { name: "TypeError", message: 'Unknown define option "index". The options are signal, indexes, unique.' });
+});

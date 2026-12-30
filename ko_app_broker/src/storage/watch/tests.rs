@@ -4,7 +4,7 @@ use ko_wire::protocol::{
     decode,
     tools::{
         EnrollmentSecret, ServiceName,
-        data::{Cell, Item},
+        data::{Cell, Index, IndexColumn, Item},
     },
 };
 use rusqlite::types::Value as SqlValue;
@@ -3132,4 +3132,163 @@ fn equal_sums_that_differ_in_sqlite_stay_incremental() {
         );
         assert_eq!(registry.stats().near_ties, 1, "{window}");
     }
+}
+
+/// `CUSTOMER` with a unique name, and a unique region among the rows with the name `p` or `q`.
+fn indexed_customer() -> sql::Definition {
+    let mut definition: sql::Definition = decode(CUSTOMER).unwrap();
+    let index = |field: &str, condition: Option<&str>| Index {
+        unique: true,
+        on: vec![IndexColumn {
+            field: field.to_owned(),
+            desc: false,
+        }],
+        condition: condition.map(str::to_owned),
+    };
+    definition.indexes = vec![
+        index("name", None),
+        index("region", Some("name IN ('p','q')")),
+    ];
+    definition.indexes.sort();
+    definition
+}
+
+#[test]
+fn watches_follow_replaced_rows_and_index_changes() {
+    for direct in [false, true] {
+        check_index_watches(direct);
+    }
+}
+
+fn check_index_watches(direct: bool) {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    // As the broker does it: without the triggers of a capture, then with new watch states.
+    let define = |db: &mut Database, registry: &mut Registry, definition: &sql::Definition| {
+        db.store
+            .checked_primary_transaction(
+                rusqlite::TransactionBehavior::Immediate,
+                WAIT,
+                |tx, capture| {
+                    capture.uninstall(tx)?;
+                    sql::define(tx, &service, definition)
+                },
+            )
+            .ok()
+            .unwrap();
+        registry.invalidate();
+    };
+    define(&mut db, &mut registry, &indexed_customer());
+    let other = owner(&mut db, "crm");
+    let queries = [
+        r#"SELECT id, region, name FROM "sales.customer" ORDER BY id"#,
+        // The index on `name` covers it.
+        r#"SELECT name FROM "sales.customer" ORDER BY name"#,
+        r#"SELECT region, count(*) AS c FROM "sales.customer" GROUP BY region ORDER BY region"#,
+        r#"SELECT (SELECT count(*) FROM "sales.customer") AS c"#,
+    ]
+    .map(|sql| statement(sql, vec![]));
+    let mut clients = queries
+        .iter()
+        .zip([&service, &other, &service, &other])
+        .zip(1u64..)
+        .map(|((query, actor), generation)| {
+            let owner = peer(generation);
+            let outcome = open_watch(&mut db, &mut registry, owner, actor, query.clone());
+            (owner, Client::new(outcome))
+        })
+        .collect::<Vec<_>>();
+    for query in &queries {
+        let sources = db
+            .store
+            .transaction(WAIT, |tx| {
+                Ok(sql::execute(tx, query, sql::Mode::Watch)?.sources)
+            })
+            .unwrap();
+        assert!(sources.contains("sales.customer"), "{}", query.sql);
+    }
+    let id = |n: u64| format!("customer_{n:020}");
+    let row = |n: u64, region: &str, name: &str| format!("('{}','{region}','{name}')", id(n));
+    let insert = r#"INTO "sales.customer" (id,region,name) VALUES"#;
+    let commits = [
+        vec![format!(
+            "INSERT {insert} {},{},{}",
+            row(1, "n", "a"),
+            row(2, "s", "p"),
+            row(3, "w", "b")
+        )],
+        // It replaces row 1 by the name.
+        vec![format!("INSERT OR REPLACE {insert} {}", row(4, "n", "a"))],
+        vec![format!("INSERT {insert} {}", row(5, "w", "q"))],
+        // It replaces row 2 by the name and row 5 by the partial index.
+        vec![format!("INSERT OR REPLACE {insert} {}", row(6, "w", "p"))],
+        vec![format!("INSERT {insert} {}", row(7, "e", "q"))],
+        // It replaces row 6 by the name and row 7 by the partial index.
+        vec![format!(
+            r#"UPDATE OR REPLACE "sales.customer" SET name='p', region='e' WHERE id='{}'"#,
+            id(3)
+        )],
+        vec![format!(
+            "INSERT {insert} {} ON CONFLICT(name) DO UPDATE SET region='u'",
+            row(8, "x", "a")
+        )],
+        vec![format!(
+            "INSERT {insert} {} ON CONFLICT(region) WHERE name IN ('p','q') DO UPDATE SET name='q'",
+            row(9, "e", "p")
+        )],
+        vec![
+            format!(r#"DELETE FROM "sales.customer" WHERE id='{}'"#, id(4)),
+            format!("INSERT {insert} {}", row(10, "n", "a")),
+        ],
+    ];
+    let mut check = |db: &mut Database, registry: &mut Registry, step: &str| {
+        db.store
+            .transaction(WAIT, |tx| {
+                for (query, (owner, client)) in queries.iter().zip(&mut clients) {
+                    let next = registry.next(
+                        tx,
+                        &sql::compiled(tx),
+                        *owner,
+                        client.watch,
+                        Some(client.version),
+                    );
+                    client.apply(next.unwrap());
+                    oracle(tx, query, client)?;
+                }
+                Ok(())
+            })
+            .expect(step);
+    };
+    let plain: sql::Definition = decode(CUSTOMER).unwrap();
+    for (at, commit) in commits.iter().enumerate() {
+        let statements = commit
+            .iter()
+            .map(|sql| statement(sql, vec![]))
+            .collect::<Vec<_>>();
+        if direct {
+            let (_, changes) = db
+                .capture_write_projected(&service, &mut registry, &statements)
+                .unwrap();
+            registry.commit(changes);
+        } else {
+            publish(&mut db, &mut registry, &statements, true);
+        }
+        check(&mut db, &mut registry, &commit.join("; "));
+        // The indexes go and come again while the watches live.
+        if at == 7 {
+            define(&mut db, &mut registry, &plain);
+            check(&mut db, &mut registry, "drop");
+            define(&mut db, &mut registry, &indexed_customer());
+            check(&mut db, &mut registry, "create");
+        }
+    }
+    let count: i64 = db
+        .store
+        .transaction(WAIT, |tx| {
+            tx.query_one(r#"SELECT count(*) FROM "sales.customer""#, [], |row| {
+                row.get(0)
+            })
+        })
+        .unwrap();
+    assert_eq!(count, 2);
 }

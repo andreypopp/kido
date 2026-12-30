@@ -120,9 +120,12 @@ fn statement(error: Error) -> Rejection {
         Some(ErrorCode::OperationInterrupted | ErrorCode::AuthorizationForStatementDenied) => {
             Rejection::Job(Failure::Refused)
         }
-        Some(ErrorCode::Unknown | ErrorCode::TypeMismatch | ErrorCode::TooBig) => {
-            Rejection::Job(Failure::Invalid)
-        }
+        Some(
+            ErrorCode::Unknown
+            | ErrorCode::TypeMismatch
+            | ErrorCode::TooBig
+            | ErrorCode::ParameterOutOfRange,
+        ) => Rejection::Job(Failure::Invalid),
         None if matches!(
             error,
             Error::SqlInputError { .. }
@@ -146,7 +149,11 @@ fn definition_error(error: Error) -> Rejection {
             sql::Rejection::Conflict => Failure::Conflict,
         });
     }
-    verified(error)
+    // A define runs SQL of the app too: the condition of an index.
+    match error.sqlite_error_code() {
+        Some(_) => statement(error),
+        None => verified(error),
+    }
 }
 
 pub(in crate::storage) fn query_error(error: sql::QueryError) -> Rejection {
@@ -943,6 +950,109 @@ mod tests {
         );
         assert!(matches!(after, Reply::Result { .. }), "{after:?}");
         db.close().unwrap();
+    }
+
+    /// The condition of an index is SQL of the app, so no error of it ends the process.
+    #[test]
+    fn a_define_that_fails_in_sqlite_refuses_the_job_and_nothing_more() {
+        let project = Project::new();
+        let mut db = project.open();
+        let actor = db
+            .enroll(
+                &"sales".to_owned().try_into().unwrap(),
+                &"1".repeat(64).try_into().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let mut registry = Registry::new(db.id());
+        let sequence = NonZeroU64::MIN;
+        let peer = Peer::new(sequence);
+        let definition = |condition: Option<&str>| {
+            let index = condition.map_or(String::new(), |condition| {
+                format!(
+                    r#","indexes":[{{"unique":false,"on":[{{"field":"text","desc":false}}],"where":"{condition}"}}]"#
+                )
+            });
+            protocol::decode(format!(r#"{{"name":"Item","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{{20}}$"}},"text":{{"type":"string"}}}},"required":["id"]}}{index}}}"#).as_bytes()).unwrap()
+        };
+        let mut run = |db: &mut Database, op| {
+            reply(
+                execute(
+                    db,
+                    &mut registry,
+                    sequence,
+                    peer,
+                    &actor,
+                    op,
+                    &Cancel::new(),
+                )
+                .unwrap(),
+            )
+        };
+        let define = |condition| Operation::Define {
+            definition: definition(condition),
+        };
+        let insert = |n: u32| Operation::Execute {
+            statement: Statement {
+                sql: format!(
+                    r#"INSERT INTO "sales.item" VALUES ('item_00000000{n:012}', '{}')"#,
+                    "x".repeat(60_000)
+                ),
+                params: Vec::new(),
+            },
+        };
+        run(&mut db, define(None));
+        run(&mut db, insert(1));
+        let pages = |db: &Database| -> i64 {
+            db.store
+                .connection
+                .pragma_query_value(None, "page_count", |row| row.get(0))
+                .unwrap()
+        };
+        let cases = [
+            (
+                "length(zeroblob(20000000)) > length(text)",
+                Failure::Invalid,
+            ),
+            ("printf('%.1000000000f', 1.0) > text", Failure::Invalid),
+            ("text != ''", Failure::Busy),
+        ];
+        for (n, (condition, expected)) in (2..).zip(cases) {
+            if expected == Failure::Busy {
+                let full = pages(&db);
+                db.store
+                    .connection
+                    .pragma_update(None, "max_page_count", full)
+                    .unwrap();
+            }
+            let refused = run(&mut db, define(Some(condition)));
+            assert!(
+                matches!(&refused, Reply::Error { kind, .. } if *kind == expected),
+                "{condition}: {refused:?}"
+            );
+            assert!(db.store.connection.is_autocommit());
+            db.store
+                .connection
+                .pragma_update(None, "max_page_count", i64::from(u32::MAX - 1))
+                .unwrap();
+            let after = run(&mut db, insert(n));
+            assert!(matches!(after, Reply::Result { .. }), "{after:?}");
+            let indexes: i64 = db
+                .store
+                .connection
+                .query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'sales.item:%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(indexes, 0, "{condition}");
+        }
+        db.close().unwrap();
+        project.open().close().unwrap();
     }
 
     #[test]

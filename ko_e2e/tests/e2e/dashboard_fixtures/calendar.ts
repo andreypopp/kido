@@ -54,7 +54,8 @@ export async function main() {
   try {
     if (service.identity.name !== "calendar") throw new Error("Unexpected service identity.");
     await service.register(tools);
-    await service.define("Event", event);
+    // The order of the list of events.
+    await service.define("Event", event, { indexes: [["startsAt", "id"]] });
     await service.ready();
     return service;
   } catch (error) {

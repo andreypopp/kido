@@ -26,7 +26,7 @@ pub(super) struct Schema {
     pub(super) non_ctes: BTreeSet<String>,
     /// The table of each b-tree of `main`, by root page. The program check trusts it,
     /// so a wrong entry is a security fault.
-    pub(super) roots: BTreeMap<i64, String>,
+    pub(super) roots: BTreeMap<i64, Arc<str>>,
 }
 
 #[derive(Debug)]
@@ -72,10 +72,12 @@ impl Versions {
         }
     }
 
-    fn insert(&mut self, compiled: Arc<Compiled>) -> Arc<Compiled> {
+    /// Also returns the entry that it does not keep, for the caller to drop without the lock.
+    fn insert(&mut self, compiled: Arc<Compiled>) -> (Arc<Compiled>, Option<Arc<Compiled>>) {
         if let Some(stored) = self.get(compiled.version) {
-            return stored;
+            return (stored, Some(compiled));
         }
+        let mut replaced = None;
         match &self.newest {
             Some(newest) if newest.version > compiled.version => {
                 self.older
@@ -85,11 +87,12 @@ impl Versions {
                 if let Some(previous) = self.newest.replace(compiled.clone()) {
                     self.older
                         .insert(previous.version, Arc::downgrade(&previous));
+                    replaced = Some(previous);
                 }
             }
         }
         self.older.retain(|_, weak| weak.strong_count() > 0);
-        compiled
+        (compiled, replaced)
     }
 }
 
@@ -173,6 +176,8 @@ impl SchemaTx {
         if !self.no_ddl && tx.transaction_state(Some("main"))? == TransactionState::Write {
             return Ok(compiled);
         }
-        Ok(self.store.lock()?.insert(compiled))
+        let (stored, replaced) = self.store.lock()?.insert(compiled);
+        drop(replaced);
+        Ok(stored)
     }
 }

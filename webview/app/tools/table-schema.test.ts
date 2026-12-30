@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { arr, bool, compile, int, lit, nullable, num, obj, opt, str, union, oneOf } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
 import { generate, type Entry } from "./table-schema-cases.ts";
-import { tableSchema } from "./table-schema.ts";
+import { tableIndexes, tableSchema } from "./table-schema.ts";
 
 const NULL = { type: "null" };
 const field = (source: unknown) => tableSchema(obj({ v: source as ReturnType<typeof str> })).properties.v;
@@ -112,4 +112,45 @@ test("the canonical form accepts what the source accepts", () => {
   const names = ["enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength",
     "maxLength", "pattern", ...["uuid", "date-time", "date", "time", "email", "uri"].map(format => `format ${format}`)];
   for (const name of names) assert.equal(seen.get(name)?.size, 2, name);
+});
+
+const indexed = tableSchema({ type: "object", properties: {
+  a: { type: "string" }, b: { type: "string" },
+}, additionalProperties: false });
+
+test("index lists become one canonical order", () => {
+  const lists = { indexes: [["b"], { on: ["a desc", "b asc"], where: "  a > ''  " }, ["a"]], unique: [["a"]] };
+  const expected = [
+    { unique: false, on: [{ field: "a", desc: false }] },
+    { unique: false, on: [{ field: "a", desc: true }, { field: "b", desc: false }], where: "a > ''" },
+    { unique: false, on: [{ field: "b", desc: false }] },
+    { unique: true, on: [{ field: "a", desc: false }] },
+  ];
+  assert.deepEqual(tableIndexes(lists, indexed), expected);
+  assert.deepEqual(tableIndexes({ ...lists, indexes: lists.indexes.toReversed() }, indexed), expected);
+  assert.deepEqual(tableIndexes({}, indexed), []);
+});
+
+test("conditions order by code point, as in the broker", () => {
+  const where = ["a != '\u{10000}'", "a != ''"];
+  assert.deepEqual(tableIndexes({ indexes: where.map(where => ({ on: ["a"], where })) }, indexed).map(index => index.where),
+    where.toReversed());
+});
+
+test("a wrong index entry is refused by name", () => {
+  for (const [lists, message] of [
+    [{ indexes: [["a"], []] }, /^Index indexes\[1\]: must name at least one field\.$/],
+    [{ unique: [["c"]] }, /^Index unique\[0\]: "c" is not a field of the table\.$/],
+    [{ unique: [["A"]] }, /"A" is not a field/],
+    [{ indexes: [["a down"]] }, /"a down" is not a field/],
+    [{ indexes: [["a", "a desc"]] }, /field "a" is repeated/],
+    [{ indexes: [{ on: ["a"], where: " " }] }, /"where" must be an SQL condition/],
+    [{ indexes: [{ on: ["a"] }] }, /"where" must be an SQL condition/],
+    [{ indexes: [{ on: ["a"], where: "1", unique: true }] }, /only "on" and "where"/],
+    [{ indexes: ["a"] }, /must name at least one field/],
+    [{ indexes: "a" }, /^Option "indexes" must be a list/],
+    [{ indexes: [["a", "b"], ["a asc", "b"]] }, /^Index on a, b is listed twice\.$/],
+  ] as const) {
+    assert.throws(() => tableIndexes(lists as never, indexed), { name: "TypeError", message });
+  }
 });

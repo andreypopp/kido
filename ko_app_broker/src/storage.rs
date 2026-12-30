@@ -156,7 +156,7 @@ impl Database {
             let snapshot = store.connection.transaction().map_err(sql_error)?;
             let id = read_id(&snapshot)
                 .map_err(sql_error)?
-                .ok_or_else(|| invalid("unknown database format"))?;
+                .ok_or_else(incompatible)?;
             // No check here reads the rows of a service table, so no deadline applies.
             store
                 .schema
@@ -687,6 +687,7 @@ fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
 /// Everything that changes the result of an expression.
 fn configure_expressions(db: &Connection) -> rusqlite::Result<()> {
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
     db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)?;
     db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
     db.execute_batch("PRAGMA trusted_schema=OFF;")?;
@@ -739,7 +740,31 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+const INCOMPATIBLE: &str = "This database was made by another version of koapp and cannot be \
+    opened. Move or delete .koapp/db, .koapp/db-shm and .koapp/db-wal to start with a new one.";
+
+/// A stored definition or the DDL of a service table is not what this version writes.
+#[derive(Debug)]
+struct Incompatible;
+
+impl std::fmt::Display for Incompatible {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(INCOMPATIBLE)
+    }
+}
+
+impl std::error::Error for Incompatible {}
+
+fn incompatible() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, Incompatible)
+}
+
 fn sql_error(error: rusqlite::Error) -> io::Error {
+    if let rusqlite::Error::UserFunctionError(source) = &error
+        && source.is::<Incompatible>()
+    {
+        return incompatible();
+    }
     match error.sqlite_error_code() {
         Some(rusqlite::ErrorCode::OperationInterrupted) => io::ErrorKind::TimedOut.into(),
         // Other work can free what these want.

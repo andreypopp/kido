@@ -97,6 +97,7 @@ pub fn execute_batch(
 /// Every connection passes this check once, when it opens.
 pub(super) fn check_settings(db: &Connection) -> rusqlite::Result<()> {
     if db.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML)?
+        || db.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL)?
         || !db.db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER)?
     {
         return Err(function_error("invalid SQL connection settings"));
