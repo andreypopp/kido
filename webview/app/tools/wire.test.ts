@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { decodeFrame, encodeFrame, MAX_FRAME_BYTES, PRE_AUTH_BYTES } from "./wire.ts";
+import { decodeFrame, encodeFrame, MAX_FRAME_BYTES, MAX_REQUEST_ID, PRE_AUTH_BYTES, prepareOperationFrame } from "./wire.ts";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -42,6 +42,16 @@ for (const { label, direction, valid, line } of vectors) {
     }
   });
 }
+
+test("prepared transaction frames snapshot their payload before assigning a request ID", () => {
+  const tx = "a".repeat(32);
+  const request = { type: "transaction", op: { type: "commit", tx } } as const;
+  const op = { ...request.op };
+  const prepared = prepareOperationFrame({ ...request, op });
+  op.tx = "b".repeat(32);
+  assert.equal(prepared.bytes, prepared.encode(MAX_REQUEST_ID).length);
+  assert.deepEqual(decodeFrame("request", prepared.encode(5), "established"), { ...request, id: 5 });
+});
 
 test("frame limits include LF", () => {
   const refused = '{"type":"refused","kind":"busy","message":"Busy"}';

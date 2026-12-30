@@ -3,13 +3,14 @@ import { dataWatch } from "./data-watch.ts";
 import { decodeRow, encodeScalar, safeInteger, type SqlRow, type SqlScalar } from "./data-values.ts";
 import { isDataOperation, MAX_BATCH, MAX_PARAMS, MAX_WATCHES, type DataOperation, type DataResult,
   type Definition, type Query, type Statement } from "./data-wire.ts";
+import type { TxHandle } from "./transaction-wire.ts";
 
 export { DataWatchError } from "./data-watch.ts";
 export type { SqlRow, SqlScalar } from "./data-values.ts";
 
 export type DataPort = {
   readonly signal: AbortSignal;
-  request(op: DataOperation, signal?: AbortSignal): Promise<DataResult>;
+  request(op: DataOperation, signal?: AbortSignal, tx?: TxHandle): Promise<DataResult>;
 };
 export type SqlStatement = { readonly sql: string; readonly params?: readonly SqlScalar[] };
 export type SqlResult<R = SqlRow> = { readonly rows: readonly R[]; readonly rowCount: number };
@@ -47,31 +48,36 @@ function validate(op: DataOperation) {
   if (!isDataOperation(op)) throw new TypeError("Invalid data operation.");
 }
 
+function signalFor(signal: AbortSignal, options?: Options) {
+  return options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
+}
+
+async function request(port: DataPort, op: DataOperation, options?: Options, current?: () => TxHandle | undefined) {
+  const signal = signalFor(port.signal, options);
+  signal.throwIfAborted();
+  validate(op);
+  return port.request(op, signal, op.type === "execute" ? current?.() : undefined);
+}
+
+export function dataExecute(port: DataPort, current?: () => TxHandle | undefined): DataClient["execute"] {
+  return async function execute<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options) {
+    const reply = await request(port, { type: "execute", statement: statement(sql, params) }, options, current);
+    if (reply.type !== "executed") throw new Error("Invalid execute reply.");
+    return result(reply.result) as SqlResult<R>;
+  };
+}
+
 export function dataClient(port: DataPort): DataClient {
   let watches = 0;
-  const signalFor = (options?: Options) => options?.signal
-    ? AbortSignal.any([port.signal, options.signal]) : port.signal;
-
-  async function request(op: DataOperation, options?: Options): Promise<DataResult> {
-    const signal = signalFor(options);
-    signal.throwIfAborted();
-    validate(op);
-    return port.request(op, signal);
-  }
-
   return {
     async define(name, schema, options) {
-      const reply = await request({ type: "define", definition: { name, schema: snapshotSchema(schema) } }, options);
+      const reply = await request(port, { type: "define", definition: { name, schema: snapshotSchema(schema) } }, options);
       if (reply.type !== "defined") throw new Error("Invalid define reply.");
     },
-    async execute<R = SqlRow>(sql: string, params?: readonly SqlScalar[], options?: Options) {
-      const reply = await request({ type: "execute", statement: statement(sql, params) }, options);
-      if (reply.type !== "executed") throw new Error("Invalid execute reply.");
-      return result(reply.result) as SqlResult<R>;
-    },
+    execute: dataExecute(port),
     async executeBatch(statements, options) {
       const encoded = mapInput(statements, MAX_BATCH, ({ sql, params }) => statement(sql, params));
-      const reply = await request({ type: "execute_batch", statements: encoded }, options);
+      const reply = await request(port, { type: "execute_batch", statements: encoded }, options);
       if (reply.type !== "batch" || reply.results.length !== encoded.length) throw new Error("Invalid batch reply.");
       return reply.results.map(result);
     },
@@ -82,7 +88,7 @@ export function dataClient(port: DataPort): DataClient {
         if (watches >= MAX_WATCHES) throw new Error("Too many active data watches.");
         watches++;
         return () => { watches--; };
-      }, signalFor(options));
+      }, signalFor(port.signal, options));
     },
   };
 }

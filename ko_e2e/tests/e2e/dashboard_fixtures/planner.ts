@@ -128,7 +128,6 @@ export async function main() {
 
       stage = "sql_schedule";
       let statementError: unknown;
-      let kind: "invalid" | "conflict" | undefined;
       let scheduledEventId: string | undefined;
       await assert.rejects(planner.transact(async tx => {
         const scheduled = await tx.client<Calendar>("calendar").schedule({ title: "SQL failure", startsAt: dueTo });
@@ -145,15 +144,11 @@ export async function main() {
         try {
           await tx.execute(update, ["not-a-uuid", eventId]);
         } catch (error) {
-          if (typeof error === "object" && error !== null && "message" in error) {
-            if (error.message === "Service broker rejected the operation (invalid).") kind = "invalid";
-            if (error.message === "Service broker rejected the operation (conflict).") kind = "conflict";
-          }
           statementError = error;
           throw error;
         }
-      }, options), error => kind !== undefined && error === statementError);
-      assert.ok(kind);
+      }, options), error => error === statementError
+        && typeof error === "object" && error !== null && "kind" in error && error.kind === "invalid");
       assert.ok(scheduledEventId);
       stage = "sql_rollback";
       const finalEvents = (await planner.execute(eventQuery, [], options)).rows;
@@ -167,7 +162,7 @@ export async function main() {
         committed: { todoId: added.id, eventId: event.id, title: event.title, dueTo: added.dueTo,
           startsAt: event.startsAt, todoCreatedBy: added.createdBy, eventCreatedBy: event.createdBy,
           plannerId: planner.identity.id, todoServiceId: todoService.id, done: true, undatedEventId: undated.eventId },
-        sqlRollback: { kind, scheduledEventId, todos: finalTodos.length, events: finalEvents.length },
+        sqlRollback: { kind: "invalid", scheduledEventId, todos: finalTodos.length, events: finalEvents.length },
       } as const;
     };
 

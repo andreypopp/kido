@@ -571,6 +571,13 @@ results and watch iterator. A service module has its own JavaScript
 realm. Before validation the host copies the schema for `define`
 from plain records and arrays. It does not call schema accessors.
 
+To make several operations atomic, use `service.transact(async tx => …)`.
+Inside that callback use `tx.execute`, `tx.call` or `tx.client<T>`.
+A direct operation on the service does not use a callback's transaction.
+The SDK sends a transaction handle only on a scoped SQL statement or
+tool call. It does not expose the handle value to service code. See
+[Transaction callbacks](design-ivm-data.md#transaction-callbacks).
+
 The same authenticated connection carries tool calls in both directions.
 Import `tool` and the schema builders from `ko:app/tools`. Register
 handlers with `service.register(tools)` before calling `service.ready()`.
@@ -601,6 +608,11 @@ slots are full, a completed handler waits within the invocation and
 result byte limits. An interrupt can still suppress that return until
 the port accepts it.
 
+Transactions use ordinary request IDs and slots. Keep capacity to
+commit or roll back even when other work fills the connection. A
+watch can need cleanup at the same time. Neither kind of cleanup can
+use a tool return slot.
+
 The writer assigns increasing request IDs in transmission order.
 The reader matches each reply by ID and expected type. It can receive
 parts of a frame or several frames in one read. The request must have
@@ -630,6 +642,22 @@ result is known, the call rejects with an error whose `kind` is
 `unknown_outcome`. A missing acknowledgement cannot change a known
 result.
 
+Wait for a dispatched `begin` or commit even if the caller cancels.
+If the socket cannot confirm commit, it ends the connection and
+reports `unknown_outcome`. It must not try to undo a possible commit.
+An unconfirmed begin or rollback also ends the connection. See
+[Transaction callbacks](design-ivm-data.md#transaction-callbacks) for
+ownership and cancellation.
+
+For a valid scoped `execute` on an authenticated connection, a broker
+reply of `invalid` means that storage rejected the statement and closed
+the transaction. The socket records that fact only for the matching
+owned root. It can then finish rollback locally and preserve the original
+SQL error. A local validation error or a generic `refused` reply does
+not prove that storage closed the transaction. If a commit is refused
+and the socket cannot confirm closure, preserve the refusal and end
+the connection.
+
 The [data client](design-ivm-data.md#data-client) owns watch cleanup.
 The transport sends `unwatch` without waiting for a pending `next`.
 Only an `unwatched` reply for the same ID confirms cleanup. If the
@@ -637,10 +665,11 @@ client cannot confirm cleanup, it ends that connection before it
 releases the slot. The watch reports a cleanup error through `close()`.
 
 The welcome has five seconds. Enrollment, authentication, `ready()`
-and `listServices()` each have ten seconds. A data request has 50
-seconds, or 65 seconds for `next`. A tool call has 55 seconds. These
-deadlines include the wait to write and the time to read the reply. A pending `next` can wait
-20 seconds at the worker before it returns an idle result. A cancel
+and `listServices()` each have ten seconds. A transaction or data
+request has 50 seconds, except that `next` has 65 seconds. A tool call
+has 55 seconds. These deadlines include the wait to write and the
+time to read the reply. A pending `next` can wait 20 seconds at the
+worker before it returns an idle result. A cancel
 has a separate deadline. The client allows ten seconds for the write
 and then 15 seconds for the acknowledgement. It does not extend the
 original request's deadline.
@@ -703,8 +732,23 @@ client and observe subsequent aborts. Close the transport once, even if
 cleanup reenters the owner. The signal reports a local close, a protocol
 fault or a return that the client cannot deliver. Closing the client
 stops admission and cancels outstanding work. It does not wait for
-uncooperative service code. These calls do not
-start a database transaction or roll back changes made by a handler.
+uncooperative service code.
+
+A handler can use `ctx.execute` and `ctx.transact`. If the caller used a
+transaction, the handler joins it. Otherwise `ctx.transact` starts a
+transaction on first use. Later operations on the same context use
+that transaction. For example, a todo handler can schedule an event
+through `tx.client<Calendar>("calendar")` and then insert the todo with
+`tx.execute`. A failure in the insert rolls back both writes. The
+calendar handler sees the todo service as its caller, not the original
+caller of the todo tool.
+
+Only the owner can commit. For a transaction that a handler starts,
+the SDK checks the encoded result and reserves space for the reply
+before it asks for commit. Ending the handler context does not cancel
+the separate wait for commit or the return to the broker. A return can
+fail after commit. Never retry a call on the assumption that a missing
+reply means rollback.
 
 ## Local service credentials
 
