@@ -1232,6 +1232,37 @@ the transport. Keep the data socket open through storage shutdown.
 The close request on the catalog socket stops the worker without a
 wait for an idle watch or for the data socket to drain.
 
+### Transaction dispatch in the supervisor
+
+Transaction jobs use the same storage link and sequence as service
+data. A job identifies one step of a transaction. Its receipt identifies
+one exchange with the storage worker. The worker receives a private
+root key, not the public transaction handle or an invocation ID. For
+`execute`, the supervisor supplies the service identity of the caller
+that has authority for that step. A nested call can use a different
+service identity with the same root key.
+
+The prepare record cannot start an operation. Check the job and lease
+again before writing `+`. If the write would block, repeat the check
+on the next attempt. Notify the transaction owner of dispatch only
+after the write succeeds and before processing another cancellation or
+reply. An unsent commit can still be cancelled. After dispatch, consume
+the commit result once, even if the caller leaves. Do not retry the
+commit or try to undo it when its outcome is unknown.
+
+A discard before dispatch does not close an existing transaction. For
+example, an `execute` that never reached the worker can still require
+rollback. Give mandatory rollback priority over ordinary jobs. It uses
+the private key and does not require the original connection or a live
+client ticket. The supervisor must not treat a discarded job as proof
+that the worker closed the transaction.
+
+An incomplete observer record does not prevent this cleanup. While
+it waits for a complete record, the supervisor can account for a
+storage result and put a reply in the bounded transport queue. It
+cannot send the reply to a client. This leaves the storage link free
+for rollback even when a watch result arrives first.
+
 ### Supervision of the service host
 
 `ko_app_broker/src/services.rs` manages a separate Node process for
