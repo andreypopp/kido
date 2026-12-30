@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::rc::Rc;
 
 use super::{Row, Value, spend, text_len};
@@ -20,6 +21,27 @@ enum Direction {
 pub(super) struct SortKey(Rc<[SortValue]>);
 
 impl SortKey {
+    /// The order of two keys, or `None` if a term that `undecided` names comes
+    /// before the first difference.
+    pub(super) fn compare(
+        &self,
+        other: &Self,
+        undecided: impl Fn(usize, &Value, &Value) -> bool,
+    ) -> Option<Ordering> {
+        for (index, (a, b)) in self.0.iter().zip(other.0.iter()).enumerate() {
+            let (Direction::Asc(left) | Direction::Desc(std::cmp::Reverse(left))) = &a.value;
+            let (Direction::Asc(right) | Direction::Desc(std::cmp::Reverse(right))) = &b.value;
+            if undecided(index, left, right) {
+                return None;
+            }
+            let order = a.cmp(b);
+            if order.is_ne() {
+                return Some(order);
+            }
+        }
+        Some(Ordering::Equal)
+    }
+
     pub(super) fn retained_bytes(&self) -> Result<usize, Error> {
         self.0.iter().try_fold(0usize, |total, term| {
             let (Direction::Asc(value) | Direction::Desc(std::cmp::Reverse(value))) = &term.value;
