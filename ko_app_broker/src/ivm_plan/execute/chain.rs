@@ -73,6 +73,7 @@ pub(super) fn step(
         retained,
         used,
         limits,
+        ..
     } = ledger;
     let (retained_used, limits) = (*used, *limits);
     let mut inputs = inputs.into_iter();
@@ -192,6 +193,8 @@ mod tests {
                 used: 0,
                 limits: super::super::Limits::default(),
                 clock: Clock::new(None),
+                scalars: None,
+                failed: None,
             };
             step(stages, inputs, &mut ledger, 0)
         };

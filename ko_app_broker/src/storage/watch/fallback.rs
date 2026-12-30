@@ -17,14 +17,19 @@ pub(super) enum Why {
     Time,
 }
 
-impl From<Failure> for Why {
-    fn from(failure: Failure) -> Self {
-        match failure {
+impl Why {
+    /// A failure of the storage is an error, not a reason to use SQLite.
+    pub(super) fn of(failure: Failure) -> rusqlite::Result<Self> {
+        Ok(match failure {
             Failure::Memory => Self::Memory,
             Failure::Work => Self::Work,
             Failure::Time => Self::Time,
             Failure::Value(_) => Self::Value,
-        }
+            Failure::Storage(error) => {
+                let error = std::io::Error::other(error);
+                return Err(rusqlite::Error::UserFunctionError(Box::new(error)));
+            }
+        })
     }
 }
 

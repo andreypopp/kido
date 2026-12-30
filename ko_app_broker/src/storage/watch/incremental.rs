@@ -15,7 +15,10 @@ use crate::ivm_plan::{
 
 use super::super::{
     function_error,
-    sql::{Projection, QueryContext, QueryError, QueryResult, RowSink, Scalar, Statement},
+    sql::{
+        Evaluator, PrepareError, Projection, QueryContext, QueryError, QueryResult, RowSink,
+        Scalar, Statement,
+    },
 };
 use super::{
     Room, WatchStats,
@@ -122,7 +125,7 @@ pub(super) fn prepare(
         scratch_bytes: memory.max(MIN_SCRATCH),
         ..Limits::default()
     };
-    let Some(executable) = Executable::compile(&statement.sql, params, &specs, limits) else {
+    let Some(mut executable) = Executable::compile(&statement.sql, params, &specs, limits) else {
         return Ok(Err(Why::Unsupported));
     };
     let sources = executable
@@ -148,6 +151,18 @@ pub(super) fn prepare(
     if !accepts(&sources, reads.as_ref(), stats) {
         return Ok(Err(Why::Unsupported));
     }
+    if !executable.programs().is_empty() {
+        // Each user of the plan sets the deadline that it has.
+        let now = Instant::now();
+        let deadline = now.checked_add(Duration::from_secs(60)).unwrap_or(now);
+        match Evaluator::new(executable.programs(), deadline) {
+            Ok(evaluator) => executable.set_scalars(Box::new(evaluator)),
+            Err(PrepareError::Refused) => return Ok(Err(Why::Unsupported)),
+            Err(PrepareError::Storage(error)) => {
+                return Err(rusqlite::Error::UserFunctionError(error));
+            }
+        }
+    }
     Ok(Ok(Prepared {
         executable,
         sources,
@@ -157,7 +172,7 @@ pub(super) fn prepare(
 /// Whether `theirs`, the window of SQLite, is one that sums of reals which are
 /// near allow. `available` is what the plan can hold.
 pub(super) fn near_rows(
-    live: &Live,
+    live: &mut Live,
     theirs: &[Vec<Scalar>],
     approximate: &[bool],
     available: usize,
@@ -241,9 +256,9 @@ impl Incremental {
             |changes| seed_in_portions(executable, changes, &mut portions),
         )?;
         stats.seed_portions = stats.seed_portions.saturating_add(portions);
-        let live = match live {
+        let mut live = match live {
             Ok(live) => live,
-            Err(failure) => return Ok(Err(deadline.why(failure))),
+            Err(failure) => return deadline.why(failure).map(Err),
         };
         let len = live.rows().count();
         let strict = len == oracle.rows.len()
@@ -295,10 +310,10 @@ impl Incremental {
             if deadline.expired() {
                 return Ok(Err(Why::Time));
             }
-            match near_rows(&live, &oracle.rows, &approximate, available) {
+            match near_rows(&mut live, &oracle.rows, &approximate, available) {
                 Ok(true) => {}
                 Ok(false) => return Ok(Err(Why::Unsupported)),
-                Err(failure) => return Ok(Err(failure.into())),
+                Err(failure) => return Why::of(failure).map(Err),
             }
         }
         let incremental = Self::new(sources, live, memory);
@@ -378,7 +393,7 @@ impl Incremental {
                 },
                 edits,
             )),
-            Err(failure) => Err(deadline.why(failure)),
+            Err(failure) => Err(deadline.why(failure)?),
         })
     }
 
@@ -457,11 +472,12 @@ impl Deadline {
         Ok(())
     }
 
-    fn why(&self, failure: Failure) -> Why {
-        if self.passed.get() {
-            Why::Time
+    fn why(&self, failure: Failure) -> rusqlite::Result<Why> {
+        // An evaluator that failed stays an error, however late it is.
+        if self.passed.get() && !matches!(failure, Failure::Storage(_)) {
+            Ok(Why::Time)
         } else {
-            failure.into()
+            Why::of(failure)
         }
     }
 }
@@ -494,6 +510,10 @@ pub(super) struct Seeding(Seed);
 impl Seeding {
     pub(super) fn new(executable: Executable) -> Result<Self, Failure> {
         executable.seeding().map(Self)
+    }
+
+    pub(super) fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.0.set_deadline(deadline);
     }
 
     pub(super) fn portion(self, rows: Vec<Change>) -> Result<Self, Failure> {
@@ -771,5 +791,13 @@ mod tests {
         assert!(same(&value, &near, true));
         assert!(!same(&value, &near, false));
         assert!(!same(&value, &Scalar::Real(1.0 + 1e-11), true));
+    }
+
+    #[test]
+    fn a_passed_deadline_does_not_hide_a_failure_of_the_evaluator() {
+        let deadline = Deadline::start(Some(Duration::ZERO));
+        assert!(deadline.expired());
+        assert!(deadline.why(Failure::Storage("broken".into())).is_err());
+        assert_eq!(deadline.why(Failure::Work).unwrap(), Why::Time);
     }
 }

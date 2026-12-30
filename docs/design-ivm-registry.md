@@ -171,8 +171,8 @@ goes through three forms in `ko_app_broker/src/ivm_plan/`:
 
 1. `syntax.rs` reads the text and `resolve.rs` binds each name to a
    column of the approved schema. They decline what they do not know.
-2. `logical.rs` is the result: a list of nodes (scan, filter, join,
-   aggregate, map, distinct) in which each node names its inputs by
+2. `logical.rs` is the result: a list of nodes (scan, filter, compute,
+   join, aggregate, map, distinct) in which each node names its inputs by
    position, and one sink with the output names, the order and the
    window.
 3. `execute/` compiles that list to a second list of nodes that hold
@@ -192,52 +192,57 @@ the step.
 
 The compiler accepts a subset of SQL:
 
-- Use ASCII identifiers and double quotes around a dotted table name. A query can include `--`
-  line comments, `/* ... */` block comments and a trailing semicolon.
-- Use a single `SELECT`. Each `JOIN` or
-  `INNER JOIN` adds one table. At most one join can be `LEFT JOIN` or
-  `LEFT OUTER JOIN`. Each `ON` clause must compare one qualified column
-  from the new table with one from an earlier input. Use equality and
-  the same column kind. Give the inputs different names. A self-join
-  needs aliases.
-- Select columns, `*`, `alias.*`, `COUNT(*)`, `COUNT(column)`,
-  `SUM(column)`, `AVG(column)`, `TOTAL(column)`, `MIN(column)` or
-  `MAX(column)`. Expand `*` in source order. Within each source, use the
-  order of the columns in the verified SQLite table. A sum, an average
-  or a total needs an integer or `REAL` column. An average and a total
-  are always real. Without non-null values, a sum and an average are
-  `NULL` and a total is `0.0`. A minimum or maximum needs a text,
-  integer or `REAL` column. A query can combine several aggregates. An
-  aggregate with `DISTINCT` uses SQLite. Use `AS` for aliases. With
-  grouping, select only group columns and aggregates. A global aggregate
-  has at most one row. `DISTINCT` applies only to a projection without
-  grouping or aggregates.
-- Combine `WHERE` terms with `AND`, `OR` and up to 1,000 levels of
-  parentheses, which is the limit of SQLite. Compare a column to a value with `=`, `==`, `!=`, `<>`,
-  `<`, `<=`, `>` or `>=`. A term can also test `IS NULL`, `IS NOT NULL`
-  or `IN` with a list of values. Use typed parameters, signed decimal
-  numbers, single-quoted text, `TRUE`, `FALSE` or `NULL`. Write two
-  single quotes for a quote inside a text literal. A number with a
-  fraction or an exponent can have up to 15 significant digits and a
-  power of ten from -10 to 19 after the digits become one integer.
-  Beyond these limits Rust and SQLite can read different values, because
-  SQLite does not always round to the nearest one. Other forms use
-  SQLite. A parameter has no such limit. An integer and a real compare
-  by exact value. Other non-null values must match the column kind.
-  Other conversions and general negation use SQLite.
-- With grouping or an aggregate output, `HAVING` accepts the same terms
-  as `WHERE`. A term can test a group column, an aggregate or an alias
-  of one. The aggregate need not be in the output. Compare counts,
-  sums, averages and totals only with numbers or `NULL`. A minimum or
-  maximum has the kind of its column. If a name is both a source column
-  and the alias of a different output, the query uses SQLite. Groups
-  that `HAVING` hides still count against the state limits.
-- `ORDER BY` can use source columns, group columns, aggregates and
-  their aliases. An aggregate need not be in the output. Terms can
-  specify direction and null placement. For `DISTINCT`, each order
-  column must be a selected column. The order need not be total, and a
-  query needs no `ORDER BY`. [Tied rows](#tied-rows) tells which rows
-  the plan then shows.
+- Use ASCII identifiers and double quotes around a dotted table name. A
+  query can include `--` line comments, `/* ... */` block comments and a
+  trailing semicolon. An alias can come with or without `AS`.
+- Use a single `SELECT`. Each `JOIN` or `INNER JOIN` adds one table. At
+  most one join can be `LEFT JOIN` or `LEFT OUTER JOIN`. Each `ON` clause
+  must compare one qualified column from the new table with one from an
+  earlier input, with or without parentheses. Use equality and the same
+  column kind. Give the inputs different names. A self-join needs
+  aliases.
+- Select `*`, `alias.*` and expressions. Expand `*` in source order.
+  Within each source, use the order of the columns in the verified
+  SQLite table. The name of an output without an alias is its text.
+- An expression can combine columns, literals and parameters with each
+  operator and each scalar function of SQLite that gives the same result
+  for the same arguments. It can be in the output, `WHERE`, `GROUP BY`,
+  `HAVING`, `ORDER BY` and in the argument of an aggregate. SQLite
+  computes it from its original text. See
+  [Expressions](#expressions).
+- The aggregates are `COUNT`, `SUM`, `AVG`, `TOTAL`, and `MIN` and `MAX`
+  with one argument, each also with `FILTER (WHERE ...)`, and
+  `COUNT(DISTINCT x)`. A query can combine several. A sum, an average or
+  a total of a column needs an integer or `REAL` column. An average and
+  a total are always real. Without non-null values, a sum and an average
+  are `NULL` and a total is `0.0`. A minimum or maximum of a boolean is
+  an integer.
+- With grouping, a term can use group keys, aggregates and expressions of
+  them. It can also use each column of a source that a group key
+  decides. A plain column in `GROUP BY` decides a source if it is the
+  primary key of that source, or if an inner join equates it to that
+  key. A `LEFT JOIN` that equates them also counts if it can pad only the
+  source with the primary key. A global aggregate has at most one row.
+  `DISTINCT` applies only to a projection without grouping or
+  aggregates, and its order terms must be selected.
+- The engine itself tests a `WHERE` or `HAVING` term that compares a
+  column or an aggregate with a value of its kind, by `=`, `==`, `!=`,
+  `<>`, `<`, `<=`, `>` or `>=`, or that uses `IS NULL`, `IS NOT NULL` or
+  `IN` with a list of values, and `AND` and `OR` of such terms. The
+  other terms go to SQLite, and run after these. In a term that the
+  engine tests, a number with a fraction or an exponent can have up to
+  15 significant digits and a power of ten from -10 to 19 after the
+  digits become one integer. Beyond these limits Rust and SQLite can
+  read different values. An integer and a real compare by exact value.
+- Names follow SQLite. A name in `WHERE`, `GROUP BY` or `HAVING` is first
+  a column, then an alias of the output. A complete `ORDER BY` term is
+  first an alias, also in parentheses or with `COLLATE`. A bare integer
+  in `ORDER BY` or `GROUP BY` is the number of an output column.
+- `ORDER BY` terms can specify direction and null placement. `COLLATE
+  NOCASE` on a text column is possible there. The order need not be
+  total, and a query needs no `ORDER BY`. [Tied rows](#tied-rows) tells
+  which rows the plan then shows. Groups that `HAVING` hides still count
+  against the state limits.
 - Use `LIMIT` with an optional `OFFSET`. Supply integers from 0 as
   constants or parameters. In `LIMIT offset, count`, the offset comes
   first. Bind `?` parameters in the order they occur: `WHERE`,
@@ -273,6 +278,91 @@ subscription that the caller did not receive. Handle a `WatchError` as a
 failed operation, not a successful transaction with an error as its
 return value.
 
+## Expressions
+
+The compiler collects the expressions of a query into at most one
+program for each of these places. A program has a list of expressions
+and one filter, and SQLite computes both in one call.
+
+| Place | Expressions |
+| --- | --- |
+| With the rows of one source | They read only this source, and no `LEFT JOIN` can pad it. The cached row keeps the values, so SQLite computes them once for each change of the row. |
+| After the joins | They read several sources, or a source that can be padded. |
+| After the aggregate | They read group keys and aggregates. |
+
+After the joins and the aggregate, SQLite computes the values again for a
+row that leaves. The result is the same, because each function of a
+program depends only on its arguments.
+
+`storage/sql/scalar.rs` runs the programs on a private connection in
+memory without tables. Each plan with programs has its own, about 100 KB
+to 200 KB, which counts as memory of the plan. Its errors in a value
+discard the plan. A failure of the connection itself ends the read with
+an error and is no reason to use SQLite.
+
+These forms use SQLite:
+
+- subqueries, window functions, compound queries and table functions
+- the other aggregates, and `DISTINCT` in an aggregate other than `COUNT`
+- functions that read the clock or the time zone or give random values.
+  The rows show the values of the last refresh, which only a change of a
+  source table causes
+- `COLLATE` in an output of `DISTINCT`, a group key or the argument of an
+  aggregate, and in `ORDER BY` other than `NOCASE` on a text column
+- a column that no group key decides
+- a group key that is a `CAST`, inside a larger expression
+- a query in which an expression after the aggregate uses an aggregate or
+  a computed group key, if one of the expressions there, also another
+  one, has `COLLATE`, `subtype` or a function whose name starts with
+  `json`. The check reads the program as a whole. SQLite does not see
+  the collation of the replaced value or whether it was JSON. `->` and
+  `->>` read a text and JSON in the same way, so they have a plan
+- a group key that an expression repeats with other parentheses inside,
+  as in `abs((x))` for `abs(x)`. Parentheses around the whole key are
+  ignored
+- the same group key twice, and output columns with equal names
+- in `ORDER BY` and `GROUP BY`, a constant that is not a plain literal,
+  and `likely`, `unlikely` or `likelihood` around the term, because
+  SQLite can read them as the number of a column. `+2` is a plain number
+- an expression that is more than 200 levels deep. Chains of `AND`, `OR`,
+  `+` and `||` are one level, and parentheses are none
+
+A plan can start and then meet values that it cannot treat as SQLite
+does. It is then discarded, and the view uses SQLite until its next try:
+
+- A computed group key, `DISTINCT` column or argument of
+  `COUNT(DISTINCT x)` had an integer and a whole real, or `-0.0`. They
+  can be in different rows and at different times. SQL takes `1` and
+  `1.0` for one value.
+- A computed argument of `MIN` or `MAX` had an integer and a real, or
+  `-0.0`.
+- A computed argument of `SUM`, `AVG` or `TOTAL` had a text.
+- The absolute values of the integers in a sum, an average or a total,
+  also of a plain column, add up to more than an `i64` holds. SQLite then
+  fails or not by the order of the rows.
+- An expression gives an error or a blob for a row. SQLite can have
+  skipped this row or this part, and then it gives a result.
+- `ORDER BY ... COLLATE NOCASE` meets a text with a NUL character.
+- A date function gets the word `now`, `localtime` or `utc` from a
+  column.
+
+If one commit changes both sides of a join, a step also computes the
+expressions for pairs of a new row and an old row, and then removes these
+pairs. No snapshot has them, but their values can discard the plan too.
+
+If an expression is an error for a row that a term of the engine already
+dropped, SQLite can report the error while the plan still gives rows.
+
+SQLite 3.53.2 can show the integer `2` for a `REAL` group key of `2.0` if
+the query also has `IN` on that key and an `ORDER BY` that sorts the
+groups again. This is a bug, which 3.55.0 does not have. The plan shows
+`2.0`.
+
+A computed value that depends on a sum of reals has the tolerance of that
+sum. In the first result this applies only to a real value. After a step,
+a text or a branch of `CASE` that depends on such a sum can also differ
+from a new query.
+
 ## Tied rows
 
 Rows are tied if all terms of `ORDER BY` are equal. SQL gives them no
@@ -285,15 +375,16 @@ ascending order:
 | Query | Hidden terms |
 | --- | --- |
 | Projection | The primary keys of all inputs |
-| Grouping | The group columns |
+| Grouping | The group keys as written, not the columns that they decide |
 | `DISTINCT` | The selected columns |
 
 Each row thus has one place, which does not depend on the order of the
 seed. The hidden terms are part of the identity of a row, but not of the
 output. If the order is already total, there are no hidden terms: the
 sort values and the visible cells alone are the identity. A row then
-keeps its key even if another joined row now supplies the same cells. A change to a tied row outside the window changes nothing for
-the client and gives no new version.
+keeps its key even if another joined row now supplies the same cells. A
+change to a tied row outside the window changes nothing for the client
+and gives no new version.
 
 The plan and SQLite can show different tied rows. Compare the first
 result of a plan as follows, and use SQLite if it fails:

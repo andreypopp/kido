@@ -92,7 +92,7 @@ fn default_capture_drops_images_then_triggers_as_watches_leave() {
                     peer,
                     &actor,
                     statement(
-                        r#"SELECT lower(id) AS id FROM "sales.item" ORDER BY id"#,
+                        r#"SELECT lower(id) AS id FROM "sales.item" WHERE EXISTS (SELECT 1) ORDER BY id"#,
                         vec![],
                     ),
                 )

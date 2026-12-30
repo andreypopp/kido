@@ -18,6 +18,7 @@ use crate::storage::tests::sales;
 use crate::ivm_plan::SourceSpec;
 use crate::storage::sql::{self, Image, Recorded, RowChange, TableChanges};
 
+mod expressions;
 mod start;
 mod ties;
 
@@ -533,7 +534,7 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
         query.clone(),
     ));
     let fallback = statement(
-        r#"SELECT upper(region) AS region FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT upper(region) AS region FROM "sales.customer" WHERE EXISTS (SELECT 1) ORDER BY id"#,
         vec![],
     );
     let mut sqlite = Client::new(open_watch(
@@ -1307,7 +1308,7 @@ fn extremes_retract_and_match_sqlite() {
                     r#"SELECT min(amountCents, 5) AS low FROM "sales.order" ORDER BY id"#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
             (
                 statement(
@@ -1328,7 +1329,7 @@ fn extremes_retract_and_match_sqlite() {
 
 #[test]
 fn having_crossings_and_hidden_order_metrics_match_sqlite() {
-    use WatchPlan::{Incremental, Sqlite};
+    use WatchPlan::Incremental;
     check_sql_extensions(
         [
             (
@@ -1356,14 +1357,14 @@ fn having_crossings_and_hidden_order_metrics_match_sqlite() {
                     r#"SELECT status, count(*) AS n FROM "sales.order" GROUP BY status HAVING n > '4' ORDER BY status"#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
             (
                 statement(
                     r#"SELECT status AS label, count(*) AS status FROM "sales.order" GROUP BY "sales.order".status HAVING status = 'open' ORDER BY "sales.order".status"#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
         ],
         &[
@@ -1376,7 +1377,7 @@ fn having_crossings_and_hidden_order_metrics_match_sqlite() {
 
 #[test]
 fn aggregate_ordering_and_windows_match_sqlite() {
-    use WatchPlan::{Incremental, Sqlite};
+    use WatchPlan::Incremental;
     check_sql_extensions(
         [
             (
@@ -1405,7 +1406,7 @@ fn aggregate_ordering_and_windows_match_sqlite() {
                     r#"SELECT status AS label, count(*) AS status FROM "sales.order" GROUP BY "sales.order".status ORDER BY status,label"#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
         ],
         &[
@@ -1541,7 +1542,7 @@ fn offset_window_preserves_survivors_and_retires_skipped_keys() {
 
 #[test]
 fn typed_predicates_match_sqlite_including_left_padding() {
-    use WatchPlan::{Incremental, Sqlite};
+    use WatchPlan::Incremental;
     check_sql_extensions(
         [
             (
@@ -1577,7 +1578,7 @@ fn typed_predicates_match_sqlite_including_left_padding() {
                     r#"SELECT id FROM "sales.order" WHERE amountCents = '100' ORDER BY id"#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
         ],
         &[
@@ -1595,7 +1596,7 @@ fn typed_predicates_match_sqlite_including_left_padding() {
 
 #[test]
 fn multi_aggregate_watches_match_sqlite_through_null_and_empty_groups() {
-    use WatchPlan::{Incremental, Sqlite};
+    use WatchPlan::Incremental;
     check_sql_extensions(
         [
             (
@@ -1617,7 +1618,7 @@ fn multi_aggregate_watches_match_sqlite_through_null_and_empty_groups() {
                     r#"SELECT count(DISTINCT amountCents) AS sizes FROM "sales.order""#,
                     vec![],
                 ),
-                Sqlite,
+                Incremental,
             ),
         ],
         &[
@@ -1906,7 +1907,7 @@ fn unsupported_query_preserves_fallback_wire_types_on_refresh() {
         true,
     );
     let query = statement(
-        r#"SELECT done, 9223372036854775807 AS wide, -1.5 AS real, NULL AS absent FROM "sales.flag" ORDER BY id"#,
+        r#"SELECT done, 9223372036854775807 AS wide, -1.5 AS real, NULL AS absent FROM "sales.flag" WHERE EXISTS (SELECT 1) ORDER BY id"#,
         vec![],
     );
     let mut client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
@@ -2066,14 +2067,9 @@ fn table_and_new_functions_use_the_sqlite_plan() {
         "SELECT value FROM json_each('[2,1]') ORDER BY value",
         r#"SELECT c.id, j.value FROM "sales.customer" c, json_each(json_array(c.region)) j ORDER BY c.id"#,
         r#"SELECT id FROM "sales.customer" WHERE region IN (SELECT value FROM json_each('["North"]')) ORDER BY id"#,
-        r#"SELECT id, printf('%s', region) AS r FROM "sales.customer" ORDER BY id"#,
-        r#"SELECT id, concat(region, name) AS r FROM "sales.customer" ORDER BY id"#,
-        r#"SELECT id, sign(length(region)) AS r FROM "sales.customer" ORDER BY id"#,
-        r#"SELECT id, json_set('{}', '$.r', region) AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, row_number() OVER (ORDER BY id) AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, random() AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT id, datetime('now') AS r FROM "sales.customer" ORDER BY id"#,
-        r#"SELECT id, sqrt(length(id)) AS r FROM "sales.customer" ORDER BY id"#,
         r#"SELECT median(length(id)) AS r FROM "sales.customer""#,
     ] {
         let query = statement(sql, vec![]);
@@ -3418,7 +3414,7 @@ fn only_a_new_schema_gives_an_unsupported_statement_a_new_try() {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);
     let query = statement(
-        r#"SELECT id FROM "sales.order" WHERE amountCents NOT IN (1) ORDER BY id"#,
+        r#"SELECT id FROM "sales.order" WHERE amountCents NOT IN (SELECT 1) ORDER BY id"#,
         vec![],
     );
     let mut client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));

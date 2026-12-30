@@ -1031,6 +1031,7 @@ fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
             })
             .collect(),
         nodes,
+        programs: Vec::new(),
         sink: Sink {
             names: vec!["id".into()],
             order: Vec::new(),

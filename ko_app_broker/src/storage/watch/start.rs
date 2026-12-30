@@ -719,7 +719,8 @@ impl Registry {
         _slot: usize,
         portion: Portion,
     ) -> Progress {
-        self.advance(run, |seed, _, _| seed.portion(portion))
+        let limit = self.time_limit;
+        self.advance(run, |seed, _, _| seed.portion(portion, limit))
     }
 
     pub(in crate::storage) fn check(&mut self, run: Run, rows: CheckRows) -> Progress {

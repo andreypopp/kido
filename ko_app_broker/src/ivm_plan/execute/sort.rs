@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use super::{Row, Value, spend, text_len};
-use crate::ivm::Error;
+use super::{JOINED, Row, Value, spend, text_len};
+use crate::ivm::{Error, Number};
 use crate::ivm_plan::Column;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -15,10 +15,45 @@ pub(super) struct SortValue {
 enum Direction {
     Asc(Value),
     Desc(std::cmp::Reverse<Value>),
+    /// A computed value, whose numbers compare by value.
+    AscComputed(Computed),
+    DescComputed(std::cmp::Reverse<Computed>),
+}
+
+/// NULL stays a plain value: the rank of the term parts it from these.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Computed {
+    Number(Number),
+    Text(Rc<str>),
+}
+
+impl Direction {
+    /// The value, and the text that it holds.
+    fn text_len(&self) -> usize {
+        match self {
+            Self::Asc(value) | Self::Desc(std::cmp::Reverse(value)) => text_len(value),
+            Self::AscComputed(value) | Self::DescComputed(std::cmp::Reverse(value)) => {
+                match value {
+                    Computed::Text(text) => text.len(),
+                    Computed::Number(_) => 0,
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct SortKey(Rc<[SortValue]>);
+
+impl SortValue {
+    /// The value, if near sums of reals can put it in another place.
+    fn real(&self) -> Option<&Value> {
+        match &self.value {
+            Direction::Asc(value) | Direction::Desc(std::cmp::Reverse(value)) => Some(value),
+            Direction::AscComputed(_) | Direction::DescComputed(_) => None,
+        }
+    }
+}
 
 impl SortKey {
     /// The order of two keys, or `None` if a term that `undecided` names comes
@@ -29,9 +64,9 @@ impl SortKey {
         undecided: impl Fn(usize, &Value, &Value) -> bool,
     ) -> Option<Ordering> {
         for (index, (a, b)) in self.0.iter().zip(other.0.iter()).enumerate() {
-            let (Direction::Asc(left) | Direction::Desc(std::cmp::Reverse(left))) = &a.value;
-            let (Direction::Asc(right) | Direction::Desc(std::cmp::Reverse(right))) = &b.value;
-            if undecided(index, left, right) {
+            if let (Some(left), Some(right)) = (a.real(), b.real())
+                && undecided(index, left, right)
+            {
                 return None;
             }
             let order = a.cmp(b);
@@ -53,8 +88,8 @@ impl SortKey {
 
     pub(super) fn retained_bytes(&self) -> Result<usize, Error> {
         self.0.iter().try_fold(0usize, |total, term| {
-            let (Direction::Asc(value) | Direction::Desc(std::cmp::Reverse(value))) = &term.value;
-            text_len(value)
+            term.value
+                .text_len()
                 .checked_mul(2)
                 .and_then(|bytes| total.checked_add(bytes))
                 .and_then(|total| total.checked_add(size_of::<SortValue>()))
@@ -68,11 +103,32 @@ pub(super) enum Rows<'a> {
     Single(&'a Row),
     Pair(&'a Row, &'a Row),
     Chain(&'a [Option<Row>]),
+    /// A tuple with the values of the program after the joins.
+    With(&'a Rows<'a>, &'a [Value]),
 }
 
 impl<'a> Rows<'a> {
+    /// The tuple and its computed cells, if it has some.
+    pub(super) fn with<'b>(&'b self, cells: &'b [Value]) -> Rows<'b>
+    where
+        'a: 'b,
+    {
+        if cells.is_empty() {
+            *self
+        } else {
+            Rows::With(self, cells)
+        }
+    }
+
     pub(super) fn get(self, column: Column) -> Result<&'a Value, Error> {
         let row = match self {
+            Self::With(rows, cells) => {
+                return if column.source == JOINED {
+                    cells.get(column.index).ok_or(Error::InvalidValue)
+                } else {
+                    rows.get(column)
+                };
+            }
             Self::Single(row) if column.source == 0 => row,
             Self::Pair(left, _) if column.source == 0 => left,
             Self::Pair(_, right) if column.source == 1 => right,
@@ -90,6 +146,7 @@ pub(super) struct Sort<T> {
     pub(super) slot: T,
     pub(super) descending: bool,
     pub(super) nulls_first: bool,
+    pub(super) computed: bool,
 }
 
 impl SortKey {
@@ -102,10 +159,22 @@ impl SortKey {
             .map(|term| {
                 let value = read(term.slot)?;
                 let null_rank = (value == Value::Null) != term.nulls_first;
-                let value = if term.descending {
-                    Direction::Desc(std::cmp::Reverse(value))
-                } else {
-                    Direction::Asc(value)
+                let number = match &value {
+                    _ if !term.computed => None,
+                    Value::Integer(value) => Some(Computed::Number(Number::from_integer(*value))),
+                    Value::Real(value) => Some(Computed::Number(
+                        Number::from_real(value.get()).ok_or(Error::InvalidValue)?,
+                    )),
+                    Value::Text(text) => Some(Computed::Text(text.clone())),
+                    Value::Null | Value::Bool(_) => None,
+                };
+                let value = match number {
+                    Some(value) if term.descending => {
+                        Direction::DescComputed(std::cmp::Reverse(value))
+                    }
+                    Some(value) => Direction::AscComputed(value),
+                    None if term.descending => Direction::Desc(std::cmp::Reverse(value)),
+                    None => Direction::Asc(value),
                 };
                 Ok(SortValue { null_rank, value })
             })

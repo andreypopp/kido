@@ -28,6 +28,22 @@ pub(super) enum Aggregate {
     Sum(Finish),
     RealSum(Finish),
     Extreme(Extreme),
+    /// The number of different values.
+    Distinct,
+    /// A sum of computed values: that of integers until a real comes.
+    Mixed(Finish),
+}
+
+impl Aggregate {
+    /// Whether its result can be a sum of real numbers.
+    pub(super) fn inexact(self) -> bool {
+        matches!(self, Self::RealSum(_) | Self::Mixed(_))
+    }
+
+    /// Whether the groups keep how often each value is in them.
+    fn counts_values(self) -> bool {
+        matches!(self, Self::Extreme(_) | Self::Distinct)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -36,6 +52,8 @@ struct Metric {
     sum: i128,
     magnitude: i128,
     real: Option<Box<RealSum>>,
+    /// The reals in the sum.
+    reals: i128,
 }
 
 #[derive(Clone, Debug)]
@@ -51,7 +69,7 @@ impl WideTotals {
             metrics: kinds
                 .iter()
                 .map(|&kind| Metric {
-                    real: matches!(kind, Aggregate::RealSum(_)).then(Box::default),
+                    real: kind.inexact().then(Box::default),
                     ..Metric::default()
                 })
                 .collect(),
@@ -61,7 +79,7 @@ impl WideTotals {
     // An empty sum starts again, so it keeps no residue of the values that left.
     fn reset_empty(&mut self) {
         for metric in &mut self.metrics {
-            if metric.values == 0
+            if metric.reals == 0
                 && let Some(real) = &mut metric.real
             {
                 **real = RealSum::default();
@@ -93,7 +111,10 @@ impl WideTotals {
                 continue;
             }
             metric.values = metric.values.checked_add(weight).ok_or(Error::Overflow)?;
-            if let Some(real) = &mut metric.real {
+            let mixed = matches!(kind, Aggregate::Mixed(_));
+            if let Some(real) = &mut metric.real
+                && (!mixed || matches!(value, Value::Real(_)))
+            {
                 let Value::Real(value) = value else {
                     return Err(Error::InvalidValue);
                 };
@@ -101,7 +122,8 @@ impl WideTotals {
                     return Err(Error::Overflow);
                 }
                 real.add(value.get(), real_weight)?;
-            } else if matches!(kind, Aggregate::Sum(_)) {
+                metric.reals = metric.reals.checked_add(weight).ok_or(Error::Overflow)?;
+            } else if matches!(kind, Aggregate::Sum(_) | Aggregate::Mixed(_)) {
                 let Value::Integer(value) = value else {
                     return Err(Error::InvalidValue);
                 };
@@ -121,7 +143,7 @@ impl WideTotals {
     fn totals(
         &self,
         kinds: &[Aggregate],
-        mut extreme: impl FnMut(usize, Extreme) -> Option<Value>,
+        mut counted: impl FnMut(usize, Aggregate) -> Option<Value>,
     ) -> Result<Totals, Error> {
         if self.count < 0 {
             return Err(Error::Underflow);
@@ -147,14 +169,25 @@ impl WideTotals {
                     return Err(Error::Overflow);
                 }
                 let values = i64::try_from(metric.values).map_err(|_| Error::Overflow)?;
-                let value = match *kind {
+                // A mixed sum without reals is that of its integers.
+                let exact = match *kind {
+                    Aggregate::Mixed(finish) if metric.reals == 0 => Aggregate::Sum(finish),
+                    kind => kind,
+                };
+                let value = match exact {
                     Aggregate::Count => None,
-                    Aggregate::Sum(Finish::Total) | Aggregate::RealSum(Finish::Total)
+                    Aggregate::Sum(Finish::Total)
+                    | Aggregate::RealSum(Finish::Total)
+                    | Aggregate::Mixed(Finish::Total)
                         if values == 0 =>
                     {
                         Some(real_value(0.0)?)
                     }
-                    Aggregate::Sum(_) | Aggregate::RealSum(_) if values == 0 => None,
+                    Aggregate::Sum(_) | Aggregate::RealSum(_) | Aggregate::Mixed(_)
+                        if values == 0 =>
+                    {
+                        None
+                    }
                     Aggregate::Sum(finish) => {
                         let sum = i64::try_from(metric.sum).map_err(|_| Error::Overflow)?;
                         Some(match finish {
@@ -165,8 +198,12 @@ impl WideTotals {
                             Finish::Total => real_value(sum as f64)?,
                         })
                     }
-                    Aggregate::RealSum(finish) => {
-                        let total = metric.real.as_ref().ok_or(Error::InvalidValue)?.total()?;
+                    Aggregate::RealSum(finish) | Aggregate::Mixed(finish) => {
+                        let mut sum = metric.real.as_deref().ok_or(Error::InvalidValue)?.clone();
+                        if metric.sum != 0 {
+                            sum.add(metric.sum as f64, 1)?;
+                        }
+                        let total = sum.total()?;
                         Some(real_value(match finish {
                             Finish::Average => {
                                 average_real(total, values).ok_or(Error::InvalidValue)?
@@ -174,13 +211,15 @@ impl WideTotals {
                             Finish::Sum | Finish::Total => total,
                         })?)
                     }
-                    Aggregate::Extreme(end) => extreme(index, end),
+                    Aggregate::Extreme(_) | Aggregate::Distinct => counted(index, *kind),
                 };
                 // Only COUNT reads the count of values. Without it, a changed count
                 // alone changes no output of an average or a total.
                 let values = match kind {
                     Aggregate::Sum(Finish::Average | Finish::Total)
-                    | Aggregate::RealSum(Finish::Average | Finish::Total) => 0,
+                    | Aggregate::RealSum(Finish::Average | Finish::Total)
+                    | Aggregate::Mixed(Finish::Average | Finish::Total)
+                    | Aggregate::Distinct => 0,
                     _ => values,
                 };
                 Ok((values, value))
@@ -202,6 +241,19 @@ fn real_value(value: f64) -> Result<Value, Error> {
 pub(super) struct Totals {
     pub(super) count: i64,
     pub(super) metrics: Vec<(i64, Option<Value>)>,
+}
+
+/// The different values after the changed counts.
+fn distinct(old: Option<&Values>, next: Option<&BTreeMap<&Value, i64>>) -> Option<Value> {
+    let mut count = old.map_or(0, BTreeMap::len);
+    for (&value, &after) in next.into_iter().flatten() {
+        match (old.is_some_and(|old| old.contains_key(value)), after) {
+            (true, 0) => count = count.checked_sub(1)?,
+            (false, 1..) => count = count.checked_add(1)?,
+            _ => {}
+        }
+    }
+    i64::try_from(count).ok().map(Value::Integer)
 }
 
 // Skips only the values that this step removes, so the walk is bounded by the delta.
@@ -280,7 +332,7 @@ impl Groups {
                 })
                 .add(&self.kinds, values, weight)?;
             for (index, (kind, value)) in self.kinds.iter().zip(values).enumerate() {
-                if matches!(kind, Aggregate::Extreme(_)) && *value != Value::Null {
+                if kind.counts_values() && *value != Value::Null {
                     let count = changed
                         .entry((key, index))
                         .or_default()
@@ -321,8 +373,12 @@ impl Groups {
         let mut staged = Vec::new();
         for (key, next) in updates {
             let old = self.groups.get(key).map(|group| group.emitted.clone());
-            let totals = next.totals(&self.kinds, |index, end| {
-                extreme(self.values(key, index), changed.get(&(key, index)), end)
+            let totals = next.totals(&self.kinds, |index, kind| {
+                let (old, next) = (self.values(key, index), changed.get(&(key, index)));
+                match kind {
+                    Aggregate::Extreme(end) => extreme(old, next, end),
+                    _ => distinct(old, next),
+                }
             })?;
             let present = self.global || totals.count != 0;
             let new = present.then_some(totals);

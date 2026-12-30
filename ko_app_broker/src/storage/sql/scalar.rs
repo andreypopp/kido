@@ -100,27 +100,6 @@ impl Evaluator {
         Ok(evaluator)
     }
 
-    pub(in crate::storage) fn set_deadline(&mut self, deadline: Instant) {
-        self.deadline = deadline;
-        // It fails only for a connection that rusqlite does not own, and then the earlier
-        // deadline stays.
-        let _ = interrupt_at(&self.db, deadline);
-    }
-
-    pub(in crate::storage) fn retained_bytes(&self) -> usize {
-        let connections = if self.time {
-            CONNECTION_BYTES.saturating_add(TIME_BYTES)
-        } else {
-            CONNECTION_BYTES
-        };
-        self.programs.iter().fold(connections, |bytes, program| {
-            bytes
-                .saturating_add(STATEMENT_BYTES)
-                .saturating_add(program.constant_bytes)
-                .saturating_add(program.sql.len().saturating_mul(TEXT_BYTE_BYTES))
-        })
-    }
-
     fn prepare(&self, program: &Program, selects: &AtomicUsize) -> Result<Prepared, PrepareError> {
         let (sql, probe, aliases) = text(program).ok_or(PrepareError::Refused)?;
         let outputs = program.expressions.len();
@@ -209,6 +188,27 @@ impl Evaluator {
 }
 
 impl Scalars for Evaluator {
+    fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = deadline;
+        // It fails only for a connection that rusqlite does not own, and then the earlier
+        // deadline stays.
+        let _ = interrupt_at(&self.db, deadline);
+    }
+
+    fn retained_bytes(&self) -> usize {
+        let connections = if self.time {
+            CONNECTION_BYTES.saturating_add(TIME_BYTES)
+        } else {
+            CONNECTION_BYTES
+        };
+        self.programs.iter().fold(connections, |bytes, program| {
+            bytes
+                .saturating_add(STATEMENT_BYTES)
+                .saturating_add(program.constant_bytes)
+                .saturating_add(program.sql.len().saturating_mul(TEXT_BYTE_BYTES))
+        })
+    }
+
     fn eval(
         &mut self,
         program: usize,

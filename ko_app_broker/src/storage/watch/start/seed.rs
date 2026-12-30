@@ -8,7 +8,10 @@ use rusqlite::Transaction;
 
 use crate::{
     TableName,
-    ivm_plan::{SourceSpec, execute::Change},
+    ivm_plan::{
+        SourceSpec,
+        execute::{Change, Failure},
+    },
 };
 
 use super::super::super::sql::{Compiled, QueryContext, Statement};
@@ -113,7 +116,8 @@ impl Registry {
         let seeding = match Seeding::new(executable) {
             Ok(seeding) => seeding,
             Err(failure) => {
-                self.fail_view(key, failure.into());
+                let why = Why::of(failure).map_err(WatchError::Storage)?;
+                self.fail_view(key, why);
                 return Ok(None);
             }
         };
@@ -209,6 +213,11 @@ impl Registry {
     }
 }
 
+/// A failure of the storage gives no fallback.
+fn ended(failure: Failure) -> Ended {
+    Why::of(failure).map_or(Ended::Storage, Ended::Sqlite)
+}
+
 impl Pending {
     pub(super) fn scans(&self) -> Vec<Scan> {
         self.order
@@ -291,13 +300,18 @@ impl Pending {
         self.staged.retained_bytes().saturating_sub(before)
     }
 
-    pub(super) fn portion(&mut self, portion: Portion) -> Result<Progress, Ended> {
+    pub(super) fn portion(
+        &mut self,
+        portion: Portion,
+        limit: Option<Duration>,
+    ) -> Result<Progress, Ended> {
         if self.useless() {
             return Err(Ended::Again);
         }
-        let Some(Phase::Scanning(seeding)) = self.phase.take() else {
+        let Some(Phase::Scanning(mut seeding)) = self.phase.take() else {
             return Err(Ended::Sqlite(Why::Unsupported));
         };
+        seeding.set_deadline(limit.and_then(|limit| Instant::now().checked_add(limit)));
         let slot = portion.slot;
         let spec = self
             .sources
@@ -324,9 +338,7 @@ impl Pending {
             })
             .collect::<Option<Vec<_>>>()
             .ok_or(Ended::Sqlite(Why::Value))?;
-        let seeding = seeding
-            .portion(rows)
-            .map_err(|failure| Ended::Sqlite(failure.into()))?;
+        let seeding = seeding.portion(rows).map_err(ended)?;
         self.phase = Some(Phase::Scanning(seeding));
         Ok(Progress::Continue)
     }
@@ -334,10 +346,10 @@ impl Pending {
     /// Makes the plan from the scanned rows, ready to be checked.
     fn seeded(&mut self, available: usize) -> Result<(), Ended> {
         match self.phase.take() {
-            Some(Phase::Scanning(seeding)) => {
-                let live = seeding
-                    .finish()
-                    .map_err(|failure| Ended::Sqlite(failure.into()))?;
+            Some(Phase::Scanning(mut seeding)) => {
+                // A portion set the deadline for work of its own size.
+                seeding.set_deadline(None);
+                let live = seeding.finish().map_err(ended)?;
                 let room = available.saturating_sub(live.retained_bytes());
                 let check = Check::new(
                     live.tied_rows(),
@@ -399,12 +411,15 @@ impl Pending {
             return Ok(Err(ended));
         }
         let plan = match self.phase.take() {
-            Some(Phase::Checking(plan, check)) => {
+            Some(Phase::Checking(mut plan, check)) => {
                 if !check.agreed() {
                     let near = match check.shown() {
-                        Some(shown) => {
-                            incremental::near_rows(&plan.live, shown, &self.approximate, available)
-                        }
+                        Some(shown) => incremental::near_rows(
+                            &mut plan.live,
+                            shown,
+                            &self.approximate,
+                            available,
+                        ),
                         None => Ok(false),
                     };
                     match near {
@@ -412,7 +427,7 @@ impl Pending {
                             stats.near_ties = stats.near_ties.saturating_add(1);
                         }
                         Ok(false) => return Ok(Err(Ended::Sqlite(Why::Unsupported))),
-                        Err(failure) => return Ok(Err(Ended::Sqlite(failure.into()))),
+                        Err(failure) => return Why::of(failure).map(|why| Err(Ended::Sqlite(why))),
                     }
                 }
                 plan

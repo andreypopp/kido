@@ -399,3 +399,83 @@ fn release_calls_of_a_seed_at_a_million_orders() {
         assert!(registry.unwatch(peer(1), watch));
     }
 }
+
+const EXPRESSIONS: [(&str, &str); 5] = [
+    (
+        "like",
+        r#"SELECT id, amountCents FROM "sales.order" WHERE status LIKE '%0' ORDER BY amountCents DESC LIMIT 50"#,
+    ),
+    (
+        "plain",
+        r#"SELECT id, amountCents FROM "sales.order" ORDER BY amountCents DESC LIMIT 50"#,
+    ),
+    (
+        "strftime",
+        r#"SELECT strftime('%Y-%m', dueAt) AS month, sum(amountCents) FROM "sales.order" GROUP BY month ORDER BY month"#,
+    ),
+    (
+        "product-by-parent",
+        r#"SELECT c.id, sum(o.amountCents * o.amountCents) FROM "sales.customer" AS c JOIN "sales.order" AS o ON (o.customerId = c.id) GROUP BY c.id ORDER BY c.id LIMIT 100"#,
+    ),
+    (
+        "sum-case",
+        r#"SELECT sum(CASE WHEN status = 'status 1' THEN amountCents ELSE 0 END) FROM "sales.order""#,
+    ),
+];
+
+/// Prints the seed and a one-row refresh of each shape, on a plan and on SQLite.
+#[test]
+#[ignore = "release benchmark"]
+fn release_expressions() {
+    if cfg!(debug_assertions) {
+        panic!("run this benchmark with --release");
+    }
+    let mut out = std::io::stderr().lock();
+    for orders in [10_000, 1_000_000] {
+        for (name, sql) in EXPRESSIONS {
+            let project = Project::new();
+            let (mut db, service, _) = setup(&project);
+            fill(&mut db, orders, orders / 10, 0);
+            db.store
+                .transaction(LONG, |tx| {
+                    tx.execute_batch(
+                        r#"UPDATE "sales.order" SET dueAt = strftime('%Y-%m-%dT%H:%M:%SZ', 1700000000 + amountCents * 86400, 'unixepoch')"#,
+                    )
+                })
+                .unwrap();
+            for sqlite in [false, true] {
+                let mut registry = Registry::with_allowance(db.id(), Allowance::new(8 << 30));
+                registry.time_limit(None);
+                registry.sqlite_only = sqlite;
+                let start = Instant::now();
+                let outcome = db
+                    .store
+                    .transaction(LONG, |tx| {
+                        Ok(registry
+                            .watch(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(1),
+                                &service,
+                                statement(sql, vec![]),
+                            )
+                            .unwrap())
+                    })
+                    .unwrap();
+                let seed = start.elapsed();
+                let mut client = Client::new(outcome);
+                let mut times: Vec<_> = (0..21)
+                    .map(|_| update_rows(&mut db, &service, &mut registry, &mut client, 1))
+                    .collect();
+                times.sort_unstable();
+                let plan = registry.plan(peer(1), client.watch).unwrap();
+                writeln!(
+                    out,
+                    "{name} {orders}: {plan:?}, seed {seed:?}, one row {:?}",
+                    times[10]
+                )
+                .unwrap();
+            }
+        }
+    }
+}

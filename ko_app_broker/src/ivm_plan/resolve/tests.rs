@@ -116,6 +116,13 @@ pub(in crate::ivm_plan) fn render(plan: &Plan) -> String {
             } => format!("aggregate n{input} {keys:?} {metrics:?}"),
             Node::Map { input, columns } => format!("map n{input} {columns:?}"),
             Node::Distinct { input } => format!("distinct n{input}"),
+            Node::Compute { input, program } => {
+                let program = plan.programs.get(*program).unwrap();
+                format!(
+                    "compute n{input} {:?} {:?} {:?}",
+                    program.expressions, program.filter, program.args
+                )
+            }
         })
         .collect();
     let order: Vec<_> = plan
@@ -299,7 +306,7 @@ fn accepted_statements_resolve_to_these_nodes() {
 
 /// Each pair differs in one thing, so only that thing can refuse the second.
 fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
-    use ParameterKind::{Integer, Real, Text};
+    use ParameterKind::{Integer, Text};
     let one = r#"SELECT id FROM "sales.order" ORDER BY id"#;
     let joined = r#"SELECT o.id FROM "sales.order" AS o JOIN "sales.customer" AS c ON o.customerId=c.id ORDER BY o.id"#;
     let filtered = r#"SELECT id FROM "sales.order" WHERE status='a' ORDER BY id"#;
@@ -344,9 +351,6 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
         // Kinds.
         edit(joined, "o.customerId=c.id", "o.amountCents=c.id"),
         edit(grouped, "count(*)", "sum(status)"),
-        edit(grouped, "count(*)", "max(done)"),
-        edit(filtered, "'a'", "1"),
-        edit(grouped, "GROUP BY status", "GROUP BY status HAVING n>'1'"),
         edit(one, "ORDER", "HAVING id='a' ORDER"),
         // DISTINCT orders by its columns only.
         edit(one, "BY id", "BY count(*)"),
@@ -361,8 +365,6 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
     let status = r#"SELECT id FROM "sales.order" WHERE status=? ORDER BY id"#.to_owned();
     let mixed = r#"SELECT id FROM "sales.order" WHERE status=? AND id=? ORDER BY id"#;
     cases.extend([
-        (status.clone(), vec![Text], status.clone(), vec![Real]),
-        (status.clone(), vec![Text], status.clone(), vec![Integer]),
         (status.clone(), vec![Text], status.clone(), vec![]),
         (status.clone(), vec![Text], status, vec![Text, Text]),
         (
@@ -378,12 +380,9 @@ fn refused() -> Vec<(String, Vec<ParameterKind>, String, Vec<ParameterKind>)> {
             vec![Text],
         ),
     ]);
-    let number = r#"SELECT id FROM "sales.reading" WHERE x>1.5 ORDER BY id"#;
     let pair = r#"SELECT a.id FROM "sales.reading" AS a JOIN "sales.order" AS b ON a.id=b.id ORDER BY a.id,b.id"#;
     cases.extend([
         // A number column takes no other kind.
-        edit(number, "1.5", "'1.5'"),
-        edit(filtered, "'a'", "1.5"),
         edit(&format!("{one} LIMIT 1"), "LIMIT 1", "LIMIT 1.0"),
         edit(pair, "a.id=b.id", "a.x=b.amountCents"),
     ]);
@@ -432,8 +431,6 @@ fn averages_and_totals_take_one_number_column() {
         ("avg(x) AS a", "avg(tag) AS a"),
         ("total(x) AS t", "total(id) AS t"),
         ("avg(x) AS a", "avg(DISTINCT x) AS a"),
-        ("avg(x) AS a", "avg(x) FILTER (WHERE x>0) AS a"),
-        ("avg(x) AS a", "avg(x+1) AS a"),
         ("total(x) AS t", "total(*) AS t"),
         ("total(x) AS t", "total(x,x) AS t"),
         ("total(x) AS t", "total() AS t"),

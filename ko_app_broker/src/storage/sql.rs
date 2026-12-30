@@ -11,13 +11,6 @@ mod codec;
 mod explain;
 mod query;
 mod row_id;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the planner of watches has no scalar programs yet"
-    )
-)]
 mod scalar;
 mod schema;
 mod store;
@@ -40,6 +33,7 @@ pub(super) use query::{Projection, QueryContext, QueryError, RowSink};
 #[cfg(test)]
 pub(super) use query::{execute_batch_checked, execute_checked};
 pub(super) use row_id::{register as register_new_id, table as row_id_table};
+pub(in crate::storage) use scalar::{Evaluator, PrepareError};
 pub(super) use schema::{DEFINITIONS_DDL, column_spec, verify_owner};
 pub use schema::{Definition, Field, FieldType, Format, NullType, ObjectSchema, ObjectType};
 #[cfg(test)]

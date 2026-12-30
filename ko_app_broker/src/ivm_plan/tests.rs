@@ -1,4 +1,7 @@
+use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::time::Instant;
 
 use rusqlite::{Connection, types};
 
@@ -6,6 +9,7 @@ use super::execute::{Change, Executable, Limits, Live, Value};
 use super::logical::Node;
 use super::resolve::resolve as compile;
 use super::resolve::tests::render;
+use super::scalar::{ScalarError, Scalars};
 use super::*;
 
 fn source(name: &str, columns: &[(&str, Kind, bool)]) -> SourceSpec {
@@ -147,10 +151,6 @@ fn typed_parameters_and_reversed_join() {
         render(&plan),
         "scan t0 [0, 1, 2, 3]; filter n0 c2 >= $1; filter n1 c3 = $0; scan t1 [0, 1]; filter n3 c1 = $0; Inner join n2 n4 c1=c0; map n5 [0]; sink id by c0 asc first"
     );
-    assert_eq!(
-        compile(sql, &[ParameterKind::Text, ParameterKind::Bool], &sources),
-        None
-    );
     let sql = "SELECT id FROM todo WHERE title=? AND done=? ORDER BY id";
     let plan = compile(sql, &[ParameterKind::Text, ParameterKind::Bool], &[todo()]).unwrap();
     assert_eq!(
@@ -243,7 +243,6 @@ fn rejects_unmodeled_semantics() {
         "SELECT id FROM todo ORDER BY id LIMIT -1",
         "SELECT id FROM todo ORDER BY id LIMIT ?",
         "SELECT id FROM todo ORDER BY id ASC DESC",
-        "SELECT id FROM todo ORDER BY 1",
         "SELECT id FROM todo ORDER BY id COLLATE BINARY",
         "SELECT id FROM todo ORDER BY id; SELECT id FROM todo",
         "SELECT id FROM todo ORDER BY id /* unterminated",
@@ -257,18 +256,12 @@ fn rejects_unmodeled_semantics() {
         "SELECT x.id FROM todo ORDER BY id",
         "SELECT todo.id FROM todo AS t ORDER BY t.id",
         "SELECT id FROM main.todo ORDER BY id",
-        "SELECT id FROM todo t ORDER BY id",
-        "SELECT title AS id FROM todo ORDER BY id",
         "SELECT title AS x, id AS X FROM todo ORDER BY todo.id",
         "SELECT id, COUNT(*) FROM todo",
-        "SELECT COUNT(DISTINCT id) FROM todo",
         "SELECT SUM(done) FROM todo",
-        "SELECT MIN(done) FROM todo",
-        "SELECT MAX(done) FROM todo",
         "SELECT COUNT(*) OVER () FROM todo",
         "SELECT title, COUNT(*) FROM todo GROUP BY done ORDER BY done",
         "SELECT COUNT(*) FROM todo GROUP BY done ORDER BY id",
-        "SELECT title AS id, id AS k FROM todo GROUP BY id, title ORDER BY todo.id, todo.title",
         "SELECT DISTINCT title FROM todo ORDER BY id",
         "SELECT \"missing\" FROM todo ORDER BY id",
         "SELECT a.id FROM todo AS a JOIN todo AS b USING (id) ORDER BY a.id,b.id",
@@ -291,8 +284,6 @@ fn rejects_unmodeled_semantics() {
             "title=? AND title=$1",
             vec![ParameterKind::Text, ParameterKind::Text],
         ),
-        ("title>=?", vec![ParameterKind::Integer]),
-        ("done=?", vec![ParameterKind::Integer]),
     ] {
         assert_eq!(
             compile(
@@ -691,4 +682,52 @@ fn every_accepted_combination_of_clauses_matches_sqlite_after_seed_and_step() {
         }
     }
     assert!(compared > 1000, "{compared}");
+}
+
+/// An evaluator whose deadline the test can move into the past.
+#[derive(Debug)]
+struct Timed(Rc<Cell<Instant>>);
+
+impl Scalars for Timed {
+    fn set_deadline(&mut self, deadline: Instant) {
+        self.0.set(deadline);
+    }
+
+    fn retained_bytes(&self) -> usize {
+        0
+    }
+
+    fn eval(
+        &mut self,
+        _: usize,
+        args: &[&Value],
+        _: &mut usize,
+        out: &mut Vec<Value>,
+    ) -> Result<bool, ScalarError> {
+        if Instant::now() >= self.0.get() {
+            return Err(ScalarError::Deadline);
+        }
+        out.extend(args.first().map(|&value| value.clone()));
+        Ok(true)
+    }
+}
+
+#[test]
+fn the_limits_of_a_step_give_the_evaluator_its_deadline() {
+    let sql = "SELECT id, upper(title) FROM todo ORDER BY id";
+    let mut plan = Executable::compile(sql, &[], &[todo()], Limits::default()).unwrap();
+    let deadline = Rc::new(Cell::new(Instant::now()));
+    plan.set_scalars(Box::new(Timed(deadline.clone())));
+    plan.set_deadline(None);
+    let mut live = plan.seed([]).unwrap();
+    // The seed had a time limit that is over now.
+    deadline.set(Instant::now());
+    live.set_limits(usize::MAX, usize::MAX, None);
+    let row = |value: &str| Value::Text(value.into());
+    let change = Change {
+        source: 0,
+        id: "a".into(),
+        current: Some(["a", "t"].map(row).into_iter().collect()),
+    };
+    assert!(live.step([Ok(change)]).is_ok());
 }

@@ -5,7 +5,8 @@ use std::ops::ControlFlow;
 
 use rusqlite::Connection;
 
-use super::super::start::{CheckRows, Opened, Progress, Read, Run, Scan, ScanError};
+use super::super::start::{CheckRows, Read, Run, Scan, ScanError};
+pub(super) use super::super::start::{Opened, Progress};
 use super::*;
 use crate::ivm_plan::{ColumnSpec, Kind};
 use crate::storage::sql::{Compiled, QueryContext, QueryResult};
@@ -16,11 +17,11 @@ const STATUSES: &str = "SELECT status FROM \"sales.order\" ORDER BY status";
 mod part2;
 mod seed;
 
-struct Fixture {
-    db: Database,
+pub(super) struct Fixture {
+    pub(super) db: Database,
     reader: Connection,
-    service: Service,
-    registry: Registry,
+    pub(super) service: Service,
+    pub(super) registry: Registry,
     commits: u64,
     _project: Project,
 }
@@ -33,7 +34,7 @@ impl Fixture {
         fixture
     }
 
-    fn planned() -> Self {
+    pub(super) fn planned() -> Self {
         let project = Project::new();
         let (db, service, registry) = setup(&project);
         let reader = db
@@ -107,7 +108,7 @@ impl Fixture {
             .unwrap()
     }
 
-    fn refresh(&mut self, who: u64, watch: Watch) -> Opened {
+    pub(super) fn refresh(&mut self, who: u64, watch: Watch) -> Opened {
         self.try_refresh(who, watch).unwrap()
     }
 

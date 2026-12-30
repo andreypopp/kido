@@ -392,7 +392,7 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>, pooled: bool) {
     let mut lagging = None;
     let mut fallback = None;
     let fallback_query = Statement::new(
-        r#"SELECT DISTINCT lower(status) AS status FROM "sales.order" ORDER BY status"#,
+        r#"SELECT DISTINCT lower(status) AS status FROM "sales.order" WHERE EXISTS (SELECT 1) ORDER BY status"#,
         vec![],
     );
     let fallback_peer = Peer::new(NonZeroU64::MAX);

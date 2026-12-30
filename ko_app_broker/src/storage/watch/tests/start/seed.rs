@@ -10,8 +10,8 @@ const TOP: &str = "SELECT id, amountCents FROM \"sales.order\" ORDER BY amountCe
 const TIED: &str = "SELECT id, status FROM \"sales.order\" ORDER BY status LIMIT 2";
 
 /// What a reader read from one snapshot.
-pub(super) struct Snapshot {
-    pub(super) run: Run,
+pub(in super::super) struct Snapshot {
+    pub(in super::super) run: Run,
     pub(super) answer: QueryResult,
     pub(super) portions: Vec<(usize, Portion)>,
     pub(super) check: Vec<Vec<Scalar>>,
@@ -68,7 +68,7 @@ impl Fixture {
     }
 
     /// Acknowledges the run and reads its snapshot.
-    pub(super) fn snapshot(&mut self, read: &Read) -> Snapshot {
+    pub(in super::super) fn snapshot(&mut self, read: &Read) -> Snapshot {
         assert_eq!(self.registry.acknowledged(read.run), Progress::Continue);
         let compiled = self.compiled();
         let tx = self.reader.transaction().unwrap();
@@ -100,7 +100,7 @@ impl Fixture {
         }
     }
 
-    pub(super) fn finish(&mut self, run: Run, keys: usize) -> Progress {
+    pub(in super::super) fn finish(&mut self, run: Run, keys: usize) -> Progress {
         let registry = &mut self.registry;
         self.db
             .store
@@ -113,7 +113,7 @@ impl Fixture {
 
     /// Sends the snapshot, with `between` before each call, and gives the
     /// result of the last call.
-    pub(super) fn deliver(
+    pub(in super::super) fn deliver(
         &mut self,
         snapshot: Snapshot,
         part: usize,

@@ -73,7 +73,13 @@ impl Error for ScalarError {
     }
 }
 
-pub trait Scalars {
+pub trait Scalars: fmt::Debug {
+    /// The calls from now on fail after this time.
+    fn set_deadline(&mut self, deadline: std::time::Instant);
+
+    /// The memory that the evaluator holds.
+    fn retained_bytes(&self) -> usize;
+
     /// Evaluates `program` for one row. `args` follow the order of its inputs: a
     /// Bool is bound as integer 0 or 1, and a missed outer join is Null in every
     /// input of that source.

@@ -6,8 +6,10 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use super::logical::Guard;
+use super::scalar::{Program, Scalars};
 use super::{Atom, Column, Comparison, INTEGERS, Kind, Operand, Predicate, Source, Test};
 use crate::ivm::{self, Batch, BatchBuilder, Distinct, Error, Group, JoinIndex, Number, Ordered};
 
@@ -122,6 +124,53 @@ struct Input {
     columns: Vec<(Kind, bool)>,
     filters: Vec<Atom<usize, Value>>,
     filter_cost: usize,
+    /// Its values follow the columns in the cached rows.
+    program: Option<Computation<usize>>,
+}
+
+/// The source of the columns that the program after the joins computes.
+const JOINED: usize = usize::MAX;
+
+/// The values that a guarded result of a program has had.
+#[derive(Debug, Default)]
+struct Seen {
+    guard: Guard,
+    integer: bool,
+    whole: bool,
+    real: bool,
+}
+
+impl Seen {
+    /// Fails if SQLite takes two of the values for one and the engine does not.
+    fn see(&mut self, value: &Value) -> Result<(), Error> {
+        let mut negative_zero = false;
+        match value {
+            Value::Integer(_) => self.integer = true,
+            Value::Real(value) => {
+                let value = value.get();
+                self.real = true;
+                negative_zero = value.to_bits() == (-0.0f64).to_bits();
+                // The bounds are -2^63 and 2^63.
+                self.whole |= value.fract() == 0.0
+                    && (-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(&value);
+            }
+            _ => {}
+        }
+        let equal = self.guard.equal && (negative_zero || self.integer && self.whole);
+        let extreme = self.guard.extreme && (negative_zero || self.integer && self.real);
+        if equal || extreme {
+            return Err(Error::InvalidValue);
+        }
+        Ok(())
+    }
+}
+
+/// A program as a node runs it. `T` names an input of the node.
+#[derive(Debug)]
+struct Computation<T> {
+    program: usize,
+    args: Vec<T>,
+    seen: Vec<Seen>,
 }
 
 impl Input {
@@ -330,7 +379,7 @@ impl Clock {
 }
 
 /// Why a step or a portion of a seed failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     /// The plan does not fit the memory that it can hold.
     Memory,
@@ -340,6 +389,8 @@ pub enum Failure {
     Time,
     /// An error of the values, also a result past the wire limits.
     Value(ivm::Error),
+    /// The evaluator of the programs failed. No query of SQLite replaces it.
+    Storage(String),
 }
 
 impl From<ivm::Error> for Failure {
@@ -356,6 +407,7 @@ impl Failure {
         match self {
             Self::Memory | Self::Work | Self::Time => ivm::Error::WorkLimit,
             Self::Value(error) => error,
+            Self::Storage(_) => ivm::Error::InvalidValue,
         }
     }
 }
@@ -426,6 +478,8 @@ enum Form {
 struct Filters {
     terms: Vec<Predicate<Atom<Column, Value>>>,
     cost: usize,
+    /// The program after the joins.
+    program: Option<Computation<Column>>,
 }
 
 /// A column of an aggregate's output.
@@ -434,6 +488,8 @@ enum Field {
     Key(usize),
     Count,
     Metric(usize),
+    /// A value of the program after the aggregate.
+    Computed(usize),
 }
 
 #[derive(Debug)]
@@ -455,6 +511,7 @@ struct Aggregation {
     keys: Vec<Column>,
     aggregator: Aggregator,
     having: Vec<Predicate<Atom<Field, Value>>>,
+    program: Option<Computation<Field>>,
     outputs: Vec<Field>,
     sort: Vec<Sort<Field>>,
     input_cost: usize,
@@ -531,6 +588,16 @@ pub struct Executable {
     sink_cost: usize,
     /// The number of values that the last node before the sink handles.
     width: usize,
+    programs: Vec<Program>,
+    /// Runs the programs.
+    scalars: Option<Box<dyn Scalars>>,
+}
+
+/// The time of an evaluator without a deadline.
+fn without_deadline(deadline: Option<Instant>) -> Instant {
+    deadline
+        .or_else(|| Instant::now().checked_add(Duration::from_secs(24 * 60 * 60)))
+        .unwrap_or_else(Instant::now)
 }
 
 #[derive(Debug)]

@@ -4,12 +4,13 @@ use std::time::Instant;
 use super::multi_group::{self, Finish, Groups};
 use super::sort::Sort;
 use super::{
-    Aggregation, Aggregator, Change, Consumer, Executable, Failure, Field, Filters, Form, Input,
-    Limits, Live, Node, Operator, Projection, Stream, Value, bind_test, chain, label_charge,
-    prefix,
+    Aggregation, Aggregator, Change, Computation, Consumer, Executable, Failure, Field, Filters,
+    Form, Input, JOINED, Limits, Live, Node, Operator, Projection, Seen, Stream, Value, bind_test,
+    chain, label_charge, prefix, without_deadline,
 };
 use crate::ivm::{self, BatchMode, Distinct, Group, JoinIndex, Ordered};
-use crate::ivm_plan::logical::{self, Metric};
+use crate::ivm_plan::logical::{self, Fold, Metric};
+use crate::ivm_plan::scalar::{Parameters, Program, Scalars};
 use crate::ivm_plan::{
     Atom, Column, JoinKind, Kind, ParameterKind, Predicate, SourceSpec, WindowValue, resolve,
 };
@@ -63,13 +64,32 @@ struct Parts {
     having: Vec<Predicate<Atom<Field, Value>>>,
     having_cost: usize,
     distinct: bool,
+    /// The program of each source that has one.
+    scans: BTreeMap<usize, Computation<usize>>,
+    joined: Option<Computation<Column>>,
+    post: Option<Computation<Field>>,
+}
+
+fn computation<T>(plan: &logical::Plan, program: usize, args: Vec<T>) -> Option<Computation<T>> {
+    let guards = &plan.programs.get(program)?.guards;
+    Some(Computation {
+        program,
+        args,
+        seen: guards
+            .iter()
+            .map(|&guard| Seen {
+                guard,
+                ..Seen::default()
+            })
+            .collect(),
+    })
 }
 
 /// Whether the parts keep the meaning of the order of the nodes. They run the
 /// filters on the inputs or after all joins, then one aggregate and its
 /// filters, one map and one DISTINCT, and use each result once.
 fn keeps_order(nodes: &[logical::Node]) -> bool {
-    use logical::Node::{Aggregate, Distinct, Filter, Join, Map, Scan};
+    use logical::Node::{Aggregate, Compute, Distinct, Filter, Join, Map, Scan};
     let last_join = nodes.iter().rposition(|node| matches!(node, Join { .. }));
     let outer = nodes.iter().any(|node| {
         matches!(
@@ -87,14 +107,36 @@ fn keeps_order(nodes: &[logical::Node]) -> bool {
         let inputs = match *node {
             Scan { .. } => [None, None],
             Filter { input, .. } => {
-                if mapped || distinct || outer && before_join {
+                // A program runs after the simple filters of its place.
+                if mapped
+                    || distinct
+                    || outer && before_join
+                    || matches!(nodes.get(input), Some(Compute { .. }))
+                {
                     return false;
                 }
                 [Some(input), None]
             }
-            Join { left, right, .. } => {
+            Compute { input, .. } => {
+                if mapped || distinct || matches!(nodes.get(input), Some(Compute { .. })) {
+                    return false;
+                }
+                [Some(input), None]
+            }
+            Join {
+                kind, left, right, ..
+            } => {
                 if aggregated || distinct {
                     return false;
+                }
+                // No program runs on a source that the join can pad.
+                let mut padded = (kind == JoinKind::Left).then_some(right);
+                while let Some(at) = padded {
+                    padded = match nodes.get(at) {
+                        Some(Compute { .. }) => return false,
+                        Some(&Filter { input, .. }) if input < at => Some(input),
+                        _ => None,
+                    };
                 }
                 [Some(left), Some(right)]
             }
@@ -144,6 +186,8 @@ fn parts(plan: &logical::Plan, params: &[Value]) -> Option<(Parts, Vec<Reads>)> 
     let mut parts = Parts::default();
     let mut nodes: Vec<Vec<Reads>> = Vec::new();
     let mut scans = 0usize;
+    // The source of the nodes that only read it.
+    let mut origins: Vec<Option<usize>> = Vec::new();
     for node in &plan.nodes {
         let columns = match node {
             &logical::Node::Scan { source } => {
@@ -152,12 +196,74 @@ fn parts(plan: &logical::Plan, params: &[Value]) -> Option<(Parts, Vec<Reads>)> 
                     return None;
                 }
                 scans = scans.checked_add(1)?;
+                origins.push(Some(source));
                 (0..plan.sources.get(source)?.required.len())
                     .map(|index| Reads::Column(Column { source, index }))
                     .collect()
             }
+            &logical::Node::Compute { input, program } => {
+                let mut columns = nodes.get(input)?.clone();
+                let spec = plan.programs.get(program)?;
+                let outputs = spec.expressions.len();
+                let origin = origins.get(input).copied()?;
+                origins.push(origin);
+                let read = |at: &usize| columns.get(*at).copied();
+                if parts.grouping.is_some() {
+                    let args = spec
+                        .args
+                        .iter()
+                        .map(|at| read(at)?.field())
+                        .collect::<Option<_>>()?;
+                    if parts
+                        .post
+                        .replace(computation(plan, program, args)?)
+                        .is_some()
+                    {
+                        return None;
+                    }
+                    columns.extend((0..outputs).map(|at| Reads::Group(Field::Computed(at))));
+                } else if let Some(source) = origin {
+                    let args = spec
+                        .args
+                        .iter()
+                        .map(|at| Some(read(at)?.column()?.index))
+                        .collect::<Option<_>>()?;
+                    let program = computation(plan, program, args)?;
+                    if parts.scans.insert(source, program).is_some() {
+                        return None;
+                    }
+                    let base = plan.sources.get(source)?.required.len();
+                    columns.extend((0..outputs).map(|at| {
+                        Reads::Column(Column {
+                            source,
+                            index: base.saturating_add(at),
+                        })
+                    }));
+                } else {
+                    let args = spec
+                        .args
+                        .iter()
+                        .map(|at| read(at)?.column())
+                        .collect::<Option<_>>()?;
+                    if parts
+                        .joined
+                        .replace(computation(plan, program, args)?)
+                        .is_some()
+                    {
+                        return None;
+                    }
+                    columns.extend((0..outputs).map(|index| {
+                        Reads::Column(Column {
+                            source: JOINED,
+                            index,
+                        })
+                    }));
+                }
+                columns
+            }
             logical::Node::Filter { input, predicate } => {
                 let columns = nodes.get(*input)?.clone();
+                origins.push(origins.get(*input).copied()?);
                 let mut size = 0usize;
                 if parts.grouping.is_some() {
                     let term = predicate.clone().map(&mut |atom| {
@@ -194,6 +300,7 @@ fn parts(plan: &logical::Plan, params: &[Value]) -> Option<(Parts, Vec<Reads>)> 
                 if new.source != parts.joins.len().checked_add(1)? || prior.source >= new.source {
                     return None;
                 }
+                origins.push(None);
                 parts.joins.push(Edge {
                     kind,
                     prior,
@@ -220,6 +327,15 @@ fn parts(plan: &logical::Plan, params: &[Value]) -> Option<(Parts, Vec<Reads>)> 
                             Metric::Extreme(end, at) => {
                                 (column(at)?, multi_group::Aggregate::Extreme(end))
                             }
+                            Metric::Distinct(at) => (column(at)?, multi_group::Aggregate::Distinct),
+                            Metric::Mixed(fold, at) => {
+                                let finish = match fold {
+                                    Fold::Sum => Finish::Sum,
+                                    Fold::Average => Finish::Average,
+                                    Fold::Total => Finish::Total,
+                                };
+                                (column(at)?, multi_group::Aggregate::Mixed(finish))
+                            }
                         })
                     })
                     .collect::<Option<_>>()?;
@@ -229,10 +345,12 @@ fn parts(plan: &logical::Plan, params: &[Value]) -> Option<(Parts, Vec<Reads>)> 
                     .chain((0..metrics.len()).map(Field::Metric))
                     .map(Reads::Group)
                     .collect();
+                origins.push(None);
                 parts.grouping = Some(Grouping { keys, metrics });
                 fields
             }
             logical::Node::Map { input, columns } => {
+                origins.push(None);
                 let input = nodes.get(*input)?;
                 columns
                     .iter()
@@ -240,6 +358,7 @@ fn parts(plan: &logical::Plan, params: &[Value]) -> Option<(Parts, Vec<Reads>)> 
                     .collect::<Option<_>>()?
             }
             &logical::Node::Distinct { input } => {
+                origins.push(None);
                 parts.distinct = true;
                 nodes.get(input)?.clone()
             }
@@ -261,6 +380,7 @@ fn sorts<T>(
                 slot: read(*last.get(term.column)?)?,
                 descending: term.descending,
                 nulls_first: term.nulls_first,
+                computed: term.computed,
             })
         })
         .collect()
@@ -287,7 +407,37 @@ impl Executable {
             })
             .collect::<Option<Vec<_>>>()?;
         let plan = resolve::resolve(sql, &kinds, specs)?;
-        let (parts, last) = parts(&plan, params)?;
+        let (mut parts, last) = parts(&plan, params)?;
+        let programs = plan
+            .programs
+            .iter()
+            .map(|program| {
+                let value = |&index: &usize| Some((index, params.get(index)?.clone()));
+                let parameters = if program.numbered {
+                    Parameters::Numbered(
+                        program
+                            .parameters
+                            .iter()
+                            .map(value)
+                            .collect::<Option<_>>()?,
+                    )
+                } else {
+                    Parameters::Positional(
+                        program
+                            .parameters
+                            .iter()
+                            .map(|index| params.get(*index).cloned())
+                            .collect::<Option<_>>()?,
+                    )
+                };
+                Some(Program {
+                    expressions: program.expressions.clone(),
+                    filter: program.filter.clone(),
+                    inputs: program.inputs.clone(),
+                    parameters,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
         let mut metadata = 0usize;
         let mut base = 2048usize;
         let mut inputs = Vec::new();
@@ -315,10 +465,14 @@ impl Executable {
                 columns,
                 filters: Vec::new(),
                 filter_cost: 0,
+                program: parts.scans.remove(&inputs.len()),
             });
         }
         let outer = parts.joins.iter().any(|join| join.kind == JoinKind::Left);
-        let mut filters = Filters::default();
+        let mut filters = Filters {
+            program: parts.joined,
+            ..Filters::default()
+        };
         for (term, size) in parts.filters.into_iter().zip(parts.filter_sizes) {
             base = base.checked_add(size)?;
             match term {
@@ -359,7 +513,7 @@ impl Executable {
         let real_sums = grouping
             .iter()
             .flat_map(|group| &group.metrics)
-            .any(|(_, aggregate)| matches!(aggregate, multi_group::Aggregate::RealSum(_)));
+            .any(|(_, aggregate)| aggregate.inexact());
         let sources = inputs.len();
         let mut nodes: Vec<Node> = inputs
             .into_iter()
@@ -416,9 +570,19 @@ impl Executable {
                 }
             };
             for (flag, reads) in approximate.iter_mut().zip(visible) {
-                if let Some(Field::Metric(at)) = reads.field() {
-                    *flag = matches!(metrics.get(at)?.1, multi_group::Aggregate::RealSum(_));
-                }
+                let inexact = |field| match field {
+                    Field::Metric(at) => metrics.get(at).is_some_and(|metric| metric.1.inexact()),
+                    _ => false,
+                };
+                *flag = match reads.field() {
+                    // A value from a sum of reals is no more exact than it.
+                    Some(Field::Computed(_)) => parts
+                        .post
+                        .as_ref()
+                        .is_some_and(|post| post.args.iter().any(|&arg| inexact(arg))),
+                    Some(field) => inexact(field),
+                    None => false,
+                };
             }
             let aggregator = match metrics.as_slice() {
                 [] => Aggregator::Single {
@@ -439,6 +603,7 @@ impl Executable {
                 keys,
                 aggregator,
                 having: parts.having,
+                program: parts.post,
                 outputs: visible
                     .iter()
                     .map(|reads| reads.field())
@@ -517,7 +682,18 @@ impl Executable {
             base,
             sink_cost,
             width,
+            programs,
+            scalars: None,
         })
+    }
+
+    /// The programs that the plan needs an evaluator for.
+    pub fn programs(&self) -> &[Program] {
+        &self.programs
+    }
+
+    pub fn set_scalars(&mut self, scalars: Box<dyn Scalars>) {
+        self.scalars = Some(scalars);
     }
 
     pub fn inputs(&self) -> &[crate::ivm_plan::Source] {
@@ -561,7 +737,13 @@ impl Executable {
     }
 
     /// Starts a seed that takes the rows in portions.
-    pub fn seeding(self) -> Result<Seed, Failure> {
+    pub fn seeding(mut self) -> Result<Seed, Failure> {
+        if !self.programs.is_empty() {
+            let Some(scalars) = &self.scalars else {
+                return Err(Failure::Storage("a plan has no evaluator".into()));
+            };
+            self.base = self.base.saturating_add(scalars.retained_bytes());
+        }
         if self.base > self.limits.retained_bytes {
             return Err(Failure::Memory);
         }
@@ -602,6 +784,9 @@ impl Executable {
 
     pub fn set_deadline(&mut self, deadline: Option<Instant>) {
         self.deadline = deadline;
+        if let Some(scalars) = &mut self.scalars {
+            scalars.set_deadline(without_deadline(deadline));
+        }
     }
 
     pub fn seed(
@@ -629,6 +814,10 @@ pub struct Seed {
 impl Seed {
     pub(crate) fn retained_bytes(&self) -> usize {
         self.live.retained_bytes()
+    }
+
+    pub(crate) fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.live.plan.set_deadline(deadline);
     }
 
     /// Takes more rows, with the work limits of one step.
