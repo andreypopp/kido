@@ -120,11 +120,12 @@ ordered, typed result with SQLite before using the plan.
 The values must be equal, with one exception. SQLite rounds a sum of
 `REAL` values in scan order, so its last digits can differ from those of
 the engine. Accept a relative difference of up to 1e-12 for the output
-columns that are such sums. This is far above the usual rounding error
-of a few units in the last place. A larger difference selects SQLite.
-Later results are not compared. A sum that is this close to a `HAVING`
-limit, or to another sum in `ORDER BY`, can thus show, hide or order a
-row differently from a direct query.
+columns that are such sums, or averages and totals made from them. This
+is far above the usual rounding error of a few units in the last place.
+A larger difference selects SQLite. Later results are not compared. A
+value that is this close to a `HAVING` limit, or to another such value
+in `ORDER BY`, can thus show, hide or order a row differently from a
+direct query. An average or a total of integers must be equal.
 
 The incremental path is the default when these checks pass. The
 compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
@@ -139,15 +140,17 @@ compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
   the same column kind. Give the inputs different names. A self-join
   needs aliases.
 - Select columns, `*`, `alias.*`, `COUNT(*)`, `COUNT(column)`,
-  `SUM(column)`, `MIN(column)` or `MAX(column)`. Expand `*` in source
-  order. Within each source, use the order of the columns in the
-  verified SQLite table. A sum needs an integer or `REAL` column. A
-  minimum or maximum needs a text, integer or `REAL` column. A query
-  can combine several aggregates. An aggregate with `DISTINCT` uses
-  SQLite. Use `AS` for aliases. With grouping, select only group
-  columns and aggregates. A global aggregate has at most one row.
-  `DISTINCT` applies only to a projection without grouping or
-  aggregates.
+  `SUM(column)`, `AVG(column)`, `TOTAL(column)`, `MIN(column)` or
+  `MAX(column)`. Expand `*` in source order. Within each source, use the
+  order of the columns in the verified SQLite table. A sum, an average
+  or a total needs an integer or `REAL` column. An average and a total
+  are always real. Without non-null values, a sum and an average are
+  `NULL` and a total is `0.0`. A minimum or maximum needs a text,
+  integer or `REAL` column. A query can combine several aggregates. An
+  aggregate with `DISTINCT` uses SQLite. Use `AS` for aliases. With
+  grouping, select only group columns and aggregates. A global aggregate
+  has at most one row. `DISTINCT` applies only to a projection without
+  grouping or aggregates.
 - Combine `WHERE` terms with `AND`, `OR` and up to 16 levels of
   parentheses. Compare a column to a value with `=`, `==`, `!=`, `<>`,
   `<`, `<=`, `>` or `>=`. A term can also test `IS NULL`, `IS NOT NULL`
@@ -155,19 +158,19 @@ compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
   numbers, single-quoted text, `TRUE`, `FALSE` or `NULL`. Write two
   single quotes for a quote inside a text literal. A number with a
   fraction or an exponent can have up to 15 significant digits and a
-  power of ten from -10 to 22 after the digits become one integer.
+  power of ten from -10 to 19 after the digits become one integer.
   Beyond these limits Rust and SQLite can read different values, because
   SQLite does not always round to the nearest one. Other forms use
-  SQLite. A parameter has no such limit. An integer and a real compare by exact value. Other
-  non-null values must match the column kind. Other conversions and
-  general negation use SQLite.
+  SQLite. A parameter has no such limit. An integer and a real compare
+  by exact value. Other non-null values must match the column kind.
+  Other conversions and general negation use SQLite.
 - With grouping or an aggregate output, `HAVING` accepts the same terms
   as `WHERE`. A term can test a group column, an aggregate or an alias
-  of one. The aggregate need not be in the output. Compare counts and
-  sums only with numbers or `NULL`. A minimum or maximum has the kind
-  of its column. If a name is both a source column and the alias of a
-  different output, the query uses SQLite. Groups that `HAVING` hides
-  still count against the state limits.
+  of one. The aggregate need not be in the output. Compare counts,
+  sums, averages and totals only with numbers or `NULL`. A minimum or
+  maximum has the kind of its column. If a name is both a source column
+  and the alias of a different output, the query uses SQLite. Groups
+  that `HAVING` hides still count against the state limits.
 - Supply a total order. For one table, include its primary key. For
   joins, include all input primary keys. For a single inner join, the
   primary key of one side suffices when the join uses the primary key
@@ -196,17 +199,19 @@ If incremental processing fails, discard the plan and use SQLite on the
 same snapshot. This includes a `REAL` value of negative zero in any
 source column of the plan, because the engine tells it from zero and SQL
 does not. It also includes a value of 2^960 or more, positive or
-negative, in a sum of `REAL` values. Below that limit no scan order can
-overflow. If the sum in SQLite is infinite, storage refuses it, and the
-watch ends with an error. The application can open it again when the
-data allow a finite sum. Do not use this recovery path to hide a storage integrity
-or authorization failure. Keep statement errors separate from failures
-to check the schema or the database identity. Report a busy database or
-an interrupted read as such, including during projection reads. Do not
-send a result before the checked read transaction succeeds. If the read
-transaction fails after a registry operation, invalidate the registry.
-Release any new subscription that the caller did not receive. Handle a `WatchError` as a failed operation,
-not a successful transaction with an error as its return value.
+negative, in a sum, an average or a total of `REAL` values. Below that
+limit no scan order can overflow. If the result in SQLite is infinite,
+storage refuses it, and the watch ends with an error. The application
+can open it again when the data allow a finite result. Do not use this
+recovery path to hide a storage integrity or authorization failure.
+Keep statement errors separate from failures to check the schema or the
+database identity. Report a busy database or an interrupted read as
+such, including during projection reads. Do not send a result before the
+checked read transaction succeeds. If the read transaction fails after a
+registry operation, invalidate the registry. Release any new
+subscription that the caller did not receive. Handle a `WatchError` as a
+failed operation, not a successful transaction with an error as its
+return value.
 
 ## Delivery
 

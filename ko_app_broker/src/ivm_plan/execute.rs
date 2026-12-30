@@ -257,7 +257,10 @@ impl Executable {
         let approximate = plan
             .outputs
             .iter()
-            .map(|output| matches!(output.expr, super::Expr::Sum(column) if real(column)))
+            .map(|output| {
+                use super::Expr::{Average, Sum, Total};
+                matches!(output.expr, Sum(column) | Average(column) | Total(column) if real(column))
+            })
             .collect();
         let mut layout = Layout::compile(&plan, slot, real, params)?;
         let mut metadata = 0usize;
@@ -385,7 +388,7 @@ impl Executable {
         &self.columns
     }
 
-    /// True for each output that is a `SUM` of a `REAL` column.
+    /// True for each output that is a `SUM`, `AVG` or `total` of a `REAL` column.
     pub fn approximate(&self) -> &[bool] {
         &self.approximate
     }
