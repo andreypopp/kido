@@ -107,7 +107,7 @@ export function paneClient(facts: Readonly<PaneFacts>, options: {
       });
       const waiter = Promise.withResolvers<Service>();
       connection.waiters.add(waiter);
-      using listener = signal && addAbortListener(signal, () => {
+      using _listener = signal && addAbortListener(signal, () => {
         if (!connection.waiters.delete(waiter)) return;
         const error = new Error("Service operation cancelled.");
         if (connection.waiters.size === 0) stop(connection, error);

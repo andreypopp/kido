@@ -27,7 +27,7 @@ export async function connectService(link: ToolsSocket, { stateHome, database, n
 }, track: (acquisition: Promise<unknown>) => void): Promise<Service> {
   link.signal.throwIfAborted();
   const stopped = Promise.withResolvers<never>();
-  using listener = addAbortListener(link.signal, () => stopped.reject(link.signal.reason));
+  using _listener = addAbortListener(link.signal, () => stopped.reject(link.signal.reason));
   const metadata = { title, description };
   const acquire = credential({
     stateHome, database, name, signal: link.signal,
@@ -133,7 +133,7 @@ export function hostTools(binding: Readonly<Binding>, scope: Scope):
       const link = new ToolsSocket(path);
       sockets.add(link);
       void link.closed.then(() => sockets.delete(link));
-      using caller = signal && addAbortListener(signal, () => { void link.close(); });
+      using _caller = signal && addAbortListener(signal, () => { void link.close(); });
       try {
         const welcome = await link.hello({ type: "host_hello", version: 1, grant });
         if (welcome.instance !== instance || welcome.session !== session || welcome.database !== database) {

@@ -114,7 +114,7 @@ async function query(facts: Readonly<PaneFacts>, route: "/version" | "/layout", 
     if (bytes > limit) fail(new Error("Ko pane discovery response exceeds the byte limit."));
     else chunks.push(chunk);
   });
-  using abort = signal && addAbortListener(signal, () => fail(new Error("Service operation cancelled.")));
+  using _abort = signal && addAbortListener(signal, () => fail(new Error("Service operation cancelled.")));
   const timer = setTimeout(() => fail(timeout()), remaining);
   try {
     const code = await closed;
