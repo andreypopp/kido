@@ -8,6 +8,7 @@ use ko_wire::protocol::{
 };
 
 use super::*;
+use crate::ipc::GUARD;
 use crate::storage::tests::Project;
 
 const ITEM: &str = "todo_00000000000000000001";
@@ -35,9 +36,7 @@ fn owner(db: &mut Database, name: &str, definition: &str) -> Service {
         .service;
     let definition = decode(definition.as_bytes()).unwrap();
     db.store
-        .transaction(Duration::from_secs(8), |tx| {
-            sql::define(tx, &actor, &definition)
-        })
+        .transaction(GUARD, |tx| sql::define(tx, &actor, &definition))
         .unwrap();
     actor
 }
@@ -261,7 +260,7 @@ fn a_transaction_counts_like_a_plain_connection_with_and_without_a_watch() {
             let peer = crate::storage::watch::Peer::new(NonZeroU64::MIN);
             let Ok(_) = db.store.checked_transaction(
                 rusqlite::TransactionBehavior::Deferred,
-                Duration::from_secs(8),
+                GUARD,
                 |tx| {
                     let compiled = sql::compiled(tx);
                     Ok::<_, ()>(
@@ -664,17 +663,17 @@ mod live {
                 params: Vec::new(),
             };
             let (registry, actor) = (&mut self.registry, &self.calendar);
-            let Ok(reset) = self.db.store.checked_transaction(
-                TransactionBehavior::Deferred,
-                Duration::from_secs(8),
-                |tx| {
-                    Ok::<_, ()>(
-                        registry
-                            .watch(tx, &sql::compiled(tx), peer(), actor, statement)
-                            .unwrap(),
-                    )
-                },
-            ) else {
+            let Ok(reset) =
+                self.db
+                    .store
+                    .checked_transaction(TransactionBehavior::Deferred, GUARD, |tx| {
+                        Ok::<_, ()>(
+                            registry
+                                .watch(tx, &sql::compiled(tx), peer(), actor, statement)
+                                .unwrap(),
+                        )
+                    })
+            else {
                 panic!("cannot watch {sql}")
             };
             let view = View {
@@ -701,30 +700,33 @@ mod live {
                 params: Vec::new(),
             };
             let (registry, client) = (&mut self.registry, &view.client);
-            let Ok((outcome, expected)) = self.db.store.checked_transaction(
-                TransactionBehavior::Deferred,
-                Duration::from_secs(8),
-                |tx| {
-                    let next = registry
-                        .next(
-                            tx,
-                            &sql::compiled(tx),
-                            peer(),
-                            client.watch,
-                            Some(client.version),
-                        )
-                        .unwrap();
-                    let outcome = match next {
-                        Next::Ready(outcome) => outcome,
-                        Next::Current(version) => Outcome::Idle {
-                            watch: client.watch,
-                            version,
-                        },
-                    };
-                    let rows = sql::execute(tx, &statement, sql::Mode::Watch)?;
-                    Ok::<_, rusqlite::Error>((outcome, data::Query::try_from(rows).unwrap().rows))
-                },
-            ) else {
+            let Ok((outcome, expected)) =
+                self.db
+                    .store
+                    .checked_transaction(TransactionBehavior::Deferred, GUARD, |tx| {
+                        let next = registry
+                            .next(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(),
+                                client.watch,
+                                Some(client.version),
+                            )
+                            .unwrap();
+                        let outcome = match next {
+                            Next::Ready(outcome) => outcome,
+                            Next::Current(version) => Outcome::Idle {
+                                watch: client.watch,
+                                version,
+                            },
+                        };
+                        let rows = sql::execute(tx, &statement, sql::Mode::Watch)?;
+                        Ok::<_, rusqlite::Error>((
+                            outcome,
+                            data::Query::try_from(rows).unwrap().rows,
+                        ))
+                    })
+            else {
                 panic!("cannot read {}", view.sql)
             };
             view.client.deliver(outcome.clone()).unwrap();
@@ -950,9 +952,7 @@ mod live {
         .unwrap();
         let actor = &f.calendar;
         f.db.store
-            .transaction(Duration::from_secs(8), |tx| {
-                sql::define(tx, actor, &definition)
-            })
+            .transaction(GUARD, |tx| sql::define(tx, actor, &definition))
             .unwrap();
         f.registry.invalidate();
     }
@@ -970,9 +970,7 @@ mod live {
         .unwrap();
         let actor = &f.calendar;
         f.db.store
-            .transaction(Duration::from_secs(8), |tx| {
-                sql::define(tx, actor, &definition)
-            })
+            .transaction(GUARD, |tx| sql::define(tx, actor, &definition))
             .unwrap();
         f.registry.invalidate();
         let mut slots = pool.slots();
@@ -1172,9 +1170,7 @@ mod live {
         .unwrap();
         let actor = &f.calendar;
         f.db.store
-            .transaction(Duration::from_secs(8), |tx| {
-                sql::define(tx, actor, &definition)
-            })
+            .transaction(GUARD, |tx| sql::define(tx, actor, &definition))
             .unwrap();
         let mut slots = pool.slots();
         let mut count =

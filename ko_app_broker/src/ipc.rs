@@ -7,6 +7,9 @@ use serde::Serialize;
 
 pub(crate) const RECORD_LIMIT: usize = 65536;
 
+#[cfg(test)]
+pub(crate) const GUARD: Duration = Duration::from_secs(30);
+
 pub(crate) fn until(timeout: Duration) -> io::Result<Instant> {
     Instant::now()
         .checked_add(timeout)

@@ -26,7 +26,7 @@ async function fixture(t: TestContext, external = false) {
   const approved = project;
   let failures: Parameters<Edge["report"]>[0] = [];
   let reports = 0;
-  function host(tools: Edge["tools"], timeoutMs?: number) {
+  function host(tools: Edge["tools"], timeoutMs = 30_000) {
     const host = serviceHost(approved, { tools, timeoutMs, report(value) { failures = value; ++reports; } });
     t.after(host.close);
     return host;
@@ -282,8 +282,14 @@ test("startup failure and timeout both dispose the acquired clients", async t =>
   const f = await fixture(t);
   mkdirSync(f.dir);
   const events: string[] = [];
+  const stalled = Promise.withResolvers<void>();
+  const broken = Promise.withResolvers<void>();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const host = f.host(({ signal, onDispose }) => ({
-    acquire(name: string) { onDispose(() => { assert(signal.aborted); events.push(name); }); },
+    acquire(name: string) {
+      onDispose(() => { assert(signal.aborted); events.push(name); if (name === "broken") broken.resolve(); });
+      if (name === "stalled") stalled.resolve();
+    },
   }), 250);
   for (const [name, body] of [["broken", "throw Error('startup failed');"], ["stalled", "await new Promise(() => {});"]]) {
     writeFileSync(join(f.dir, `${name}.ts`), `
@@ -291,7 +297,11 @@ test("startup failure and timeout both dispose the acquired clients", async t =>
       export async function main() { acquire(${JSON.stringify(name)}); ${body} }
     `);
   }
-  await host.scan();
+  const scan = host.scan();
+  await Promise.all([stalled.promise, broken.promise]);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(250);
+  await scan;
   assert.deepEqual(events.sort(), ["broken", "stalled"]);
   assert.deepEqual(f.failures().map(row => row.error), ["startup failed", "Start the dashboard again. Service startup timed out."]);
   for (const name of ["broken", "stalled"]) {
@@ -308,14 +318,17 @@ test("a close timeout quarantines both the original entry and its canonical targ
   const f = await fixture(t);
   mkdirSync(f.dir);
   const events: string[] = [];
+  const closing = Promise.withResolvers<void>();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const host = f.host(({ onDispose }) => ({
     record(event: string) { events.push(event); onDispose(() => { events.push(`dispose:${event}`); }); },
+    closing: () => closing.resolve(),
   }), 250);
   const entry = join(f.dir, "service.ts");
   const target = join(f.root, "work.ts");
   symlinkSync(target, entry);
-  writeFileSync(target, `${record} export function main() {
-    record('start'); return { close() { return new Promise(() => {}); } };
+  writeFileSync(target, `import { record, closing } from "ko:app/tools"; export function main() {
+    record('start'); return { close() { closing(); return new Promise(() => {}); } };
   }`);
   await host.scan();
   replace(target, `${record} export function main() { record('canonical retry'); }`);
@@ -323,7 +336,10 @@ test("a close timeout quarantines both the original entry and its canonical targ
   symlinkSync(target, join(f.dir, "alias.ts"));
   writeFileSync(entry, `${record} export function main() { record('logical retry'); }`);
   writeFileSync(join(f.dir, "unrelated.ts"), `${record} export function main() { record('unrelated'); }`);
-  await host.scan();
+  const scan = host.scan();
+  await closing.promise;
+  t.mock.timers.tick(250);
+  await scan;
   assert.deepEqual(events, ["start", "dispose:start", "unrelated"]);
   assert.deepEqual(f.failures().map(row => row.error), ["Start the dashboard again. Service close timed out."]);
   await host.scan();

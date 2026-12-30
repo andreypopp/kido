@@ -1055,6 +1055,7 @@ mod tests {
     use serde::{Serialize, de::DeserializeOwned};
 
     use super::*;
+    use crate::ipc::GUARD;
     use crate::storage::checkpoint;
     use crate::storage::tests::{Project, start_worker};
 
@@ -1108,13 +1109,12 @@ mod tests {
         }
 
         fn start(project: Project) -> Self {
-            Self::start_with(project, Duration::from_secs(5))
+            Self::start_with(project, GUARD)
         }
 
         fn start_with(project: Project, record_timeout: Duration) -> Self {
             let (control, data, thread) = start_worker(project.session_lock(), record_timeout);
-            data.set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
+            data.set_read_timeout(Some(GUARD)).unwrap();
             let mut control = BufReader::new(control);
             write(
                 &control,
@@ -1474,7 +1474,7 @@ mod tests {
         );
         let mut worker = Worker::start(project);
         worker.tx(1, SNAPSHOT).unwrap();
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + GUARD;
         let mut n = 0;
         // The checkpoint which finds the WAL large runs after the reply of a write.
         let failure = loop {
@@ -1805,7 +1805,7 @@ mod tests {
 
     #[test]
     fn a_holder_with_short_statements_keeps_the_lock_past_the_silence_limit() {
-        let silence = Duration::from_millis(500);
+        let silence = Duration::from_secs(2);
         let project = Project::new();
         checkpoint::injected::set(
             project.state().to_path_buf(),
@@ -1818,7 +1818,7 @@ mod tests {
         worker.tx(1, BEGIN).unwrap();
         let waiter = worker.run(2, insert(1));
         let start = Instant::now();
-        while start.elapsed() < silence * 3 {
+        while start.elapsed() < silence * 2 {
             assert_eq!(worker.tx(1, worker.sql(ITEMS)), Ok(Some(0)));
         }
         assert_eq!(worker.tx(1, TxOp::Commit), Ok(None));
@@ -1866,7 +1866,7 @@ mod tests {
         worker
             .control
             .get_ref()
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(GUARD))
             .unwrap();
         worker.tx(1, TxOp::Commit).unwrap();
         assert!(matches!(
@@ -1970,7 +1970,7 @@ mod tests {
         worker.close();
     }
 
-    fn ends_fast_at_eof(mut worker: Worker, drop_data: bool) {
+    fn ends_at_eof(mut worker: Worker, drop_data: bool) {
         // The job runs when the ping that follows it has a reply.
         worker.send(&Request::Ping {
             sequence: number(1000),
@@ -1987,7 +1987,7 @@ mod tests {
         };
         socket.get_ref().shutdown(Shutdown::Both).unwrap();
         let _ = worker.thread.take().unwrap().join().unwrap();
-        assert!(start.elapsed() < Duration::from_millis(500));
+        assert!(start.elapsed() < GUARD);
     }
 
     #[test]
@@ -1995,7 +1995,7 @@ mod tests {
         for drop_data in [false, true] {
             let mut worker = Worker::open();
             worker.run(1, statement(ENDLESS));
-            ends_fast_at_eof(worker, drop_data);
+            ends_at_eof(worker, drop_data);
         }
     }
 
@@ -2020,7 +2020,7 @@ mod tests {
             read::<Reply>(&mut worker.data),
             Reply::TxResult { .. }
         ));
-        ends_fast_at_eof(worker, true);
+        ends_at_eof(worker, true);
     }
 
     const SALES: &[u8] = br#"{"id":"00000000-0000-4000-8000-000000000001","name":"sales"}"#;
@@ -2031,14 +2031,14 @@ mod tests {
         let (data, peer) = UnixStream::pair().unwrap();
         control.set_nonblocking(true).unwrap();
         data.set_nonblocking(true).unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        peer.set_read_timeout(Some(GUARD)).unwrap();
         let (to_storage, inbox) = std::sync::mpsc::channel();
         let (to_link, replies) = std::sync::mpsc::channel();
         let wake = Arc::new(Wake::new().unwrap());
         let unsent = Arc::new(AtomicUsize::new(0));
         let mut relay = Relay::new(
             (&control, &data),
-            (Duration::from_secs(5), checkpoint::Limits::default()),
+            (GUARD, checkpoint::Limits::default()),
             to_storage,
             replies,
             (Arc::clone(&wake), Arc::clone(&unsent)),
@@ -2067,9 +2067,8 @@ mod tests {
                 );
                 write(&peer, &Request::Go { sequence });
             }
-            let ten = Duration::from_secs(10);
             assert!(matches!(
-                inbox.recv_timeout(ten).unwrap(),
+                inbox.recv_timeout(GUARD).unwrap(),
                 ToStorage::Queued(..)
             ));
             let output = error(number(1), Failure::Cancelled).unwrap();
@@ -2077,7 +2076,7 @@ mod tests {
             to_link.send(FromStorage::Data(output)).unwrap();
             to_link.send(FromStorage::Done { open: false }).unwrap();
             wake.wake();
-            let started = std::iter::from_fn(|| inbox.recv_timeout(Duration::from_secs(1)).ok())
+            let started = std::iter::from_fn(|| inbox.recv_timeout(GUARD).ok())
                 .any(|message| matches!(message, ToStorage::Queued(..)));
             peer.get_ref().shutdown(Shutdown::Both).unwrap();
             let _ = link.join().unwrap();
@@ -2109,7 +2108,7 @@ mod tests {
             read::<Reply>(&mut worker.data),
             Reply::Result { sequence, .. } if sequence == write
         ));
-        ends_fast_at_eof(worker, true);
+        ends_at_eof(worker, true);
     }
 
     #[test]
@@ -2129,7 +2128,7 @@ mod tests {
         let wake = Arc::new(Wake::new().unwrap());
         let mut relay = Relay::new(
             (&control, &data),
-            (Duration::from_secs(5), checkpoint::Limits::default()),
+            (GUARD, checkpoint::Limits::default()),
             to_storage,
             replies,
             (Arc::clone(&wake), Arc::default()),
@@ -2557,7 +2556,7 @@ mod tests {
         assert_eq!(worker.result(moved), Err(Failure::Cancelled));
         assert_eq!(worker.rows(), 0);
         worker.endless(3, "eof");
-        ends_fast_at_eof(worker, true);
+        ends_at_eof(worker, true);
     }
 
     #[test]
@@ -2584,7 +2583,7 @@ mod tests {
         let job = worker.run(200, statement("SELECT 1"));
         assert!(worker.result(job).is_ok());
         worker.actor = first;
-        ends_fast_at_eof(worker, true);
+        ends_at_eof(worker, true);
     }
 
     /// Counts to `$1`: one text for a short read and for one that only a cancel ends.

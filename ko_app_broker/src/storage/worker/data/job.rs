@@ -639,6 +639,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::ipc::GUARD;
     use crate::storage::{
         tests::{Project, workloads::consumer::Consumer},
         transactions::{Key, Pool},
@@ -711,8 +712,8 @@ mod tests {
 
     fn reply(mut output: Output) -> Reply {
         let (sender, receiver) = UnixStream::pair().unwrap();
-        receiver.set_read_timeout(Some(BUDGET)).unwrap();
-        sender.set_write_timeout(Some(BUDGET)).unwrap();
+        receiver.set_read_timeout(Some(GUARD)).unwrap();
+        sender.set_write_timeout(Some(GUARD)).unwrap();
         assert!(output.write(&sender).unwrap());
         let mut line = String::new();
         BufReader::new(receiver).read_line(&mut line).unwrap();
@@ -1212,8 +1213,8 @@ mod tests {
         let sequence = NonZeroU64::MIN;
         let peer = Peer::new(sequence);
         let (sender, receiver) = UnixStream::pair().unwrap();
-        receiver.set_read_timeout(Some(BUDGET)).unwrap();
-        sender.set_write_timeout(Some(BUDGET)).unwrap();
+        receiver.set_read_timeout(Some(GUARD)).unwrap();
+        sender.set_write_timeout(Some(GUARD)).unwrap();
         let mut receiver = BufReader::new(receiver);
         let mut receive = |mut output: Output| {
             assert!(output.write(&sender).unwrap());
@@ -1356,7 +1357,7 @@ mod tests {
             .service;
         let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         db.store
-            .transaction(BUDGET, |tx| sql::define(tx, &actor, &definition))
+            .transaction(GUARD, |tx| sql::define(tx, &actor, &definition))
             .unwrap();
         for write in [
             r#"INSERT INTO "sales.item" VALUES ('item_00000000000000000001')"#,
@@ -1365,7 +1366,7 @@ mod tests {
         ] {
             let result = db
                 .store
-                .catalog_scoped(TransactionBehavior::Immediate, BUDGET, |tx| {
+                .catalog_scoped(TransactionBehavior::Immediate, GUARD, |tx| {
                     tx.execute(write, [])
                 });
             assert!(
@@ -1383,7 +1384,7 @@ mod tests {
         };
         let reset = db
             .store
-            .transaction(BUDGET, |tx| {
+            .transaction(GUARD, |tx| {
                 Ok(registry
                     .watch(tx, &sql::compiled(tx), peer, &actor, statement)
                     .unwrap())
@@ -1445,7 +1446,7 @@ mod tests {
             protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap()
         };
         db.store
-            .transaction(BUDGET, |tx| {
+            .transaction(GUARD, |tx| {
                 sql::define(tx, &actor, &definition("Item"))?;
                 sql::define(tx, &actor, &definition("Other"))
             })
@@ -1459,7 +1460,7 @@ mod tests {
         };
         let reset = db
             .store
-            .transaction(BUDGET, |tx| {
+            .transaction(GUARD, |tx| {
                 Ok(registry
                     .watch(tx, &sql::compiled(tx), peer, &actor, query.clone())
                     .unwrap())
@@ -1469,7 +1470,7 @@ mod tests {
         let mut check = |db: &mut Database, registry: &mut Registry, rows: usize, path: &str| {
             let (outcome, expected) = db
                 .store
-                .transaction(BUDGET, |tx| {
+                .transaction(GUARD, |tx| {
                     let next = registry
                         .next(
                             tx,
@@ -1599,7 +1600,7 @@ mod tests {
             params: Vec::new(),
         };
         db.store
-            .transaction(BUDGET, |tx| {
+            .transaction(GUARD, |tx| {
                 sql::define(tx, &actor, &definition)?;
                 let watched = statement(r#"SELECT id FROM "sales.item""#);
                 let peer = Peer::new(NonZeroU64::MIN);

@@ -224,7 +224,6 @@ mod tests {
 pub(in crate::storage) mod probe {
     use std::collections::BTreeMap;
     use std::sync::{Condvar, Mutex, PoisonError};
-    use std::time::Duration;
 
     static STARTED: (Mutex<BTreeMap<String, usize>>, Condvar) =
         (Mutex::new(BTreeMap::new()), Condvar::new());
@@ -245,7 +244,7 @@ pub(in crate::storage) mod probe {
         let started = STARTED.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut started, timeout) = STARTED
             .1
-            .wait_timeout_while(started, Duration::from_secs(5), |started| {
+            .wait_timeout_while(started, crate::ipc::GUARD, |started| {
                 started.get(sql).is_none_or(|count| *count < starts)
             })
             .unwrap_or_else(PoisonError::into_inner);

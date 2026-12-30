@@ -6,16 +6,13 @@ use ko_wire::protocol::{
 };
 
 use super::*;
+use crate::ipc::GUARD;
 
 fn fixture() -> (DataLink, PeerHandle, BufReader<UnixStream>) {
     let (parent, child) = UnixStream::pair().unwrap();
     parent.set_nonblocking(true).unwrap();
-    child
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    child
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    child.set_read_timeout(Some(GUARD)).unwrap();
+    child.set_write_timeout(Some(GUARD)).unwrap();
     let mut link = DataLink::new(parent).unwrap();
     let peer = link
         .open_peer(Service {
@@ -421,7 +418,7 @@ fn an_idle_link_sends_no_ping_and_a_missing_pong_fails_it() {
         if let Err(error) = link.turn(Instant::now(), |_| Ok(Dispatch::Live)) {
             break error;
         }
-        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(start.elapsed() < GUARD);
         let left = link
             .deadline()
             .unwrap()

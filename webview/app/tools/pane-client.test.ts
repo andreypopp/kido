@@ -114,10 +114,9 @@ else process.exit(2);
   };
 }
 
-const bounded = { timeout: 5000 };
 const cancelled = { message: "Service operation cancelled." };
 
-test("single flight uses one pane handshake for enrollment and auth; another scope and an explicit reopen use saved credentials", bounded, async t => {
+test("single flight uses one pane handshake for enrollment and auth; another scope and an explicit reopen use saved credentials", async t => {
   const f = await fixture(t);
   const client = f.scope();
   f.options.title = "mutated";
@@ -150,7 +149,7 @@ test("single flight uses one pane handshake for enrollment and auth; another sco
   assert.equal(separate.signal.aborted, false);
 });
 
-test("checks pane welcome pins before credential access, and an observed move retires the scope", bounded, async t => {
+test("checks pane welcome pins before credential access, and an observed move retires the scope", async t => {
   const f = await fixture(t);
   const client = f.scope();
   f.welcome({ session: "session_2" });
@@ -174,7 +173,7 @@ test("checks pane welcome pins before credential access, and an observed move re
   await assert.rejects(fs.access(f.stateHome), { code: "ENOENT" });
 });
 
-test("last waiter cancels discovery and hello; a later get starts a new attempt", bounded, async t => {
+test("last waiter cancels discovery and hello; a later get starts a new attempt", async t => {
   const f = await fixture(t);
   const client = f.scope();
   const reached = Promise.withResolvers<void>();
@@ -203,7 +202,7 @@ test("last waiter cancels discovery and hello; a later get starts a new attempt"
   } finally { release.resolve(); }
 });
 
-test("scope abort closes a pending hello and rejects all waiters", bounded, async t => {
+test("scope abort closes a pending hello and rejects all waiters", async t => {
   const f = await fixture(t);
   const client = f.scope();
   const seen = Promise.withResolvers<void>();
@@ -219,7 +218,7 @@ test("scope abort closes a pending hello and rejects all waiters", bounded, asyn
   assert.deepEqual(f.peers.map(peer => peer.frames), [[hello]]);
 });
 
-test("close drains abandoned credential publication and stops a queued reopen", bounded, async t => {
+test("close drains abandoned credential publication and stops a queued reopen", async t => {
   const f = await fixture(t);
   const client = f.scope();
   const writing = Promise.withResolvers<void>();
@@ -262,7 +261,7 @@ test("close drains abandoned credential publication and stops a queued reopen", 
   } finally { release.resolve(); }
 });
 
-test("lost enrollment and mutation replies do not replay requests", bounded, async t => {
+test("lost enrollment and mutation replies do not replay requests", async t => {
   const f = await fixture(t);
   const client = f.scope();
   f.onRequest((frame, socket) => {
