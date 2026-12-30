@@ -508,6 +508,10 @@ pub enum Request {
         id: RequestId,
         op: data::Operation,
     },
+    Invoke {
+        id: RequestId,
+        op: invoke::Operation,
+    },
     Cancel {
         id: RequestId,
         target: RequestId,
@@ -522,6 +526,7 @@ impl Request {
             | Self::Ready { id }
             | Self::ListServices { id }
             | Self::Data { id, .. }
+            | Self::Invoke { id, .. }
             | Self::Cancel { id, .. } => id,
         }
     }
@@ -587,6 +592,13 @@ pub enum Reply {
     Data {
         id: RequestId,
         outcome: data::Outcome,
+    },
+    Invoke {
+        id: RequestId,
+        outcome: invoke::Outcome,
+    },
+    Event {
+        event: invoke::Event,
     },
     CancelAck {
         id: RequestId,
@@ -720,6 +732,42 @@ mod tests {
         assert_eq!(
             request.encode(FrameLimit::PreAuth),
             Err(FrameError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn invocation_envelopes_distinguish_replies_and_unsolicited_events() {
+        let request = br#"{"type":"invoke","id":1,"op":{"type":"call","name":"a.run","args":"{}"}}
+"#;
+        let reply = br#"{"type":"invoke","id":1,"outcome":{"type":"called","result":"42"}}
+"#;
+        let event = br#"{"type":"event","event":{"type":"interrupt","invocation":"00000000000000000000000000000000"}}
+"#;
+        let limit = FrameLimit::Established;
+        assert_eq!(
+            Request::decode(request, limit)
+                .unwrap()
+                .encode(limit)
+                .unwrap(),
+            request
+        );
+        assert_eq!(
+            Reply::decode(reply, limit).unwrap().encode(limit).unwrap(),
+            reply
+        );
+        assert_eq!(
+            Reply::decode(event, limit).unwrap().encode(limit).unwrap(),
+            event
+        );
+        assert!(Reply::decode(br#"{"type":"event","id":1,"event":{"type":"interrupt","invocation":"00000000000000000000000000000000"}}
+"#, limit).is_err());
+        assert!(
+            Reply::decode(
+                br#"{"type":"invoke","outcome":{"type":"returned"}}
+"#,
+                limit
+            )
+            .is_err()
         );
     }
 

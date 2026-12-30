@@ -239,6 +239,7 @@ impl Harness {
 }
 
 mod data;
+mod invoke;
 
 fn id(value: u32) -> RequestId {
     RequestId::try_from(value).unwrap()
@@ -943,7 +944,7 @@ fn host_revocation_discards_queued_effects_before_reauthentication() {
     h.tick();
     assert_eq!(h.tools.peers.first().unwrap().next_work(), Some(&id(3)));
     h.tools.set_host(None);
-    assert_eq!(h.tools.peers.first().unwrap().ordinary(), 0);
+    assert!(h.tools.peers.is_empty());
     assert_eq!(h.line(&first), Vec::<u8>::new());
 
     let grant = HostGrant::try_from("b".repeat(64)).unwrap();
