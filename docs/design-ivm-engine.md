@@ -1,0 +1,88 @@
+# Incremental query operators
+
+`ko_app_broker/src/ivm.rs` defines the Rust interface. The operators
+use the weighted changes of [DBSP](https://www.vldb.org/pvldb/vol16/p1601-budiu.pdf).
+They do not read SQLite, interpret SQL or own a subscription.
+
+## A step is one commit
+
+Seed a query from one consistent snapshot. Feed its rows as insertions
+through the same operators that process subsequent commits. Keep the
+result, the operator state and the position in the change stream together.
+Do not apply a commit that the snapshot already contains.
+
+For each source, subtract the old tuple and add the new tuple. Include
+fields that only a filter, join, group or sort uses. Combine all changes
+of the commit before the step. Do not send uncommitted changes or changes
+that SQLite rolled back. A batch sums the signed weights of equal tuples
+and omits zero weights. A projection can thus cancel a replacement or
+produce more than one copy of a row. Use `Batch::consolidate` for a
+sequence of weighted contributions. It checks the signed 64-bit limit
+after cancellation. Each call to `Batch::add` instead leaves a complete
+batch, so its result must fit that limit immediately.
+
+The caller must supply valid changes to the source bags. The operators
+check the state they retain. For example, a count alone cannot show
+whether the caller removed a particular input row that never existed.
+Each stateful operator checks the affected entries before it publishes
+the step. A query can have several operators. If a later operator fails,
+discard the whole query state. Do not publish a partial result or apply
+the next commit to that state. Read the result from SQLite and seed again
+from a consistent snapshot before incremental processing resumes.
+
+## From SQL to tuples
+
+Use the operators only when the caller can represent SQLite equality,
+order and arithmetic exactly. Otherwise use SQLite. A Rust key must
+include the effects of affinity, collation, sort direction and null
+placement that apply to it. Do not use a JSON encoding for equality or
+convert integer identities to floating point. Exclude null keys from
+an ordinary equality join. In a group, null keys belong together.
+
+A filter passes the weight of each matching tuple. A projection adds
+weights when outputs coincide. DISTINCT retains the number of copies
+but changes its output only when that number crosses zero.
+
+A group change retracts the old aggregate row and inserts the new one.
+An empty group disappears. A global aggregate instead has one row even
+on an empty input. The first step publishes this row even when the seed
+batch is empty. COUNT(*) includes rows whose amount is null. SUM is
+null without a non-null amount. For a count alone, supply no amount.
+Only nonnegative integer amounts are eligible for an incremental sum.
+If the total fits a signed SQLite integer, every partial sum of the
+current rows fits too, in any scan order. A check of the total alone
+would not establish this for mixed signs. The caller must also check
+the range of the result codec.
+
+An equality join indexes both inputs by join key. Join the left changes
+with the old right input and the right changes with the new left input.
+This includes each pair of simultaneous changes exactly once. A change
+to one row can still affect all rows with the same key. For example,
+when a customer changes region, all matching orders contribute to the
+change in sales by region. Feed the joined changes to the group operator
+as one batch, not as intermediate results for individual orders.
+
+Use the bounded join for production queries. Its budget counts pairs
+before the join adds them to the output, including pairs whose changes
+cancel. A small final result does not imply a small join. If the budget
+runs out, the join rejects the step without changing either index. As
+with an arithmetic error, invalidate the query and use SQLite. A pair
+limit does not bound bytes. The caller must bound the input batches and
+row sizes for both the seed and subsequent steps. For large payloads,
+index compact row identities or shared row handles.
+
+## Ordered results
+
+Order is a property of the query result, not of a weighted batch. Use a
+total key that the query guarantees is unique. For example, the order
+book sorts by status, due date with nulls last, then order ID. Equal
+display rows can have different keys. Include the key in the change until
+the ordered result has processed it, or a move can disappear when the
+display values do not change.
+
+The result retains the full order for that query. Read a prefix for a
+bounded result. A deletion can bring a row from outside the old prefix
+into the new one. Do not infer positions from the order of changes in a
+batch. To place an inserted or moved row, find its immediate predecessor
+in the final index. This takes logarithmic time per key. Reading every row
+or counting rows before a key can take time proportional to the result size.

@@ -1,0 +1,91 @@
+#![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
+mod capture;
+mod codec;
+mod query;
+mod schema;
+
+pub use capture::{Changes, begin_capture, finish_capture};
+pub use query::{Mode, QueryResult, Scalar, Statement};
+pub(super) use query::{
+    Projection, QueryContext, QueryError, execute_batch_checked, execute_checked,
+};
+pub(super) use schema::{DEFINITIONS_DDL, validate_contents};
+pub use schema::{
+    Definition, Field, FieldType, NullType, NullableField, ObjectSchema, ObjectType, StringFormat,
+    active_definitions, define,
+};
+
+use rusqlite::{Transaction, config::DbConfig};
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Rejection {
+    Invalid,
+    Conflict,
+}
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Invalid => "invalid SQL request",
+            Self::Conflict => "SQL request conflicts with stored data",
+        })
+    }
+}
+
+impl std::error::Error for Rejection {}
+
+impl From<Rejection> for rusqlite::Error {
+    fn from(error: Rejection) -> Self {
+        Self::UserFunctionError(Box::new(error))
+    }
+}
+use uuid::Uuid;
+
+use super::{function_error, read_id};
+
+pub fn execute(
+    tx: &Transaction<'_>,
+    statement: &Statement,
+    mode: Mode,
+) -> rusqlite::Result<QueryResult> {
+    execute_checked(tx, statement, mode).map_err(QueryError::into_sql)
+}
+
+pub fn execute_batch(
+    tx: &Transaction<'_>,
+    statements: &[Statement],
+) -> rusqlite::Result<Vec<QueryResult>> {
+    execute_batch_checked(tx, statements).map_err(QueryError::into_sql)
+}
+
+pub(super) fn check_transaction(tx: &Transaction<'_>) -> rusqlite::Result<Uuid> {
+    if tx.is_autocommit()
+        || tx.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML)?
+        || !tx.db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER)?
+    {
+        return Err(function_error("invalid SQL transaction"));
+    }
+    for (name, expected) in [
+        ("foreign_keys", 1),
+        ("recursive_triggers", 1),
+        ("ignore_check_constraints", 0),
+        ("trusted_schema", 0),
+        ("writable_schema", 0),
+    ] {
+        if tx.pragma_query_value(None, name, |row| row.get::<_, i64>(0))? != expected {
+            return Err(function_error("invalid SQL connection settings"));
+        }
+    }
+    let mut statement = tx.prepare("PRAGMA database_list")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        if !matches!(row.get_ref(1)?.as_str()?, "main" | "temp") {
+            return Err(function_error("unexpected attached database"));
+        }
+    }
+    read_id(tx)?.ok_or_else(|| function_error("invalid SQL database identity"))
+}
+
+#[cfg(test)]
+mod tests;

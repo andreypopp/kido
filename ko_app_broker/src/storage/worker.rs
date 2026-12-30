@@ -5,6 +5,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use ko_sys::event::{Events, Interest, Mode, Poll};
 use ko_sys::fd::{self, Queue, Waited, Want};
 use ko_sys::pid::{Exit, Program};
 use ko_sys::retry::retry;
@@ -14,6 +15,7 @@ use ko_sys::spawn::{self, Env};
 use ko_wire::protocol::{self, tools as wire};
 use serde::{Deserialize, Deserializer, Serialize};
 
+pub mod data;
 mod exchange;
 
 use exchange::Exchange;
@@ -138,6 +140,7 @@ fn flush(stream: &UnixStream, queue: &mut Queue) -> io::Result<()> {
 pub(crate) struct Link {
     stream: UnixStream,
     child: Program,
+    data: Option<data::DataLink>,
     state: State,
     sequence: u64,
 }
@@ -173,7 +176,10 @@ pub(crate) fn start(grant: &Grant) -> io::Result<Link> {
 
 fn start_program(executable: &std::path::Path, grant: &Grant, open: Queue) -> io::Result<Link> {
     let (stream, private) = UnixStream::pair()?;
+    let (data, private_data) = UnixStream::pair()?;
     stream.set_nonblocking(true)?;
+    data.set_nonblocking(true)?;
+    let data = data::DataLink::new(data)?;
     let null = OpenOptions::new()
         .read(true)
         .write(true)
@@ -187,11 +193,14 @@ fn start_program(executable: &std::path::Path, grant: &Grant, open: Queue) -> io
             (null.as_fd(), 2),
             (private.as_fd(), 3),
             (grant.session_lock(), 4),
+            (private_data.as_fd(), 5),
         ],
         Env::Only(&[]),
         None,
     )?;
-    Ok(Link::opening(stream, child, open))
+    let mut link = Link::opening(stream, child, open);
+    link.data = Some(data);
+    Ok(link)
 }
 
 impl AsFd for Link {
@@ -205,6 +214,7 @@ impl Link {
         Self {
             stream,
             child,
+            data: None,
             state: State::Opening {
                 open,
                 reply: Vec::new(),
@@ -276,7 +286,16 @@ impl Link {
         Ok(())
     }
 
+    pub(crate) fn take_data(&mut self) -> Option<data::DataLink> {
+        if matches!(self.state, State::Ready { .. }) {
+            self.data.take()
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn stop(mut self, signals: &Signals, timeout: Duration) -> Stopped {
+        let _data = self.take_data();
         if matches!(self.state, State::Ready { .. }) {
             let result = until(timeout).and_then(|end| self.close(signals, end));
             if result.is_ok() {
@@ -453,21 +472,27 @@ fn reply(stream: &UnixStream, value: &Reply, deadline: Instant) -> io::Result<bo
 pub fn run(
     control: UnixStream,
     session_lock: File,
+    data: UnixStream,
     startup: Duration,
     record_timeout: Duration,
 ) -> io::Result<()> {
     let stream = control;
     let bootstrap = until(startup)?;
-    stream.peer_addr()?;
-    if sock::peer_uid(stream.as_fd())? != sock::uid() {
-        return Err(io::ErrorKind::PermissionDenied.into());
+    for socket in [&stream, &data] {
+        socket.peer_addr()?;
+        if sock::peer_uid(socket.as_fd())? != sock::uid() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        socket.set_nonblocking(true)?;
     }
     verify_session_lock(&session_lock)?;
-    stream.set_nonblocking(true)?;
     let Some(Request::Open { project }) = next(&stream, Some(bootstrap), record_timeout)? else {
         return Err(io::ErrorKind::InvalidData.into());
     };
     if trailing(&stream)? {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    if trailing(&data)? {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     let mut database = Database::open(&project)?;
@@ -481,60 +506,103 @@ pub fn run(
         )? {
             return Ok(false);
         }
+        let mut poll = Poll::new();
+        let control_watch = poll.watch(stream.as_fd(), Interest::Read);
+        poll.watch(data.as_fd(), Interest::Read);
+        let timer = poll.timer();
+        let mut events = Events::default();
         let mut previous = None;
-        while let Some(request) = next(&stream, None, record_timeout)? {
-            let eof = trailing(&stream)?;
-            let (sequence, result) = match request {
-                Request::Open { .. } => return Err(io::ErrorKind::InvalidData.into()),
-                Request::Close {} => return Ok(true),
-                Request::Enroll { sequence, .. } | Request::Auth { sequence, .. }
-                    if Some(sequence) <= previous =>
-                {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                _ if eof => return Ok(false),
-                Request::Enroll {
-                    sequence,
-                    name,
-                    secret,
-                    title,
-                    description,
-                } => (
-                    sequence,
-                    database.enroll(&name, &secret, title.as_ref(), description.as_ref()),
-                ),
-                Request::Auth {
-                    sequence,
-                    credential,
-                    title,
-                    description,
-                } => (
-                    sequence,
-                    database.authenticate(&credential, title.as_ref(), description.as_ref()),
-                ),
-            };
-            previous = Some(sequence);
-            let response = match result.map_err(|error| {
-                io::Error::new(error.kind(), "dashboard storage operation failed")
-            })? {
-                Ok(ServiceMetadata {
-                    service,
-                    title,
-                    description,
-                }) => Reply::Accepted {
-                    sequence,
-                    service,
-                    title,
-                    description,
-                },
-                Err(kind) => Reply::Rejected { sequence, kind },
-            };
-            if !reply(&stream, &response, until(record_timeout)?)? {
-                return Ok(false);
+        let mut input = Vec::new();
+        let mut output = Queue::default();
+        let mut deadline = None;
+        loop {
+            if let Some(end) = deadline {
+                remaining(end)?;
             }
+            let request = if output.is_empty() {
+                match receive(&stream, &mut input)? {
+                    Input::Eof => return Ok(false),
+                    Input::Pending => {
+                        if deadline.is_none() && !input.is_empty() {
+                            deadline = Some(until(record_timeout)?);
+                        }
+                        None
+                    }
+                    Input::Record(request) => Some(request),
+                }
+            } else {
+                if trailing(&stream)? {
+                    return Ok(false);
+                }
+                flush(&stream, &mut output)?;
+                if output.is_empty() {
+                    deadline = None;
+                }
+                None
+            };
+            if let Some(request) = request {
+                let eof = trailing(&stream)?;
+                let (sequence, result) = match request {
+                    Request::Open { .. } => return Err(io::ErrorKind::InvalidData.into()),
+                    Request::Close {} => return Ok(true),
+                    Request::Enroll { sequence, .. } | Request::Auth { sequence, .. }
+                        if Some(sequence) <= previous =>
+                    {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    _ if eof => return Ok(false),
+                    Request::Enroll {
+                        sequence,
+                        name,
+                        secret,
+                        title,
+                        description,
+                    } => (
+                        sequence,
+                        database.enroll(&name, &secret, title.as_ref(), description.as_ref()),
+                    ),
+                    Request::Auth {
+                        sequence,
+                        credential,
+                        title,
+                        description,
+                    } => (
+                        sequence,
+                        database.authenticate(&credential, title.as_ref(), description.as_ref()),
+                    ),
+                };
+                previous = Some(sequence);
+                let response = match result.map_err(|error| {
+                    io::Error::new(error.kind(), "dashboard storage operation failed")
+                })? {
+                    Ok(ServiceMetadata {
+                        service,
+                        title,
+                        description,
+                    }) => Reply::Accepted {
+                        sequence,
+                        service,
+                        title,
+                        description,
+                    },
+                    Err(kind) => Reply::Rejected { sequence, kind },
+                };
+                output = record(&response)?;
+                deadline = Some(until(record_timeout)?);
+            }
+            if trailing(&data)? {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            poll.interest(control_watch, Interest::of(true, !output.is_empty()));
+            if let Some(end) = deadline {
+                poll.start(timer, remaining(end)?, None)?;
+            } else {
+                poll.stop(timer);
+            }
+            poll.turn(Mode::Wait, &mut events)?;
         }
-        Ok(false)
     })();
+    drop(data);
     let close = database.close();
     if close.and(action)? {
         reply(&stream, &Reply::Closed {}, until(startup)?)?;
@@ -572,10 +640,11 @@ mod tests {
         project: &Project,
     ) -> (
         BufReader<UnixStream>,
+        UnixStream,
         std::thread::JoinHandle<io::Result<()>>,
         String,
     ) {
-        let (client, worker) = start_worker(project.session_lock(), Duration::from_secs(2));
+        let (client, data, worker) = start_worker(project.session_lock(), Duration::from_secs(2));
         let mut client = BufReader::new(client);
         send(
             &mut client,
@@ -586,7 +655,7 @@ mod tests {
         let Reply::Ready { database } = receive_reply(&mut client) else {
             panic!("expected Ready");
         };
-        (client, worker, database)
+        (client, data, worker, database)
     }
 
     fn finish(
@@ -615,7 +684,7 @@ mod tests {
     #[test]
     fn catalog_exchanges_preserve_identity_and_continue_after_rejection() {
         let project = Project::new();
-        let (mut client, worker, database) = open(&project);
+        let (mut client, _data, worker, database) = open(&project);
         let request = enroll(1, 1);
         let Request::Enroll { secret, .. } = &request else {
             unreachable!()
@@ -707,7 +776,7 @@ mod tests {
         assert_eq!(receive_reply(&mut client), Reply::Closed {});
         finish(&mut client, worker).unwrap();
 
-        let (mut client, worker, reopened) = open(&project);
+        let (mut client, _data, worker, reopened) = open(&project);
         assert_eq!(database, reopened);
         send(&mut client, &auth(1, credential, None));
         assert_eq!(receive_reply(&mut client), accepted(1, title, description));
@@ -746,7 +815,7 @@ mod tests {
             record.replace("\"sequence\":2", "\"sequence\":18446744073709551616") + "\n",
             " ".repeat(RECORD_LIMIT),
         ] {
-            let (mut client, worker, _) = open(&project);
+            let (mut client, _data, worker, _) = open(&project);
             client.get_mut().write_all(invalid.as_bytes()).unwrap();
             assert_eq!(
                 finish(&mut client, worker).unwrap_err().kind(),
@@ -754,7 +823,7 @@ mod tests {
             );
         }
         for stale in [1, 2] {
-            let (mut client, worker, _) = open(&project);
+            let (mut client, _data, worker, _) = open(&project);
             send(&mut client, &enroll(2, 2));
             assert!(matches!(receive_reply(&mut client), Reply::Accepted { .. }));
             send(&mut client, &enroll(stale, 2));
@@ -768,7 +837,7 @@ mod tests {
     #[test]
     fn catalog_storage_failure_closes_without_a_reply() {
         let project = Project::new();
-        let (mut client, worker, _) = open(&project);
+        let (mut client, _data, worker, _) = open(&project);
         let database = rusqlite::Connection::open(project.state().join("db")).unwrap();
         database
             .execute_batch("DELETE FROM koapp_database")
@@ -857,7 +926,7 @@ mod tests {
         let executable = root.join("worker");
         fs::write(
             &executable,
-            "#!/bin/sh\n: <&4 || exit 1\nprintf x >&3\nIFS= read -r line <&3\nexit 0\n",
+            "#!/bin/sh\n: <&4 || exit 1\n: <&5 || exit 1\nprintf x >&3\nIFS= read -r line <&3\nexit 0\n",
         )
         .unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();

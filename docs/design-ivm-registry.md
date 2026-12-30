@@ -1,0 +1,97 @@
+# Shared query watches
+
+The storage child owns one registry for one database connection. A
+registry cannot survive a reopen. Never pass a transaction from a second
+connection, even if it opens the same database. SQLite data versions
+are local to each connection. The database UUID check rejects a different
+database. It cannot detect a second connection to the same database.
+`ko_app_broker/src/storage/watch.rs`
+defines its transaction interface. The registry does not wait for a
+change or keep transport requests. The caller must authenticate the
+service and supply a fresh peer generation for each connection.
+
+## Who can read a result
+
+A token identifies one subscription, not a permission to read it. Each
+operation must match the peer that opened the subscription. A new
+connection for the same service cannot use the old connection's tokens.
+On disconnect, retire the peer. Remove a shared view when its last
+subscriber leaves. Admit at most 16 subscriptions per peer and 128 per
+registry. The registry accounts for retained state across all views
+against one 256 MiB budget. This is separate from the temporary work
+budget for the active plan.
+
+Share a result only within the same database, schema and authority, for
+the exact query text and typed arguments. In particular, a boolean and
+an integer are different arguments. Compare real arguments by their
+bits. A new subscriber gets the current result, including an empty one.
+Do not use the first subscriber's original snapshot.
+
+## The transaction boundary
+
+Use the same checked storage connection for reads and writes. Verify
+the database identity and sample SQLite's data version inside a pinned
+transaction. Another connection's commit invalidates all views. Do not
+sample a new version after the read transaction ends: a write between
+the read and the sample would be lost. Invalidate all views after a
+schema change or when the change history is uncertain.
+
+For local writes use the capture rules in
+[Service SQL in storage](design-node-app.md#service-sql-in-storage).
+Publish the changed keys only after the outer transaction commits.
+Never publish a rolled-back batch. A failure to maintain a view cannot
+turn a committed write into a failed write.
+
+A view collects changed primary keys for its source tables until the
+next read. A key need occur only once: the maintained state has the old
+row and the new snapshot supplies the final row. A missing row is a
+deletion. A move needs both keys. A self-join needs the changes at both
+logical inputs. If the keys exceed the budget, discard the list and
+rebuild instead. Each incremental view can keep up to 10,000 dirty keys
+and 1 MiB of key data, subject to the registry budget. A slow reader
+does not need a log of commits.
+
+## Choosing the result
+
+Execute the authorized watch query in SQLite. This supplies the columns,
+source tables and authoritative result. On the same snapshot, try to
+seed the [incremental operators](design-ivm-engine.md) for a supported
+plan. Use only the approved schema to generate source reads. Keep the
+SQLite authorizer active during preparation and execution. Compare the
+ordered, typed result with SQLite before using the plan.
+
+An unsupported plan uses the shared SQLite result. Rerun the query on a
+relevant change and compare the rows before publishing a new version.
+If incremental processing fails, discard the plan and use SQLite on the
+same snapshot. Do not use this recovery path to hide a storage integrity
+or authorization failure. Keep statement errors separate from failures
+to check the schema or the database identity. Report a busy database or
+an interrupted read as such, including during projection reads. Do not send a result before the checked read
+transaction succeeds. If the read transaction fails after a registry
+operation, invalidate the registry and release a new subscription that
+the caller did not receive. Handle a `WatchError` as a failed operation,
+not a successful transaction with an error as its return value.
+
+## Delivery
+
+Keep at most one patch per shared view. A reader at its base version
+can remove the old keys and then insert the new rows in final order.
+Each insertion names its immediate predecessor, or the head of the
+result. A change to row identities matters even if the display values
+are equal. A rebuild that replaces the identity map requires a reset.
+
+A reader with no version or a gap gets the complete result. A future
+version is invalid. If the version is current, the caller can wait
+without a transaction. Check both dirty state and published version
+before waiting again: a different subscriber might already have
+refreshed the view. Never reuse a token or wrap a version counter.
+
+## Measurement
+
+Trusted Rust callers can use `Registry::sqlite_only` to measure shared
+SQLite queries on the same workload. There is no plan selector in the
+wire protocol. Check `Registry::plan` for the subscription after each
+refresh before reporting an incremental measurement. `Registry::stats`
+counts shared seeds, refreshes, key probes, SQLite queries, recovery
+seeds and generated resets. It also reports the current retained bytes.
+A second subscriber can receive a reset without a second seed.

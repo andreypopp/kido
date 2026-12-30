@@ -1188,8 +1188,9 @@ proof of approval. A client must never supply it. The child checks the user
 of its peer. This check does not authenticate the supervisor against
 another process of the same user.
 
-The child also gets a copy of the session lock on descriptor 4. It
-sets both descriptors to close on exec. The child gets no observer
+The child also gets a copy of the session lock on descriptor 4 and a
+second private Unix socket on descriptor 5. It sets all three descriptors
+to close on exec. The child gets no observer
 or directory descriptor. Neither process explicitly unlocks the
 session file. On macOS and Linux, the copies refer to the same lock.
 The last close releases it. If the supervisor dies or the child cannot
@@ -1228,6 +1229,24 @@ start a new request on a stream that contains part of an old one.
 After a complete write it must read the result, even if the peer left.
 The worker has ten seconds to complete the exchange. A missing or
 incorrect reply stops the dashboard, not only the peer.
+
+Descriptor 5 is for service data, not for catalog requests. After the
+open reply, the supervisor can take the `storage::data::DataLink` once.
+Keep it open through shutdown, even if no service uses it. The storage
+link keeps an endpoint that the supervisor did not take.
+
+Open a new peer handle for each authenticated connection that uses
+service data. Supply the service identity from authentication, not an
+identity from the request. Two connections to the same service have
+different handles. A receipt identifies one job on this link. Neither
+value is a client request ID. Retire the handle when the connection
+loses access. Drain each receipt once, even after retirement.
+
+The first record prepares an operation. It does not authorize the child
+to run it. Before the final byte, check the lease, the ticket and the
+deadline again. Send `+` to dispatch the operation or `-` to discard it.
+A lost connection after dispatch can leave the outcome unknown. Never
+repeat the operation to find out if it committed.
 
 On shutdown the supervisor revokes the service host grant and stops
 the service host. It closes the tools listener and connections, stops
@@ -1446,7 +1465,7 @@ repair it by creating an empty catalog. That would let a different
 service take an enrolled name.
 
 The project can supply an existing database. Before it reads the
-identities, the owner checks the definitions of both private tables.
+identities, the owner checks the definitions of all private tables.
 A matching table name and column list are not sufficient: a view can
 supply a false identity, and a trigger can change other data during
 enrollment. At open, the owner checks all service rows and the
@@ -1470,6 +1489,65 @@ service name and the description to empty text. Later, an omitted
 value keeps its stored value. Explicit empty text clears it. The
 result includes the effective metadata for use by live connections.
 Readiness, tools and connection identities do not persist here.
+
+## Service SQL in storage
+
+`ko_app_broker/src/storage/sql.rs` supplies operations for a transaction
+on the storage connection. These operations do not open a database or
+accept a path. They do not authenticate a peer. The caller must check
+the service identity and the database identity from open. The private
+worker protocol does not yet accept SQL jobs.
+
+The definitions catalog is part of the database format. The owner
+creates it with the identity and service catalog, never on a later
+open. Only an enrolled service with a simple name can define a table.
+A name with a suffix is not a separate SQL namespace. A table name is
+one quoted identifier, with the service name and the lower-case local
+name separated by a period. A repeat of the same definition succeeds.
+A different definition cannot replace the table. Creation of the table,
+its checks and its catalog entry is one transaction.
+
+`ko_app_broker/src/storage/sql/schema.rs` generates strict tables from
+closed object schemas. On open and before service SQL, storage checks
+the owner and compares the physical schema with the objects it would
+create from the stored definitions. The name of a table alone never
+grants access. Column constraints check UTF-8, UUIDs and timestamps
+without replacing the text. SQLite applies these constraints on writes
+and checks the stored rows during the integrity check at open. The
+exact stored text identifies a row. A declared `INT`
+column is a boolean. A declared `INTEGER` column holds a nonnegative
+integer in the exact range of a JavaScript number. This distinction
+keeps the SQLite row ID and numeric expressions such as a sum numeric,
+even when the result is zero or one.
+
+`ko_app_broker/src/storage/sql/query.rs` keeps the SQLite authorizer
+in effect from preparation through execution. Service SQL can read and
+write the active service tables, including those of another service.
+It cannot control the transaction, change the schema or access the
+private catalogs. A watch query can only read. It reports its source
+tables and cannot call the clock or generate a random UUID. Each
+statement uses either positional question marks or numbered dollar
+parameters. A dollar parameter selects its argument by number, not by
+order of use. Result rows follow the order of the columns. For a
+statement with output columns, the count is the number of rows it
+returns. Otherwise it is the direct change count from SQLite.
+
+The caller must propagate any failure out of the transaction, including
+a result conversion error or a limit violation. SQLite can keep the
+first changes of a statement that fails. The transaction, not the
+statement or the batch, is the unit of rollback.
+
+`ko_app_broker/src/storage/sql/capture.rs` records changes between the
+start and end of capture in the same transaction. Temporary triggers
+record both keys of a move. Recursive triggers also record the row that
+SQLite deletes to resolve a replacement conflict. The log has no
+unique constraint. An outer conflict policy must not discard a change.
+Rollback to a savepoint removes its records. Storage combines repeated
+keys only when it reads the log. Storage refuses to commit
+with capture still active. On overflow, the caller must repeat the
+full query. It must not publish any changes until the outer commit
+succeeds. The log covers only this connection. It cannot certify the
+absence of writes from another connection.
 
 ## Local tools protocol
 

@@ -15,12 +15,15 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::admission::{Pinned, Target};
 
+pub mod sql;
+pub mod watch;
 pub(crate) mod worker;
+pub use worker::data;
 pub use worker::run as storage_child;
 
 const WAL_FILES: [&str; 2] = ["db-wal", "db-shm"];
 const JOURNAL: &str = "db-journal";
-const FORMAT: i64 = 2;
+const FORMAT: i64 = 3;
 const DATABASE_DDL: &str = "CREATE TABLE koapp_database (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     id TEXT NOT NULL
@@ -123,6 +126,7 @@ impl Database {
             store.transaction(Duration::from_secs(8), |tx| {
                 tx.execute(DATABASE_DDL, [])?;
                 tx.execute(catalog::SERVICES_DDL, [])?;
+                tx.execute(sql::DEFINITIONS_DDL, [])?;
                 tx.execute(
                     "INSERT INTO koapp_database VALUES (1, ?1)",
                     [id.to_string()],
@@ -136,6 +140,7 @@ impl Database {
                 let id = read_id(&snapshot)
                     .map_err(sql_error)?
                     .ok_or_else(|| invalid("unknown database format"))?;
+                sql::validate_contents(&snapshot).map_err(sql_error)?;
                 catalog::validate_contents(&snapshot).map_err(sql_error)?;
                 Ok::<_, io::Error>(id)
             })?;
@@ -343,25 +348,61 @@ struct Store {
     files: Files,
 }
 
+enum TxnFailure<E> {
+    BeginBusy,
+    Rejected(E),
+    Commit(rusqlite::Error),
+    Storage(io::Error),
+}
+
 impl Store {
     fn transaction<T>(
         &mut self,
         budget: Duration,
         work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
     ) -> io::Result<T> {
-        self.files.verify()?;
+        self.checked_transaction(budget, work)
+            .map_err(|error| match error {
+                TxnFailure::BeginBusy => io::Error::other("database is locked"),
+                TxnFailure::Rejected(error) | TxnFailure::Commit(error) => sql_error(error),
+                TxnFailure::Storage(error) => error,
+            })
+    }
+
+    fn checked_transaction<T, E>(
+        &mut self,
+        budget: Duration,
+        work: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+    ) -> Result<T, TxnFailure<E>> {
+        self.files.verify().map_err(TxnFailure::Storage)?;
         let db = &self.connection;
         let tx =
-            Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(sql_error)?;
+            Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(|error| {
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) {
+                    TxnFailure::BeginBusy
+                } else {
+                    TxnFailure::Storage(sql_error(error))
+                }
+            })?;
         let result = with_budget(db, budget, || {
-            let result = work(&tx).map_err(sql_error);
-            self.files.verify().and(result).and_then(|value| {
-                tx.execute_batch("COMMIT").map_err(sql_error)?;
-                Ok(value)
-            })
+            let result = work(&tx);
+            self.files.verify().map_err(TxnFailure::Storage)?;
+            let value = result.map_err(TxnFailure::Rejected)?;
+            tx.query_one(
+                "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)",
+                [],
+                |_| Ok(()),
+            )
+            .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+            tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
+            Ok(value)
         });
-        if result.is_err() {
-            tx.finish().map_err(sql_error)?;
+        tx.finish()
+            .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+        if !db.is_autocommit() {
+            return Err(TxnFailure::Storage(io::Error::other(
+                "transaction remains active",
+            )));
         }
         result
     }
@@ -388,7 +429,8 @@ fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
     db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
     db.busy_timeout(Duration::from_secs(1))?;
     db.execute_batch(
-        "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;",
+        "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON;
+         PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;",
     )?;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;
     db.create_scalar_function("gen_random_uuid", 0, flags, move |_| {
@@ -397,6 +439,9 @@ fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
             .map_err(|_| function_error("cannot generate UUID"))
     })?;
     let pure = flags | FunctionFlags::SQLITE_DETERMINISTIC;
+    db.create_scalar_function("koapp_utf8", 1, pure, |ctx| {
+        Ok(ctx.get_raw(0).as_str().is_ok())
+    })?;
     db.create_scalar_function("kodb_uuid", 1, pure, |ctx| {
         ctx.get_raw(0)
             .as_str_or_null()?
