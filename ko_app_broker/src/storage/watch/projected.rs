@@ -74,12 +74,7 @@ impl<'a> Layout<'a> {
         name: &str,
         spec: &'a SourceSpec,
         keys: &'a BTreeMap<String, RowChange>,
-        work: &mut usize,
     ) -> Option<Self> {
-        let bytes = spec.columns.iter().fold(0_usize, |bytes, column| {
-            bytes.saturating_add(64).saturating_add(column.name.len())
-        });
-        *work = work.checked_sub(bytes)?;
         if spec.name != name
             || !unique_names(spec.columns.iter().map(|column| column.name.as_str()))
         {
@@ -112,7 +107,7 @@ impl<'a> Layout<'a> {
             .collect()
     }
 
-    pub(super) fn row(&self, id: &str, work: &mut usize) -> Option<Option<&'a [Scalar]>> {
+    pub(super) fn row(&self, id: &str) -> Option<Option<&'a [Scalar]>> {
         let row = match self.keys.get(id)? {
             RowChange::Changed {
                 after: Image::Row(row),
@@ -132,8 +127,6 @@ impl<'a> Layout<'a> {
         if row.len() != spec.columns.len() {
             return None;
         }
-        // Value types and text lengths can be checked without copying the text.
-        *work = work.checked_sub(row.len().saturating_mul(64).saturating_add(id.len()))?;
         if !matches!(row.get(spec.primary_key), Some(Scalar::Text(key)) if key == id)
             || !row
                 .iter()

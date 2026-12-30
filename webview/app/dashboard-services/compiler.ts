@@ -1,10 +1,11 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, statSync, type BigIntStats } from "node:fs";
-import { createRequire, isBuiltin } from "node:module";
+import { createRequire, isBuiltin, SourceMap } from "node:module";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Script } from "node:vm";
-import { build, type BuildOptions, type OnResolveArgs } from "esbuild";
+import { build, type BuildFailure, type BuildOptions, type OnResolveArgs } from "esbuild";
 import { servicePath, type Approved } from "../dashboard-trust.ts";
+import { serviceDefinition } from "../tools/service.ts";
 
 const toolsModule = "ko:app/tools";
 const requireBuiltin = createRequire(import.meta.url);
@@ -104,11 +105,13 @@ export class ServiceInputs {
     }
   }
 
-  async compile(signal: AbortSignal): Promise<Script> {
+  async compile(signal: AbortSignal): Promise<{ script: Script; map: SourceMap }> {
     const entry = this.#entry;
     const project = this.#project;
     const result = await build({
       ...options, absWorkingDir: project.root, entryPoints: [entry],
+      // Only names the output: the map then has its sources below the project.
+      outfile: join(project.root, "service.js"), sourcemap: "external",
       define: { "import.meta.main": "false", "import.meta.url": JSON.stringify(pathToFileURL(entry).href) },
       plugins: [{ name: "service-inputs", setup: plugin => {
         plugin.onResolve({ filter: /.*/ }, async args => {
@@ -145,13 +148,21 @@ export class ServiceInputs {
           } finally { closeSync(fd); }
         });
       } }],
+    }).catch((failed: BuildFailure) => {
+      if (!failed.errors?.length) throw failed;
+      const shown = failed.errors.slice(0, 3).map(({ text, location }) =>
+        location ? `${location.file}:${location.line}:${location.column + 1}: ${text}` : text);
+      const error = new Error(`Build failed: ${shown.join("; ")}`);
+      error.stack = "";
+      throw error;
     });
-    return new Script(result.outputFiles[0].text, { filename: entry });
+    const output = (suffix: string) => result.outputFiles.find(file => file.path.endsWith(suffix))!.text;
+    return { script: new Script(output(".js"), { filename: entry }), map: new SourceMap(JSON.parse(output(".map"))) };
   }
 }
 
-export function evaluate(script: Script, path: string, tools: object): () => unknown {
-  const module: { exports: { main?: () => unknown } } = { exports: {} };
+export function evaluate(script: Script, path: string, tools: object) {
+  const module: { exports: { default?: unknown } } = { exports: {} };
   const globals = {
     module, exports: module.exports, __filename: path, __dirname: dirname(path),
     require(name: string) {
@@ -165,6 +176,7 @@ export function evaluate(script: Script, path: string, tools: object): () => unk
     fetch, crypto, performance, atob, btoa,
   };
   script.runInNewContext({ ...globals, get global() { return this; } }, { contextName: path });
-  if (typeof module.exports.main !== "function") throw new Error("Expected an exported main() function.");
-  return module.exports.main;
+  const definition = serviceDefinition(module.exports?.default);
+  if (!definition) throw new Error("Expected a default export from service().");
+  return definition;
 }

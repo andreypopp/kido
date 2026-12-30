@@ -308,14 +308,6 @@ fn rejects_unmodeled_semantics() {
             "{where_}"
         );
     }
-    assert_eq!(
-        compile(
-            &format!("SELECT id FROM todo ORDER BY id{}", " ".repeat(8192)),
-            &[],
-            &sources
-        ),
-        None
-    );
 }
 
 #[test]

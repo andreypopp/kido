@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::rc::Rc;
+use std::time::Instant;
 
 use super::{Atom, Column, Comparison, INTEGERS, Kind, Operand, Predicate, Source, Test};
 use crate::ivm::{self, Batch, BatchBuilder, Distinct, Error, Group, JoinIndex, Number, Ordered};
@@ -19,6 +20,8 @@ mod sort;
 mod step;
 
 pub(crate) use candidates::near;
+pub use compile::Seed;
+
 use multi_group::Groups;
 use sort::{Rows, Sort, SortKey};
 
@@ -69,7 +72,7 @@ impl Eq for Real {}
 pub type Row = Rc<[Value]>;
 pub type Key = NonZeroU64;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Change {
     pub source: usize,
     pub id: Rc<str>,
@@ -91,10 +94,11 @@ pub struct Put {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    pub input_rows: usize,
+    /// The memory that the plan can hold.
     pub retained_bytes: usize,
+    /// The work of one step or one portion of a seed.
     pub scratch_bytes: usize,
-    pub max_pairs: usize,
+    /// The result limits count the rows that are visible.
     pub result_rows: usize,
     pub result_cells: usize,
     pub result_bytes: usize,
@@ -103,10 +107,8 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            input_rows: 250_000,
             retained_bytes: 256 * 1024 * 1024,
             scratch_bytes: 256 * 1024 * 1024,
-            max_pairs: 250_000,
             result_rows: 10_000,
             result_cells: 250_000,
             result_bytes: 8 * 1024 * 1024,
@@ -163,6 +165,14 @@ fn bind_test(test: Test<Operand>, params: &[Value], size: &mut usize) -> Option<
         *size = size.checked_add(64)?.checked_add(text_len(&value))?;
         Some(value)
     })
+    .map(|mut test| {
+        if let Test::In(values) = &mut test {
+            values.retain(|value| *value != Value::Null);
+            values.sort_by(order);
+            values.dedup_by(|a, b| order(a, b).is_eq());
+        }
+        test
+    })
 }
 
 /// SQL comparison of two values that are not NULL. Numbers compare by value.
@@ -196,9 +206,10 @@ impl Test<Value> {
                 }
             }
             Self::Null { negated } => (*value == Value::Null) != *negated,
-            Self::In(values) => values
-                .iter()
-                .any(|rhs| comparable(rhs) && order(value, rhs).is_eq()),
+            // Sorted, without NULL and without equal values.
+            Self::In(values) => {
+                *value != Value::Null && values.binary_search_by(|rhs| order(rhs, value)).is_ok()
+            }
         }
     }
 }
@@ -207,6 +218,8 @@ impl Test<Value> {
 struct Delta {
     remove: usize,
     add: usize,
+    /// A limit of this delta was too small: memory, when it counts retained bytes.
+    full: bool,
 }
 
 impl Delta {
@@ -220,13 +233,14 @@ impl Delta {
         Ok(())
     }
 
-    fn apply(&self, current: usize, limit: usize) -> Result<usize, Error> {
+    fn apply(&mut self, current: usize, limit: usize) -> Result<usize, Error> {
         let next = current
             .checked_sub(self.remove)
             .ok_or(Error::Underflow)?
             .checked_add(self.add)
             .ok_or(Error::Overflow)?;
         if next > limit {
+            self.full = true;
             return Err(Error::WorkLimit);
         }
         Ok(next)
@@ -266,28 +280,82 @@ fn spend(remaining: &mut usize, cost: usize) -> Result<(), Error> {
 }
 
 const INPUT_DELTA_BYTES: usize = 256;
+/// The fixed memory of a cached source row: its map entry and the headers of
+/// its ID and row. Each cell adds 32 bytes and its text.
+const CACHE_ROW_BYTES: usize = 128;
+/// The memory of a row in the entry of a key of a join index.
+const INDEX_ROW_BYTES: usize = 48;
+/// The memory of a key of a join index, with the node that holds its rows. A
+/// key with one row takes a whole node. The text of the key adds its own.
+const INDEX_KEY_BYTES: usize = 384;
+/// The fixed memory of a result row: its entry in the ordered map and the
+/// headers of its row and sort key. Cells and sort terms add their own.
+const SINK_ROW_BYTES: usize = 96;
 const JOIN_STAGE_BYTES: usize = 512;
 fn allocate_key(next: &mut u64) -> Result<Key, Error> {
     *next = next.checked_add(1).ok_or(Error::Overflow)?;
     Key::new(*next).ok_or(Error::Overflow)
 }
 
-/// Why a step failed. The scalar evaluator adds its deadline and storage errors.
+/// Reads the clock for the deadline once in many charges, so a small step
+/// does not read it.
 #[derive(Debug)]
-enum StepError {
-    Ivm(ivm::Error),
+struct Clock {
+    deadline: Option<Instant>,
+    calls: u32,
+    passed: bool,
 }
 
-impl From<ivm::Error> for StepError {
-    fn from(error: ivm::Error) -> Self {
-        Self::Ivm(error)
+impl Clock {
+    fn new(deadline: Option<Instant>) -> Self {
+        Self {
+            deadline,
+            calls: 0,
+            passed: false,
+        }
+    }
+
+    fn tick(&mut self) -> Result<(), Error> {
+        self.calls = self.calls.wrapping_add(1);
+        if self.calls.is_multiple_of(4096)
+            && self
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.passed = true;
+            return Err(Error::WorkLimit);
+        }
+        Ok(())
     }
 }
 
-impl StepError {
+/// Why a step or a portion of a seed failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The plan does not fit the memory that it can hold.
+    Memory,
+    /// The work is more than the limit of one step.
+    Work,
+    /// The deadline passed during the work.
+    Time,
+    /// An error of the values, also a result past the wire limits.
+    Value(ivm::Error),
+}
+
+impl From<ivm::Error> for Failure {
+    fn from(error: ivm::Error) -> Self {
+        match error {
+            ivm::Error::WorkLimit => Self::Work,
+            error => Self::Value(error),
+        }
+    }
+}
+
+impl Failure {
     fn into_ivm(self) -> ivm::Error {
         match self {
-            Self::Ivm(error) => error,
+            Self::Memory | Self::Work | Self::Time => ivm::Error::WorkLimit,
+            Self::Value(error) => error,
         }
     }
 }
@@ -447,6 +515,8 @@ pub struct Executable {
     nodes: Vec<Node>,
     prefix: Option<prefix::Prefix>,
     limits: Limits,
+    /// When a step or a portion stops its work.
+    deadline: Option<Instant>,
     metadata: usize,
     base: usize,
     /// The charge for one row that enters the sink.
@@ -463,10 +533,12 @@ pub struct Live {
     streams: Vec<Stream>,
     ordered: Ordered<SortKey, (Key, Row)>,
     next_key: u64,
-    input_rows: usize,
+    /// All rows of the sink, also those that a window hides.
     result_rows: usize,
     result_bytes: usize,
     retained: usize,
+    /// The work of the last step or portion.
+    work: usize,
 }
 
 #[cfg(test)]

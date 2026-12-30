@@ -538,11 +538,11 @@ opens the database and protect them until it closes it.
 ## The hosted tools client
 
 `webview/app/tools/client.ts` supplies `ko:app/tools` to one generation
-of a service module. The host gives the client a private binding. A
-module cannot select an endpoint through this API. Each call to
-`enrollAndConnect` opens a new connection to the bound Unix socket,
-even for a name that already has a connection. The client does not
-start a broker or look for one in the working directory.
+of a service module, and a connect function to its host. The binding is
+private to the host. A module cannot select an endpoint and cannot
+connect by itself: it exports a definition, and the host opens one
+connection for it. The client does not start a broker or look for one in
+the working directory.
 
 Use the host grant for the handshake. Check the instance, session and
 database against the binding before reading or creating credentials.
@@ -551,9 +551,9 @@ authentication. Check both the name and the permanent ID in the
 authentication reply. Send metadata only when the caller supplied it.
 An empty string and an absent field have different meanings.
 
-The caller must call `ready()` explicitly. Both `ready()` and
-`listServices()` accept an optional `{ signal }`. A service list keeps
-one entry per connection and the UTC timestamp from the broker. The
+The host calls `ready()`. It and `listServices()` accept an optional
+`{ signal }`. A service list keeps one entry per connection and the UTC
+timestamp from the broker. The
 service signal reports the end of the connection. The signal that a caller
 supplies to an operation applies only to that operation. The host's
 scope covers the whole connection, including startup ("Dashboard
@@ -562,9 +562,10 @@ a socket can cancel a caller's wait while credential publication is
 still in progress. Cleanup waits for both the socket and the pending
 credential work before the host can start a replacement.
 
-Each authenticated service gets one data client. Call `define`,
-`execute`, `executeBatch` and `watch` directly on the service. They
-use the same connection as `ready()` and `listServices()`. The
+Each authenticated service gets one data client on the same connection.
+The host calls its `define` for the `tables` of the definition. The
+service that `start()` gets has `execute`, `executeBatch` and `watch`, but
+not `define`, `register`, `ready` or `close`: the host owns these. The
 service cannot supply a different connection or a watch token.
 See [Service data](design-ivm-data.md) for the value types, query
 results and watch iterator. A service module has its own JavaScript
@@ -572,7 +573,7 @@ realm. Before validation the host copies the schema for `define`
 from plain records and arrays. It does not call schema accessors.
 
 To make several operations atomic, use `service.transact(async tx => …)`.
-Inside that callback use `tx.execute`, `tx.call` or `tx.client<T>`.
+Inside that callback use `tx.execute`, `tx.call` or `tx.client`.
 The service itself refuses work there, because it would wait for the lock
 that its own caller holds.
 The SDK sends a transaction handle only on a scoped SQL statement or
@@ -580,10 +581,12 @@ tool call. It does not expose the handle value to service code. See
 [Transaction callbacks](design-ivm-data.md#transaction-callbacks).
 
 The same authenticated connection carries tool calls in both directions.
-Import `tool` and the schema builders from `ko:app/tools`. Register
-handlers with `service.register(tools)` before calling `service.ready()`.
-Use `service.search()`, `service.describe(name)`, `service.call(name, args)`
-or `service.client<T>(serviceName)` to use another service's tools. A
+Import `service`, `tool` and the schema builders from `ko:app/tools`. The
+host registers the `tools` of the definition in one batch before it
+reports readiness. Use `search()`, `describe(name)`, `call(name, args)`
+or `client<typeof todo>("todo")` to use another service's tools, where
+`todo` is the default export that `import type` gives. The type checks
+the name too. A
 caller does not need to announce readiness to make a call. Search and
 description include tools whose providers are offline. A call needs a
 ready provider. A handler can use these methods on its context to call
@@ -750,7 +753,7 @@ uncooperative service code.
 A handler can use `ctx.execute` and `ctx.transact`. If the caller used a
 transaction, the handler joins it. Otherwise each `ctx.transact` is a
 transaction of its own, and commits when its callback ends. For example, a todo handler can schedule an event
-through `tx.client<Calendar>("calendar")` and then insert the todo with
+through `tx.client<typeof calendar>("calendar")` and then insert the todo with
 `tx.execute`. A failure in the insert rolls back both writes. The
 calendar handler sees the todo service as its caller, not the original
 caller of the todo tool.
@@ -950,12 +953,41 @@ must register cleanup with the scope before it starts an asynchronous
 connection. Cleanup must cover a pending connection as well as an open
 one. The SDK must not start work after the scope aborts.
 
-A service exports `main()` and takes no arguments. It can return an
-object with `close()` for its own cleanup. It must not wait for shutdown.
-The end of the scan means that startup has finished or failed. It does
-not mean that a service has a connection or accepts calls. Only the
-broker can report that. The host reports load failures by path. A
-failure in one module does not prevent other modules from starting.
+A service module has one default export, the result of
+`service(name, { title, description, tables, tools, start })` from
+`webview/app/tools/service.ts`. `service()` only checks and records the
+definition; it opens nothing. The host then does these steps:
+
+1. Build and evaluate the module.
+2. Connect with the name of the definition.
+3. Define the tables in their order. A table is a schema, or a schema
+   with `indexes` and `unique`. These lists are the complete set: a table
+   without them loses its earlier indexes.
+4. Register all tools in one batch.
+5. Run `start(service, signal)`, if there is one.
+6. Report readiness.
+
+`start()` runs before readiness, so no tool call arrives before it ends,
+and its tools can use what it prepared. A service whose `start()` fails
+does not become ready. The cost is that `start()` must not wait for
+another service, because that one can wait for this one. Longer work goes
+on after `start()`. It returns a function that ends this work. The signal
+aborts when the service stops or loses its connection, and then the host
+calls that function. The connection is closed by then.
+
+Each step can fail, and each failure closes the connection. The host
+reports it by the path of the module, with the name of the table or tool
+in the text. A failure in one module does not prevent other modules from
+starting. Only the broker can report that a service has a connection or
+accepts calls.
+
+A scan starts services but does not wait for them, so a long start does
+not hold back an edit of another file. A start that takes longer than one
+second gives a row with its present step.
+
+A service that loses its connection starts again by itself, after one
+second and then after longer waits up to 30 seconds. An error of its own
+code does not start it again. An edit does.
 
 The compiler reads each source through its approved canonical path.
 This includes package sources and `file:` imports. Esbuild can consult
@@ -971,11 +1003,21 @@ The host watches the files of the bundle, not every possible import
 candidate. If a new file can take precedence over a file that still
 exists, edit the importing module to force a new build.
 A change to the project identity or the approved external directory
-stops all services and requires a new launch. A startup timeout or a
-failure to finish cleanup leaves resource ownership in doubt. The host
-then blocks both the entry and its target until restart. A late return
-from `main()` gets cleanup, not a second start. The deadlines limit
-asynchronous work only. The supervisor must stop a service process
+stops all services and requires a new launch. A `start()` or a cleanup
+that does not end in its time leaves resource ownership in doubt. The host
+then blocks both the entry and its target until restart. If `start()`
+ends late, the host still calls its cleanup function.
+A cleanup function that throws does not block the entry, because it has
+ended. The usual cause is a statement on the closed connection. To close
+a watch there is not an error: the watch ended with its connection.
+
+The build and each cleanup have four seconds, and `start()` has 60. After
+a stop or an edit, a running `start()` has four seconds to end, or three
+when the whole host stops. There is no deadline for the connection, the
+tables and the tools, because an index on a large table takes long and
+the broker still works on it. No code of the service runs in these steps,
+so a stop only closes the connection and never blocks the entry. The
+deadlines limit asynchronous work only. The supervisor must stop a service process
 that blocks its JavaScript thread.
 
 ## Service host process
@@ -1000,8 +1042,21 @@ It does not mean that any service is ready. `report` replaces the set
 of load failures after the first scan and after each change. An empty
 set clears previous failures. If the set is too large for one message,
 the host keeps whole entries and reports that it omitted others.
-A report must not include the grant or the text of an exception from
-a service. Only the broker can report live connections and readiness.
+An error has its own text and stack, because the service belongs to the
+user of this dashboard. `webview/app/dashboard-services/errors.ts` maps
+the positions of the stack to the sources of the bundle. It removes the
+host grant and the credentials of the services from the complete text
+before it cuts it: 1024 bytes and one line for the error, 4096 bytes and
+20 lines for the stack. Node, the supervisor and the dashboard page host
+accept the same characters, which `report-cases.json` in that directory
+tests. A text that only one side accepts would end the service host. The
+text goes only to the Services view, not to other services or agents.
+
+An uncaught error of a service ends the whole host. The host sends one
+`fatal` message with the path of the service that caused it. It finds
+that service through `AsyncLocalStorage`, because the value can have no
+stack. The write has half a second and cannot delay the end further.
+Only the broker can report live connections and readiness.
 
 The host schedules each scan after the last one finishes. It sends
 `alive` once a second independently of the scans. A blocked write
@@ -1506,13 +1561,14 @@ The broker allows ten seconds between heartbeats. It can detect a
 blocked JavaScript thread even during the first scan. A scan has no
 separate deadline. Each report replaces all load failures, including
 when there are none. The supervisor accepts only relative service paths
-and the fixed messages in `webview/app/dashboard-services/control.ts`.
-It does not send exception text to the page. Only the tools listener can report
-which services have authenticated and which accept calls.
+and checks the length and the characters of each text. Only the tools
+listener can report which services have authenticated and which accept
+calls.
 
 If the host fails, the supervisor revokes its grant, closes its
 connections and replaces its reports with one failure for
-`.koapp/services`: “Service host stopped.” The supervisor does not
+`.koapp/services`: “Service host stopped.” The failure of a
+`fatal` message stays next to it. The supervisor does not
 restart it. Other panes can still use the broker. The dashboard can
 still open apps while the service host stops. To stop the host, close the
 write side of the private socket. Keep the read side open during

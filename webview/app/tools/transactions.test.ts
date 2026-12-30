@@ -5,6 +5,11 @@ import type { Json, ToolName } from "./definitions.ts";
 import type { InvocationId } from "./invoke-wire.ts";
 import { isTxOperation, type TxHandle, type TxOutcome } from "./transaction-wire.ts";
 import { transactionClient, type Transaction, type TransactionPort } from "./transactions.ts";
+import { obj, tool } from "./definitions.ts";
+
+const empty = tool({ description: "", input: obj({}), output: obj({}), async run() { return {}; } });
+type Calendar = { schedule: typeof empty };
+type Tool = { call: typeof empty };
 
 const invocationId = "1".repeat(32) as InvocationId;
 const root = "2".repeat(32);
@@ -19,7 +24,7 @@ const newPort = (request: TransactionPort["request"], operations?: TransactionPo
   operations: operations ?? ((signal, current) => ({
     async execute() { signal.throwIfAborted(); current(); return { columns: [], rows: [], rowCount: 0 }; },
     async call() { signal.throwIfAborted(); current(); return null; },
-    client<T>(): T { signal.throwIfAborted(); throw new Error("Unexpected client."); },
+    client() { signal.throwIfAborted(); throw new Error("Unexpected client."); },
   })),
 });
 
@@ -65,7 +70,7 @@ test("Planner, todo and calendar use one transaction with distinct frames", asyn
               await incoming.execute(callee);
               if (callee === "todo") {
                 await incoming.transact(async nested => {
-                  await nested.client<{ schedule(): Promise<Json> } & ReturnType<Transaction["client"]>>("calendar").schedule();
+                  await nested.client<Calendar>("calendar").schedule();
                 });
               } else {
                 try {
@@ -92,9 +97,7 @@ test("Planner, todo and calendar use one transaction with distinct frames", asyn
           },
           call,
           define() { assert.fail("Unexpected define."); },
-          client<T>(name: string): T {
-            return { schedule: () => call(`${name}.schedule`) } as T;
-          },
+          client: ((name: string) => ({ schedule: () => call(`${name}.schedule`) })) as unknown as Transaction["client"],
         };
       }));
     }
@@ -131,13 +134,11 @@ test("A local tool transaction starts once, routes context operations, and commi
       async execute() { events.push(["execute", tx()]); return { columns: [], rows: [], rowCount: 0 }; },
       async call() { events.push(["call", tx()]); return null; },
       watch() { assert.fail("Unexpected watch."); },
-      client<T>(): T {
-        return { call: async () => assert.fail("The context has its own client.") } as T;
-      },
+      client: (() => ({ call: async () => assert.fail("The context has its own client.") })) as unknown as Transaction["client"],
     })));
     const { context: ctx, finish } = client.invocation(invocationId, undefined, controller.signal);
     assert.deepEqual(Object.keys(ctx).sort(), ["call", "client", "execute", "signal", "transact"]);
-    const proxy = ctx.client<{ call(): Promise<void> } & ReturnType<Transaction["client"]>>("tool");
+    const proxy = ctx.client<Tool>("tool");
     const result = finish(async () => {
       await ctx.execute("before");
       await proxy.call();

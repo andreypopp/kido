@@ -600,7 +600,7 @@ fn views_at_the_cap_leave_room_for_a_small_write() {
         ));
         assert_eq!(
             keys(&changes[A]).1[&id(A, 1)],
-            changed(Image::Unknown, row(1, 999))
+            changed(row(1, 1), row(1, 999))
         );
         assert!(matches!(fixture.pull(0, A), Outcome::Patch { .. }));
         assert_eq!(fixture.registry.stats().reseeds, before.reseeds);

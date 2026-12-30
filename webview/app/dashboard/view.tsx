@@ -8,17 +8,19 @@ import './view.css';
 
 import type { DashboardApp as App, DashboardService as Entry, DashboardSnapshot } from '../dashboard-types.ts';
 
-type Connection = Exclude<Entry, { kind: 'failed' }>;
+type FileRow = Extract<Entry, { path: string }>;
+type Connection = Exclude<Entry, FileRow>;
+const isFile = (row: Entry): row is FileRow => row.kind === 'failed' || row.kind === 'starting';
 
 type Actions = { launch(id: string): Promise<void> };
 const appIdLabel = (app: App) => app.id + (app.kind === 'directory' ? '/' : '');
 const appPath = (app: App) => `.koapp/apps/${app.id}${app.kind === 'directory' ? '/page.ts' : ''}`;
 const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
-const rowLabel = (row: Entry) => row.kind === 'failed' ? fileName(row.path) : row.title || row.name;
+const rowLabel = (row: Entry) => isFile(row) ? fileName(row.path) : row.title || row.name;
 function keyedRows(rows: readonly Entry[]) {
   const occurrences = new Map<string, number>();
   return rows.map(row => {
-    if (row.kind !== 'failed') return { row, id: `connection:${row.key}` };
+    if (!isFile(row)) return { row, id: `connection:${row.key}` };
     const occurrence = occurrences.get(row.path) ?? 0;
     occurrences.set(row.path, occurrence + 1);
     return { row, id: `file:${occurrence}:${row.path}` };
@@ -53,6 +55,10 @@ function recoverId(id: string | undefined, oldIds: readonly string[], visible: r
 function Details({ row }: { row: Entry }) {
   if (row.kind === 'failed') return <div className="detail">
     <strong>{row.path}</strong><div className="reason">{row.error}</div>
+    {row.stack && <pre className="stack">{row.stack}</pre>}
+  </div>;
+  if (row.kind === 'starting') return <div className="detail">
+    <strong>{row.path}</strong><div className="secondary">{row.step}</div>
   </div>;
   return <div className="detail">
     <strong>{rowLabel(row)}</strong>
@@ -87,15 +93,15 @@ function Inspector({ row, id }: { row: Entry; id: string }) {
 
 function ServiceRow({ row, id, selected, duplicate, sameName, select }: { row: Entry; id: string; selected: boolean; duplicate: boolean; sameName: boolean; select(): void }) {
   const label = rowLabel(row);
-  const title = row.kind === 'failed' ? label : `${label} · ${row.name} · ${connectedTime.format(row.connectedAt)}`;
-  const [word, tone] = row.kind === 'failed' ? ['Failed', 'ko-dot-error'] : row.kind === 'ready' ? ['Ready', 'ko-dot-running'] : ['Connected', ''];
+  const title = row.kind === 'starting' ? `${label} · ${row.step}` : row.kind === 'failed' ? label : `${label} · ${row.name} · ${connectedTime.format(row.connectedAt)}`;
+  const [word, tone] = row.kind === 'failed' ? ['Failed', 'ko-dot-error'] : row.kind === 'starting' ? ['Starting', ''] : row.kind === 'ready' ? ['Ready', 'ko-dot-running'] : ['Connected', ''];
   return <button type="button" className="ko-row service" data-entry={id} aria-pressed={selected} title={title} onClick={select}>
     <span className="service-label">
-      <span className="ko-row-info service-name">{duplicate && row.kind !== 'failed' ? row.name : label}</span>
-      {sameName && row.kind !== 'failed' && <span className="short-time">{shortTime.format(row.connectedAt)}</span>}
+      <span className={`ko-row-info service-name ${row.kind === 'starting' ? 'secondary' : ''}`}>{duplicate && !isFile(row) ? row.name : label}</span>
+      {sameName && !isFile(row) && <span className="short-time">{shortTime.format(row.connectedAt)}</span>}
     </span>
     <span className="state"><i aria-hidden="true" className={`ko-dot ${tone}`} />{word}</span>
-    <span className="amount">{row.kind !== 'failed' && count(row.tools.length, 'tool')}</span>
+    <span className="amount">{!isFile(row) && count(row.tools.length, 'tool')}</span>
   </button>;
 }
 
@@ -179,8 +185,8 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
   const rows = live ? services.rows : [];
   const serviceSearch = servicesQuery.trim().toLowerCase();
   const keyed = keyedRows(rows);
-  const serviceMatches = !serviceSearch ? keyed : keyed.filter(({ row }) => row.kind === 'failed'
-    ? includes(rowLabel(row), serviceSearch) || includes(row.error, serviceSearch)
+  const serviceMatches = !serviceSearch ? keyed : keyed.filter(({ row }) => isFile(row)
+    ? includes(rowLabel(row), serviceSearch) || includes(row.kind === 'failed' ? row.error : row.step, serviceSearch)
     : includes(row.name, serviceSearch) || includes(row.title, serviceSearch) || includes(row.description, serviceSearch) || row.tools.some(tool => includes(tool, serviceSearch)));
   const visibleIds = serviceMatches.map(({ id }) => id);
   const selectedId = live ? recoverId(selection, priorIds.current, visibleIds) : selection;
@@ -244,14 +250,14 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
       setPending(new Set(launching.current));
     }
   }
-  const connections = home ? [] : rows.filter(row => row.kind !== 'failed');
+  const connections = home ? [] : rows.filter(row => !isFile(row));
   const toolNames = new Set<string>();
   let ready = 0;
   for (const row of connections) {
     if (row.kind === 'ready') ready++;
     for (const tool of row.tools) toolNames.add(tool);
   }
-  const failures = rows.length - connections.length;
+  const failures = rows.filter(row => row.kind === 'failed').length;
   const duplicateApps = duplicates(home ? apps.map(app => app.name.toLowerCase()) : []);
   const duplicateServices = duplicates(connections.map(rowLabel));
   const sameNamedServices = duplicates(connections.map(titleAndName));
@@ -298,7 +304,7 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
       </Band></div>}
     </> : services.kind === 'live' ? <>
       {rows.length === 0 && <div className="empty"><strong>No services are connected.</strong><div>koapp loads services from <code>.koapp/services</code>.</div></div>}
-      {serviceMatches.length > 0 && <div className="service-index">{serviceMatches.map(({ row, id }) => <ServiceRow key={id} id={id} row={row} selected={id === selectedId} duplicate={duplicateServices.has(rowLabel(row))} sameName={row.kind !== 'failed' && sameNamedServices.has(titleAndName(row))} select={() => setSelection(id)} />)}</div>}
+      {serviceMatches.length > 0 && <div className="service-index">{serviceMatches.map(({ row, id }) => <ServiceRow key={id} id={id} row={row} selected={id === selectedId} duplicate={duplicateServices.has(rowLabel(row))} sameName={!isFile(row) && sameNamedServices.has(titleAndName(row))} select={() => setSelection(id)} />)}</div>}
       {selected && <Inspector {...selected} />}
     </> : services.kind === 'unavailable' ? <div className="empty">{services.reason}</div> : services.kind !== 'connecting' && <Band tint="neutral" bar="warning" width="pane">
       <strong>{services.kind === 'failed' ? 'Cannot start the broker.' : 'Cannot reach the broker.'}</strong>
