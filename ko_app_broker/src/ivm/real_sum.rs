@@ -1,5 +1,3 @@
-use std::cmp::Ordering;
-
 use super::Error;
 
 /// An exact sum of `f64` values with signed weights.
@@ -129,37 +127,15 @@ fn rounded(partials: &[f64]) -> Result<f64, Error> {
 }
 
 impl PartialEq for RealSum {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
-    }
-}
-
-impl Eq for RealSum {}
-
-impl Ord for RealSum {
     /// Equal exact values can have different partials, so subtract.
-    fn cmp(&self, other: &Self) -> Ordering {
-        let (left, right) = (self.partials(), other.partials());
-        let bits = |values: &f64| values.to_bits();
-        if left.iter().map(bits).eq(right.iter().map(bits)) {
-            return Ordering::Equal;
-        }
-        let mut difference = Buffer::<ROOM>::new(left);
-        if right.iter().all(|&y| difference.grow(-y).is_ok()) {
-            // The largest part has the sign of the whole.
-            let top = difference.partials().last();
-            top.map_or(Ordering::Equal, |top| top.total_cmp(&0.0))
-        } else {
-            // Only values of opposite sign can overflow the difference.
-            let top = |values: &[f64]| values.last().copied().unwrap_or(0.0);
-            top(left).total_cmp(&top(right))
-        }
-    }
-}
-
-impl PartialOrd for RealSum {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+    fn eq(&self, other: &Self) -> bool {
+        let mut difference = Buffer::<ROOM>::new(self.partials());
+        // Only unequal values of opposite sign can overflow.
+        other
+            .partials()
+            .iter()
+            .all(|&y| difference.grow(-y).is_ok())
+            && difference.len == 0
     }
 }
 
@@ -191,17 +167,6 @@ impl RealSum {
         } else {
             self.add_in::<ROOM>(value, magnitude)
         }
-    }
-
-    /// Adds `weight` times the exact value of `other`. An error leaves `self`
-    /// unchanged.
-    pub fn add_sum(&mut self, other: &Self, weight: i64) -> Result<(), Error> {
-        let mut next = self.clone();
-        for &part in other.partials() {
-            next.add(part, weight)?;
-        }
-        *self = next;
-        Ok(())
     }
 
     fn add_in<const N: usize>(&mut self, value: f64, magnitude: u64) -> Result<(), Error> {
@@ -467,126 +432,6 @@ mod tests {
             exact_ties > 20 && near_ties > 20,
             "{exact_ties} {near_ties}"
         );
-    }
-
-    fn exact(rows: &[(f64, i64)]) -> Ordering {
-        let sum = Fixed::sum(rows);
-        if sum.bit(LIMBS * 64 - 1) == 1 {
-            Ordering::Less
-        } else if sum.0 == [0; LIMBS] {
-            Ordering::Equal
-        } else {
-            Ordering::Greater
-        }
-    }
-
-    #[test]
-    fn merged_sums_match_one_sum_of_all_values() {
-        for history in 0..6 {
-            let mut rng = Rng(history);
-            let mut merged = RealSum::default();
-            let mut single = RealSum::default();
-            let mut rows = Vec::new();
-            for _ in 0..300 {
-                let mut parts = [RealSum::default(), RealSum::default()];
-                let mut values = Vec::new();
-                for _ in 0..rng.below(6) {
-                    let value = value(&mut rng);
-                    let part = parts.get_mut(rng.below(2) as usize).unwrap();
-                    part.add(value, 1).unwrap();
-                    values.push(value);
-                }
-                let [mut part, other] = parts;
-                part.add_sum(&other, 1).unwrap();
-                let weight = *[1, -1, 3, -3].get(rng.below(4) as usize).unwrap();
-                // Large values of one sign can leave the range.
-                if merged.add_sum(&part, weight).is_err() {
-                    continue;
-                }
-                for value in values {
-                    single.add(value, weight).unwrap();
-                    rows.push((value, weight));
-                }
-                assert_eq!(merged, single);
-                assert_eq!(
-                    merged.total().map(f64::to_bits),
-                    single.total().map(f64::to_bits)
-                );
-                assert_eq!(merged.total(), Ok(Fixed::sum(&rows).round().0));
-            }
-            let all = merged.clone();
-            merged.add_sum(&all, -1).unwrap();
-            assert!(merged.is_zero());
-        }
-    }
-
-    #[test]
-    fn a_merge_that_fails_leaves_the_sum() {
-        let mut sum = seed([1e308, 0.1]);
-        let before = sum.clone();
-        // The small part fits, then the large part does not.
-        assert_eq!(
-            sum.add_sum(&seed([1.0, 1e308]), 1),
-            Err(Error::Overflow)
-        );
-        assert_eq!(sum, before);
-        assert_eq!(sum.parts(), before.parts());
-    }
-
-    #[test]
-    fn the_order_is_that_of_the_exact_values() {
-        let mut rng = Rng(5);
-        let mut equal_with_other_parts = 0;
-        for _ in 0..4000 {
-            let mut draw = || -> Vec<f64> { (0..rng.below(4)).map(|_| value(&mut rng)).collect() };
-            let (left, mut right) = (draw(), draw());
-            if rng.below(2) == 0 {
-                right.clone_from(&left);
-                right.reverse();
-                if rng.below(2) == 0 {
-                    right.push(value(&mut rng));
-                }
-            }
-            let (Some(a), Some(b)) = (sum_of(&left), sum_of(&right)) else {
-                continue;
-            };
-            let rows: Vec<_> = left
-                .iter()
-                .map(|&v| (v, 1))
-                .chain(right.iter().map(|&v| (v, -1)))
-                .collect();
-            assert_eq!(a.cmp(&b), exact(&rows), "{left:?} {right:?}");
-            assert_eq!(b.cmp(&a), exact(&rows).reverse());
-            assert_eq!(a == b, exact(&rows).is_eq());
-            let bits = |sum: &RealSum| sum.partials().iter().map(|p| p.to_bits()).collect::<Vec<_>>();
-            equal_with_other_parts += usize::from(a == b && bits(&a) != bits(&b));
-        }
-        // Closer than one ulp of the total, and the two ends of the range.
-        let one = seed([1.0]);
-        for tiny in [power(-60), f64::from_bits(1)] {
-            let above = seed([1.0, tiny]);
-            assert_eq!(above.total(), one.total());
-            assert_eq!(above.cmp(&one), Ordering::Greater);
-            assert_eq!(seed([-1.0, -tiny]).cmp(&seed([-1.0])), Ordering::Less);
-        }
-        let (high, low) = (seed([f64::MAX, -0.1]), seed([-f64::MAX, 0.1]));
-        assert_eq!(high.cmp(&low), Ordering::Greater);
-        assert_eq!(low.cmp(&high), Ordering::Less);
-        // Parts that another sequence of changes can leave.
-        let split = RealSum(Parts::Inline {
-            len: 2,
-            values: [1.0, 2.0, 0.0],
-        });
-        let mut map = std::collections::BTreeMap::from([(seed([3.0]), 'a')]);
-        assert_eq!(map.insert(split, 'b'), Some('a'));
-        assert_eq!(map.len(), 1);
-        assert!(equal_with_other_parts > 0);
-    }
-
-    fn sum_of(values: &[f64]) -> Option<RealSum> {
-        let mut sum = RealSum::default();
-        values.iter().try_for_each(|&v| sum.add(v, 1)).ok()?;
-        Some(sum)
     }
 
     #[test]

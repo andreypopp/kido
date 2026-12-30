@@ -573,16 +573,58 @@ impl Callback {
     }
 
     pub(in crate::storage) fn arm(&self, manifest: Arc<Manifest>) -> rusqlite::Result<Armed<'_>> {
+        self.resume(Recording {
+            images: Images::new(&manifest),
+            manifest,
+            events: Events::Keys(Vec::new()),
+        })
+    }
+
+    pub(in crate::storage) fn resume(&self, recording: Recording) -> rusqlite::Result<Armed<'_>> {
         let mut sink = self.lock()?;
         if !matches!(&*sink, Sink::Idle) {
             return Err(invalid());
         }
-        *sink = Sink::Active {
-            images: Images::new(&manifest),
+        let Recording {
             manifest,
-            events: Events::Keys(Vec::new()),
+            events,
+            images,
+        } = recording;
+        *sink = Sink::Active {
+            manifest,
+            events,
+            images,
         };
         Ok(Armed(self))
+    }
+}
+
+#[derive(Debug)]
+pub(in crate::storage) struct Recording {
+    manifest: Arc<Manifest>,
+    events: Events,
+    images: Option<Images>,
+}
+
+impl Recording {
+    pub(in crate::storage) fn finish(self) -> rusqlite::Result<(Changes, ProjectedRows)> {
+        let Events::Keys(events) = self.events else {
+            return Ok((Changes::Reset, ProjectedRows::new()));
+        };
+        let mut changes = BTreeMap::<String, BTreeSet<String>>::new();
+        for Event { slot, old, new } in events {
+            let source = self.manifest.sources.get(slot).ok_or_else(invalid)?;
+            if let Some(keys) = changes.get_mut(source) {
+                keys.extend(old.into_iter().chain(new));
+            } else {
+                changes.insert(source.clone(), old.into_iter().chain(new).collect());
+            }
+        }
+        let projected = self
+            .images
+            .map(|images| images.finish(&self.manifest))
+            .transpose()?;
+        Ok((Changes::Keys(changes), projected.unwrap_or_default()))
     }
 }
 
@@ -590,48 +632,27 @@ impl Callback {
 pub(in crate::storage) struct Armed<'a>(&'a Callback);
 
 impl Armed<'_> {
-    pub(in crate::storage) fn finish(self) -> rusqlite::Result<(Changes, ProjectedRows)> {
+    pub(in crate::storage) fn suspend(self) -> rusqlite::Result<Recording> {
         let mut sink = self.0.lock()?;
-        let Sink::Active {
-            manifest,
-            events,
-            images,
-        } = &mut *sink
-        else {
-            return Err(invalid());
-        };
-        let events = std::mem::replace(events, Events::Overflow);
-        let mut changes = BTreeMap::<String, BTreeSet<String>>::new();
-        if let Events::Keys(events) = events {
-            for Event { slot, old, new } in events {
-                let Some(source) = manifest.sources.get(slot) else {
-                    *sink = Sink::Poisoned;
-                    return Err(invalid());
-                };
-                if let Some(keys) = changes.get_mut(source) {
-                    keys.extend(old.into_iter().chain(new));
-                } else {
-                    changes.insert(source.clone(), old.into_iter().chain(new).collect());
-                }
+        match std::mem::replace(&mut *sink, Sink::Idle) {
+            Sink::Active {
+                manifest,
+                events,
+                images,
+            } => Ok(Recording {
+                manifest,
+                events,
+                images,
+            }),
+            other => {
+                *sink = other;
+                Err(invalid())
             }
-            let projected = images
-                .take()
-                .map(|images| images.finish(manifest))
-                .transpose();
-            match projected {
-                Ok(projected) => {
-                    *sink = Sink::Idle;
-                    Ok((Changes::Keys(changes), projected.unwrap_or_default()))
-                }
-                Err(error) => {
-                    *sink = Sink::Poisoned;
-                    Err(error)
-                }
-            }
-        } else {
-            *sink = Sink::Idle;
-            Ok((Changes::Reset, ProjectedRows::new()))
         }
+    }
+
+    pub(in crate::storage) fn finish(self) -> rusqlite::Result<(Changes, ProjectedRows)> {
+        self.suspend()?.finish()
     }
 }
 

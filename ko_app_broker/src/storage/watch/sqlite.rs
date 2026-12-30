@@ -8,21 +8,11 @@ use super::super::{
     sql::{self, Definition, QueryResult, Scalar},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Sample {
-    pub(super) data: i64,
-    pub(super) schema: i64,
-}
-
-impl Sample {
-    pub(super) fn read(tx: &Transaction<'_>, database: Uuid) -> rusqlite::Result<Self> {
-        if sql::check_transaction(tx)? != database {
-            return Err(function_error("watch database identity changed"));
-        }
-        let data = tx.pragma_query_value(Some("main"), "data_version", |r| r.get(0))?;
-        let schema = tx.pragma_query_value(Some("main"), "schema_version", |r| r.get(0))?;
-        Ok(Self { data, schema })
+pub(super) fn schema_version(tx: &Transaction<'_>, database: Uuid) -> rusqlite::Result<i64> {
+    if sql::check_transaction(tx)? != database {
+        return Err(function_error("watch database identity changed"));
     }
+    tx.pragma_query_value(Some("main"), "schema_version", |r| r.get(0))
 }
 
 pub(super) fn source_specs<'a>(

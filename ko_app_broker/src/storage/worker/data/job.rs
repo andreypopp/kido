@@ -6,7 +6,7 @@ use ko_wire::protocol::tools::{
     Service,
     data::{Operation, Outcome, Version, Watch},
 };
-use rusqlite::{Error, ErrorCode, Transaction, TransactionBehavior};
+use rusqlite::{Error, ErrorCode, Transaction, TransactionBehavior, TransactionState};
 
 use crate::storage::{
     Database, TxnFailure, sql, sql_error,
@@ -24,6 +24,14 @@ pub(in crate::storage) enum Rejection {
 }
 
 pub(in crate::storage) type Work<T> = Result<T, Rejection>;
+
+/// Capture does not see this transaction, so it must not commit a write.
+fn read_only(tx: &Transaction<'_>) -> Work<()> {
+    if tx.transaction_state(Some("main")).map_err(storage)? == TransactionState::Write {
+        return Err(Rejection::Fatal(invalid()));
+    }
+    Ok(())
+}
 
 pub(in crate::storage) fn verify(
     tx: &Transaction<'_>,
@@ -274,6 +282,7 @@ pub(super) fn execute(
                         return Err(Rejection::Fatal(invalid()));
                     };
                     registration = Some(watch);
+                    read_only(tx)?;
                     outcome
                 }
                 _ => return Err(Rejection::Fatal(invalid())),
@@ -311,7 +320,7 @@ pub(super) fn tool(
     } else {
         TransactionBehavior::Deferred
     };
-    let result = database.store.checked_transaction(behavior, BUDGET, |tx| {
+    let result = database.store.catalog_scoped(behavior, BUDGET, |tx| {
         verify(tx, id, Some(actor))?;
         let deadline = crate::ipc::until(BUDGET).map_err(Rejection::Fatal)?;
         let outcome = crate::storage::catalog::tool_operation(tx, actor, op, deadline)
@@ -437,7 +446,9 @@ pub(super) fn next(
                 .needs_refresh(peer, watch, after)
                 .map_err(watch_error)?;
             refresh_started = true;
-            match registry.next(tx, peer, watch, after).map_err(watch_error)? {
+            let next = registry.next(tx, peer, watch, after).map_err(watch_error)?;
+            read_only(tx)?;
+            match next {
                 watch::Next::Current(version) => Ok(Next::Current(version)),
                 watch::Next::Ready(outcome) => encode(sequence, outcome).map(Next::Ready),
             }
@@ -446,20 +457,6 @@ pub(super) fn next(
         registry.invalidate();
     }
     Ok(finish(registry, result)?.unwrap_or_else(Next::Error))
-}
-
-pub(super) fn sample(database: &mut Database, registry: &mut Registry) -> io::Result<()> {
-    let id = database.id();
-    let result = database
-        .store
-        .checked_transaction(TransactionBehavior::Deferred, BUDGET, |tx| {
-            verify(tx, id, None)?;
-            registry.sample(tx).map_err(verified)
-        });
-    if result.is_err() {
-        registry.invalidate();
-    }
-    finish(registry, result).map(|_| ())
 }
 
 #[cfg(test)]
@@ -476,7 +473,7 @@ mod tests {
 
     use super::*;
     use crate::storage::{
-        tests::Project,
+        tests::{Project, workloads::consumer::Consumer},
         transactions::{Key, Pool},
         watch::WatchPlan,
     };
@@ -618,6 +615,7 @@ mod tests {
         slots
             .execute(
                 &mut db,
+                &registry,
                 key,
                 &actor,
                 statement(r#"DELETE FROM "sales.item""#),
@@ -647,7 +645,234 @@ mod tests {
                 value: "70".to_owned().try_into().unwrap()
             }])]
         );
-        assert_eq!(slots.end(&mut db, key, false).unwrap(), Ok(false));
+        assert_eq!(
+            slots.end(&mut db, &mut registry, key, false).unwrap(),
+            Ok(false)
+        );
+        drop(slots);
+        pool.close().unwrap();
+        db.close().unwrap();
+    }
+
+    #[test]
+    fn catalog_transactions_cannot_write_service_tables_and_leave_watches_current() {
+        let project = Project::new();
+        let mut db = project.open();
+        let name: ko_wire::protocol::tools::ServiceName = "sales".to_owned().try_into().unwrap();
+        let secret: ko_wire::protocol::tools::EnrollmentSecret = "1".repeat(64).try_into().unwrap();
+        let actor = db
+            .enroll(&name, &secret, None, None)
+            .unwrap()
+            .unwrap()
+            .service;
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        db.store
+            .transaction(BUDGET, |tx| sql::define(tx, &actor, &definition))
+            .unwrap();
+        for write in [
+            r#"INSERT INTO "sales.item" VALUES ('00000000-0000-4000-8000-000000000001')"#,
+            r#"DELETE FROM "sales.item""#,
+            "DELETE FROM main.koapp_definitions",
+        ] {
+            let result = db
+                .store
+                .catalog_scoped(TransactionBehavior::Immediate, BUDGET, |tx| {
+                    tx.execute(write, [])
+                });
+            assert!(
+                matches!(result, Err(TxnFailure::Rejected(ref error))
+                    if error.sqlite_error_code() == Some(ErrorCode::AuthorizationForStatementDenied)),
+                "{write}"
+            );
+        }
+
+        let mut registry = Registry::new(db.id());
+        let peer = Peer::new(NonZeroU64::MIN);
+        let statement = sql::Statement {
+            sql: r#"SELECT id FROM "sales.item" ORDER BY id"#.to_owned(),
+            params: Vec::new(),
+        };
+        let reset = db
+            .store
+            .transaction(BUDGET, |tx| {
+                Ok(registry.watch(tx, peer, &actor, statement).unwrap())
+            })
+            .unwrap();
+        let Outcome::Reset { watch, version, .. } = reset else {
+            panic!("expected a watch")
+        };
+        let before = registry.stats();
+        let other: ko_wire::protocol::tools::ServiceName = "other".to_owned().try_into().unwrap();
+        db.enroll(&other, &secret, None, None).unwrap().unwrap();
+        let credential = ko_wire::protocol::tools::Credential {
+            service: actor.clone(),
+            secret,
+        };
+        let title = "New title".to_owned().try_into().unwrap();
+        db.authenticate(&credential, Some(&title), None)
+            .unwrap()
+            .unwrap();
+        let tools = protocol::decode(
+            br#"{"type":"register","tools":[{"name":"Run","description":"d","input":"true","output":"true"}]}"#,
+        )
+        .unwrap();
+        tool(&mut db, &mut registry, NonZeroU64::MIN, &actor, tools).unwrap();
+        assert!(!registry.needs_refresh(peer, watch, Some(version)).unwrap());
+        let Next::Current(current) = next(
+            &mut db,
+            &mut registry,
+            peer,
+            &actor,
+            NonZeroU64::MIN,
+            (watch, Some(version)),
+        )
+        .unwrap() else {
+            panic!("expected a current watch")
+        };
+        assert_eq!(current, version);
+        let after = registry.stats();
+        assert_eq!(
+            (after.refreshes, after.reseeds, after.resets),
+            (before.refreshes, before.reseeds, before.resets)
+        );
+        db.close().unwrap();
+    }
+
+    #[test]
+    fn every_commit_path_leaves_a_watch_equal_to_sqlite() {
+        let project = Project::new();
+        let mut db = project.open();
+        let name: ko_wire::protocol::tools::ServiceName = "sales".to_owned().try_into().unwrap();
+        let secret: ko_wire::protocol::tools::EnrollmentSecret = "1".repeat(64).try_into().unwrap();
+        let actor = db
+            .enroll(&name, &secret, None, None)
+            .unwrap()
+            .unwrap()
+            .service;
+        let definition = |name: &str| -> sql::Definition {
+            protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap()
+        };
+        db.store
+            .transaction(BUDGET, |tx| {
+                sql::define(tx, &actor, &definition("Item"))?;
+                sql::define(tx, &actor, &definition("Other"))
+            })
+            .unwrap();
+        let mut registry = Registry::new(db.id());
+        let sequence = NonZeroU64::MIN;
+        let peer = Peer::new(sequence);
+        let query = sql::Statement {
+            sql: r#"SELECT id FROM "sales.item" ORDER BY id"#.to_owned(),
+            params: Vec::new(),
+        };
+        let reset = db
+            .store
+            .transaction(BUDGET, |tx| {
+                Ok(registry.watch(tx, peer, &actor, query.clone()).unwrap())
+            })
+            .unwrap();
+        let mut client = Consumer::new(reset);
+        let mut check = |db: &mut Database, registry: &mut Registry, rows: usize, path: &str| {
+            let (outcome, expected) = db
+                .store
+                .transaction(BUDGET, |tx| {
+                    let next = registry
+                        .next(tx, peer, client.watch, Some(client.version))
+                        .unwrap();
+                    let outcome = match next {
+                        watch::Next::Ready(outcome) => Some(outcome),
+                        watch::Next::Current(_) => None,
+                    };
+                    let result = sql::execute(tx, &query, sql::Mode::Watch)?;
+                    let result = ko_wire::protocol::tools::data::Query::try_from(result).unwrap();
+                    Ok((outcome, result.rows))
+                })
+                .unwrap();
+            if let Some(outcome) = outcome {
+                client.deliver(outcome).unwrap();
+            }
+            assert_eq!(client.rows(), expected, "{path}");
+            assert_eq!(expected.len(), rows, "{path}");
+            (client.version, client.keys())
+        };
+        let insert = |table: &str, n: u32| Statement {
+            sql: format!(
+                r#"INSERT INTO "sales.{table}" VALUES ('00000000-0000-4000-8000-{n:012}')"#
+            ),
+            params: Vec::new(),
+        };
+        let run = |db: &mut Database, registry: &mut Registry, op: Operation| {
+            execute(db, registry, sequence, peer, &actor, op).unwrap();
+        };
+
+        let statement = insert("item", 1);
+        run(&mut db, &mut registry, Operation::Execute { statement });
+        check(&mut db, &mut registry, 1, "execute");
+        let statements = vec![insert("item", 2), insert("item", 3)];
+        run(
+            &mut db,
+            &mut registry,
+            Operation::ExecuteBatch { statements },
+        );
+        check(&mut db, &mut registry, 3, "batch");
+
+        let mut pool = Pool::open(&mut db).unwrap();
+        let mut slots = pool.slots();
+        let key = Key::new(sequence);
+        for (n, commit, rows, path) in [(4, true, 4, "commit"), (5, false, 4, "rollback")] {
+            slots
+                .begin(&mut db, key, crate::ipc::until(BUDGET).unwrap())
+                .unwrap()
+                .unwrap();
+            slots
+                .execute(&mut db, &registry, key, &actor, insert("item", n))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                slots.end(&mut db, &mut registry, key, commit).unwrap(),
+                Ok(commit)
+            );
+            check(&mut db, &mut registry, rows, path);
+        }
+
+        // Commits which touch no watched table.
+        let unchanged = check(&mut db, &mut registry, 4, "before");
+        let view = |registry: &Registry| {
+            let stats = registry.stats();
+            (
+                stats.refreshes,
+                stats.reseeds,
+                stats.resets,
+                stats.retained_bytes,
+            )
+        };
+        let before = view(&registry);
+        let statement = insert("other", 1);
+        run(&mut db, &mut registry, Operation::Execute { statement });
+        assert_eq!(check(&mut db, &mut registry, 4, "other table"), unchanged);
+        let other: ko_wire::protocol::tools::ServiceName = "other".to_owned().try_into().unwrap();
+        db.enroll(&other, &secret, None, None).unwrap().unwrap();
+        assert_eq!(check(&mut db, &mut registry, 4, "enroll"), unchanged);
+        let credential = ko_wire::protocol::tools::Credential {
+            service: actor.clone(),
+            secret: secret.clone(),
+        };
+        let title = "New title".to_owned().try_into().unwrap();
+        db.authenticate(&credential, Some(&title), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(check(&mut db, &mut registry, 4, "authenticate"), unchanged);
+        let tools = protocol::decode(
+            br#"{"type":"register","tools":[{"name":"Run","description":"d","input":"true","output":"true"}]}"#,
+        )
+        .unwrap();
+        tool(&mut db, &mut registry, sequence, &actor, tools).unwrap();
+        assert_eq!(check(&mut db, &mut registry, 4, "register"), unchanged);
+        assert_eq!(view(&registry), before);
+
+        let definition = definition("Third");
+        run(&mut db, &mut registry, Operation::Define { definition });
+        check(&mut db, &mut registry, 4, "define");
         drop(slots);
         pool.close().unwrap();
         db.close().unwrap();

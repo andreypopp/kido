@@ -5,9 +5,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ko_wire::protocol::tools::{Service, data};
-use rusqlite::{Connection, Transaction, TransactionBehavior, TransactionState};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
+use super::watch::{ProjectedRows, Registry};
 pub(super) use super::worker::data::Failure;
 use super::worker::data::job::{self, Rejection, Work};
 use super::{
@@ -31,7 +32,7 @@ impl Key {
 #[derive(Debug)]
 pub(super) struct Pool {
     database_id: Uuid,
-    connections: Vec<Connection>,
+    connections: Vec<(Connection, sql::CaptureState)>,
     poisoned: bool,
     lock: Arc<DirectoryLock>,
 }
@@ -55,7 +56,7 @@ impl Pool {
             });
             files.verify()?;
             check?;
-            connections.push(conn);
+            connections.push((conn, sql::CaptureState::default()));
         }
         Ok(Self {
             database_id,
@@ -71,9 +72,10 @@ impl Pool {
             lock: &self.lock,
             slots: self
                 .connections
-                .iter()
-                .map(|connection| Slot {
+                .iter_mut()
+                .map(|(connection, capture)| Slot {
                     connection,
+                    capture,
                     active: None,
                 })
                 .collect(),
@@ -83,7 +85,7 @@ impl Pool {
 
     pub(super) fn close(self) -> io::Result<()> {
         let mut result = Ok(());
-        for conn in self.connections {
+        for (conn, _) in self.connections {
             result = result.and(conn.close().map_err(|(_, error)| sql_error(error)));
         }
         result
@@ -101,6 +103,7 @@ pub(super) struct Slots<'pool> {
 #[derive(Debug)]
 struct Slot<'pool> {
     connection: &'pool Connection,
+    capture: &'pool mut sql::CaptureState,
     active: Option<Active<'pool>>,
 }
 
@@ -109,11 +112,22 @@ struct Active<'pool> {
     key: Key,
     deadline: Instant,
     tx: Transaction<'pool>,
+    capture: Option<sql::PinnedCapture>,
+    committed: bool,
 }
 
 impl Slot<'_> {
     fn clear(&mut self) -> io::Result<()> {
-        finish_transaction(self.connection, self.active.take().map(|active| active.tx))
+        let Some(active) = self.active.take() else {
+            return finish_transaction(self.connection, None);
+        };
+        finish_transaction(self.connection, Some(active.tx))?;
+        if let Some(capture) = active.capture {
+            capture
+                .complete(self.capture, active.committed)
+                .map_err(sql_error)?;
+        }
+        Ok(())
     }
 }
 
@@ -155,7 +169,13 @@ impl Slots<'_> {
                 Ok(tx) => tx,
                 Err(error) => return convert(Err(job::verified(error))),
             };
-            slot.active = Some(Active { key, deadline, tx });
+            slot.active = Some(Active {
+                key,
+                deadline,
+                tx,
+                capture: None,
+                committed: false,
+            });
             Ok(budget.check(()))
         });
         complete(database, slot, self.poisoned, result, false)
@@ -164,6 +184,7 @@ impl Slots<'_> {
     pub(super) fn execute(
         &mut self,
         database: &mut Database,
+        registry: &Registry,
         key: Key,
         actor: &Service,
         statement: data::Statement,
@@ -173,13 +194,15 @@ impl Slots<'_> {
         let Some(slot) = self.slots.iter_mut().find(|slot| slot.matches(key)) else {
             return Ok(Err(Failure::Refused));
         };
-        let Some(active) = &slot.active else {
+        let Some(active) = &mut slot.active else {
             return Err(invalid("missing transaction"));
         };
         let result = bounded(slot.connection, now, active.deadline, |budget| {
             convert(execute(
-                &active.tx,
+                active,
+                slot.capture,
                 self.database_id,
+                registry,
                 actor,
                 statement,
                 budget,
@@ -188,7 +211,33 @@ impl Slots<'_> {
         complete(database, slot, self.poisoned, result, false)
     }
 
-    pub(super) fn end(&mut self, database: &mut Database, key: Key, commit: bool) -> Job<bool> {
+    pub(super) fn end(
+        &mut self,
+        database: &mut Database,
+        registry: &mut Registry,
+        key: Key,
+        commit: bool,
+    ) -> Job<bool> {
+        let mut changes = None;
+        let result = self.finish(database, key, commit, &mut changes);
+        match &result {
+            Ok(Ok(true)) => match changes {
+                Some((changes, projected)) => registry.commit_projected(changes, projected),
+                None => registry.commit(sql::Changes::Reset),
+            },
+            Ok(Err(Failure::UnknownOutcome)) | Err(_) => registry.invalidate(),
+            Ok(_) => (),
+        }
+        result
+    }
+
+    fn finish(
+        &mut self,
+        database: &mut Database,
+        key: Key,
+        commit: bool,
+        changes: &mut Option<(sql::Changes, ProjectedRows)>,
+    ) -> Job<bool> {
         let now = Instant::now();
         self.prepare(database, now)?;
         let Some(slot) = self.slots.iter_mut().find(|slot| slot.matches(key)) else {
@@ -198,22 +247,29 @@ impl Slots<'_> {
                 Ok(false)
             });
         };
-        let Some(active) = &slot.active else {
+        let Some(active) = &mut slot.active else {
             return Err(invalid("missing transaction"));
         };
         let result = if commit {
             bounded(slot.connection, now, active.deadline, |budget| {
                 let wrote = active
-                    .tx
-                    .transaction_state(Some("main"))
-                    .map_err(sql_error)?
-                    == TransactionState::Write;
+                    .capture
+                    .as_ref()
+                    .is_some_and(sql::PinnedCapture::wrote);
+                if let Some(capture) = &mut active.capture {
+                    *changes = capture
+                        .finish(slot.capture, &active.tx)
+                        .map_err(sql_error)?;
+                }
                 database.store.files.verify()?;
                 if !budget.arm(slot.connection)? {
                     return Ok(Err(Failure::Refused));
                 }
                 match active.tx.execute_batch("COMMIT") {
-                    Ok(()) if slot.connection.is_autocommit() => Ok(Ok(wrote)),
+                    Ok(()) if slot.connection.is_autocommit() => {
+                        active.committed = true;
+                        Ok(Ok(wrote))
+                    }
                     Ok(()) => Err(invalid("transaction remains active after commit")),
                     Err(_) => Ok(Err(Failure::UnknownOutcome)),
                 }
@@ -352,19 +408,29 @@ fn bounded<T>(
 }
 
 fn execute(
-    tx: &Transaction<'_>,
+    active: &mut Active<'_>,
+    state: &mut sql::CaptureState,
     id: Uuid,
+    registry: &Registry,
     actor: &Service,
     statement: data::Statement,
     budget: &Budget,
 ) -> Work<data::Query> {
+    let tx = &active.tx;
     job::verify(tx, id, Some(actor))?;
     let statement =
         sql::Statement::try_from(statement).map_err(|_| Rejection::Job(Failure::Invalid))?;
     if !budget.arm(tx).map_err(Rejection::Fatal)? {
         return Err(Rejection::Job(Failure::Refused));
     }
-    let query = sql::execute_checked(tx, &statement, sql::Mode::Execute)
+    let capture = match &mut active.capture {
+        Some(capture) => capture,
+        None => active
+            .capture
+            .insert(sql::PinnedCapture::open(state, tx).map_err(job::verified)?),
+    };
+    let query = capture
+        .run(state, tx, registry, &statement)
         .map_err(job::query_error)?
         .try_into()
         .map_err(|_| Rejection::Job(Failure::Refused))?;

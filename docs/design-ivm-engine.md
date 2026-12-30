@@ -308,3 +308,34 @@ The budget charges each visited pair before it evaluates the condition,
 including pairs that do not match. For each key, it also charges each
 row whose copies with nulls change, even if the changes of two keys
 cancel. If the step fails, the state does not change.
+
+## Real numbers
+
+`RealSum` keeps an exact sum of real values as a short list of doubles
+that do not overlap. It rounds only when it gives the total. A removal
+thus subtracts the exact value and leaves no error. The total depends
+only on the current rows, not on the sequence of changes or on the row
+order, so a new seed gives the same result.
+
+SQLite keeps an approximate sum with an error term, and its result can
+depend on the row order. `SUM` and `AVG` can thus differ from the result
+here. Usually only the last digits differ. If large values cancel, the
+complete result can differ, so a tolerance relative to the result is not
+sufficient. For `n` rows with the sum `S` and the sum `T` of the absolute
+values, allow `4u|S| + 4(nu)²T`, where `u` is 2⁻⁵³. For `AVG`, divide this
+by `n` and add `u` times the average. Allow a difference only in a column
+that contains such an aggregate. Compare all other values exactly.
+
+If the sum or an intermediate value is not finite, the step fails and
+the plan uses SQLite. The order of the changes can decide whether this
+occurs, but it never changes a result that the step gives.
+
+`average_real` divides the rounded sum by the number of values that are
+not null. If no value remains, the sum must be exactly zero. Otherwise,
+the changes are not valid.
+
+`Number` is a key for integers and real numbers. It compares their
+mathematical values without rounding, as SQLite does: 1 equals 1.0, and
+negative zero equals zero. Use it for the keys of joins, groups,
+`DISTINCT`, set operations and the order. It does not keep the type or
+the sign of zero, so keep the visible value separately.

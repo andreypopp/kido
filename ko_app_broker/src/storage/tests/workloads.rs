@@ -11,12 +11,13 @@ use ko_wire::protocol::{
     decode, json,
     tools::{
         EnrollmentSecret, Service, ServiceName,
-        data::{Outcome, Version},
+        data::{self, Outcome, Version},
     },
 };
 use rusqlite::Transaction;
 use rusqlite::types::Value;
 
+use super::super::transactions::{Key, LIFETIME, Pool, Slots};
 use super::sales;
 use super::{
     Database, Duration, Project, function_error, sql,
@@ -27,7 +28,7 @@ use sales::{End, Rows, Statement, WORKLOADS, int, read, trace};
 
 mod bench;
 mod capture_bench;
-mod consumer;
+pub(in crate::storage) mod consumer;
 mod prepared;
 mod scale;
 
@@ -237,6 +238,52 @@ fn write_batch(
     times
 }
 
+/// One transaction across tool calls, with one call for each statement.
+fn transact(
+    db: &mut Database,
+    slots: &mut Slots<'_>,
+    registry: &mut Registry,
+    actor: &Service,
+    statements: &[sql::Statement],
+    end: End,
+) -> Vec<data::Query> {
+    let key = Key::new(NonZeroU64::MIN);
+    let deadline = crate::ipc::until(LIFETIME).unwrap();
+    slots.begin(db, key, deadline).unwrap().unwrap();
+    let results = statements
+        .iter()
+        .map(|statement| {
+            let params = statement
+                .params
+                .iter()
+                .map(|value| match value {
+                    sql::Scalar::Null => data::Cell::Null {},
+                    sql::Scalar::Boolean(value) => data::Cell::Bool { value: *value },
+                    sql::Scalar::Integer(value) => data::Cell::Integer {
+                        value: value.to_string().try_into().unwrap(),
+                    },
+                    sql::Scalar::Text(value) => data::Cell::Text {
+                        value: value.clone(),
+                    },
+                    sql::Scalar::Real(_) => panic!("sales workload does not use reals"),
+                })
+                .collect();
+            let statement = data::Statement {
+                sql: statement.sql.clone(),
+                params,
+            };
+            slots
+                .execute(db, registry, key, actor, statement)
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    let commit = end == End::Commit;
+    let wrote = slots.end(db, registry, key, commit).unwrap().unwrap();
+    assert_eq!(wrote, commit);
+    results
+}
+
 fn pull(tx: &Transaction<'_>, registry: &mut Registry, peer: Peer, consumer: &Consumer) -> Outcome {
     match registry
         .next(tx, peer, consumer.watch, Some(consumer.version))
@@ -315,18 +362,25 @@ fn emit_delivery(
 
 #[test]
 fn sales_trace_matches_hand_snapshots_and_pinned_sql() {
-    sales_trace(None);
+    sales_trace(None, false);
+}
+
+#[test]
+fn sales_trace_through_the_transaction_pool_matches_hand_snapshots() {
+    sales_trace(None, true);
 }
 
 #[test]
 #[ignore = "print deterministic production watch outcomes and hand snapshots as JSONL"]
 fn sales_watch_vectors() {
-    sales_trace(Some(&mut io::stdout().lock()));
+    sales_trace(Some(&mut io::stdout().lock()), false);
 }
 
-fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>) {
+fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>, pooled: bool) {
     let project = Project::new();
     let (mut db, service) = open(&project);
+    let mut pool = pooled.then(|| Pool::open(&mut db).unwrap());
+    let mut slots = pool.as_mut().map(Pool::slots);
     let mut registry = Registry::new(db.id);
     let mut consumers = BTreeMap::new();
     let mut lagging = None;
@@ -357,31 +411,42 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>) {
             )
             .unwrap();
         }
-        let write = db.sealed_write(
-            BUDGET,
-            &service,
-            &mut registry,
-            (
-                sql::CapturePlan::default(),
-                Some(sql::Write::Batch(&statements)),
-            ),
-            sql::Observer::OFF,
-            |_| match batch.end {
-                End::Commit => Ok(()),
-                End::Rollback => Err(()),
-            },
-        );
-        match (batch.end, write) {
-            (End::Commit, Ok(write)) => {
-                if let Some((changes, projected)) = write.capture {
-                    registry.commit_projected(changes, projected);
+        if let Some(slots) = &mut slots {
+            transact(
+                &mut db,
+                slots,
+                &mut registry,
+                &service,
+                &statements,
+                batch.end,
+            );
+        } else {
+            let write = db.sealed_write(
+                BUDGET,
+                &service,
+                &mut registry,
+                (
+                    sql::CapturePlan::default(),
+                    Some(sql::Write::Batch(&statements)),
+                ),
+                sql::Observer::OFF,
+                |_| match batch.end {
+                    End::Commit => Ok(()),
+                    End::Rollback => Err(()),
+                },
+            );
+            match (batch.end, write) {
+                (End::Commit, Ok(write)) => {
+                    if let Some((changes, projected)) = write.capture {
+                        registry.commit_projected(changes, projected);
+                    }
                 }
+                (
+                    End::Rollback,
+                    Err(super::super::TxnFailure::Rejected(sql::WriteError::Preflight(()))),
+                ) => (),
+                (end, _) => panic!("unexpected outcome for {end:?}: {}", batch.label),
             }
-            (
-                End::Rollback,
-                Err(super::super::TxnFailure::Rejected(sql::WriteError::Preflight(()))),
-            ) => (),
-            (end, _) => panic!("unexpected outcome for {end:?}: {}", batch.label),
         }
         checked(&mut db, |tx| {
             let before = registry.stats().sqlite_queries;
@@ -526,5 +591,9 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>) {
     );
     assert_eq!(stats.key_probes, 0);
     assert!(stats.direct_rows > 0);
+    drop(slots);
+    if let Some(pool) = pool {
+        pool.close().unwrap();
+    }
     db.close().unwrap();
 }
