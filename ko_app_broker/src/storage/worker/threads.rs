@@ -21,17 +21,15 @@ type Open = dyn Fn() -> io::Result<Connection> + Send + Sync;
 
 enum Work<R> {
     Pooled(Task<R>),
-    Owned(Connection, Task<R>),
+    /// `None` opens the connection of the job.
+    Owned(Option<Connection>, Task<R>),
 }
 
 #[derive(Debug)]
 pub(in crate::storage::worker) enum Outcome<R> {
     Done(R),
     /// The result of `run_with`, with the connection of the job.
-    Returned(
-        R,
-        #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1d"))] Connection,
-    ),
+    Returned(R, Connection),
     Open(io::Error),
     /// No thread could start, and none runs.
     NoThread,
@@ -156,7 +154,11 @@ impl<R: Send + 'static> Shared<R> {
                 };
                 Outcome::Done(work(db, cancel))
             }
-            Work::Owned(mut own, work) => {
+            Work::Owned(own, work) => {
+                let mut own = match own.map_or_else(|| self.connect(), Ok) {
+                    Ok(own) => own,
+                    Err(error) => return Outcome::Open(error),
+                };
                 let result = work(&mut own, cancel);
                 Outcome::Returned(result, own)
             }
@@ -219,11 +221,10 @@ impl<R: Send + 'static> Threads<R> {
     }
 
     /// Runs `work` on the connection of the job. A panic drops the connection.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1d"))]
     pub(super) fn run_with(
         &self,
         id: NonZeroU64,
-        connection: Connection,
+        connection: Option<Connection>,
         cancel: Cancel,
         work: Task<R>,
     ) {
@@ -448,7 +449,7 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         for expected in 1..=2 {
             pool.threads
-                .run_with(id(1), db, Cancel::new(), Box::new(|db, _| mark(db)));
+                .run_with(id(1), Some(db), Cancel::new(), Box::new(|db, _| mark(db)));
             db = match pool.result().1 {
                 Outcome::Returned(value, db) => {
                     assert_eq!(value, expected);
@@ -459,7 +460,7 @@ mod tests {
         }
         pool.threads.run_with(
             id(2),
-            db,
+            Some(db),
             Cancel::new(),
             Box::new(|_, _| panic!("expected")),
         );

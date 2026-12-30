@@ -347,6 +347,12 @@ checked!(
     Debug
 );
 
+fn only_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    bool::deserialize(d)?
+        .then_some(true)
+        .ok_or_else(|| serde::de::Error::custom("only true is permitted"))
+}
+
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
@@ -436,6 +442,8 @@ pub enum ErrorKind {
     Internal,
     Cancelled,
     UnknownOutcome,
+    /// The broker ended a silent transaction: nothing was saved, and it is closed.
+    Expired,
 }
 
 impl TryFrom<String> for ErrorKind {
@@ -452,6 +460,7 @@ impl TryFrom<String> for ErrorKind {
             "internal" => Ok(Self::Internal),
             "cancelled" => Ok(Self::Cancelled),
             "unknown_outcome" => Ok(Self::UnknownOutcome),
+            "expired" => Ok(Self::Expired),
             _ => Err("invalid service error kind"),
         }
     }
@@ -671,6 +680,13 @@ impl Reply {
             Self::Event {
                 event: invoke::Event::Interrupt { .. },
                 tx: Some(_),
+            }
+            | Self::Event {
+                event:
+                    invoke::Event::Invoke {
+                        read_only: true, ..
+                    },
+                tx: None,
             } => Err(FrameError::Invalid),
             _ => Ok(()),
         }
@@ -961,6 +977,7 @@ mod tests {
         for (tag, kind) in [
             ("cancelled", ErrorKind::Cancelled),
             ("unknown_outcome", ErrorKind::UnknownOutcome),
+            ("expired", ErrorKind::Expired),
         ] {
             let line = format!(
                 "{{\"type\":\"error\",\"id\":9,\"kind\":\"{tag}\",\"message\":\"Error\"}}\n"

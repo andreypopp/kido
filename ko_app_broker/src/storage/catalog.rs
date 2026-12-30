@@ -212,7 +212,7 @@ impl Store {
             work(tx).map_err(Ok)
         })
         .map_err(|failure| match failure {
-            TxnFailure::BeginBusy => TxnFailure::BeginBusy,
+            TxnFailure::Busy => TxnFailure::Busy,
             TxnFailure::Cancelled => TxnFailure::Cancelled,
             TxnFailure::Rejected(Ok(error)) => TxnFailure::Rejected(error),
             TxnFailure::Rejected(Err(error)) => TxnFailure::Storage(sql_error(error)),
@@ -229,8 +229,9 @@ impl Store {
     ) -> io::Result<Result<ServiceMetadata, CatalogRejection>> {
         match self.catalog_scoped(TransactionBehavior::Immediate, Duration::from_secs(8), work) {
             Ok(value) => Ok(value),
-            Err(TxnFailure::BeginBusy) => Ok(Err(CatalogRejection::Busy)),
-            Err(TxnFailure::Rejected(error) | TxnFailure::Commit(error)) => Err(sql_error(error)),
+            Err(TxnFailure::Busy) => Ok(Err(CatalogRejection::Busy)),
+            Err(TxnFailure::Rejected(error)) => Err(sql_error(error)),
+            Err(TxnFailure::Commit(error)) => Err(error),
             Err(TxnFailure::Cancelled) => Err(io::Error::other("catalog job was cancelled")),
             Err(TxnFailure::Storage(error)) => Err(error),
         }

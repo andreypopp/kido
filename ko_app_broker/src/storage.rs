@@ -30,7 +30,6 @@ pub use worker::run as storage_child;
 const WAL_FILES: [&str; 2] = ["db-wal", "db-shm"];
 const JOURNAL: &str = "db-journal";
 const FORMAT: i64 = 4;
-const BUSY: Duration = Duration::from_secs(1);
 const DATABASE_DDL: &str = "CREATE TABLE koapp_database (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     id TEXT NOT NULL
@@ -402,11 +401,13 @@ struct Store {
 }
 
 enum TxnFailure<E> {
-    BeginBusy,
+    /// Nothing was saved, and a retry can succeed.
+    Busy,
     /// The job was cancelled before `COMMIT`, so it had no effect.
     Cancelled,
     Rejected(E),
-    Commit(rusqlite::Error),
+    /// The outcome of `COMMIT` is not known.
+    Commit(io::Error),
     Storage(io::Error),
 }
 
@@ -425,10 +426,10 @@ impl Store {
     ) -> io::Result<T> {
         self.checked_transaction(TransactionBehavior::Immediate, budget, work)
             .map_err(|error| match error {
-                TxnFailure::BeginBusy => io::Error::other("database is locked"),
+                TxnFailure::Busy => io::Error::other("database is locked"),
                 TxnFailure::Cancelled => io::Error::other("database job was cancelled"),
-                TxnFailure::Rejected(error) | TxnFailure::Commit(error) => sql_error(error),
-                TxnFailure::Storage(error) => error,
+                TxnFailure::Rejected(error) => sql_error(error),
+                TxnFailure::Commit(error) | TxnFailure::Storage(error) => error,
             })
     }
 
@@ -462,12 +463,8 @@ impl Store {
             Err(error) => {
                 finish_transaction(db, None).map_err(TxnFailure::Storage)?;
                 self.files.verify().map_err(TxnFailure::Storage)?;
-                return Err(match error.sqlite_error_code() {
-                    Some(
-                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked,
-                    ) => TxnFailure::BeginBusy,
-                    _ => TxnFailure::Storage(sql_error(error)),
-                });
+                // The write lock has a queue, so also `SQLITE_BUSY` is a fault here.
+                return Err(TxnFailure::Storage(sql_error(error)));
             }
         };
         let mut capture = None;
@@ -495,8 +492,11 @@ impl Store {
                         }
                         db.progress_handler(10_000, Some(move || Instant::now() >= deadline))
                             .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
-                        tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
-                        Ok(value)
+                        match commit(db, &self.files.state) {
+                            Ok(()) => Ok(value),
+                            Err(None) => Err(TxnFailure::Busy),
+                            Err(Some(error)) => Err(TxnFailure::Commit(error)),
+                        }
                     },
                 )
                 .map_err(TxnFailure::Storage)?
@@ -551,6 +551,101 @@ fn with_deadline<T>(db: &Connection, deadline: Instant, work: impl FnOnce() -> T
     )
 }
 
+/// Only `cancel` and the end of the process stop the SQL of `work`.
+fn with_cancel<T>(
+    db: &Connection,
+    cancel: &cancel::Cancel,
+    work: impl FnOnce() -> T,
+) -> io::Result<T> {
+    let (stop, cancel) = (STOP.with_borrow(Clone::clone), cancel.clone());
+    with_interrupt(
+        db,
+        move || cancel.stops() || stop.as_ref().is_some_and(cancel::Cancel::stops),
+        work,
+    )
+}
+
+/// The `COMMIT` of every write. `Err(None)`: nothing was saved, and the connection is usable.
+/// `Err(Some)`: the outcome is unknown.
+#[cfg_attr(not(test), allow(unused_variables))]
+fn commit(db: &Connection, state: &Path) -> Result<(), Option<io::Error>> {
+    #[cfg(test)]
+    let result = injected::commit(state, db).unwrap_or_else(|| db.execute_batch("COMMIT"));
+    #[cfg(not(test))]
+    let result = db.execute_batch("COMMIT");
+    match result {
+        Ok(()) if db.is_autocommit() => Ok(()),
+        Ok(()) => Err(Some(io::Error::other(
+            "transaction remains active after commit",
+        ))),
+        Err(error) => Err(commit_failed(db, error).err()),
+    }
+}
+
+/// The result of one `COMMIT`, by the state directory of its project.
+#[cfg(test)]
+mod injected {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use rusqlite::{Connection, Error, ffi};
+
+    #[derive(Clone, Copy, Debug)]
+    pub(super) enum Commit {
+        /// `SQLITE_FULL`, and the transaction stays open.
+        FullOpen,
+        /// `SQLITE_FULL` after a rollback.
+        FullRolledBack,
+        Io,
+    }
+
+    static COMMITS: Mutex<BTreeMap<PathBuf, Commit>> = Mutex::new(BTreeMap::new());
+
+    #[allow(clippy::unwrap_used)]
+    pub(super) fn set(state: &Path, commit: Commit) {
+        COMMITS.lock().unwrap().insert(state.to_path_buf(), commit);
+    }
+
+    /// Whether the injected result still waits for a `COMMIT`.
+    #[allow(clippy::unwrap_used)]
+    pub(super) fn waits(state: &Path) -> bool {
+        COMMITS.lock().unwrap().contains_key(state)
+    }
+
+    #[allow(clippy::unwrap_used)]
+    pub(super) fn commit(state: &Path, db: &Connection) -> Option<rusqlite::Result<()>> {
+        let commit = COMMITS.lock().unwrap().remove(state)?;
+        if matches!(commit, Commit::FullRolledBack) {
+            db.execute_batch("ROLLBACK").unwrap();
+        }
+        let code = match commit {
+            Commit::Io => ffi::SQLITE_IOERR_WRITE,
+            Commit::FullOpen | Commit::FullRolledBack => ffi::SQLITE_FULL,
+        };
+        Some(Err(Error::SqliteFailure(ffi::Error::new(code), None)))
+    }
+}
+
+/// After a failed `COMMIT`: `Ok` if nothing was saved for sure and the connection has no
+/// transaction. An I/O error or corruption leaves the outcome unknown.
+fn commit_failed(db: &Connection, error: rusqlite::Error) -> io::Result<()> {
+    if matches!(
+        error.sqlite_error_code(),
+        Some(
+            rusqlite::ErrorCode::SystemIoFailure
+                | rusqlite::ErrorCode::DatabaseCorrupt
+                | rusqlite::ErrorCode::NotADatabase
+        )
+    ) {
+        return Err(sql_error(error));
+    }
+    if !db.is_autocommit() {
+        db.execute_batch("ROLLBACK").map_err(sql_error)?;
+    }
+    finish_transaction(db, None)
+}
+
 fn with_interrupt<T>(
     db: &Connection,
     stop: impl FnMut() -> bool + Send + 'static,
@@ -572,7 +667,8 @@ fn random_id(mut entropy: &File) -> io::Result<Uuid> {
 fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     configure_expressions(db)?;
-    db.busy_timeout(BUSY)?;
+    // The storage thread never waits inside SQLite: its own transaction can hold the lock.
+    db.busy_timeout(Duration::ZERO)?;
     db.execute_batch(
         "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=ON;
          PRAGMA synchronous=FULL;",

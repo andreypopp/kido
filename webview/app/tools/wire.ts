@@ -72,7 +72,7 @@ const title = text(0, 256);
 const description = text(0, 4096);
 const message = text(1, 1024);
 const kind = literal("invalid", "refused", "credential", "conflict", "busy", "unavailable", "internal",
-  "cancelled", "unknown_outcome");
+  "cancelled", "unknown_outcome", "expired");
 const service = record({ id: uuid, name });
 const credential = record({ service, secret: capability });
 export { instance as isInstance, session as isSession, uuid as isUuid, name as isServiceName, capability as isSecret, service as isService, credential as isCredential };
@@ -127,7 +127,7 @@ const checks = {
     record({ type: literal("data"), id, outcome: isDataResult }),
     record({ type: literal("invoke"), id, outcome: isInvokeOutcome }),
     record({ type: literal("event"), event: isInvokeEvent }, { tx: isTxHandle },
-      row => row.tx === undefined || row.event.type === "invoke"),
+      row => row.event.type === "invoke" ? !("read_only" in row.event) || row.tx !== undefined : row.tx === undefined),
     record({ type: literal("transaction"), id, outcome: isTxOutcome }),
     record({ type: literal("cancel_ack"), id }),
     record({ type: literal("error"), id, kind, message }),

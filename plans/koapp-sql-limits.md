@@ -251,6 +251,74 @@ The storage thread applies a portion in slices of a few ms between other
 jobs, with a minimum share. A SQLite watch publishes its snapshot and
 then does one requery for all changes since the start.
 
+#### Interface between the registry and the readers
+
+Agreed. ivm-sql-mgr builds the registry side and the code that reads the
+rows. tools-wire-mgr builds the threads, transactions, authorizer, cancel,
+channel and the lists of waiting replies. All calls are on `Registry`, on
+the storage thread, between jobs. Tell the other side before you deviate.
+
+All SQL of a watch runs in readers, also a plain requery. Only the steps
+of a live plan and `finish` run on the storage thread.
+
+- `Run` is the number of one read of one view. It is never used again.
+- `Read { run, statement, scans }` is `Send`. The scans are in the order
+  to read them: the side of a join that is looked up by its primary key
+  comes first. Without scans it is only the query.
+- `Scan::read(&self, connection, sink)` runs on a reader. It converts and
+  checks the rows and calls `sink(Portion)`. The sink can stop it.
+  `Portion` is opaque and `Send`, with `rows()`, `bytes()` and `split(n)`.
+  A second type carries the rows for `check`. The rows of a scan can come
+  in any order.
+- The reader sends the answer of the query first, then the scans, then the
+  rows of a second run of the query, all from one snapshot.
+
+| Call | Meaning |
+| --- | --- |
+| `open(compiled, peer, service, statement)` | Makes the watch. Capture is on from here. |
+| `refresh(peer, watch, compiled)` | For a dirty view on SQLite, or one that returns to a plan. |
+| `acknowledged(run)` | The reader has its snapshot, and there was no commit since. The only start of staging, for each kind of run. |
+| `answered(run, answer)` | Sets the version. The replies go out; scans continue. A commit after the snapshot leaves the view dirty. |
+| `portion(run, slot, portion)` | Any number of rows. The time is the rows plus their join pairs, so measure each call and adapt the next number. |
+| `check(run, rows)` | The rows of the second run of the query, in order, after all scans and before the first `finish`. |
+| `finish(run, tx, compiled)` | Applies a limited number of staged keys. `Continue` means call again; jobs and commits can run between. The plan takes over only in a call that ends with nothing staged. |
+| `stopped(run)` | The broker ended the read to free the WAL or a reader. The watch stays on SQLite, and the wait time starts. |
+| `cancel(run)` | An error of the reader. All waiters get it. A watch that had a version stays and is dirty. |
+| `unwatch`, `retire_peer` | As today. The run ends only with its last subscriber. |
+| `take_ended()` | The runs that the registry ended. Drain it after each job and stop their readers. |
+
+`open` and `refresh` return one of:
+
+- `Ready`: take the rows at once.
+- `Read(read)`: start it.
+- `Wait(run)`: join this run. Permitted only if it has no snapshot yet, or
+  if no commit changed the view since.
+- `Later(run)`: such a commit exists. Call `refresh` after that run has
+  answered. Otherwise a client that awaits a write and then opens a watch
+  could get rows from before its write.
+
+A view has at most one run that owes an answer, and beside it at most one
+seed run that has answered. A cancel by one client calls only `unwatch`.
+
+`acknowledged`, `portion`, `check` and `finish` return one of:
+
+- `Continue`: send the next piece.
+- `Live`: the plan has the view.
+- `Sqlite`: no plan. Stop the scans; the watch works on SQLite.
+- `Again`: call `refresh` for a new read. It gives no scans before the wait
+  time has passed. `finish` also gives this if the staged keys do not end
+  after a fixed number of rounds. `WatchStats` counts it.
+- `Gone`: the run does not exist. This is not an error.
+
+A run in `take_ended()` can have waiters. Call `refresh` for each one whose
+watch still exists. The registry ends a run because of its last subscriber,
+a definition, `invalidate`, a lack of watch memory, or because the plan
+took over while a query run still owed an answer.
+
+The client gets SQLite's rows first. When the plan takes over, the client
+usually gets one more reset. Seeds use only a part of the readers, so a
+read can wait for a long time before `acknowledged`; commits continue.
+
 If waiting changes do not fit the budget, drop the row images first, then
 the keys of the largest table.
 
@@ -373,29 +441,14 @@ aarch64-unknown-linux-musl'`.
    error text and `expired`, the wire to the apps does not change.
    - 1a, 1b: done. Cancel flag, scheduler, link thread, several jobs on
      the link, `go`, ping, cancel of a running job.
-   - 1c, readers and checkpoints; no time limits for statements outside of
-     transactions. It merges after the upgrade of SQLite. It comes before
-     1d: without readers, each plain read and each watch would wait for the
-     write lock of an open transaction.
-     A statement reports after its prepare, before its first step, if it
-     only reads. A batch only reads if each of its statements does.
-     `changes()`, `total_changes()` and `last_insert_rowid()` are values of
-     one connection. They work as in SQLite inside a batch and
-     `transact()`. A single `execute` outside of them and a watch refuse
-     them, because the value would be wrong without an error. The error
-     names `transact()` and `RETURNING`. `changes()` and
-     `last_insert_rowid()` are also refused before the first write
-     statement of the batch or transaction, because the value then comes
-     from another app. A write statement is one whose `readonly()` is
-     false, also if it changes no row. `total_changes()` has no such rule:
-     an app uses it as a difference. The authorizer finds the names, but
-     not in a trigger of the change capture. Test all three with an active
-     watch against a plain connection. If the capture or the broker changes
-     a value and it cannot be restored cheaply, refuse that function.
-   - 1d, the queue for write transactions, `expired`, `readOnly`, and the
-     SDK. No time limits for transactions and calls. A transaction that
-     waits for the lock must not end by a timer of Tools or of the SDK.
-   - 1e, the text of SQL errors on the wire. `define` already names each
+   - 1c: done. Readers, checkpoints, memory sizes, the counter functions.
+     No time limits for statements outside of transactions. See
+     `docs/design-node-app.md`.
+   - 1d: done. The queue for the write lock, `expired`, `readOnly`, no
+     time limits in the client, and the SDK. See `docs/design-node-app.md`
+     and `docs/design-ivm-data.md`.
+   - 1e, after step 2 (order of ko: only step 2 makes tables of 1,000,000
+     rows incremental): the text of SQL errors on the wire. `define` already names each
      `CHECK` `service.table.field`. The name gives the field, not the rule
      that failed. A table name contains a dot, so split from the right.
      For a refused row id, broker-storage-mgr supplies one call that
@@ -405,14 +458,22 @@ aarch64-unknown-linux-musl'`.
 3. Parts, windows and temporary files. Remove the row, cell and value
    limits. Set the SQLite limits. Digest for SQLite watches: hash column
    names, types, lengths and values. A second member needs a new query.
-   A full disk in a statement is `busy` since 1c. In a `COMMIT`, in the
-   service catalog or in the tool catalog it still ends the process: make
-   it an error of the job there too, if SQLite confirms the rollback.
 4. Requests, calls, tools and connections. SDK queue.
    Give each service a share of the request memory of the link (`HELD`):
    eight endless reads with batches of 8 MiB now stop the requests of all
-   apps.
+   apps. Since 1d the holder of the write lock is not stopped, only the
+   others.
+   Do not apply the limit of all connections (`SHARED_ACTIVE` in
+   `ko_app_broker/src/tools.rs`) to the end of a transaction: the client
+   cannot see it, and the broker closes the connection.
 5. Page stream and page queue.
+   Also `/@rpc/`: a server function sends no response head until it
+   returns, and Kido.app waits at most 40 s for it. So a function that
+   waits longer, for example for the write lock, fails in the app.
+   The page queue must keep one fetch free for the page's own write
+   transaction and one for cancels, which are lost after 5 s without one.
+   Now four waiting writes and two long reads can use all six
+   fetches; the transaction is then silent and can expire.
 
 Move the lasting parts of this plan to `docs/` when a step lands.
 

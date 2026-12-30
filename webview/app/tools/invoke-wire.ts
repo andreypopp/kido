@@ -240,6 +240,8 @@ export const isInvokeOutcome = choice(
 );
 export const isInvokeEvent = choice(
   record({ type: literal("invoke"), invocation: invokeId, caller, name: isLocalName, args }),
+  record({ type: literal("invoke"), invocation: invokeId, caller, name: isLocalName, args,
+    read_only: (value: unknown): value is true => value === true }),
   record({ type: literal("interrupt"), invocation: invokeId }),
 );
 export type InvokeOperation = Checked<typeof isInvokeOperation>;

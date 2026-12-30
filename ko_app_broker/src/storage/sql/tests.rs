@@ -1801,7 +1801,7 @@ fn compiled_names_cover_every_connection() {
     )
     .unwrap();
     let pool = crate::storage::transactions::Pool::open(&mut db).unwrap();
-    let pooled = pool.connections().next().unwrap();
+    let pooled = pool.connection();
     for connection in [&db.store.connection, pooled] {
         // SQLite registers some modules at their first use.
         for module in JSON_TABLES {

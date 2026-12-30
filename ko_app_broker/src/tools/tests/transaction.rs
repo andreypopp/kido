@@ -32,8 +32,17 @@ impl Harness {
         self.tools.take_transaction(lease).unwrap()
     }
 
-    fn root(&mut self, peer: &UnixStream, n: u32) -> Handle {
-        send(peer, control(n, Operation::Begin { invocation: None }));
+    pub(super) fn root(&mut self, peer: &UnixStream, n: u32) -> Handle {
+        send(
+            peer,
+            control(
+                n,
+                Operation::Begin {
+                    invocation: None,
+                    read_only: false,
+                },
+            ),
+        );
         let call = self.transaction(n);
         assert_eq!(call.execute, None);
         assert_eq!(call.job.operation(), JobOp::Begin);
@@ -268,21 +277,19 @@ fn refused_commit_vetoes_pending_execute_but_preserves_explicit_rollback() {
     h.tools.reject_unsent(execute).unwrap();
     h.until(|tools| tools.peers.iter().any(|peer| mux_drained(peer, 4)));
     let mut reader = BufReader::new(&peer);
-    for (n, kind) in [(3, ErrorKind::Cancelled), (4, ErrorKind::Refused)] {
-        assert_eq!(
-            mux_reply(&mut reader),
-            Reply::Error {
-                id: id(n),
-                kind,
-                message: message(kind).unwrap()
-            }
-        );
-    }
+    let error = |n, kind| Reply::Error {
+        id: id(n),
+        kind,
+        message: message(kind).unwrap(),
+    };
+    assert_eq!(mux_reply(&mut reader), error(3, ErrorKind::Cancelled));
     let cleanup = h.tools.take_rollback().unwrap();
     h.tools.transaction_dispatched(cleanup).unwrap();
     h.tools
         .complete_transaction(cleanup, TransactionResult::RolledBack)
         .unwrap();
+    // The commit replies after the close is confirmed.
+    assert_eq!(h.reply(&peer), error(4, ErrorKind::Refused));
 
     let tx = h.root(&peer, 5);
     send(&peer, control(6, Operation::Rollback { tx: tx.clone() }));
@@ -326,7 +333,16 @@ fn refused_commit_vetoes_pending_execute_but_preserves_explicit_rollback() {
 fn undeliverable_begin_retires_the_peer_and_stages_cleanup_without_a_lease() {
     let mut h = Harness::new();
     let (peer, _) = authenticated(&mut h);
-    send(&peer, control(2, Operation::Begin { invocation: None }));
+    send(
+        &peer,
+        control(
+            2,
+            Operation::Begin {
+                invocation: None,
+                read_only: false,
+            },
+        ),
+    );
     let begin = h.transaction(2).job;
     h.tools.transaction_dispatched(begin).unwrap();
     h.tools
@@ -351,7 +367,16 @@ fn undeliverable_begin_retires_the_peer_and_stages_cleanup_without_a_lease() {
 fn transaction_reports_storage_rejection_but_cannot_confirm_cleanup_failure() {
     let mut h = Harness::new();
     let (peer, _) = authenticated(&mut h);
-    send(&peer, control(2, Operation::Begin { invocation: None }));
+    send(
+        &peer,
+        control(
+            2,
+            Operation::Begin {
+                invocation: None,
+                read_only: false,
+            },
+        ),
+    );
     let begin = h.transaction(2);
     h.tools.transaction_dispatched(begin.job).unwrap();
     h.tools
