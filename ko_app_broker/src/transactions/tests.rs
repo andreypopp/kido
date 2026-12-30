@@ -149,11 +149,19 @@ fn an_invocation_has_one_transaction_at_a_time_and_its_return_ends_it() {
 #[test]
 fn one_connection_has_a_bounded_number_of_open_transactions() {
     let mut tx = Manager::new();
-    for ticket in 1..=16_384 {
-        tx.begin(1, ticket, None, false).unwrap();
+    tx.limit = 3;
+    let mut jobs = Vec::new();
+    for ticket in 1..=3 {
+        jobs.push(tx.begin(1, ticket, None, false).unwrap());
     }
     assert_eq!(tx.begin(1, 0, None, false), Err(Error::Busy));
     tx.begin(2, 0, None, false).unwrap();
+    let handle = begun(&mut tx, jobs[0], 1);
+    let commit = tx.commit(1, &handle, 4).unwrap().0.unwrap();
+    dispatch(&mut tx, commit);
+    tx.acknowledge(commit, Ack::Committed).unwrap();
+    tx.begin(1, 5, None, false).unwrap();
+    assert_eq!(tx.begin(1, 0, None, false), Err(Error::Busy));
 }
 
 #[test]

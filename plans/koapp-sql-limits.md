@@ -265,8 +265,10 @@ of a live plan and `finish` run on the storage thread.
 - `Read { run, statement, scans }` is `Send`. The scans are in the order
   to read them: the side of a join that is looked up by its primary key
   comes first. Without scans it is only the query.
-- `Scan::read(&self, connection, sink)` runs on a reader. It converts and
-  checks the rows and calls `sink(Portion)`. The sink can stop it.
+- `Scan::read(&self, context, sink)` runs on a reader, with the context of
+  `QueryContext::reading` for the transaction of the snapshot. It sets the
+  authorizer of a watch and removes it at its end, so the reader has none of
+  its own then. It converts and checks the rows and calls `sink(Portion)`. The sink can stop it.
   `Portion` is opaque and `Send`, with `rows()`, `bytes()` and `split(n)`.
   A second type carries the rows for `check`. The rows of a scan can come
   in any order.
@@ -279,6 +281,7 @@ of a live plan and `finish` run on the storage thread.
 | `refresh(peer, watch, compiled)` | For a dirty view on SQLite, or one that returns to a plan. |
 | `acknowledged(run)` | The reader has its snapshot, and there was no commit since. The only start of staging, for each kind of run. |
 | `answered(run, answer)` | Sets the version. The replies go out; scans continue. A commit after the snapshot leaves the view dirty. |
+| `outcome(peer, watch, after)` | The rows for `Ready`, and for each waiter of a run directly after `answered`, in the same job. The caller keeps the waiters. |
 | `portion(run, slot, portion)` | Any number of rows. The time is the rows plus their join pairs, so measure each call and adapt the next number. |
 | `check(run, rows)` | The rows of the second run of the query, in order, after all scans and before the first `finish`. |
 | `finish(run, tx, compiled)` | Applies a limited number of staged keys. `Continue` means call again; jobs and commits can run between. The plan takes over only in a call that ends with nothing staged. |
@@ -309,6 +312,17 @@ seed run that has answered. A cancel by one client calls only `unwatch`.
   time has passed. `finish` also gives this if the staged keys do not end
   after a fixed number of rounds. `WatchStats` counts it.
 - `Gone`: the run does not exist. This is not an error.
+
+A run without scans ends at `answered`. A run with scans lives on until
+`Live`, `Sqlite`, `Again` or `Gone`, so keep its reader in the table until
+then. `take_ended()` gives a run at most once, and never after `cancel` or
+`stopped`.
+
+If `answered` fails, give each waiter the error and call `unwatch` for it.
+After `cancel`, a view without rows is gone: its waiters, and the clients
+that got `Later` for it, get the error of the reader. The registry takes
+either the old `watch` and `next` or these calls, so both change over in one
+step, and only when the plans work with these calls.
 
 A run in `take_ended()` can have waiters. Call `refresh` for each one whose
 watch still exists. The registry ends a run because of its last subscriber,
@@ -461,6 +475,10 @@ aarch64-unknown-linux-musl'`.
 3. Parts, windows and temporary files. Remove the row, cell and value
    limits. Set the SQLite limits. Digest for SQLite watches: hash column
    names, types, lengths and values. A second member needs a new query.
+   Requests with a transaction handle are outside the 8 MiB window of the
+   client. Many open read-only transactions with large statements or results
+   can pass the output or input budget of the broker, which then closes the
+   connection. The credits of this step must count them too.
 4. Requests, calls, tools and connections. SDK queue.
    - 4a, before step 2 because it does not need the registry: no count of
      statements in a batch, the SDK queue, and no limit of open
