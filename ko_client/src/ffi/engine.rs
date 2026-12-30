@@ -1524,6 +1524,48 @@ impl Engine<'_> {
     }
 }
 
+// Whether the expiry pass of an engine ends a view that was silent for longer than the watchdog.
+#[cfg(all(test, not(target_os = "ios")))]
+pub(super) fn goes_silent(shared: &Arc<Shared>, view: &Arc<View>) -> bool {
+    let mut poll = Poll::new();
+    let mut links = Links::new(
+        At::new(0),
+        LinkLimits {
+            join: u64::MAX,
+            watchdog: 0,
+            probe: u64::MAX,
+        },
+    );
+    links.greeted(At::new(u64::MAX));
+    links.open(view.id);
+    links.dialing(view.id);
+    links.upgraded(view.id, At::new(0));
+    let mut engine = Engine {
+        shared,
+        seen: None,
+        events: Events::default(),
+        wake: poll.watch(shared.wake.fd(), Interest::Read),
+        deadline: poll.timer(),
+        armed_deadline: None,
+        webview_deadline: poll.timer(),
+        webview_due: None,
+        started: Instant::now(),
+        links,
+        connection: Connection::None,
+        transport: Transport::Direct,
+        dial: poll.timer(),
+        views: vec![Open {
+            view: Arc::clone(view),
+            link: ViewLink::None,
+            resync: false,
+        }],
+        webview: Vec::new(),
+        poll,
+    };
+    engine.expire_links();
+    engine.links.reads(view.id).is_none()
+}
+
 fn post_link(shared: &Arc<Shared>, view: &Arc<View>, code: Code, message: &str) {
     post(
         shared,

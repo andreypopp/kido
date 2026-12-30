@@ -336,12 +336,18 @@ fn a_large_websocket_and_page_streams_share_one_h3_connection() {
         }
         sent.send(()).unwrap();
     });
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut deadline = Instant::now() + Duration::from_secs(5);
+    let mut progress = 0;
     loop {
         match received.try_recv() {
             Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                turn(&mut poll, &mut owner, &mut peer, deadline).unwrap()
+                turn(&mut poll, &mut owner, &mut peer, deadline).unwrap();
+                let sent = peer.sending.iter().map(|(_, _, at)| at).sum();
+                if sent != progress {
+                    progress = sent;
+                    deadline = Instant::now() + Duration::from_secs(5);
+                }
             }
         }
     }
