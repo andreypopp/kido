@@ -1,9 +1,7 @@
+use crate::ivm_plan::{ColumnSpec, Kind, SourceSpec};
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
 
-use crate::ivm_plan::{ColumnSpec, Kind, SourceSpec, execute::Change};
-
-use super::{ProjectedRows, Scalar};
+use super::{ProjectedSource, Scalar};
 
 pub(super) fn union<'a>(sources: impl Iterator<Item = &'a SourceSpec>) -> Vec<SourceSpec> {
     #[derive(Debug, Default)]
@@ -63,151 +61,71 @@ fn unique_names<'a>(names: impl Iterator<Item = &'a str>) -> bool {
         .all(|name| seen.insert(name))
 }
 
-#[derive(Debug, Default)]
-pub(super) struct Images {
-    slots: BTreeMap<usize, BTreeMap<String, Image>>,
-    pub(super) bytes: usize,
-    pub(super) count: usize,
-}
-
 #[derive(Debug)]
-struct Image {
-    bytes: usize,
-    change: Change,
+pub(super) struct Layout<'a> {
+    source: &'a ProjectedSource,
+    indices: BTreeMap<&'a str, usize>,
 }
 
-impl Images {
-    pub(super) fn changes(&self) -> impl Iterator<Item = (&Change, usize)> {
-        self.slots
-            .values()
-            .flat_map(BTreeMap::values)
-            .map(|image| (&image.change, image.bytes))
+impl<'a> Layout<'a> {
+    pub(super) fn new(name: &str, source: &'a ProjectedSource, work: &mut usize) -> Option<Self> {
+        let spec = &source.spec;
+        let bytes = spec.columns.iter().fold(0_usize, |bytes, column| {
+            bytes.saturating_add(64).saturating_add(column.name.len())
+        });
+        *work = work.checked_sub(bytes)?;
+        if spec.name != name
+            || !unique_names(spec.columns.iter().map(|column| column.name.as_str()))
+        {
+            return None;
+        }
+        primary(spec)?;
+        let indices = spec
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| (column.name.as_str(), index))
+            .collect();
+        Some(Self { source, indices })
     }
 
-    pub(super) fn stage(
-        &mut self,
-        sources: &[SourceSpec],
-        changes: &BTreeMap<String, BTreeSet<String>>,
-        projected: &ProjectedRows,
-        mut available: usize,
-        work: &mut usize,
-    ) {
-        for (slot, spec) in sources.iter().enumerate() {
-            let Some(ids) = changes.get(&spec.name) else {
-                continue;
-            };
-            let layout = projected.get(&spec.name).and_then(|projected| {
-                let other = &projected.spec;
-                let layout_bytes = other.columns.iter().fold(0_usize, |bytes, column| {
-                    bytes.saturating_add(64).saturating_add(column.name.len())
-                });
-                *work = work.checked_sub(layout_bytes)?;
-                if other.name != spec.name
-                    || primary(other)? != primary(spec)?
-                    || !unique_names(other.columns.iter().map(|column| column.name.as_str()))
-                {
-                    return None;
-                }
-                let indices = other
-                    .columns
-                    .iter()
-                    .enumerate()
-                    .map(|(index, column)| (column.name.as_str(), (index, column)))
-                    .collect::<BTreeMap<_, _>>();
-                let positions = spec
-                    .columns
-                    .iter()
-                    .map(|column| {
-                        let &(index, candidate) = indices.get(column.name.as_str())?;
-                        (candidate == column).then_some(index)
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                Some((projected, positions))
-            });
-            for id in ids {
-                if let Some(old) = self.slots.get_mut(&slot).and_then(|rows| rows.remove(id)) {
-                    self.count = self.count.saturating_sub(1);
-                    self.bytes = self.bytes.saturating_sub(old.bytes);
-                    available = available.saturating_add(old.bytes);
-                }
-                let Some((projected, positions)) = &layout else {
-                    continue;
-                };
-                let Some(row) = projected.rows.get(id) else {
-                    continue;
-                };
-                let limit = available
-                    .min(*work)
-                    .min(super::dirty::MAX_BYTES.saturating_sub(self.bytes));
-                let mut bytes = 256_usize.saturating_add(id.len().saturating_mul(2));
-                if let Some(row) = row {
-                    if row.len() != projected.spec.columns.len()
-                        || !matches!(row.get(projected.spec.primary_key), Some(Scalar::Text(key)) if key == id)
-                    {
-                        continue;
-                    }
-                    let valid = row
-                        .iter()
-                        .zip(&projected.spec.columns)
-                        .all(|(value, column)| {
-                            let Some(left) = work.checked_sub(64) else {
-                                *work = 0;
-                                return false;
-                            };
-                            *work = left;
-                            bytes = bytes.saturating_add(64);
-                            let typed = match (value, column.kind) {
-                                (Scalar::Null, _) => column.nullable,
-                                (Scalar::Boolean(_), Kind::Bool) => true,
-                                (
-                                    Scalar::Integer(0..=9_007_199_254_740_991),
-                                    Kind::NonNegativeInteger,
-                                ) => true,
-                                (Scalar::Text(text), Kind::Text) => {
-                                    bytes = bytes.saturating_add(text.len());
-                                    true
-                                }
-                                _ => false,
-                            };
-                            typed && bytes <= limit
-                        });
-                    if !valid {
-                        continue;
-                    }
-                }
-                if bytes > limit || bytes > *work {
-                    continue;
-                }
-                let current = match row {
-                    None => None,
-                    Some(row) => {
-                        let Some(values) = positions
-                            .iter()
-                            .map(|&index| super::incremental::value(row.get(index)?))
-                            .collect::<Option<Vec<_>>>()
-                        else {
-                            continue;
-                        };
-                        Some(values.into())
-                    }
-                };
-                let change = Change {
-                    source: slot,
-                    id: Rc::from(id.as_str()),
-                    current,
-                };
-                self.slots
-                    .entry(slot)
-                    .or_default()
-                    .insert(id.clone(), Image { bytes, change });
-                self.bytes = self.bytes.saturating_add(bytes);
-                self.count = self.count.saturating_add(1);
-                available = available.saturating_sub(bytes);
-                *work = work.saturating_sub(bytes);
-            }
-            if self.slots.get(&slot).is_some_and(BTreeMap::is_empty) {
-                self.slots.remove(&slot);
-            }
+    pub(super) fn positions(&self, spec: &SourceSpec) -> Option<Vec<usize>> {
+        if primary(&self.source.spec)? != primary(spec)? {
+            return None;
         }
+        spec.columns
+            .iter()
+            .map(|column| {
+                let &index = self.indices.get(column.name.as_str())?;
+                (self.source.spec.columns.get(index)? == column).then_some(index)
+            })
+            .collect()
+    }
+
+    pub(super) fn row(&self, id: &str, work: &mut usize) -> Option<Option<&'a [Scalar]>> {
+        let Some(row) = self.source.rows.get(id)?.as_deref() else {
+            return Some(None);
+        };
+        let spec = &self.source.spec;
+        if row.len() != spec.columns.len() {
+            return None;
+        }
+        // Value types and text lengths can be checked without copying the text.
+        *work = work.checked_sub(row.len().saturating_mul(64).saturating_add(id.len()))?;
+        if !matches!(row.get(spec.primary_key), Some(Scalar::Text(key)) if key == id)
+            || !row
+                .iter()
+                .zip(&spec.columns)
+                .all(|(value, column)| match (value, column.kind) {
+                    (Scalar::Null, _) => column.nullable,
+                    (Scalar::Boolean(_), Kind::Bool) => true,
+                    (Scalar::Integer(0..=9_007_199_254_740_991), Kind::NonNegativeInteger) => true,
+                    (Scalar::Text(_), Kind::Text) => true,
+                    _ => false,
+                })
+        {
+            return None;
+        }
+        Some(Some(row))
     }
 }

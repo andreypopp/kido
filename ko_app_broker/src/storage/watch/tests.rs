@@ -86,13 +86,13 @@ fn publish_images(
     direct: bool,
     amend: impl FnOnce(&mut ProjectedRows),
 ) {
-    let specs = if direct {
-        registry.capture_projection()
-    } else {
-        Vec::new()
-    };
     let result = db.store.transaction(WAIT, |tx| {
         registry.sample(tx)?;
+        let specs = if direct {
+            registry.capture_projection()
+        } else {
+            Vec::new()
+        };
         sql::begin_capture(tx)?;
         sql::execute_batch(tx, statements)?;
         let changes = sql::finish_capture(tx)?;
@@ -112,7 +112,7 @@ fn publish_images(
                 let query = format!(
                     "SELECT {columns} FROM {} WHERE {} = ?",
                     quote(&spec.name),
-                    quote(&spec.columns[spec.primary_key].name)
+                    quote(&spec.columns.get(spec.primary_key).unwrap().name)
                 );
                 let mut rows = BTreeMap::new();
                 for id in ids {
@@ -287,6 +287,12 @@ fn oracle(tx: &Transaction<'_>, query: &Statement, client: &Client) -> rusqlite:
 
 #[test]
 fn sales_workloads_reconstruct_every_commit() {
+    for direct in [false, true] {
+        check_sales_workloads(direct);
+    }
+}
+
+fn check_sales_workloads(direct: bool) {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);
     let trace = sales::trace::small();
@@ -319,7 +325,7 @@ fn sales_workloads_reconstruct_every_commit() {
     }
     let mut patches = 0;
     for step in trace.changes {
-        publish_sales(&mut db, &mut registry, &step.batch, true);
+        publish_sales(&mut db, &mut registry, &step.batch, direct);
         db.store
             .transaction(WAIT, |tx| {
                 for (query, client) in &mut watchers {
@@ -338,8 +344,123 @@ fn sales_workloads_reconstruct_every_commit() {
     }
     assert!(patches > 0);
     assert_eq!(registry.stats().sqlite_queries, watchers.len() as u64);
-    assert_eq!(registry.stats().key_probes, 0);
-    assert!(registry.stats().direct_rows > 0);
+    assert_eq!(registry.stats().key_probes > 0, !direct);
+    assert_eq!(registry.stats().direct_rows > 0, direct);
+}
+
+#[test]
+fn mixed_images_probe_only_missing_keys() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
+    let query = statement(r#"SELECT name FROM "sales.customer" ORDER BY id"#, vec![]);
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    publish_images(
+        &mut db,
+        &mut registry,
+        &[
+            statement(
+                r#"DELETE FROM "sales.customer" WHERE id=?"#,
+                vec![scalar(&sales::trace::id(1))],
+            ),
+            statement(
+                r#"UPDATE "sales.customer" SET name='updated' WHERE id=?"#,
+                vec![scalar(&sales::trace::id(2))],
+            ),
+        ],
+        true,
+        true,
+        |images| {
+            let source = images.get_mut("sales.customer").unwrap();
+            source.rows.retain(|_, row| row.is_none());
+            assert_eq!(source.rows.len(), 1);
+        },
+    );
+    client.apply(pull(
+        &mut db,
+        &mut registry,
+        peer(1),
+        client.watch,
+        Some(client.version),
+    ));
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+    assert_eq!(
+        (registry.stats().direct_rows, registry.stats().key_probes),
+        (1, 1)
+    );
+}
+
+#[test]
+fn wide_union_does_not_consume_narrow_image_budget() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
+    let watches = [
+        r#"SELECT name FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id FROM "sales.customer" ORDER BY region, id"#,
+    ]
+    .map(|text| {
+        let query = statement(text, vec![]);
+        let client = Client::new(open_watch(
+            &mut db,
+            &mut registry,
+            peer(1),
+            &service,
+            query.clone(),
+        ));
+        assert_eq!(
+            registry.plan(peer(1), client.watch).unwrap(),
+            WatchPlan::Incremental
+        );
+        (query, client)
+    });
+    publish_images(
+        &mut db,
+        &mut registry,
+        &[
+            statement(
+                r#"UPDATE "sales.customer" SET region=?, name='wide' WHERE id=?"#,
+                vec![
+                    Scalar::Text("x".repeat(600_000)),
+                    scalar(&sales::trace::id(1)),
+                ],
+            ),
+            statement(
+                r#"UPDATE "sales.customer" SET region=region||? WHERE id=?"#,
+                vec![
+                    Scalar::Text("x".repeat(600_000)),
+                    scalar(&sales::trace::id(1)),
+                ],
+            ),
+        ],
+        true,
+        true,
+        |_| {},
+    );
+    for (query, mut client) in watches {
+        client.apply(pull(
+            &mut db,
+            &mut registry,
+            peer(1),
+            client.watch,
+            Some(client.version),
+        ));
+        db.store
+            .transaction(WAIT, |tx| oracle(tx, &query, &client))
+            .unwrap();
+    }
+    assert_eq!(
+        (registry.stats().direct_rows, registry.stats().key_probes),
+        (1, 1)
+    );
 }
 
 #[test]
@@ -376,7 +497,10 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
         )
     };
     assert_eq!(
-        registry.capture_projection()[0]
+        registry
+            .capture_projection()
+            .first()
+            .unwrap()
             .columns
             .iter()
             .map(|column| column.name.as_str())
@@ -395,7 +519,9 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
             .transaction(WAIT, |tx| oracle(tx, &query, client))
             .unwrap();
     };
-    for (first, last, expected_direct) in [(true, false, 0), (false, true, 1), (true, true, 1)] {
+    for (first, last, expected_direct, expected_probes) in
+        [(true, false, 0, 1), (false, true, 1, 0), (true, true, 1, 0)]
+    {
         let before = registry.stats();
         publish_images(
             &mut db,
@@ -442,8 +568,14 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
         );
         check(&mut db, &mut registry, &mut client);
         let after = registry.stats();
-        assert_eq!(after.direct_rows - before.direct_rows, expected_direct);
-        assert_eq!(after.key_probes - before.key_probes, 1 - expected_direct);
+        assert_eq!(
+            after.direct_rows.checked_sub(before.direct_rows),
+            Some(expected_direct)
+        );
+        assert_eq!(
+            after.key_probes.checked_sub(before.key_probes),
+            Some(expected_probes)
+        );
     }
     let version = client.version;
     publish_images(
@@ -486,13 +618,21 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
             true,
             |images| {
                 let source = images.get_mut("sales.customer").unwrap();
-                source.rows.values_mut().next().unwrap().as_mut().unwrap()[1] = bad;
+                *source
+                    .rows
+                    .values_mut()
+                    .next()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .get_mut(1)
+                    .unwrap() = bad;
             },
         );
         check(&mut db, &mut registry, &mut client);
     }
     assert_eq!(registry.stats().direct_rows, direct);
-    assert_eq!(registry.stats().key_probes, probes + 3);
+    assert_eq!(registry.stats().key_probes, probes.checked_add(3).unwrap());
     let sql_queries = registry.stats().sqlite_queries;
     sqlite.apply(pull(
         &mut db,
@@ -501,7 +641,10 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
         sqlite.watch,
         Some(sqlite.version),
     ));
-    assert_eq!(registry.stats().sqlite_queries, sql_queries + 1);
+    assert_eq!(
+        registry.stats().sqlite_queries,
+        sql_queries.checked_add(1).unwrap()
+    );
     db.store
         .transaction(WAIT, |tx| oracle(tx, &fallback, &sqlite))
         .unwrap();
@@ -534,10 +677,13 @@ fn projected_keys_coalesce_and_invalid_images_probe() {
             |_| {},
         );
         check(&mut db, &mut registry, &mut client);
-        assert_eq!(registry.stats().direct_rows, before + count);
+        assert_eq!(
+            registry.stats().direct_rows,
+            before.checked_add(count).unwrap()
+        );
     }
-    assert_eq!(registry.stats().direct_rows, direct + 4);
-    assert_eq!(registry.stats().key_probes, probes + 3);
+    assert_eq!(registry.stats().direct_rows, direct.checked_add(4).unwrap());
+    assert_eq!(registry.stats().key_probes, probes.checked_add(3).unwrap());
     registry.retire_peer(peer(2));
     assert_eq!(registry.capture_projection().len(), 1);
     publish_images(
@@ -825,7 +971,13 @@ fn interrupted_projection_preserves_subscription() {
 }
 
 #[test]
-fn self_join_projects_both_logical_slots() {
+fn self_join_updates_both_logical_slots() {
+    for direct in [false, true] {
+        check_self_join(direct);
+    }
+}
+
+fn check_self_join(direct: bool) {
     let project = Project::new();
     let (mut db, service, mut registry) = setup(&project);
     batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
@@ -852,7 +1004,7 @@ fn self_join_projects_both_logical_slots() {
             vec![scalar(&sales::trace::id(1))],
         )],
         true,
-        true,
+        direct,
         |_| {},
     );
     let next = pull(
@@ -864,8 +1016,10 @@ fn self_join_projects_both_logical_slots() {
     );
     assert!(matches!(next, Next::Ready(Outcome::Patch { .. })));
     client.apply(next);
-    assert_eq!(registry.stats().key_probes, 0);
-    assert_eq!(registry.stats().direct_rows, 2);
+    assert_eq!(
+        (registry.stats().direct_rows, registry.stats().key_probes),
+        if direct { (2, 0) } else { (0, 2) }
+    );
     db.store
         .transaction(WAIT, |tx| oracle(tx, &query, &client))
         .unwrap();
