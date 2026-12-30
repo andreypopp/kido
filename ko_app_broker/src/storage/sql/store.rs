@@ -8,7 +8,7 @@ use rusqlite::{ErrorCode, Transaction, TransactionState};
 use uuid::Uuid;
 
 use super::super::function_error;
-use super::{check_transaction, query, schema};
+use super::{check_transaction, query, schema, verdicts::Verdicts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::storage) struct SchemaVersion(i64);
@@ -27,6 +27,8 @@ pub(super) struct Schema {
     /// The table of each b-tree of `main`, by root page. The program check trusts it,
     /// so a wrong entry is a security fault.
     pub(super) roots: BTreeMap<i64, Arc<str>>,
+    /// What the program check found, which dies with this schema.
+    pub(super) verdicts: Verdicts,
 }
 
 #[derive(Debug)]
@@ -136,6 +138,7 @@ pub(in crate::storage) struct SchemaTx {
 }
 
 impl SchemaTx {
+    /// Work that continues in a later transaction, such as a seed, must load again there.
     pub(in crate::storage) fn load(&self, tx: &Transaction<'_>) -> rusqlite::Result<Arc<Compiled>> {
         let result = self.compiled(tx);
         // An interrupt is from a cancel or a time limit, not from the schema.
@@ -165,6 +168,12 @@ impl SchemaTx {
             .prepare_cached("PRAGMA main.schema_version")?
             .query_one([], |row| row.get(0))
             .map(SchemaVersion)?;
+        // SQLite compares the schema cookie only when a statement runs (`OP_Transaction`), not in
+        // `PRAGMA schema_version` and not at prepare. Without this, the check of a program could
+        // read one from before a change of the indexes, and `run_statement`, which reads the
+        // column names before the first step, would give a wrong result after a change of columns.
+        tx.prepare_cached("SELECT 1 FROM main.sqlite_schema WHERE 0")?
+            .exists([])?;
         if self.ddl.get() {
             return Compiled::read(tx, version);
         }

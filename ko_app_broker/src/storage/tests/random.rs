@@ -98,6 +98,8 @@ enum End {
     Compared,
     /// SQLite has a value that a client cannot hold, and the watch ends.
     Unrepresentable,
+    /// SQLite gives an INTEGER from a REAL column, which `compare.rs` describes.
+    SqliteKind,
 }
 
 /// A fifth of the seeds have many ids and weak or no filters.
@@ -148,7 +150,7 @@ fn open_other(
     registry: &mut Registry,
     service: &Service,
     query: &Query,
-) -> Result<Option<Client>, Failure> {
+) -> Result<Result<Client, End>, Failure> {
     let schema = db.store.schema.clone();
     let (outcome, full) = db
         .store
@@ -159,13 +161,14 @@ fn open_other(
             Ok((outcome, oracle(tx, query)))
         })
         .map_err(invalid)?;
-    let Some(full) = full? else {
-        return Ok(None);
+    let full = match full? {
+        Ok(full) => full,
+        Err(end) => return Ok(Err(end)),
     };
     let outcome = outcome.map_err(|e| failure(Kind::Watch, format!("open second: {e:?}")))?;
     let client = Client::new(outcome);
     rows_match(&client, &full, query)?;
-    Ok(Some(client))
+    Ok(Ok(client))
 }
 
 /// Pulls the second watch and compares it.
@@ -174,7 +177,7 @@ fn pull_other(
     registry: &mut Registry,
     client: &mut Client,
     query: &Query,
-) -> Result<bool, Failure> {
+) -> Result<Option<End>, Failure> {
     let schema = db.store.schema.clone();
     let (next, full) = db
         .store
@@ -185,8 +188,9 @@ fn pull_other(
             Ok((next, oracle(tx, query)))
         })
         .map_err(invalid)?;
-    let Some(full) = full? else {
-        return Ok(false);
+    let full = match full? {
+        Ok(full) => full,
+        Err(end) => return Ok(Some(end)),
     };
     let next = next.map_err(|e| failure(Kind::Watch, format!("next of second: {e:?}")))?;
     client.apply(next)?;
@@ -194,7 +198,7 @@ fn pull_other(
         f.detail = format!("second watch: {}", f.detail);
         f
     })?;
-    Ok(true)
+    Ok(None)
 }
 
 /// The table `t` of each service.
@@ -318,8 +322,9 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
                 Ok((watch, full, tables))
             })
             .map_err(invalid)?;
-        let Some(full) = full? else {
-            return Ok(End::Unrepresentable);
+        let full = match full? {
+            Ok(full) => full,
+            Err(end) => return Ok(end),
         };
         let watch = match opened_watch {
             Ok(watch) => watch,
@@ -357,8 +362,9 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
     let [mut leader, mut lagger] = <[Client; 2]>::try_from(clients).unwrap();
     let mut other = None;
     if let Some(second) = &case.second {
-        let Some(client) = open_other(&mut db, &mut registry, &service, second)? else {
-            return Ok(End::Unrepresentable);
+        let client = match open_other(&mut db, &mut registry, &service, second)? {
+            Ok(client) => client,
+            Err(end) => return Ok(end),
         };
         other = Some((client, second));
     }
@@ -389,12 +395,13 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
             }
         }
         if let Some((client, second)) = &mut other
-            && !pull_other(&mut db, &mut registry, client, second).map_err(|mut f| {
-                f.detail = format!("after commit {at}: {}", f.detail);
-                f
-            })?
+            && let Some(end) =
+                pull_other(&mut db, &mut registry, client, second).map_err(|mut f| {
+                    f.detail = format!("after commit {at}: {}", f.detail);
+                    f
+                })?
         {
-            return Ok(End::Unrepresentable);
+            return Ok(end);
         }
         let lags = at % 3 == 2 || at + 1 == case.commits.len();
         let (leader_next, lagger_next, full) = db
@@ -410,8 +417,9 @@ fn run(case: &Case, mut tally: Option<&mut Tally>) -> Result<End, Failure> {
                 Ok((first, second, oracle(tx, query)))
             })
             .map_err(invalid)?;
-        let Some(full) = full? else {
-            return Ok(End::Unrepresentable);
+        let full = match full? {
+            Ok(full) => full,
+            Err(end) => return Ok(end),
         };
         let here = |mut f: Failure| {
             f.detail = format!("after commit {at}: {}", f.detail);
@@ -500,6 +508,7 @@ fn attempt(case: &Case, tally: Option<&mut Tally>) -> Result<End, Failure> {
 struct Counts {
     cases: u64,
     unrepresentable: u64,
+    sqlite_kind: u64,
     incremental: u64,
     reasons: BTreeMap<Reason, u64>,
     failures: u64,
@@ -531,6 +540,7 @@ fn check(
             match attempt(&case, counted) {
                 Ok(End::Compared) => {}
                 Ok(End::Unrepresentable) => counts.unrepresentable += 1,
+                Ok(End::SqliteKind) => counts.sqlite_kind += 1,
                 Err(failure) => {
                     counts.failures += 1;
                     // One reduced case for each kind of failure of each plan.
@@ -583,4 +593,9 @@ fn random_watches_of_seeds() {
         counts.incremental as f64 * 100.0 / counts.cases as f64
     );
     assert!(reports.is_empty(), "{} failures", counts.failures);
+    // Below 1 case in 1,000, and each case runs on both paths.
+    assert!(
+        counts.sqlite_kind <= 2 * counts.cases.div_ceil(1000),
+        "{counts:?}"
+    );
 }

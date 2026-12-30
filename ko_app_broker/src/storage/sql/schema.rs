@@ -1,11 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, OnceLock},
+};
 
 use ko_wire::protocol::{
     decode, json,
     tools::{Service, ServiceId, ServiceName},
 };
 use rusqlite::{
-    ErrorCode, Transaction, ffi,
+    Transaction, ffi,
     hooks::{AuthAction, AuthContext, Authorization},
     params,
 };
@@ -20,7 +23,7 @@ use super::store::{Compiled, SchemaTx};
 use super::{
     Rejection, capture, check,
     query::{Class, class},
-    row_id,
+    refused, row_id,
 };
 
 pub(in crate::storage) const DEFINITIONS_DDL: &str = "CREATE TABLE koapp_definitions (
@@ -34,6 +37,7 @@ const MAX_FIELDS: usize = 128;
 const MAX_DEFINITION_BYTES: usize = 32 * 1024;
 const MAX_DDL_BYTES: usize = 64 * 1024;
 
+use ko_wire::protocol::tools::data::Index;
 pub use ko_wire::protocol::tools::data::{
     Definition, Field, FieldType, Format, NullType, ObjectSchema, ObjectType,
 };
@@ -106,10 +110,14 @@ impl Table {
         Some(column_spec(name, field, required))
     }
 
-    fn compile(owner: Service, mut definition: Definition) -> rusqlite::Result<(String, Self)> {
-        let invalid = || function_error("invalid table definition");
-        if !identifier(&definition.name) || owner.name.as_ref().contains(':') {
-            return Err(invalid());
+    /// The error says which part of the definition is refused.
+    fn compile(owner: Service, mut definition: Definition) -> Result<(String, Self), String> {
+        const NAME: &str = "must be a letter or _, then letters, digits and _, at most 63";
+        if !identifier(&definition.name) {
+            return Err(format!("table name \"{}\" {NAME}", definition.name));
+        }
+        if owner.name.as_ref().contains(':') {
+            return Err("a service with \":\" in its name cannot define a table".into());
         }
         let source = format!(
             "{}.{}",
@@ -118,38 +126,57 @@ impl Table {
         );
         let schema = &mut definition.schema;
         schema.required.sort_unstable();
-        if schema.additional_properties
-            || schema.properties.len() > MAX_FIELDS
-            || !schema.properties.contains_key("id")
-            || schema
-                .required
-                .windows(2)
-                .any(|pair| matches!(pair, [a, b] if a == b))
-            || !schema
-                .required
-                .iter()
-                .all(|name| schema.properties.contains_key(name))
-        {
-            return Err(invalid());
+        let table = definition.name.to_ascii_lowercase();
+        let id = format!(
+            "field \"id\": must be the required row id of the table: id: id(\"{}\")",
+            definition.name
+        );
+        if schema.additional_properties {
+            return Err("a table takes no additional properties".into());
+        }
+        if schema.properties.len() > MAX_FIELDS {
+            return Err(format!("too many fields, a table has at most {MAX_FIELDS}"));
+        }
+        if !schema.properties.contains_key("id") {
+            return Err(id);
+        }
+        if let Some(name) = schema.required.iter().enumerate().find_map(|(at, name)| {
+            let twice = schema.required.get(at.saturating_add(1)) == Some(name);
+            (twice || !schema.properties.contains_key(name)).then_some(name)
+        }) {
+            return Err(format!(
+                "\"required\" names \"{name}\", which is no field or is twice there"
+            ));
         }
         let mut columns = Vec::new();
         let mut names = BTreeSet::new();
-        let table = definition.name.to_ascii_lowercase();
         for (name, field) in &mut schema.properties {
-            if !identifier(name) || !names.insert(name.to_ascii_lowercase()) {
-                return Err(invalid());
+            if !identifier(name) {
+                return Err(format!("field name \"{name}\" {NAME}"));
+            }
+            if !names.insert(name.to_ascii_lowercase()) {
+                return Err(format!(
+                    "field \"{name}\": another field differs from it only in case"
+                ));
             }
             let nullable = matches!(field, Field::Nullable { .. });
             let ty = field.kind();
             if !ty.valid() {
-                return Err(invalid());
+                return Err(format!(
+                    "field \"{name}\": keyword \"enum\", \"minLength\" or \"maxLength\" is not valid"
+                ));
             }
             let required = schema.required.binary_search(name).is_ok() && !nullable;
             let row = match ty {
                 FieldType::String {
                     pattern: Some(pattern),
                     ..
-                } if pattern != r"\S" => Some(row_id::table(pattern).ok_or_else(invalid)?),
+                } if pattern != r"\S" => Some(row_id::table(pattern).ok_or_else(|| {
+                    format!(
+                        "field \"{name}\": keyword \"pattern\" is not supported, only \"\\S\" and \
+                         the row id pattern of a table"
+                    )
+                })?),
                 _ => None,
             };
             // Another constraint could refuse every default id.
@@ -167,7 +194,7 @@ impl Table {
                         }
                     ))
             {
-                return Err(invalid());
+                return Err(id);
             }
             let storage = match ty {
                 FieldType::Boolean { .. } => "INT",
@@ -196,25 +223,29 @@ impl Table {
             ddl,
         };
         if !definition.indexes.is_sorted_by(|a, b| a < b) {
-            return Err(invalid());
+            return Err("the index list is not in canonical order, or has an entry twice".into());
         }
         let mut indexes = Vec::new();
         for index in &definition.indexes {
             let mut fields = BTreeSet::new();
-            if index.on.is_empty()
-                || !index.on.iter().all(|column| {
-                    schema.properties.contains_key(&column.field) && fields.insert(&column.field)
-                })
-                || index
-                    .condition
-                    .as_ref()
-                    .is_some_and(|text| text.is_empty() || text.contains('\0'))
-            {
-                return Err(invalid());
+            let wrong = |reason: String| format!("{}: {reason}", label(index));
+            if index.on.is_empty() {
+                return Err(wrong("it names no field".into()));
             }
-            let digest = Sha256::digest(json(index));
-            let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-            let name = format!("{source}:{hex}");
+            for column in &index.on {
+                let field = &column.field;
+                if !schema.properties.contains_key(field) {
+                    return Err(wrong(format!("\"{field}\" is not a field of the table")));
+                }
+                if !fields.insert(field) {
+                    return Err(wrong(format!("field \"{field}\" is twice in it")));
+                }
+            }
+            let empty = |text: &String| text.is_empty() || text.contains('\0');
+            if index.condition.as_ref().is_some_and(empty) {
+                return Err(wrong("\"where\" is empty or has a NUL character".into()));
+            }
+            let name = index_name(&source, index);
             let on: Vec<_> = index
                 .on
                 .iter()
@@ -236,7 +267,7 @@ impl Table {
         }
         let ddl = format!("CREATE TABLE \"{source}\" ({}) STRICT", columns.join(", "));
         if ddl.len() > MAX_DDL_BYTES {
-            return Err(function_error("table DDL limit exceeded"));
+            return Err("the definition is too large: its SQL is above 64 KiB".into());
         }
         let mut schema = BTreeSet::from([
             entry("table", source.clone(), Some(ddl)),
@@ -256,6 +287,26 @@ impl Table {
             },
         ))
     }
+}
+
+fn index_name(source: &str, index: &Index) -> String {
+    let digest = Sha256::digest(json(index));
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("{source}:{hex}")
+}
+
+/// An index as a text for the app names it, such as `unique index on a, b desc`.
+fn label(index: &Index) -> String {
+    let fields: Vec<_> = index
+        .on
+        .iter()
+        .map(|column| {
+            let order = if column.desc { " desc" } else { "" };
+            format!("{}{order}", column.field)
+        })
+        .collect();
+    let unique = if index.unique { "unique " } else { "" };
+    format!("{unique}index on {}", fields.join(", "))
 }
 
 pub(super) fn tables(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, Table>> {
@@ -385,19 +436,28 @@ fn difference(
 ) -> rusqlite::Result<Difference> {
     let tables = &compiled.schema.tables;
     verify_owner(tx, owner)?;
-    let (source, table) =
-        Table::compile(owner.clone(), definition.clone()).map_err(|_| Rejection::Invalid)?;
+    let (source, table) = Table::compile(owner.clone(), definition.clone())
+        .map_err(|reason| refused(Rejection::Invalid, &reason))?;
     let json = json(&table.definition);
     if json.is_empty() || json.len() > MAX_DEFINITION_BYTES {
-        return Err(Rejection::Invalid.into());
+        let text = "the definition is too large, the limit is 32 KiB";
+        return Err(refused(Rejection::Invalid, text));
     }
     if let Some(existing) = tables.get(&source) {
         let bare = without_annotations(&table.definition);
-        if existing.owner != table.owner
-            || existing.definition.name != bare.name
-            || existing.definition.schema != bare.schema
-        {
-            return Err(Rejection::Conflict.into());
+        let changed = if existing.owner != table.owner {
+            Some("it belongs to another service".into())
+        } else if existing.definition.name != bare.name {
+            let stored = &existing.definition.name;
+            Some(format!("its name is \"{stored}\", not \"{}\"", bare.name))
+        } else {
+            changed_field(&existing.definition.schema, &bare.schema)
+        };
+        if let Some(changed) = changed {
+            let text = format!(
+                "table \"{source}\" exists: {changed}; a change of columns is not supported yet"
+            );
+            return Err(refused(Rejection::Conflict, &text));
         }
         // `Compiled` holds no annotations.
         let stored = tx
@@ -416,12 +476,30 @@ fn difference(
         });
     }
     if tables.len() >= MAX_DEFINITIONS {
-        return Err(Rejection::Invalid.into());
+        let text = format!("too many tables, the limit is {MAX_DEFINITIONS}");
+        return Err(refused(Rejection::Invalid, &text));
     }
     Ok(Difference::Table {
         source,
         table,
         json,
+    })
+}
+
+/// The first field by name in which two schemas differ.
+fn changed_field(old: &ObjectSchema, new: &ObjectSchema) -> Option<String> {
+    let names: BTreeSet<_> = old.properties.keys().chain(new.properties.keys()).collect();
+    names.into_iter().find_map(|name| {
+        let how = match (old.properties.get(name), new.properties.get(name)) {
+            (None, _) => "is new",
+            (_, None) => "is missing",
+            (a, b) if a != b => "has another type or constraint",
+            _ if old.required.contains(name) != new.required.contains(name) => {
+                "differs in whether it is required"
+            }
+            _ => return None,
+        };
+        Some(format!("field \"{name}\" {how}"))
     })
 }
 
@@ -454,7 +532,14 @@ pub(in crate::storage) fn define_in(
         return Err(function_error("cannot define a table during capture"));
     }
     let changed_version = || {
-        if schema.load(tx)?.version == compiled.version {
+        let loaded = schema.load(tx).map_err(|error| match &error {
+            rusqlite::Error::UserFunctionError(source) if source.is::<Rejection>() => refused(
+                Rejection::Invalid,
+                "the schema has too many tables and indexes",
+            ),
+            _ => error,
+        })?;
+        if loaded.version == compiled.version {
             return Err(function_error("table change kept the schema version"));
         }
         Ok(())
@@ -513,12 +598,28 @@ pub(in crate::storage) fn define_in(
 
 /// Creates a secondary index. Its condition is SQL of the app.
 fn create_index(tx: &Transaction<'_>, table: &Table, entry: &Entry) -> rusqlite::Result<()> {
+    // The index of the primary key has no DDL of its own.
     let Some(ddl) = &entry.ddl else {
         return Ok(());
     };
-    let (index, source) = (entry.name.clone(), entry.table.clone());
+    let index = table
+        .definition
+        .indexes
+        .iter()
+        .find(|index| index_name(&entry.table, index) == entry.name)
+        .ok_or_else(|| function_error("an index without its definition"))?;
+    let refuse = |kind, reason: &str| {
+        let condition = index
+            .condition
+            .as_ref()
+            .map_or(String::new(), |text| format!(", in where \"{text}\""));
+        refused(kind, &format!("{}: {reason}{condition}", label(index)))
+    };
+    let (name, source) = (entry.name.clone(), entry.table.clone());
     // SQLite also takes the rowid, which is no field.
     let fields: BTreeSet<String> = table.definition.schema.properties.keys().cloned().collect();
+    let denied = Arc::<OnceLock<String>>::default();
+    let reason = Arc::clone(&denied);
     tx.authorizer(Some(move |ctx: AuthContext<'_>| {
         use AuthAction::*;
         let catalog = |name: &str| name == "sqlite_master" || name == "sqlite_schema";
@@ -526,13 +627,13 @@ fn create_index(tx: &Transaction<'_>, table: &Table, entry: &Entry) -> rusqlite:
             CreateIndex {
                 index_name,
                 table_name,
-            } => index_name == index && table_name == source,
+            } => index_name == name && table_name == source,
             Insert { table_name } => catalog(table_name),
             Read {
                 table_name,
                 column_name,
             } => catalog(table_name) || table_name == source && fields.contains(column_name),
-            Reindex { index_name } => index_name == index,
+            Reindex { index_name } => index_name == name,
             // An index keeps results, so each function must give what its arguments alone
             // give in each build and connection: a `Scalar` of SQLite itself, not of koapp
             // (`koapp_`, `kodb_`), of the full-text module or about the library (`sqlite_`).
@@ -545,33 +646,66 @@ fn create_index(tx: &Transaction<'_>, table: &Table, entry: &Entry) -> rusqlite:
             _ => false,
         };
         if allowed {
-            Authorization::Allow
-        } else {
-            Authorization::Deny
+            return Authorization::Allow;
         }
+        // The names of other tables stay out of the text.
+        let _ = reason.set(match ctx.action {
+            Function { function_name } => format!("function {function_name} is not available"),
+            _ => "a condition reads only the fields of its table".into(),
+        });
+        Authorization::Deny
     }))?;
-    let created = tx.execute(ddl, []);
+    let prepared = tx.prepare(ddl);
     tx.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
-    created.map_err(|error| match &error {
+    let mut statement = prepared.map_err(|error| match &error {
+        rusqlite::Error::MultipleStatement => {
+            refuse(Rejection::Invalid, "the condition must be one expression")
+        }
+        _ if !of_the_app(&error) => error,
+        rusqlite::Error::SqlInputError { msg, .. }
+        | rusqlite::Error::SqliteFailure(_, Some(msg)) => {
+            refuse(Rejection::Invalid, denied.get().unwrap_or(msg))
+        }
+        _ => refuse(Rejection::Invalid, "SQLite refuses it"),
+    })?;
+    statement.execute([]).map_err(|error| match &error {
         rusqlite::Error::SqliteFailure(failure, _)
-        | rusqlite::Error::SqlInputError { error: failure, .. } => match failure.code {
-            ErrorCode::ConstraintViolation => Rejection::Conflict.into(),
-            ErrorCode::AuthorizationForStatementDenied => Rejection::Invalid.into(),
-            // Also the extended codes, such as for an unknown collation.
-            _ if failure.extended_code & 0xff == ffi::SQLITE_ERROR => Rejection::Invalid.into(),
-            _ => rusqlite::Error::SqliteFailure(*failure, None),
-        },
-        rusqlite::Error::MultipleStatement => Rejection::Invalid.into(),
+            if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            refuse(Rejection::Conflict, "two rows have the same values")
+        }
+        // The message of an error of a row can have a value of the row.
+        rusqlite::Error::SqliteFailure(failure, _) if of_the_app(&error) => {
+            refuse(Rejection::Invalid, ffi::code_to_str(failure.extended_code))
+        }
         _ => error,
     })?;
-    // SQLite leaves a final `;` or comment out of the schema, so the next open would differ.
+    // SQLite leaves a final `;` out of the schema, so the next open would differ.
     let stored: String = tx.query_one(
         "SELECT sql FROM main.sqlite_schema WHERE name = ?1",
         [&entry.name],
         |row| row.get(0),
     )?;
     if stored != *ddl {
-        return Err(Rejection::Invalid.into());
+        let reason = "the condition must be one expression, without a \";\" after it";
+        return Err(refuse(Rejection::Invalid, reason));
     }
     Ok(())
+}
+
+/// Whether the statement is at fault, and not the storage.
+fn of_the_app(error: &rusqlite::Error) -> bool {
+    let (rusqlite::Error::SqliteFailure(failure, _)
+    | rusqlite::Error::SqlInputError { error: failure, .. }) = error
+    else {
+        return false;
+    };
+    matches!(
+        failure.extended_code & 0xff,
+        ffi::SQLITE_ERROR
+            | ffi::SQLITE_AUTH
+            | ffi::SQLITE_TOOBIG
+            | ffi::SQLITE_MISMATCH
+            | ffi::SQLITE_RANGE
+    )
 }

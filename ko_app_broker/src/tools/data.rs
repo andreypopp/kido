@@ -2,7 +2,7 @@ use std::io;
 use std::time::Instant;
 
 use ko_wire::protocol::tools::{
-    ErrorKind, Service,
+    ErrorKind, Message, Service,
     data::{Operation, Outcome},
     invoke::Definitions,
 };
@@ -10,6 +10,9 @@ use ko_wire::protocol::tools::{
 use crate::admission::Grant;
 use crate::lease::Lease;
 use crate::storage::data::{ToolOp, ToolResult};
+
+/// A refusal has its kind, and the text of the statement if there is one.
+pub(crate) type DataReply = Result<Outcome, (ErrorKind, Option<Message>)>;
 
 use super::{TURN_FRAMES, Ticket, Tools, peer::Peer};
 
@@ -148,21 +151,17 @@ impl Tools {
         }
     }
 
-    pub fn complete_data(
+    pub(crate) fn complete_data(
         &mut self,
         ticket: Ticket,
-        result: Result<Outcome, ErrorKind>,
+        result: DataReply,
         lease: &Lease,
     ) -> io::Result<bool> {
         self.sweep(lease);
         self.queue_data(ticket, result)
     }
 
-    pub(crate) fn queue_data(
-        &mut self,
-        ticket: Ticket,
-        result: Result<Outcome, ErrorKind>,
-    ) -> io::Result<bool> {
+    pub(crate) fn queue_data(&mut self, ticket: Ticket, result: DataReply) -> io::Result<bool> {
         let now = Instant::now();
         self.prune(|peer| {
             (peer.key.is_none() || peer.mux())

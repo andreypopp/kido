@@ -1054,17 +1054,17 @@ fn message(kind: ErrorKind) -> io::Result<Message> {
     Message::try_from(
         match kind {
             ErrorKind::Invalid => "Invalid request",
-            ErrorKind::Refused => "Connection refused",
+            ErrorKind::Refused => "The broker refused the operation",
             ErrorKind::Credential => "Invalid credential",
-            ErrorKind::Conflict => "Service name conflict",
-            ErrorKind::Busy => "Broker busy",
-            ErrorKind::Unavailable => "Service unavailable",
+            ErrorKind::Conflict => "The request conflicts with existing data or a name in use",
+            ErrorKind::Busy => "The broker cannot do the operation now",
+            ErrorKind::Unavailable => "The service or the tool is not available",
             ErrorKind::Internal => "Broker error",
             ErrorKind::Cancelled => "Request cancelled",
             ErrorKind::UnknownOutcome => "Request outcome unknown",
             ErrorKind::Expired => {
-                "Transaction expired after 10 s of silence; nothing was saved. \
-                 Inside transact(), use tx.execute."
+                "The transaction ended because it was idle. Nothing was saved. \
+                 Do slow work before transact(), and use tx.execute inside it."
             }
         }
         .to_owned(),

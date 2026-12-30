@@ -24,7 +24,6 @@ thread_local! {
 
 /// The error text for the failed CHECK `constraint`, if it refused a row id. Call it on the
 /// thread of the statement, before anything else runs there.
-#[cfg_attr(not(test), expect(dead_code, reason = "the error replies will use it"))]
 pub(super) fn refusal(
     tables: &BTreeMap<String, schema::Table>,
     constraint: &str,
@@ -49,7 +48,6 @@ pub(super) fn refusal(
 }
 
 /// Call it before each statement: a row that `OR IGNORE` skipped leaves its note.
-#[cfg_attr(not(test), expect(dead_code, reason = "the error replies will use it"))]
 pub(super) fn clear_refusal() {
     REFUSED.set(None);
 }

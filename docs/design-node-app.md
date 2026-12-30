@@ -626,8 +626,13 @@ start before the client writes `ready()`, even if the frame ends after
 that write. A handler can start work before the promise for `ready()`
 resumes. A second `ready()` fails
 locally and does not prevent a list on the same connection.
-The client does not show the broker's
-error text, which can contain private data.
+An error from the broker has the
+broker's `message` and its `kind`. The message of a statement error has
+the text of SQLite or of the broker's check, and it can be only about
+the app's own statement. A storage fault has a fixed text, and so does
+the caller of a nested tool. The page gets the same message. A function
+that the authorizer refuses gives `refused`. A rejected watch gives the
+same kind as `execute`: `invalid` or `refused`.
 
 Cancellation before the first write sends nothing. After dispatch,
 the client sends a separate `cancel` request for the original ID. It
@@ -2270,6 +2275,23 @@ triggers included, and finds each table that the program opens. This
 check fails closed: an unknown opcode, root page or database refuses
 the statement. Its `OPCODES` list in `query.rs` must be examined at
 each SQLite upgrade.
+
+The tables that a program opens are remembered for each compiled
+schema, so a new schema version starts with nothing. The key is the
+exact text of the statement. Parameters are not in the key: they can
+change the index of a plan, but not its tables. A capture with tables
+in `temp`, which only the tests have, does not use this memory. The
+triggers of the other captures open no table. Only a result without
+error is stored. The authorizer and the checks of names run for each
+statement as before. The limit is 16 MiB for each compiled schema that
+is alive. A new entry is in a part with 1/8 of this limit, which is
+emptied when it is full, and moves to the used part at its first hit.
+A full used part becomes the old one, and the old one before it goes.
+A text that runs again in each such generation stays. An app that runs
+many large texts twice can thus remove the entries of others, which
+costs time and does not change a result. The check of a watch at its
+open does not use this memory.
+
 The checks of names read a text literal as a name, because SQLite
 accepts `'name'` as a table name. A literal that comes after `=`, `<`,
 `>` or `|` is not a name: no table name can be there. A statement that
@@ -2353,6 +2375,12 @@ sorts by them, or that reads only its fields. SQLite has no statistics
 here, so it can take a poor index for a join: prefer few indexes that
 match the queries. A `date-time` field sorts by its text, which is the
 time order only when all values have the same offset and form.
+
+A refused `define` gives the app a text with its kind, such as
+`index on title: no such column: nope, in where "nope > 1"`. The text can
+have names and conditions of the app, and no values of rows: for an error
+of a row while an index is built, it has only the name of the SQLite
+error code.
 
 ### What open checks
 

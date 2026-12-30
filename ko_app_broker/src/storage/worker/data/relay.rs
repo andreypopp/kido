@@ -1237,7 +1237,7 @@ mod tests {
             (0..count)
                 .map(|_| match read::<Reply>(&mut self.data) {
                     Reply::Result { sequence, outcome } => (sequence, Ok(outcome)),
-                    Reply::Error { sequence, kind } => (sequence, Err(kind)),
+                    Reply::Error { sequence, kind, .. } => (sequence, Err(kind)),
                     reply => panic!("{reply:?}"),
                 })
                 .collect()
@@ -1295,7 +1295,7 @@ mod tests {
                     (sequence, Ok(rows))
                 }
                 Reply::Result { sequence, .. } => (sequence, Ok(None)),
-                Reply::Error { sequence, kind } => (sequence, Err(kind)),
+                Reply::Error { sequence, kind, .. } => (sequence, Err(kind)),
                 reply => panic!("{reply:?}"),
             }
         }
@@ -1892,7 +1892,7 @@ mod tests {
         worker.send(&Request::Cancel { target: job });
         assert!(matches!(
             read::<Reply>(&mut worker.data),
-            Reply::Error { sequence, kind: Failure::Cancelled } if sequence == job
+            Reply::Error { sequence, kind: Failure::Cancelled, .. } if sequence == job
         ));
         worker.close();
     }
@@ -1919,6 +1919,7 @@ mod tests {
                 Reply::Error {
                     sequence,
                     kind: Failure::Cancelled,
+                    ..
                 } => cancelled.insert(sequence),
                 Reply::Result { sequence, .. } => done.insert(sequence),
                 reply => panic!("{reply:?}"),
@@ -1963,7 +1964,7 @@ mod tests {
         worker.send(&Request::Cancel { target: job });
         assert!(matches!(
             read::<Reply>(&mut worker.data),
-            Reply::Error { sequence, kind: Failure::Cancelled } if sequence == job
+            Reply::Error { sequence, kind: Failure::Cancelled, .. } if sequence == job
         ));
         assert_eq!(worker.rows(), 0);
         worker.close();
@@ -2266,6 +2267,7 @@ mod tests {
                 Reply::Error {
                     sequence,
                     kind: Failure::Cancelled,
+                    ..
                 } => cancelled.insert(sequence),
                 Reply::Result { sequence, .. } => done.insert(sequence),
                 reply => panic!("{reply:?}"),

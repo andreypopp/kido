@@ -66,6 +66,7 @@ fn pending_prepare_is_inert_and_discarded_on_revocation() {
         Reply::Error {
             sequence: receipt.1,
             kind: Failure::Cancelled,
+            message: None,
         },
     );
     link.turn(Instant::now(), |_| unreachable!()).unwrap();
@@ -111,6 +112,7 @@ fn retirement_drains_after_discard_without_reusing_peer() {
         Reply::Error {
             sequence: receipt.1,
             kind: Failure::Cancelled,
+            message: None,
         },
     );
     link.turn(Instant::now(), |_| unreachable!()).unwrap();
@@ -205,6 +207,7 @@ fn unknown_outcome_can_only_come_from_local_link_loss() {
         Reply::Error {
             sequence: receipt.1,
             kind: Failure::UnknownOutcome,
+            message: None,
         },
     );
     assert_eq!(
@@ -312,6 +315,7 @@ fn tx_dispatch_rechecks_admission_after_a_blocked_go() {
         Reply::Error {
             sequence: receipt.1,
             kind: Failure::Cancelled,
+            message: None,
         },
     );
     link.turn(Instant::now(), |_| unreachable!()).unwrap();
@@ -364,6 +368,7 @@ fn tx_wrong_reply_after_dispatch_is_unknown() {
         |sequence| Reply::Error {
             sequence,
             kind: Failure::Cancelled,
+            message: None,
         },
     ];
     for wrong_reply in wrong_replies {
@@ -485,6 +490,7 @@ fn unfinished_requests_use_the_capacity_until_they_end_or_park() {
         Reply::Error {
             sequence: second.1,
             kind: Failure::Invalid,
+            message: None,
         },
     );
     link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();

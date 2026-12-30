@@ -1437,6 +1437,11 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
           await ledger.ready();
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
           const check = async () => {
+            await assert.rejects(ledger.execute(`SELECT nope FROM "ledger.entry"`),
+              { kind: "invalid", message: `no such column: nope (line 1, column 8, near "nope")` });
+            // A nested tool: the caller gets the kind, not the text of another service's SQL.
+            await assert.rejects(ledger.transact(tx => tx.call("clerk.bad", {})),
+              { kind: "invalid", message: "Invalid request" });
             // The caller catches the error of the nested tool: the commit reports the close.
             await assert.rejects(ledger.transact(async tx => {
               await tx.execute(insert, ["nested"]);
@@ -1816,6 +1821,16 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     assert_eq!(
         result["result"]["rows"][0][0],
         json!({"type":"bool","value":true})
+    );
+    let wrong = rpc(12, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"SELECT nope FROM \"todo.todo\"", "params":[]}}})).1;
+    assert_eq!(
+        wrong,
+        json!({"error":"invalid","message":"no such column: nope (line 1, column 8, near \"nope\")"})
+    );
+    let foreign = rpc(13, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"INSERT INTO \"todo.todo\" (id, title, done, \"createdBy\") VALUES ('event_00000000000000000001', 'a', FALSE, 'b')", "params":[]}}})).1;
+    assert_eq!(
+        foreign,
+        json!({"error":"conflict","message":"todo.todo.id: expected an id of \"todo\" (todo_ and 20 characters), got one with the prefix \"event\""})
     );
     let nested = json!({"lane":"invoke","op":{"type":"call","name":"todo.add","args":"{\"title\":\"Dated row\",\"dueTo\":\"2031-06-07T08:09:10Z\"}"}});
     assert_eq!(rpc(9, &owner, &build, nested).1["type"], "called");

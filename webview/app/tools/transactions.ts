@@ -31,26 +31,10 @@ export interface TransactionPort {
   operations(signal: AbortSignal, current: () => TxHandle | undefined): ScopedOperations;
 }
 
-const readOnlyRefusal = "The broker refused the operation. A readOnly transaction cannot write.";
 const readOnlyNesting = "This transaction is readOnly. A nested transact() must also be readOnly.";
 
 function combine(signal: AbortSignal, options?: Options) {
   return options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
-}
-
-function explainRefusals({ execute, call }: ScopedOperations): ScopedOperations {
-  const explain = (error: unknown): never => {
-    if (error instanceof Error && "kind" in error && error.kind === "refused") {
-      throw Object.assign(new Error(readOnlyRefusal), { kind: error.kind });
-    }
-    throw error;
-  };
-  const explained: Operations["call"] = (name, args, options) => call(name, args, options).catch(explain);
-  return {
-    execute: (sql, params, options) => execute<never>(sql, params, options).catch(explain),
-    call: explained,
-    client: <T>(service: string) => clientProxy<T>(explained, service),
-  };
 }
 
 /** `execute`, `call` and `client` of a service or a tool context: they refuse work in a callback. */
@@ -72,18 +56,13 @@ export function outerOperations(guard: Guard | undefined, { execute, call }: Pic
 export function transactionClient(port: TransactionPort) {
   const { guard } = port;
 
-  function operations(signal: AbortSignal, current: () => TxHandle | undefined, readOnly: boolean) {
-    const all = port.operations(signal, current);
-    return readOnly ? explainRefusals(all) : all;
-  }
-
-  async function participate<T>(tx: TxHandle, parent: AbortSignal, work: Work<T>, readOnly: boolean): Promise<T> {
+  async function participate<T>(tx: TxHandle, parent: AbortSignal, work: Work<T>): Promise<T> {
     const scope = new AbortController();
     const signal = AbortSignal.any([parent, scope.signal]);
     let close: (() => void) | undefined;
     try {
       return await interruptible(signal, () => {
-        const { execute, call, client } = operations(signal, () => tx, readOnly);
+        const { execute, call, client } = port.operations(signal, () => tx);
         const run = () => work({ signal, execute, call, client } as Transaction);
         if (!guard) return run();
         return guard.enter(end => {
@@ -117,7 +96,7 @@ export function transactionClient(port: TransactionPort) {
     const { tx } = reply;
     let result: T;
     try {
-      result = await participate(tx, signal, work, readOnly);
+      result = await participate(tx, signal, work);
       signal.throwIfAborted();
     } catch (error) {
       await rollback(tx);
@@ -140,7 +119,7 @@ export function transactionClient(port: TransactionPort) {
     let running: Promise<unknown> | undefined;
     let finishing = false;
     const context: TransactionContext = {
-      ...outerOperations(guard, operations(signal, () => inherited, inheritedReadOnly)),
+      ...outerOperations(guard, port.operations(signal, () => inherited)),
       signal,
       transact<T>(work: Work<T>, options?: TransactOptions): Promise<T> {
         const pending = (async () => {
@@ -151,7 +130,7 @@ export function transactionClient(port: TransactionPort) {
           const workSignal = combine(signal, options);
           const task = inherited === undefined
             ? own(workSignal, work, options?.readOnly === true, id)
-            : participate(inherited, workSignal, work, inheritedReadOnly).catch(error => {
+            : participate(inherited, workSignal, work).catch(error => {
               // There is no savepoint: the whole transaction of the caller ends.
               scope.abort(error);
               throw error;
