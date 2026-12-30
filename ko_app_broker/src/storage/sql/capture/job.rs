@@ -5,19 +5,22 @@ use rusqlite::{Connection, Transaction};
 
 use super::super::{
     Mode, QueryContext, QueryError, QueryResult, Statement, check_transaction,
-    execute_batch_checked, execute_checked,
     query::{batch_budget, statement_budget},
     schema::{tables, verify_owner},
 };
 use super::{
-    Access, CapturePhase, CaptureStrategy, Changes, begin_capture, finish_capture,
-    install_baseline,
+    Access, CapturePhase, Changes,
     reused::{Callback, Manifest, Method, projection},
 };
 use crate::storage::{
     Database, TxnFailure, function_error,
     watch::{ProjectedRows, Registry},
 };
+
+#[cfg(test)]
+use super::super::{execute_batch_checked, execute_checked};
+#[cfg(test)]
+use super::{CaptureStrategy, begin_capture, finish_capture, install_baseline};
 
 pub(in crate::storage) struct Observer<'a>(Option<&'a mut dyn FnMut(CapturePhase)>);
 
@@ -50,9 +53,11 @@ pub(in crate::storage) struct WriteResult<T> {
     pub(in crate::storage) capture: Option<(Changes, ProjectedRows)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(in crate::storage) enum Plan {
+    #[cfg(test)]
     Keys(CaptureStrategy),
+    #[default]
     Projected,
 }
 
@@ -151,6 +156,7 @@ pub(in crate::storage) enum Write<'a> {
 }
 
 impl Write<'_> {
+    #[cfg(test)]
     fn baseline(self, tx: &Transaction<'_>) -> Result<Vec<QueryResult>, QueryError> {
         match self {
             Self::One(statement) => {
@@ -219,6 +225,7 @@ impl CaptureTxn<'_> {
         phase: &mut Observer<'_>,
     ) -> Result<WriteResult<Vec<QueryResult>>, QueryError> {
         use CapturePhase::*;
+        #[cfg(test)]
         use CaptureStrategy::*;
         let watched = registry.has_watches();
         let sample = |registry: &mut Registry| {
@@ -230,6 +237,7 @@ impl CaptureTxn<'_> {
             }
             Ok(())
         };
+        #[cfg(test)]
         if plan == Plan::Keys(PerWrite) {
             self.uninstall(tx).map_err(QueryError::Storage)?;
             phase.emit(Checked);
@@ -264,8 +272,11 @@ impl CaptureTxn<'_> {
         sample(registry)?;
         phase.emit(Sampled);
         let method = match (watched, plan) {
+            (true, Plan::Projected) => Some(Method::Rust),
+            #[cfg(test)]
             (true, Plan::Keys(PersistentHeap)) => Some(Method::Heap),
-            (true, Plan::Keys(PersistentRust) | Plan::Projected) => Some(Method::Rust),
+            #[cfg(test)]
+            (true, Plan::Keys(PersistentRust)) => Some(Method::Rust),
             _ => None,
         };
         let projection = if watched && plan == Plan::Projected {
@@ -316,10 +327,13 @@ impl CaptureTxn<'_> {
                 capture: Some((changes, projected)),
             });
         }
+        #[cfg(test)]
         let accessors = watched
             .then(|| install_baseline(tx, &tables))
             .transpose()
             .map_err(QueryError::Storage)?;
+        #[cfg(not(test))]
+        let accessors = None;
         let query = QueryContext::with_capture(tx, tables, Access::Baseline(accessors))
             .map_err(QueryError::Storage)?;
         phase.emit(Armed);

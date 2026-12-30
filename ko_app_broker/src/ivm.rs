@@ -4,9 +4,9 @@ use std::fmt;
 mod builder;
 mod group;
 
-pub(crate) use builder::{BatchBuilder, BatchMode};
 #[cfg(test)]
-pub(crate) use builder::{SORTED_BATCHES, with_sorted_batches};
+pub(crate) use builder::with_sorted_batches;
+pub(crate) use builder::{BatchBuilder, BatchMode};
 mod join;
 mod ordered;
 
@@ -45,8 +45,7 @@ pub struct Batch<R: Ord>(BatchRows<R>);
 #[derive(Debug, Clone)]
 enum BatchRows<R> {
     Tree(BTreeMap<R, i64>),
-    #[cfg(test)]
-    Sorted(Vec<(R, i64)>),
+    Sorted(Vec<(R, i64, usize)>),
 }
 
 impl<R: Ord> PartialEq for Batch<R> {
@@ -82,9 +81,13 @@ impl<R: Ord> Batch<R> {
         }
         let tree = match &mut self.0 {
             BatchRows::Tree(tree) => tree,
-            #[cfg(test)]
             BatchRows::Sorted(rows) => {
-                self.0 = BatchRows::Tree(std::mem::take(rows).into_iter().collect());
+                self.0 = BatchRows::Tree(
+                    std::mem::take(rows)
+                        .into_iter()
+                        .map(|(row, weight, _)| (row, weight))
+                        .collect(),
+                );
                 return self.add(row, weight);
             }
         };
@@ -105,21 +108,14 @@ impl<R: Ord> Batch<R> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&R, i64)> {
-        #[cfg(not(test))]
-        let BatchRows::Tree(tree) = &self.0;
-        #[cfg(not(test))]
-        return tree.iter().map(|(row, &weight)| (row, weight));
-        #[cfg(test)]
         let (tree, sorted) = match &self.0 {
             BatchRows::Tree(tree) => (Some(tree.iter()), &[][..]),
-            #[cfg(test)]
             BatchRows::Sorted(rows) => (None, rows.as_slice()),
         };
-        #[cfg(test)]
         tree.into_iter()
             .flatten()
             .map(|(row, &weight)| (row, weight))
-            .chain(sorted.iter().map(|(row, weight)| (row, *weight)))
+            .chain(sorted.iter().map(|(row, weight, _)| (row, *weight)))
     }
 
     pub fn filter_map<T: Ord>(

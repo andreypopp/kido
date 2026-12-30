@@ -37,7 +37,10 @@ the read and the sample would be lost. Invalidate all views after a
 schema change or when the change history is uncertain.
 
 For local writes use the capture rules in
-[Service SQL in storage](design-node-app.md#service-sql-in-storage).
+[Service SQL in storage](design-node-app.md#change-capture).
+The worker selects projected Rust capture for a watched statement or
+batch. The recorder needs only keys for sources with no live incremental
+plan. A write with no subscriptions needs neither capture nor sampling.
 Publish the changed keys only after the outer transaction commits.
 Never publish a rolled-back batch. A failure to maintain a view cannot
 turn a committed write into a failed write.
@@ -95,6 +98,35 @@ seed the [incremental operators](design-ivm-engine.md) for a supported
 plan. Use only the approved schema to generate source reads. Keep the
 SQLite authorizer active during preparation and execution. Compare the
 ordered, typed result with SQLite before using the plan.
+
+The incremental path is the default when these checks pass. The
+compiler in `ko_app_broker/src/ivm_plan.rs` accepts a subset of SQL:
+
+- Use at most 8,192 bytes and 512 tokens. Use ASCII identifiers and
+  double quotes around a dotted table name. Comments and a trailing
+  semicolon are outside the incremental grammar.
+- Use a single `SELECT` from one service table, optionally with one
+  inner join. Join two qualified columns of the same kind with `=`.
+  Give the inputs different names. A self-join needs aliases.
+- Select columns, `COUNT(*)` or one `SUM` of a nonnegative integer
+  column. Use `AS` for aliases. With grouping, select only group
+  columns and aggregates. A global aggregate needs no order clause.
+  `DISTINCT` applies only to a projection without grouping or aggregates.
+- Combine filters with `AND`. Use `column = parameter`,
+  `integer_column >= parameter` or `boolean_column = FALSE`. A bound
+  value must match the column kind. Null and real parameters use SQLite.
+- Supply a total order. For one table, include its primary key. For
+  a join, include both primary keys, or the primary key of one side
+  when the join uses the primary key on the other side. For grouped
+  output, order by all group columns and no other columns. For
+  `DISTINCT`, the order columns must be exactly the selected columns.
+  Order terms can specify direction and null placement.
+
+These are eligibility conditions, not a second SQL dialect for clients.
+The compiler can decline a query, for example if names are ambiguous,
+the database encoding is not UTF-8, or the seed exceeds a work limit.
+The worker does not infer a plan from an example query or accept a
+client request to force one.
 
 An unsupported plan uses the shared SQLite result. Rerun the query on a
 relevant change and compare the rows before publishing a new version.

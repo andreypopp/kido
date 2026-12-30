@@ -33,7 +33,6 @@ impl<K: Ord, R> Ordered<K, R> {
     }
 }
 
-#[cfg(test)]
 impl<K: Ord, R> Ordered<K, R> {
     pub(crate) fn merge_predecessors<'a>(
         &'a self,

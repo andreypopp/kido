@@ -208,16 +208,17 @@ impl Layout {
         sink_cost: usize,
         mode: BatchMode,
     ) -> Result<Deltas, Error> {
-        let mut projected = BatchBuilder::new(mode);
+        let mut projected =
+            BatchBuilder::new(mode, sink_cost.checked_div(4).ok_or(Error::Overflow)?)?;
         match &mut self.projection {
             Projection::Grouped(layout) => {
-                let mut input = BatchBuilder::new(mode);
                 let group_input_cost = layout
                     .columns
                     .len()
                     .checked_mul(size_of::<Value>())
                     .and_then(|size| size.checked_add(192))
                     .ok_or(Error::Overflow)?;
+                let mut input = BatchBuilder::new(mode, group_input_cost)?;
                 for (rows, weight) in rows {
                     spend(&mut remaining, group_input_cost)?;
                     let key = layout

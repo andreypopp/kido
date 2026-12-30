@@ -21,6 +21,16 @@ sequence of weighted contributions. It checks the signed 64-bit limit
 after cancellation. Each call to `Batch::add` instead leaves a complete
 batch, so its result must fit that limit immediately.
 
+A watch counts distinct changed keys by physical table and raw primary
+key since its last refresh. Repeated changes to one key count once.
+When the watch has all projected rows and at least 64 changed keys,
+sort contributions in place by tuple and then by input position.
+Combine adjacent equal tuples. The input position preserves the order
+of signed addition checks. For smaller changes, the initial seed, or
+any refresh that must read a changed row from SQLite, add contributions
+to a tree as they arrive. Both paths use the same limits on input,
+temporary work, join pairs and output.
+
 The caller must supply valid changes to the source bags. The operators
 check the state they retain. For example, a count alone cannot show
 whether the caller removed a particular input row that never existed.
@@ -84,5 +94,10 @@ The result retains the full order for that query. Read a prefix for a
 bounded result. A deletion can bring a row from outside the old prefix
 into the new one. Do not infer positions from the order of changes in a
 batch. To place an inserted or moved row, find its immediate predecessor
-in the final index. This takes logarithmic time per key. Reading every row
-or counting rows before a key can take time proportional to the result size.
+in the final index. The tree path looks up one predecessor per insertion.
+The sorted path looks up the first insertion and then walks the final
+index in order. If the next insertion is not among the next eight
+entries, it starts again with a lookup. This bounds the work for gaps
+between changed rows. Retractions keep the old output keys. Each new
+insertion gets a fresh key, including a replacement at a different
+position.

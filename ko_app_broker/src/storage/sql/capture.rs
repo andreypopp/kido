@@ -25,8 +25,9 @@ pub enum Changes {
     Reset,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CaptureStrategy {
+pub(in crate::storage) enum CaptureStrategy {
     PerWrite,
     PerWriteShared,
     PersistentHeap,
@@ -34,7 +35,7 @@ pub enum CaptureStrategy {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CapturePhase {
+pub(in crate::storage) enum CapturePhase {
     Entry,
     Checked,
     Sampled,
@@ -228,6 +229,7 @@ pub fn begin_capture(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     create_baseline(tx, &triggers(&tables))
 }
 
+#[cfg(test)]
 pub(in crate::storage) fn install_baseline(
     tx: &Transaction<'_>,
     tables: &BTreeMap<String, Table>,

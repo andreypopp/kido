@@ -386,10 +386,9 @@ struct Config {
 fn benchmark(
     output: &mut io::StdoutLock<'_>,
     size: u32,
-    mode: Mode,
+    (mode, batch): (Mode, &str),
     index: usize,
     config: &Config,
-    batch: &str,
     cases: &[Case<'_>],
     expected: &Expected,
 ) {
@@ -682,10 +681,9 @@ fn release_sales_capture_benchmark() {
                             benchmark(
                                 &mut output,
                                 size,
-                                mode,
+                                (mode, batch),
                                 index,
                                 &config,
-                                batch,
                                 &cases,
                                 &expected,
                             );

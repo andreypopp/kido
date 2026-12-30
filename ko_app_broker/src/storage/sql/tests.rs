@@ -40,6 +40,105 @@ fn watched_item(project: &Project) -> (Database, Service, Registry, Peer) {
 }
 
 #[test]
+fn default_capture_drops_images_then_triggers_as_watches_leave() {
+    use crate::storage::watch::{Next, WatchPlan};
+    use ko_wire::protocol::tools::data::{Cell, Outcome};
+
+    let project = Project::new();
+    let (mut db, actor, mut registry, incremental_peer) = watched_item(&project);
+    let peer = Peer::new(std::num::NonZeroU64::MAX);
+    let budget = Duration::from_secs(8);
+    let Outcome::Reset { watch, version, .. } = db
+        .store
+        .transaction(budget, |tx| {
+            registry
+                .watch(
+                    tx,
+                    peer,
+                    &actor,
+                    statement(
+                        r#"SELECT lower(id) AS id FROM "sales.item" ORDER BY id"#,
+                        vec![],
+                    ),
+                )
+                .map_err(|_| crate::storage::function_error("watch failed"))
+        })
+        .unwrap()
+    else {
+        panic!("expected fallback reset")
+    };
+    assert_eq!(registry.plan(peer, watch).unwrap(), WatchPlan::Sqlite);
+
+    let write = |db: &mut Database, registry: &mut Registry, sql: &str| {
+        let command = statement(sql, vec![]);
+        db.sealed_write(
+            budget,
+            &actor,
+            registry,
+            (CapturePlan::default(), Some(Write::One(&command))),
+            Observer::OFF,
+            Ok::<_, ()>,
+        )
+        .ok()
+        .unwrap()
+        .capture
+    };
+    let (changes, images) = write(
+        &mut db,
+        &mut registry,
+        &format!(r#"INSERT INTO "sales.item" (id, done, amount) VALUES ('{A}', 1, 10)"#),
+    )
+    .unwrap();
+    assert!(!images.is_empty());
+    registry.commit_projected(changes, images);
+    registry.retire_peer(incremental_peer);
+    let (changes, images) = write(
+        &mut db,
+        &mut registry,
+        &format!(r#"UPDATE "sales.item" SET id='{B}'"#),
+    )
+    .unwrap();
+    assert_eq!(
+        changes,
+        Changes::Keys(BTreeMap::from([(
+            "sales.item".into(),
+            BTreeSet::from([A.into(), B.into()])
+        )]))
+    );
+    assert!(images.is_empty());
+    registry.commit_projected(changes, images);
+    let Next::Ready(Outcome::Reset { items, .. }) = db
+        .store
+        .transaction(budget, |tx| {
+            registry
+                .next(tx, peer, watch, Some(version))
+                .map_err(|_| crate::storage::function_error("watch refresh failed"))
+        })
+        .unwrap()
+    else {
+        panic!("expected refreshed fallback result")
+    };
+    assert_eq!(
+        items.into_iter().map(|item| item.row.0).collect::<Vec<_>>(),
+        [vec![Cell::Text { value: B.into() }]]
+    );
+
+    assert!(registry.unwatch(peer, watch));
+    assert!(write(&mut db, &mut registry, r#"DELETE FROM "sales.item""#).is_none());
+    assert_eq!(
+        db.store
+            .transaction(budget, |tx| tx.query_one(
+                "SELECT count(*) FROM temp.sqlite_schema",
+                [],
+                |row| row.get::<_, i64>(0)
+            ))
+            .unwrap(),
+        0
+    );
+    db.close().unwrap();
+}
+
+#[test]
 fn projected_capture_orders_images_and_keeps_keys_when_images_exceed_budget() {
     let project = Project::new();
     let (mut db, actor, mut registry, peer) = watched_item(&project);

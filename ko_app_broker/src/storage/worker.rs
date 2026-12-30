@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn data_rejects_bad_sql_and_rolls_back_the_batch_without_stopping_the_worker() {
-        use wire::data::{Operation, Outcome, Statement};
+        use wire::data::{Cell, Operation, Outcome, Statement};
 
         let project = Project::new();
         let (mut client, stream, worker, _) = open(&project);
@@ -919,7 +919,7 @@ mod tests {
         };
         stream.set_nonblocking(true).unwrap();
         let mut link = data::DataLink::new(stream).unwrap();
-        let peer = link.open_peer(service).unwrap();
+        let peer = link.open_peer(service.clone()).unwrap();
         let statement = |sql: &str| Statement {
             sql: sql.to_owned(),
             params: Vec::new(),
@@ -1010,14 +1010,18 @@ mod tests {
                             put,
                             ..
                         } => {
-                            assert_eq!((token, from, put.len()), (watch, version, 2));
-                        }
-                        Outcome::Reset {
-                            watch: token,
-                            items,
-                            ..
-                        } => {
-                            assert_eq!((token, items.len()), (watch, 2));
+                            assert_eq!((token, from), (watch, version));
+                            assert_eq!(
+                                put.into_iter().map(|item| item.row.0).collect::<Vec<_>>(),
+                                [
+                                    vec![Cell::Text {
+                                        value: "00000000-0000-4000-8000-000000000001".into()
+                                    }],
+                                    vec![Cell::Text {
+                                        value: "00000000-0000-4000-8000-000000000002".into()
+                                    }],
+                                ]
+                            );
                         }
                         _ => panic!("expected committed watch update"),
                     }
@@ -1028,9 +1032,41 @@ mod tests {
                 wait_data(&link, end);
             }
         }
-        assert!(
-            matches!(execute_data(&mut link, peer, execute(query)), Ok(Outcome::Executed { result }) if result.rows.len() == 2)
+        let mut other = item_definition();
+        other.name = "Other".into();
+        assert_eq!(
+            execute_data(&mut link, peer, Operation::Define { definition: other }).unwrap(),
+            Outcome::Defined {}
         );
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
+        drop(link);
+
+        let (mut client, stream, worker, _) = open(&project);
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let peer = link.open_peer(service).unwrap();
+        let Outcome::Executed { result } = execute_data(&mut link, peer, execute(query)).unwrap()
+        else {
+            panic!("expected query results")
+        };
+        let fallback = r#"SELECT lower(id) AS id FROM "example.item" ORDER BY id"#;
+        let Outcome::Reset { items, .. } = execute_data(
+            &mut link,
+            peer,
+            Operation::Watch {
+                statement: statement(fallback),
+            },
+        )
+        .unwrap() else {
+            panic!("expected fresh snapshot")
+        };
+        assert_eq!(
+            items.into_iter().map(|item| item.row).collect::<Vec<_>>(),
+            result.rows
+        );
+        assert_eq!(result.rows.len(), 2);
         send(&mut client, &Request::Close {});
         assert_eq!(receive_reply(&mut client), Reply::Closed {});
         finish(&mut client, worker).unwrap();

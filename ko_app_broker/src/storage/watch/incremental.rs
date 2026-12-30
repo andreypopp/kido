@@ -133,14 +133,7 @@ impl Incremental {
                 let changes = dirty
                     .images()
                     .map(|(slot, id, image)| budget.direct(slot, id, image, stats));
-                #[cfg(test)]
-                if dirty.use_sorted_batches() {
-                    return Ok(live
-                        .step_sorted(changes)
-                        .ok()
-                        .map(|(live, edits)| (Self { sources, live }, edits)));
-                }
-                live.step(changes).ok()
+                live.step_with_mode(changes, dirty.batch_mode()).ok()
             }
         };
         Ok(result.map(|(live, edits)| (Self { sources, live }, edits)))

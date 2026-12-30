@@ -13,7 +13,9 @@ mod schema;
 pub(super) use capture::job::{
     CaptureState, CaptureTxn, Observer, Plan as CapturePlan, Write, WriteError, WriteResult,
 };
-pub use capture::{CapturePhase, CaptureStrategy, Changes, begin_capture, finish_capture};
+#[cfg(test)]
+pub(super) use capture::{CapturePhase, CaptureStrategy};
+pub use capture::{Changes, begin_capture, finish_capture};
 pub use query::{Mode, QueryResult, Scalar, Statement};
 pub(super) use query::{
     Projection, QueryContext, QueryError, execute_batch_checked, execute_checked,

@@ -171,10 +171,7 @@ fn sealed_output(
         BUDGET,
         actor,
         registry,
-        (
-            sql::CapturePlan::Keys(sql::CaptureStrategy::PerWrite),
-            write,
-        ),
+        (sql::CapturePlan::default(), write),
         sql::Observer::OFF,
         |rows| encode(sequence, outcome(rows)?),
     );

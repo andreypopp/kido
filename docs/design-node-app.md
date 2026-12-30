@@ -1479,13 +1479,21 @@ active, even if the statement changed no rows. The caller must not
 publish changes until the outer commit succeeds. The triggers cover
 only this connection. They cannot detect writes from another connection.
 
-The standard operation installs the triggers and a temporary log for
-one transaction. The log has no unique constraint. An outer conflict
-policy must not discard a change. Rollback to a savepoint removes its
-records. Storage combines repeated keys when it reads the log.
+For a watched statement or atomic batch, the worker reuses temporary
+triggers that call the Rust recorder. It collects the keys and, where
+possible, the projected values described below. A SQLite-only watch
+needs keys but no projected values. With no watches, remove an old
+installation before the next write and run without capture. Clients
+cannot choose a method.
 
-The comparison also measures the cost of checking the schema once per
-write instead of once per phase. This check is valid only inside the
+The low-level interface for transactions with savepoints installs
+triggers and a temporary log for one transaction. The log has no unique
+constraint. An outer conflict policy must not discard a change. Rollback
+to a savepoint removes its records. Storage combines repeated keys when
+it reads the log.
+
+The worker shares the verified table definitions across capture setup,
+statement execution and collection. This check is valid only inside the
 same immediate transaction. It cannot span a definition change. The
 service cannot supply a physical schema, a trigger, a capture method
 or a verified transaction. The storage comparison stops at the
@@ -1499,10 +1507,11 @@ before reuse. A change to the set of sources or the columns to collect
 requires a new installation. A rollback must leave the previous
 installation usable. Never adopt unexpected temporary objects.
 
-One method writes a temporary log and empties it after each capture.
-The other methods call a private Rust function from the verified
-triggers. Service SQL cannot call that function directly. The function
-copies bounded data. It cannot run SQL or update a subscription.
+For comparison, a second reusable method writes a temporary log and
+empties it after each capture. The production method calls a private
+Rust function from the verified triggers. Service SQL cannot call that
+function directly. The function copies bounded data. It cannot run SQL
+or update a subscription.
 
 SQLite cannot undo a Rust callback. For this reason, Rust capture is
 available only for a complete statement or atomic batch. The caller
@@ -1520,8 +1529,12 @@ its final state because the verified service schema permits no other
 triggers or foreign key actions that can change that row. If this
 condition changes, read the final rows from SQLite instead. An absent
 row differs from a row with null fields and from an unknown result.
-If the values do not fit, keep the full set of changed keys and read
-the missing rows from SQLite.
+If the columns exceed SQLite's function argument limit, keep only keys
+for that source. If the projected values exceed the 8 MiB capture budget,
+discard all projected values for the batch. Keep the complete set of
+changed keys and read the missing rows from SQLite. See
+[Shared query watches](design-ivm-registry.md) for the plan selection
+and recovery rules.
 
 ## Local tools protocol
 

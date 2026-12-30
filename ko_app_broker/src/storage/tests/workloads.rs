@@ -330,6 +330,13 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>) {
     let mut registry = Registry::new(db.id);
     let mut consumers = BTreeMap::new();
     let mut lagging = None;
+    let mut fallback = None;
+    let fallback_query = Statement::new(
+        r#"SELECT DISTINCT lower(status) AS status FROM "sales.order" ORDER BY status"#,
+        vec![],
+    );
+    let fallback_peer = Peer::new(NonZeroU64::MAX);
+    let mut fallback_queries = 0;
     let mut patches = 0_usize;
     let trace::Trace { seed, changes } = trace::small();
     for (
@@ -350,8 +357,55 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>) {
             )
             .unwrap();
         }
-        write_batch(&mut db, Some(&mut registry), batch.end, &statements);
+        let write = db.sealed_write(
+            BUDGET,
+            &service,
+            &mut registry,
+            (
+                sql::CapturePlan::default(),
+                Some(sql::Write::Batch(&statements)),
+            ),
+            sql::Observer::OFF,
+            |_| match batch.end {
+                End::Commit => Ok(()),
+                End::Rollback => Err(()),
+            },
+        );
+        match (batch.end, write) {
+            (End::Commit, Ok(write)) => {
+                if let Some((changes, projected)) = write.capture {
+                    registry.commit_projected(changes, projected);
+                }
+            }
+            (
+                End::Rollback,
+                Err(super::super::TxnFailure::Rejected(sql::WriteError::Preflight(()))),
+            ) => (),
+            (end, _) => panic!("unexpected outcome for {end:?}: {}", batch.label),
+        }
         checked(&mut db, |tx| {
+            let before = registry.stats().sqlite_queries;
+            if let Some(consumer) = &mut fallback {
+                let outcome = pull(tx, &mut registry, fallback_peer, consumer);
+                consumer.deliver(outcome).unwrap();
+            } else {
+                let reset = registry
+                    .watch(tx, fallback_peer, &service, bind(&fallback_query))
+                    .unwrap();
+                fallback = Some(Consumer::new(reset));
+            }
+            let consumer = fallback.as_ref().unwrap();
+            assert_eq!(
+                registry.plan(fallback_peer, consumer.watch).unwrap(),
+                WatchPlan::Sqlite
+            );
+            let raw = authorized_rows(tx, &fallback_query, &["status"])?;
+            consumer.verify(&["status"], &raw, batch.label);
+            fallback_queries = registry
+                .stats()
+                .sqlite_queries
+                .saturating_sub(before)
+                .saturating_add(fallback_queries);
             for (index, workload) in WORKLOADS.iter().enumerate() {
                 let subscriber = (index as u64).saturating_add(1);
                 let peer = Peer::new(NonZeroU64::new(subscriber).unwrap());
@@ -465,7 +519,12 @@ fn sales_trace(mut output: Option<&mut io::StdoutLock<'_>>) {
     }
     assert!(patches > 0);
     let stats = registry.stats();
-    assert_eq!(stats.sqlite_queries, consumers.len() as u64);
-    assert!(stats.key_probes > 0);
+    assert!(fallback_queries > 1);
+    assert_eq!(
+        stats.sqlite_queries,
+        (consumers.len() as u64).saturating_add(fallback_queries)
+    );
+    assert_eq!(stats.key_probes, 0);
+    assert!(stats.direct_rows > 0);
     db.close().unwrap();
 }

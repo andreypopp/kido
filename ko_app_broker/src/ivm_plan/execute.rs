@@ -348,12 +348,12 @@ impl Live {
         self.apply(changes, false, BatchMode::Tree)
     }
 
-    #[cfg(test)]
-    pub(crate) fn step_sorted(
+    pub(crate) fn step_with_mode(
         self,
         changes: impl IntoIterator<Item = Result<Change, Error>>,
+        mode: BatchMode,
     ) -> Result<(Self, Edits), Error> {
-        self.apply(changes, false, BatchMode::Sorted)
+        self.apply(changes, false, mode)
     }
 
     fn apply(
@@ -370,8 +370,11 @@ impl Live {
         let mut overdraft = 0usize;
         let mut join_deltas = 0usize;
         let mut seen = BTreeSet::new();
-        let mut singles = BatchBuilder::new(mode);
-        let mut joins = [BatchBuilder::new(mode), BatchBuilder::new(mode)];
+        let mut singles = BatchBuilder::new(mode, INPUT_DELTA_BYTES)?;
+        let mut joins = [
+            BatchBuilder::new(mode, INPUT_DELTA_BYTES)?,
+            BatchBuilder::new(mode, INPUT_DELTA_BYTES)?,
+        ];
         for change in changes {
             let Change {
                 source,
@@ -486,7 +489,10 @@ impl Live {
         drop(singles);
         let mut result_rows = Delta::default();
         let mut result_bytes = Delta::default();
-        let mut ordered = BatchBuilder::new(mode);
+        let mut ordered = BatchBuilder::new(
+            mode,
+            self.plan.stage_cost.checked_div(4).ok_or(Error::Overflow)?,
+        )?;
         let mut remove = Vec::new();
         for ((sort, row), weight) in sink.iter() {
             result_rows.record(weight, 1)?;
@@ -540,7 +546,6 @@ impl Live {
                         make_put(row, self.ordered.predecessor(sort).map(|(_, row)| row))
                     })
                     .collect(),
-                #[cfg(test)]
                 BatchMode::Sorted => inserted()
                     .zip(
                         self.ordered
