@@ -1,6 +1,7 @@
 // Test data is computed with constants, which cannot overflow.
 #![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
+use crate::ivm_plan::tests::assert_modulo_ties;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -426,7 +427,7 @@ fn compare(
         let actual = rows(&mut live.rows());
         assert_eq!(client, actual, "{} step {at}", context());
         if let Some(databases) = oracle {
-            assert_sqlite(&databases[at], sql, params, &actual);
+            assert_modulo_ties(&databases[at], sql, params, &live);
         }
     }
     let last = &rest.last().unwrap_or(first).0;
@@ -1033,6 +1034,7 @@ fn a_plan_with_an_order_that_the_parts_would_change_is_refused() {
         sink: Sink {
             names: vec!["id".into()],
             order: Vec::new(),
+            ties: 0,
             window: None,
         },
     };

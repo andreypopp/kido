@@ -350,7 +350,7 @@ test("a close timeout quarantines both the original entry and its canonical targ
   const entry = join(f.dir, "service.ts");
   const target = join(f.root, "work.ts");
   symlinkSync(target, entry);
-  writeFileSync(target, `${record} import { closing } from "ko:app/tools";
+  writeFileSync(target, `${record} import { closing } from "ko:app/data";
     ${starting("record('start'); return () => { closing(); return new Promise(() => {}); };")}`);
   await host.started();
   replace(target, `${record} ${starting("record('canonical retry')")}`);

@@ -57,6 +57,9 @@ pub(super) struct SortColumn {
 pub(super) struct Sink {
     pub names: Vec<String>,
     pub order: Vec<SortColumn>,
+    /// The terms of the statement. The terms after them only give each row its
+    /// own place among rows that are tied in the statement.
+    pub ties: usize,
     pub window: Option<Window>,
 }
 

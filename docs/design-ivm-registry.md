@@ -233,21 +233,18 @@ The compiler accepts a subset of SQL:
   maximum has the kind of its column. If a name is both a source column
   and the alias of a different output, the query uses SQLite. Groups
   that `HAVING` hides still count against the state limits.
-- Supply a total order. For one table, include its primary key. For
-  joins, include all input primary keys. For a single inner join, the
-  primary key of one side suffices when the join uses the primary key
-  on the other side. For a single left join, the left primary key
-  suffices when the right join column is its primary key. For grouped
-  output, include all group columns. The order can also use aggregates
-  or their aliases, and an aggregate need not be in the output. For
-  `DISTINCT`, the order columns must be exactly the selected columns.
-  Order terms can specify direction and null placement.
-- With a total `ORDER BY`, use `LIMIT` with an optional `OFFSET`.
-  Supply integers from 0 as constants or parameters. In
-  `LIMIT offset, count`, the offset comes first. Bind `?` parameters
-  in the order they occur: `WHERE`, `HAVING`, then the window. The plan
-  keeps the entire ordered result in the watch memory. The limits of a
-  result count only the visible rows.
+- `ORDER BY` can use source columns, group columns, aggregates and
+  their aliases. An aggregate need not be in the output. Terms can
+  specify direction and null placement. For `DISTINCT`, each order
+  column must be a selected column. The order need not be total, and a
+  query needs no `ORDER BY`. [Tied rows](#tied-rows) tells which rows
+  the plan then shows.
+- Use `LIMIT` with an optional `OFFSET`. Supply integers from 0 as
+  constants or parameters. In `LIMIT offset, count`, the offset comes
+  first. Bind `?` parameters in the order they occur: `WHERE`,
+  `HAVING`, then the window. The plan keeps the entire ordered result
+  in the watch memory. The limits of a result count only the visible
+  rows.
 
 These are eligibility conditions, not a second SQL dialect for clients.
 The compiler can decline a query, for example if names are ambiguous,
@@ -276,6 +273,48 @@ registry operation, invalidate the registry. Release any new
 subscription that the caller did not receive. Handle a `WatchError` as a
 failed operation, not a successful transaction with an error as its
 return value.
+
+## Tied rows
+
+Rows are tied if all terms of `ORDER BY` are equal. SQL gives them no
+order, so each order is a valid result, also at an edge of a window.
+Without `ORDER BY`, all rows are tied.
+
+If the order is not total, the compiler adds hidden last terms, in
+ascending order:
+
+| Query | Hidden terms |
+| --- | --- |
+| Projection | The primary keys of all inputs |
+| Grouping | The group columns |
+| `DISTINCT` | The selected columns |
+
+Each row thus has one place, which does not depend on the order of the
+seed. The hidden terms are part of the identity of a row, but not of the
+output. A change to a tied row outside the window changes nothing for
+the client and gives no new version.
+
+The plan and SQLite can show different tied rows. Compare the first
+result of a plan as follows, and use SQLite if it fails:
+
+1. The numbers of visible rows must be equal.
+2. A tie group that the window shows completely must have the same rows,
+   with the same number of each, at the same positions.
+3. An edge of the window can cut a tie group. If its visible rows
+   differ, run the authorized statement without its window on the same
+   snapshot. Each visible row of the plan must be a different row of
+   that group. Read the rows one by one without the limits of a result,
+   and stop as soon as each row is found.
+4. If this fails and a sum of `REAL` values decides the place of a row
+   or whether `HAVING` shows it, compare again with the tolerance for
+   such sums. `WatchStats::near_ties` counts only this case.
+
+To remove the window, replace a limit `v` with `-1-0*(v)` and an offset
+`v` with `0*(v)`, so that the parameters stay the same.
+
+When a view changes between a plan and SQLite, it can show other tied
+rows. An application that needs a certain order must add a unique column
+to `ORDER BY`.
 
 ## Seeds, work and the return to a plan
 
@@ -317,6 +356,11 @@ table applies. Otherwise a key with very many matches would cause a seed
 for each commit. A storage
 error or an interrupted read is never a reason for a requery.
 
+A view can lose its state because of data, for example after a commit
+with too many changed keys or an unknown outcome. It then keeps the
+number of failures, the steps since a seed for work, and the wait time
+on SQLite. Only a new schema version clears them.
+
 ## Delivery
 
 Keep at most one patch per shared view. A reader at its base version
@@ -325,6 +369,12 @@ Each insertion names its immediate predecessor, or the head of the
 result. A change to row identities matters even if the display values
 are equal. A new seed replaces all identities. It thus always gives a new
 version and a reset, even if the visible rows are the same.
+
+A plan never gives a row a key that the view had before, also after a
+new seed or a time on SQLite. While the view uses SQLite, the key of a
+row is its position, so the same key can name another row in the next
+version. An application that keeps state for a row must thus use the
+row's own id, not the key.
 
 A reader with no version or a gap gets the complete result. A future
 version is invalid. If the version is current, the caller can wait

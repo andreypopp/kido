@@ -1,3 +1,4 @@
+use std::ops::ControlFlow;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -66,6 +67,9 @@ pub struct QueryResult {
     pub row_count: usize,
     pub sources: BTreeSet<String>,
 }
+
+/// Takes one row of a result. `Break` ends the query.
+pub(in crate::storage) type RowSink<'a> = &'a mut dyn FnMut(&[Scalar]) -> ControlFlow<()>;
 
 /// Each table that SQLite read, with the columns that it reported.
 type Reads = BTreeMap<String, BTreeSet<String>>;
@@ -964,6 +968,7 @@ fn run_statement(
     bytes: &mut usize,
     prepared: impl FnOnce(bool) -> rusqlite::Result<()>,
     check: impl FnOnce() -> rusqlite::Result<()>,
+    mut sink: Option<RowSink<'_>>,
 ) -> rusqlite::Result<QueryResult> {
     let mut batch = Batch::new(tx, &statement.sql);
     let mut stmt = batch
@@ -1008,6 +1013,9 @@ fn run_statement(
     }
     check()?;
     let mut rows = Vec::new();
+    let mut streamed = 0_usize;
+    // A sink keeps no result here, so the limits of a result do not apply to it.
+    let limited = sink.is_none();
     let row_count = if columns.is_empty() {
         if mode == Mode::Watch {
             return Err(function_error(
@@ -1018,17 +1026,20 @@ fn run_statement(
     } else {
         let mut cursor = stmt.raw_query();
         while let Some(row) = cursor.next()? {
-            if rows.len() >= MAX_ROWS.min(MAX_CELLS.checked_div(columns.len()).unwrap_or_default())
+            if limited
+                && rows.len()
+                    >= MAX_ROWS.min(MAX_CELLS.checked_div(columns.len()).unwrap_or_default())
             {
                 return Err(explain::refused(format!(
                     "the result has too many rows; the limit is {MAX_ROWS} rows and \
                      {MAX_CELLS} values"
                 )));
             }
-            charge(bytes, 32)?;
+            let mut spent = |size: usize| if limited { charge(bytes, size) } else { Ok(()) };
+            spent(32)?;
             let mut values = Vec::with_capacity(columns.len());
             for (i, (_, boolean)) in columns.iter().enumerate() {
-                charge(bytes, 32)?;
+                spent(32)?;
                 let scalar = match row.get_ref(i)? {
                     ValueRef::Null => Scalar::Null,
                     ValueRef::Integer(n) if *boolean && matches!(n, 0 | 1) => {
@@ -1037,7 +1048,7 @@ fn run_statement(
                     ValueRef::Integer(n) if !boolean => Scalar::Integer(n),
                     ValueRef::Real(n) if n.is_finite() && !boolean => Scalar::Real(n),
                     ValueRef::Text(s) if !boolean => {
-                        charge(bytes, s.len().saturating_mul(6))?;
+                        spent(s.len().saturating_mul(6))?;
                         Scalar::Text(
                             std::str::from_utf8(s)
                                 .map_err(|_| function_error("invalid SQL text"))?
@@ -1048,9 +1059,17 @@ fn run_statement(
                 };
                 values.push(scalar);
             }
-            rows.push(values);
+            match &mut sink {
+                Some(sink) => {
+                    streamed = streamed.saturating_add(1);
+                    if sink(&values).is_break() {
+                        break;
+                    }
+                }
+                None => rows.push(values),
+            }
         }
-        rows.len()
+        rows.len().saturating_add(streamed)
     };
     Ok(QueryResult {
         columns: columns.into_iter().map(|(name, _)| name).collect(),
@@ -1262,6 +1281,25 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         self.run(statement, Mode::Watch, &mut bytes)
     }
 
+    /// [`Self::watch`] that gives each row to `sink` and keeps none, without
+    /// the limits of a result. `Break` ends the query. The result has no rows.
+    pub(in crate::storage) fn watch_rows(
+        &self,
+        statement: &Statement,
+        sink: RowSink<'_>,
+    ) -> Result<QueryResult, QueryError> {
+        input(statement).map_err(QueryError::Statement)?;
+        let mut bytes = MAX_BYTES;
+        self.run_one(
+            statement,
+            Mode::Watch,
+            &mut bytes,
+            Counters::Refused,
+            |_| Ok(()),
+            Some(sink),
+        )
+    }
+
     /// What a watch query reads. It prepares the statement and does not run it.
     /// `None`: SQLite does not report each column, as in a join with USING or NATURAL.
     pub(in crate::storage) fn reads(
@@ -1307,7 +1345,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         mode: Mode,
         bytes: &mut usize,
     ) -> Result<QueryResult, QueryError> {
-        self.run_one(statement, mode, bytes, Counters::Refused, |_| Ok(()))
+        self.run_one(statement, mode, bytes, Counters::Refused, |_| Ok(()), None)
     }
 
     /// A statement of a transaction. `written` says whether a statement before it wrote.
@@ -1319,10 +1357,17 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
     ) -> Result<QueryResult, QueryError> {
         let counters = Counters::Work { written: *written };
         let mut writes = false;
-        let result = self.run_one(statement, Mode::Execute, bytes, counters, |readonly| {
-            writes = !readonly;
-            Ok(())
-        })?;
+        let result = self.run_one(
+            statement,
+            Mode::Execute,
+            bytes,
+            counters,
+            |readonly| {
+                writes = !readonly;
+                Ok(())
+            },
+            None,
+        )?;
         *written |= writes;
         Ok(result)
     }
@@ -1408,11 +1453,18 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 } else {
                     Counters::Refused
                 };
-                self.run_one(statement, Mode::Execute, bytes, counters, |readonly| {
-                    running(cancel)?;
-                    written |= !readonly;
-                    prepared(readonly)
-                })
+                self.run_one(
+                    statement,
+                    Mode::Execute,
+                    bytes,
+                    counters,
+                    |readonly| {
+                        running(cancel)?;
+                        written |= !readonly;
+                        prepared(readonly)
+                    },
+                    None,
+                )
                 .map_err(|error| match error {
                     QueryError::Statement(error) if batch && statements.len() > 1 => {
                         QueryError::Statement(explain::numbered(error, number))
@@ -1430,6 +1482,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         bytes: &mut usize,
         counters: Counters,
         prepared: impl FnOnce(bool) -> rusqlite::Result<()>,
+        sink: Option<RowSink<'_>>,
     ) -> Result<QueryResult, QueryError> {
         let joined = preflight(&statement.sql, &self.policy.capture)
             .and_then(|names| names.map_or(Ok(Vec::new()), |names| self.policy.joined(names)))
@@ -1452,11 +1505,12 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
             readonly.set(value);
             prepared(value)
         };
-        let result = run_statement(self.tx, statement, mode, bytes, prepared, || {
+        let check = || {
             opened = Some(self.verdict(&statement.sql, &statement.params, readonly.get())?);
             Ok(())
-        })
-        .map_err(|error| explain::refused_id(error, &self.policy.schema.tables));
+        };
+        let result = run_statement(self.tx, statement, mode, bytes, prepared, check, sink)
+            .map_err(|error| explain::refused_id(error, &self.policy.schema.tables));
         drop(guard);
         let mut sources = recorded(sources)?.into_keys().collect::<BTreeSet<_>>();
         sources.extend(joined);

@@ -50,6 +50,7 @@ impl Watched {
     fn open(project: &Project, rows: &[Statement], query: Statement) -> Self {
         let (mut db, service) = setup(project, rows).unwrap();
         let mut registry = Registry::new(db.id());
+        registry.time_limit(None);
         let schema = db.store.schema.clone();
         let outcome = db
             .store

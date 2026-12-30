@@ -277,9 +277,11 @@ impl Registry {
                 state_bytes: 0,
                 statement,
                 version: NonZeroU64::MIN,
+                keys: 0,
                 answered: false,
                 members: 0,
                 state: State::Recover,
+                kept: None,
             };
             if view.retained_bytes() > self.room() {
                 return Err(WatchError::Limit);
@@ -399,6 +401,7 @@ impl Registry {
         self.stats.sqlite_queries = self.stats.sqlite_queries.saturating_add(1);
         match next {
             Ok((version, (state, bytes))) => {
+                view.keep_keys();
                 view.version = version;
                 view.answered = true;
                 view.state = state;
@@ -446,6 +449,11 @@ impl Registry {
             });
             self.account();
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn keys(&self, peer: Peer, watch: Watch) -> Result<u64, WatchError> {
+        Ok(self.view(self.view_id(peer, watch)?)?.keys)
     }
 
     /// The runs that the registry ended.

@@ -3,14 +3,141 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
 use crate::ivm_plan::execute::Value;
 
-use super::super::sql::Scalar;
+use super::super::sql::{RowSink, Scalar};
 use super::incremental::{same, value};
 
 // The comparisons of the matching for each candidate and each row of SQLite.
 const COMPARISONS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Agreement {
+    Yes,
+    No,
+    NoMemory,
+}
+
+/// A tie group that an edge of the window cuts, with other rows than SQLite's.
+struct Cut<'a> {
+    start: usize,
+    end: usize,
+    /// Our visible rows that SQLite's full result has not shown yet, by their
+    /// exact cells.
+    missing: BTreeMap<Vec<Value>, Vec<&'a [Value]>>,
+    count: usize,
+}
+
+/// Whether SQLite's rows `shown` agree with our rows where the order of the
+/// statement decides, and have the same rows of each tie group. `ours` are all
+/// our rows in order, each with whether it is tied with the row before it.
+/// `full` gives the rows of SQLite without the window, and only runs if an edge
+/// of the window cuts a group whose visible rows differ.
+pub(super) fn agree<'a, E>(
+    ours: impl Iterator<Item = (bool, &'a [Value])>,
+    (offset, limit): (usize, usize),
+    shown: &[Vec<Scalar>],
+    approximate: &[bool],
+    room: usize,
+    full: impl FnOnce(RowSink<'_>) -> Result<(), E>,
+) -> Result<Agreement, E> {
+    let end = offset.saturating_add(limit);
+    let mut ours = ours.peekable();
+    let (mut position, mut start, mut visible) = (0_usize, 0_usize, 0_usize);
+    let mut group = Vec::new();
+    let mut cuts = Vec::new();
+    while let Some((_, row)) = ours.next() {
+        if (offset..end).contains(&position) {
+            visible = visible.saturating_add(1);
+            // A visible row costs its place here and in a cut group.
+            if visible.saturating_mul(128) > room {
+                return Ok(Agreement::NoMemory);
+            }
+            group.push(row);
+        }
+        position = position.saturating_add(1);
+        if ours.peek().is_some_and(|&(tied, _)| tied) {
+            continue;
+        }
+        if !group.is_empty() {
+            let from = start.max(offset).saturating_sub(offset);
+            let Some(theirs) = shown.get(from..from.saturating_add(group.len())) else {
+                return Ok(Agreement::No);
+            };
+            let rows = group.iter().map(|&row| (row, false)).collect::<Vec<_>>();
+            if !accepts(&rows, |_, _| None, (0, None), theirs, approximate) {
+                if start >= offset && position <= end {
+                    return Ok(Agreement::No);
+                }
+                let mut missing = BTreeMap::<Vec<Value>, Vec<&[Value]>>::new();
+                for &row in &group {
+                    let key = exact(row.iter().cloned().map(Some), approximate);
+                    missing
+                        .entry(key.unwrap_or_default())
+                        .or_default()
+                        .push(row);
+                }
+                cuts.push(Cut {
+                    start,
+                    end: position,
+                    missing,
+                    count: group.len(),
+                });
+            }
+            group.clear();
+        }
+        start = position;
+        if position >= end {
+            break;
+        }
+    }
+    if visible != shown.len() {
+        return Ok(Agreement::No);
+    }
+    let Some(last) = cuts.iter().map(|cut| cut.end).max() else {
+        return Ok(Agreement::Yes);
+    };
+    let mut at = 0_usize;
+    let mut left = cuts.iter().map(|cut| cut.count).sum::<usize>();
+    full(&mut |theirs| {
+        if let Some(cut) = cuts
+            .iter_mut()
+            .find(|cut| (cut.start..cut.end).contains(&at))
+            && let Some(key) = exact(theirs.iter().map(value), approximate)
+            && let Some(rows) = cut.missing.get_mut(&key)
+            && let Some(found) = rows.iter().position(|row| {
+                row.iter()
+                    .zip(theirs)
+                    .zip(approximate)
+                    .all(|((cell, expected), &sum)| same(cell, expected, sum))
+            })
+        {
+            rows.swap_remove(found);
+            left = left.saturating_sub(1);
+        }
+        at = at.saturating_add(1);
+        if left == 0 || at >= last {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })?;
+    Ok(if left == 0 {
+        Agreement::Yes
+    } else {
+        Agreement::No
+    })
+}
+
+/// The cells of a row that have no tolerance.
+fn exact(row: impl Iterator<Item = Option<Value>>, approximate: &[bool]) -> Option<Vec<Value>> {
+    row.zip(approximate)
+        .filter(|(_, approximate)| !**approximate)
+        .map(|(cell, _)| cell)
+        .collect()
+}
 
 /// `rows` are the candidates in our order, each with whether it is optional.
 /// `approximate` names the output columns that hold a sum of reals.
@@ -195,6 +322,36 @@ mod tests {
                 (found.0, found.1)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_cut_tie_group_needs_each_of_our_rows_in_the_full_result() {
+        let row = |tag: &str| vec![Value::Text(tag.into())];
+        let theirs = |tag: &str| vec![Scalar::Text(tag.into())];
+        // Our window holds two rows of one group of three.
+        let check = |ours: [&str; 3], full: [&str; 3]| {
+            let ours = ours.map(row);
+            let tied = ours
+                .iter()
+                .enumerate()
+                .map(|(at, row)| (at > 0, row.as_slice()));
+            let shown = [theirs(full[2]), theirs(full[0])];
+            let mut read = 0;
+            let agreed = agree(tied, (0, 2), &shown, &[false], usize::MAX, |sink| {
+                for tag in full {
+                    read += 1;
+                    if sink(&theirs(tag)).is_break() {
+                        break;
+                    }
+                }
+                Ok::<_, ()>(())
+            });
+            (agreed.unwrap(), read)
+        };
+        assert_eq!(check(["a", "b", "c"], ["a", "b", "c"]), (Agreement::Yes, 2));
+        assert_eq!(check(["a", "z", "c"], ["a", "b", "c"]), (Agreement::No, 3));
+        // Two equal rows of ours need two rows of SQLite.
+        assert_eq!(check(["a", "a", "c"], ["a", "b", "c"]), (Agreement::No, 3));
     }
 
     fn accepted(given: &[Given], window: (usize, Option<usize>), tags: &str) -> bool {
