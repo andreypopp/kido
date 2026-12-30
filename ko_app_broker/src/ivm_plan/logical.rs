@@ -1,15 +1,7 @@
 //! A query as nodes in topological order. A column is its position in the output
 //! row of its node.
 
-use super::{Atom, Extreme, JoinKind, Kind, Operand, Predicate, Source, Window, scalar::Affinity};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Type {
-    pub affinity: Affinity,
-    /// `None` when it is not known statically.
-    pub kind: Option<Kind>,
-    pub nullable: bool,
-}
+use super::{Atom, Extreme, JoinKind, Operand, Predicate, Source, Window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Metric {
@@ -69,18 +61,14 @@ pub(super) struct Sink {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Plan {
     pub sources: Vec<Source>,
-    pub nodes: Vec<(Node, Vec<Type>)>,
+    pub nodes: Vec<Node>,
     pub sink: Sink,
 }
 
 impl Plan {
     /// Appends a node and returns its index.
-    pub(super) fn push(&mut self, node: Node, columns: Vec<Type>) -> usize {
-        self.nodes.push((node, columns));
+    pub(super) fn push(&mut self, node: Node) -> usize {
+        self.nodes.push(node);
         self.nodes.len().saturating_sub(1)
-    }
-
-    pub(super) fn columns(&self, node: usize) -> Option<&[Type]> {
-        self.nodes.get(node).map(|(_, columns)| columns.as_slice())
     }
 }

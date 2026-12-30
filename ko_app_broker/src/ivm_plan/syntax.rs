@@ -440,3 +440,19 @@ pub(super) fn parse(sql: &str) -> Option<Query<'_>> {
     p.take(Token::Semicolon);
     p.current().is_none().then_some(query)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+
+    #[test]
+    fn join_keyword_is_required_after_inner() {
+        let prefix = r#"SELECT a.id FROM "sales.item" AS a"#;
+        let suffix = r#""sales.item" AS b ON a.id=b.id ORDER BY a.id,b.id"#;
+        for keyword in ["JOIN", "INNER JOIN"] {
+            assert!(parse(&format!("{prefix} {keyword} {suffix}")).is_some());
+        }
+        assert!(parse(&format!("{prefix} INNER {suffix}")).is_none());
+        assert!(parse(&format!("{prefix} INNER ORDER BY a.id")).is_none());
+    }
+}

@@ -1,9 +1,7 @@
 //! Names, parameters, kinds and the proof of a total order, from a query block
 //! to logical nodes.
 
-use super::logical::{Metric, Node, Plan, Sink, SortColumn, Type};
-use super::predicate::Binder;
-use super::scalar::Affinity;
+use super::logical::{Metric, Node, Plan, Sink, SortColumn};
 use super::syntax::{self, Bounds, Item, Literal, Name, Query};
 use super::{
     Atom, Column, ColumnSpec, Expr, JoinKind, JoinSpec, Kind, Operand, ParameterKind, Predicate,
@@ -277,6 +275,55 @@ fn window(bounds: Option<&Bounds<'_>>, binder: &mut Binder<'_>) -> Option<Option
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Binding {
+    Unset,
+    Named,
+    Positional(usize),
+}
+
+#[derive(Debug)]
+struct Binder<'a> {
+    parameters: &'a [ParameterKind],
+    seen: Vec<bool>,
+    mode: Binding,
+}
+
+impl<'a> Binder<'a> {
+    fn new(parameters: &'a [ParameterKind]) -> Self {
+        Self {
+            parameters,
+            seen: vec![false; parameters.len()],
+            mode: Binding::Unset,
+        }
+    }
+
+    /// `None` is `?`, `Some(n)` is `$n+1`.
+    fn bind(&mut self, marker: Option<usize>) -> Option<(usize, ParameterKind)> {
+        let index = match (self.mode, marker) {
+            (Binding::Unset | Binding::Named, Some(index)) => {
+                self.mode = Binding::Named;
+                index
+            }
+            (Binding::Unset, None) => {
+                self.mode = Binding::Positional(1);
+                0
+            }
+            (Binding::Positional(index), None) => {
+                self.mode = Binding::Positional(index.checked_add(1)?);
+                index
+            }
+            _ => return None,
+        };
+        *self.seen.get_mut(index)? = true;
+        Some((index, *self.parameters.get(index)?))
+    }
+
+    fn complete(self) -> bool {
+        self.seen.into_iter().all(|used| used)
+    }
+}
+
 #[derive(Debug)]
 struct Block<'a> {
     scopes: Scopes<'a>,
@@ -446,30 +493,6 @@ fn block<'a>(
     (block.total()? && (block.window.is_none() || !block.order.is_empty())).then_some(block)
 }
 
-fn scan_type(column: &ColumnSpec) -> Type {
-    Type {
-        affinity: match column.kind {
-            Kind::Text => Affinity::Text,
-            Kind::Bool | INTEGER => Affinity::Integer,
-        },
-        kind: Some(column.kind),
-        nullable: column.nullable,
-    }
-}
-
-fn metric_type(metric: Metric, input: &[Type]) -> Option<Type> {
-    let (kind, nullable) = match metric {
-        Metric::Count(_) => (Some(INTEGER), false),
-        Metric::Sum(_) => (Some(INTEGER), true),
-        Metric::Extreme(_, column) => (input.get(column)?.kind, true),
-    };
-    Some(Type {
-        affinity: Affinity::None,
-        kind,
-        nullable,
-    })
-}
-
 /// Where each column of the sources is in a row of the joins.
 #[derive(Debug)]
 struct Layout {
@@ -505,8 +528,7 @@ fn filter(
             test: atom.test,
         })
     })?;
-    let columns = plan.columns(input)?.to_vec();
-    Some(plan.push(Node::Filter { input, predicate }, columns))
+    Some(plan.push(Node::Filter { input, predicate }))
 }
 
 fn build(mut block: Block<'_>) -> Option<Plan> {
@@ -547,13 +569,8 @@ fn build(mut block: Block<'_>) -> Option<Plan> {
         .map(Some)
         .partition(|term| !outer && matches!(term, Some(Predicate::Atom(_))));
     let mut inputs = Vec::new();
-    for (source, scope) in block.scopes.0.iter().enumerate() {
-        let columns = scope
-            .required
-            .iter()
-            .map(|&index| scope.spec.columns.get(index).map(scan_type))
-            .collect::<Option<_>>()?;
-        let mut top = plan.push(Node::Scan { source }, columns);
+    for source in 0..block.scopes.0.len() {
+        let mut top = plan.push(Node::Scan { source });
         for term in &mut early {
             if matches!(term, Some(Predicate::Atom(atom)) if atom.column.source == source) {
                 top = filter(&mut plan, top, term.take()?, |column| layout.local(column))?;
@@ -564,19 +581,13 @@ fn build(mut block: Block<'_>) -> Option<Plan> {
     let mut inputs = inputs.into_iter();
     let mut top = inputs.next()?;
     for (join, right) in block.joins.iter().zip(inputs) {
-        let mut columns = plan.columns(top)?.to_vec();
-        columns.extend(plan.columns(right)?.iter().map(|&column| Type {
-            nullable: column.nullable || join.kind == JoinKind::Left,
-            ..column
-        }));
-        let node = Node::Join {
+        top = plan.push(Node::Join {
             kind: join.kind,
             left: top,
             right,
             left_key: layout.joined(join.prior)?,
             right_key: layout.local(join.new)?,
-        };
-        top = plan.push(node, columns);
+        });
     }
     for term in late.into_iter().flatten() {
         top = filter(&mut plan, top, term, |column| layout.joined(column))?;
@@ -629,39 +640,21 @@ fn build(mut block: Block<'_>) -> Option<Plan> {
         })
         .collect::<Option<Vec<_>>>()?;
     if grouped {
-        let input = plan.columns(top)?;
         let keys = block
             .group
             .iter()
             .map(|&column| layout.joined(column))
             .collect::<Option<Vec<_>>>()?;
-        let mut types = keys
-            .iter()
-            .map(|&key| input.get(key).copied())
-            .collect::<Option<Vec<_>>>()?;
-        types.push(Type {
-            affinity: Affinity::None,
-            kind: Some(INTEGER),
-            nullable: false,
-        });
-        for &metric in &metrics {
-            types.push(metric_type(metric, input)?);
-        }
-        let node = Node::Aggregate {
+        top = plan.push(Node::Aggregate {
             input: top,
             keys,
             metrics,
-        };
-        top = plan.push(node, types);
+        });
         for predicate in having {
-            let columns = plan.columns(top)?.to_vec();
-            top = plan.push(
-                Node::Filter {
-                    input: top,
-                    predicate,
-                },
-                columns,
-            );
+            top = plan.push(Node::Filter {
+                input: top,
+                predicate,
+            });
         }
     }
     for (&column, &(_, descending, nulls_first)) in order_columns.iter().zip(&block.order) {
@@ -678,20 +671,12 @@ fn build(mut block: Block<'_>) -> Option<Plan> {
             nulls_first,
         });
     }
-    let input = plan.columns(top)?;
-    let types = columns
-        .iter()
-        .map(|&column| input.get(column).copied())
-        .collect::<Option<Vec<_>>>()?;
-    let top = plan.push(
-        Node::Map {
-            input: top,
-            columns,
-        },
-        types.clone(),
-    );
+    let top = plan.push(Node::Map {
+        input: top,
+        columns,
+    });
     if block.distinct {
-        plan.push(Node::Distinct { input: top }, types);
+        plan.push(Node::Distinct { input: top });
     }
     Some(plan)
 }
@@ -699,3 +684,6 @@ fn build(mut block: Block<'_>) -> Option<Plan> {
 pub(super) fn resolve(sql: &str, params: &[ParameterKind], specs: &[SourceSpec]) -> Option<Plan> {
     build(block(sql, syntax::parse(sql)?, params, specs)?)
 }
+
+#[cfg(test)]
+mod tests;
