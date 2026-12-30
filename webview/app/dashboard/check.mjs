@@ -125,6 +125,56 @@ try {
     const kept = inspector.locator('.log li', { has: page.getByText(first.text, { exact: true }) });
     assert.ok(Math.abs(await kept.evaluate(row => row.getBoundingClientRect().top) - first.top) <= 1);
     assert.equal(await page.evaluate(() => getSelection().toString()), first.text);
+    const label = dark ? 'dark' : 'light';
+    const scrollTop = () => inspector.evaluate(node => node.scrollTop);
+    const scrollTo = top => inspector.evaluate((node, top) => { node.scrollTop = top; }, top);
+    const lines = inspector.locator('.log li');
+    await log('full');
+    await verify(inspector).toContainText('line 199');
+    // The end again: the reader follows again.
+    await scrollTo(1e6);
+    await log('moved');
+    await verify(inspector).toContainText('line 204');
+    await verify.poll(atEnd).toBe(true);
+    // Another row, and the same row again, open at the newest entry.
+    await scrollTo(0);
+    await failed.click();
+    await verify(lines).toHaveCount(200);
+    await verify.poll(atEnd).toBe(true);
+    await scrollTo(0);
+    await todo.click();
+    await verify(lines).toHaveCount(200);
+    await verify.poll(atEnd).toBe(true);
+    await shot(`log-open-${label}`);
+    await update('stacked');
+    await log('sample');
+    await page.getByRole('button', { name: 'todo.ts Failed' }).click();
+    await verify(lines).toHaveCount(5);
+    await verify.poll(atEnd).toBe(true);
+    await shot(`log-stack-${label}`);
+    // At the end, a change of the details above and of the pane keep the end.
+    await log('none');
+    await page.getByRole('button', { name: 'mail.ts Starting' }).click();
+    await verify(inspector).toContainText('No output yet.');
+    await log('sample');
+    await verify(lines).toHaveCount(5);
+    await page.setViewportSize({ width: 520, height: 300 });
+    await verify.poll(atEnd).toBe(true);
+    await update('mailFailed');
+    await verify(inspector.locator('.stack')).toContainText('at e');
+    await verify.poll(atEnd).toBe(true);
+    await page.setViewportSize({ width: 320, height: 240 });
+    await verify.poll(atEnd).toBe(true);
+    // A row without entries stays at its top, and a reader who moved before the first ones is not moved.
+    await update('initial');
+    await log('none');
+    await todo.click();
+    await verify(inspector.locator('.log')).toHaveCount(0);
+    assert.equal(await scrollTop(), 0);
+    await scrollTo(20);
+    await log('sample');
+    await verify(lines).toHaveCount(5);
+    assert.equal(await scrollTop(), 20);
     await log('none');
     await verify(inspector.locator('.log')).toHaveCount(0);
     await page.setViewportSize({ width: 520, height: 600 });

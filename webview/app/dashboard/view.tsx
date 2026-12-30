@@ -75,12 +75,12 @@ function Details({ row }: { row: Entry }) {
   </div>;
 }
 
-/** The log of the selected row, read again each second. `follow` runs before an update which moves the end. */
-function useLog(read: Actions['logs'], row: Entry, follow: () => void) {
+/** The log of the selected row, read again each second. `update` runs before each new list shows. */
+function useLog(read: Actions['logs'], row: Entry, id: string, update: () => void) {
   const file = isFile(row) ? fileName(row.path) : undefined;
   const name = isFile(row) ? undefined : row.name;
   const [log, setLog] = useState<{ key: string; entries: readonly LogEntry[] }>();
-  const key = JSON.stringify([file, name]);
+  const key = JSON.stringify([id, file, name]);
   useEffect(() => {
     const life = new AbortController();
     let next: ReturnType<typeof setTimeout> | undefined;
@@ -91,7 +91,7 @@ function useLog(read: Actions['logs'], row: Entry, follow: () => void) {
         if (life.signal.aborted) return;
         const text = JSON.stringify(entries);
         if (text !== shown) {
-          if (shown !== undefined) follow();
+          update();
           shown = text;
           setLog({ key, entries });
         }
@@ -124,40 +124,72 @@ function Log({ entries }: { entries: readonly LogEntry[] }) {
 
 function Inspector({ row, id, read }: { row: Entry; id: string; read: Actions['logs'] }) {
   const scroll = useRef<HTMLDivElement>(null);
-  const atEnd = useRef(false);
+  // Whether the reader is at the end of a log, and the last place which decided it.
+  const end = useRef(false);
+  const place = useRef(0);
+  const logged = useRef(false);
   // The entries from the first visible one on, with their places: WebKit has no scroll anchoring.
   const held = useRef<readonly (readonly [Element, number])[]>([]);
   const [scrollable, setScrollable] = useState(false);
-  const entries = useLog(read, row, () => {
+
+  // A scroll event can come after the content grew: only a place which changed is news of the reader.
+  function look() {
     const node = scroll.current;
-    if (!node) return;
-    atEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 1;
+    if (!node || !logged.current || node.scrollTop === place.current) return;
+    place.current = node.scrollTop;
+    end.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 1;
+  }
+  function follow() {
+    const node = scroll.current;
+    if (!node || !end.current) return;
+    node.scrollTop = node.scrollHeight;
+    place.current = node.scrollTop;
+  }
+
+  const entries = useLog(read, row, id, () => {
+    const node = scroll.current;
+    look();
+    if (!node || end.current) return;
     const top = node.getBoundingClientRect().top;
     const rows = Array.from(node.querySelectorAll('.log li'), row => [row, row.getBoundingClientRect()] as const);
     // Above the log the details are in view, and they do not move.
-    held.current = atEnd.current || !rows.length || rows[0][1].top >= top ? []
+    held.current = !rows.length || rows[0][1].top >= top ? []
       : rows.filter(([, box]) => box.bottom > top).map(([row, box]) => [row, box.top] as const);
   });
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!node || !node.firstElementChild) return;
-    const resize = () => setScrollable(node.scrollHeight > node.clientHeight);
+    const resize = () => {
+      setScrollable(node.scrollHeight > node.clientHeight);
+      follow();
+    };
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(node);
     observer.observe(node.firstElementChild);
     return () => observer.disconnect();
   }, []);
-  useLayoutEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [id]);
+  useLayoutEffect(() => {
+    end.current = logged.current = false;
+    place.current = 0;
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }, [id]);
   useLayoutEffect(() => {
     const node = scroll.current;
-    if (node && atEnd.current) node.scrollTop = node.scrollHeight;
+    if (!node) return;
+    // A log opens at its newest entries, unless the reader has moved since the selection.
+    if (!entries?.length) end.current = false;
+    else if (!logged.current) {
+      place.current = node.scrollTop;
+      end.current = node.scrollTop === 0;
+    }
+    logged.current = !!entries?.length;
+    follow();
     const kept = held.current.find(([row]) => row.isConnected);
-    if (node && kept) node.scrollTop += kept[0].getBoundingClientRect().top - kept[1];
-    atEnd.current = false;
+    if (kept) node.scrollTop += kept[0].getBoundingClientRect().top - kept[1];
     held.current = [];
   }, [entries]);
-  return <div className="inspector"><div className="inspector-scroll" ref={scroll} role="region" aria-label="Service details" tabIndex={scrollable ? 0 : -1}>
+  return <div className="inspector"><div className="inspector-scroll" ref={scroll} onScroll={look} role="region" aria-label="Service details" tabIndex={scrollable ? 0 : -1}>
     <Band width="pane" tint="neutral" bar="none"><Details row={row} />{entries && (entries.length > 0 || isFile(row)) && <Log entries={entries} />}</Band>
   </div></div>;
 }
