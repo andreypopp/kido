@@ -295,7 +295,7 @@ test("lost enrollment and mutation replies do not replay requests", async t => {
   ]);
 });
 
-test("a stale socket means that no broker runs, and a later get tries again", bounded, async t => {
+test("a stale socket means that no broker runs, and a later get tries again", async t => {
   const f = await fixture(t);
   const client = f.scope();
   await f.leaveStaleSocket();
