@@ -1,0 +1,531 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
+use std::rc::Rc;
+
+use super::{Comparison, Kind, Operand, ParameterKind, Source, SourceSpec};
+use crate::ivm::{Batch, Error, Join, Ordered};
+
+mod layout;
+use layout::{Layout, SortKey};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Integer(i64),
+    Text(Rc<str>),
+}
+
+pub type Row = Rc<[Value]>;
+pub type Key = NonZeroU64;
+
+#[derive(Debug)]
+pub struct Change {
+    pub source: usize,
+    pub id: Rc<str>,
+    pub current: Option<Row>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Edits {
+    pub remove: Vec<Key>,
+    pub put: Vec<Put>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Put {
+    pub key: Key,
+    pub after: Option<Key>,
+    pub row: Row,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub input_rows: usize,
+    pub retained_bytes: usize,
+    pub scratch_bytes: usize,
+    pub max_pairs: usize,
+    pub result_rows: usize,
+    pub result_cells: usize,
+    pub result_bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            input_rows: 250_000,
+            retained_bytes: 256 * 1024 * 1024,
+            scratch_bytes: 256 * 1024 * 1024,
+            max_pairs: 250_000,
+            result_rows: 10_000,
+            result_cells: 250_000,
+            result_bytes: 8 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Input {
+    pk: usize,
+    columns: Vec<(Kind, bool)>,
+    filters: Vec<(usize, Comparison, Value)>,
+}
+
+impl Input {
+    fn accepts(&self, id: &str, row: &Row) -> Result<bool, Error> {
+        if row.len() != self.columns.len()
+            || !matches!(row.get(self.pk), Some(Value::Text(key)) if key.as_ref() == id)
+        {
+            return Err(Error::InvalidValue);
+        }
+        for (value, &(kind, nullable)) in row.iter().zip(&self.columns) {
+            let valid = match (value, kind) {
+                (Value::Null, _) => nullable,
+                (Value::Text(_), Kind::Text) | (Value::Bool(_), Kind::Bool) => true,
+                (Value::Integer(n), Kind::NonNegativeInteger) => {
+                    (0..=9_007_199_254_740_991).contains(n)
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(Error::InvalidValue);
+            }
+        }
+        Ok(self.filters.iter().all(|(index, cmp, rhs)| {
+            row.get(*index).is_some_and(|lhs| {
+                *lhs != Value::Null
+                    && match cmp {
+                        Comparison::Equal => lhs == rhs,
+                        Comparison::GreaterOrEqual => lhs >= rhs,
+                    }
+            })
+        }))
+    }
+}
+
+#[derive(Debug)]
+pub struct Executable {
+    sources: Vec<Source>,
+    columns: Vec<String>,
+    inputs: Vec<Input>,
+    layout: Layout,
+    join: Option<[usize; 2]>,
+    limits: Limits,
+    metadata: usize,
+    base: usize,
+    stage_cost: usize,
+}
+
+impl Executable {
+    pub fn compile(
+        sql: &str,
+        params: &[Value],
+        specs: &[SourceSpec],
+        limits: Limits,
+    ) -> Option<Self> {
+        if params.len() > 256 {
+            return None;
+        }
+        let kinds: Vec<_> = params
+            .iter()
+            .map(|value| match value {
+                Value::Null => ParameterKind::Null,
+                Value::Bool(_) => ParameterKind::Bool,
+                Value::Integer(_) => ParameterKind::Integer,
+                Value::Text(_) => ParameterKind::Text,
+            })
+            .collect();
+        let plan = super::compile(sql, &kinds, specs)?;
+        let slot = |column: super::Column| {
+            plan.sources
+                .get(column.source)?
+                .required
+                .binary_search(&column.index)
+                .ok()
+        };
+        let layout = Layout::compile(&plan, slot)?;
+        let mut metadata = 0usize;
+        let mut base = 2048usize;
+        let mut inputs = Vec::new();
+        let mut schemas = BTreeSet::new();
+        for source in &plan.sources {
+            let spec = specs.get(source.schema)?;
+            let pk = source.required.binary_search(&spec.primary_key).ok()?;
+            if spec.columns.get(spec.primary_key)?.kind != Kind::Text {
+                return None;
+            }
+            if schemas.insert(source.schema) {
+                metadata = metadata.checked_add(label_charge(&spec.name)?)?;
+            }
+            let columns = source
+                .required
+                .iter()
+                .map(|&index| {
+                    let column = spec.columns.get(index)?;
+                    Some((column.kind, column.nullable))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            base = base.checked_add(columns.len().checked_mul(64)?)?;
+            inputs.push(Input {
+                pk,
+                columns,
+                filters: Vec::new(),
+            });
+        }
+        for filter in &plan.filters {
+            let value = match filter.value {
+                Operand::Parameter(index) => params.get(index)?.clone(),
+                Operand::Bool(value) => Value::Bool(value),
+            };
+            base = base.checked_add(128)?.checked_add(text_len(&value))?;
+            inputs.get_mut(filter.column.source)?.filters.push((
+                slot(filter.column)?,
+                filter.comparison,
+                value,
+            ));
+        }
+        let join = match plan.join {
+            Some((left, right)) => Some([slot(left)?, slot(right)?]),
+            None => None,
+        };
+        let stage_cost = 4096usize.checked_add(layout.width()?.checked_mul(256)?)?;
+        let columns: Vec<_> = plan.outputs.into_iter().map(|output| output.name).collect();
+        for name in &columns {
+            metadata = metadata.checked_add(label_charge(name)?)?;
+        }
+        base = base.checked_add(metadata)?.checked_add(stage_cost)?;
+        Some(Self {
+            sources: plan.sources,
+            columns,
+            inputs,
+            layout,
+            join,
+            limits,
+            metadata,
+            base,
+            stage_cost,
+        })
+    }
+
+    pub fn inputs(&self) -> &[Source] {
+        &self.sources
+    }
+
+    pub fn columns(&self) -> &[String] {
+        &self.columns
+    }
+
+    pub fn seed(
+        self,
+        changes: impl IntoIterator<Item = Result<Change, Error>>,
+    ) -> Result<Live, Error> {
+        if self.base > self.limits.retained_bytes || self.metadata > self.limits.result_bytes {
+            return Err(Error::WorkLimit);
+        }
+        let live = Live {
+            cache: (0..self.inputs.len()).map(|_| BTreeMap::new()).collect(),
+            join: self.join.map(|_| Join::new()),
+            ordered: Ordered::new(),
+            next_key: 0,
+            input_rows: 0,
+            result_rows: 0,
+            result_bytes: self.metadata,
+            retained: self.base,
+            plan: self,
+        };
+        live.apply(changes, true).map(|(live, _)| live)
+    }
+}
+
+#[derive(Debug)]
+pub struct Live {
+    plan: Executable,
+    cache: Vec<BTreeMap<Rc<str>, Row>>,
+    join: Option<Join<Value, Row, Row>>,
+    ordered: Ordered<SortKey, (Key, Row)>,
+    next_key: u64,
+    input_rows: usize,
+    result_rows: usize,
+    result_bytes: usize,
+    retained: usize,
+}
+
+#[derive(Debug, Default)]
+struct Delta {
+    remove: usize,
+    add: usize,
+}
+
+impl Delta {
+    fn record(&mut self, weight: i64, size: usize) -> Result<(), Error> {
+        let target = match weight {
+            -1 => &mut self.remove,
+            1 => &mut self.add,
+            _ => return Err(Error::InvalidValue),
+        };
+        *target = target.checked_add(size).ok_or(Error::Overflow)?;
+        Ok(())
+    }
+
+    fn apply(&self, current: usize, limit: usize) -> Result<usize, Error> {
+        let next = current
+            .checked_sub(self.remove)
+            .ok_or(Error::Underflow)?
+            .checked_add(self.add)
+            .ok_or(Error::Overflow)?;
+        if next > limit {
+            return Err(Error::WorkLimit);
+        }
+        Ok(next)
+    }
+}
+
+fn label_charge(name: &str) -> Option<usize> {
+    cell_charge(name.len(), 6)
+}
+
+fn cell_charge(text: usize, factor: usize) -> Option<usize> {
+    text.checked_mul(factor)?.checked_add(32)
+}
+
+fn text_len(v: &Value) -> usize {
+    match v {
+        Value::Text(text) => text.len(),
+        _ => 0,
+    }
+}
+
+fn charge<'a>(
+    values: impl IntoIterator<Item = &'a Value>,
+    base: usize,
+    text_factor: usize,
+) -> Result<usize, Error> {
+    values.into_iter().try_fold(base, |size, value| {
+        cell_charge(text_len(value), text_factor)
+            .and_then(|bytes| size.checked_add(bytes))
+            .ok_or(Error::Overflow)
+    })
+}
+
+fn spend(remaining: &mut usize, cost: usize) -> Result<(), Error> {
+    *remaining = remaining.checked_sub(cost).ok_or(Error::WorkLimit)?;
+    Ok(())
+}
+
+const INPUT_DELTA_BYTES: usize = 256;
+const JOIN_STAGE_BYTES: usize = 512;
+const JOIN_PAIR_BYTES: usize = 256;
+
+fn pair_budget(limit: usize, deltas: usize, max_pairs: usize) -> Result<usize, Error> {
+    let mut remaining = limit;
+    spend(
+        &mut remaining,
+        deltas
+            .checked_mul(JOIN_STAGE_BYTES)
+            .ok_or(Error::Overflow)?,
+    )?;
+    Ok(max_pairs.min(
+        remaining
+            .checked_div(JOIN_PAIR_BYTES)
+            .ok_or(Error::Overflow)?,
+    ))
+}
+
+impl Live {
+    pub fn rows(&self) -> impl Iterator<Item = (Key, &Row)> {
+        self.ordered.iter().map(|(_, (key, row))| (*key, row))
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.retained
+    }
+
+    pub fn step(
+        self,
+        changes: impl IntoIterator<Item = Result<Change, Error>>,
+    ) -> Result<(Self, Edits), Error> {
+        self.apply(changes, false)
+    }
+
+    fn apply(
+        mut self,
+        changes: impl IntoIterator<Item = Result<Change, Error>>,
+        seed: bool,
+    ) -> Result<(Self, Edits), Error> {
+        let limits = self.plan.limits;
+        let mut inputs = Delta::default();
+        let mut retained = Delta::default();
+        let mut delta_space = limits.scratch_bytes;
+        let mut seen_bytes = 0usize;
+        let mut overdraft = 0usize;
+        let mut join_deltas = 0usize;
+        let mut seen = BTreeSet::new();
+        let mut singles = Batch::new();
+        let mut joins = [Batch::new(), Batch::new()];
+        for change in changes {
+            let Change {
+                source,
+                id,
+                current,
+            } = change?;
+            seen_bytes = seen_bytes
+                .checked_add(256)
+                .and_then(|size| size.checked_add(id.len()))
+                .ok_or(Error::Overflow)?;
+            let mut available = delta_space;
+            spend(&mut available, overdraft)?;
+            spend(&mut available, seen_bytes)?;
+            if seen.len() >= limits.input_rows {
+                return Err(Error::WorkLimit);
+            }
+            if !seen.insert((source, id.clone())) || (seed && current.is_none()) {
+                return Err(Error::InvalidValue);
+            }
+            let spec = self.plan.inputs.get(source).ok_or(Error::InvalidValue)?;
+            let cache = self.cache.get_mut(source).ok_or(Error::InvalidValue)?;
+            let current = match current {
+                Some(row) if spec.accepts(&id, &row)? => Some(row),
+                _ => None,
+            };
+            if cache.get(&id) == current.as_ref() {
+                continue;
+            }
+            let old = cache.remove(&id);
+            for (row, weight) in old
+                .iter()
+                .map(|row| (row, -1))
+                .chain(current.iter().map(|row| (row, 1)))
+            {
+                let bytes = charge(
+                    row.iter(),
+                    768usize.checked_add(id.len()).ok_or(Error::Overflow)?,
+                    2,
+                )?;
+                spend(&mut delta_space, INPUT_DELTA_BYTES)?;
+                if weight == -1 {
+                    spend(&mut delta_space, bytes)?;
+                }
+                inputs.record(weight, 1)?;
+                retained.record(weight, bytes)?;
+                let working_retained = retained.apply(self.retained, usize::MAX)?;
+                let mut available = delta_space;
+                spend(&mut available, seen_bytes)?;
+                overdraft = working_retained.saturating_sub(limits.retained_bytes);
+                spend(&mut available, overdraft)?;
+                if let Some(keys) = self.plan.join {
+                    let key = keys
+                        .get(source)
+                        .and_then(|&index| row.get(index))
+                        .ok_or(Error::InvalidValue)?;
+                    if *key != Value::Null {
+                        join_deltas = join_deltas.checked_add(1).ok_or(Error::Overflow)?;
+                        joins
+                            .get_mut(source)
+                            .ok_or(Error::InvalidValue)?
+                            .add((key.clone(), row.clone()), weight)?;
+                    }
+                } else {
+                    singles.add(row.clone(), weight)?;
+                }
+            }
+            if let Some(row) = current {
+                cache.insert(id, row);
+            }
+        }
+        drop(seen);
+        let input_rows = inputs.apply(self.input_rows, limits.input_rows)?;
+        spend(&mut delta_space, overdraft)?;
+        let joined = if let Some(join) = &mut self.join {
+            let [left, right] = joins;
+            let pairs = pair_budget(delta_space, join_deltas, limits.max_pairs)?;
+            let result = join.step_bounded(&left, &right, pairs)?;
+            let released = join_deltas
+                .checked_mul(INPUT_DELTA_BYTES)
+                .ok_or(Error::Overflow)?;
+            delta_space = delta_space.checked_add(released).ok_or(Error::Overflow)?;
+            spend(
+                &mut delta_space,
+                result
+                    .iter()
+                    .count()
+                    .checked_mul(JOIN_PAIR_BYTES)
+                    .ok_or(Error::Overflow)?,
+            )?;
+            Some(result)
+        } else {
+            None
+        };
+        let rows = singles
+            .iter()
+            .map(|(row, weight)| ((row, None), weight))
+            .chain(
+                joined
+                    .iter()
+                    .flat_map(Batch::iter)
+                    .map(|((left, right), weight)| ((left, Some(right)), weight)),
+            );
+        let sink =
+            self.plan
+                .layout
+                .project(rows, &mut retained, delta_space, self.plan.stage_cost)?;
+        drop(joined);
+        drop(singles);
+        let mut result_rows = Delta::default();
+        let mut result_bytes = Delta::default();
+        let mut ordered = Batch::new();
+        let mut remove = Vec::new();
+        for ((sort, row), weight) in sink.iter() {
+            result_rows.record(weight, 1)?;
+            result_bytes.record(weight, charge(row.iter(), 32, 6)?)?;
+            retained.record(
+                weight,
+                charge(row.iter(), 768, 2)?
+                    .checked_add(sort.retained_bytes()?)
+                    .ok_or(Error::Overflow)?,
+            )?;
+            let key = match weight {
+                -1 => {
+                    let (key, _) = self.ordered.get(sort).ok_or(Error::InvalidOrderKey)?;
+                    remove.push(*key);
+                    *key
+                }
+                1 => {
+                    self.next_key = self.next_key.checked_add(1).ok_or(Error::Overflow)?;
+                    Key::new(self.next_key).ok_or(Error::Overflow)?
+                }
+                _ => return Err(Error::InvalidOrderKey),
+            };
+            ordered.add((sort.clone(), (key, row.clone())), weight)?;
+        }
+        self.input_rows = input_rows;
+        self.result_rows = result_rows.apply(self.result_rows, limits.result_rows)?;
+        if self
+            .result_rows
+            .checked_mul(self.plan.columns.len())
+            .ok_or(Error::Overflow)?
+            > limits.result_cells
+        {
+            return Err(Error::WorkLimit);
+        }
+        self.result_bytes = result_bytes.apply(self.result_bytes, limits.result_bytes)?;
+        self.retained = retained.apply(self.retained, limits.retained_bytes)?;
+        self.ordered.step(&ordered)?;
+        let put = if seed {
+            Vec::new()
+        } else {
+            ordered
+                .iter()
+                .filter(|(_, weight)| *weight == 1)
+                .map(|((sort, (key, row)), _)| Put {
+                    key: *key,
+                    after: self.ordered.predecessor(sort).map(|(_, (key, _))| *key),
+                    row: row.clone(),
+                })
+                .collect()
+        };
+        Ok((self, Edits { remove, put }))
+    }
+}
+
+#[cfg(test)]
+mod tests;

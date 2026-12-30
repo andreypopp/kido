@@ -1,5 +1,6 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+pub mod execute;
 mod sql;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -22,6 +22,10 @@ impl<K, R> Ordered<K, R> {
 }
 
 impl<K: Ord, R> Ordered<K, R> {
+    pub(crate) fn get(&self, key: &K) -> Option<&R> {
+        self.0.get(key)
+    }
+
     pub fn predecessor(&self, key: &K) -> Option<(&K, &R)> {
         use std::ops::Bound::{Excluded, Unbounded};
 
