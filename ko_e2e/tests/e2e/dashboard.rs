@@ -1245,3 +1245,162 @@ fn dashboard_restore_opens_a_shell_and_refuses_page_admission_in_fallback_cwd() 
         format!("dashboard-refused:{not_tty}\n")
     );
 }
+
+#[test]
+fn dashboard_hosted_tool_calls_across_connections_and_reload() {
+    let node = which("node").expect("dashboard needs Node 24 or later");
+    let path = format!(
+        "{}:{}:/usr/bin:/bin",
+        ko().canonicalize().unwrap().parent().unwrap().display(),
+        node.canonicalize().unwrap().parent().unwrap().display()
+    );
+    let s = start_with(Path::new("/bin/sh"), &[("PATH", &path)], &[]);
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        project.join(".koapp/j-gates.ts"),
+        include_str!("dashboard_fixtures/j-gates.ts"),
+    )
+    .unwrap();
+    fs::write(
+        services.join("caller.ts"),
+        include_str!("dashboard_fixtures/j-caller.ts"),
+    )
+    .unwrap();
+    let source = include_str!("dashboard_fixtures/j-provider.ts");
+    let provider = services.join("provider.ts");
+    fs::write(&provider, source).unwrap();
+
+    let made = dashboard_pane(&s, &project, None, dashboard_args());
+    let owner = made["pane"].as_str().unwrap();
+    let lock = session_lock(&instance(&s), &made["session"]);
+    let mut client = s.ws("/client");
+    client.send(&json!({
+        "type":"hello","program":"ko","device":"dashboard-hosted-tools","remote":false,
+        "webview":"inspect","focused":false,"sizing":{"type":"disabled"}
+    }));
+    let welcome = client.welcome();
+    let mut headers = s.client_headers(welcome["client"].as_str().unwrap());
+    s.screen_has(owner, "[o] Once");
+    s.text(owner, "o\n");
+    s.wait_row(owner, "dashboard document and serve stream", |row| {
+        let view = &row["surface"]["webview"];
+        view["page"]["path"] == "/" && view["serving"] == true
+    });
+    let base = format!("/panes/{owner}/webview/");
+    let (status, body) = s.exchange("GET", &base, &headers, b"");
+    assert_eq!(status, 200);
+    let html = String::from_utf8(body).unwrap();
+    let build = html
+        .split_once("const __APP_BUILD__ = \"")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    headers.push(("X-App-Build".into(), build.into()));
+    headers.push(("Content-Type".into(), "application/json".into()));
+    let rpc =
+        |name: &str, args: &[u8]| s.exchange("POST", &format!("{base}@rpc/{name}"), &headers, args);
+
+    let marker = |name| s.scratch.join(format!("j-{name}"));
+    let release = |name| fs::write(marker(name), "").unwrap();
+    let check_errors = || {
+        for name in ["caller-error", "provider-error"] {
+            if let Ok(error) = fs::read_to_string(marker(name)) {
+                panic!("{name}: {error}");
+            }
+        }
+    };
+    let wait = |name| {
+        poll(name, || {
+            check_errors();
+            marker(name).is_file()
+        });
+    };
+    let rows = |generation: &str, primary: &str, replica: &str| {
+        let mut providers = Vec::new();
+        poll_detailed(
+            "caller ready and both provider connections registered",
+            (Duration::from_secs(5), Duration::from_millis(50)),
+            || {
+                check_errors();
+                let feed = live_feed(rpc("dashboard/services", b"[]"));
+                assert!(!feed.iter().any(|row| row["kind"] == "failed"), "{feed:?}");
+                providers = [
+                    (
+                        primary,
+                        json!(["provider.bad", "provider.hold", "provider.route"]),
+                    ),
+                    (replica, json!(["provider.route"])),
+                ]
+                .into_iter()
+                .filter_map(|(kind, tools)| {
+                    feed.iter()
+                        .find(|row| {
+                            row["name"] == "provider"
+                                && row["title"] == generation
+                                && row["kind"] == kind
+                                && row["tools"] == tools
+                        })
+                        .cloned()
+                })
+                .collect();
+                if feed.len() == 3
+                    && providers.len() == 2
+                    && feed.iter().any(|row| {
+                        row["name"] == "caller"
+                            && row["kind"] == "ready"
+                            && row["tools"] == json!(["caller.identify"])
+                    })
+                {
+                    Ok(())
+                } else {
+                    Err(format!(": {feed:?}"))
+                }
+            },
+        );
+        assert_eq!(providers[0]["id"], providers[1]["id"]);
+        assert_ne!(providers[0]["key"], providers[1]["key"]);
+        providers
+    };
+
+    let first = rows("first", "connected", "connected");
+    release("probe");
+    wait("probe-done");
+    release("first-ready");
+    assert_eq!(
+        rows("first", "ready", "connected")[0]["key"],
+        first[0]["key"]
+    );
+    release("exercise");
+    wait("cancel-entered");
+    release("cancel");
+    wait("cancel-done");
+
+    wait("reload-entered");
+    let replacement = project.join("replacement.ts");
+    fs::write(&replacement, source.replace("'first';", "'second';")).unwrap();
+    fs::rename(replacement, provider).unwrap();
+    wait("reload-done");
+    let second = rows("second", "connected", "connected");
+    for (old, new) in first.iter().zip(&second) {
+        assert_eq!(old["id"], new["id"]);
+        assert_ne!(old["key"], new["key"]);
+    }
+    release("second-ready");
+    assert_eq!(
+        rows("second", "connected", "ready")[1]["key"],
+        second[1]["key"]
+    );
+    release("exercise-reloaded");
+    wait("done");
+
+    let mut stop = s.send_request("POST", &format!("{base}@rpc/@stop-build"), &headers, b"");
+    assert_eq!(s.read_head(&mut stop, &mut Vec::new()).status, 204);
+    s.screen_has(owner, "DASHBOARD-DONE-1=0");
+    assert!(!lock.with_extension("sock").exists());
+    fs::remove_file(lock).unwrap();
+    s.delete(&format!("/panes/{owner}")).ok();
+}

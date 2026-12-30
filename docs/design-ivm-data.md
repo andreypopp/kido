@@ -111,3 +111,38 @@ reserve capacity for cleanup and bound its duration. Only an
 `unwatched` reply for the same ID permits reuse of the slot on a
 live connection. If the port cannot confirm removal, it must end
 that connection.
+
+## Transaction callbacks
+
+`webview/app/tools/transactions.ts` manages callback lifetimes. The
+service that starts a transaction owns its commit or rollback. The
+callback gets a `Transaction` handle. It cannot commit, define a
+table or start a watch through that handle. When the callback returns,
+the handle expires. A client made from the handle expires with it.
+An abort stops the wait even if the callback does not stop.
+
+A tool joins the transaction of its caller if there is one. Otherwise
+its first `context.transact` starts a transaction for that invocation.
+Later callbacks use the same transaction. Wait for one callback to
+finish before starting another. The handler must wait for its last
+callback before it returns. Context operations cannot run outside
+the transaction while `begin` is pending. A client made before the
+first callback uses the current transaction when it sends a call.
+
+The invocation adapter gives the handler only `context`. It keeps
+`finish` private and calls it once. The work includes the handler,
+JSON encoding, validation of the encoded result and reservation of
+space for the reply. Each of these steps must succeed before the
+owner can commit. A participant cannot commit the caller's transaction.
+A failed transaction callback aborts its invocation even if the handler
+catches the error. Rollback must not hide the original error.
+
+The port must report a successful `begin` even after cancellation.
+This lets the owner roll back with an independent request. If the
+port cannot confirm `begin` or rollback, it must end the connection.
+When the owner asks the port to commit, the port takes responsibility
+for ending the transaction. If it cannot queue the commit, the port
+must roll back or end the connection. Wait for the commit result even
+if the caller cancels. If the outcome is unknown, the port must end
+the connection. The owner never retries or sends rollback after it
+hands the commit to the port.

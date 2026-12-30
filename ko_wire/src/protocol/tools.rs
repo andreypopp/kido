@@ -69,11 +69,14 @@ macro_rules! frame {
     ($type:ident $(, $limit:ident, $data:pat => $validate:expr)?) => {
         impl $type {
             pub fn decode(line: &[u8] $(, $limit: FrameLimit)?) -> Result<Self, FrameError> {
-                decode(line, frame!(@limit $($limit)?))
+                let value: Self = decode(line, frame!(@limit $($limit)?))?;
+                $(let _ = &$limit; value.validate_tx()?;)?
+                Ok(value)
             }
 
             pub fn encode(&self $(, $limit: FrameLimit)?) -> Result<Vec<u8>, FrameError> {
-                $(if let $data = self {
+                $(self.validate_tx()?;
+                if let $data = self {
                     $validate.map_err(|_| FrameError::Invalid)?;
                 })?
                 encode(self, frame!(@limit $($limit)?))
@@ -223,6 +226,9 @@ macro_rules! capability {
 
 capability!(HostGrant);
 capability!(EnrollmentSecret);
+
+pub mod invoke;
+pub mod transaction;
 
 fn service_name(s: &str) -> bool {
     let (base, suffix) = s
@@ -505,6 +511,20 @@ pub enum Request {
     Data {
         id: RequestId,
         op: data::Operation,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "transaction::Handle")]
+        tx: Option<transaction::Handle>,
+    },
+    Invoke {
+        id: RequestId,
+        op: invoke::Operation,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "transaction::Handle")]
+        tx: Option<transaction::Handle>,
+    },
+    Transaction {
+        id: RequestId,
+        op: transaction::Operation,
     },
     Cancel {
         id: RequestId,
@@ -513,6 +533,16 @@ pub enum Request {
 }
 
 impl Request {
+    fn validate_tx(&self) -> Result<(), FrameError> {
+        match self {
+            Self::Data { op, tx: Some(_), .. }
+                if !matches!(op, data::Operation::Execute { .. }) => Err(FrameError::Invalid),
+            Self::Invoke { op, tx: Some(_), .. }
+                if !matches!(op, invoke::Operation::Call { .. }) => Err(FrameError::Invalid),
+            _ => Ok(()),
+        }
+    }
+
     pub fn id(&self) -> &RequestId {
         match self {
             Self::Enroll { id, .. }
@@ -520,6 +550,8 @@ impl Request {
             | Self::Ready { id }
             | Self::ListServices { id }
             | Self::Data { id, .. }
+            | Self::Invoke { id, .. }
+            | Self::Transaction { id, .. }
             | Self::Cancel { id, .. } => id,
         }
     }
@@ -586,6 +618,20 @@ pub enum Reply {
         id: RequestId,
         outcome: data::Outcome,
     },
+    Invoke {
+        id: RequestId,
+        outcome: invoke::Outcome,
+    },
+    Transaction {
+        id: RequestId,
+        outcome: transaction::Outcome,
+    },
+    Event {
+        event: invoke::Event,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "transaction::Handle")]
+        tx: Option<transaction::Handle>,
+    },
     CancelAck {
         id: RequestId,
     },
@@ -594,6 +640,17 @@ pub enum Reply {
         kind: ErrorKind,
         message: Message,
     },
+}
+
+impl Reply {
+    fn validate_tx(&self) -> Result<(), FrameError> {
+        match self {
+            Self::Event { event: invoke::Event::Interrupt { .. }, tx: Some(_) } => {
+                Err(FrameError::Invalid)
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -661,6 +718,7 @@ mod tests {
         let limit = FrameLimit::Established;
         let id = RequestId::try_from(9).unwrap();
         let request = Request::Data {
+            tx: None,
             id: id.clone(),
             op: data::Operation::ExecuteBatch { statements: vec![] },
         };
@@ -698,6 +756,7 @@ mod tests {
     #[test]
     fn data_frames_keep_the_phase_byte_limit() {
         let request = Request::Data {
+            tx: None,
             id: RequestId::try_from(9).unwrap(),
             op: data::Operation::Execute {
                 statement: data::Statement {
@@ -718,6 +777,42 @@ mod tests {
         assert_eq!(
             request.encode(FrameLimit::PreAuth),
             Err(FrameError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn invocation_envelopes_distinguish_replies_and_unsolicited_events() {
+        let request = br#"{"type":"invoke","id":1,"op":{"type":"call","name":"a.run","args":"{}"}}
+"#;
+        let reply = br#"{"type":"invoke","id":1,"outcome":{"type":"called","result":"42"}}
+"#;
+        let event = br#"{"type":"event","event":{"type":"interrupt","invocation":"00000000000000000000000000000000"}}
+"#;
+        let limit = FrameLimit::Established;
+        assert_eq!(
+            Request::decode(request, limit)
+                .unwrap()
+                .encode(limit)
+                .unwrap(),
+            request
+        );
+        assert_eq!(
+            Reply::decode(reply, limit).unwrap().encode(limit).unwrap(),
+            reply
+        );
+        assert_eq!(
+            Reply::decode(event, limit).unwrap().encode(limit).unwrap(),
+            event
+        );
+        assert!(Reply::decode(br#"{"type":"event","id":1,"event":{"type":"interrupt","invocation":"00000000000000000000000000000000"}}
+"#, limit).is_err());
+        assert!(
+            Reply::decode(
+                br#"{"type":"invoke","outcome":{"type":"returned"}}
+"#,
+                limit
+            )
+            .is_err()
         );
     }
 

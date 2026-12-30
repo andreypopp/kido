@@ -1,0 +1,349 @@
+import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
+import { test } from "node:test";
+import { arr, bool, nullable, obj, opt, str, tool, type ClientOf } from "./definitions.ts";
+import { invocationClient } from "./invoke-client.ts";
+import { decodeJson, type InvokeEvent, type InvokeOperation, type InvokeOutcome } from "./invoke-wire.ts";
+
+const caller = { id: "00000000-0000-4000-8000-000000000001", name: "caller" };
+const id = str({ format: "uuid" });
+const title = str({ minLength: 1, pattern: "\\S" });
+const fields = { title, startsAt: str({ format: "date-time" }), tripId: opt(nullable(str())) };
+const event = obj({ ...fields, id, createdBy: str() });
+const dueTo = nullable(str({ format: "date-time" }));
+const todo = obj({ id, title, dueTo, done: bool(), createdBy: str(), eventId: nullable(id) });
+const date = "2026-12-30T12:00:00Z";
+const calendar = {
+  schedule: tool({ description: "Schedule an event.", input: obj(fields), output: event,
+    async run(args, ctx) { return { ...args, id: caller.id, createdBy: ctx.caller.id }; } }),
+  list: tool({ description: "List events.", input: obj({}), output: arr(event), async run() { return []; } }),
+};
+type Calendar = ClientOf<typeof calendar>;
+
+function invocation(n: number, name: string, args: object = {}): Extract<InvokeEvent, { type: "invoke" }> {
+  return { type: "invoke", invocation: n.toString(16).padStart(32, "0"), caller, name, args: JSON.stringify(args) };
+}
+
+function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promise<InvokeOutcome> | undefined) {
+  const controller = new AbortController();
+  const requests: InvokeOperation[] = [];
+  const client = invocationClient({ signal: controller.signal, async request(op, signal) {
+    requests.push(op);
+    const reply = override?.(op, signal);
+    if (reply) return reply;
+    switch (op.type) {
+      case "register": return { type: "registered" };
+      case "return": return { type: "returned" };
+      case "search": return { type: "found", tools: [{ name: "calendar.list", description: "List events." }] };
+      case "describe": return { type: "described", contract: { name: op.name, description: "List events.", input: "{}", output: "true" } };
+      case "call": return { type: "called", result: op.name.endsWith(".list") ? "[]" : JSON.stringify({ ...JSON.parse(op.args), id: caller.id }) };
+    }
+  } });
+  return { ...client, controller, requests, returns: () => requests.filter(op => op.type === "return") };
+}
+
+test("Register live calendar and todo contracts and call the typed client", async () => {
+  const f = fixture();
+  const todos = {
+    add: tool({ description: "Add a todo.", input: obj({ title, dueTo: opt(dueTo) }), output: todo,
+      async run(args, ctx) {
+        const related = args.dueTo ? await ctx.client<Calendar>("calendar:team.one").schedule({ title: args.title, startsAt: args.dueTo }) : null;
+        return { id: caller.id, title: args.title, dueTo: args.dueTo ?? null, done: false, createdBy: ctx.caller.id, eventId: related?.id ?? null };
+      } }),
+  };
+  await f.service.register(todos);
+  assert.deepEqual(f.requests[0], { type: "register", tools: [{ name: "add", description: "Add a todo.", input: JSON.stringify(todos.add.input), output: JSON.stringify(todo) }] });
+  const proxy = f.service.client<Calendar>("calendar:team.one");
+  assert.equal(await Promise.resolve(proxy), proxy);
+  assert.deepEqual(await proxy.list(), []);
+  assert.deepEqual(f.requests.at(-1), { type: "call", name: "calendar:team.one.list", args: "{}" });
+  assert.deepEqual(await f.service.search(), [{ name: "calendar.list", description: "List events." }]);
+  assert.deepEqual(await f.service.describe("calendar.list"), { name: "calendar.list", description: "List events.", input: {}, output: true });
+  await f.ready(async () => { f.receive(invocation(1, "add", { title: "Meeting", dueTo: date })); });
+  await setImmediate();
+  assert(f.requests.some(op => op.type === "call" && op.name === "calendar:team.one.schedule"));
+  const outcome = f.returns()[0]?.outcome;
+  assert(outcome?.type === "success");
+  assert.deepEqual(decodeJson(outcome.result), { id: caller.id, title: "Meeting", dueTo: date, done: false, createdBy: caller.id, eventId: caller.id });
+  await f.close();
+});
+
+test("Reject copied definitions, duplicate names, and Ready during registration", async () => {
+  const registration = Promise.withResolvers<InvokeOutcome>();
+  let first = true;
+  const f = fixture(op => op.type === "register" && first ? (first = false, registration.promise) : undefined);
+  await assert.rejects(f.service.register({ copy: { ...calendar.list } } as never), /tool\(\)/);
+  const pending = f.service.register(calendar);
+  await assert.rejects(f.ready(async () => assert.fail()), /registration/);
+  registration.reject(new Error("definite refusal"));
+  await assert.rejects(pending, /refusal/);
+  await f.service.register(calendar);
+  await assert.rejects(f.service.register({ ...calendar }), /already registered/);
+  await assert.rejects(f.ready(async () => { throw new Error("refusal"); }), /refusal/);
+  await f.ready(async () => {});
+  await assert.rejects(f.ready(async () => assert.fail()), /once/);
+  await assert.rejects(f.service.register(calendar), /before readiness/);
+  await f.close();
+});
+
+test("Check arguments and the exact serialized result across VM contexts", async () => {
+  const f = fixture();
+  const fromVm = runInNewContext(`(tool, input, output) => tool({
+    description: 'Read an event.', input, output,
+    async run(args, ctx) { return { ...args, id: ctx.caller.id, createdBy: ctx.caller.name }; }
+  })`)(tool, obj(fields), event) as typeof calendar.schedule;
+  const withToJson = tool({ description: "Invalid result.", input: obj({}), output: obj({ id }),
+    async run() { return { id: caller.id, toJSON: () => ({ id: "bad" }) }; } });
+  const badDate = tool({ description: "Invalid date.", input: obj({}), output: str({ format: "date-time" }), async run() { return "bad"; } });
+  const fails = tool({ description: "Private error.", input: obj({}), output: str(), async run() { throw new Error("private"); } });
+  const schema = obj({ id });
+  const snapshot = tool({ description: "Snapshot.", input: schema, output: str(), async run(args) { return args.id; } });
+  Object.assign(schema, { properties: {} });
+  assert(Object.isFrozen(snapshot.input));
+  await f.service.register({ fromVm, withToJson, badDate, fails, snapshot });
+  await f.ready(async () => {});
+  const foreign = runInNewContext(`({ title: 'Meeting', startsAt: '${date}' })`);
+  await f.service.call("calendar.schedule", foreign);
+  f.receive(invocation(1, "fromVm", { ...foreign, caller: "spoof" }));
+  f.receive(invocation(2, "fromVm", foreign));
+  f.receive(invocation(3, "withToJson"));
+  f.receive(invocation(4, "badDate"));
+  f.receive(invocation(5, "fails"));
+  f.receive(invocation(6, "snapshot", { id: "bad" }));
+  f.receive(invocation(7, "missing"));
+  await setImmediate();
+  const outcomes = f.returns().sort((a, b) => a.invocation.localeCompare(b.invocation)).map(op => op.outcome);
+  assert.deepEqual(outcomes, [
+    { type: "failure", kind: "invalid_arguments" },
+    { type: "success", result: JSON.stringify({ ...foreign, id: caller.id, createdBy: caller.name }) },
+    { type: "failure", kind: "invalid_result" },
+    { type: "failure", kind: "invalid_result" },
+    { type: "failure", kind: "failed" },
+    { type: "failure", kind: "invalid_arguments" },
+    { type: "failure", kind: "failed" },
+  ]);
+  await f.close();
+});
+
+test("Omit optional fields without accepting explicit undefined", async () => {
+  const f = fixture();
+  const schema = obj({ tripId: opt(str()), nested: obj({ note: opt(str()) }) });
+  const omit = tool({ description: "Omit fields.", input: schema, output: schema,
+    async run() { return { nested: {} }; } });
+  const explicit = tool({ description: "Return undefined.", input: schema, output: schema,
+    async run(args) { return args.tripId ? { tripId: undefined, nested: {} } : { nested: { note: undefined } }; } });
+  await f.service.register({ omit, explicit });
+  const count = f.requests.length;
+  await assert.rejects(f.service.call("calendar.omit", { tripId: undefined, nested: {} } as never), /invocation JSON/);
+  await assert.rejects(f.service.call("calendar.omit", { nested: { note: undefined } } as never), /invocation JSON/);
+  assert.equal(f.requests.length, count);
+  await f.service.call("calendar.omit", { nested: {} });
+  assert.deepEqual(f.requests.at(-1), { type: "call", name: "calendar.omit", args: '{"nested":{}}' });
+  await f.ready(async () => {});
+  f.receive(invocation(1, "omit", { nested: {} }));
+  f.receive(invocation(2, "explicit", { tripId: "trip", nested: {} }));
+  f.receive(invocation(3, "explicit", { nested: {} }));
+  await setImmediate();
+  assert.deepEqual(f.returns().sort((a, b) => a.invocation.localeCompare(b.invocation)).map(op => op.outcome), [
+    { type: "success", result: '{"nested":{}}' },
+    { type: "failure", kind: "invalid_result" },
+    { type: "failure", kind: "invalid_result" },
+  ]);
+  await f.close();
+});
+
+test("Interrupt aborts nested calls and suppresses late replies", async () => {
+  const began = Promise.withResolvers<AbortSignal>();
+  const late = Promise.withResolvers<string>();
+  const f = fixture((op, signal) => {
+    if (op.type !== "call") return;
+    began.resolve(signal!);
+    return new Promise(() => {});
+  });
+  const wait = tool({ description: "Wait.", input: obj({}), output: str(), async run(_, ctx) {
+    await assert.rejects(ctx.call("calendar.list", {}), { name: "AbortError" });
+    return late.promise;
+  } });
+  await f.service.register({ wait });
+  await f.ready(async () => {});
+  const one = invocation(1, "wait");
+  f.receive(one);
+  const signal = await began.promise;
+  f.receive({ type: "interrupt", invocation: one.invocation });
+  assert(signal.aborted);
+  const close = f.close();
+  assert.equal(close, f.close());
+  await close;
+  late.resolve("late");
+  await setImmediate();
+  assert.deepEqual(f.returns(), []);
+  await assert.rejects(f.service.search(), { name: "AbortError" });
+});
+
+test("Release admission slots after an immediate interrupt and reject duplicate active IDs", async () => {
+  const f = fixture();
+  await f.service.register(calendar);
+  await f.ready(async () => {});
+  for (let i = 0; i < 32; i++) {
+    const event = invocation(i, "list");
+    f.receive(event);
+    f.receive({ type: "interrupt", invocation: event.invocation });
+  }
+  await setImmediate();
+  f.receive(invocation(32, "list"));
+  await setImmediate();
+  assert.deepEqual(f.returns().map(op => op.outcome), [{ type: "success", result: "[]" }]);
+  const duplicate = invocation(33, "list");
+  f.receive(duplicate);
+  assert.throws(() => f.receive(duplicate), /Invalid tool invocation/);
+  await f.close();
+  assert.equal(f.returns().length, 1);
+});
+
+test("Reject unsolicited Invoke and ignore Ready completion after close", async () => {
+  const stale = fixture();
+  assert.throws(() => stale.receive(invocation(1, "missing")), /Invalid tool invocation/);
+  await stale.close();
+  const f = fixture();
+  const latch = Promise.withResolvers<void>();
+  const ready = f.ready(() => latch.promise);
+  await setImmediate();
+  const rejection = assert.rejects(ready, { name: "AbortError" });
+  await f.close();
+  latch.resolve();
+  await rejection;
+  await assert.rejects(f.service.register(calendar), { name: "AbortError" });
+});
+
+test("Keep interrupted handlers charged and drain a dispatched return", async () => {
+  const late = Promise.withResolvers<string>();
+  const returned = Promise.withResolvers<InvokeOutcome>();
+  const f = fixture(op => op.type === "return" ? returned.promise : undefined);
+  let runs = 0;
+  const wait = tool({ description: "Wait.", input: obj({}), output: str(), async run() {
+    runs++;
+    return late.promise;
+  } });
+  await f.service.register({ wait });
+  await f.ready(async () => {});
+  const events = Array.from({ length: 32 }, (_, i) => invocation(i, "wait"));
+  for (const event of events) f.receive(event);
+  await setImmediate();
+  for (const { invocation } of events) f.receive({ type: "interrupt", invocation });
+  const overflow = invocation(32, "wait");
+  f.receive(overflow);
+  await setImmediate();
+  assert.equal(runs, 32);
+  assert.deepEqual(f.returns(), [{ type: "return", invocation: overflow.invocation, outcome: { type: "failure", kind: "failed" } }]);
+  f.receive({ type: "interrupt", invocation: overflow.invocation });
+  returned.resolve({ type: "returned" });
+  late.resolve("late");
+  await setImmediate();
+  assert.equal(f.returns().length, 1);
+  await f.close();
+});
+
+test("Retire the registration guard when the transport cannot confirm a mutation", async () => {
+  const registering = Promise.withResolvers<InvokeOutcome>();
+  const f = fixture(op => op.type === "register" ? registering.promise : undefined);
+  const pending = assert.rejects(f.service.register(calendar));
+  await setImmediate();
+  f.controller.abort();
+  registering.reject(new Error("unknown outcome"));
+  await pending;
+  await assert.rejects(f.ready(async () => assert.fail()), { name: "AbortError" });
+  await f.close();
+});
+
+test("Retire the owner signal on an asynchronous Return failure", async () => {
+  const dispatch = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<InvokeOutcome>();
+  const f = fixture(op => {
+    if (op.type !== "return") return;
+    dispatch.resolve();
+    return reply.promise;
+  });
+  await f.service.register(calendar);
+  await f.ready(async () => {});
+  const aborted = Promise.withResolvers<void>();
+  f.signal.addEventListener("abort", () => {
+    void f.close();
+    aborted.resolve();
+  });
+  f.receive(invocation(1, "list"));
+  await dispatch.promise;
+  reply.reject(new Error("private transport details"));
+  await aborted.promise;
+  assert.match(String(f.signal.reason), /Cannot return the tool result/);
+  assert.doesNotMatch(String(f.signal.reason), /private/);
+  f.receive(invocation(2, "list"));
+  await f.close();
+  assert.equal(f.returns().length, 1);
+});
+
+test("Close without waiting for a handler that stops abort propagation", async () => {
+  const started = Promise.withResolvers<void>();
+  const f = fixture();
+  const wait = tool({ description: "Wait.", input: obj({}), output: str(), async run(_, ctx) {
+    ctx.signal.addEventListener("abort", event => event.stopImmediatePropagation());
+    started.resolve();
+    return new Promise(() => {});
+  } });
+  await f.service.register({ wait });
+  await f.ready(async () => {});
+  f.receive(invocation(1, "wait"));
+  await started.promise;
+  await f.close();
+  assert.deepEqual(f.returns(), []);
+});
+
+test("Reject excess argument and result bytes and recover after draining", async () => {
+  const finish = Promise.withResolvers<void>();
+  const drain = Promise.withResolvers<InvokeOutcome>();
+  const f = fixture(op => op.type === "return" ? drain.promise : undefined);
+  const payload = "x".repeat(1_000_000);
+  const large = tool({ description: "Echo.", input: obj({ payload: str() }), output: str(), async run(args) {
+    await finish.promise;
+    return args.payload;
+  } });
+  const result = tool({ description: "Produce a large result.", input: obj({}), output: str(), async run() {
+    return payload;
+  } });
+  await f.service.register({ large, result });
+  await f.ready(async () => {});
+  for (let i = 1; i <= 9; i++) f.receive(invocation(i, "large", { payload }));
+  await setImmediate();
+  assert.deepEqual(f.returns().map(op => op.outcome), [{ type: "failure", kind: "failed" }]);
+  finish.resolve();
+  await setImmediate();
+  assert.equal(f.returns().filter(op => op.outcome.type === "success").length, 8);
+  f.receive(invocation(10, "result"));
+  await setImmediate();
+  assert.deepEqual(f.returns().at(-1)?.outcome, { type: "failure", kind: "invalid_result" });
+  drain.resolve({ type: "returned" });
+  await setImmediate();
+  f.receive(invocation(11, "large", { payload }));
+  await setImmediate();
+  assert.equal(f.returns().at(-1)?.outcome.type, "success");
+  await f.close();
+});
+
+// TypeScript checks this fixture. Do not execute it.
+async function checkTypes(f: ReturnType<typeof fixture>) {
+  const proxy = f.service.client<Calendar>("calendar");
+  const item = await proxy.schedule({ title: "Meeting", startsAt: date });
+  const _: string = item.id;
+  await proxy.list();
+  // @ts-expect-error A zero-field tool takes no arguments.
+  await proxy.list({});
+  // @ts-expect-error Scheduling requires a start time.
+  await proxy.schedule({ title: "Meeting" });
+  // @ts-expect-error The result list is readonly.
+  (await proxy.list()).push(item);
+  // @ts-expect-error A copy does not have the opaque registration identity.
+  await f.service.register({ list: { ...calendar.list } });
+  // @ts-expect-error The result must match the output schema.
+  tool({ description: "Wrong type.", input: obj({}), output: str(), async run() { return 1; } });
+}
+void checkTypes;

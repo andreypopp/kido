@@ -11,7 +11,7 @@ import { serviceHost } from "../dashboard-services/host.ts";
 import { authorize } from "../dashboard-trust.ts";
 import { hostTools } from "./client.ts";
 import type { DataResult, Definition } from "./data-wire.ts";
-import { decodeFrame, encodeFrame, PRE_AUTH_BYTES, type ClientHello, type Reply, type Request, type ServerHello } from "./wire.ts";
+import { decodeFrame, encodeFrame, PRE_AUTH_BYTES, type ClientHello, type Reply, type Request, type ServerFrame, type ServerHello } from "./wire.ts";
 
 const identity = { id: "00000000-0000-4000-8000-000000000001", name: "example" };
 const pins = { instance: "a".repeat(32), session: "session_2", database: "00000000-0000-4000-8000-000000000002" };
@@ -23,7 +23,7 @@ type Peer = {
   socket: Socket;
   connection: string;
   closed: Promise<void>;
-  send(reply: Reply): void;
+  send(reply: ServerFrame): void;
 };
 
 async function fixture(t: TestContext) {
@@ -293,25 +293,25 @@ test("caller and scope abort close pending handshakes without cancel frames", as
   assert.deepEqual(stalled.frames[0].map(frame => frame.type), ["host_hello"]);
 });
 
-test("a repeated Ready rejection does not retire the socket or reject a concurrent list", async t => {
+test("a refused Ready permits an explicit retry and does not reject a concurrent list", async t => {
   const f = await fixture(t);
-  let ready = false;
+  let refused = false;
   const b = await f.broker({ request(frame, peer) {
-    if (frame.type !== "ready") return false;
-    if (!ready) {
-      ready = true;
-      return false;
-    }
+    if (frame.type !== "ready" || refused) return false;
+    refused = true;
     peer.send({ type: "error", id: frame.id, kind: "invalid", message: peerSecret });
     return true;
   } });
   const service = await connect(b.tools());
-  await service.ready();
   const [, rows] = await Promise.all([
     assert.rejects(service.ready(), /^Error: Service broker rejected the operation \(invalid\)\.$/),
     service.listServices(),
   ]);
-  assert.equal(rows[0].ready, true);
+  assert.equal(rows[0].ready, false);
+  await service.ready();
+  await assert.rejects(service.ready(), /readiness once/);
+  assert.equal((await service.listServices())[0].ready, true);
+  assert.equal(b.frames[0].filter(frame => frame.type === "ready").length, 2);
   assert.equal(service.signal.aborted, false);
   assert.equal(b.frames.length, 1);
 });
@@ -346,6 +346,7 @@ test("one socket matches out-of-order replies across coalesced frames and split 
 test("aborted lists settle locally but hold credit until their reply and acknowledgement", async t => {
   const f = await fixture(t);
   const full = Promise.withResolvers<void>();
+  const replaced = Promise.withResolvers<number>();
   const cancellation = Promise.withResolvers<Extract<Request, { type: "cancel" }>>();
   const lists: number[] = [];
   const b = await f.broker({ request(frame) {
@@ -356,6 +357,7 @@ test("aborted lists settle locally but hold credit until their reply and acknowl
     if (frame.type !== "list_services") return false;
     lists.push(frame.id);
     if (lists.length === 32) full.resolve();
+    if (lists.length === 34) replaced.resolve(frame.id);
     return true;
   } });
   const service = await connect(b.tools());
@@ -379,8 +381,12 @@ test("aborted lists settle locally but hold credit until their reply and acknowl
   await assert.rejects(service.ready(), /connection is busy/);
   peer.socket.write(Buffer.concat([ack.subarray(-1), completed(lists[2])]));
   assert.deepEqual(await remaining[1], []);
-  await Promise.all([service.ready(), service.ready()]);
+  const ready = service.ready();
+  const extra = service.listServices();
+  await ready;
+  assert.equal(await replaced.promise, cancel.id + 3);
   for (const id of lists.slice(3)) peer.send({ type: "services", id, rows: [] });
+  assert.deepEqual(await extra, []);
   assert.deepEqual(await Promise.all([...remaining, replacement]), Array.from({ length: 32 }, () => []));
   assert.equal(service.signal.aborted, false);
 });
@@ -391,6 +397,11 @@ test("writer backpressure preserves FIFO and an unsent abort consumes no ID", as
   const b = await f.broker({ request(frame, peer) {
     if (frame.type === "list_services") {
       listing.resolve(frame.id);
+      return true;
+    }
+    if (frame.type === "data") {
+      assert.equal(frame.op.type, "execute");
+      peer.send({ type: "data", id: frame.id, outcome: { type: "executed", result: emptyQuery } });
       return true;
     }
     if (frame.type !== "cancel") return false;
@@ -404,7 +415,7 @@ test("writer backpressure preserves FIFO and an unsent abort consumes no ID", as
   const unsent = new AbortController();
   const current = assert.rejects(service.listServices({ signal: first.signal }), /operation cancelled/);
   const dropped = assert.rejects(service.ready({ signal: unsent.signal }), /operation cancelled/);
-  const queued = service.ready();
+  const queued = service.execute("SELECT 1");
   const id = await listing.promise;
   first.abort(peerSecret);
   unsent.abort(peerSecret);
@@ -413,8 +424,8 @@ test("writer backpressure preserves FIFO and an unsent abort consumes no ID", as
   (await blocked).emit("drain");
   await queued;
   await service.ready();
-  assert.deepEqual(b.frames[0].slice(4), [
-    { type: "ready", id: id + 1 }, { type: "cancel", id: id + 2, target: id }, { type: "ready", id: id + 3 },
+  assert.deepEqual(b.frames[0].slice(4).map(frame => frame.type !== "host_hello" && frame.type !== "hello" && [frame.type, frame.id]), [
+    ["data", id + 1], ["cancel", id + 2], ["ready", id + 3],
   ]);
 });
 
@@ -423,7 +434,7 @@ test("a queued timeout does not retire the socket or consume an ID", async t => 
   const b = await f.broker();
   const service = await connect(b.tools());
   const blocked = blockNextWrite(t);
-  await service.ready();
+  await service.listServices();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const pending = assert.rejects(service.ready(), /^Error: Service broker operation timed out\.$/);
   t.mock.timers.tick(10_000);
@@ -431,7 +442,7 @@ test("a queued timeout does not retire the socket or consume an ID", async t => 
   assert.equal(service.signal.aborted, false);
   (await blocked).emit("drain");
   await service.ready();
-  assert.deepEqual(b.frames[0].slice(3), [{ type: "ready", id: 3 }, { type: "ready", id: 4 }]);
+  assert.deepEqual(b.frames[0].slice(3), [{ type: "list_services", id: 3 }, { type: "ready", id: 4 }]);
 });
 
 test("Ready uses its original terminal outcome, not the abort or acknowledgement", async t => {
@@ -460,10 +471,12 @@ test("Ready uses its original terminal outcome, not the abort or acknowledgement
     const id = await request.promise;
     caller.abort(peerSecret);
     await outcome;
-    assert.equal(service.signal.aborted, kind === "lost");
+    const retired = kind === "lost" || kind === "unknown_outcome";
+    assert.equal(service.signal.aborted, retired);
     assert.deepEqual(b.frames[0].at(-1), { type: "cancel", id: id + 1, target: id });
     assert.equal(b.frames.length, 1);
-    if (kind !== "lost") assert.equal((await service.listServices()).length, 2);
+    if (retired) await f.peers.at(-1)!.closed;
+    else assert.equal((await service.listServices()).length, 2);
     await service.close();
   }
 });
@@ -776,6 +789,263 @@ test("service data uses the SDK and snapshots a queued definition without invoki
     { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 },
   ]);
   assert.deepEqual(b.frames[0].slice(4).map(frame => frame.type === "data" && frame.op.type), ["define", "execute", "execute_batch"]);
+});
+
+test("compiled service routes coalesced and idle invokes, nested calls, and data on one socket", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const started = Promise.withResolvers<void>();
+  const returned = Promise.withResolvers<void>();
+  const interrupted = Promise.withResolvers<void>();
+  const readyCall = "1".repeat(32);
+  const reverseCall = "2".repeat(32);
+  const idleCall = "3".repeat(32);
+  let nested: number | undefined;
+  const event = (invocation: string, name: string, args: string): ServerFrame => ({
+    type: "event", event: { type: "invoke", invocation, name, args, caller: identity },
+  });
+  const b = await f.broker({ request(frame, peer) {
+    const { id } = frame;
+    if (frame.type === "ready") {
+      peer.socket.write(Buffer.concat([
+        encodeFrame("reply", { type: "ready", id }, "established"),
+        encodeFrame("reply", event(readyCall, "add", '{"title":"Meeting","dueTo":"2026-03-04T12:30:45Z"}'), "established"),
+      ]));
+    } else if (frame.type === "list_services") {
+      peer.send({ type: "services", id, rows: [] });
+    } else if (frame.type === "data" && frame.op.type === "execute") {
+      assert.deepEqual(frame.op.statement.params, [{ type: "text", value: "Meeting" }]);
+      peer.send({ type: "data", id, outcome: { type: "executed", result: emptyQuery } });
+    } else if (frame.type === "invoke") switch (frame.op.type) {
+      case "register":
+        assert.deepEqual(frame.op.tools.map(tool => tool.name), ["add", "schedule", "wait"]);
+        peer.send({ type: "invoke", id, outcome: { type: "registered" } });
+        break;
+      case "call":
+        if (frame.op.name === "example.schedule") {
+          nested = id;
+          assert.deepEqual(JSON.parse(frame.op.args), { title: "Meeting", startsAt: "2026-03-04T12:30:45Z" });
+          peer.send(event(reverseCall, "schedule", frame.op.args));
+        } else {
+          assert.equal(frame.op.name, "example.wait");
+          started.resolve();
+        }
+        break;
+      case "return":
+        if (frame.op.invocation === reverseCall) {
+          assert.deepEqual(frame.op.outcome, { type: "success", result: JSON.stringify(identity.id) });
+          assert.equal(frame.op.outcome.type, "success");
+          assert.ok(nested);
+          peer.send({ type: "invoke", id, outcome: { type: "returned" } });
+          peer.send({ type: "invoke", id: nested, outcome: { type: "called", result: frame.op.outcome.result } });
+        } else {
+          assert.equal(frame.op.invocation, readyCall);
+          assert.deepEqual(frame.op.outcome, { type: "success", result: JSON.stringify(identity.id) });
+          peer.send({ type: "invoke", id, outcome: { type: "returned" } });
+          returned.resolve();
+        }
+        break;
+      default: assert.fail("Unexpected invocation operation.");
+    } else if (frame.type === "cancel") {
+      peer.send({ type: "cancel_ack", id });
+      peer.send({ type: "error", id: frame.target, kind: "unknown_outcome", message: peerSecret });
+      interrupted.resolve();
+    } else return false;
+    return true;
+  } });
+  const root = join(f.root, "project");
+  const directory = join(root, ".koapp", "services");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "todo.ts"), `
+    import { enrollAndConnect, tool, obj, opt, nullable, str } from "ko:app/tools";
+    export async function main() {
+      const service = await enrollAndConnect("example");
+      const title = str({ minLength: 1 });
+      const time = str({ format: "date-time" });
+      await service.register({
+        add: tool({ description: "Add a todo and schedule its due date.",
+          input: obj({ title, dueTo: opt(nullable(time)) }), output: nullable(str()),
+          async run({ title, dueTo }, ctx) {
+            await service.listServices();
+            const event = dueTo ? await ctx.client("example").schedule({ title, startsAt: dueTo }) : null;
+            await service.execute("INSERT INTO todo (title) VALUES (?)", [title]);
+            return event;
+          } }),
+        schedule: tool({ description: "Schedule an event.", input: obj({ title, startsAt: time }), output: str(),
+          async run(_, ctx) { return ctx.caller.id; } }),
+        wait: tool({ description: "Wait on a nested call.", input: obj({}), output: str(),
+          async run(_, ctx) { return await ctx.call("example.wait", {}); } }),
+      });
+      await service.ready();
+      return service;
+    }
+  `);
+  const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
+    ask: async () => "once", handoff: async () => {} });
+  assert.equal(project.type, "approved");
+  const host = serviceHost(project, {
+    tools: scope => hostTools(b.binding, scope),
+    report(value) { assert.deepEqual(value.map(item => item.error), []); },
+  });
+  try {
+    await host.scan();
+    await returned.promise;
+    const peer = f.peers[0];
+    peer.send(event(idleCall, "wait", "{}"));
+    await started.promise;
+    peer.send({ type: "event", event: { type: "interrupt", invocation: idleCall } });
+    await interrupted.promise;
+    assert.equal(f.peers.length, 1);
+  } finally { await host.close(); }
+  assert.deepEqual(b.frames[0].slice(3).map(frame => frame.type === "invoke" ? frame.op.type : frame.type),
+    ["register", "ready", "list_services", "call", "return", "data", "return", "call", "cancel"]);
+});
+
+test("Call stays authoritative after abort; eight calls retain credit until both replies drain", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  for (const kind of ["success", "unknown_outcome", "lost"] as const) {
+    const calls: number[] = [];
+    const full = Promise.withResolvers<void>();
+    const cancel = Promise.withResolvers<number>();
+    const b = await f.broker({ request(frame) {
+      if (frame.type === "invoke" && frame.op.type === "call") {
+        calls.push(frame.id);
+        if (calls.length === 8) full.resolve();
+      } else if (frame.type === "cancel") {
+        assert.equal(frame.target, calls[0]);
+        cancel.resolve(frame.id);
+      } else return false;
+      return true;
+    } });
+    const service = await connect(b.tools());
+    const caller = new AbortController();
+    const first = service.call("calendar.list", {}, { signal: caller.signal });
+    const result = kind === "success" ? first : assert.rejects(first, { kind: "unknown_outcome" });
+    const remaining = Promise.allSettled(Array.from({ length: 7 }, () => service.call("calendar.list", {})));
+    await full.promise;
+    await assert.rejects(service.call("calendar.list", {}), /connection is busy/);
+    caller.abort(peerSecret);
+    const cancelId = await cancel.promise;
+    const peer = f.peers.at(-1)!;
+    if (kind === "lost") peer.socket.end();
+    else if (kind === "success") peer.send({ type: "invoke", id: calls[0], outcome: { type: "called", result: "[]" } });
+    else peer.send({ type: "error", id: calls[0], kind, message: peerSecret });
+    const actual = await result;
+    if (kind !== "lost") {
+      if (kind === "success") assert.deepEqual(actual, []);
+      await assert.rejects(service.call("calendar.list", {}), /connection is busy/);
+      peer.send({ type: "cancel_ack", id: cancelId });
+      assert.equal((await service.listServices()).length, 2);
+    }
+    await service.close();
+    await remaining;
+    assert.equal(b.frames[0].filter(frame => frame.type === "invoke").length, 8);
+  }
+});
+
+test("eight Returns drain independently of full ordinary and watch cleanup slots", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const full = Promise.withResolvers<void>();
+  const cleaning = Promise.withResolvers<number>();
+  const drained = Promise.withResolvers<void>();
+  const lists: number[] = [];
+  const returns: number[] = [];
+  let saturated = false;
+  const b = await f.broker({ request(frame, peer) {
+    const { id } = frame;
+    if (frame.type === "data" && frame.op.type === "watch") peer.send({ type: "data", id, outcome: watchReset() });
+    else if (frame.type === "data" && frame.op.type === "unwatch") cleaning.resolve(id);
+    else if (frame.type === "list_services" && saturated) {
+      lists.push(id);
+      if (lists.length === 31) full.resolve();
+    } else if (frame.type === "invoke" && frame.op.type === "register") {
+      peer.send({ type: "invoke", id, outcome: { type: "registered" } });
+    } else if (frame.type === "invoke" && frame.op.type === "return") {
+      assert.deepEqual(frame.op.outcome, { type: "success", result: '"ok"' });
+      returns.push(id);
+      if (returns.length === 8) drained.resolve();
+    } else return false;
+    return true;
+  } });
+  const tools = b.tools();
+  const service = await connect(tools);
+  await service.register({ echo: tools.tool({ description: "Echo.", input: tools.obj({}), output: tools.str(),
+    async run() { return "ok"; } }) });
+  await service.ready();
+  const watch = service.watch("SELECT 42");
+  await watch[Symbol.asyncIterator]().next();
+  saturated = true;
+  const outstanding = Array.from({ length: 31 }, () => service.listServices());
+  await full.promise;
+  const closing = watch.close();
+  const unwatch = await cleaning.promise;
+  await assert.rejects(service.listServices(), /connection is busy/);
+  const peer = f.peers[0];
+  const invocations = Array.from({ length: 8 }, (_, i) => String(i + 1).repeat(32));
+  for (const invocation of invocations) peer.send({ type: "event", event: {
+    type: "invoke", invocation, caller: identity, name: "echo", args: "{}",
+  } });
+  await drained.promise;
+  assert.deepEqual(returns, invocations.map((_, i) => unwatch + i + 1));
+  peer.send({ type: "event", event: { type: "interrupt", invocation: invocations[0] } });
+  peer.send({ type: "error", id: returns[0], kind: "refused", message: peerSecret });
+  for (const id of returns.slice(1)) peer.send({ type: "invoke", id, outcome: { type: "returned" } });
+  peer.send({ type: "data", id: unwatch, outcome: { type: "unwatched", watch: "1" } });
+  for (const id of lists) peer.send({ type: "services", id, rows: [] });
+  await Promise.all([closing, ...outstanding]);
+  saturated = false;
+  assert.equal((await service.listServices()).length, 2);
+  assert.equal(service.signal.aborted, false);
+});
+
+test("invocation protocol faults and uncertain registration close only their socket", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  for (const fault of ["before auth", "before ready", "wrong outcome", "unknown register", "return error"] as const) {
+    const b = await f.broker({ request(frame, peer) {
+      const { id } = frame;
+      const event: ServerFrame = { type: "event", event: {
+        type: "invoke", invocation: "a".repeat(32), caller: identity, name: "echo", args: "{}",
+      } };
+      if (fault === "before auth" && frame.type === "auth") peer.send(event);
+      else if (frame.type === "ready" && fault === "return error") {
+        peer.send({ type: "ready", id });
+        peer.send(event);
+      } else if (frame.type === "invoke" && frame.op.type === "register") {
+        if (fault === "unknown register") peer.send({ type: "error", id, kind: "unknown_outcome", message: peerSecret });
+        else peer.send({ type: "invoke", id, outcome: { type: "registered" } });
+      } else if (frame.type === "invoke" && frame.op.type === "search") {
+        peer.send({ type: "invoke", id, outcome: { type: "returned" } });
+      } else if (frame.type === "invoke" && frame.op.type === "return") {
+        peer.send({ type: "error", id, kind: "unavailable", message: peerSecret });
+      } else return false;
+      return true;
+    } });
+    const tools = b.tools();
+    if (fault === "before auth") {
+      await assert.rejects(connect(tools), /Invalid service broker response/);
+      await f.peers.at(-1)!.closed;
+      continue;
+    }
+    const service = await connect(tools);
+    const peer = f.peers.at(-1)!;
+    const echo = tools.tool({ description: "Echo.", input: tools.obj({}), output: tools.str(),
+      async run() { return "ok"; } });
+    if (fault === "before ready") peer.send({ type: "event", event: {
+      type: "invoke", invocation: "b".repeat(32), caller: identity, name: "echo", args: "{}",
+    } });
+    else if (fault === "wrong outcome") await assert.rejects(service.search(), /Invalid service broker response/);
+    else if (fault === "unknown register") {
+      await assert.rejects(service.register({ echo }), { kind: "unknown_outcome" });
+      assert.equal(service.signal.aborted, true);
+    } else {
+      await service.register({ echo });
+      await service.ready();
+    }
+    await peer.closed;
+    assert.equal(service.signal.aborted, true);
+    const other = await connect(tools);
+    assert.equal((await other.listServices()).length, 2);
+    await other.close();
+  }
 });
 
 test("a dispatched mutation keeps its authoritative result after abort and is not replayed", { timeout: 5000 }, async t => {

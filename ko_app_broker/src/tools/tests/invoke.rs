@@ -1,0 +1,462 @@
+use ko_wire::protocol::tools::invoke::{Completion, Event, InvocationId, Operation, Outcome};
+
+use super::*;
+
+fn invoke(peer: &UnixStream, n: u32, op: Operation) {
+    send(peer, Request::Invoke { id: id(n), op, tx: None });
+}
+
+fn call(peer: &UnixStream, n: u32, target: &str) {
+    invoke(
+        peer,
+        n,
+        Operation::Call {
+            name: target.to_owned().try_into().unwrap(),
+            args: "{}".to_owned().try_into().unwrap(),
+        },
+    );
+}
+
+fn finish(peer: &UnixStream, n: u32, invocation: InvocationId) {
+    invoke(
+        peer,
+        n,
+        Operation::Return {
+            invocation,
+            outcome: Completion::Success {
+                result: "42".to_owned().try_into().unwrap(),
+            },
+        },
+    );
+}
+
+fn response(n: u32, outcome: Outcome) -> Reply {
+    Reply::Invoke { id: id(n), outcome }
+}
+
+fn error(n: u32, kind: ErrorKind) -> Reply {
+    Reply::Error {
+        id: id(n),
+        kind,
+        message: message(kind).unwrap(),
+    }
+}
+
+fn connected(h: &mut Harness, name: &str, number: u8) -> (UnixStream, Metadata) {
+    let peer = h.direct();
+    h.welcome(&peer);
+    let meta = metadata(name, number, name);
+    h.authenticate(&peer, &meta);
+    (peer, meta)
+}
+
+fn register(h: &mut Harness, peer: &UnixStream) {
+    let op = protocol::decode(br#"{"type":"register","tools":[{"name":"run","description":"Run a tool","input":"true","output":"true"}]}"#).unwrap();
+    invoke(peer, 2, op);
+    assert_eq!(h.reply(peer), response(2, Outcome::Registered {}));
+}
+
+fn ready(h: &mut Harness, peer: &UnixStream, n: u32) {
+    send(peer, Request::Ready { id: id(n) });
+    assert_eq!(h.reply(peer), Reply::Ready { id: id(n) });
+}
+
+fn invocation(frame: Reply, actor: &Service) -> InvocationId {
+    let Reply::Event {
+        tx: None,
+        event:
+            Event::Invoke {
+                invocation,
+                caller,
+                name,
+                args,
+            },
+    } = frame
+    else {
+        panic!("expected invocation: {frame:?}");
+    };
+    assert_eq!(&caller, actor);
+    assert_eq!(name.as_ref(), "run");
+    assert_eq!(args.as_ref(), "{}");
+    invocation
+}
+
+#[test]
+fn registration_lists_before_ready_and_search_selects_ready_replicas() {
+    let mut h = Harness::new();
+    let (a, meta) = connected(&mut h, "a:one.test", 1);
+    let (b, _) = connected(&mut h, "a:one.test", 1);
+    register(&mut h, &a);
+    register(&mut h, &b);
+    let rows = h.rows();
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert!(!row.as_ref().ready);
+        assert_eq!(
+            row.as_ref().tools.first().unwrap().as_ref(),
+            "a:one.test.run"
+        );
+    }
+    let search = Operation::Search {
+        query: "RUN".to_owned().try_into().unwrap(),
+    };
+    invoke(&a, 3, search.clone());
+    let Reply::Invoke {
+        outcome: Outcome::Found { tools },
+        ..
+    } = h.reply(&a)
+    else {
+        panic!("expected search result");
+    };
+    assert_eq!(tools.as_ref().len(), 0);
+    ready(&mut h, &b, 3);
+    invoke(&a, 4, search);
+    let Reply::Invoke {
+        outcome: Outcome::Found { tools },
+        ..
+    } = h.reply(&a)
+    else {
+        panic!("expected search result");
+    };
+    assert_eq!(tools.as_ref().len(), 1);
+    call(&a, 5, "a:one.test.run");
+    let job = invocation(h.reply(&b), &meta.service);
+    finish(&a, 6, job.clone());
+    assert_eq!(h.reply(&a), error(6, ErrorKind::Refused));
+    finish(&b, 4, job.clone());
+    assert_eq!(h.reply(&b), response(4, Outcome::Returned {}));
+    assert_eq!(
+        h.reply(&a),
+        response(
+            5,
+            Outcome::Called {
+                result: "42".to_owned().try_into().unwrap()
+            }
+        )
+    );
+    finish(&b, 5, job);
+    assert_eq!(h.reply(&b), error(5, ErrorKind::Refused));
+}
+
+#[test]
+fn eight_reciprocal_calls_and_returns_preserve_both_directions() {
+    let mut h = Harness::new();
+    let (a, am) = connected(&mut h, "a", 1);
+    let (b, bm) = connected(&mut h, "b", 2);
+    for peer in [&a, &b] {
+        register(&mut h, peer);
+        ready(&mut h, peer, 3);
+    }
+    for n in 4..12 {
+        call(&a, n, "b.run");
+        call(&b, n, "a.run");
+    }
+    h.until(|tools| {
+        tools
+            .peers
+            .iter()
+            .filter(|peer| mux_drained(peer, 11))
+            .count()
+            == 2
+    });
+    let mut ar = BufReader::new(&a);
+    let mut br = BufReader::new(&b);
+    for n in 12..20 {
+        finish(&a, n, invocation(mux_reply(&mut ar), &bm.service));
+        finish(&b, n, invocation(mux_reply(&mut br), &am.service));
+    }
+    h.until(|tools| {
+        tools
+            .peers
+            .iter()
+            .filter(|peer| mux_drained(peer, 19))
+            .count()
+            == 2
+    });
+    for reader in [&mut ar, &mut br] {
+        let mut called = Vec::new();
+        let mut returned = Vec::new();
+        for _ in 0..16 {
+            match mux_reply(reader) {
+                Reply::Invoke {
+                    id,
+                    outcome: Outcome::Called { result },
+                } => {
+                    assert_eq!(result.as_ref(), "42");
+                    called.push(id);
+                }
+                Reply::Invoke {
+                    id,
+                    outcome: Outcome::Returned {},
+                } => returned.push(id),
+                frame => panic!("unexpected reply: {frame:?}"),
+            }
+        }
+        assert_eq!(called, (4..12).map(id).collect::<Vec<_>>());
+        assert_eq!(returned, (12..20).map(id).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn self_cancel_and_expiry_interrupt_once_and_refuse_late_returns() {
+    let mut h = Harness::new();
+    let (a, am) = connected(&mut h, "a", 1);
+    register(&mut h, &a);
+    ready(&mut h, &a, 3);
+    call(&a, 4, "a.run");
+    let job = invocation(h.reply(&a), &am.service);
+    send(
+        &a,
+        Request::Cancel {
+            id: id(5),
+            target: id(4),
+        },
+    );
+    h.until(|tools| tools.peers.iter().any(|peer| mux_drained(peer, 5)));
+    let mut reader = BufReader::new(&a);
+    assert_eq!(mux_reply(&mut reader), Reply::CancelAck { id: id(5) });
+    assert_eq!(
+        mux_reply(&mut reader),
+        Reply::Event {
+            tx: None,
+            event: Event::Interrupt {
+                invocation: job.clone()
+            }
+        }
+    );
+    assert_eq!(mux_reply(&mut reader), error(4, ErrorKind::UnknownOutcome));
+    finish(&a, 6, job);
+    assert_eq!(h.reply(&a), error(6, ErrorKind::Refused));
+    call(&a, 7, "a.run");
+    let job = invocation(h.reply(&a), &am.service);
+    let due = h.tools.invocations.next_deadline().unwrap();
+    assert_eq!(h.tools.armed, Some(due));
+    h.tools.expire_invocations(None, due);
+    finish(&a, 8, job.clone());
+    h.until(|tools| tools.peers.iter().any(|peer| mux_drained(peer, 8)));
+    assert_eq!(
+        mux_reply(&mut reader),
+        Reply::Event {
+            tx: None,
+            event: Event::Interrupt { invocation: job }
+        }
+    );
+    assert_eq!(mux_reply(&mut reader), error(7, ErrorKind::UnknownOutcome));
+    assert_eq!(mux_reply(&mut reader), error(8, ErrorKind::Refused));
+}
+
+#[test]
+fn escaped_maximum_call_and_return_fit_the_established_credits() {
+    let mut h = Harness::new();
+    let (a, am) = connected(&mut h, "a", 1);
+    register(&mut h, &a);
+    ready(&mut h, &a, 3);
+    let text = format!("{{{}}}", "\t".repeat(1024 * 1024 - 2));
+    a.set_nonblocking(true).unwrap();
+    let mut exchange = |request: Request, replies: usize| {
+        use std::io::Read;
+        let bytes = request.encode(FrameLimit::Established).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut written = 0;
+        let mut output = Vec::new();
+        let mut lines = 0;
+        while written < bytes.len() || lines < replies {
+            assert!(Instant::now() < deadline);
+            if written < bytes.len() {
+                match (&a).write(&bytes[written..]) {
+                    Ok(n) => written += n,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            h.tick();
+            let mut chunk = [0; 65536];
+            match (&a).read(&mut chunk) {
+                Ok(0) => panic!("unexpected disconnect"),
+                Ok(n) => {
+                    lines += chunk[..n].iter().filter(|&&byte| byte == b'\n').count();
+                    output.extend_from_slice(&chunk[..n]);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+                Err(error) => panic!("{error}"),
+            }
+        }
+        output
+            .split_inclusive(|&byte| byte == b'\n')
+            .map(|line| Reply::decode(line, FrameLimit::Established).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let mut frames = exchange(
+        Request::Invoke {
+            tx: None,
+            id: id(4),
+            op: Operation::Call {
+                name: "a.run".to_owned().try_into().unwrap(),
+                args: text.clone().try_into().unwrap(),
+            },
+        },
+        1,
+    );
+    let Reply::Event {
+        tx: None,
+        event:
+            Event::Invoke {
+                invocation,
+                caller,
+                args,
+                ..
+            },
+    } = frames.pop().unwrap()
+    else {
+        panic!("expected invocation");
+    };
+    assert_eq!(caller, am.service);
+    assert_eq!(args.as_ref(), &text);
+    let result: ko_wire::protocol::tools::invoke::ResultText = text.try_into().unwrap();
+    let frames = exchange(
+        Request::Invoke {
+            tx: None,
+            id: id(5),
+            op: Operation::Return {
+                invocation,
+                outcome: Completion::Success {
+                    result: result.clone(),
+                },
+            },
+        },
+        2,
+    );
+    assert_eq!(
+        frames,
+        [
+            response(4, Outcome::Called { result }),
+            response(5, Outcome::Returned {})
+        ]
+    );
+}
+
+#[test]
+fn terminal_reservations_fail_before_dispatch_and_recover_after_return() {
+    let mut h = Harness::new();
+    let peers: Vec<_> = (1..=4)
+        .map(|n| connected(&mut h, &format!("p{n}"), n))
+        .collect();
+    for (index, (peer, meta)) in peers.iter().enumerate() {
+        register(&mut h, peer);
+        ready(&mut h, peer, 3);
+        for n in 4..12 {
+            call(peer, n, &format!("{}.run", meta.service.name.as_ref()));
+        }
+        h.until(|tools| {
+            tools
+                .peers
+                .iter()
+                .filter(|peer| mux_drained(peer, 11))
+                .count()
+                == index + 1
+        });
+    }
+    let (a, am) = &peers[0];
+    let (d, dm) = &peers[3];
+    let mut ar = BufReader::new(a);
+    let mut dr = BufReader::new(d);
+    let first = invocation(mux_reply(&mut ar), &am.service);
+    for _ in 4..11 {
+        invocation(mux_reply(&mut dr), &dm.service);
+    }
+    assert_eq!(mux_reply(&mut dr), error(11, ErrorKind::Busy));
+    finish(a, 12, first);
+    h.until(|tools| tools.peers.iter().any(|peer| mux_drained(peer, 12)));
+    for _ in 5..12 {
+        invocation(mux_reply(&mut ar), &am.service);
+    }
+    assert_eq!(
+        mux_reply(&mut ar),
+        response(
+            4,
+            Outcome::Called {
+                result: "42".to_owned().try_into().unwrap()
+            }
+        )
+    );
+    assert_eq!(mux_reply(&mut ar), response(12, Outcome::Returned {}));
+    call(d, 12, "p4.run");
+    invocation(h.reply(d), &dm.service);
+}
+
+#[test]
+fn return_bypasses_a_full_ordinary_queue_behind_parked_data() {
+    let mut h = Harness::new();
+    let (a, am) = connected(&mut h, "a", 1);
+    let (b, _) = connected(&mut h, "b", 2);
+    register(&mut h, &b);
+    ready(&mut h, &b, 3);
+    let next = |n| Request::Data {
+        tx: None,
+        id: id(n),
+        op: ko_wire::protocol::tools::data::Operation::Next {
+            watch: "1".to_owned().try_into().unwrap(),
+            after: None,
+        },
+    };
+    send(&b, next(4));
+    h.until(|tools| tools.peers.iter().any(Peer::data_ready));
+    let Stream::Live(lease) = &h.observer else {
+        panic!("expected lease")
+    };
+    let data = h.tools.take_data(lease).unwrap();
+    assert_eq!(data.actor.name.as_ref(), "b");
+    call(&a, 2, "b.run");
+    let job = invocation(h.reply(&b), &am.service);
+    for n in 5..36 {
+        send(&b, next(n));
+    }
+    h.until(|tools| tools.peers.iter().any(|peer| peer.ordinary() == ACTIVE));
+    finish(&b, 36, job);
+    assert_eq!(h.reply(&b), response(36, Outcome::Returned {}));
+    assert_eq!(
+        h.reply(&a),
+        response(
+            2,
+            Outcome::Called {
+                result: "42".to_owned().try_into().unwrap()
+            }
+        )
+    );
+    assert!(
+        h.tools
+            .peers
+            .iter()
+            .any(|peer| peer.ordinary() == ACTIVE && peer.has_data(data.ticket))
+    );
+}
+
+#[test]
+fn provider_disconnect_settles_without_replay_on_reconnect() {
+    let mut h = Harness::new();
+    let (a, am) = connected(&mut h, "a", 1);
+    let (b, _) = connected(&mut h, "b", 2);
+    register(&mut h, &b);
+    ready(&mut h, &b, 3);
+    call(&a, 2, "b.run");
+    let job = invocation(h.reply(&b), &am.service);
+    drop(b);
+    assert_eq!(h.reply(&a), error(2, ErrorKind::UnknownOutcome));
+    let (b, _) = connected(&mut h, "b", 2);
+    register(&mut h, &b);
+    ready(&mut h, &b, 3);
+    finish(&b, 4, job);
+    assert_eq!(h.reply(&b), error(4, ErrorKind::Refused));
+    call(&a, 3, "b.run");
+    let new_job = invocation(h.reply(&b), &am.service);
+    drop(a);
+    assert_eq!(
+        h.reply(&b),
+        Reply::Event {
+            tx: None,
+            event: Event::Interrupt {
+                invocation: new_job
+            }
+        }
+    );
+}

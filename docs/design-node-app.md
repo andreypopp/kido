@@ -571,26 +571,43 @@ results and watch iterator. A service module has its own JavaScript
 realm. Before validation the host copies the schema for `define`
 from plain records and arrays. It does not call schema accessors.
 
+The same authenticated connection carries tool calls in both directions.
+Import `tool` and the schema builders from `ko:app/tools`. Register
+handlers with `service.register(tools)` before calling `service.ready()`.
+Use `service.search()`, `service.describe(name)`, `service.call(name, args)`
+or `service.client<T>(serviceName)` to use another service's tools. A
+caller does not need to announce readiness to make a call. A handler can
+use these methods on its context to call another service. The new call
+uses the handler's service identity. See “Service tool definitions and
+calls” below.
+
 `webview/app/tools/socket.ts` keeps the handshake, enrollment and
 authentication in sequence. The handshake deadline includes the time
 to connect. After authentication the calls can overlap. While a
 watch opens or stays active, one of the 32 operation slots stays
 available for cleanup. Up to 16 watches can wait for cleanup. The
 client keeps separate space for one cancellation per operation.
-The limit for outgoing data is 32 MiB per connection. It includes
+Up to eight ordinary slots can hold outbound tool calls. The limit
+for ordinary outgoing data is 32 MiB per connection. It includes
 queued requests, sent requests that still need a reply and bytes
 that Node has not yet written. Of that amount 64 KiB stays available
 for control messages and cleanup.
 A full client refuses another ordinary operation without closing the
-connection.
+connection. Tool returns have eight separate slots. Each return has
+room for a 1 MiB JSON result, the extra escaping of that text inside
+the frame and 1024 bytes for the envelope. A return does not wait for
+an ordinary slot or use the space for watch cleanup.
 
 The writer assigns increasing request IDs in transmission order.
 The reader matches each reply by ID and expected type. It can receive
 parts of a frame or several frames in one read. The request must have
 been sent before the first part of its reply. Replies can arrive out
-of order. An error for one operation does not reject another. For
-example, the broker refuses a second `ready()` but still processes a
-list on the same connection. The client does not show the broker's
+of order. An authenticated socket also accepts invocation and interrupt
+events without a request ID, even when it has no pending requests.
+The client dispatches these events in frame order. A handler can start
+work before the promise for `ready()` resumes. A second `ready()` fails
+locally and does not prevent a list on the same connection.
+The client does not show the broker's
 error text, which can contain private data.
 
 Cancellation before the first write sends nothing. After dispatch,
@@ -601,7 +618,7 @@ that the operation had no effect.
 
 For `listServices()` and a pending `next` on an existing watch,
 cancellation rejects the request immediately. The client still checks
-the late reply. For `ready()`, `define`, `execute` and `executeBatch`,
+the late reply. For `ready()`, tool calls, `define`, `execute` and `executeBatch`,
 the original reply decides the result. A successful write stays
 successful after cancellation. If the connection ends before the
 result is known, the call rejects with an error whose `kind` is
@@ -616,8 +633,8 @@ releases the slot. The watch reports a cleanup error through `close()`.
 
 The welcome has five seconds. Enrollment, authentication, `ready()`
 and `listServices()` each have ten seconds. A data request has 50
-seconds, or 65 seconds for `next`. These deadlines include the wait
-to write and the time to read the reply. A pending `next` can wait
+seconds, or 65 seconds for `next`. A tool call has 55 seconds. These
+deadlines include the wait to write and the time to read the reply. A pending `next` can wait
 20 seconds at the worker before it returns an idle result. A cancel
 has a separate deadline. The client allows ten seconds for the write
 and then 15 seconds for the acknowledgement. It does not extend the
@@ -628,6 +645,61 @@ calls. Expiry before dispatch removes only that call, except when
 cleanup is necessary. Expiry after dispatch, a malformed frame or an
 unexpected reply ends that connection. An idle authenticated connection
 has no deadline. The client does not retry a request or reconnect.
+
+## Service tool definitions and calls
+
+`webview/app/tools/definitions.ts` defines the Node tool API. A tool
+has a local name when a service registers it. Callers use the full
+name, with the service name before the last period. A typed client
+constructs that name for each method. Its types do not remove the need
+for validation when two services use different source trees.
+
+`tool()` takes a snapshot of the schemas and compiles validators with
+format checks. It does not coerce values. Registration requires the
+object that `tool()` returned. A copy cannot supply a different handler
+under the same contract. Only the contract goes to the broker.
+
+`webview/app/tools/invoke-client.ts` takes an invocation port for one
+connection. It does not open a second connection. The broker supplies
+the caller identity separately from the arguments. Validate arguments
+before running the handler. Validate the result after JSON conversion,
+so the schema checks what the caller will receive. Do not send the
+handler's exception text to the caller.
+
+Omit optional fields that have no value. For example, call
+`calendar.schedule({ title, startsAt })` without `tripId`. The SDK
+rejects explicit `undefined` values, including those in nested objects,
+in arguments and results. Use `null` only if the schema permits it.
+
+A successful registration adds all the handlers in its batch. It cannot
+replace an existing handler. Wait for registration to finish before
+announcing readiness. The broker can send an invocation as soon as it
+accepts readiness, before the local promise resumes. A refusal permits
+another explicit attempt. If the port cannot tell whether registration
+or readiness took effect, it must abort the connection before rejecting
+the request. This rule also applies to the callback that sends readiness.
+Never repeat the request automatically.
+
+An interrupt cancels the handler's context and its nested calls. The
+broker owns the cancelled result. Do not start a return after the
+interrupt or send a second return for one invocation. A handler that
+continues after cancellation still counts against the concurrency
+limit. One client permits 32 concurrent handlers and 64 outstanding
+invocations, including pending replies. Argument text in use and result
+text pending delivery each have an 8 MiB limit. The port must reserve
+capacity for control traffic. Accepting a return commits the port to
+drain its reply even if the invocation is then interrupted. A broker
+refusal of a stale return can occur after an interrupt or expiry. It
+completes that return without closing the connection. A transport
+failure is different: the client cannot confirm delivery.
+
+The port owner must check the private client's signal when it binds the
+client and observe subsequent aborts. Close the transport once, even if
+cleanup reenters the owner. The signal reports a local close, a protocol
+fault or a return that the client cannot deliver. Closing the client
+stops admission and cancels outstanding work. It does not wait for
+uncooperative service code. These calls do not
+start a database transaction or roll back changes made by a handler.
 
 ## Local service credentials
 
@@ -1443,6 +1515,127 @@ deterministic function. A transaction has a separate SQLite progress
 budget from the wait for a database lock. The progress check applies
 only to that job. A failed operation rolls back before the next job.
 
+## Service transaction frames
+
+`ko_app_broker/src/transactions.rs` manages transaction ownership. It
+ports the frame stack from `kodb`. It does not open a database or
+send messages. The storage owner must use a private key for each
+reservation. A frame handle is not that key. Do not send the key to
+a service or use a client-supplied value to select a storage slot.
+
+Reserve a slot before starting a transaction. The 30-second lifetime
+starts at reservation. A session can have up to eight reservations,
+including those that are starting or closing. Check the deadline
+before processing work. An invocation that owns a new transaction
+must be live on the requesting provider. The caller of the frame
+manager must verify this binding.
+
+A frame belongs to one authenticated connection generation. Give each
+frame a fresh random handle. Only the top frame can run a statement
+or enter another call. For example, when a to-do service calls a
+calendar service, suspend the to-do frame and give the calendar
+service a new handle for the same transaction. Do not let either
+service use the suspended handle. The limit is 32 frames, including
+the root. Resume the caller only after the matching child returns
+successfully with no statement or nested call pending. A participant
+remains a participant after its frame returns. A return does not commit
+an independent transaction that the provider started for this
+invocation. Abort any such unfinished transaction before forwarding
+the return, unless commit was already dispatched.
+
+A failed statement or child call, cancellation, expiry or loss of any
+participant invalidates the entire stack. If the owner cannot receive
+a successful begin reply, invalidate its frame. Drain outstanding
+storage work and request rollback once if the transaction is still
+open. A rollback is mandatory even if the original request is stale.
+Interrupt each outstanding child call once. Do not interrupt a call
+that has already returned. Reject a stale frame or a wrong connection
+without changing the transaction. If an authorized call exceeds a
+limit or returns too early, the caller of the frame manager must fail
+the affected frame before it continues.
+
+Only the owner can commit, with the root frame alone and idle. Check
+the pending job again before sending the final dispatch byte to the
+worker. Record the transfer only when the write succeeds. If the
+socket blocks, check again on the next attempt. Before this transfer, a
+cancelled commit requires rollback. After the transfer, drain the
+result even if the owner disconnects. Do not issue a rollback or retry
+the commit. Keep the reservation until storage confirms that the
+transaction is closed. A late reply must not release a different
+reservation.
+
+A refusal from storage proves closure only if storage confirms that
+no transaction remains for that key. Do not treat a dispatch refusal
+as such a reply. If a statement or commit did not reach the worker,
+the open transaction still needs rollback. If the worker cannot
+confirm closure, keep the slot reserved and stop the broker.
+
+## Live service tool routing
+
+`ko_app_broker/src/invocations.rs` defines the in-memory router for
+one session. This stage does not store contracts on disk. A call can
+inherit a transaction from its caller. A successful return does not
+imply a commit. The router does not open SQLite or own a listener.
+
+The transport supplies a different internal key for each authenticated
+connection and a different ticket for each request. Do not use a file
+descriptor, a service ID or an ID from a client as a key. Bind the
+verified service to the connection once. A caller need not be ready to
+provide tools.
+
+A provider can add batches before it signals readiness. Check the
+entire batch before changing the registry. A tool cannot replace an
+earlier definition on the same connection. Replicas must have the same
+service identity and equivalent input and output schemas, even before
+they become ready. Descriptions can differ. The dashboard can list
+names before readiness. Only ready providers participate in search,
+description and calls. Use the description from the ready replica
+with the lowest connection key. Apply Rust's Unicode lowercase
+conversion to the query, full name and description. Search for the
+literal query substring in either field. An empty query matches all
+tools. When the last provider of a tool leaves, the router forgets its
+contract.
+
+Reserve one ready provider per call. Rotate among replicas and skip a
+full provider only during reservation. If none are ready, the tool is
+unavailable. If all ready providers are full, the router reports busy.
+Never switch providers or retry a call after reservation. The provider
+gets the immediate caller's verified service identity, not a caller
+identity from the arguments. A provider can call itself or another
+service. Cancellation does not propagate to independent nested calls.
+If calls share a transaction, an abort interrupts the calls that still
+hold frames on that transaction.
+
+Reservation identifies the chosen connection but does not authorize a
+return. The broker draws a random 128-bit invocation ID from the OS.
+It refuses a collision with an active call. Uniqueness is probabilistic:
+the broker does not keep old IDs. Bind each invocation to the provider
+connection and the caller's ticket.
+
+The transport must check membership again and reserve space for
+the invocation, reply and interrupt before it takes the invocation.
+This transfer is the dispatch boundary. Before dispatch, cancellation
+or expiry prevents execution. After dispatch, if the call expires, the
+caller cancels, delivery fails or the provider leaves, the effects can
+be unknown. Send an interrupt when possible. Do not retry.
+
+The transport arms the earliest deadline and expires due calls
+before it processes returns. The call deadline starts when the router
+reserves a provider. Neither activity on that connection nor a nested
+call extends the deadline. Only the chosen connection can return a
+result, and only once. The router returns actions to the transport
+directly. It does not keep a queue for slow peers or a history of
+completed calls. The transport must release each reservation once,
+including after a failed dispatch or a connection loss. Do not wait
+for an action addressed to a connection that has left.
+
+This stage limits a session to 128 connections and 16 MiB of registered
+definitions. Each connection can hold up to 64 definitions in 1 MiB.
+Its encoded list of full tool names must fit in 4096 bytes. Count
+reserved and dispatched calls together. A connection can make eight
+calls and serve eight calls at a time. A session can have 64 calls at
+once and hold 16 MiB of arguments.
+
 ## Local tools transport
 
 `ko_app_broker/src/tools.rs` owns the local listener and the live
@@ -1525,6 +1718,49 @@ the new state. A second ready request with a new ID returns `invalid`
 without cancelling later requests. A repeated request ID, a malformed
 frame or a request in the wrong phase ends the connection.
 
+The transport binds the authenticated service to the live router.
+Registration adds the full tool names to this connection's list row,
+even before readiness. A list must account for the encoded tool names
+as well as the service metadata. A ready connection can receive a call
+while it waits for another result, including one from itself. The broker
+does not wait for a handler to return before it reads the next frame.
+A return uses a separate control slot. It can pass ordinary requests
+that wait for storage. Otherwise two services that call each other
+could each wait for an ordinary slot to send a result. The writer
+still finishes the current frame before it starts a control reply.
+
+Before the router transfers a call, the transport checks that both
+connections still have access. It reserves space for the invocation,
+a possible interrupt and the replies. If it cannot reserve space, it
+can report `busy` before dispatch. After dispatch, delivery failure
+cannot prove that the handler did not run. Do not retry the call or
+report it as `busy`.
+
+The invocation output budget is separate from the ordinary reply
+budget. It counts queued invocation events and the largest possible
+successful result for each outstanding call. When the result arrives,
+the encoded reply replaces that reservation. The writer releases the
+charge when it finishes the frame. A disconnect releases all remaining
+charges for that connection. A provider return uses the same bounded
+input buffer as other requests. Interrupts and return acknowledgments
+have separate output space.
+
+For a call with a transaction handle, the transport checks the active
+frame and gives the selected provider a new handle before dispatch.
+The parent frame cannot execute statements while the child holds the
+transaction. Only a successful return from the selected provider can
+restore the parent frame. A failure, an early return with an unfinished
+statement, or the loss of a participant aborts the transaction. An old
+or foreign handle gives no authority to abort another transaction.
+
+A provider can start one transaction for an active invocation that
+it owns, unless the invocation already has an inherited frame. The
+transport checks the invocation ID and the connection before accepting
+the request. A second begin for that invocation is not permitted, even
+after the first transaction ends. A return does not commit unfinished
+work. The broker rolls it back unless the commit was already sent.
+In that case it waits for the storage result.
+
 The supervisor takes a data operation only when the storage link has
 capacity. A taken operation has its own ticket. Its peer key identifies
 one authenticated connection, not a file descriptor, a client request
@@ -1550,12 +1786,28 @@ transport allows time for both steps, including the idle wait for
 returned result. None of these deadlines extends an input or output
 deadline.
 
+Transactional statements use the authenticated service of the active
+frame. The worker receives a private key, not the public handle. The
+supervisor checks the job and lease before it sends the authorization
+byte. A successful check alone is not dispatch. The supervisor records
+dispatch only after the socket accepts that byte. Before dispatch, a
+cancelled commit requires rollback. After dispatch, the broker must
+drain the commit result. Cancellation or expiry cannot replace that
+result. The storage link has a separate deadline for the reply. If it
+cannot confirm the outcome, the broker cannot retry or infer rollback.
+
+Rollback has priority over ordinary jobs. It does not need a live
+client, an available client request slot or a fresh lease. The broker
+can process a storage acknowledgment while the observer has a partial
+record. It must not write to a client until it has a fresh lease. The
+broker stops if it cannot confirm that storage closed a transaction.
+
 The supervisor drains cancellation and retirement notices before it
 takes more work. A call to `take_data` can itself detect a retirement
 and return no work. Before the supervisor waits, it must drain these
 new notices and try again if storage has capacity. It retires each
-storage peer when its connection ends,
-even if that peer has no outstanding operation. On shutdown it retires
+storage peer when its connection ends, even if that peer has no
+outstanding operation. On shutdown it retires
 all remaining mappings before it stops the transport. After a peer
 leaves, the supervisor must still drain storage replies. It must not
 deliver them to a new connection. If the transport cannot queue a
@@ -1708,6 +1960,18 @@ full query. It must not publish any changes until the outer commit
 succeeds. The log covers only this connection. It cannot certify the
 absence of writes from another connection.
 
+## Transaction records
+
+`ko_wire/src/protocol/tools/transaction.rs` and
+`webview/app/tools/transaction-wire.ts` define the transaction requests
+and successful outcomes. Both codecs use
+`webview/app/tools/transaction-wire.json` for their tests. These records
+are not complete transport frames. A transaction can start for a tool
+invocation or independently. Use a fresh random handle for each call
+frame so that a late request from a previous call cannot use a new
+frame. A handle is not a storage key. The codecs check its format, not
+whether the sender owns the active frame.
+
 ## Local tools protocol
 
 `ko_wire/src/protocol/tools.rs` and `webview/app/tools/wire.ts` define
@@ -1737,6 +2001,28 @@ duplicates. The codecs check the names, not the order.
 Match the complete service name before the separator:
 a service name can itself contain a period. No list or diagnostic
 may include a pane token, grant or enrollment secret.
+
+An authenticated peer uses `invoke` requests to register, find,
+describe, call and return from tools. A successful `invoke` reply has
+the request ID. The broker can also send an `event` without a request
+ID. The provider uses the invocation ID in the event to match a call
+and its interrupt. A return has its own request ID, in the same
+increasing sequence as ordinary requests and cancellations.
+
+A return can cross an interrupt. A late, duplicate or wrong-provider
+return gets `refused` without ending that connection or changing the
+call result. An invalid argument report maps to `invalid`. A handler
+failure, an invalid result or cancellation after dispatch can leave
+side effects. The caller gets `unknown_outcome`, not exception text
+or a promise that nothing changed.
+
+Use a `transaction` request to begin, commit or roll back. The reply
+has the same request ID. The optional `tx` field on a transport frame
+is valid only for a `data` request to execute one statement, an
+`invoke` request to call a tool, or an `event` that invokes the tool.
+It is not part of the statement, arguments or result. Omit it for an
+independent operation. An interrupt or return uses the invocation ID,
+not the transaction handle.
 
 An authenticated peer can send a `data` request. The operation and
 successful outcome use the types in `ko_wire/src/protocol/tools/data.rs`.
@@ -1770,6 +2056,48 @@ transport must collect fragments within the size limit, bound the
 queue, enforce the handshake and authentication sequence, and check
 that request IDs increase on each connection.
 
+### Tool invocation records
+
+`ko_wire/src/protocol/tools/invoke.rs` and
+`webview/app/tools/invoke-wire.ts` define the records for tool
+registration, discovery and calls. Both codecs use
+`webview/app/tools/invoke-wire.json` for their tests. These records
+are not complete frames. They do not assign request IDs, route calls
+or grant permission to run a tool.
+
+A registration supplies 1 to 64 definitions with distinct local names.
+Check the whole batch before accepting any definition. The 1 MiB limit
+applies to the compact registration record, including its type, but
+not to its transport envelope. Each description and search query can
+use up to 4096 UTF-8 bytes. Leave 64 KiB of the 16 MiB frame limit for
+the envelope. In a search result or a contract, use
+the full tool name. Split it at the last period. The service name
+can contain periods. The producer must sort summaries by full name
+and remove duplicates.
+
+The caller's request and the provider's invocation have separate
+identities. The provider gets the caller's service identity and a
+local tool name. It uses the invocation ID for its return or to match
+an interrupt. A return acknowledgement is not the result of the call.
+
+Schemas, arguments and results travel as JSON text so that the outer
+frame's integer rules do not change tool data. The codecs check the
+text without sorting the keys or changing number formats. Reject
+repeated object keys, including keys that differ only in their escape
+sequences. Each schema is an object or a Boolean of up to 64 KiB.
+Arguments must be an object. A result can be any JSON value. Each of
+these two texts can use up to 1 MiB. Each JSON text can contain up to
+65,536 values, including the root, and 64 levels of nested containers.
+An object key such as `__proto__` is data. Do not
+use it to set a prototype. The codecs check the shape of the schema,
+not whether the arguments or results satisfy it.
+
+For schema comparison, object key order does not matter. Array order
+matters. Compare the parsed numbers without converting integers to
+floating point. Two different number types can cause a conflict even
+if the values are equal. The parser does not provide arbitrary
+precision for numbers outside its integer range.
+
 ## The installed koapp
 
 `make -C webview/app install PREFIX=DIR` installs `bin/koapp` and
@@ -1788,9 +2116,11 @@ Node strips their types, which it does outside `node_modules`:
 - Under `--ko-watch`, koapp and the app's server bundle must share one
   runtime instance ("Watch"). A bundled koapp would have a second copy.
 
-The packages are esbuild, TypeScript and Node's types. The first two are
-native, so an install is for one platform. npm runs no install script,
-so no file depends on the build host.
+The packages are esbuild, TypeScript, Node's types and
+`@earendil-works/pi-schema`. The first two are native, so an install
+is for one platform. The service SDK uses the schema package in Node,
+not in the browser runtime. npm runs no install script, so no file
+depends on the build host.
 
 One launcher serves the checkout and the install: it follows the links
 to its own file and starts Node with the `start.cjs` of a built app

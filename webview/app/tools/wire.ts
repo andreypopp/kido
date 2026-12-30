@@ -1,4 +1,5 @@
 import { isDataOperation, isDataResult, type DataOperation } from "./data-wire.ts";
+import { isInvokeEvent, isInvokeOperation, isInvokeOutcome, type InvokeOperation } from "./invoke-wire.ts";
 
 export const MAX_REQUEST_ID = 0xffff_ffff;
 export const PRE_AUTH_BYTES = 65_536;
@@ -110,6 +111,7 @@ const checks = {
     record({ type: literal("ready"), id }),
     record({ type: literal("list_services"), id }),
     record({ type: literal("data"), id, op: isDataOperation }),
+    record({ type: literal("invoke"), id, op: isInvokeOperation }),
     record({ type: literal("cancel"), id, target: id }),
   ),
   reply: oneOf(
@@ -118,6 +120,8 @@ const checks = {
     record({ type: literal("ready"), id }),
     record({ type: literal("services"), id, rows: array(serviceRow) }),
     record({ type: literal("data"), id, outcome: isDataResult }),
+    record({ type: literal("invoke"), id, outcome: isInvokeOutcome }),
+    record({ type: literal("event"), event: isInvokeEvent }),
     record({ type: literal("cancel_ack"), id }),
     record({ type: literal("error"), id, kind, message }),
   ),
@@ -130,7 +134,8 @@ type EncodeArgs = { [D in Direction]: [direction: D, value: Frame<D>, ...limit: 
 export type ClientHello = Frame<"clientHello">;
 export type ServerHello = Frame<"serverHello">;
 export type Request = Frame<"request">;
-export type Reply = Frame<"reply">;
+export type ServerFrame = Frame<"reply">;
+export type Reply = Exclude<ServerFrame, { type: "event" }>;
 export type Service = Checked<typeof service>;
 export type Credential = Checked<typeof credential>;
 export type ServiceRow = Checked<typeof serviceRow>;
@@ -169,12 +174,13 @@ export function decodeFrame<D extends Direction>(direction: D, line: Uint8Array,
   return parse(direction, body);
 }
 
-const dataPrefix = (id: number) => `{"type":"data","id":${id},"op":`;
-
-export function prepareDataFrame(op: DataOperation) {
-  const encoded = encodeFrame("request", { type: "data", id: MAX_REQUEST_ID, op }, "established");
-  const payload = encoded.subarray(dataPrefix(MAX_REQUEST_ID).length);
-  return { bytes: encoded.length, encode: (id: number) => Buffer.concat([encoder.encode(dataPrefix(id)), payload]) };
+export function prepareOperationFrame(request: { type: "data"; op: DataOperation } | { type: "invoke"; op: InvokeOperation }) {
+  const prefix = (id: number) => `{"type":"${request.type}","id":${id},"op":`;
+  const encoded = encodeFrame("request", {
+    type: request.type, id: MAX_REQUEST_ID, op: request.op,
+  } as Request, "established");
+  const payload = encoded.subarray(prefix(MAX_REQUEST_ID).length);
+  return { bytes: encoded.length, encode: (id: number) => Buffer.concat([encoder.encode(prefix(id)), payload]) };
 }
 
 export function encodeFrame(...[direction, value, limit]: EncodeArgs): Uint8Array {
