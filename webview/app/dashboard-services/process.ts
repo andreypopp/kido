@@ -78,8 +78,11 @@ function run() {
     if (dying) return;
     dying = true;
     failed = true;
-    if (!host || stopping) { fail(); return; }
-    writer.fatal(fatalLine(root, host.fatal(error)), fail);
+    if (!host) { fail(); return; }
+    // fatal() also logs the error.
+    const row = host.fatal(error);
+    if (stopping) fail();
+    else writer.fatal(fatalLine(root, row), fail);
   }
 
   function stop(fatal: boolean) {

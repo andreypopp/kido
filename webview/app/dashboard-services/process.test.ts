@@ -352,6 +352,8 @@ export default service('example', { title: 'Example', description: '', tools: { 
   });
   assert.match(stack!, /\.koapp\/services\/main\.ts:4:\d+/);
   assert.equal((await c.exited).code, 1);
+  const log = readFileSync(join(f.root, ".koapp/logs/services.log"), "utf8");
+  assert.match(log, /Z error main\.ts example  Uncaught error, all services stopped: boom \[redacted\]\n {4}/);
 });
 
 test("external identity loss revokes the launch, even at the same target path", { timeout: 7000 }, async t => {

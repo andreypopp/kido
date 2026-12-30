@@ -161,12 +161,13 @@ export class ServiceInputs {
   }
 }
 
-export function evaluate(script: Script, path: string, tools: object) {
+export function evaluate(script: Script, path: string, tools: object, console: object) {
   const module: { exports: { default?: unknown } } = { exports: {} };
   const globals = {
     module, exports: module.exports, __filename: path, __dirname: dirname(path),
     require(name: string) {
       if (name === toolsModule) return tools;
+      if (name === "console" || name === "node:console") return console;
       if (isBuiltin(name)) return requireBuiltin(name);
       throw new Error("Cannot load an unbundled service import.");
     },

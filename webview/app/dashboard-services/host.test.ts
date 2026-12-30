@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -782,4 +782,107 @@ test("start() which throws a value without text", async t => {
   writeFileSync(join(f.dir, "b.ts"), `import { service } from 'ko:app/tools'; export default service('b', { start() { throw ""; } });`);
   await host.started();
   assert.deepEqual(failed(f.failures()), ["start(): Unknown error.", "start(): Unknown error."]);
+});
+
+const logged = (root: string) => readFileSync(join(root, ".koapp/logs/services.log"), "utf8").trimStart().replace(/^\S+ /gm, "");
+
+test("the log holds what a service and its host did, and writing it restarts nothing", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const secret = "e".repeat(64);
+  const events: string[] = [];
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }), { secrets: [secret] });
+  // The service imports a file beside the log and .gitignore.
+  writeFileSync(join(f.root, ".koapp/helper.ts"), "export const word = 'helped';");
+  writeFileSync(join(f.dir, "main.ts"), `import { record, service } from 'ko:app/tools';
+    import own, { warn } from 'node:console';
+    import { word } from '../helper.ts';
+    console.log('loading', require('console') === console, own === console);
+    export default service('main', { start() {
+      record('start');
+      console.log(word, '${secret}');
+      warn('named');
+      return () => { throw new Error('at the end'); };
+    } });`);
+  await host.started();
+  writeFileSync(join(f.root, ".koapp/logs/other"), "");
+  await host.started();
+  assert.deepEqual(events, ["start"]);
+  rmSync(join(f.dir, "main.ts"));
+  await host.started();
+  const text = logged(f.root);
+  assert.equal(text.split("\n    ")[0], [
+    "info main.ts -  start", "info main.ts -  loading true true", "info main.ts main  helped [redacted]",
+    "warn main.ts main  named", "info main.ts main  ready", "info main.ts main  stop", "error main.ts main  cleanup: at the end",
+  ].join("\n"));
+  // The head of the stack would repeat the message.
+  assert.match(text, /cleanup: at the end\n        at .*\.koapp\/services\/main\.ts:\d+:\d+/);
+  assert.match(readFileSync(join(f.root, ".koapp/.gitignore"), "utf8"), /^\/db\n/);
+});
+
+test("a refused log gives one row and leaves the services as they are", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  writeFileSync(join(f.root, ".koapp/logs"), "");
+  const events: string[] = [];
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }));
+  writeFileSync(join(f.dir, "main.ts"), `${record} ${starting("console.log('x'); record('start')")}`);
+  await host.started();
+  await host.started();
+  assert.deepEqual(events, ["start"]);
+  assert.deepEqual(failed(f.failures()), ["Service log is off: .koapp/logs is not a directory."]);
+});
+
+test("console output shows the positions of the source files", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const host = f.host(() => ({}));
+  writeFileSync(join(f.root, ".koapp/helper.ts"), "\n\nexport const make = () => new Error('imported');");
+  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/tools';
+    import { make } from '../helper.ts';
+    export default service('main', { start() {
+      console.error(new Error('x'));
+      console.trace('here');
+      console.error(make());
+    } });`);
+  await host.started();
+  const text = logged(f.root);
+  assert.match(text, /error main\.ts main  Error: x\n {4} +at .*\(\.koapp\/services\/main\.ts:4:\d+\)/);
+  assert.match(text, /error main\.ts main  Trace: here\n {4} +at .*\(\.koapp\/services\/main\.ts:5:\d+\)/);
+  assert.match(text, /error main\.ts main  Error: imported\n {4} +at .*\(\.koapp\/helper\.ts:3:\d+\)/);
+});
+
+test("an entry of the host repeats no message, and keeps a head which says more", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const host = f.host(() => ({}));
+  writeFileSync(join(f.dir, "a.ts"), `import { service } from 'ko:app/tools'; export default service('a', { start() { throw new TypeError('boom'); } });`);
+  writeFileSync(join(f.dir, "b.ts"), `import { service } from 'ko:app/tools';
+    export default service('b', { start() { const e = new Error('short'); e.stack = 'more to say\\n    at x'; throw e; } });`);
+  await host.started();
+  const text = logged(f.root);
+  assert.match(text, /a\.ts a  start\(\): boom\n {4} {4}at /);
+  assert.match(text, /b\.ts b  start\(\): short\n {4}more to say\n {4} {4}at x/);
+});
+
+test("close() ends while a service goes on printing", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  let on = true;
+  t.after(() => { on = false; });
+  const began = Promise.withResolvers<void>();
+  const host = f.host(() => ({ more: () => on, began: () => began.resolve() }));
+  writeFileSync(join(f.dir, "main.ts"), `import { service, more, began } from 'ko:app/tools';
+    export default service('main', { start() {
+      const print = () => { if (more()) { console.log('again'); setImmediate(print); } };
+      print();
+      began();
+    } });`);
+  await host.scan();
+  await began.promise;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => { on = false; reject(new Error("close() did not end.")); }, 2000); });
+  try { await Promise.race([host.close(), late]); }
+  finally { clearTimeout(timer); }
+  assert.match(logged(f.root), /main\.ts main  again/);
 });

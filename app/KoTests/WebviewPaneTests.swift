@@ -271,9 +271,11 @@ import XCTest
         XCTAssertTrue(NSApp.keyWindow === window && window.firstResponder === browser)
 
         func hit(_ x: CGFloat) -> Int { NSWindow.windowNumber(at: card.convertPoint(toScreen: NSPoint(x: x, y: card.frame.height / 2)), belowWindowWithWindowNumber: 0) }
-        await waitAsync("the card takes clicks") { hit(card.frame.width / 2) == card.windowNumber }
         let screen = try XCTUnwrap(card.screen).visibleFrame, shown = card.frame.insetBy(dx: PaneCapsule.floatMargin, dy: PaneCapsule.floatMargin)
         XCTAssertEqual(NSPoint(x: shown.maxX, y: shown.maxY), NSPoint(x: screen.maxX - 16, y: screen.maxY - 16))
+        // macOS shows its notifications in that corner, above the card, and an alert stays until the user closes it.
+        card.setFrameOrigin(NSPoint(x: screen.midX - card.frame.width / 2, y: screen.midY - card.frame.height / 2))
+        await waitAsync("the card takes clicks") { hit(card.frame.width / 2) == card.windowNumber }
         XCTAssertNotEqual(hit(PaneCapsule.floatMargin - 3), card.windowNumber, "the shadow takes no click")
         let under = card.convertPoint(toScreen: NSPoint(x: card.frame.width / 2, y: PaneCapsule.floatMargin - 3))
         XCTAssertNotEqual(NSWindow.windowNumber(at: under, belowWindowWithWindowNumber: 0), card.windowNumber, "nor where it is dense")
