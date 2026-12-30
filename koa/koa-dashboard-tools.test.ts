@@ -124,7 +124,9 @@ switch (process.argv[3]) {
         const args: unknown = JSON.parse(frame.op.args);
         assert.equal(frame.op.name, 'calendar.list');
         if (JSON.stringify(args) === '{}') socket.end();
-        else {
+        else if (args && typeof args === 'object' && 'fail' in args && (args.fail === 'failed' || args.fail === 'invalid_arguments')) {
+          socket.write(encodeFrame('reply', { type: 'invoke', id, outcome: { type: 'failed', kind: args.fail, message: `Wrote one row.\nThen ${args.fail}.` } }, phase));
+        } else {
           assert.deepEqual(args, { limit: 2 });
           socket.write(encodeFrame('reply', { type: 'invoke', id, outcome: { type: 'called', result: '["event"]' } }, phase));
         }
@@ -186,6 +188,13 @@ test('a host agent with koapp on PATH has the dashboard tools, lazily, and no lo
   assert.equal(refused.isError, true);
   assert.equal(text(refused), 'near "oops": syntax error');
   assert.deepEqual(JSON.parse(text(await f.run(root, CALL, { name: 'calendar.list', args: { limit: 2 } }))), ['event']);
+  const threw = await f.run(root, CALL, { name: 'calendar.list', args: { fail: 'failed' } });
+  assert.equal(threw.isError, true);
+  assert.equal(text(threw), 'Wrote one row.\nThen failed.\nThe tool can have run and saved changes. Check before you call it again.');
+  const unrun = await f.run(root, CALL, { name: 'calendar.list', args: { fail: 'invalid_arguments' } });
+  assert.equal(unrun.isError, true);
+  assert.equal(text(unrun), 'Wrote one row.\nThen invalid_arguments.');
+  assert.equal(text(await f.run(root, CALL, { name: 'x', args: {} })), 'Invalid tool name "x".');
   const lost = await f.run(root, 'data_query', { sql: 'lose' });
   assert.equal(lost.isError, true);
   assert.match(text(lost), /outcome is unknown/);
@@ -195,7 +204,7 @@ test('a host agent with koapp on PATH has the dashboard tools, lazily, and no lo
   assert.match(text(failed), /outcome is unknown/);
   await b.closed(2);
   assert.deepEqual(b.peers.map(({ frames }) => frames.map(frame => frame.type === 'invoke' || frame.type === 'data' ? frame.op.type : frame.type)), [
-    ['hello', 'enroll', 'auth', 'search', 'execute', 'execute', 'execute', 'tables', 'describe_table', 'execute', 'execute', 'call', 'execute'], ['hello', 'enroll', 'auth', 'describe'], ['hello', 'auth', 'call'],
+    ['hello', 'enroll', 'auth', 'search', 'execute', 'execute', 'execute', 'tables', 'describe_table', 'execute', 'execute', 'call', 'call', 'call', 'execute'], ['hello', 'enroll', 'auth', 'describe'], ['hello', 'auth', 'call'],
   ]);
   const sent = b.peers[0]?.frames[4];
   assert.ok(sent?.type === 'data' && sent.op.type === 'execute');
