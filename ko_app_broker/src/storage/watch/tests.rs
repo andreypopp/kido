@@ -114,7 +114,7 @@ fn publish_images(
     amend: impl FnOnce(&mut ProjectedRows),
 ) {
     let result = db.store.transaction(WAIT, |tx| {
-        registry.sample(tx)?;
+        registry.sample(tx, &sql::compiled(tx))?;
         let specs = if direct {
             registry.capture_projection()
         } else {
@@ -198,7 +198,9 @@ fn open_watch(
 ) -> Outcome {
     db.store
         .transaction(WAIT, |tx| {
-            Ok(registry.watch(tx, peer, service, query).unwrap())
+            Ok(registry
+                .watch(tx, &sql::compiled(tx), peer, service, query)
+                .unwrap())
         })
         .unwrap()
 }
@@ -212,7 +214,9 @@ fn pull(
 ) -> Next {
     db.store
         .transaction(WAIT, |tx| {
-            Ok(registry.next(tx, peer, watch, after).unwrap())
+            Ok(registry
+                .next(tx, &sql::compiled(tx), peer, watch, after)
+                .unwrap())
         })
         .unwrap()
 }
@@ -363,7 +367,13 @@ fn check_sales_workloads(direct: bool, extra: &[&str]) {
             .transaction(WAIT, |tx| {
                 for (query, client) in &mut watchers {
                     let next = registry
-                        .next(tx, peer(1), client.watch, Some(client.version))
+                        .next(
+                            tx,
+                            &sql::compiled(tx),
+                            peer(1),
+                            client.watch,
+                            Some(client.version),
+                        )
                         .unwrap();
                     if matches!(next, Next::Ready(Outcome::Patch { .. })) {
                         patches = usize::saturating_add(patches, 1);
@@ -813,14 +823,14 @@ fn shared_fallback_refresh_and_recovery() {
         .unwrap();
     db.store
         .transaction(WAIT, |tx| {
-            registry.sample(tx)?;
+            registry.sample(tx, &sql::compiled(tx))?;
             assert!(
                 registry
                     .needs_refresh(peer(1), a.watch, Some(a.version))
                     .unwrap()
             );
             let next = registry
-                .next(tx, peer(1), a.watch, Some(a.version))
+                .next(tx, &sql::compiled(tx), peer(1), a.watch, Some(a.version))
                 .unwrap();
             assert!(matches!(next, Next::Ready(Outcome::Reset { .. })));
             a.apply(next);
@@ -866,20 +876,34 @@ fn admission_limits_and_typed_shared_keys() {
             for generation in 1..=8 {
                 for _ in 0..16 {
                     registry
-                        .watch(tx, peer(generation), &service, query.clone())
+                        .watch(
+                            tx,
+                            &sql::compiled(tx),
+                            peer(generation),
+                            &service,
+                            query.clone(),
+                        )
                         .unwrap();
                 }
                 assert!(matches!(
-                    registry.watch(tx, peer(generation), &service, query.clone()),
+                    registry.watch(
+                        tx,
+                        &sql::compiled(tx),
+                        peer(generation),
+                        &service,
+                        query.clone()
+                    ),
                     Err(WatchError::Limit)
                 ));
             }
             assert!(matches!(
-                registry.watch(tx, peer(9), &service, query.clone()),
+                registry.watch(tx, &sql::compiled(tx), peer(9), &service, query.clone()),
                 Err(WatchError::Limit)
             ));
             registry.retire_peer(peer(8));
-            registry.watch(tx, peer(9), &service, query).unwrap();
+            registry
+                .watch(tx, &sql::compiled(tx), peer(9), &service, query)
+                .unwrap();
             Ok(())
         })
         .unwrap();
@@ -950,7 +974,13 @@ fn failed_query_and_wrong_database_publish_nothing() {
             for query in ["SELECT * FROM koapp_database", "SELECT FROM"] {
                 assert!(
                     matches!(
-                        registry.watch(tx, peer(1), &service, statement(query, vec![])),
+                        registry.watch(
+                            tx,
+                            &sql::compiled(tx),
+                            peer(1),
+                            &service,
+                            statement(query, vec![])
+                        ),
                         Err(WatchError::Rejected)
                     ),
                     "{query}"
@@ -969,7 +999,13 @@ fn failed_query_and_wrong_database_publish_nothing() {
         .store
         .transaction(WAIT, |tx| {
             assert!(matches!(
-                registry.next(tx, peer(1), client.watch, Some(client.version)),
+                registry.next(
+                    tx,
+                    &sql::compiled(tx),
+                    peer(1),
+                    client.watch,
+                    Some(client.version)
+                ),
                 Err(WatchError::Storage(_))
             ));
             Ok(())
@@ -999,14 +1035,14 @@ fn interrupted_projection_preserves_subscription() {
         let sources = sqlite::source_specs(context.definitions());
         let error = context.with_projections(sources.iter().map(Some), sql::Projection::Scan, |statements| {
             let stmt = statements.first_mut().unwrap().as_mut().unwrap();
-            tx.progress_handler(1, Some(|| true));
+            tx.progress_handler(1, Some(|| true)).unwrap();
             let result = stmt.raw_query().next().map(|_| ());
-            tx.progress_handler(0, None::<fn() -> bool>);
+            tx.progress_handler(0, None::<fn() -> bool>).unwrap();
             result
         }).unwrap_err();
         assert!(matches!(WatchError::from(error), WatchError::Interrupted));
         registry.invalidate();
-        let next = registry.next(tx, peer(1), client.watch, Some(client.version)).unwrap();
+        let next = registry.next(tx, &sql::compiled(tx), peer(1), client.watch, Some(client.version)).unwrap();
         assert!(matches!(next, Next::Ready(Outcome::Reset { version, .. }) if version > client.version));
         Ok(())
     }).unwrap();
@@ -1096,7 +1132,13 @@ fn check_sql_extensions<const N: usize>(queries: [(Statement, WatchPlan); N], up
                 for ((query, expected), client) in queries.iter().zip(&mut clients) {
                     client.apply(
                         registry
-                            .next(tx, peer(1), client.watch, Some(client.version))
+                            .next(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(1),
+                                client.watch,
+                                Some(client.version),
+                            )
                             .unwrap(),
                     );
                     assert_eq!(
@@ -1171,7 +1213,13 @@ fn having_reentry_takes_a_fresh_key_and_survivors_keep_theirs() {
                 for (query, client) in watches {
                     client.apply(
                         registry
-                            .next(tx, peer(1), client.watch, Some(client.version))
+                            .next(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(1),
+                                client.watch,
+                                Some(client.version),
+                            )
                             .unwrap(),
                     );
                     assert_eq!(
@@ -1475,7 +1523,7 @@ fn offset_window_preserves_survivors_and_retires_skipped_keys() {
     ] {
         write(&mut db, &mut registry, sql);
         db.store.transaction(WAIT, |tx| {
-            let next = registry.next(tx, peer(1), client.watch, Some(client.version)).unwrap();
+            let next = registry.next(tx, &sql::compiled(tx), peer(1), client.watch, Some(client.version)).unwrap();
             assert!(matches!(&next, Next::Ready(Outcome::Patch {remove, put, ..}) if remove.len() == 1 && put.len() == 1));
             client.apply(next);
             assert_eq!(registry.plan(peer(1), client.watch).unwrap(), WatchPlan::Incremental);
@@ -1655,7 +1703,13 @@ fn ordered_limit_hides_tail_edits_and_assigns_new_keys_on_reentry() {
                 ] {
                     client.apply(
                         registry
-                            .next(tx, peer(1), client.watch, Some(client.version))
+                            .next(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(1),
+                                client.watch,
+                                Some(client.version),
+                            )
                             .unwrap(),
                     );
                     assert_eq!(registry.plan(peer(1), client.watch).unwrap(), plan);
@@ -1741,7 +1795,13 @@ fn chained_and_left_joins_match_sqlite_on_each_committed_snapshot() {
                 for (query, client) in queries.iter().zip(&mut clients) {
                     client.apply(
                         registry
-                            .next(tx, peer(1), client.watch, Some(client.version))
+                            .next(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(1),
+                                client.watch,
+                                Some(client.version),
+                            )
                             .unwrap(),
                     );
                     assert_eq!(
@@ -1804,7 +1864,13 @@ fn chained_join_fanout_falls_back_to_sqlite_on_the_same_snapshot() {
     db.store
         .transaction(WAIT, |tx| {
             let next = registry
-                .next(tx, peer(1), client.watch, Some(client.version))
+                .next(
+                    tx,
+                    &sql::compiled(tx),
+                    peer(1),
+                    client.watch,
+                    Some(client.version),
+                )
                 .unwrap();
             assert!(matches!(next, Next::Ready(Outcome::Reset { .. })));
             client.apply(next);
@@ -1938,6 +2004,70 @@ fn expanded_primary_keys_force_a_bounded_reset() {
         .unwrap();
 }
 
+#[test]
+fn a_plan_that_misses_a_reported_column_is_not_accepted() {
+    use crate::ivm_plan::{ColumnSpec, Kind, SourceSpec};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let source = |columns: &[&str]| SourceSpec {
+        name: "sales.item".into(),
+        columns: columns
+            .iter()
+            .map(|&name| ColumnSpec {
+                name: name.into(),
+                kind: Kind::Text,
+                nullable: false,
+            })
+            .collect(),
+        primary_key: 0,
+    };
+    let reported = |table: &str, columns: &[&str]| {
+        let columns = columns
+            .iter()
+            .map(|&c| c.to_owned())
+            .collect::<BTreeSet<_>>();
+        BTreeMap::from([(table.to_owned(), columns)])
+    };
+    let slots = [source(&["id", "Amount"]), source(&["id", "done"])];
+    let covers = super::incremental::covers;
+    assert!(covers(&slots, &reported("sales.item", &["amount", "done"])));
+    assert!(covers(&slots, &reported("sales.item", &[])));
+    assert!(!covers(&slots[..1], &reported("sales.item", &["done"])));
+    assert!(!covers(&slots, &reported("sales.item", &["ROWID"])));
+    assert!(!covers(&slots, &reported("sales.order", &[])));
+    assert!(!covers(&[], &reported("sales.item", &[])));
+}
+
+#[test]
+fn table_and_new_functions_use_the_sqlite_plan() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    batch(&mut db, &mut registry, &sales::trace::small().seed.batch);
+    for sql in [
+        "SELECT value FROM json_each('[2,1]') ORDER BY value",
+        r#"SELECT c.id, j.value FROM "sales.customer" c, json_each(json_array(c.region)) j ORDER BY c.id"#,
+        r#"SELECT id FROM "sales.customer" WHERE region IN (SELECT value FROM json_each('["North"]')) ORDER BY id"#,
+        r#"SELECT id, printf('%s', region) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, concat(region, name) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, sign(length(region)) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, json_set('{}', '$.r', region) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, row_number() OVER (ORDER BY id) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, random() AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, datetime('now') AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, changes() AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT id, sqrt(length(id)) AS r FROM "sales.customer" ORDER BY id"#,
+        r#"SELECT median(length(id)) AS r FROM "sales.customer""#,
+    ] {
+        let query = statement(sql, vec![]);
+        let client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
+        assert_eq!(
+            registry.plan(peer(1), client.watch).unwrap(),
+            WatchPlan::Sqlite,
+            "{sql}"
+        );
+    }
+}
+
 const READING: &[u8] =
     br#"{"name":"reading","schema":{"type":"object","additionalProperties":false,
     "properties":{"id":{"type":"string","format":"uuid"},"tag":{"type":"string"},
@@ -1996,7 +2126,13 @@ fn check_readings(queries: &[(Statement, WatchPlan)], updates: &[Vec<String>]) {
                         let owner = *owner;
                         client.apply(
                             registry
-                                .next(tx, owner, client.watch, Some(client.version))
+                                .next(
+                                    tx,
+                                    &sql::compiled(tx),
+                                    owner,
+                                    client.watch,
+                                    Some(client.version),
+                                )
                                 .unwrap(),
                         );
                         assert_eq!(
@@ -2311,7 +2447,13 @@ fn a_real_sum_that_overflows_goes_to_sqlite() {
         db.store
             .transaction(WAIT, |tx| {
                 let theirs = sql::execute(tx, &query, sql::Mode::Watch);
-                let ours = registry.next(tx, peer(1), client.watch, Some(client.version));
+                let ours = registry.next(
+                    tx,
+                    &sql::compiled(tx),
+                    peer(1),
+                    client.watch,
+                    Some(client.version),
+                );
                 match theirs.map(|result| Cell::try_from(&result.rows[0][0])) {
                     Ok(Ok(_)) => {
                         client.apply(ours.unwrap());
@@ -2535,7 +2677,13 @@ fn a_sum_whose_magnitude_does_not_fit_goes_to_sqlite() {
         .transaction(WAIT, |tx| {
             client.apply(
                 registry
-                    .next(tx, peer(1), client.watch, Some(client.version))
+                    .next(
+                        tx,
+                        &sql::compiled(tx),
+                        peer(1),
+                        client.watch,
+                        Some(client.version),
+                    )
                     .unwrap(),
             );
             assert_eq!(
@@ -2562,7 +2710,13 @@ fn a_sum_whose_magnitude_does_not_fit_goes_to_sqlite() {
         .transaction(WAIT, |tx| {
             let oracle = sql::execute(tx, &query, sql::Mode::Watch).unwrap_err();
             assert!(oracle.to_string().contains("integer overflow"), "{oracle}");
-            let next = registry.next(tx, peer(1), client.watch, Some(client.version));
+            let next = registry.next(
+                tx,
+                &sql::compiled(tx),
+                peer(1),
+                client.watch,
+                Some(client.version),
+            );
             assert!(matches!(next, Err(WatchError::Rejected)), "{next:?}");
             Ok(())
         })
@@ -2580,5 +2734,118 @@ fn sales_workloads_stay_incremental_with_negative_amounts() {
                 r#"DELETE FROM "sales.order" WHERE amountCents < -1000"#,
             ],
         );
+    }
+}
+
+/// A stored zero has no sign, so SQLite can show only `0.0`. The plan is not asserted:
+/// it changes when REAL keys become incremental.
+#[test]
+fn zeros_with_a_sign_match_sqlite_after_each_commit() {
+    let (_project, mut db, service, mut registry) = readings();
+    let queries = [
+        r#"SELECT x, count(*) AS c FROM "sales.reading" GROUP BY x ORDER BY x"#,
+        r#"SELECT DISTINCT x FROM "sales.reading" ORDER BY x"#,
+        r#"SELECT a.id AS l, b.x AS x FROM "sales.reading" AS a JOIN "sales.reading" AS b ON a.x=b.x ORDER BY a.id, b.id"#,
+    ]
+    .map(|sql| statement(sql, vec![]));
+    let mut clients = queries
+        .clone()
+        .map(|query| Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query)));
+    for commit in [
+        reading(1, "a", "1", "0.0"),
+        reading(2, "b", "1", "-0.0"),
+        r#"UPDATE "sales.reading" SET x=0.0 WHERE tag='b'"#.into(),
+        r#"UPDATE "sales.reading" SET x=-0.0 WHERE tag='b'"#.into(),
+        r#"DELETE FROM "sales.reading" WHERE tag='b'"#.into(),
+    ] {
+        publish(&mut db, &mut registry, &[statement(&commit, vec![])], true);
+        db.store
+            .transaction(WAIT, |tx| {
+                for (query, client) in queries.iter().zip(&mut clients) {
+                    client.apply(
+                        registry
+                            .next(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(1),
+                                client.watch,
+                                Some(client.version),
+                            )
+                            .unwrap(),
+                    );
+                    // `Cell` compares a REAL by its bits.
+                    oracle(tx, query, client)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+/// SQLite sends no READ for the merged column, so the name scan must find the tables.
+#[test]
+fn a_join_with_using_refreshes_after_each_change() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    // The merged column is the only one that the last forms use.
+    let queries = [
+        r#"SELECT count(*) AS c FROM "sales.customer" AS a JOIN "sales.customer" AS b USING (id)"#,
+        r#"SELECT count(*) AS c FROM "sales.customer" JOIN "sales.order" USING (id)"#,
+        r#"SELECT count(*) AS c FROM "sales.customer" NATURAL JOIN "sales.order""#,
+        r#"SELECT id FROM "sales.customer" JOIN "sales.order" USING (id)"#,
+        r#"SELECT id FROM "sales.customer" LEFT JOIN "sales.order" USING (id) ORDER BY id"#,
+        r#"SELECT id FROM "sales.customer" RIGHT JOIN "sales.order" USING (id) ORDER BY id"#,
+        r#"SELECT id FROM "sales.customer" FULL JOIN "sales.order" USING (id) ORDER BY id"#,
+    ]
+    .map(|sql| statement(sql, vec![]));
+    let mut clients = queries
+        .clone()
+        .map(|query| Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query)));
+    for (query, client) in queries.iter().zip(&clients) {
+        for mode in [sql::Mode::Execute, sql::Mode::Watch] {
+            let sources = db
+                .store
+                .transaction(WAIT, |tx| Ok(sql::execute(tx, query, mode)?.sources))
+                .unwrap();
+            let both = query.sql.contains("sales.order");
+            assert_eq!(sources.contains("sales.order"), both, "{}", query.sql);
+            assert!(sources.contains("sales.customer"), "{}", query.sql);
+        }
+        assert_eq!(
+            registry.plan(peer(1), client.watch).unwrap(),
+            WatchPlan::Sqlite
+        );
+    }
+    let id = "00000000-0000-4000-8000-000000000001";
+    // Each commit after the first two changes only one of the tables.
+    for commit in [
+        format!(r#"INSERT INTO "sales.customer" (id,region,name) VALUES ('{id}','n','a')"#),
+        format!(
+            r#"INSERT INTO "sales.order" (id,customerId,amountCents,status) VALUES ('{id}','{id}',1,'open')"#
+        ),
+        r#"DELETE FROM "sales.customer""#.to_owned(),
+        format!(r#"INSERT INTO "sales.customer" (id,region,name) VALUES ('{id}','n','a')"#),
+        r#"DELETE FROM "sales.order""#.to_owned(),
+    ] {
+        publish(&mut db, &mut registry, &[statement(&commit, vec![])], true);
+        db.store
+            .transaction(WAIT, |tx| {
+                for (query, client) in queries.iter().zip(&mut clients) {
+                    client.apply(
+                        registry
+                            .next(
+                                tx,
+                                &sql::compiled(tx),
+                                peer(1),
+                                client.watch,
+                                Some(client.version),
+                            )
+                            .unwrap(),
+                    );
+                    oracle(tx, query, client)?;
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 }

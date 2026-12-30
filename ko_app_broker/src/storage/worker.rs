@@ -1772,4 +1772,191 @@ mod tests {
         }
         fs::remove_dir_all(&root).unwrap();
     }
+
+    /// A private table that no READ callback shows, and a defined table in its place.
+    #[test]
+    fn each_entry_point_refuses_a_private_table_behind_using() {
+        use wire::data::{Cell, Operation, Outcome, Row, Statement};
+
+        let project = Project::new();
+        let (mut client, stream, _worker, _) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected acceptance")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let peer = link.open_peer(service.clone()).unwrap();
+        for name in ["Item", "Other"] {
+            let mut definition = item_definition();
+            definition.name = name.to_owned();
+            execute_data(&mut link, peer, Operation::Define { definition }).unwrap();
+        }
+        let statement = |sql: &str| Statement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+        };
+        let one = |sql: &str| Operation::Execute {
+            statement: statement(sql),
+        };
+        let batch = |sql: &[&str]| Operation::ExecuteBatch {
+            statements: sql.iter().map(|sql| statement(sql)).collect(),
+        };
+        let number = |n: u8| {
+            vec![Row(vec![Cell::Integer {
+                value: n.to_string().try_into().unwrap(),
+            }])]
+        };
+        let rows = |link: &mut data::DataLink, sql: &str| {
+            let Outcome::Executed { result } = execute_data(link, peer, one(sql)).unwrap() else {
+                panic!("expected rows")
+            };
+            result.rows
+        };
+        let items = r#"SELECT count(*) FROM "example.item""#;
+
+        let private = "SELECT hex(digest) AS id FROM (SELECT 'n' AS digest)
+            FULL JOIN koapp_services USING (digest)";
+        let allowed = r#"SELECT count(*) AS n FROM "example.item" JOIN "example.other" USING (id)"#;
+        let private_writes = [
+            r#"INSERT INTO "example.item" (id) SELECT '00000000-0000-4000-8000-000000000009'
+               FROM (SELECT 'n' AS digest) FULL JOIN koapp_services USING (digest)
+               WHERE hex(digest) = '6E'"#,
+            r#"UPDATE "example.item" SET id = '00000000-0000-4000-8000-000000000008'
+               FROM (SELECT digest FROM (SELECT 'n' AS digest)
+               FULL JOIN koapp_services USING (digest)) AS s"#,
+        ];
+        let allowed_writes = [
+            r#"INSERT INTO "example.item" (id) SELECT '00000000-0000-4000-8000-000000000002'
+               FROM (SELECT 'n' AS id) FULL JOIN "example.other" USING (id) WHERE id = 'n'"#,
+            r#"UPDATE "example.item" SET id = '00000000-0000-4000-8000-000000000003'
+               FROM (SELECT id AS found FROM (SELECT 'n' AS id)
+               FULL JOIN "example.other" USING (id)) AS s
+               WHERE "example.item".id = '00000000-0000-4000-8000-000000000002'"#,
+        ];
+        let insert = |table: &str, n: u8| {
+            format!(
+                r#"INSERT INTO "example.{table}" (id) VALUES ('00000000-0000-4000-8000-00000000000{n}')"#
+            )
+        };
+
+        assert_eq!(
+            execute_data(&mut link, peer, one(private)).unwrap_err(),
+            data::Failure::Refused
+        );
+        assert_eq!(rows(&mut link, allowed), number(0));
+        let watch = |sql| Operation::Watch {
+            statement: statement(sql),
+        };
+        assert_eq!(
+            execute_data(&mut link, peer, watch(private)).unwrap_err(),
+            data::Failure::Refused
+        );
+        let Outcome::Reset {
+            watch,
+            mut version,
+            items: first,
+            ..
+        } = execute_data(&mut link, peer, watch(allowed)).unwrap()
+        else {
+            panic!("expected Reset")
+        };
+        assert_eq!(
+            first.into_iter().map(|item| item.row).collect::<Vec<_>>(),
+            number(0)
+        );
+        let mut refreshed = |link: &mut data::DataLink, count: u8| {
+            let next = Operation::Next {
+                watch,
+                after: Some(version),
+            };
+            // The SQLite plan sends the whole result again.
+            let outcome = execute_data(link, peer, next).unwrap();
+            let Outcome::Reset {
+                version: to, items, ..
+            } = outcome
+            else {
+                panic!("expected Reset for {count}: {outcome:?}")
+            };
+            version = to;
+            let rows = items.into_iter().map(|item| item.row);
+            assert_eq!(rows.collect::<Vec<_>>(), number(count));
+        };
+
+        // The watch is open, so these writes run with capture.
+        let first = insert("item", 1);
+        for statements in [[private, first.as_str()], [first.as_str(), private]] {
+            assert_eq!(
+                execute_data(&mut link, peer, batch(&statements)).unwrap_err(),
+                data::Failure::Refused
+            );
+            assert_eq!(rows(&mut link, items), number(0));
+        }
+        let other = insert("other", 1);
+        let Outcome::Batch { results } =
+            execute_data(&mut link, peer, batch(&[&first, &other, allowed])).unwrap()
+        else {
+            panic!("expected a batch")
+        };
+        assert_eq!(results.last().unwrap().rows, number(1));
+        refreshed(&mut link, 1);
+        for sql in private_writes {
+            assert_eq!(
+                execute_data(&mut link, peer, one(sql)).unwrap_err(),
+                data::Failure::Refused
+            );
+            assert_eq!(rows(&mut link, items), number(1));
+        }
+        for sql in allowed_writes {
+            execute_data(&mut link, peer, one(sql)).unwrap();
+        }
+        assert_eq!(rows(&mut link, items), number(2));
+        assert_eq!(
+            rows(
+                &mut link,
+                r#"SELECT count(*) FROM "example.item" WHERE id LIKE '%3'"#
+            ),
+            number(1)
+        );
+
+        let key = seq(20);
+        let in_tx = |link: &mut data::DataLink, sql: &str| {
+            let op = data::TxOp::Execute {
+                actor: service.clone(),
+                statement: statement(sql),
+            };
+            execute_tx(link, key, op, data::Dispatch::Live)
+        };
+        let control =
+            |link: &mut data::DataLink, op| execute_tx(link, key, op, data::Dispatch::Live);
+        let fourth = insert("item", 4);
+        for sql in [private].into_iter().chain(private_writes) {
+            control(&mut link, data::TxOp::Begin).unwrap();
+            in_tx(&mut link, &fourth).unwrap();
+            assert_eq!(in_tx(&mut link, sql).unwrap_err(), data::Failure::Refused);
+            assert_eq!(
+                control(&mut link, data::TxOp::Commit).unwrap_err(),
+                data::Failure::Refused
+            );
+            assert_eq!(rows(&mut link, items), number(2));
+        }
+        control(&mut link, data::TxOp::Begin).unwrap();
+        in_tx(&mut link, &insert("other", 3)).unwrap();
+        for sql in allowed_writes {
+            let sql = sql.replace("000000000002", "000000000005");
+            let sql = sql.replace(
+                "= '00000000-0000-4000-8000-000000000003'",
+                "= '00000000-0000-4000-8000-000000000006'",
+            );
+            in_tx(&mut link, &sql).unwrap();
+        }
+        let data::TxResult::Executed { result } = in_tx(&mut link, allowed).unwrap() else {
+            panic!("expected rows")
+        };
+        assert_eq!(result.rows, number(2));
+        in_tx(&mut link, &insert("other", 5)).unwrap();
+        control(&mut link, data::TxOp::Commit).unwrap();
+        assert_eq!(rows(&mut link, items), number(3));
+        refreshed(&mut link, 2);
+    }
 }

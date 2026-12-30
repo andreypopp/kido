@@ -16,6 +16,7 @@ use super::{
     Consumer, End, Peer, Project, Registry, Time, WatchPlan, authorized_rows, bind, checked, open,
     pull, timed, write_batch,
 };
+use crate::storage::sql;
 
 #[derive(Debug, Clone, Copy)]
 enum Mode {
@@ -197,7 +198,9 @@ fn benchmark(
                         let peer = Peer::new(NonZeroU64::new(generation).unwrap());
                         (
                             peer,
-                            registry.watch(tx, peer, &service, bind(query)).unwrap(),
+                            registry
+                                .watch(tx, &sql::compiled(tx), peer, &service, bind(query))
+                                .unwrap(),
                         )
                     })
                     .collect::<Vec<_>>())

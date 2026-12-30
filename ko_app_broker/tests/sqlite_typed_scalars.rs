@@ -1,12 +1,16 @@
 #![allow(clippy::unwrap_used)]
-#![allow(clippy::print_stdout, reason = "the test and benchmark report tables")]
 
-use std::{hint::black_box, time::Instant};
+use std::{
+    hint::black_box,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use ko_sys::clock::thread_cpu_time;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, Statement, params_from_iter, types::Value, types::ValueRef};
 
-/// Name, type and collation. The broker does not allow `score` (REAL) or `folded` (NOCASE).
+/// Name, type and collation. The broker does not allow `folded` (NOCASE).
 const COLUMNS: [(&str, &str, &str); 7] = [
     ("label", "TEXT", "BINARY"),
     ("note", "TEXT", "BINARY"),
@@ -17,8 +21,9 @@ const COLUMNS: [(&str, &str, &str); 7] = [
     ("folded", "TEXT", "NOCASE"),
 ];
 const SCORE: usize = 5;
+const FOLDED: usize = 6;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Cell {
     Null,
     Integer(i64),
@@ -46,9 +51,6 @@ type Outcome = Result<Option<Vec<Cell>>, i32>;
 enum Form {
     Table,
     TypedRow,
-    TypedLimit,
-    Plain,
-    InlineCast,
     BareCast,
 }
 
@@ -115,18 +117,6 @@ fn sql(form: Form, exprs: &str) -> String {
             "SELECT {exprs} FROM (SELECT {}) AS t",
             typed_row(&all, |i| format!("?{}", i + 1))
         ),
-        Form::TypedLimit => format!(
-            "SELECT {exprs} FROM (SELECT {} LIMIT 1) AS t",
-            typed_row(&all, |i| format!("?{}", i + 1))
-        ),
-        Form::Plain => format!("SELECT {}", substitute(exprs, |i| format!("?{}", i + 1))),
-        Form::InlineCast => format!(
-            "SELECT {}",
-            substitute(exprs, |i| {
-                let (_, ty, collation) = COLUMNS[i];
-                format!("(CAST(?{} AS {ty}) COLLATE {collation})", i + 1)
-            })
-        ),
         Form::BareCast => format!(
             "SELECT {}",
             substitute(exprs, |i| format!("CAST(?{} AS {})", i + 1, COLUMNS[i].1))
@@ -192,205 +182,112 @@ fn rows() -> Vec<Vec<Value>> {
         Value::Integer(i64::MIN),
         Value::Real(5.0),
     ]);
-    let pairs = (0..texts.len())
-        .flat_map(|l| (0..integers.len()).map(move |a| (l, l + a, a)))
-        .chain((0..texts.len()).flat_map(|l| (0..texts.len()).map(move |n| (l, n, l + 3 * n))));
-    pairs
+    let at = |values: &[Value], n: usize| values[n % values.len()].clone();
+    let cycled = (0..3 * texts.len()).map(|i| {
+        vec![
+            at(&texts, i),
+            at(&texts, 5 * i + i / texts.len() + 1),
+            at(&integers, i + i / texts.len()),
+            at(&integers, 3 * i + 2),
+            at(&flags, i / 2),
+            at(&reals, i + i / 8),
+            at(&texts, 7 * i + 3),
+        ]
+    });
+    // Pairs that are equal only under an affinity or a collation.
+    let close = [
+        ("a", "A", 5),
+        ("A", "a", 5),
+        ("a ", "a", 0),
+        ("5", "5", 5),
+        ("5.0", "5", 5),
+        (" 5", "05", 5),
+        ("1e0", "1", 1),
+    ]
+    .map(|(label, note, number)| {
+        vec![
+            text(label),
+            text(note),
+            Value::Integer(number),
+            Value::Integer(number),
+            Value::Integer(1),
+            Value::Real(number as f64),
+            text(note),
+        ]
+    });
+    cycled
+        .chain(close)
         .enumerate()
-        .map(|(i, (label, note, amount))| {
-            let at = |values: &[Value], n: usize| values[n % values.len()].clone();
-            vec![
-                at(&texts, label),
-                at(&texts, note),
-                at(&integers, amount),
-                at(&integers, amount / 3 + i),
-                at(&flags, i / 2),
-                at(&reals, i),
-                at(&texts, label + i / 5),
-                at(&extras, i / 3),
-                Value::Integer(i64::try_from(i).unwrap()),
-            ]
+        .map(|(i, mut row)| {
+            row.push(at(&extras, 3 * i));
+            row.push(Value::Integer(i64::try_from(i).unwrap()));
+            row
         })
         .collect()
 }
 
-const PER_COLUMN: &[&str] = &[
-    "@",
-    "@ IS NULL",
-    "@ IS NOT NULL",
-    "@ IS 5",
-    "@ IS NOT 'a'",
-    "@ IS ?8",
-    "@ IS DISTINCT FROM ?8",
-    "@ = ?8",
-    "?8 = @",
-    "@ < ?8",
-    "?8 < @",
-    "+@",
-    "-@",
-    "+@ = '5'",
-    "'5' = +@",
-    "+@ = 5",
-    "-@ = -5",
-    "-@ = '-5'",
-    "CAST(@ AS TEXT) = 5",
-    "5 = CAST(@ AS TEXT)",
-    "CAST(@ AS INTEGER) = '5'",
-    "CAST(@ AS NUMERIC) = '5'",
-    "CAST(@ AS REAL) = '5'",
-    "CAST(@ AS BLOB) = @",
-    "+@ = folded",
-    "folded = +@",
-    "+@ = amount",
-    "CAST(@ AS TEXT) = folded",
-    "@ IN ('5')",
-    "@ IN (5)",
-    "@ IN ('a', NULL)",
-    "@ IN (5, '5.0', 'alpha')",
-    "@ NOT IN (?8, 1)",
-    "+@ IN ('5', 'A')",
-    "'5' IN (@)",
-    "5 IN (@, 'a')",
-    "'A' IN (@)",
-    "'a' NOT IN (@, NULL)",
-    "?8 IN (@)",
-    "@ BETWEEN '0' AND '9'",
-    "@ NOT BETWEEN 0 AND 5",
-    "5 BETWEEN @ AND 'z'",
-    "'5' NOT BETWEEN 0 AND @",
-    "CASE @ WHEN '5' THEN 1 WHEN 5 THEN 2 WHEN 'A' THEN 3 ELSE 4 END",
-    "CASE '5' WHEN @ THEN 1 ELSE 0 END",
-    "CASE WHEN @ THEN 1 ELSE 0 END",
-    "iif(@, @, 'no')",
-    "coalesce(@, ?8, 'z')",
-    "ifnull(@, 0)",
-    "nullif(@, '5')",
-    "nullif(5, @)",
-    "nullif('A', @)",
-    "@ LIKE 'a%'",
-    "@ NOT LIKE '%!%5' ESCAPE '!'",
-    "@ GLOB 'a*'",
-    "'alpha' LIKE @",
-    "@ LIKE ?8",
-    "min(@, '5')",
-    "max(5, @)",
-    "typeof(@)",
-    "length(@)",
-    "hex(@)",
-    "lower(@)",
-    "upper(@)",
-    "trim(@)",
-    "substr(@, 1, 2)",
-    "substr(@, -2)",
-    "instr(@, 'a')",
-    "replace(@, 'a', 'b')",
-    "round(@)",
-    "round(@, 1)",
-    "abs(@)",
-    "char(@)",
-    "@ || 'x'",
-    "@ + 1",
-    "@ - 1",
-    "@ * 3",
-    "@ * 9223372036854775807",
-    "@ / 0",
-    "@ % 0",
-    "@ / 2",
-    "@ % 3",
-    "@ & 3",
-    "@ | 1",
-    "@ << 2",
-    "@ >> 1",
-    "~@",
-    "NOT @",
-    "@ AND NULL",
-    "@ OR NULL",
-    "@ AND ?8",
-    "json(@)",
-    "json_extract(@, '$.x')",
-    "@ -> '$.x'",
-    "@ ->> '$.x'",
-    "@ -> '$'",
-    "json_array(@)",
-    "json_object('k', @)",
-    "json_array(json(@))",
-    "json_object('k', json_extract(@, '$.x'))",
-    "json_array(@ -> '$')",
-    "json_array(@ ->> '$.x')",
-    "json_array(coalesce(json(@), 1))",
-    "json_array(CASE WHEN 1 THEN json(@) END)",
-];
+/// The typed row binds a REAL input as the STRICT table stores it: -0.0 as 0.0.
+fn stored(row: &[Value]) -> Vec<Value> {
+    let mut row = row.to_vec();
+    if matches!(row[SCORE], Value::Real(n) if n == 0.0) {
+        row[SCORE] = Value::Real(0.0);
+    }
+    row
+}
 
-const PER_PAIR: &[&str] = &[
-    "@ = #",
-    "@ < #",
-    "@ IS #",
-    "min(@, #)",
-    "max(@, #)",
-    "+@ = #",
-    "@ IN (#)",
-    "@ IN (#, 'x')",
-    "@ BETWEEN # AND 'b'",
-    "'a' BETWEEN @ AND #",
-    "@ NOT BETWEEN 5 AND #",
-    "CASE @ WHEN # THEN 1 ELSE 0 END",
-    "coalesce(@, #) = 'a'",
-    "nullif(@, #)",
-    "@ || #",
-];
+const PER_COLUMN: &str = "\
+    @;@ IS NULL;@ IS NOT NULL;@ IS 5;@ IS NOT 'a';@ IS ?8;@ IS DISTINCT FROM ?8;@ = ?8;\
+    ?8 = @;@ < ?8;?8 < @;+@;-@;+@ = '5';'5' = +@;+@ = 5;-@ = -5;-@ = '-5';\
+    CAST(@ AS TEXT) = 5;5 = CAST(@ AS TEXT);CAST(@ AS INTEGER) = '5';\
+    CAST(@ AS NUMERIC) = '5';CAST(@ AS REAL) = '5';CAST(@ AS BLOB) = @;+@ = folded;\
+    folded = +@;+@ = amount;CAST(@ AS TEXT) = folded;@ IN ('5');@ IN (5);@ IN ('a', NULL);\
+    @ IN (5, '5.0', 'alpha');@ NOT IN (?8, 1);+@ IN ('5', 'A');'5' IN (@);5 IN (@, 'a');\
+    'A' IN (@);'a' NOT IN (@, NULL);?8 IN (@);@ BETWEEN '0' AND '9';@ NOT BETWEEN 0 AND 5;\
+    5 BETWEEN @ AND 'z';'5' NOT BETWEEN 0 AND @;\
+    CASE @ WHEN '5' THEN 1 WHEN 5 THEN 2 WHEN 'A' THEN 3 ELSE 4 END;\
+    CASE '5' WHEN @ THEN 1 ELSE 0 END;CASE WHEN @ THEN 1 ELSE 0 END;iif(@, @, 'no');\
+    coalesce(@, ?8, 'z');ifnull(@, 0);nullif(@, '5');nullif(5, @);nullif('A', @);\
+    @ LIKE 'a%';@ NOT LIKE '%!%5' ESCAPE '!';@ GLOB 'a*';'alpha' LIKE @;@ LIKE ?8;\
+    min(@, '5');max(5, @);typeof(@);length(@);hex(@);lower(@);upper(@);trim(@);\
+    substr(@, 1, 2);substr(@, -2);instr(@, 'a');replace(@, 'a', 'b');round(@);round(@, 1);\
+    abs(@);char(@);@ || 'x';@ + 1;@ - 1;@ * 3;@ * 9223372036854775807;@ / 0;@ % 0;@ / 2;\
+    @ % 3;@ & 3;@ | 1;@ << 2;@ >> 1;~@;NOT @;@ AND NULL;@ OR NULL;@ AND ?8;json(@);\
+    json_extract(@, '$.x');@ -> '$.x';@ ->> '$.x';@ -> '$';json_array(@);\
+    json_object('k', @);json_array(json(@));json_object('k', json_extract(@, '$.x'));\
+    json_array(@ -> '$');json_array(@ ->> '$.x');json_array(coalesce(json(@), 1));\
+    json_array(CASE WHEN 1 THEN json(@) END)";
 
-const PER_TEXT_PAIR: &[&str] = &[
-    "@ COLLATE ~ = #",
-    "@ = # COLLATE ~",
-    "@ < # COLLATE ~",
-    "(@ COLLATE ~ || '') = #",
-    "@ = (# COLLATE ~ || '')",
-    "@ || (# COLLATE ~) = 'A'",
-    "@ = 'A' COLLATE ~",
-    "'A' COLLATE ~ = @",
-    "+(@ COLLATE ~) = #",
-    "CAST(@ COLLATE ~ AS TEXT) = #",
-    "@ COLLATE ~ COLLATE BINARY = #",
-    "@ COLLATE ~ IN (#)",
-    "@ IN (# COLLATE ~)",
-    "@ COLLATE ~ BETWEEN # AND 'b'",
-    "min(@ COLLATE ~, #)",
-    "max(@, # COLLATE ~)",
-    "nullif(@, # COLLATE ~)",
-];
+const PER_PAIR: &str = "\
+    @ = #;@ < #;@ IS #;min(@, #);max(@, #);+@ = #;@ IN (#);@ IN (#, 'x');\
+    @ BETWEEN # AND 'b';'a' BETWEEN @ AND #;@ NOT BETWEEN 5 AND #;\
+    CASE @ WHEN # THEN 1 ELSE 0 END;coalesce(@, #) = 'a';nullif(@, #);@ || #";
 
-const OTHER: &[&str] = &[
-    "(label, amount) = ('a', 5)",
-    "(label, amount) < ('a', 5)",
-    "('a', 5) = (label, amount)",
-    "(folded, qty) = (label, amount)",
-    "(label, amount) = (folded, qty)",
-    "(label, amount) IS (note, qty)",
-    "(amount, label) > ('5', 5)",
-    "flag AND amount",
-    "flag OR label",
-    "NOT (flag AND NULL)",
-    "amount > 0 AND label = 'a' OR flag",
-    "CASE WHEN label = '{bad' THEN 0 ELSE json_extract(label, '$.x') END",
-    "CASE WHEN amount = -9223372036854775808 THEN 0 ELSE abs(amount) END",
-    "iif(amount IS NULL, abs(-9223372036854775808), 1)",
-    "iif(0, abs(-9223372036854775808), amount)",
-    "coalesce(amount, abs(-9223372036854775808))",
-    "flag AND abs(-9223372036854775808)",
-    "0 AND abs(-9223372036854775808)",
-    "1 OR abs(-9223372036854775808)",
-    "iif(flag, abs(?8), 0)",
-    "CASE WHEN flag THEN json(?8) ELSE 2 END",
-    "coalesce(label, json('{bad'))",
-    "coalesce(?8, json_extract('{bad', '$'))",
-    "iif(?8 IS NULL, json('{bad'), 1)",
-    "CASE WHEN label IS NULL THEN 1 WHEN json('{bad') THEN 2 END",
-];
+const PER_TEXT_PAIR: &str = "\
+    @ COLLATE ~ = #;@ = # COLLATE ~;@ < # COLLATE ~;(@ COLLATE ~ || '') = #;\
+    @ = (# COLLATE ~ || '');@ || (# COLLATE ~) = 'A';@ = 'A' COLLATE ~;'A' COLLATE ~ = @;\
+    +(@ COLLATE ~) = #;CAST(@ COLLATE ~ AS TEXT) = #;@ COLLATE ~ COLLATE BINARY = #;\
+    @ COLLATE ~ IN (#);@ IN (# COLLATE ~);@ COLLATE ~ BETWEEN # AND 'b';min(@ COLLATE ~, #);\
+    max(@, # COLLATE ~);nullif(@, # COLLATE ~)";
+
+const OTHER: &str = "\
+    (label, amount) = ('a', 5);(label, amount) < ('a', 5);('a', 5) = (label, amount);\
+    (folded, qty) = (label, amount);(label, amount) = (folded, qty);\
+    (label, amount) IS (note, qty);(amount, label) > ('5', 5);flag AND amount;flag OR label;\
+    NOT (flag AND NULL);amount > 0 AND label = 'a' OR flag;\
+    CASE WHEN label = '{bad' THEN 0 ELSE json_extract(label, '$.x') END;\
+    CASE WHEN amount = -9223372036854775808 THEN 0 ELSE abs(amount) END;\
+    iif(amount IS NULL, abs(-9223372036854775808), 1);\
+    iif(0, abs(-9223372036854775808), amount);coalesce(amount, abs(-9223372036854775808));\
+    flag AND abs(-9223372036854775808);0 AND abs(-9223372036854775808);\
+    1 OR abs(-9223372036854775808);iif(flag, abs(?8), 0);\
+    CASE WHEN flag THEN json(?8) ELSE 2 END;coalesce(label, json('{bad'));\
+    coalesce(?8, json_extract('{bad', '$'));iif(?8 IS NULL, json('{bad'), 1);\
+    CASE WHEN label IS NULL THEN 1 WHEN json('{bad') THEN 2 END";
 
 fn expressions() -> Vec<String> {
     let mut exprs = Vec::new();
     for column in COLUMNS {
-        exprs.extend(PER_COLUMN.iter().map(|e| e.replace('@', column.0)));
+        exprs.extend(PER_COLUMN.split(';').map(|e| e.replace('@', column.0)));
         for literal in [
             "NULL", "'5'", "'5.0'", "' 5'", "'a'", "'A'", "1", "5", "5.0",
         ] {
@@ -402,7 +299,11 @@ fn expressions() -> Vec<String> {
     }
     for (a, _, _) in COLUMNS {
         for (b, _, _) in COLUMNS.iter().filter(|b| b.0 != a) {
-            exprs.extend(PER_PAIR.iter().map(|e| e.replace('@', a).replace('#', b)));
+            exprs.extend(
+                PER_PAIR
+                    .split(';')
+                    .map(|e| e.replace('@', a).replace('#', b)),
+            );
         }
     }
     for a in ["label", "note", "folded", "amount"] {
@@ -410,13 +311,13 @@ fn expressions() -> Vec<String> {
             for collation in ["NOCASE", "BINARY", "RTRIM"] {
                 exprs.extend(
                     PER_TEXT_PAIR
-                        .iter()
+                        .split(';')
                         .map(|e| e.replace('~', collation).replace('@', a).replace('#', b)),
                 );
             }
         }
     }
-    exprs.extend(OTHER.iter().map(|e| (*e).to_owned()));
+    exprs.extend(OTHER.split(';').map(str::to_owned));
     exprs
 }
 
@@ -454,60 +355,30 @@ fn replace_row(db: &Connection, table: &str, row: &[Value]) {
     insert(db, table, row);
 }
 
-const PAIR: &[&str] = &[
-    "o.label = c.label",
-    "o.label = c.folded",
-    "c.folded = o.label",
-    "o.amount = c.label",
-    "c.label = o.amount",
-    "o.amount < c.qty",
-    "o.folded IN (c.note)",
-    "o.note = c.note COLLATE NOCASE",
-    "o.label IS c.label",
-    "o.flag AND c.flag",
-    "min(o.folded, c.label)",
-    "coalesce(o.label, c.note)",
-    "coalesce(o.amount, c.label)",
-    "coalesce(c.folded, o.label) = 'a'",
-    "c.amount IS NULL",
-    "typeof(c.label)",
-];
+const PAIR: &str = "\
+    o.label = c.label;o.label = c.folded;c.folded = o.label;o.amount = c.label;\
+    c.label = o.amount;o.amount < c.qty;o.folded IN (c.note);o.note = c.note COLLATE NOCASE;\
+    o.label IS c.label;o.flag AND c.flag;min(o.folded, c.label);coalesce(o.label, c.note);\
+    coalesce(o.amount, c.label);coalesce(c.folded, o.label) = 'a';c.amount IS NULL;\
+    typeof(c.label)";
 
-const FILTERS: &[&str] = &[
-    "NULL",
-    "0",
-    "0.5",
-    "'0'",
-    "'1x'",
-    "TRUE",
-    "flag",
-    "amount",
-    "note",
-    "score",
-    "?8",
-    "label = 'a'",
-    "label IS NOT '{bad'",
-    "amount IS NOT -9223372036854775808",
-    "json_extract(label, '$.x')",
-    "abs(amount)",
-    "abs(-9223372036854775808)",
-    "json('{bad')",
-];
+const FILTERS: &str = "\
+    NULL;0;0.5;'0';'1x';TRUE;flag;amount;note;score;?8;label = 'a';label IS NOT '{bad';\
+    amount IS NOT -9223372036854775808;json_extract(label, '$.x');abs(amount);\
+    abs(-9223372036854775808);json('{bad')";
 
-const PROJECTIONS: &[&str] = &[
-    "label, amount",
-    "json_extract(label, '$.x')",
-    "abs(amount)",
-    "abs(-9223372036854775808)",
-    "json('{bad')",
-];
+const PROJECTIONS: &str = "\
+    label, amount;json_extract(label, '$.x');abs(amount);abs(-9223372036854775808);\
+    json('{bad')";
 
 /// Joined typed rows and a filtered typed row against one-row STRICT tables.
 fn join_and_filter(db: &Connection, rows: &[Vec<Value>]) {
     let all: [usize; 7] = std::array::from_fn(|i| i);
-    let typed = |first: usize, limit: &str| {
-        let row = typed_row(&all, |i| format!("?{}", i + first));
-        format!("(SELECT {row}{limit})")
+    let typed = |first: usize| {
+        format!(
+            "(SELECT {})",
+            typed_row(&all, |i| format!("?{}", i + first))
+        )
     };
     let prepare = |sql: String| db.prepare(&sql).map_err(code);
     let mut pair_mismatches = Vec::new();
@@ -518,98 +389,41 @@ fn join_and_filter(db: &Connection, rows: &[Vec<Value>]) {
         let other = &rows[(i * 7 + 3) % rows.len()];
         replace_row(db, "o", row);
         replace_row(db, "c", other);
+        let row = &stored(row);
+        let other = &stored(other);
         let mut values = row.clone();
         values.extend_from_slice(&other[..COLUMNS.len()]);
         let mut unmatched = row.clone();
         unmatched.resize(values.len(), Value::Null);
-        for expr in PAIR {
+        for expr in PAIR.split(';') {
             for (from, values) in [("o, c", &values), ("o LEFT JOIN c ON 0", &unmatched)] {
                 let control = evaluate(&mut prepare(format!("SELECT {expr} FROM {from}")), values);
-                for limit in ["", " LIMIT 1"] {
-                    let sql = format!(
-                        "SELECT {expr} FROM {} AS o, {} AS c",
-                        typed(1, limit),
-                        typed(10, limit)
-                    );
-                    if evaluate(&mut prepare(sql), values) != control {
-                        pair_mismatches.push((*expr, from, limit));
-                    }
+                let sql = format!("SELECT {expr} FROM {} AS o, {} AS c", typed(1), typed(10));
+                if evaluate(&mut prepare(sql), values) != control {
+                    pair_mismatches.push((expr, from));
                 }
             }
         }
-        for filter in FILTERS {
-            for projection in PROJECTIONS {
+        for filter in FILTERS.split(';') {
+            for projection in PROJECTIONS.split(';') {
                 let sql = format!("SELECT {projection} FROM o AS t WHERE ({filter})");
                 let control = evaluate(&mut prepare(sql), row);
                 excluded += usize::from(control == Ok(None));
                 filter_errors += usize::from(control.is_err());
-                for limit in ["", " LIMIT 1"] {
-                    let sql = format!(
-                        "SELECT {projection} FROM {} AS t WHERE ({filter})",
-                        typed(1, limit)
-                    );
-                    if evaluate(&mut prepare(sql), row) != control {
-                        filter_mismatches.push((*filter, *projection, limit));
-                    }
+                let sql = format!(
+                    "SELECT {projection} FROM {} AS t WHERE ({filter})",
+                    typed(1)
+                );
+                if evaluate(&mut prepare(sql), row) != control {
+                    filter_mismatches.push((filter, projection));
                 }
             }
         }
     }
-    for list in [&mut pair_mismatches, &mut filter_mismatches] {
-        list.sort_unstable();
-        list.dedup();
-    }
-    println!(
-        "joined pair: {} expressions, mismatches {pair_mismatches:#?}",
-        PAIR.len()
-    );
-    println!(
-        "filter: {} filters x {} projections x {} rows, control: {excluded} no row, {filter_errors} errors; mismatches {filter_mismatches:#?}",
-        FILTERS.len(),
-        PROJECTIONS.len(),
-        rows.len()
-    );
     assert!(excluded > 0 && filter_errors > 0);
     assert_eq!(pair_mismatches, []);
     assert_eq!(filter_mismatches, []);
 }
-
-/// The bound -0.0 keeps its sign. The STRICT table stores it as the integer 0 and reads 0.0.
-const STORED_ZERO: &str = "only table storage of -0.0 in the REAL column";
-
-/// Both typed row forms differ from the table in these.
-const EXPECTED: &[(&str, &str)] = &[
-    ("score", STORED_ZERO),
-    ("+score", STORED_ZERO),
-    ("coalesce(score, ?8, 'z')", STORED_ZERO),
-    ("ifnull(score, 0)", STORED_ZERO),
-    ("nullif(score, '5')", STORED_ZERO),
-    ("min(score, '5')", STORED_ZERO),
-    ("abs(score)", STORED_ZERO),
-    ("score * 3", STORED_ZERO),
-    ("score * 9223372036854775807", STORED_ZERO),
-    ("score / 2", STORED_ZERO),
-    ("min(label, score)", STORED_ZERO),
-    ("min(note, score)", STORED_ZERO),
-    ("min(amount, score)", STORED_ZERO),
-    ("min(qty, score)", STORED_ZERO),
-    ("max(qty, score)", STORED_ZERO),
-    ("min(flag, score)", STORED_ZERO),
-    ("min(score, label)", STORED_ZERO),
-    ("nullif(score, label)", STORED_ZERO),
-    ("min(score, note)", STORED_ZERO),
-    ("nullif(score, note)", STORED_ZERO),
-    ("min(score, amount)", STORED_ZERO),
-    ("max(score, amount)", STORED_ZERO),
-    ("nullif(score, amount)", STORED_ZERO),
-    ("min(score, qty)", STORED_ZERO),
-    ("max(score, qty)", STORED_ZERO),
-    ("nullif(score, qty)", STORED_ZERO),
-    ("max(score, flag)", STORED_ZERO),
-    ("min(score, folded)", STORED_ZERO),
-    ("nullif(score, folded)", STORED_ZERO),
-    ("min(folded, score)", STORED_ZERO),
-];
 
 /// Without a collation on the column, an explicit collation on the other operand wins.
 const EXPECTED_BARE_CAST: &[&str] = &[
@@ -623,89 +437,56 @@ const EXPECTED_BARE_CAST: &[&str] = &[
 
 #[test]
 fn typed_row_matches_strict_table() {
-    assert_eq!(rusqlite::version(), "3.50.2");
+    assert_eq!(rusqlite::version(), "3.53.2");
     let rows = rows();
+    let typed = rows.iter().map(|row| stored(row)).collect::<Vec<_>>();
     let db = database(&rows);
     let mut exprs = expressions();
     exprs.extend(["(flag)", "((flag))", "flag COLLATE BINARY"].map(str::to_owned));
     let prepare = |form, exprs: &str| db.prepare(&sql(form, exprs)).map_err(code);
-    let same = |form: Form, expr: &str, rows: &[Vec<Value>], control: &[Outcome]| {
+    let differs = |form, expr: &str, control: &[Outcome]| {
         let mut statement = prepare(form, expr);
-        rows.iter()
+        typed
+            .iter()
             .zip(control)
             .position(|(row, expected)| evaluate(&mut statement, row) != *expected)
     };
 
     let mut mismatches = Vec::new();
-    let mut limit_mismatches = Vec::new();
-    let mut weaker = [
-        (Form::Plain, Vec::new()),
-        (Form::InlineCast, Vec::new()),
-        (Form::BareCast, Vec::new()),
-    ];
+    let mut bare_cast = Vec::new();
     let mut booleans = Vec::new();
-    let mut broker_expressions = 0;
     let mut clean = Vec::new();
-    let mut errors = 0;
     for expr in &exprs {
         let mut table = prepare(Form::Table, expr);
-        assert!(table.is_ok(), "{expr} does not prepare on the table");
+        if table.as_ref().unwrap().columns()[0].decl_type() == Some("INT") {
+            booleans.push(expr.as_str());
+        }
         let control = rows
             .iter()
             .map(|row| evaluate(&mut table, row))
             .collect::<Vec<_>>();
-        errors += usize::from(control.iter().any(Result::is_err));
-        if table.as_ref().unwrap().columns()[0].decl_type() == Some("INT") {
-            booleans.push(expr.as_str());
+        if let Some(i) = differs(Form::TypedRow, expr, &control) {
+            let actual = evaluate(&mut prepare(Form::TypedRow, expr), &typed[i]);
+            mismatches.push((expr, rows[i].clone(), control[i].clone(), actual));
         }
-        let broker_only =
-            substitute(expr, |i| if i < SCORE { COLUMNS[i].0 } else { "" }.into()) == *expr;
-        if let Some(i) = same(Form::TypedRow, expr, &rows, &control) {
-            let typed = evaluate(&mut prepare(Form::TypedRow, expr), &rows[i]);
-            println!(
-                "MISMATCH {expr:?} row {:?}: table {:?}, typed {typed:?}",
-                &rows[i][..8],
-                control[i]
-            );
-            // The table stores -0.0 as the integer 0 and reads it as 0.0.
-            let stored = rows
-                .iter()
-                .map(|row| {
-                    let mut row = row.clone();
-                    if matches!(row[SCORE], Value::Real(n) if n == 0.0) {
-                        row[SCORE] = Value::Real(0.0);
-                    }
-                    row
-                })
-                .collect::<Vec<_>>();
-            let storage_only = same(Form::TypedRow, expr, &stored, &control).is_none();
-            mismatches.push((expr.as_str(), storage_only));
+        let broker =
+            substitute(expr, |i| if i < FOLDED { COLUMNS[i].0 } else { "" }.into()) == *expr;
+        if broker && differs(Form::BareCast, expr, &control).is_some() {
+            bare_cast.push(expr.as_str());
         }
-        if same(Form::TypedLimit, expr, &rows, &control).is_some() {
-            limit_mismatches.push(expr.as_str());
-        }
-        broker_expressions += usize::from(broker_only);
-        for (form, wrong) in &mut weaker {
-            if matches!(form, Form::BareCast) && !broker_only {
-                continue;
-            }
-            if same(*form, expr, &rows, &control).is_some() {
-                wrong.push(expr.as_str());
-            }
-        }
-        if !mismatches.iter().any(|m| m.0 == expr)
-            && !limit_mismatches.contains(&expr.as_str())
-            && control.iter().all(Result::is_ok)
-        {
+        if control.iter().all(Result::is_ok) {
             clean.push((expr.as_str(), control));
         }
     }
+    assert_eq!(mismatches, []);
+    assert_eq!(bare_cast, EXPECTED_BARE_CAST);
+    assert_eq!(booleans, ["flag", "(flag)", "((flag))"]);
 
     for chunk in clean.chunks(200) {
         let list = chunk.iter().map(|c| c.0).collect::<Vec<_>>().join(", ");
-        for form in [Form::Table, Form::TypedRow, Form::TypedLimit] {
+        for form in [Form::Table, Form::TypedRow] {
             let mut statement = prepare(form, &list);
-            for (i, row) in rows.iter().enumerate() {
+            for (i, row) in typed.iter().enumerate() {
                 let together = evaluate(&mut statement, row).unwrap().unwrap();
                 for ((expr, alone), cell) in chunk.iter().zip(&together) {
                     assert_eq!(
@@ -718,76 +499,92 @@ fn typed_row_matches_strict_table() {
         }
     }
 
-    println!(
-        "SQLite {}: {} expressions, {} rows, {} expressions with an error in a row, {} in multi-expression statements",
-        rusqlite::version(),
-        exprs.len(),
-        rows.len(),
-        errors,
-        clean.len()
-    );
-    println!(
-        "typed row mismatches (expression, only -0.0 table storage): {} {mismatches:#?}",
-        mismatches.len()
-    );
-    println!(
-        "typed row LIMIT 1 mismatches: {} {limit_mismatches:#?}",
-        limit_mismatches.len()
-    );
-    for form in [Form::TypedRow, Form::TypedLimit] {
-        let plan = db
-            .prepare(&format!("EXPLAIN {}", sql(form, "amount + 1")))
-            .unwrap()
-            .query_map([0; 7], |row| row.get::<_, String>(1))
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
-        println!("{form:?} opcodes: {plan:?}");
-    }
-    println!("decl_type INT on the table form: {booleans:?}");
-    println!("BareCast checked {broker_expressions} expressions over the broker's columns");
-    for (form, wrong) in &weaker {
-        println!("{form:?} wrong for {} expressions:", wrong.len());
-        for expr in wrong {
-            println!("  {form:?} {expr}");
-        }
-    }
+    // Without the normalization the sign of -0.0 stays.
+    let raw = rows
+        .iter()
+        .find(|row| matches!(row[SCORE], Value::Real(n) if n.to_bits() == (-0.0_f64).to_bits()))
+        .unwrap();
+    let score = |form, row| evaluate(&mut prepare(form, "score"), row);
+    let real = |n: f64| Ok(Some(vec![Cell::Real(n.to_bits())]));
+    assert_eq!(score(Form::Table, raw), real(0.0));
+    assert_eq!(score(Form::TypedRow, raw), real(-0.0));
 
-    for (name, _, _) in COLUMNS {
+    for (name, ty, _) in COLUMNS {
         let decl = |form| {
             prepare(form, name).unwrap().columns()[0]
                 .decl_type()
                 .map(str::to_owned)
         };
-        println!(
-            "decl_type {name}: table {:?}, typed row {:?}",
-            decl(Form::Table),
-            decl(Form::TypedRow)
-        );
-        assert!(decl(Form::Table).is_some());
+        assert_eq!(decl(Form::Table).as_deref(), Some(ty));
         assert_eq!(decl(Form::TypedRow), None);
     }
     let rowid = |form| prepare(form, "rowid").map(|_| ());
-    println!(
-        "rowid: table {:?}, typed row {:?}",
-        rowid(Form::Table),
-        rowid(Form::TypedRow)
-    );
     assert_eq!(rowid(Form::Table), Ok(()));
     assert_eq!(rowid(Form::TypedRow), Err(rusqlite::ffi::SQLITE_ERROR));
-
     join_and_filter(&db, &rows);
-    assert_eq!(booleans, ["flag", "(flag)", "((flag))"]);
-    let expected = EXPECTED.iter().map(|e| e.0).collect::<Vec<_>>();
-    assert_eq!(limit_mismatches, expected);
-    assert_eq!(weaker[2].1, EXPECTED_BARE_CAST);
-    assert_eq!(
-        mismatches,
-        EXPECTED
-            .iter()
-            .map(|e| (e.0, e.1 == STORED_ZERO))
-            .collect::<Vec<_>>()
-    );
+}
+
+/// The bits of a REAL that a trigger gets and that a SELECT reads.
+#[test]
+fn real_bits_in_triggers_and_reads() {
+    let db = Connection::open_in_memory().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    db.create_scalar_function("seen", 1, FunctionFlags::SQLITE_UTF8, move |ctx| {
+        sink.lock().unwrap().push(Cell::from(ctx.get_raw(0)));
+        Ok(0)
+    })
+    .unwrap();
+    db.execute_batch(
+        "CREATE TABLE r (id INTEGER PRIMARY KEY, score REAL) STRICT;
+         CREATE TRIGGER i AFTER INSERT ON r BEGIN SELECT seen(NEW.score); END;
+         CREATE TRIGGER u AFTER UPDATE ON r BEGIN SELECT seen(OLD.score), seen(NEW.score); END",
+    )
+    .unwrap();
+    let real = |n: f64| Cell::Real(n.to_bits());
+    let mut actual = Vec::new();
+    for value in [
+        Value::Real(-0.0),
+        Value::Integer(5),
+        Value::Real(0.0),
+        Value::Real(5.0),
+    ] {
+        for sql in [
+            "INSERT OR REPLACE INTO r VALUES (1, ?1)",
+            "UPDATE r SET score = ?1",
+        ] {
+            db.execute(sql, [&value]).unwrap();
+            let read = db
+                .query_row("SELECT score FROM r", [], |row| {
+                    Ok(Cell::from(row.get_ref(0)?))
+                })
+                .unwrap();
+            actual.push((std::mem::take(&mut *seen.lock().unwrap()), read));
+        }
+    }
+    // The trigger and the read both get 0.0 for a bound -0.0.
+    let expected = [0.0, 5.0, 0.0, 5.0]
+        .iter()
+        .flat_map(|&n| [(vec![real(n)], real(n)), (vec![real(n), real(n)], real(n))])
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+    // No write of a zero with a sign keeps the sign.
+    for zero in ["-0.0", "round(-0.1)", "0.0 * -1"] {
+        for sql in [
+            format!("INSERT OR REPLACE INTO r VALUES (1, {zero})"),
+            format!("UPDATE r SET score = {zero}"),
+        ] {
+            db.execute_batch(&sql).unwrap();
+            let read = db
+                .query_row("SELECT score FROM r", [], |row| {
+                    Ok(Cell::from(row.get_ref(0)?))
+                })
+                .unwrap();
+            let seen = std::mem::take(&mut *seen.lock().unwrap());
+            assert_eq!(read, Cell::Real(0), "{sql}");
+            assert!(seen.iter().all(|cell| *cell == read), "{sql}: {seen:?}");
+        }
+    }
 }
 
 /// The construct, its source, and the type that carries its affinity into the typed row.
@@ -827,17 +624,6 @@ const AROUND: &[&str] = &[
     "@ || ''",
 ];
 
-const COMPOUNDS: &[(&str, &str)] = &[
-    ("amount", "qty"),
-    ("label", "note"),
-    ("amount", "label"),
-    ("label", "amount"),
-    ("amount", "amount + 0"),
-    ("amount + 0", "amount"),
-    ("label", "label || ''"),
-    ("label || ''", "label"),
-];
-
 #[test]
 fn input_column_replaces_construct() {
     let rows = rows();
@@ -872,48 +658,6 @@ fn input_column_replaces_construct() {
             }
         }
     }
-    mismatches.sort_unstable();
-    mismatches.dedup();
-    println!(
-        "replacement: {} constructs x {} expressions x {} rows, mismatches {mismatches:#?}",
-        CONSTRUCTS.len(),
-        AROUND.len(),
-        rows.len()
-    );
-
-    let mut row = vec![Value::Null; 9];
-    row[..5].clone_from_slice(&[
-        text("5"),
-        text("5"),
-        Value::Integer(5),
-        Value::Integer(5),
-        Value::Integer(1),
-    ]);
-    row[8] = Value::Integer(0);
-    replace_row(&db, "o", &row);
-    for (first, second) in COMPOUNDS {
-        let compound = format!("SELECT {first} AS x FROM o UNION ALL SELECT {second} FROM o");
-        let mut derived = db
-            .prepare(&format!(
-                "SELECT typeof(x), x = '5', x = 5 FROM ({compound})"
-            ))
-            .unwrap();
-        let derived = derived
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
-        let scalar = query(&format!("SELECT ({compound}) = '5', ({compound}) = 5"), &[]);
-        println!(
-            "compound [{first}] [{second}]: derived (typeof, ='5', =5) {derived:?}; scalar {scalar:?}"
-        );
-    }
     assert_eq!(mismatches, []);
 }
 
@@ -937,6 +681,7 @@ fn median(mut run: impl FnMut()) -> (f64, f64) {
     (cpu[SAMPLES / 2], wall[SAMPLES / 2])
 }
 
+#[allow(clippy::print_stdout, reason = "the benchmark prints its tables")]
 fn report(case: &str, mode: &str, batch: usize, (cpu, wall): (f64, f64)) {
     let ns = 1e9 / ROWS_PER_SAMPLE as f64;
     println!(
@@ -961,6 +706,7 @@ fn drain(statement: &mut Statement<'_>, values: impl IntoIterator<Item = impl ru
 
 #[test]
 #[ignore = "standalone release benchmark; run with --release -- --ignored --nocapture"]
+#[allow(clippy::print_stdout, reason = "the benchmark prints its tables")]
 fn typed_row_benchmark() {
     let rows = (0..BATCH)
         .map(|i| {
@@ -990,9 +736,6 @@ fn typed_row_benchmark() {
     ];
     println!("case,mode,batch_rows,CPU,wall");
     for (case, used, exprs) in cases {
-        let plain = substitute(exprs, |i| {
-            format!("?{}", used.iter().position(|&u| u == i).unwrap() + 1)
-        });
         let values = format!(
             "({})",
             (0..used.len()).map(|_| "?").collect::<Vec<_>>().join(",")
@@ -1008,15 +751,10 @@ fn typed_row_benchmark() {
             format!("CAST(?{position} AS {})", COLUMNS[i].1)
         });
         let modes = [
-            ("plain", format!("SELECT {plain}")),
             ("bare CAST", format!("SELECT {bare}")),
             (
                 "typed row",
                 format!("SELECT {exprs} FROM (SELECT {typed}) AS t"),
-            ),
-            (
-                "typed row LIMIT 1",
-                format!("SELECT {exprs} FROM (SELECT {typed} LIMIT 1) AS t"),
             ),
             (
                 "keyed table",
@@ -1045,10 +783,10 @@ fn typed_row_benchmark() {
         };
         let expected = parameters
             .iter()
-            .flat_map(|p| all(&modes[4].1, p[1].iter().collect()))
+            .flat_map(|p| all(&modes[2].1, p[1].iter().collect()))
             .collect::<Vec<_>>();
         assert_eq!(
-            all(&modes[5].1, parameters.iter().flat_map(|p| &p[0]).collect()),
+            all(&modes[3].1, parameters.iter().flat_map(|p| &p[0]).collect()),
             expected,
             "{case} VALUES"
         );
@@ -1092,5 +830,49 @@ fn typed_row_benchmark() {
                 report(case, mode, batch, timing);
             }
         }
+    }
+}
+
+/// The affinity of a compound subquery: a derived column takes that of each arm's row.
+#[test]
+fn affinity_of_a_compound_subquery() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE c (i INTEGER, s TEXT) STRICT;
+         INSERT INTO c VALUES (5, '5')",
+    )
+    .unwrap();
+    let rows = |sql: String| {
+        let mut statement = db.prepare(&sql).unwrap();
+        let columns = statement.column_count();
+        let mut rows = statement.query([]).unwrap();
+        let mut all = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            all.push(
+                (0..columns)
+                    .map(|column| Cell::from(row.get_ref(column).unwrap()))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        all
+    };
+    let text = |text: &str| Cell::Text(text.into());
+    let integer = [text("integer"), Cell::Integer(1), Cell::Integer(0)];
+    let string = [text("text"), Cell::Integer(0), Cell::Integer(1)];
+    for (first, second, derived) in [
+        ("i", "s", [integer.clone(), string.clone()]),
+        ("s", "i", [string.clone(), integer.clone()]),
+    ] {
+        let arms = format!("SELECT {first} AS x FROM c UNION ALL SELECT {second} FROM c");
+        assert_eq!(
+            rows(format!("SELECT typeof(x), x = 5, x = '5' FROM ({arms})")),
+            derived,
+            "{arms}"
+        );
+        assert_eq!(
+            rows(format!("SELECT ({arms}) = 5, ({arms}) = '5'")),
+            [[Cell::Integer(1), Cell::Integer(1)]],
+            "{arms}"
+        );
     }
 }

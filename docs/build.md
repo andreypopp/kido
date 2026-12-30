@@ -125,6 +125,22 @@ storage. The C compiler builds the SQLite source from `libsqlite3-sys`.
 The broker does not depend on the host's SQLite version or build
 options. Neither `ko` nor `ko-pane` links this copy of SQLite.
 
+The bundled SQLite must be 3.51.3 or later. Versions 3.7.0 to 3.51.2
+have the WAL-reset bug, which can corrupt a database when connections
+write or checkpoint at the same time. `rusqlite` 0.40.2 with
+`libsqlite3-sys` 0.38.2 gives SQLite 3.53.2. Do not go to `rusqlite`
+0.41 or later without a change to the storage code: there the
+authorizer and the progress handler need `&mut Connection`, and the
+broker sets them while a transaction borrows the connection.
+
+`.cargo/config.toml` sets `LIBSQLITE3_FLAGS` to add the math and
+percentile functions of the stock `sqlite3` shell. Cargo reads that
+file only for a call from inside this repository. A build without the
+flags fails the test that compares the broker's function list with
+`pragma_function_list`.
+
+The scripts build no `koapp-broker` for Linux.
+
 BoringSSL (the crate `boring-sys`) builds with cmake, a C and C++
 compiler, and libclang for its bindgen step. `quiche`, the QUIC and
 HTTP/3 implementation, uses that same BoringSSL through its feature

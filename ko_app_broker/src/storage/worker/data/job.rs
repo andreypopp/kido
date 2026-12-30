@@ -1,5 +1,6 @@
 use std::io;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ko_wire::protocol::tools::{
@@ -35,19 +36,25 @@ fn read_only(tx: &Transaction<'_>) -> Work<()> {
 
 pub(in crate::storage) fn verify(
     tx: &Transaction<'_>,
+    schema: &sql::SchemaTx,
     database: uuid::Uuid,
     actor: Option<&Service>,
-) -> Work<()> {
-    if sql::check_transaction(tx).map_err(verified)? != database {
+) -> Work<Arc<sql::Compiled>> {
+    let compiled = schema.load(tx).map_err(verified)?;
+    if compiled.database != database {
         return Err(Rejection::Fatal(invalid()));
     }
     if let Some(actor) = actor {
-        sql::verify_owner(tx, actor).map_err(|error| match error {
-            Error::QueryReturnedNoRows => Rejection::Job(Failure::Refused),
-            _ => verified(error),
-        })?;
+        authorize(tx, actor)?;
     }
-    Ok(())
+    Ok(compiled)
+}
+
+pub(in crate::storage) fn authorize(tx: &Transaction<'_>, actor: &Service) -> Work<()> {
+    sql::verify_owner(tx, actor).map_err(|error| match error {
+        Error::QueryReturnedNoRows => Rejection::Job(Failure::Refused),
+        _ => verified(error),
+    })
 }
 
 fn storage(error: Error) -> Rejection {
@@ -249,6 +256,32 @@ pub(super) fn execute(
         op => op,
     };
     let id = database.id();
+    if let Operation::Define { definition } = &op {
+        let schema = database.store.schema.transaction();
+        let result = database.store.checked_primary_transaction(
+            TransactionBehavior::Deferred,
+            BUDGET,
+            |tx, _| {
+                verify(tx, &schema, id, Some(actor))?;
+                sql::defined(&schema, tx, actor, definition).map_err(definition_error)
+            },
+        );
+        if schema.failed() {
+            registry.invalidate();
+        }
+        match finish(registry, result)? {
+            Ok(true) => {
+                return match encode(sequence, Outcome::Defined {}) {
+                    Ok(output) => Ok(output),
+                    Err(Rejection::Job(kind)) => Output::record(&Reply::Error { sequence, kind }),
+                    Err(Rejection::Fatal(error)) => Err(error),
+                };
+            }
+            Ok(false) => (),
+            Err(kind) => return Output::record(&Reply::Error { sequence, kind }),
+        }
+    }
+    let schema = database.store.schema.transaction();
     let mut registration = None;
     let mut watch_recovery = false;
     let behavior = if matches!(&op, Operation::Define { .. }) {
@@ -259,12 +292,12 @@ pub(super) fn execute(
     let result = database
         .store
         .checked_primary_transaction(behavior, BUDGET, |tx, capture| {
-            verify(tx, id, Some(actor))?;
+            let compiled = verify(tx, &schema, id, Some(actor))?;
             let mut invalidate = false;
             let outcome = match op {
                 Operation::Define { definition } => {
                     capture.uninstall(tx).map_err(verified)?;
-                    sql::define(tx, actor, &definition).map_err(definition_error)?;
+                    sql::define_in(&schema, tx, actor, &definition).map_err(definition_error)?;
                     invalidate = true;
                     Outcome::Defined {}
                 }
@@ -272,11 +305,13 @@ pub(super) fn execute(
                     let command = command
                         .try_into()
                         .map_err(|_| Rejection::Job(Failure::Invalid))?;
-                    let outcome = registry.watch(tx, peer, actor, command).map_err(|error| {
-                        watch_recovery =
-                            matches!(error, WatchError::Storage(_) | WatchError::Interrupted);
-                        watch_error(error)
-                    })?;
+                    let outcome = registry
+                        .watch(tx, &compiled, peer, actor, command)
+                        .map_err(|error| {
+                            watch_recovery =
+                                matches!(error, WatchError::Storage(_) | WatchError::Interrupted);
+                            watch_error(error)
+                        })?;
                     watch_recovery = true;
                     let Outcome::Reset { watch, .. } = outcome else {
                         return Err(Rejection::Fatal(invalid()));
@@ -294,6 +329,8 @@ pub(super) fn execute(
         if let Some(watch) = registration {
             registry.unwatch(peer, watch);
         }
+        registry.invalidate();
+    } else if schema.failed() {
         registry.invalidate();
     }
     match finish(registry, result)? {
@@ -320,8 +357,9 @@ pub(super) fn tool(
     } else {
         TransactionBehavior::Deferred
     };
+    let schema = database.store.schema.transaction();
     let result = database.store.catalog_scoped(behavior, BUDGET, |tx| {
-        verify(tx, id, Some(actor))?;
+        verify(tx, &schema, id, Some(actor))?;
         let deadline = crate::ipc::until(BUDGET).map_err(Rejection::Fatal)?;
         let outcome = crate::storage::catalog::tool_operation(tx, actor, op, deadline)
             .map_err(verified)?
@@ -431,26 +469,33 @@ pub(super) fn next(
 ) -> io::Result<Next> {
     let id = database.id();
     let mut refresh_started = false;
+    let schema = database.store.schema.transaction();
     let result = database
         .store
         .checked_transaction(TransactionBehavior::Deferred, BUDGET, |tx| {
-            verify(tx, id, Some(actor))?;
+            let compiled = verify(tx, &schema, id, Some(actor))?;
             registry
                 .needs_refresh(peer, watch, after)
                 .map_err(watch_error)?;
             refresh_started = true;
-            let next = registry.next(tx, peer, watch, after).map_err(watch_error)?;
+            let next = registry
+                .next(tx, &compiled, peer, watch, after)
+                .map_err(watch_error)?;
             read_only(tx)?;
             match next {
                 watch::Next::Current(version) => Ok(Next::Current(version)),
                 watch::Next::Ready(outcome) => encode(sequence, outcome).map(Next::Ready),
             }
         });
-    if result.is_err() && refresh_started {
+    if result.is_err() && (refresh_started || schema.failed()) {
         registry.invalidate();
     }
     Ok(finish(registry, result)?.unwrap_or_else(Next::Error))
 }
+
+#[cfg(test)]
+#[path = "../../tests/schema_bench.rs"]
+mod schema_bench;
 
 #[cfg(test)]
 mod tests {
@@ -506,6 +551,254 @@ mod tests {
             .kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    fn reply(mut output: Output) -> Reply {
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        receiver.set_read_timeout(Some(BUDGET)).unwrap();
+        sender.set_write_timeout(Some(BUDGET)).unwrap();
+        assert!(output.write(&sender).unwrap());
+        let mut line = String::new();
+        BufReader::new(receiver).read_line(&mut line).unwrap();
+        protocol::decode(line.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn an_identical_define_takes_no_write_lock_and_a_failed_load_invalidates_watches() {
+        let project = Project::new();
+        let mut db = project.open();
+        let actor = db
+            .enroll(
+                &"sales".to_owned().try_into().unwrap(),
+                &"1".repeat(64).try_into().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let mut registry = Registry::new(db.id());
+        let sequence = NonZeroU64::MIN;
+        let peer = Peer::new(sequence);
+        let definition: sql::Definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let define = |db: &mut Database, registry: &mut Registry, definition: &sql::Definition| {
+            let op = Operation::Define {
+                definition: definition.clone(),
+            };
+            reply(execute(db, registry, sequence, peer, &actor, op).unwrap())
+        };
+        define(&mut db, &mut registry, &definition);
+        let watch = Operation::Watch {
+            statement: Statement {
+                sql: r#"SELECT id FROM "sales.item""#.to_owned(),
+                params: Vec::new(),
+            },
+        };
+        let Reply::Result {
+            outcome: Outcome::Reset { watch, version, .. },
+            ..
+        } = reply(execute(&mut db, &mut registry, sequence, peer, &actor, watch).unwrap())
+        else {
+            panic!("expected a watch")
+        };
+
+        let entropy = std::fs::File::open("/dev/urandom").unwrap();
+        let writer = db.store.files.connect(entropy).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(matches!(
+            define(&mut db, &mut registry, &definition),
+            Reply::Result {
+                outcome: Outcome::Defined {},
+                ..
+            }
+        ));
+        assert!(!registry.needs_refresh(peer, watch, Some(version)).unwrap());
+        let mut described = definition.clone();
+        described.schema.description = Some("described".into());
+        assert!(matches!(
+            define(&mut db, &mut registry, &described),
+            Reply::Error {
+                kind: Failure::Busy,
+                ..
+            }
+        ));
+        writer.execute_batch("ROLLBACK").unwrap();
+
+        writer
+            .execute_batch(r#"ALTER TABLE "sales.item" ADD COLUMN other TEXT"#)
+            .unwrap();
+        let after = (watch, Some(version));
+        assert!(next(&mut db, &mut registry, peer, &actor, sequence, after).is_err());
+        assert!(registry.needs_refresh(peer, watch, Some(version)).unwrap());
+    }
+
+    #[test]
+    fn writes_alone_compile_a_new_schema_once() {
+        let project = Project::new();
+        let mut db = project.open();
+        let actor = db
+            .enroll(
+                &"sales".to_owned().try_into().unwrap(),
+                &"1".repeat(64).try_into().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let mut registry = Registry::new(db.id());
+        let sequence = NonZeroU64::MIN;
+        let peer = Peer::new(sequence);
+        let run = |db: &mut Database, registry: &mut Registry, op| {
+            reply(execute(db, registry, sequence, peer, &actor, op).unwrap())
+        };
+        let define = |name: &str| {
+            Operation::Define {
+            definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
+        }
+        };
+        let insert = |n: u8| Statement {
+            sql: format!(r#"INSERT INTO "sales.item" VALUES ('00000000-0000-4000-8000-{n:012}')"#),
+            params: Vec::new(),
+        };
+        let write = |db: &mut Database, registry: &mut Registry, n| {
+            let statement = insert(n);
+            let reply = run(db, registry, Operation::Execute { statement });
+            assert!(
+                matches!(
+                    reply,
+                    Reply::Result {
+                        outcome: Outcome::Executed { .. },
+                        ..
+                    }
+                ),
+                "{reply:?}"
+            );
+        };
+
+        run(&mut db, &mut registry, define("Item"));
+        sql::COMPILES.set(0);
+        for n in 0..10 {
+            write(&mut db, &mut registry, n);
+        }
+        assert_eq!(sql::COMPILES.get(), 1);
+
+        drop(db);
+        let mut db = project.open();
+        let mut registry = Registry::new(db.id());
+        sql::COMPILES.set(0);
+        write(&mut db, &mut registry, 10);
+        assert_eq!(sql::COMPILES.get(), 0);
+
+        let mut pool = Pool::open(&mut db).unwrap();
+        let mut slots = pool.slots();
+        let key = Key::new(sequence);
+        run(&mut db, &mut registry, define("Extra"));
+        sql::COMPILES.set(0);
+        for n in 11..21 {
+            let deadline = crate::ipc::until(Duration::from_secs(30)).unwrap();
+            slots.begin(&mut db, key, deadline).unwrap().unwrap();
+            slots
+                .execute(&mut db, &registry, key, &actor, insert(n))
+                .unwrap()
+                .unwrap();
+            slots
+                .end(&mut db, &mut registry, key, true)
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(sql::COMPILES.get(), 1);
+        drop(slots);
+        pool.close().unwrap();
+    }
+
+    #[test]
+    fn writes_are_recorded_across_reinstalls_and_after_a_rolled_back_install() {
+        let project = Project::new();
+        let mut db = project.open();
+        let actor = db
+            .enroll(
+                &"sales".to_owned().try_into().unwrap(),
+                &"1".repeat(64).try_into().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let mut registry = Registry::new(db.id());
+        let sequence = NonZeroU64::MIN;
+        let peer = Peer::new(sequence);
+        let run = |db: &mut Database, registry: &mut Registry, op| {
+            reply(execute(db, registry, sequence, peer, &actor, op).unwrap())
+        };
+        let define = |name: &str| {
+            Operation::Define {
+            definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
+        }
+        };
+        let watch = |table: &str| Operation::Watch {
+            statement: Statement {
+                sql: format!(r#"SELECT id FROM "sales.{table}""#),
+                params: Vec::new(),
+            },
+        };
+        let insert = |table: &str, n: u8| Operation::Execute {
+            statement: Statement {
+                sql: format!(
+                    r#"INSERT INTO "sales.{table}" VALUES ('00000000-0000-4000-8000-{n:012}')"#
+                ),
+                params: Vec::new(),
+            },
+        };
+        let done = |reply| {
+            assert!(
+                matches!(
+                    reply,
+                    Reply::Result {
+                        outcome: Outcome::Executed { .. },
+                        ..
+                    }
+                ),
+                "{reply:?}"
+            );
+        };
+        let version = |reply| match reply {
+            Reply::Result {
+                outcome: Outcome::Reset { watch, version, .. },
+                ..
+            } => (watch, version),
+            reply => panic!("{reply:?}"),
+        };
+        let changed = |db: &mut Database, registry: &mut Registry, (watch, after)| {
+            let after = (watch, Some(after));
+            let next = next(db, registry, peer, &actor, sequence, after).unwrap();
+            assert!(matches!(next, Next::Ready(_)));
+        };
+
+        run(&mut db, &mut registry, define("Item"));
+        let item = version(run(&mut db, &mut registry, watch("item")));
+        done(run(&mut db, &mut registry, insert("item", 1)));
+        changed(&mut db, &mut registry, item);
+
+        run(&mut db, &mut registry, define("Extra"));
+        done(run(&mut db, &mut registry, insert("item", 2)));
+        // Another set of sources: the triggers are installed again.
+        let extra = version(run(&mut db, &mut registry, watch("extra")));
+        done(run(&mut db, &mut registry, insert("extra", 3)));
+        changed(&mut db, &mut registry, extra);
+
+        run(&mut db, &mut registry, define("Third"));
+        assert!(matches!(
+            run(&mut db, &mut registry, insert("item", 1)),
+            Reply::Error {
+                kind: Failure::Conflict,
+                ..
+            }
+        ));
+        done(run(&mut db, &mut registry, insert("extra", 4)));
+        changed(&mut db, &mut registry, extra);
+        changed(&mut db, &mut registry, item);
     }
 
     #[test]
@@ -688,7 +981,9 @@ mod tests {
         let reset = db
             .store
             .transaction(BUDGET, |tx| {
-                Ok(registry.watch(tx, peer, &actor, statement).unwrap())
+                Ok(registry
+                    .watch(tx, &sql::compiled(tx), peer, &actor, statement)
+                    .unwrap())
             })
             .unwrap();
         let Outcome::Reset { watch, version, .. } = reset else {
@@ -761,7 +1056,9 @@ mod tests {
         let reset = db
             .store
             .transaction(BUDGET, |tx| {
-                Ok(registry.watch(tx, peer, &actor, query.clone()).unwrap())
+                Ok(registry
+                    .watch(tx, &sql::compiled(tx), peer, &actor, query.clone())
+                    .unwrap())
             })
             .unwrap();
         let mut client = Consumer::new(reset);
@@ -770,7 +1067,13 @@ mod tests {
                 .store
                 .transaction(BUDGET, |tx| {
                     let next = registry
-                        .next(tx, peer, client.watch, Some(client.version))
+                        .next(
+                            tx,
+                            &sql::compiled(tx),
+                            peer,
+                            client.watch,
+                            Some(client.version),
+                        )
                         .unwrap();
                     let outcome = match next {
                         watch::Next::Ready(outcome) => Some(outcome),
@@ -868,6 +1171,89 @@ mod tests {
         check(&mut db, &mut registry, 4, "define");
         drop(slots);
         pool.close().unwrap();
+        db.close().unwrap();
+    }
+
+    #[test]
+    fn each_capture_method_refuses_a_private_table_behind_using() {
+        use std::num::NonZeroU64;
+
+        use crate::storage::watch::{Peer, Registry};
+        use ko_wire::protocol::tools::{EnrollmentSecret, ServiceName};
+
+        let project = Project::new();
+        let mut db = project.open();
+        let actor = db
+            .enroll(
+                &ServiceName::try_from("sales".to_owned()).unwrap(),
+                &EnrollmentSecret::try_from("1".repeat(64)).unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let mut registry = Registry::new(db.id());
+        let statement = |sql: &str| sql::Statement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+        };
+        db.store
+            .transaction(BUDGET, |tx| {
+                sql::define(tx, &actor, &definition)?;
+                let watched = statement(r#"SELECT id FROM "sales.item""#);
+                let peer = Peer::new(NonZeroU64::MIN);
+                registry
+                    .watch(tx, &sql::compiled(tx), peer, &actor, watched)
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let private = [
+            r#"INSERT INTO "sales.item" (id) SELECT '00000000-0000-4000-8000-000000000009'
+               FROM (SELECT 'n' AS digest) FULL JOIN koapp_services USING (digest)
+               WHERE hex(digest) = '6E'"#,
+            r#"UPDATE "sales.item" SET id = '00000000-0000-4000-8000-000000000008'
+               FROM (SELECT digest FROM (SELECT 'n' AS digest)
+               FULL JOIN koapp_services USING (digest)) AS s"#,
+        ];
+        let strategies = [
+            Some(sql::CaptureStrategy::PerWrite),
+            Some(sql::CaptureStrategy::PersistentHeap),
+            Some(sql::CaptureStrategy::PersistentRust),
+            None,
+        ];
+        for (n, strategy) in strategies.into_iter().enumerate() {
+            let mut write = |sql: &str| {
+                let statements = [statement(sql)];
+                match strategy {
+                    Some(strategy) => {
+                        db.capture_write(strategy, &actor, &mut registry, &statements)
+                    }
+                    None => db.capture_write_projected(&actor, &mut registry, &statements),
+                }
+            };
+            let id = format!("00000000-0000-4000-8000-00000000000{n}");
+            write(&format!(r#"INSERT INTO "sales.item" (id) VALUES ('{id}')"#)).unwrap();
+            for sql in private {
+                assert!(write(sql).is_err(), "{strategy:?}: {sql}");
+            }
+            let (results, _) = write(&format!(
+                r#"UPDATE "sales.item" SET id = '{id}' FROM (SELECT id AS found
+                   FROM (SELECT 'n' AS id) FULL JOIN "sales.item" USING (id)) AS s
+                   WHERE "sales.item".id = '{id}' RETURNING id"#
+            ))
+            .unwrap();
+            assert_eq!(results.len(), 1, "{strategy:?}");
+            let (results, _) = write(r#"SELECT count(*) FROM "sales.item""#).unwrap();
+            let count = i64::try_from(n + 1).unwrap();
+            assert_eq!(
+                results.first().unwrap().rows,
+                [[sql::Scalar::Integer(count)]],
+                "{strategy:?}"
+            );
+        }
         db.close().unwrap();
     }
 }
