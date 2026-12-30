@@ -173,13 +173,13 @@ fn finish<T>(
 ) -> io::Result<Result<T, Failure>> {
     match result {
         Ok(value) => Ok(Ok(value)),
-        Err(TxnFailure::BeginBusy) => Ok(Err(Failure::Busy)),
+        Err(TxnFailure::Busy) => Ok(Err(Failure::Busy)),
         Err(TxnFailure::Cancelled) => Ok(Err(Failure::Cancelled)),
         Err(TxnFailure::Rejected(Rejection::Job(_))) if interrupted => Ok(Err(Failure::Cancelled)),
         Err(TxnFailure::Rejected(Rejection::Job(kind))) => Ok(Err(kind)),
         Err(TxnFailure::Commit(error)) => {
             registry.invalidate();
-            Err(sql_error(error))
+            Err(error)
         }
         Err(TxnFailure::Rejected(Rejection::Fatal(error))) => {
             registry.invalidate();
@@ -236,7 +236,7 @@ fn finish_write<T>(
                 InvalidInput => Rejection::Job(Failure::Invalid),
                 Preflight(error) => error,
             })),
-            Err(TxnFailure::BeginBusy) => Err(TxnFailure::BeginBusy),
+            Err(TxnFailure::Busy) => Err(TxnFailure::Busy),
             Err(TxnFailure::Cancelled) => Err(TxnFailure::Cancelled),
             Err(TxnFailure::Commit(error)) => Err(TxnFailure::Commit(error)),
             Err(TxnFailure::Storage(error)) => Err(TxnFailure::Storage(error)),
@@ -639,6 +639,165 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_commit_of_each_path_is_busy_and_saves_nothing() {
+        use crate::storage::injected::{self, Commit};
+
+        let project = Project::new();
+        let mut db = project.open();
+        let state = db.store.files.state.clone();
+        let name = "sales".to_owned().try_into().unwrap();
+        let secret: ko_wire::protocol::tools::EnrollmentSecret = "1".repeat(64).try_into().unwrap();
+        let actor = db
+            .enroll(&name, &secret, None, None)
+            .unwrap()
+            .unwrap()
+            .service;
+        let credential = ko_wire::protocol::tools::Credential {
+            service: actor.clone(),
+            secret,
+        };
+        let mut registry = Registry::new(db.id());
+        let peer = Peer::new(NonZeroU64::MIN);
+        let run = |db: &mut Database, registry: &mut Registry, op: &str| {
+            let op = protocol::decode(op.as_bytes()).unwrap();
+            let sequence = NonZeroU64::MIN;
+            reply(execute(db, registry, sequence, peer, &actor, op, &Cancel::new()).unwrap())
+        };
+        let define = |name: &str| {
+            format!(
+                r#"{{"type":"define","definition":{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}}}"#
+            )
+        };
+        let insert = |n: u32| {
+            format!(
+                r#"{{"sql":"INSERT INTO \"sales.item\" VALUES ('00000000-0000-4000-8000-{n:012}')","params":[]}}"#
+            )
+        };
+        assert!(matches!(
+            run(&mut db, &mut registry, &define("Item")),
+            Reply::Result { .. }
+        ));
+        let mut pool = Pool::open(&mut db).unwrap();
+        let mut slots = pool.slots();
+        let busy = |reply: Reply| {
+            assert!(
+                matches!(
+                    reply,
+                    Reply::Error {
+                        kind: Failure::Busy,
+                        ..
+                    }
+                ),
+                "{reply:?}"
+            );
+        };
+        for (round, commit) in (0..).zip([Commit::FullOpen, Commit::FullRolledBack]) {
+            let watch = r#"{"type":"watch","statement":{"sql":"SELECT id FROM \"sales.item\"","params":[]}}"#;
+            let Reply::Result {
+                outcome: Outcome::Reset { watch, version, .. },
+                ..
+            } = run(&mut db, &mut registry, watch)
+            else {
+                panic!("expected a watch")
+            };
+            let first = round * 10;
+            let single = format!(r#"{{"type":"execute","statement":{}}}"#, insert(first));
+            let batch = format!(
+                r#"{{"type":"execute_batch","statements":[{}]}}"#,
+                insert(first + 1)
+            );
+            for op in [&single, &batch, &define(&format!("Extra{round}"))] {
+                injected::set(&state, commit);
+                busy(run(&mut db, &mut registry, op));
+                assert!(!injected::waits(&state));
+            }
+            let key = Key::new(NonZeroU64::MIN);
+            let statement = protocol::decode(insert(first + 2).as_bytes()).unwrap();
+            slots.begin(&mut db, key).unwrap().unwrap();
+            slots
+                .execute(&mut db, &registry, key, &actor, statement)
+                .unwrap()
+                .unwrap();
+            injected::set(&state, commit);
+            let end = slots.end(&mut db, &mut registry, key, true).unwrap();
+            assert_eq!(end.unwrap_err(), Failure::Busy);
+            assert!(!registry.needs_refresh(peer, watch, Some(version)).unwrap());
+
+            let other = format!("other{round}").try_into().unwrap();
+            let enroll = |db: &mut Database| db.enroll(&other, &credential.secret, None, None);
+            injected::set(&state, commit);
+            assert!(enroll(&mut db).unwrap().is_err());
+            enroll(&mut db).unwrap().unwrap();
+
+            let title = format!("title{round}").try_into().unwrap();
+            injected::set(&state, commit);
+            let refused = db.authenticate(&credential, Some(&title), None).unwrap();
+            assert!(refused.is_err());
+            let kept = db.authenticate(&credential, None, None).unwrap().unwrap();
+            assert_ne!(kept.title, title);
+
+            let register = format!(
+                r#"{{"type":"register","tools":[{{"name":"Run{round}","description":"d","input":"true","output":"true"}}]}}"#
+            );
+            let register = |db: &mut Database, registry: &mut Registry| {
+                let op = protocol::decode(register.as_bytes()).unwrap();
+                reply(tool(db, registry, NonZeroU64::MIN, &actor, op).unwrap())
+            };
+            injected::set(&state, commit);
+            busy(register(&mut db, &mut registry));
+            assert!(matches!(
+                register(&mut db, &mut registry),
+                Reply::ToolResult { .. }
+            ));
+
+            // The same writes now work: nothing of them was saved before.
+            for op in [&single, &batch, &define(&format!("Extra{round}"))] {
+                assert!(matches!(
+                    run(&mut db, &mut registry, op),
+                    Reply::Result { .. }
+                ));
+            }
+            let statement = protocol::decode(insert(first + 2).as_bytes()).unwrap();
+            slots.begin(&mut db, key).unwrap().unwrap();
+            slots
+                .execute(&mut db, &registry, key, &actor, statement)
+                .unwrap()
+                .unwrap();
+            slots
+                .end(&mut db, &mut registry, key, true)
+                .unwrap()
+                .unwrap();
+        }
+
+        injected::set(&state, Commit::Io);
+        let statement = protocol::decode(insert(90).as_bytes()).unwrap();
+        let key = Key::new(NonZeroU64::MIN);
+        slots.begin(&mut db, key).unwrap().unwrap();
+        slots
+            .execute(&mut db, &registry, key, &actor, statement)
+            .unwrap()
+            .unwrap();
+        let end = slots.end(&mut db, &mut registry, key, true).unwrap();
+        assert_eq!(end.unwrap_err(), Failure::UnknownOutcome);
+        injected::set(&state, Commit::Io);
+        let op = format!(r#"{{"type":"execute","statement":{}}}"#, insert(91));
+        let op = protocol::decode(op.as_bytes()).unwrap();
+        let sequence = NonZeroU64::MIN;
+        assert!(
+            execute(
+                &mut db,
+                &mut registry,
+                sequence,
+                peer,
+                &actor,
+                op,
+                &Cancel::new()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn an_identical_define_takes_no_write_lock_and_a_failed_load_invalidates_watches() {
         let project = Project::new();
         let mut db = project.open();
@@ -699,15 +858,6 @@ mod tests {
             }
         ));
         assert!(!registry.needs_refresh(peer, watch, Some(version)).unwrap());
-        let mut described = definition.clone();
-        described.schema.description = Some("described".into());
-        assert!(matches!(
-            define(&mut db, &mut registry, &described),
-            Reply::Error {
-                kind: Failure::Busy,
-                ..
-            }
-        ));
         writer.execute_batch("ROLLBACK").unwrap();
 
         writer
@@ -858,8 +1008,7 @@ mod tests {
         run(&mut db, &mut registry, define("Extra"));
         sql::COMPILES.set(0);
         for n in 11..21 {
-            let deadline = crate::ipc::until(Duration::from_secs(30)).unwrap();
-            slots.begin(&mut db, key, deadline).unwrap().unwrap();
+            slots.begin(&mut db, key).unwrap().unwrap();
             slots
                 .execute(&mut db, &registry, key, &actor, insert(n))
                 .unwrap()
@@ -1068,10 +1217,7 @@ mod tests {
         let mut pool = Pool::open(&mut db).unwrap();
         let mut slots = pool.slots();
         let key = Key::new(sequence);
-        slots
-            .begin(&mut db, key, crate::ipc::until(BUDGET).unwrap())
-            .unwrap()
-            .unwrap();
+        slots.begin(&mut db, key).unwrap().unwrap();
         slots
             .execute(
                 &mut db,
@@ -1291,10 +1437,7 @@ mod tests {
         let mut slots = pool.slots();
         let key = Key::new(sequence);
         for (n, commit, rows, path) in [(4, true, 4, "commit"), (5, false, 4, "rollback")] {
-            slots
-                .begin(&mut db, key, crate::ipc::until(BUDGET).unwrap())
-                .unwrap()
-                .unwrap();
+            slots.begin(&mut db, key).unwrap().unwrap();
             slots
                 .execute(&mut db, &registry, key, &actor, insert("item", n))
                 .unwrap()

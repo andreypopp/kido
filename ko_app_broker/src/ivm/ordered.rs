@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use super::{Batch, Error};
 
@@ -60,7 +60,25 @@ impl<K: Ord, R> Ordered<K, R> {
 
 impl<K: Ord + Clone, R: Ord + Clone> Ordered<K, R> {
     pub fn step(&mut self, delta: &Batch<(K, R)>) -> Result<(), Error> {
-        let mut updates = Vec::new();
+        // Each changed key with the row that it had before.
+        let mut undo = Vec::new();
+        let result = self.apply(delta, &mut undo);
+        if result.is_err() {
+            for (key, previous) in undo {
+                match previous {
+                    Some(row) => self.0.insert(key.clone(), row),
+                    None => self.0.remove(key),
+                };
+            }
+        }
+        result
+    }
+
+    fn apply<'a>(
+        &mut self,
+        delta: &'a Batch<(K, R)>,
+        undo: &mut Vec<(&'a K, Option<R>)>,
+    ) -> Result<(), Error> {
         let mut rows = delta.iter().peekable();
         while let Some(((key, _), _)) = rows.peek().copied() {
             let mut retract = None;
@@ -75,16 +93,29 @@ impl<K: Ord + Clone, R: Ord + Clone> Ordered<K, R> {
                     return Err(Error::InvalidOrderKey);
                 }
             }
-            if self.0.get(key) != retract {
-                return Err(Error::InvalidOrderKey);
-            }
-            updates.push((key, insert));
-        }
-        for (key, next) in updates {
-            if let Some(row) = next {
-                self.0.insert(key.clone(), row.clone());
-            } else {
-                self.0.remove(key);
+            match (retract, insert) {
+                (Some(old), Some(new)) => match self.0.get_mut(key) {
+                    Some(row) if row == old => {
+                        undo.push((key, Some(std::mem::replace(row, new.clone()))));
+                    }
+                    _ => return Err(Error::InvalidOrderKey),
+                },
+                (Some(old), None) => {
+                    let row = self.0.remove(key).ok_or(Error::InvalidOrderKey)?;
+                    let equal = row == *old;
+                    undo.push((key, Some(row)));
+                    if !equal {
+                        return Err(Error::InvalidOrderKey);
+                    }
+                }
+                (None, Some(new)) => match self.0.entry(key.clone()) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(new.clone());
+                        undo.push((key, None));
+                    }
+                    Entry::Occupied(_) => return Err(Error::InvalidOrderKey),
+                },
+                (None, None) => {}
             }
         }
         Ok(())
@@ -156,5 +187,62 @@ mod tests {
             .step(&changes(&[second_row, third_row], &[]))
             .unwrap();
         assert_eq!(read(&ordered, 2), []);
+    }
+
+    #[test]
+    fn random_steps_match_a_model_and_errors_change_nothing() {
+        let mut state = 1_u64;
+        let mut random = move |limit: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) % limit
+        };
+        let mut ordered = Ordered::new();
+        let mut model = BTreeMap::new();
+        let mut outcomes = [0, 0];
+        for round in 0..4000_u64 {
+            let mut next = model.clone();
+            let mut rows = Vec::new();
+            for key in 0..40_u64 {
+                if random(3) != 0 {
+                    continue;
+                }
+                if let Some(old) = next.remove(&key) {
+                    rows.push(((key, old), -1));
+                    if random(3) != 0 {
+                        next.insert(key, round);
+                        rows.push(((key, round), 1));
+                    }
+                } else {
+                    next.insert(key, round);
+                    rows.push(((key, round), 1));
+                }
+            }
+            // Key 100 is last, after all the valid changes.
+            let last = model.get(&100).copied();
+            let invalid = match random(8) {
+                0 => vec![((100, u64::MAX), -1)],
+                1 => vec![((100, u64::MAX), -1), ((100, round), 1)],
+                2 if last.is_some() => vec![((100, round), 1)],
+                3 => vec![((100, round), 2)],
+                4 => vec![((100, round), 1), ((100, round + 1), 1)],
+                _ => Vec::new(),
+            };
+            if invalid.is_empty() {
+                next.insert(100, round);
+                rows.extend(last.map(|old| ((100, old), -1)));
+                rows.push(((100, round), 1));
+                assert_eq!(ordered.step(&batch(rows)), Ok(()));
+                model = next;
+                outcomes[0] += 1;
+            } else {
+                rows.extend(invalid);
+                assert_eq!(ordered.step(&batch(rows)), Err(Error::InvalidOrderKey));
+                outcomes[1] += 1;
+            }
+            assert!(ordered.iter().eq(model.iter()), "round {round}");
+        }
+        assert!(outcomes.iter().all(|&count| count > 1000), "{outcomes:?}");
     }
 }

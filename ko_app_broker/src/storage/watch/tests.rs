@@ -350,6 +350,7 @@ fn check_sales_workloads(direct: bool, extra: &[&str]) {
             watchers.push((query, client));
         }
     }
+    assert_eq!(registry.stats().read_misses, 0);
     let mut patches = 0;
     let steps = trace
         .changes
@@ -1116,6 +1117,12 @@ fn check_sql_extensions<const N: usize>(queries: [(Statement, WatchPlan); N], up
             query.clone(),
         ))
     });
+    if queries
+        .iter()
+        .all(|(_, plan)| *plan == WatchPlan::Incremental)
+    {
+        assert_eq!(registry.stats().read_misses, 0);
+    }
     for commands in std::iter::once(None).chain(updates.iter().copied().map(Some)) {
         if let Some(commands) = commands {
             let statements = commands
@@ -2036,6 +2043,20 @@ fn a_plan_that_misses_a_reported_column_is_not_accepted() {
     assert!(!covers(&slots, &reported("sales.item", &["ROWID"])));
     assert!(!covers(&slots, &reported("sales.order", &[])));
     assert!(!covers(&[], &reported("sales.item", &[])));
+
+    let accepts = super::incremental::accepts;
+    let mut stats = super::WatchStats::default();
+    assert!(accepts(
+        &slots,
+        Some(&reported("sales.item", &["done"])),
+        &mut stats
+    ));
+    assert_eq!(stats.read_misses, 0);
+    let missing = reported("sales.item", &["done"]);
+    assert!(!accepts(&slots[..1], Some(&missing), &mut stats));
+    assert_eq!(stats.read_misses, 1);
+    assert!(!accepts(&slots, None, &mut stats));
+    assert_eq!(stats.read_misses, 2);
 }
 
 #[test]

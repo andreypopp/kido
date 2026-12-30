@@ -1415,6 +1415,64 @@ fn dashboard_storage_cleans_up_after_a_killed_broker() {
 }
 
 #[test]
+fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        services.join("ledger.ts"),
+        r#"
+        import assert from "node:assert/strict";
+        import { writeFileSync } from "node:fs";
+        import { enrollAndConnect, obj, str, tool } from "ko:app/tools";
+        export async function main() {
+          const ledger = await enrollAndConnect("ledger");
+          const clerk = await enrollAndConnect("clerk");
+          const row = obj({ id: str({ format: "uuid" }), note: str() });
+          await ledger.define("entry", row);
+          await clerk.register({ bad: tool({ description: "Fail in SQL.", input: obj({}), output: str(),
+            run: (_args, ctx) => ctx.transact(async tx => { await tx.execute("SELECT * FROM missing"); return "no"; }) }) });
+          await clerk.ready();
+          await ledger.ready();
+          const insert = `INSERT INTO "ledger.entry" (id, note) VALUES (gen_random_uuid(), $1)`;
+          const check = async () => {
+            // The caller catches the error of the nested tool: the commit reports the close.
+            await assert.rejects(ledger.transact(async tx => {
+              await tx.execute(insert, ["nested"]);
+              await assert.rejects(tx.call("clerk.bad", {}), { kind: "invalid" });
+            }), { kind: "invalid" });
+            let first: unknown;
+            await assert.rejects(ledger.transact(async tx => {
+              try { await tx.call("clerk.bad", {}); } catch (error) { first = error; throw error; }
+            }), error => error === first);
+            await assert.rejects(ledger.transact(async tx => {
+              const stop = new AbortController();
+              const pending = tx.execute(insert, ["aborted"], { signal: stop.signal });
+              stop.abort();
+              await assert.rejects(pending, { name: "AbortError" });
+            }));
+            await ledger.transact(async tx => { await tx.execute(insert, ["after"]); });
+            return (await ledger.execute(`SELECT note FROM "ledger.entry"`)).rows;
+          };
+          void check().then(rows => writeFileSync("done", JSON.stringify(rows)),
+            error => writeFileSync("done", String(error.stack)));
+        }
+    "#,
+    )
+    .unwrap();
+    let dashboard = HostedDashboard::start(&s, &project);
+    poll("the failed transactions", || {
+        fs::read_to_string(project.join("done")).is_ok_and(|report| !report.is_empty())
+    });
+    assert_eq!(
+        fs::read_to_string(project.join("done")).unwrap(),
+        r#"[{"note":"after"}]"#
+    );
+    dashboard.stop();
+}
+
+#[test]
 fn dashboard_service_host_does_not_outlive_a_killed_broker() {
     // The loop and the child end by themselves too, so that a failed test leaves no process.
     for (case, main_thread, limit) in [

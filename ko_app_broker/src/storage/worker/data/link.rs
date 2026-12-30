@@ -53,7 +53,6 @@ struct Job {
     receipt: Receipt,
     expected: JobKind,
     /// The end of the wait for `go`.
-    deadline: Option<Instant>,
     cancelled: bool,
     /// Zero after `Parked`.
     bytes: usize,
@@ -193,6 +192,11 @@ impl DataLink {
     }
 
     #[cfg(test)]
+    pub(crate) fn hold_at_most(&mut self, bytes: usize) {
+        self.limit = bytes;
+    }
+
+    #[cfg(test)]
     pub(crate) fn fixture(stream: UnixStream) -> io::Result<Self> {
         Self::new(stream)
     }
@@ -232,38 +236,26 @@ impl DataLink {
         self.catalog = outstanding;
     }
 
-    pub fn submit(
-        &mut self,
-        peer: PeerHandle,
-        op: Operation,
-        deadline: impl Into<Option<Instant>>,
-    ) -> io::Result<Receipt> {
+    pub fn submit(&mut self, peer: PeerHandle, op: Operation) -> io::Result<Receipt> {
         let actor = self.peers.get(&peer).ok_or_else(invalid)?.clone();
         op.validate().map_err(|_| invalid())?;
         let expected = Expected::from(&op);
-        self.stage(JobKind::Data(peer, expected), deadline.into(), |sequence| {
-            Request::Prepare {
-                sequence,
-                peer: peer.1,
-                actor,
-                op,
-            }
+        self.stage(JobKind::Data(peer, expected), |sequence| Request::Prepare {
+            sequence,
+            peer: peer.1,
+            actor,
+            op,
         })
     }
 
-    pub(crate) fn submit_tool(
-        &mut self,
-        peer: PeerHandle,
-        op: ToolOp,
-        deadline: impl Into<Option<Instant>>,
-    ) -> io::Result<Receipt> {
+    pub(crate) fn submit_tool(&mut self, peer: PeerHandle, op: ToolOp) -> io::Result<Receipt> {
         let actor = self.peers.get(&peer).ok_or_else(invalid)?.clone();
         let expected = match &op {
             ToolOp::Register { .. } => ToolExpected::Register,
             ToolOp::Search { .. } => ToolExpected::Search,
             ToolOp::Describe { name } => ToolExpected::Describe(name.clone()),
         };
-        self.stage(JobKind::Tool(peer, expected), deadline.into(), |sequence| {
+        self.stage(JobKind::Tool(peer, expected), |sequence| {
             Request::PrepareTool {
                 sequence,
                 peer: peer.1,
@@ -273,14 +265,9 @@ impl DataLink {
         })
     }
 
-    pub(crate) fn submit_tx(
-        &mut self,
-        key: NonZeroU64,
-        op: TxOp,
-        deadline: Instant,
-    ) -> io::Result<Receipt> {
+    pub(crate) fn submit_tx(&mut self, key: NonZeroU64, op: TxOp) -> io::Result<Receipt> {
         let (expected, op) = match op {
-            TxOp::Begin => (TxExpected::Begin, TxOp::Begin),
+            TxOp::Begin { read_only } => (TxExpected::Begin, TxOp::Begin { read_only }),
             TxOp::Execute { actor, statement } => (
                 TxExpected::Execute,
                 TxOp::Execute {
@@ -291,19 +278,28 @@ impl DataLink {
             TxOp::Commit => (TxExpected::Commit, TxOp::Commit),
             TxOp::Rollback => (TxExpected::Rollback, TxOp::Rollback),
         };
-        self.stage(JobKind::Tx(key, expected), Some(deadline), |sequence| {
-            Request::PrepareTx { sequence, key, op }
+        self.stage(JobKind::Tx(key, expected), |sequence| Request::PrepareTx {
+            sequence,
+            key,
+            op,
         })
     }
 
     fn stage(
         &mut self,
         expected: JobKind,
-        deadline: Option<Instant>,
         request: impl FnOnce(NonZeroU64) -> Request,
     ) -> io::Result<Receipt> {
-        let rollback = matches!(expected, JobKind::Tx(_, TxExpected::Rollback));
-        if self.failed || !rollback && !self.capacity() {
+        // The limit must not stop the holder of the write lock, for which the others wait. The
+        // caller admits no statement of a read transaction above the limit.
+        let holder = matches!(
+            expected,
+            JobKind::Tx(
+                _,
+                TxExpected::Execute | TxExpected::Commit | TxExpected::Rollback
+            )
+        );
+        if self.failed || !holder && !self.capacity() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let receipt = Receipt(self.epoch, next(&mut self.sequence)?);
@@ -316,7 +312,6 @@ impl DataLink {
             Job {
                 receipt,
                 expected,
-                deadline,
                 bytes,
                 cancelled: false,
                 state: State::Queued(output),
@@ -335,9 +330,15 @@ impl DataLink {
         match &job.state {
             State::Queued(_) => self.drop_queued(receipt),
             State::Prepared => self.discard(receipt),
-            State::Sent | State::Parked if !job.is_tx() => self
-                .control
-                .push_back(Request::Cancel { target: receipt.1 }),
+            State::Sent | State::Parked
+                if !matches!(
+                    job.expected,
+                    JobKind::Tx(_, TxExpected::Commit | TxExpected::Rollback)
+                ) =>
+            {
+                self.control
+                    .push_back(Request::Cancel { target: receipt.1 })
+            }
             State::Writing | State::Discarded | State::Sent | State::Parked => (),
         }
         Ok(())
@@ -402,19 +403,12 @@ impl DataLink {
     }
 
     pub fn deadline(&self) -> Option<Instant> {
-        let waiting = self
-            .jobs
-            .values()
-            .filter(|job| !job.cancelled && matches!(job.state, State::Queued(_) | State::Prepared))
-            .filter_map(|job| job.deadline)
-            .min();
         let heartbeat = self
             .ping
             .as_ref()
             .map(|ping| ping.fail.map_or(ping.send, |fail| ping.send.min(fail)));
         let outstanding = self.ping.is_some() != self.outstanding();
         [
-            waiting,
             heartbeat,
             self.writing.as_ref().map(|record| record.end),
             self.input.deadline(),
@@ -539,19 +533,6 @@ impl DataLink {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         self.receive_available()?;
-        let late: Vec<_> = self
-            .jobs
-            .values()
-            .filter(|job| {
-                !job.cancelled
-                    && job.deadline.is_some_and(|end| end <= now)
-                    && matches!(job.state, State::Queued(_) | State::Prepared)
-            })
-            .map(|job| job.receipt)
-            .collect();
-        for receipt in late {
-            self.cancel(receipt)?;
-        }
         self.heartbeat_due(now)?;
         self.write(now, verify)
     }
@@ -612,7 +593,7 @@ impl DataLink {
                     end: super::super::until(FRAME_TIME)?,
                     prepare: None,
                 });
-            } else if !self.go(now, verify)? {
+            } else if !self.go(verify)? {
                 let Some(receipt) = self.prepares.pop_front() else {
                     return Ok(());
                 };
@@ -654,11 +635,7 @@ impl DataLink {
 
     /// Verifies the first prepared job that can start and sends its `go`. Returns `false` if no
     /// job was verified, and sets `go_blocked` if the socket takes no byte.
-    fn go(
-        &mut self,
-        now: Instant,
-        verify: &mut impl FnMut(Receipt) -> io::Result<Dispatch>,
-    ) -> io::Result<bool> {
+    fn go(&mut self, verify: &mut impl FnMut(Receipt) -> io::Result<Dispatch>) -> io::Result<bool> {
         self.go_blocked = false;
         // A job that waits for the lease holds back the later jobs of its peer.
         let mut waiting = BTreeSet::new();
@@ -670,16 +647,12 @@ impl DataLink {
                 continue;
             }
             let decision = verify(receipt)?;
-            let late = self.jobs.get(&receipt).is_none_or(|job| {
-                job.deadline
-                    .is_some_and(|end| end <= Instant::now().max(now))
-            });
             match decision {
-                Dispatch::Pending if !late => {
+                Dispatch::Pending => {
                     waiting.insert(lane);
                     continue;
                 }
-                Dispatch::Live if !late => (),
+                Dispatch::Live => (),
                 _ => {
                     if let Some(job) = self.jobs.get_mut(&receipt) {
                         job.cancelled = true;
@@ -777,7 +750,7 @@ impl DataLink {
                     kind: Failure::Cancelled,
                     ..
                 },
-                JobKind::Tx(..),
+                JobKind::Tx(_, TxExpected::Commit | TxExpected::Rollback),
             ) if sent => return Err(invalid()),
             (Reply::Error { kind, .. }, _) if sent => job.error(kind),
             (

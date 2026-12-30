@@ -35,17 +35,15 @@ fn owner(db: &mut Database, name: &str, definition: &str) -> Service {
         .service;
     let definition = decode(definition.as_bytes()).unwrap();
     db.store
-        .transaction(OPERATION, |tx| sql::define(tx, &actor, &definition))
+        .transaction(Duration::from_secs(8), |tx| {
+            sql::define(tx, &actor, &definition)
+        })
         .unwrap();
     actor
 }
 
 fn key(n: u64) -> Key {
     Key::new(NonZeroU64::new(n).unwrap())
-}
-
-fn deadline() -> Instant {
-    crate::ipc::until(LIFETIME).unwrap()
 }
 
 fn text(value: &str) -> data::Cell {
@@ -94,10 +92,8 @@ fn dated_todo_calendar_commit_and_rollback() {
     ])];
     {
         let mut slots = pool.slots();
-        for (root, reader, commit) in [(key(1), key(2), false), (key(3), key(4), true)] {
-            assert_eq!(slots.begin(&mut db, root, deadline()).unwrap(), Ok(()));
-            // Start the reader before the writes, but take its first snapshot after the writes.
-            assert_eq!(slots.begin(&mut db, reader, deadline()).unwrap(), Ok(()));
+        for (root, commit) in [(key(1), false), (key(3), true)] {
+            assert_eq!(slots.begin(&mut db, root).unwrap(), Ok(()));
             let event = exec(
                 &mut slots,
                 &mut db,
@@ -135,22 +131,7 @@ fn dated_todo_calendar_commit_and_rollback() {
                     data::Cell::Bool { value: false }
                 ])]
             );
-            assert_eq!(
-                exec(&mut slots, &mut db, reader, &calendar, join, vec![])
-                    .unwrap()
-                    .unwrap()
-                    .rows,
-                []
-            );
             assert_eq!(end(&mut slots, &mut db, root, commit).unwrap(), Ok(commit));
-            assert_eq!(
-                exec(&mut slots, &mut db, reader, &calendar, join, vec![])
-                    .unwrap()
-                    .unwrap()
-                    .rows,
-                []
-            );
-            assert_eq!(end(&mut slots, &mut db, reader, true).unwrap(), Ok(false));
             let counts = db.store.connection.query_row(
                 r#"SELECT (SELECT count(*) FROM "todo.todo"), (SELECT count(*) FROM "calendar.event")"#,
                 [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))).unwrap();
@@ -208,7 +189,7 @@ fn counters_in_a_transaction_need_a_write_of_this_transaction() {
         (&["SELECT total_changes()"], false),
     ];
     for (n, (first, allowed)) in (1..).zip(cases) {
-        assert_eq!(slots.begin(&mut db, key(n), deadline()).unwrap(), Ok(()));
+        assert_eq!(slots.begin(&mut db, key(n)).unwrap(), Ok(()));
         for sql in first {
             let job = exec(&mut slots, &mut db, key(n), &calendar, sql, vec![]);
             assert!(job.unwrap().is_ok(), "{sql}");
@@ -282,7 +263,7 @@ fn a_transaction_counts_like_a_plain_connection_with_and_without_a_watch() {
             let peer = crate::storage::watch::Peer::new(NonZeroU64::MIN);
             let Ok(_) = db.store.checked_transaction(
                 rusqlite::TransactionBehavior::Deferred,
-                OPERATION,
+                Duration::from_secs(8),
                 |tx| {
                     let compiled = sql::compiled(tx);
                     Ok::<_, ()>(
@@ -297,7 +278,7 @@ fn a_transaction_counts_like_a_plain_connection_with_and_without_a_watch() {
         }
         let mut pool = Pool::open(&mut db).unwrap();
         let mut slots = pool.slots();
-        assert_eq!(slots.begin(&mut db, key(1), deadline()).unwrap(), Ok(()));
+        assert_eq!(slots.begin(&mut db, key(1)).unwrap(), Ok(()));
         let mut found = Vec::new();
         for sql in statements(r#""calendar.event""#) {
             let counters = sql == COUNTERS;
@@ -336,12 +317,11 @@ fn a_full_database_ends_the_transaction_and_keeps_the_connection() {
         .connection
         .pragma_query_value(None, "page_count", |row| row.get(0))
         .unwrap();
-    for slot in &slots.slots {
-        slot.connection
-            .pragma_update(None, "max_page_count", pages)
-            .unwrap();
-    }
-    assert_eq!(slots.begin(&mut db, key(1), deadline()).unwrap(), Ok(()));
+    slots
+        .connection
+        .pragma_update(None, "max_page_count", pages)
+        .unwrap();
+    assert_eq!(slots.begin(&mut db, key(1)).unwrap(), Ok(()));
     let rows = r#"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 500)
         INSERT INTO "calendar.event" SELECT gen_random_uuid(), $1 FROM c"#;
     let full = exec(
@@ -355,151 +335,13 @@ fn a_full_database_ends_the_transaction_and_keeps_the_connection() {
     assert_eq!(full.unwrap(), Err(Failure::Busy));
     let gone = exec(&mut slots, &mut db, key(1), &calendar, "SELECT 1", vec![]);
     assert_eq!(gone.unwrap(), Err(Failure::Refused));
-    assert_eq!(slots.begin(&mut db, key(2), deadline()).unwrap(), Ok(()));
+    assert_eq!(slots.begin(&mut db, key(2)).unwrap(), Ok(()));
     let insert = r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2)"#;
     let params = vec![text(ITEM), text(DATE)];
     exec(&mut slots, &mut db, key(2), &calendar, insert, params)
         .unwrap()
         .unwrap();
     assert!(end(&mut slots, &mut db, key(2), true).unwrap().is_ok());
-}
-
-#[test]
-fn begin_does_not_pin_a_snapshot_and_contended_writer_releases_slot() {
-    let project = Project::new();
-    let mut db = project.open();
-    let calendar = owner(&mut db, "calendar", CALENDAR);
-    let mut pool = Pool::open(&mut db).unwrap();
-    let mut slots = pool.slots();
-    let insert = r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2)"#;
-    assert_eq!(slots.begin(&mut db, key(1), deadline()).unwrap(), Ok(()));
-    assert_eq!(slots.begin(&mut db, key(2), deadline()).unwrap(), Ok(()));
-    exec(
-        &mut slots,
-        &mut db,
-        key(2),
-        &calendar,
-        insert,
-        vec![text(EVENT), text(DATE)],
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(end(&mut slots, &mut db, key(2), true).unwrap(), Ok(true));
-    assert_eq!(
-        exec(
-            &mut slots,
-            &mut db,
-            key(1),
-            &calendar,
-            r#"SELECT id FROM "calendar.event""#,
-            vec![]
-        )
-        .unwrap()
-        .unwrap()
-        .rows,
-        [data::Row(vec![text(EVENT)])]
-    );
-    exec(
-        &mut slots,
-        &mut db,
-        key(1),
-        &calendar,
-        insert,
-        vec![text(ITEM), text(DATE)],
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(
-        slots
-            .begin(
-                &mut db,
-                key(3),
-                crate::ipc::until(Duration::from_millis(250)).unwrap()
-            )
-            .unwrap(),
-        Ok(())
-    );
-    assert_eq!(
-        exec(
-            &mut slots,
-            &mut db,
-            key(3),
-            &calendar,
-            insert,
-            vec![text(ITEM), text(DATE)]
-        )
-        .unwrap(),
-        Err(Failure::Busy)
-    );
-    assert_eq!(
-        end(&mut slots, &mut db, key(3), true).unwrap(),
-        Err(Failure::Refused)
-    );
-    assert_eq!(end(&mut slots, &mut db, key(1), false).unwrap(), Ok(false));
-    assert_eq!(slots.begin(&mut db, key(4), deadline()).unwrap(), Ok(()));
-    exec(
-        &mut slots,
-        &mut db,
-        key(4),
-        &calendar,
-        insert,
-        vec![text(ITEM), text(DATE)],
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(end(&mut slots, &mut db, key(4), true).unwrap(), Ok(true));
-}
-
-#[test]
-fn capacity_expiry_and_shutdown() {
-    let project = Project::new();
-    let mut db = project.open();
-    let calendar = owner(&mut db, "calendar", CALENDAR);
-    let mut pool = Pool::open(&mut db).unwrap();
-    {
-        let mut slots = pool.slots();
-        let early = crate::ipc::until(Duration::from_secs(10)).unwrap();
-        assert_eq!(slots.begin(&mut db, key(1), early).unwrap(), Ok(()));
-        for n in 2..=8 {
-            assert_eq!(slots.begin(&mut db, key(n), deadline()).unwrap(), Ok(()));
-        }
-        assert_eq!(
-            slots.begin(&mut db, key(9), deadline()).unwrap(),
-            Err(Failure::Busy)
-        );
-        assert_eq!(slots.next_deadline(), Some(early));
-        slots.expire(early).unwrap();
-        assert_eq!(end(&mut slots, &mut db, key(1), false).unwrap(), Ok(false));
-        assert_eq!(
-            end(&mut slots, &mut db, key(1), true).unwrap(),
-            Err(Failure::Refused)
-        );
-        assert_eq!(slots.begin(&mut db, key(9), deadline()).unwrap(), Ok(()));
-        exec(
-            &mut slots,
-            &mut db,
-            key(9),
-            &calendar,
-            r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2)"#,
-            vec![text(EVENT), text(DATE)],
-        )
-        .unwrap()
-        .unwrap();
-        slots.abort_all().unwrap();
-        assert_eq!(slots.next_deadline(), None);
-    }
-    pool.close().unwrap();
-    db.close().unwrap();
-    let db = project.open();
-    assert_eq!(
-        db.store
-            .connection
-            .query_row(r#"SELECT count(*) FROM "calendar.event""#, [], |row| row
-                .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-    db.close().unwrap();
 }
 
 #[test]
@@ -537,7 +379,7 @@ fn statement_and_actor_errors_abort_the_whole_transaction() {
             Failure::Conflict,
         ),
     ] {
-        assert_eq!(slots.begin(&mut db, key(n), deadline()).unwrap(), Ok(()));
+        assert_eq!(slots.begin(&mut db, key(n)).unwrap(), Ok(()));
         exec(
             &mut slots,
             &mut db,
@@ -568,55 +410,32 @@ fn statement_and_actor_errors_abort_the_whole_transaction() {
 }
 
 #[test]
-fn interrupted_verification_rolls_back_only_the_affected_key() {
+fn a_failed_commit_saves_nothing_and_keeps_the_connection() {
     let project = Project::new();
     let mut db = project.open();
     let calendar = owner(&mut db, "calendar", CALENDAR);
     let mut pool = Pool::open(&mut db).unwrap();
     let mut slots = pool.slots();
-    let affected = key(1);
-    let other = key(2);
-    assert_eq!(slots.begin(&mut db, affected, deadline()).unwrap(), Ok(()));
-    assert_eq!(slots.begin(&mut db, other, deadline()).unwrap(), Ok(()));
-    exec(
-        &mut slots,
-        &mut db,
-        affected,
-        &calendar,
-        r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2)"#,
-        vec![text(EVENT), text(DATE)],
-    )
-    .unwrap()
-    .unwrap();
-
-    let slot = slots
-        .slots
-        .iter_mut()
-        .find(|slot| slot.matches(affected))
-        .unwrap();
-    let active = slot.active.as_ref().unwrap();
-    slot.connection.progress_handler(1, Some(|| true)).unwrap();
-    let schema = db.store.schema.transaction();
-    let result = convert(job::verify(&active.tx, &schema, db.id(), Some(&calendar)).map(drop));
-    slot.connection
-        .progress_handler(0, None::<fn() -> bool>)
+    assert_eq!(slots.begin(&mut db, key(1)).unwrap(), Ok(()));
+    // A deferred foreign key fails the `COMMIT` itself and leaves the transaction open.
+    slots
+        .connection
+        .execute_batch(
+            "CREATE TEMP TABLE p(id INTEGER PRIMARY KEY);
+             CREATE TEMP TABLE c(p REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);
+             INSERT INTO c VALUES (1);
+             INSERT INTO \"calendar.event\" (id, startsAt) VALUES ('00000000-0000-4000-8000-000000000001', '2026-01-01T00:00:00Z')",
+        )
         .unwrap();
     assert_eq!(
-        complete(&mut db, slot, slots.poisoned, result, false).unwrap(),
-        Err(Failure::Refused)
+        end(&mut slots, &mut db, key(1), true).unwrap(),
+        Err(Failure::Busy)
     );
-    assert_eq!(
-        end(&mut slots, &mut db, affected, false).unwrap(),
-        Ok(false)
-    );
-    assert_eq!(
-        end(&mut slots, &mut db, affected, false).unwrap(),
-        Ok(false)
-    );
+    assert_eq!(slots.begin(&mut db, key(2)).unwrap(), Ok(()));
     let rows = exec(
         &mut slots,
         &mut db,
-        other,
+        key(2),
         &calendar,
         r#"SELECT id FROM "calendar.event""#,
         vec![],
@@ -625,7 +444,49 @@ fn interrupted_verification_rolls_back_only_the_affected_key() {
     .unwrap()
     .rows;
     assert_eq!(rows, []);
-    assert_eq!(end(&mut slots, &mut db, other, true).unwrap(), Ok(false));
+}
+
+#[test]
+#[ignore = "needs KOAPP_SMALL_VOLUME, a directory on an empty volume of a few MB"]
+fn a_full_volume_in_commit_is_busy_and_the_next_write_works() {
+    let volume = std::path::PathBuf::from(std::env::var_os("KOAPP_SMALL_VOLUME").unwrap());
+    let project = Project::new_in(&volume);
+    let mut db = project.open();
+    let calendar = owner(&mut db, "calendar", CALENDAR);
+    let mut pool = Pool::open(&mut db).unwrap();
+    let mut slots = pool.slots();
+    let rows = r#"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000)
+        INSERT INTO "calendar.event" SELECT gen_random_uuid(), $1 FROM c"#;
+    let count = r#"SELECT id FROM "calendar.event" LIMIT 1"#;
+    let write = |slots: &mut Slots<'_>, db: &mut Database, n| {
+        assert_eq!(slots.begin(db, key(n)).unwrap(), Ok(()));
+        exec(slots, db, key(n), &calendar, rows, vec![text(DATE)])
+            .unwrap()
+            .unwrap();
+    };
+    write(&mut slots, &mut db, 1);
+
+    let filler = volume.join("filler");
+    let mut file = fs::File::create(&filler).unwrap();
+    for size in [65_536, 4096, 1] {
+        let block = vec![1_u8; size];
+        while std::io::Write::write_all(&mut file, &block).is_ok() {}
+    }
+    assert_eq!(
+        end(&mut slots, &mut db, key(1), true).unwrap(),
+        Err(Failure::Busy)
+    );
+    drop(file);
+    fs::remove_file(filler).unwrap();
+
+    assert_eq!(slots.begin(&mut db, key(2)).unwrap(), Ok(()));
+    let saved = exec(&mut slots, &mut db, key(2), &calendar, count, vec![])
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.rows, []);
+    assert_eq!(end(&mut slots, &mut db, key(2), false).unwrap(), Ok(false));
+    write(&mut slots, &mut db, 3);
+    assert!(end(&mut slots, &mut db, key(3), true).unwrap().is_ok());
 }
 
 #[test]
@@ -634,12 +495,12 @@ fn duplicate_begin_aborts_the_key() {
     let mut db = project.open();
     let mut pool = Pool::open(&mut db).unwrap();
     let mut slots = pool.slots();
-    assert_eq!(slots.begin(&mut db, key(1), deadline()).unwrap(), Ok(()));
+    assert_eq!(slots.begin(&mut db, key(1)).unwrap(), Ok(()));
     assert_eq!(
-        slots.begin(&mut db, key(1), deadline()).unwrap_err().kind(),
+        slots.begin(&mut db, key(1)).unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
-    assert_eq!(slots.next_deadline(), None);
+    assert!(!slots.active());
 }
 
 #[test]
@@ -674,7 +535,7 @@ fn wrong_owner_and_replaced_path_are_fatal() {
     let mut pool = Pool::open(&mut db).unwrap();
     assert_eq!(
         pool.slots()
-            .begin(&mut other_db, key(1), deadline())
+            .begin(&mut other_db, key(1))
             .unwrap_err()
             .kind(),
         io::ErrorKind::InvalidData
@@ -682,13 +543,13 @@ fn wrong_owner_and_replaced_path_are_fatal() {
     pool.close().unwrap();
     let mut pool = Pool::open(&mut db).unwrap();
     let mut slots = pool.slots();
-    assert_eq!(slots.begin(&mut db, key(1), deadline()).unwrap(), Ok(()));
+    assert_eq!(slots.begin(&mut db, key(1)).unwrap(), Ok(()));
     fs::rename(project.state().join("db"), project.state().join("old-db")).unwrap();
     assert_eq!(
         end(&mut slots, &mut db, key(1), true).unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
-    assert_eq!(slots.next_deadline(), None);
+    assert!(!slots.active());
 }
 
 mod live {
@@ -696,7 +557,6 @@ mod live {
 
     use super::*;
     use crate::storage::{
-        sql::{CapturePlan, Observer, Write},
         tests::workloads::consumer::Consumer,
         watch::{Next, Peer, WatchPlan},
     };
@@ -749,10 +609,7 @@ mod live {
         }
 
         fn begin(&mut self, slots: &mut Slots<'_>, n: u64) {
-            assert_eq!(
-                slots.begin(&mut self.db, key(n), deadline()).unwrap(),
-                Ok(())
-            );
+            assert_eq!(slots.begin(&mut self.db, key(n)).unwrap(), Ok(()));
         }
 
         fn run(
@@ -792,44 +649,23 @@ mod live {
             self.end(slots, 1, true);
         }
 
-        fn primary(&mut self, sql: &str, params: Vec<data::Cell>) {
-            let statement = sql::Statement::try_from(data::Statement {
-                sql: sql.to_owned(),
-                params,
-            })
-            .unwrap();
-            let Ok(write) = self.db.sealed_write(
-                OPERATION,
-                &self.calendar,
-                &mut self.registry,
-                (CapturePlan::default(), Some(Write::One(&statement))),
-                Observer::OFF,
-                |_| Ok::<_, ()>(()),
-            ) else {
-                panic!("primary write failed: {sql}")
-            };
-            if let Some((changes, _charge)) = write.capture {
-                self.registry.commit(changes);
-            }
-        }
-
         fn watch(&mut self, sql: &'static str) -> View {
             let statement = sql::Statement {
                 sql: sql.to_owned(),
                 params: Vec::new(),
             };
             let (registry, actor) = (&mut self.registry, &self.calendar);
-            let Ok(reset) =
-                self.db
-                    .store
-                    .checked_transaction(TransactionBehavior::Deferred, OPERATION, |tx| {
-                        Ok::<_, ()>(
-                            registry
-                                .watch(tx, &sql::compiled(tx), peer(), actor, statement)
-                                .unwrap(),
-                        )
-                    })
-            else {
+            let Ok(reset) = self.db.store.checked_transaction(
+                TransactionBehavior::Deferred,
+                Duration::from_secs(8),
+                |tx| {
+                    Ok::<_, ()>(
+                        registry
+                            .watch(tx, &sql::compiled(tx), peer(), actor, statement)
+                            .unwrap(),
+                    )
+                },
+            ) else {
                 panic!("cannot watch {sql}")
             };
             let view = View {
@@ -856,33 +692,30 @@ mod live {
                 params: Vec::new(),
             };
             let (registry, client) = (&mut self.registry, &view.client);
-            let Ok((outcome, expected)) =
-                self.db
-                    .store
-                    .checked_transaction(TransactionBehavior::Deferred, OPERATION, |tx| {
-                        let next = registry
-                            .next(
-                                tx,
-                                &sql::compiled(tx),
-                                peer(),
-                                client.watch,
-                                Some(client.version),
-                            )
-                            .unwrap();
-                        let outcome = match next {
-                            Next::Ready(outcome) => outcome,
-                            Next::Current(version) => Outcome::Idle {
-                                watch: client.watch,
-                                version,
-                            },
-                        };
-                        let rows = sql::execute(tx, &statement, sql::Mode::Watch)?;
-                        Ok::<_, rusqlite::Error>((
-                            outcome,
-                            data::Query::try_from(rows).unwrap().rows,
-                        ))
-                    })
-            else {
+            let Ok((outcome, expected)) = self.db.store.checked_transaction(
+                TransactionBehavior::Deferred,
+                Duration::from_secs(8),
+                |tx| {
+                    let next = registry
+                        .next(
+                            tx,
+                            &sql::compiled(tx),
+                            peer(),
+                            client.watch,
+                            Some(client.version),
+                        )
+                        .unwrap();
+                    let outcome = match next {
+                        Next::Ready(outcome) => outcome,
+                        Next::Current(version) => Outcome::Idle {
+                            watch: client.watch,
+                            version,
+                        },
+                    };
+                    let rows = sql::execute(tx, &statement, sql::Mode::Watch)?;
+                    Ok::<_, rusqlite::Error>((outcome, data::Query::try_from(rows).unwrap().rows))
+                },
+            ) else {
                 panic!("cannot read {}", view.sql)
             };
             view.client.deliver(outcome.clone()).unwrap();
@@ -977,11 +810,10 @@ mod live {
             Err(Failure::Conflict)
         );
 
-        let early = crate::ipc::until(Duration::from_secs(10)).unwrap();
-        assert_eq!(slots.begin(&mut f.db, key(1), early).unwrap(), Ok(()));
+        assert_eq!(slots.begin(&mut f.db, key(1)).unwrap(), Ok(()));
         f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)])
             .unwrap();
-        slots.expire(early).unwrap();
+        slots.expire(&mut f.db, key(1)).unwrap();
 
         assert!(!f.dirty(&events));
         assert!(matches!(f.refresh(&mut events), Outcome::Idle { .. }));
@@ -1101,26 +933,6 @@ mod live {
         );
     }
 
-    #[test]
-    fn pool_and_primary_commits_on_one_row_keep_commit_order() {
-        let (mut f, mut pool) = Fixture::new();
-        let mut slots = pool.slots();
-        let mut events = f.watch(EVENTS);
-        let update = r#"UPDATE "calendar.event" SET startsAt = $1 WHERE id = $2"#;
-        let date = |day: u32| text(&format!("2026-09-{day:02}T10:00:00Z"));
-        f.primary(INSERT, vec![id(1), date(1)]);
-        f.begin(&mut slots, 1);
-        f.primary(update, vec![date(2), id(1)]);
-        f.run(&mut slots, 1, update, vec![date(3), id(1)]).unwrap();
-        f.end(&mut slots, 1, true);
-        f.primary(update, vec![date(4), id(1)]);
-        assert_eq!(f.patched(&mut events).1, 0);
-        f.primary(update, vec![date(5), id(1)]);
-        f.transact(&mut slots, &[(update, vec![date(6), id(1)])]);
-        assert_eq!(f.patched(&mut events).1, 0);
-        assert_eq!(events.client.rows()[0].0[1], text("2026-09-06T10:00:00Z"));
-    }
-
     fn define_extra(f: &mut Fixture) {
         let definition = decode(
             br#"{"name":"extra","schema":{"type":"object","additionalProperties":false,
@@ -1129,7 +941,9 @@ mod live {
         .unwrap();
         let actor = &f.calendar;
         f.db.store
-            .transaction(OPERATION, |tx| sql::define(tx, actor, &definition))
+            .transaction(Duration::from_secs(8), |tx| {
+                sql::define(tx, actor, &definition)
+            })
             .unwrap();
         f.registry.invalidate();
     }
@@ -1147,7 +961,9 @@ mod live {
         .unwrap();
         let actor = &f.calendar;
         f.db.store
-            .transaction(OPERATION, |tx| sql::define(tx, actor, &definition))
+            .transaction(Duration::from_secs(8), |tx| {
+                sql::define(tx, actor, &definition)
+            })
             .unwrap();
         f.registry.invalidate();
         let mut slots = pool.slots();
@@ -1179,21 +995,6 @@ mod live {
     }
 
     const EXTRA: &str = r#"SELECT id FROM "calendar.extra" ORDER BY id"#;
-
-    #[test]
-    fn an_old_snapshot_ignores_a_table_defined_after_it() {
-        let (mut f, mut pool) = Fixture::new();
-        let mut slots = pool.slots();
-        for key in [1, 2] {
-            f.begin(&mut slots, key);
-            f.run(&mut slots, key, IDS, vec![]).unwrap();
-        }
-        define_extra(&mut f);
-        let _extra = f.watch(EXTRA);
-        assert_eq!(f.run(&mut slots, 1, IDS, vec![]), Ok(vec![]));
-        f.end(&mut slots, 1, true);
-        assert!(f.run(&mut slots, 2, EXTRA, vec![]).is_err());
-    }
 
     #[test]
     fn a_define_between_transactions_replaces_the_installation() {
@@ -1265,12 +1066,7 @@ mod live {
                 .unwrap();
             let mut events = f.watch(EVENTS);
             f.run(&mut slots, 1, sql, params).unwrap();
-            let slot = slots
-                .slots
-                .iter()
-                .find(|slot| slot.matches(key(1)))
-                .unwrap();
-            let triggers: u32 = slot
+            let triggers: u32 = slots
                 .connection
                 .query_row("SELECT count(*) FROM temp.sqlite_schema", [], |row| {
                     row.get(0)
@@ -1283,35 +1079,6 @@ mod live {
             f.refresh(&mut events);
             assert_eq!(f.registry.stats().reseeds, before.reseeds.saturating_add(1));
         }
-    }
-
-    #[test]
-    fn a_define_before_the_first_statement_is_part_of_its_snapshot() {
-        let (mut f, mut pool) = Fixture::new();
-        let mut slots = pool.slots();
-        f.begin(&mut slots, 1);
-        define_extra(&mut f);
-        let mut extra = f.watch(EXTRA);
-        let insert = r#"INSERT INTO "calendar.extra" (id) VALUES ($1)"#;
-        f.run(&mut slots, 1, insert, vec![id(7)]).unwrap();
-        f.end(&mut slots, 1, true);
-        assert_eq!(f.patched(&mut extra), (1, 0));
-    }
-
-    #[test]
-    fn a_define_after_the_first_read_refuses_the_write() {
-        let (mut f, mut pool) = Fixture::new();
-        let mut slots = pool.slots();
-        f.begin(&mut slots, 1);
-        f.run(&mut slots, 1, IDS, vec![]).unwrap();
-        define_extra(&mut f);
-        let events = f.watch(EVENTS);
-        assert_eq!(
-            f.run(&mut slots, 1, INSERT, vec![id(1), text(DATE)]),
-            Err(Failure::Busy)
-        );
-        assert_eq!(slots.next_deadline(), None);
-        assert!(!f.dirty(&events));
     }
 
     #[test]
@@ -1336,7 +1103,7 @@ mod live {
             f.run(&mut slots, 1, INSERT, vec![id(3), text(DATE)])
                 .unwrap();
             assert_eq!(f.run(&mut slots, 1, sql, params), Err(failure));
-            assert_eq!(slots.next_deadline(), None);
+            assert!(!slots.active());
             assert!(!f.dirty(&events), "{sql}");
         }
         f.transact(&mut slots, &[(INSERT, vec![id(4), text(DATE)])]);
@@ -1357,7 +1124,7 @@ mod live {
                 Err(Failure::Refused),
                 "{sql}"
             );
-            assert_eq!(slots.next_deadline(), None);
+            assert!(!slots.active());
             assert!(!f.dirty(&events), "{sql}");
         }
     }
@@ -1396,7 +1163,9 @@ mod live {
         .unwrap();
         let actor = &f.calendar;
         f.db.store
-            .transaction(OPERATION, |tx| sql::define(tx, actor, &definition))
+            .transaction(Duration::from_secs(8), |tx| {
+                sql::define(tx, actor, &definition)
+            })
             .unwrap();
         let mut slots = pool.slots();
         let mut count =
@@ -1435,12 +1204,8 @@ mod live {
     /// Production begins deferred. This takes the writer lock before the first statement.
     fn begin_immediate(f: &mut Fixture, slots: &mut Slots<'_>) {
         f.begin(slots, 1);
-        let slot = slots
-            .slots
-            .iter()
-            .find(|slot| slot.matches(key(1)))
-            .unwrap();
-        slot.connection
+        slots
+            .connection
             .execute_batch("COMMIT; BEGIN IMMEDIATE")
             .unwrap();
     }
@@ -1537,7 +1302,7 @@ fn a_transaction_inserts_rows_with_the_default_row_id() {
     let notes = owner(&mut db, "notes", NOTE);
     let mut pool = Pool::open(&mut db).unwrap();
     let mut slots = pool.slots();
-    assert_eq!(slots.begin(&mut db, key(1), deadline()).unwrap(), Ok(()));
+    assert_eq!(slots.begin(&mut db, key(1)).unwrap(), Ok(()));
     let mut run = |sql: &str, params| {
         exec(&mut slots, &mut db, key(1), &notes, sql, params)
             .unwrap()

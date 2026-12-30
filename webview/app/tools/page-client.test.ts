@@ -114,3 +114,47 @@ test("browser SDK performs lazy watches and transaction callbacks without exposi
   const browser = sdk(() => assert.fail("Loopback must not run tools"), "http:");
   await assert.rejects(browser.execute("SELECT 1"), { kind: "unavailable" });
 });
+
+test("the page bundle has no node: import", async () => {
+  const { metafile } = await build({ entryPoints: [new URL("./page-client.ts", import.meta.url).pathname],
+    bundle: true, write: false, metafile: true, platform: "node", format: "esm" });
+  const imports = Object.values(metafile.inputs).flatMap(input => input.imports.map(entry => entry.path));
+  assert.deepEqual(imports.filter(path => path.startsWith("node:")), []);
+});
+
+test("a reply body which ends early is unknown for a decisive operation", async () => {
+  const cut = (protocol: string) => sdk(() => undefined, protocol);
+  await assert.rejects(cut("ko:").execute("x"), { kind: "unknown_outcome" });
+  await assert.rejects(cut("ko:").search(), { kind: "unavailable" });
+});
+
+test("the end of one page transaction does not hold back the end of another", { timeout: 2000 }, async () => {
+  const held = Promise.withResolvers<() => void>();
+  let begun = 0;
+  const tools = sdk(body => {
+    if (body.op.type === "begin") return { type: "begun", tx: String(++begun).repeat(32) };
+    if (body.op.tx !== "1".repeat(32)) return { type: "committed" };
+    const reply = Promise.withResolvers<unknown>();
+    held.resolve(() => reply.resolve({ type: "committed" }));
+    return reply.promise;
+  });
+  const first = tools.transact(async () => 1);
+  const release = await held.promise;
+  assert.equal(await tools.transact(async () => 2), 2);
+  release();
+  assert.equal(await first, 1);
+});
+
+test("four waiting page operations do not make a transaction's statements busy", { timeout: 2000 }, async () => {
+  const sent: string[] = [];
+  const tools = sdk(body => {
+    sent.push(body.lane === "transaction" ? body.op.type : body.tx ? "statement" : "other");
+    if (body.lane === "transaction") return body.op.type === "begin" ? { type: "begun", tx: "a".repeat(32) } : { type: "committed" };
+    return body.tx ? executed : new Promise(() => {});
+  });
+  await tools.transact(async tx => {
+    for (let n = 0; n < 4; n++) void tools.execute("SELECT 1");
+    await Promise.all(Array.from({ length: 6 }, () => tx.execute("SELECT 1")));
+  });
+  assert.deepEqual(sent, ["begin", ...Array(4).fill("other"), ...Array(6).fill("statement"), "commit"]);
+});

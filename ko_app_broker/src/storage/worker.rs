@@ -30,6 +30,9 @@ pub(crate) use exchange::{Dispatch, Progress};
 
 use super::Database;
 use super::catalog::CatalogRejection;
+#[cfg(test)]
+use super::checkpoint;
+use super::checkpoint::Limits;
 use super::transactions::Pool;
 use crate::admission::{Grant, Target, verify_session_lock};
 use crate::ipc::{append_record, record, until};
@@ -540,6 +543,16 @@ pub fn run(
     Ok(())
 }
 
+#[cfg(test)]
+fn limits(database: &Database) -> Limits {
+    checkpoint::injected::take(&database.store.files.state).unwrap_or_default()
+}
+
+#[cfg(not(test))]
+fn limits(_: &Database) -> Limits {
+    Limits::default()
+}
+
 /// Runs SQL on this thread and the sockets on a link thread, until one of them ends. Returns
 /// `true` for a `Close` record.
 fn serve(
@@ -554,10 +567,11 @@ fn serve(
     let unsent = Arc::new(AtomicUsize::new(0));
     let stop = Cancel::new();
     let gauge = Arc::default();
+    let limits = limits(database);
     let stopped = stop.clone();
     let relay = data::Relay::new(
         sockets,
-        record_timeout,
+        (record_timeout, limits),
         to_storage,
         replies,
         (Arc::clone(&wake), Arc::clone(&unsent)),
@@ -580,10 +594,10 @@ fn serve(
             database.id(),
             pool.slots(),
             to_link,
-            Arc::clone(&wake),
-            unsent,
+            (Arc::clone(&wake), unsent),
             stop.clone(),
             gauge,
+            limits,
         );
         let serve = || with_stop(stopped, || child.serve(database, &inbox));
         let storage = catch_unwind(AssertUnwindSafe(serve))
@@ -675,7 +689,7 @@ mod tests {
         op: wire::data::Operation,
     ) -> Result<wire::data::Outcome, data::Failure> {
         let end = until(Duration::from_secs(2)).unwrap();
-        let receipt = link.submit(peer, op, end).unwrap();
+        let receipt = link.submit(peer, op).unwrap();
         loop {
             link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
                 .unwrap();
@@ -717,7 +731,7 @@ mod tests {
         dispatch: data::Dispatch,
     ) -> Result<data::TxResult, data::Failure> {
         let end = until(Duration::from_secs(2)).unwrap();
-        let receipt = link.submit_tx(key, op, end).unwrap();
+        let receipt = link.submit_tx(key, op).unwrap();
         loop {
             link.turn(Instant::now(), |_| Ok(dispatch)).unwrap();
             if let Some(dispatched) = link.take_dispatched() {
@@ -737,7 +751,7 @@ mod tests {
         op: data::ToolOp,
     ) -> Result<data::ToolResult, data::Failure> {
         let end = until(Duration::from_secs(3)).unwrap();
-        let receipt = link.submit_tool(peer, op, end).unwrap();
+        let receipt = link.submit_tool(peer, op).unwrap();
         loop {
             link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
                 .unwrap();
@@ -745,8 +759,7 @@ mod tests {
                 assert_eq!(completion.receipt, receipt);
                 return completion.result;
             }
-            // SQLite can wait for a lock much longer than its timeout. The link has the deadline.
-            wait_data(link, link.deadline().unwrap());
+            wait_data(link, end);
         }
     }
 
@@ -787,7 +800,7 @@ mod tests {
         let second = link.open_peer(service).unwrap();
         let end = until(Duration::from_secs(5)).unwrap();
         let endless = format!("{ENDLESS} /* cancel */");
-        let receipt = link.submit(first, statement(&endless), end).unwrap();
+        let receipt = link.submit(first, statement(&endless)).unwrap();
         // The prepare record and the go record.
         for _ in 0..3 {
             link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
@@ -804,7 +817,7 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
-        let receipt = link.submit(second, statement("SELECT 1"), end).unwrap();
+        let receipt = link.submit(second, statement("SELECT 1")).unwrap();
         let completion = settle(&mut link, end);
         assert_eq!(completion.receipt, receipt);
         assert!(completion.result.is_ok());
@@ -825,8 +838,7 @@ mod tests {
         let mut link = data::DataLink::new(stream).unwrap();
         link.heartbeat(Duration::from_millis(50), Duration::from_millis(500));
         let peer = link.open_peer(service).unwrap();
-        let end = until(Duration::from_secs(5)).unwrap();
-        let receipt = link.submit(peer, statement(ENDLESS), end).unwrap();
+        let receipt = link.submit(peer, statement(ENDLESS)).unwrap();
         let start = Instant::now();
         let mut cancelled = false;
         let completion = loop {
@@ -873,7 +885,7 @@ mod tests {
             r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000001')"#,
         );
         let end = until(Duration::from_secs(2)).unwrap();
-        link.submit(peer, insert, end).unwrap();
+        link.submit(peer, insert).unwrap();
         let completion = loop {
             link.turn(Instant::now(), |_| Ok(data::Dispatch::Stale))
                 .unwrap();
@@ -922,19 +934,6 @@ mod tests {
         };
         let original = r#"{"a":1,"b":2}"#;
         let reordered = r#"{"b":2,"a":1}"#;
-        let blocker = rusqlite::Connection::open(project.state().join("db")).unwrap();
-        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
-        assert_eq!(
-            execute_tool(
-                &mut link,
-                provider,
-                register(vec![definition("Run", "old", original, "true")])
-            )
-            .unwrap_err(),
-            Failure::Busy
-        );
-        blocker.execute_batch("ROLLBACK").unwrap();
-        drop(blocker);
         assert!(matches!(
             execute_tool(
                 &mut link,
@@ -1093,7 +1092,13 @@ mod tests {
         };
         let key = seq(20);
         assert_eq!(
-            execute_tx(&mut link, key, TxOp::Begin, Dispatch::Stale).unwrap_err(),
+            execute_tx(
+                &mut link,
+                key,
+                TxOp::Begin { read_only: false },
+                Dispatch::Stale
+            )
+            .unwrap_err(),
             Failure::Cancelled
         );
         assert_eq!(
@@ -1103,7 +1108,13 @@ mod tests {
         let mut parked = None;
         for (index, end) in [TxOp::Rollback, TxOp::Commit].into_iter().enumerate() {
             assert!(matches!(
-                execute_tx(&mut link, key, TxOp::Begin, Dispatch::Live).unwrap(),
+                execute_tx(
+                    &mut link,
+                    key,
+                    TxOp::Begin { read_only: false },
+                    Dispatch::Live
+                )
+                .unwrap(),
                 TxResult::Begun
             ));
             for sql in [todo, project_date] {
@@ -1114,50 +1125,13 @@ mod tests {
             }
             expect_empty(&mut link);
             if index == 0 {
-                assert_eq!(
-                    execute_data(
-                        &mut link,
-                        peer,
-                        Operation::Execute {
-                            statement: statement(todo)
-                        }
-                    )
-                    .unwrap_err(),
-                    Failure::Busy
-                );
+                // It waits for the write lock.
                 send(&mut client, &enroll(2, 1));
-                assert_eq!(
-                    receive_reply(&mut client),
-                    Reply::Rejected {
-                        sequence: seq(2),
-                        kind: CatalogRejection::Busy
-                    }
-                );
-                send(
-                    &mut client,
-                    &Request::Auth {
-                        sequence: seq(3),
-                        credential: wire::Credential {
-                            service: service.clone(),
-                            secret: wire::EnrollmentSecret::try_from(format!("{:064}", 1)).unwrap(),
-                        },
-                        title: None,
-                        description: None,
-                    },
-                );
-                assert_eq!(
-                    receive_reply(&mut client),
-                    Reply::Rejected {
-                        sequence: seq(3),
-                        kind: CatalogRejection::Busy
-                    }
-                );
             }
             let outcome = execute_tx(&mut link, key, end, Dispatch::Live).unwrap();
             if index == 0 {
                 assert!(matches!(outcome, TxResult::RolledBack));
                 expect_empty(&mut link);
-                send(&mut client, &enroll(4, 1));
                 assert!(matches!(receive_reply(&mut client), Reply::Accepted { .. }));
                 let deadline = until(Duration::from_secs(2)).unwrap();
                 parked = Some(
@@ -1167,7 +1141,6 @@ mod tests {
                             watch,
                             after: Some(version),
                         },
-                        deadline,
                     )
                     .unwrap(),
                 );
@@ -1205,7 +1178,13 @@ mod tests {
             }])]
         );
         assert!(matches!(
-            execute_tx(&mut link, key, TxOp::Begin, Dispatch::Live).unwrap(),
+            execute_tx(
+                &mut link,
+                key,
+                TxOp::Begin { read_only: false },
+                Dispatch::Live
+            )
+            .unwrap(),
             TxResult::Begun
         ));
         let delete = r#"DELETE FROM "example.calendar""#;
@@ -1222,7 +1201,13 @@ mod tests {
             execute_tx(&mut link, key, TxOp::Rollback, Dispatch::Live).unwrap(),
             TxResult::RolledBack
         ));
-        execute_tx(&mut link, key, TxOp::Begin, Dispatch::Live).unwrap();
+        execute_tx(
+            &mut link,
+            key,
+            TxOp::Begin { read_only: false },
+            Dispatch::Live,
+        )
+        .unwrap();
         execute_tx(&mut link, key, tx_sql(delete), Dispatch::Live).unwrap();
         send(&mut client, &Request::Close {});
         assert_eq!(receive_reply(&mut client), Reply::Closed {});
@@ -1258,8 +1243,7 @@ mod tests {
             sql: "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000) SELECT $1 AS text FROM n".to_owned(),
             params: vec![Cell::Text { value: "x".repeat(512) }],
         };
-        link.submit(peer, Operation::Execute { statement }, end)
-            .unwrap();
+        link.submit(peer, Operation::Execute { statement }).unwrap();
         link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
             .unwrap();
         assert_eq!(
@@ -1335,7 +1319,7 @@ mod tests {
             panic!("expected Reset")
         };
         let end = until(Duration::from_secs(2)).unwrap();
-        let receipt = link.submit(peer, watch_op, end).unwrap();
+        let receipt = link.submit(peer, watch_op).unwrap();
         link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
             .unwrap();
         link.cancel(receipt).unwrap();
@@ -1394,7 +1378,6 @@ mod tests {
                 watch,
                 after: Some(version),
             },
-            end,
         )
         .unwrap();
         link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
@@ -1478,7 +1461,6 @@ mod tests {
                     watch,
                     after: Some(version),
                 },
-                end,
             )
             .unwrap();
         while !link.parked(next) {
@@ -1497,7 +1479,7 @@ mod tests {
         let batch = link.submit(peer, Operation::ExecuteBatch { statements: vec![
             statement(r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000001')"#),
             statement(r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000002')"#),
-        ] }, end).unwrap();
+        ] }).unwrap();
         let mut batch_seen = false;
         let mut next_seen = false;
         while !(batch_seen && next_seen) {
@@ -2032,7 +2014,7 @@ mod tests {
             |link: &mut data::DataLink, op| execute_tx(link, key, op, data::Dispatch::Live);
         let fourth = insert("item", 4);
         for sql in [private].into_iter().chain(private_writes) {
-            control(&mut link, data::TxOp::Begin).unwrap();
+            control(&mut link, data::TxOp::Begin { read_only: false }).unwrap();
             in_tx(&mut link, &fourth).unwrap();
             assert_eq!(in_tx(&mut link, sql).unwrap_err(), data::Failure::Refused);
             assert_eq!(
@@ -2041,7 +2023,7 @@ mod tests {
             );
             assert_eq!(rows(&mut link, items), number(2));
         }
-        control(&mut link, data::TxOp::Begin).unwrap();
+        control(&mut link, data::TxOp::Begin { read_only: false }).unwrap();
         in_tx(&mut link, &insert("other", 3)).unwrap();
         for sql in allowed_writes {
             let sql = sql.replace("000000000002", "000000000005");

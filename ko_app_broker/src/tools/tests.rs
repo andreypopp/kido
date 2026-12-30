@@ -486,6 +486,35 @@ fn late_catalog_result_updates_metadata_without_resurrecting_peer() {
 }
 
 #[test]
+fn no_timer_ends_a_waiting_auth_and_a_disconnect_leaves_nothing() {
+    let mut h = Harness::new();
+    let a = metadata("a", 1, "Title");
+    for taken in [false, true] {
+        let peer = h.direct();
+        h.welcome(&peer);
+        auth(&peer, 1, &a);
+        h.tick();
+        h.tick();
+        let call = taken.then(|| h.catalog().unwrap());
+        assert!(
+            h.tools
+                .peers
+                .iter()
+                .all(|peer| peer.next_deadline().is_none())
+        );
+        disconnect(peer);
+        h.tick();
+        h.tick();
+        assert!(h.tools.peers.is_empty());
+        if let Some(call) = call {
+            h.complete_catalog(call.ticket, Ok(a.clone()));
+        }
+        assert!(h.catalog().is_none());
+        assert!(h.rows().is_empty());
+    }
+}
+
+#[test]
 fn closes_bad_frames_pipeline_and_expired_fragments() {
     let mut h = Harness::new();
     for input in [b"garbage\n".to_vec(), vec![b' '; 65_536]] {

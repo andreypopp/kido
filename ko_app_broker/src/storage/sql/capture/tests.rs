@@ -231,8 +231,7 @@ impl Fixture {
         if pooled {
             let key = Key::new(NonZeroU64::MIN);
             let mut slots = self.pool.as_mut().unwrap().slots();
-            let deadline = crate::ipc::until(WAIT).unwrap();
-            slots.begin(&mut self.db, key, deadline).unwrap().unwrap();
+            slots.begin(&mut self.db, key).unwrap().unwrap();
             for sql in statements {
                 let statement = data::Statement {
                     sql: sql.clone(),
@@ -521,11 +520,7 @@ fn abandoned_transactions_release_their_memory() {
     };
     for ending in ["rollback", "failed", "expired", "dropped"] {
         let mut slots = fixture.pool.as_mut().unwrap().slots();
-        let deadline = crate::ipc::until(WAIT).unwrap();
-        slots
-            .begin(&mut fixture.db, key, deadline)
-            .unwrap()
-            .unwrap();
+        slots.begin(&mut fixture.db, key).unwrap().unwrap();
         slots
             .execute(
                 &mut fixture.db,
@@ -556,7 +551,7 @@ fn abandoned_transactions_release_their_memory() {
                     .unwrap();
                 assert!(result.is_err());
             }
-            "expired" => slots.expire(deadline).unwrap(),
+            "expired" => slots.expire(&mut fixture.db, key).unwrap(),
             _ => drop(slots),
         }
         assert_eq!(allowance.recorded(), 0, "{ending}");
@@ -661,11 +656,7 @@ fn a_large_recording_takes_no_room_from_the_views() {
     let mut pool = fixture.pool.take().unwrap();
     let mut slots = pool.slots();
     let key = Key::new(NonZeroU64::MIN);
-    let deadline = crate::ipc::until(WAIT).unwrap();
-    slots
-        .begin(&mut fixture.db, key, deadline)
-        .unwrap()
-        .unwrap();
+    slots.begin(&mut fixture.db, key).unwrap().unwrap();
     let large = data::Statement {
         sql: fill(B, 101, 5000),
         params: Vec::new(),

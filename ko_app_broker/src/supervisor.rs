@@ -1106,6 +1106,114 @@ mod tests {
     }
 
     #[test]
+    fn an_auth_waits_longer_than_the_supervisor_timeout() {
+        use ko_wire::protocol::tools::{DatabaseId, HostGrant};
+        use std::io::{BufRead, BufReader, Write};
+
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let root = Path::new("/tmp")
+            .canonicalize()
+            .unwrap()
+            .join(Instance::mint().unwrap().to_string());
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let (mut grant, _observer_keep, _observer, lock) = tools_fixture(&root);
+        let database = "55555555-5555-4555-8555-555555555555";
+        let mut tools = Tools::start(
+            &mut grant,
+            DatabaseId::try_from(database.to_owned()).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        let host = "1".repeat(64);
+        tools.set_host(Some(HostGrant::try_from(host.clone()).unwrap()));
+        let timeout = Duration::from_millis(200);
+        let mut supervisor = Supervisor {
+            grant,
+            ko: Path::new("/bin/sh"),
+            node: PathBuf::from("/bin/sh"),
+            host_dir: &root,
+            timeout,
+            cleanup: timeout,
+            events: Events::default(),
+            resume: false,
+            storage: None,
+            data: None,
+            tools: Some(tools),
+            services: Host::Off,
+            proofs: Vec::new(),
+            proved: Vec::new(),
+        };
+        let (stream, mut worker) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        worker
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (input, _worker_keep) = io::pipe().unwrap();
+        let child = spawn::grouped(
+            Path::new("/bin/sh"),
+            &["-c", "read line"],
+            &[(input.as_fd(), 0)],
+            Env::Only(&[]),
+            None,
+        )
+        .unwrap();
+        let mut link = Link::opening(stream, child, Queue::new(Vec::new()));
+        writeln!(worker, "{{\"type\":\"ready\",\"database\":\"{database}\"}}").unwrap();
+        assert!(link.advance(true).unwrap());
+        let watch = supervisor.grant.poll().watch(link.as_fd(), Interest::Read);
+        supervisor.storage = Some((link, watch));
+
+        let mut socket = UnixStream::connect(lock.with_extension("sock")).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        writeln!(
+            socket,
+            "{{\"type\":\"host_hello\",\"version\":1,\"grant\":\"{host}\"}}"
+        )
+        .unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut receive = |supervisor: &mut Supervisor<'_>| {
+            let end = until(Duration::from_secs(5)).unwrap();
+            let mut line = String::new();
+            loop {
+                supervisor.wait(Some(end), &[]).unwrap();
+                match reader.read_line(&mut line) {
+                    Ok(n) if n > 0 => break (line, reader.get_ref().try_clone().unwrap()),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+                    other => panic!("reply: {other:?}"),
+                }
+            }
+        };
+        let (welcome, mut socket) = receive(&mut supervisor);
+        assert!(welcome.starts_with(r#"{"type":"welcome""#));
+        let service = r#"{"id":"55555555-5555-4555-8555-555555555555","name":"notes"}"#;
+        writeln!(
+            socket,
+            "{{\"type\":\"auth\",\"id\":1,\"credential\":{{\"service\":{service},\"secret\":\"{}\"}}}}",
+            "2".repeat(64)
+        )
+        .unwrap();
+        // The worker waits for the write lock: no timer of the supervisor ends the call.
+        let end = until(timeout.saturating_mul(3)).unwrap();
+        while supervisor.wait(Some(end), &[]).is_ok() {}
+        assert!(Instant::now() >= end);
+        let mut request = String::new();
+        BufReader::new(&worker).read_line(&mut request).unwrap();
+        assert!(request.contains(r#""type":"auth""#));
+        writeln!(
+            worker,
+            "{{\"type\":\"accepted\",\"sequence\":1,\"service\":{service},\"title\":\"Notes\",\"description\":\"\"}}"
+        )
+        .unwrap();
+        let (reply, _) = receive(&mut supervisor);
+        assert!(reply.starts_with(r#"{"type":"authenticated""#), "{reply}");
+        supervisor.stop_tools().unwrap();
+        let _ = supervisor.stop_storage();
+        supervisor.grant.stop().unwrap();
+        fs::remove_file(lock).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn storage_reply_order_deadlines_and_idle_loss() {
         use std::io::Write;
 
