@@ -56,7 +56,7 @@ type InvokeContext = { type: "invoke"; op: "describe"; name: string }
 type DataContext = { type: "define" | "watch" } | { type: "execute"; tx?: TxHandle }
   | { type: "execute_batch"; count: number } | { type: "next" | "unwatch"; watch: string };
 type Context = { type: SimpleOperation } | { type: "data"; op: DataContext } | InvokeContext | TransactionContext;
-type Root = { ending: boolean; executeRejected?: true };
+type Root = { ending: boolean; executeRejected?: "invalid" | "conflict" };
 type Outcome = Reply | DataResult | InvokeOutcome | TxOutcome;
 type Clock = { deadline: number; timer: ReturnType<typeof setTimeout> };
 type Ticket = {
@@ -430,10 +430,10 @@ export class ToolsSocket {
           ticket.caller = undefined;
           this.#fail(new Error("Service watch allocation is unconfirmed."));
           return;
-        } else if (reply.kind === "invalid" && operation.op.type === "execute" && operation.op.tx !== undefined && ticket.executeRoot) {
+        } else if ((reply.kind === "invalid" || reply.kind === "conflict") && operation.op.type === "execute" && operation.op.tx !== undefined && ticket.executeRoot) {
           const { tx } = operation.op;
           const root = ticket.executeRoot;
-          root.executeRejected = true;
+          root.executeRejected = reply.kind;
           if (root.ending && this.#roots.get(tx) === root) this.#settleUnsentEnd(tx);
         }
       } else if (operation.type === "invoke") {
@@ -513,13 +513,14 @@ export class ToolsSocket {
   #settleUnsentEnd(tx: TxHandle) {
     const index = this.#queue.findIndex(({ ticket: { operation } }) =>
       operation.type === "transaction" && operation.op.type !== "begin" && operation.op.tx === tx);
-    if (index < 0) return;
+    const root = this.#roots.get(tx);
+    if (index < 0 || !root?.executeRejected) return;
     const ticket = this.#queue[index]!.ticket;
     this.#queue.splice(index, 1);
     this.#roots.delete(tx);
     this.#release(ticket);
     if (lane(ticket.operation) === "rollback") ticket.caller?.resolve({ type: "rolled_back" });
-    else ticket.caller?.reject(rejection("invalid"));
+    else ticket.caller?.reject(rejection(root.executeRejected));
   }
 
   transaction(op: TxOperation, signal?: AbortSignal): Promise<TxOutcome> {
@@ -535,7 +536,7 @@ export class ToolsSocket {
         if (!isTxOperation(op)) throw new Error("Invalid service transaction operation.");
         if (root.executeRejected) {
           this.#roots.delete(op.tx);
-          return op.type === "rollback" ? Promise.resolve({ type: "rolled_back" }) : Promise.reject(rejection("invalid"));
+          return op.type === "rollback" ? Promise.resolve({ type: "rolled_back" }) : Promise.reject(rejection(root.executeRejected));
         }
       } else {
         if (!isTxOperation(op)) throw new Error("Invalid service transaction operation.");

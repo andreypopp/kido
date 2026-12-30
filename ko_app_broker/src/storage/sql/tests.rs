@@ -472,7 +472,7 @@ const A: &str = "00000000-0000-4000-8000-00000000000a";
 const B: &str = "00000000-0000-4000-8000-00000000000b";
 const C: &str = "00000000-0000-4000-8000-00000000000c";
 const D: &str = "00000000-0000-4000-8000-00000000000d";
-const A_RAW: &str = "0000000000004000800000000000000A";
+const A_RAW: &str = "00000000-0000-4000-8000-00000000000A";
 const ITEM: &str = r#"{"name":"Item","schema":{"type":"object","additionalProperties":false,
     "properties":{"id":{"type":"string","format":"uuid"},"done":{"type":"boolean"},
     "amount":{"type":"integer"},"label":{"type":"string","minLength":2,"pattern":"\\S"},
@@ -532,6 +532,7 @@ fn schema_is_closed_persistent_and_owned() {
             r#""anyOf":[{"type":"boolean"},{"type":"null","extra":1}]"#,
         ),
         ITEM.replace(r#""minLength":2"#, r#""minLength":null"#),
+        ITEM.replace(r#""minLength":2"#, r#""minLength":-1"#),
     ] {
         assert!(
             decode::<Definition>(invalid.as_bytes()).is_err(),
@@ -558,7 +559,6 @@ fn schema_is_closed_persistent_and_owned() {
                 ITEM.replace("\"done\":{", "\"ID\":{"),
                 ITEM.replace("[\"id\",", "["),
                 ITEM.replace("[\"id\",", "[\"id\",\"id\","),
-                ITEM.replace("\"minLength\":2", "\"minLength\":-1"),
             ] {
                 let invalid = decode(invalid.as_bytes()).unwrap();
                 assert!(define(tx, &service, &invalid).is_err());
@@ -579,6 +579,100 @@ fn schema_is_closed_persistent_and_owned() {
                 exec(tx, r#"SELECT id FROM "sales.item""#)?.rows,
                 [vec![Scalar::Text(A.into())]]
             );
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+}
+
+#[test]
+fn keywords_constrain_writes_and_annotations_do_not_conflict() {
+    const RULE: &str = r#"{"name":"rule","schema":{"type":"object","additionalProperties":false,
+        "properties":{"id":{"type":"string","format":"uuid"},
+        "kind":{"type":"string","enum":["a","b"]},
+        "size":{"type":"integer","minimum":1,"maximum":9},
+        "name":{"type":"string","maxLength":3},
+        "day":{"anyOf":[{"type":"string","format":"date"},{"type":"null"}]}},
+        "required":["id","kind","size","name"]}}"#;
+    let broken = [
+        "kind='c'",
+        "size=0",
+        "size=10",
+        "name='abcd'",
+        "day='2025-02-29'",
+    ];
+    let check = |tx: &Transaction<'_>| {
+        for assignment in broken {
+            let (column, value) = assignment.split_once('=').unwrap();
+            let mut row = [
+                ("id", format!("'{B}'")),
+                ("kind", "'a'".into()),
+                ("size", "1".into()),
+                ("name", "'abc'".into()),
+                ("day", "NULL".into()),
+            ];
+            row.iter_mut().find(|(name, _)| *name == column).unwrap().1 = value.into();
+            let (columns, values): (Vec<_>, Vec<_>) = row.into_iter().unzip();
+            for sql in [
+                format!(
+                    r#"INSERT INTO "sales.rule" ({}) VALUES ({})"#,
+                    columns.join(","),
+                    values.join(",")
+                ),
+                format!(r#"UPDATE "sales.rule" SET {assignment}"#),
+            ] {
+                let error = exec(tx, &sql).unwrap_err();
+                assert_eq!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::ConstraintViolation),
+                    "{sql}"
+                );
+                assert!(
+                    error.to_string().contains(&format!("sales.rule.{column}")),
+                    "{error}"
+                );
+            }
+        }
+    };
+    let project = Project::new();
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    let described: Definition = decode(
+        RULE.replace(r#""maxLength":3"#, r#""maxLength":3,"description":"new""#)
+            .as_bytes(),
+    )
+    .unwrap();
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            let definition = decode(RULE.as_bytes()).unwrap();
+            define(tx, &service, &definition)?;
+            exec(
+                tx,
+                &format!(
+                    r#"INSERT INTO "sales.rule" (id,kind,size,name,day)
+                    VALUES ('{A}','a',9,'abc','2024-02-29')"#
+                ),
+            )?;
+            check(tx);
+            define(tx, &service, &described)?;
+            let bound = decode(RULE.replace(r#""maximum":9"#, r#""maximum":8"#).as_bytes());
+            assert_eq!(
+                define(tx, &service, &bound.unwrap())
+                    .unwrap_err()
+                    .to_string(),
+                "SQL request conflicts with stored data"
+            );
+            Ok(())
+        })
+        .unwrap();
+    db.close().unwrap();
+    let mut db = project.open();
+    db.store
+        .transaction(Duration::from_secs(8), |tx| {
+            let mut stored = described.clone();
+            stored.schema.required.sort();
+            assert_eq!(active_definitions(tx)?["sales.rule"], stored);
+            check(tx);
             Ok(())
         })
         .unwrap();
@@ -777,7 +871,7 @@ fn checks_types_constraints_and_returning() {
         for (id, done, amount, label) in [
             ("bad", "1", "10", "'ok'"), (A, "2", "10", "'ok'"), (A, "1", "-9007199254740992", "'ok'"),
             (A, "1", "9007199254740992", "'ok'"), (A, "1", "1.5", "'ok'"),
-            (A, "1", "0", "'a'"), (A, "1", "0", "char(32,133)"),
+            (A, "1", "0", "'a'"), (A, "1", "0", "char(32,160)"),
             (A, "1", "0", "CAST(x'ff61' AS TEXT)"),
         ] {
             assert!(exec(tx, &format!(r#"INSERT INTO "sales.item" (id,done,amount,label) VALUES ('{id}',{done},{amount},{label})"#)).is_err());
@@ -965,7 +1059,7 @@ fn reference_queries_cover_the_four_sales_shapes() {
     let order = decode(br#"{"name":"Order","schema":{"type":"object","additionalProperties":false,
         "properties":{"id":{"type":"string","format":"uuid"},"customerId":{"type":"string","format":"uuid"},
         "amountCents":{"type":"integer"},"status":{"type":"string"},
-        "dueAt":{"anyOf":[{"type":"null"},{"type":"string","format":"date-time"}]}},
+        "dueAt":{"anyOf":[{"type":"string","format":"date-time"},{"type":"null"}]}},
         "required":["id","customerId","amountCents","status","dueAt"]}}"#).unwrap();
     let date = "2026-03-01T10:00:00Z";
     db.store.transaction(Duration::from_secs(8), |tx| {

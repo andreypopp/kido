@@ -33,8 +33,12 @@ test("maps SQL scalars without rounding and validates batch correspondence", asy
     { type: "real", value: "8000000000000000" },
   ] } }]);
   assert.deepEqual(result, { rows: [{ ["__proto__"]: -0, big: 1e20 }], rowCount: 1 });
-  for (const number of [NaN, Infinity, 1e20]) await assert.rejects(service.execute("select", [number]), RangeError);
+  for (const number of [NaN, Infinity]) await assert.rejects(service.execute("select", [number]), RangeError);
   assert.equal(calls.length, 1);
+  await service.execute("select", [2 ** 53, 1e300]);
+  assert.deepEqual(calls[1], { type: "execute", statement: { sql: "select", params: [
+    { type: "real", value: "4340000000000000" }, { type: "real", value: "7e37e43c8800759c" },
+  ] } });
   await assert.rejects(service.executeBatch([{ sql: "select" }, { sql: "update" }]), /Invalid batch reply/);
 });
 
@@ -267,7 +271,7 @@ test("sends number columns from the schema builders as they are", async () => {
     type: "object", properties: { a: number, b: number, c: either, d: either },
     required: ["a", "c"], additionalProperties: false,
   } } }, { type: "define", definition: { name: "h", schema: {
-    type: "object", properties: { e: { anyOf: [{ type: "null" }, number] } },
+    type: "object", properties: { e: either },
     required: ["e"], additionalProperties: false,
   } } }]);
 });

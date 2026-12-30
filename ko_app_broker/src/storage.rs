@@ -521,6 +521,7 @@ fn configure(db: &Connection, entropy: File) -> rusqlite::Result<()> {
     db.create_scalar_function("kodb_timestamp", 1, pure, |ctx| {
         ctx.get_raw(0).as_str_or_null()?.map(timestamp).transpose()
     })?;
+    sql::register(db)?;
     Ok(())
 }
 

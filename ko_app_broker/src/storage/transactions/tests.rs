@@ -351,7 +351,7 @@ fn statement_and_actor_errors_abort_the_whole_transaction() {
             &calendar,
             r#"UPDATE "calendar.event" SET id = $1 WHERE id = $2 RETURNING id"#,
             vec![text("not-a-uuid"), text(EVENT)],
-            Failure::Invalid,
+            Failure::Conflict,
         ),
     ] {
         assert_eq!(slots.begin(&mut db, key(n), deadline()).unwrap(), Ok(()));

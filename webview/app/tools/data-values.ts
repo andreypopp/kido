@@ -12,8 +12,7 @@ export function encodeScalar(value: SqlScalar): Cell {
     case "string": return { type: "text", value };
     case "number": {
       if (!Number.isFinite(value)) throw new RangeError("SQL number must be finite.");
-      if (Number.isInteger(value) && !Object.is(value, -0)) {
-        if (!Number.isSafeInteger(value)) throw new RangeError("SQL integer is outside the safe number range.");
+      if (Number.isSafeInteger(value) && !Object.is(value, -0)) {
         return { type: "integer", value: String(value) };
       }
       bits.setFloat64(0, value);

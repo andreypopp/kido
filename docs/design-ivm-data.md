@@ -84,21 +84,45 @@ An abort does not prove that a write failed to commit.
 `execute` returns rows and a numeric `rowCount`. A batch returns one
 result per statement, in order. Each row has an own property for each
 column, even for a name such as `__proto__`. The SDK accepts only null,
-boolean, text and finite numbers as parameters. An integer input must be
-safe in JavaScript. Reject an unsafe integer result or count instead of
-rounding it. A tagged real is already binary64. Preserve its bits, even
+boolean, text and finite numbers as parameters. A safe integer goes as an
+integer, and each other number as a real. Reject an unsafe integer
+result or count instead of rounding it. A tagged real is already binary64. Preserve its bits, even
 for negative zero or an integer-valued real such as `1e20`.
 
 In a definition, `int()` makes a column of signed safe integers and
 `num()` makes a column of finite reals. Both can be required, optional
 or nullable. The SDK sends 1 as an integer, and a `num()` column stores
-it as a real. A read returns a JavaScript number in both cases. The
-rule for integer inputs applies to every parameter. The SDK thus
-rejects an integer-valued number outside the safe range, such as 1e20,
-also for a `num()` column. An SQL expression can store such a value, and
-a read returns it. The bundled SQLite does not keep the sign of zero in
-a stored column, so -0 comes back as 0. A parameter or an expression
+it as a real. A read returns a JavaScript number in both cases. The SDK
+sends an integer-valued number outside the safe range, such as 1e20, as
+a real. A `num()` column stores it exactly, and the range check of an
+`int()` column refuses it. The bundled SQLite does not keep the sign of
+zero in a stored column, so -0 comes back as 0. A parameter or an expression
 can still carry negative zero.
+
+`define` takes a pi-schema object schema, which
+`webview/app/tools/table-schema.ts` makes canonical. A field is a
+boolean, an integer, a number or a string, alone or nullable. All types
+support `enum`, `const`, `title` and `description`. Integers and numbers
+also support `minimum`, `maximum`, `exclusiveMinimum`,
+`exclusiveMaximum` and `multipleOf`. Strings also support `minLength`,
+`maxLength`, the `pattern` `\S` and the `format` `uuid`, `date-time`,
+`date`, `time`, `email` or `uri`. An `anyOf` can contain only literal
+values and null, or one schema and null. `define` refuses all other
+keywords and forms. The error names the field and the keyword.
+
+An optional or nullable field is a column that can be NULL. SQLite
+converts a value to the column type before the check. For example, the
+text "1" becomes 1 in an integer column. An integer must be in the safe
+range, although pi-schema accepts larger ones.
+
+`ORDER BY` sorts the stored text of a `date-time`. Offsets, lower-case
+letters or different numbers of fraction digits can thus sort out of
+time order. The column keeps the text as written. `kodb_timestamp($1)`
+on the write gives UTC text with six fraction digits, which sorts by
+time. It refuses some texts that the column accepts: a lower-case `t` or
+`z`, and a time before year 0001 or after year 9999 in UTC. It accepts a
+leap second only on the last day of a month, and writes it as
+`23:59:59.999999`.
 
 `watch` returns a handle synchronously. Its one iterator starts the
 query at the first `next()`, not when the caller creates the handle.
