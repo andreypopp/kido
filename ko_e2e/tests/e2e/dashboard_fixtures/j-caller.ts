@@ -19,8 +19,8 @@ async function exercise(self: RunningService, signal: AbortSignal) {
     strictEqual(found.join(','), 'provider.bad,provider.hold,provider.route');
     const contract = await self.describe('provider.route');
     strictEqual(contract.name, 'provider.route');
-    strictEqual(contract.input.properties?.caller?.type, 'string');
-    strictEqual(contract.output.properties?.rows?.type, 'integer');
+    strictEqual((contract.input as { properties?: { caller?: { type?: string } } }).properties?.caller?.type, 'string');
+    strictEqual((contract.output as { properties?: { rows?: { type?: string } } }).properties?.rows?.type, 'integer');
     await rejects(self.call('provider.route', { caller }), { kind: 'unavailable' });
   };
   await wait('probe');

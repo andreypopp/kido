@@ -311,7 +311,7 @@ try {
   await page.keyboard.press('Tab');
   await verify(inspector).toBeFocused();
   await page.keyboard.press('End');
-  await verify.poll(() => inspector.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  await verify.poll(() => inspector.evaluate(node => Math.abs(node.scrollHeight - node.scrollTop - node.clientHeight))).toBeLessThanOrEqual(1);
   await shot('services-inspector-keyboard-scroll');
   const inspectorTop = await inspector.evaluate(node => node.scrollTop);
   await update('longerFailures');

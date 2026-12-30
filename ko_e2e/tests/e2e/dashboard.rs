@@ -1449,7 +1449,7 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
           while ((await self.listServices()).filter(row => row.ready).length < 2) await delay(10);
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
           const check = async () => {
-            await assert.rejects(self.execute(`SELECT nope FROM "self.entry"`),
+            await assert.rejects(self.execute(`SELECT nope FROM "ledger.entry"`),
               { kind: "invalid", message: `no such column: nope (line 1, column 8, near "nope")` });
             // A nested tool: the caller gets the kind, not the text of another service's SQL.
             await assert.rejects(self.transact(tx => tx.call("clerk.bad", {})),
@@ -1470,7 +1470,7 @@ fn dashboard_failed_transactions_leave_the_connection_of_the_caller_usable() {
               await assert.rejects(pending, { name: "AbortError" });
             }));
             await self.transact(async tx => { await tx.execute(insert, ["after"]); });
-            return (await self.execute(`SELECT note FROM "self.entry"`)).rows;
+            return (await self.execute(`SELECT note FROM "ledger.entry"`)).rows;
           };
           return check();
         }
@@ -1502,11 +1502,8 @@ fn dashboard_concurrent_requests_wait_in_the_service() {
         services.join("ledger.ts"),
         r#"
         import { writeFileSync } from "node:fs";
-        import { enrollAndConnect, id, obj, str } from "ko:app/tools";
-        export async function main() {
-          const ledger = await enrollAndConnect("ledger");
-          await ledger.define("entry", obj({ id: id("entry"), note: str() }));
-          await ledger.ready();
+        import { id, obj, service, str, type RunningService } from "ko:app/tools";
+        function work(ledger: RunningService) {
           const insert = `INSERT INTO "ledger.entry" (note) VALUES ($1)`;
           const count = `SELECT count(*) AS n FROM "ledger.entry"`;
           const run = async () => {
@@ -1521,6 +1518,7 @@ fn dashboard_concurrent_requests_wait_in_the_service() {
           void run().then(rows => writeFileSync("done", JSON.stringify(rows)),
             error => writeFileSync("done", String(error.stack)));
         }
+        export default service("ledger", { tables: { entry: obj({ id: id("entry"), note: str() }) }, start: work });
     "#,
     )
     .unwrap();
@@ -1880,7 +1878,7 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     let foreign = rpc(13, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"INSERT INTO \"todo.Todo\" (id, title, done, \"createdBy\") VALUES ('event_00000000000000000001', 'a', FALSE, 'b')", "params":[]}}})).1;
     assert_eq!(
         foreign,
-        json!({"error":"conflict","message":"todo.Todo.id: expected an id of \"todo\" (todo_ and 20 characters), got one with the prefix \"event\""})
+        json!({"error":"conflict","message":"todo.todo.id: expected an id of \"todo\" (todo_ and 20 characters), got one with the prefix \"event\""})
     );
     let nested = json!({"lane":"invoke","op":{"type":"call","name":"todo.add","args":"{\"title\":\"Dated row\",\"dueTo\":\"2031-06-07T08:09:10Z\"}"}});
     assert_eq!(rpc(9, &owner, &build, nested).1["type"], "called");

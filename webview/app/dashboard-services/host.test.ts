@@ -465,8 +465,9 @@ test("a slow connection does not hold the scan, shows its step and stops without
   mkdirSync(f.dir);
   const events: string[] = [];
   const began = Promise.withResolvers<void>();
+  const other = Promise.withResolvers<void>();
   let hold = true;
-  const host = f.host(() => ({ record: (event: string) => events.push(event) }), {
+  const host = f.host(() => ({ record: (event: string) => { events.push(event); if (event === "other") other.resolve(); } }), {
     progressMs: 0,
     connect(name, { onDispose }) {
       if (name !== "slow" || !hold) return fakeService();
@@ -479,7 +480,7 @@ test("a slow connection does not hold the scan, shows its step and stops without
   writeFileSync(path, `${record} ${starting("record('slow')", "slow")}`);
   writeFileSync(join(f.dir, "other.ts"), `${record} ${starting("record('other')", "other")}`);
   await host.scan();
-  await began.promise;
+  await Promise.all([began.promise, other.promise]);
   await host.scan();
   assert.deepEqual(f.failures().find(row => row.path === path), { kind: "starting", path, step: "Connect" });
   hold = false;
@@ -555,6 +556,7 @@ test("tables, tools and start() of a definition run in order, and each error nam
     ["d", "tabels: {}"],
     ["e", "start() { return 1; }"],
     ["f", "start: 1"],
+    ["g", "tables: { Todo: { schema: { type: 'object' }, indexs: [] } }"],
   ]) writeFileSync(join(f.dir, `${name}.ts`), `${record} export default service('${name}', { ${body} });`);
   await host.started();
   assert.deepEqual(failed(f.failures()), [
@@ -563,6 +565,7 @@ test("tables, tools and start() of a definition run in order, and each error nam
     'Service "d": Unknown option "tabels".',
     "Expected start() to return a cleanup function or nothing.",
     'Service "f": Expected start to be a function.',
+    'Table "Todo": Unknown option "indexs".',
   ]);
   assert.deepEqual(events, []);
 });
@@ -603,4 +606,180 @@ test("an uncaught error names the service whose work threw it", async t => {
   await host.started();
   assert.deepEqual(await caught.promise, { kind: "failed", path, error: "Uncaught error, all services stopped: boom" });
   assert.equal(host.fatal("outside").path, f.dir);
+});
+
+const gone = (controller: AbortController) => controller.abort(new Error("Service broker disconnected."));
+const lostRow = "Connection lost: Service broker disconnected. The service starts again.";
+
+test("a lost connection cleans up, shows why and starts again after a doubling wait", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  const links: AbortController[] = [];
+  let time = 0;
+  const host = f.host(() => ({ record: (event: string) => events.push(event) }), {
+    now: () => time,
+    progressMs: Infinity,
+    connect() {
+      const link = new AbortController();
+      links.push(link);
+      return fakeService({ signal: link.signal });
+    },
+  });
+  writeFileSync(join(f.dir, "main.ts"), `${record} ${starting("record('start'); return () => record('cleanup');")}`);
+  await host.started();
+  async function lose(wait: number) {
+    const count = links.length;
+    gone(links.at(-1)!);
+    await host.idle();
+    assert.deepEqual(failed(f.failures()), [lostRow]);
+    assert.equal(events.at(-1), "cleanup");
+    time += wait - 1;
+    await host.started();
+    assert.equal(links.length, count);
+    time += 1;
+    await host.started();
+    assert.equal(links.length, count + 1);
+    assert.deepEqual(f.failures(), []);
+  }
+  for (const wait of [1000, 2000, 4000, 8000, 16_000, 30_000, 30_000]) await lose(wait);
+  time += 60_000;
+  await lose(1000);
+});
+
+test("a connection which ends during the start gives its reason and starts again; own errors do not", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  let time = 0;
+  const counts = { define: 0, start: 0, connect: 0, own: 0 };
+  const host = f.host(() => ({ record: () => {} }), {
+    now: () => time,
+    progressMs: Infinity,
+    connect(name) {
+      const link = new AbortController();
+      const count = ++counts[name as keyof typeof counts];
+      if (name === "connect" && count === 1) throw new Error("Service broker disconnected.");
+      return fakeService({
+        signal: link.signal,
+        define: async () => {
+          if (name === "own") throw new Error("bad index");
+          if (name === "define" && count === 1) { gone(link); throw new DOMException("aborted", "AbortError"); }
+        },
+        ready: async () => {
+          if (name === "start" && count === 1) { gone(link); link.signal.throwIfAborted(); }
+        },
+      });
+    },
+  });
+  for (const name of Object.keys(counts)) {
+    writeFileSync(join(f.dir, `${name}.ts`), `${record} export default service('${name}', { tables: { T: { type: 'object' } } });`);
+  }
+  await host.started();
+  assert.deepEqual(failed(f.failures()), [
+    "Service broker disconnected.", lostRow, 'Table "T": bad index', lostRow,
+  ]);
+  time += 1000;
+  await host.started();
+  assert.deepEqual(counts, { define: 2, start: 2, connect: 2, own: 1 });
+  assert.deepEqual(failed(f.failures()), ['Table "T": bad index']);
+});
+
+test("a start() whose connection ends gets the short limit: it starts again, or it is quarantined", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const links = new Map<string, AbortController>();
+  const began = new Map([["ends", Promise.withResolvers<void>()], ["stays", Promise.withResolvers<void>()]]);
+  const starts: string[] = [];
+  let time = 0;
+  // True for the first start of a service.
+  const firstStart = (name: string) => { began.get(name)!.resolve(); return !starts.includes(name) && starts.push(name) > 0; };
+  const host = f.host(() => ({ record: firstStart }), {
+    now: () => time,
+    progressMs: Infinity,
+    timeoutMs: 500,
+    connect(name) {
+      const link = new AbortController();
+      links.set(name, link);
+      return fakeService({ signal: link.signal });
+    },
+  });
+  for (const [name, after] of [["ends", "await new Promise(resolve => signal.addEventListener('abort', resolve));"],
+    ["stays", "await new Promise(() => {});"]]) {
+    writeFileSync(join(f.dir, `${name}.ts`), `${record} export default service('${name}', { async start(self, signal) {
+      if (record('${name}')) ${after} } });`);
+  }
+  await host.scan();
+  await Promise.all([...began.values()].map(gate => gate.promise));
+  for (const link of links.values()) gone(link);
+  await host.idle();
+  assert.deepEqual(failed(f.failures()), [
+    lostRow, "Start the dashboard again. start(): did not end after its connection ended.",
+  ]);
+  const first = links.get("ends");
+  time += 1000;
+  await host.scan();
+  await host.idle();
+  assert.notEqual(links.get("ends"), first);
+  assert.deepEqual(failed(f.failures()), ["Start the dashboard again. start(): did not end after its connection ended."]);
+});
+
+test("a cleanup which throws or rejects has ended: an edit and a restart go on", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const events: string[] = [];
+  let link = new AbortController();
+  let time = 0;
+  const host = f.host(({ onDispose }) => ({
+    record: (event: string) => { events.push(event); onDispose(() => { events.push("disposed"); }); },
+  }), {
+    now: () => time,
+    progressMs: Infinity,
+    connect() {
+      link = new AbortController();
+      return fakeService({ signal: link.signal });
+    },
+  });
+  const path = join(f.dir, "main.ts");
+  writeFileSync(path, `${record} ${starting("record('thrown'); return () => { throw new Error('no'); };")}`);
+  await host.started();
+  replace(path, `${record} ${starting("record('rejected'); return async () => { throw new Error('no'); };")}`);
+  await host.started();
+  assert.deepEqual(failed(f.failures()), []);
+  gone(link);
+  await host.idle();
+  assert.deepEqual(failed(f.failures()), [lostRow]);
+  time += 1000;
+  await host.started();
+  assert.deepEqual(failed(f.failures()), []);
+  // A throwing cleanup at the stop of the host fails the stop, so none is left to run there.
+  rmSync(path);
+  await host.started();
+  assert.deepEqual(events, ["thrown", "disposed", "rejected", "disposed", "rejected", "disposed"]);
+});
+
+test("the step of a row is cleaned like an error", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const began = Promise.withResolvers<void>();
+  const secret = "e".repeat(64);
+  const host = f.host(() => ({}), {
+    progressMs: 0, secrets: [secret],
+    connect: () => fakeService({ define: () => { began.resolve(); return new Promise<void>(() => {}); } }),
+  });
+  writeFileSync(join(f.dir, "main.ts"), `import { service } from 'ko:app/tools';
+    export default service('main', { tables: { 'a\\u0001b\\u200bc${secret}': { type: 'object' } } });`);
+  await host.scan();
+  await began.promise;
+  await host.scan();
+  assert.deepEqual(failed(f.failures()), ['Define table "a b c[redacted]"']);
+});
+
+test("start() which throws a value without text", async t => {
+  const f = await fixture(t);
+  mkdirSync(f.dir);
+  const host = f.host(() => ({}));
+  writeFileSync(join(f.dir, "a.ts"), `import { service } from 'ko:app/tools'; export default service('a', { start() { throw { code: 1 }; } });`);
+  writeFileSync(join(f.dir, "b.ts"), `import { service } from 'ko:app/tools'; export default service('b', { start() { throw ""; } });`);
+  await host.started();
+  assert.deepEqual(failed(f.failures()), ["start(): Unknown error.", "start(): Unknown error."]);
 });

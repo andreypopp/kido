@@ -5,8 +5,8 @@ import type { RunningService, Service } from "./service-types.ts";
 import { isServiceName } from "./wire.ts";
 
 type IndexEntry = readonly string[] | { readonly on: readonly string[]; readonly where: string };
-type Table = Schema<JsonObject>
-  | { readonly schema: Schema<JsonObject>; readonly indexes?: readonly IndexEntry[]; readonly unique?: readonly IndexEntry[] };
+type TableEntry = { readonly schema: Schema<JsonObject>; readonly indexes?: readonly IndexEntry[]; readonly unique?: readonly IndexEntry[] };
+type Table = Schema<JsonObject> | TableEntry;
 export type Cleanup = () => void | Promise<void>;
 type Start = (service: RunningService, signal: AbortSignal) => void | Cleanup | Promise<void | Cleanup>;
 type Definition = {
@@ -26,6 +26,7 @@ export function serviceDefinition(value: unknown): Definition | undefined {
 }
 
 const optionNames = ["title", "description", "tables", "tools", "start"];
+const tableOptions = ["schema", "indexes", "unique"];
 const isRecord = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
 
 export function service<const N extends string, T extends Tools = {}>(name: N, options: {
@@ -66,7 +67,7 @@ function labelled(label: string, error: unknown): Error {
   let stack: unknown;
   try {
     const detail = error && typeof error === "object" ? (error as { message?: unknown }).message : error;
-    message = String(detail);
+    if (typeof detail === "string" && detail) message = detail;
   } catch {}
   try { stack = (error as { stack?: unknown }).stack; } catch {}
   const result = new Error(`${label}: ${message}`, { cause: error });
@@ -83,8 +84,13 @@ export type Steps = {
 export async function runDefinition(definition: Definition, service: Service, signal: AbortSignal, steps: Steps): Promise<void> {
   for (const [name, table] of definition.tables) {
     const label = `Table "${name}"`;
-    const { schema, indexes, unique } = typeof table === "object" && table !== null && Object.hasOwn(table, "schema")
-      ? table as Exclude<Table, Schema<JsonObject>> : { schema: table as Schema<JsonObject>, indexes: undefined, unique: undefined };
+    let entry: TableEntry = { schema: table as Schema<JsonObject> };
+    if (typeof table === "object" && table !== null && Object.hasOwn(table, "schema")) {
+      entry = table as TableEntry;
+      const unknown = Object.keys(entry).find(key => !tableOptions.includes(key));
+      if (unknown !== undefined) throw labelled(label, new Error(`Unknown option "${unknown}".`));
+    }
+    const { schema, indexes, unique } = entry;
     const options = { ...(indexes !== undefined && { indexes }), ...(unique !== undefined && { unique }) };
     const step = `Define table "${name}"${indexes !== undefined || unique !== undefined ? " and its indexes" : ""}`;
     await steps.step(step, () => service.define(name, schema, options as { signal?: AbortSignal })

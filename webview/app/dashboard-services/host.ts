@@ -24,6 +24,8 @@ type Edge = {
   timeoutMs?: number;
   startMs?: number;
   progressMs?: number;
+  /** Milliseconds on a clock which only goes forward. */
+  now?(): number;
 };
 type Entry = {
   path: string;
@@ -44,7 +46,12 @@ type Generation = {
   close?: Cleanup;
   closing?: Promise<void>;
   cleaned?: true;
+  cleanupError?: unknown;
   failure?: Failure;
+  /** It ended for a cause outside the service, so it starts again. */
+  retry?: true;
+  /** When it starts again. Set after its cleanup. */
+  due?: number;
 };
 
 async function bounded<T>(run: () => T, ms: number, phase: string, signal?: AbortSignal): Promise<Awaited<T>> {
@@ -62,12 +69,19 @@ async function bounded<T>(run: () => T, ms: number, phase: string, signal?: Abor
 
 // A stop of the host must end before the process stops by itself (closeMs in process.ts).
 const hostStopMs = 3000;
+const firstWaitMs = 1000;
+const longestWaitMs = 30_000;
+// A service which was ready this long waits the shortest time again.
+const stableMs = 60_000;
 
 export function serviceHost(project: Approved, edge: Edge) {
   const directory = join(project.root, ".koapp", "services");
   const deadline = edge.timeoutMs ?? 4000;
   const startMs = edge.startMs ?? 60_000;
   const progressMs = edge.progressMs ?? 1000;
+  const now = edge.now ?? (() => performance.now());
+  /** By target: the next wait. It outlives the generations of one file. */
+  const waits = new Map<string, number>();
   const secrets = new Set(edge.secrets);
   const entries = new Map<string, Generation>();
   const retiring = new Set<Generation>();
@@ -129,7 +143,9 @@ export function serviceHost(project: Approved, edge: Edge) {
       await gen.run;
       try {
         const { close } = gen;
-        if (close) await current.run(gen, () => bounded(close, deadline, "close"));
+        // A cleanup which throws has ended, so it stops nothing. Its error is known here.
+        if (close) await current.run(gen, () => bounded(() => Promise.resolve().then(close)
+          .catch(error => { gen.cleanupError = error ?? true; }), deadline, "close"));
       } finally {
         await bounded(async () => {
           const results = await Promise.allSettled(gen.disposers.splice(0).map(fn => Promise.resolve().then(fn)));
@@ -162,11 +178,33 @@ export function serviceHost(project: Approved, edge: Edge) {
     finally { retiring.delete(gen); }
   }
 
+  function lost(gen: Generation, signal: AbortSignal): Failure {
+    gen.retry = true;
+    const reason = String((signal.reason as { message?: unknown } | undefined)?.message ?? signal.reason);
+    const error = new Error(`Connection lost: ${reason.replace(/\.$/, "")}. The service starts again.`);
+    error.stack = "";
+    return failure(gen.entry.path, error);
+  }
+
+  function schedule(gen: Generation) {
+    if (!gen.retry) return;
+    const { target } = gen.entry;
+    const wait = waits.get(target) ?? firstWaitMs;
+    waits.set(target, Math.min(wait * 2, longestWaitMs));
+    gen.due = now() + wait;
+  }
+
+  function track(work: Promise<void>) {
+    const job = work.then(publish).finally(() => { jobs.delete(job); });
+    jobs.add(job);
+  }
+
   async function execute(gen: Generation): Promise<boolean> {
     const { entry, inputs } = gen;
     const signal = AbortSignal.any([stop.signal, gen.scope.signal]);
     /** A start() which did not end in time. */
     let late: Promise<Cleanup | undefined> | undefined;
+    let connection: AbortSignal | undefined;
 
     async function start(work: () => Promise<Cleanup | undefined>) {
       signal.throwIfAborted();
@@ -179,15 +217,20 @@ export function serviceHost(project: Approved, edge: Edge) {
         expired.reject(new Error(text));
       }, ms);
       let timer = expire(startMs, `start(): did not end in ${startMs / 1000} seconds.`);
-      const stopped = () => {
+      const shorten = () => {
         clearTimeout(timer);
-        timer = expire(stopping ? Math.min(deadline, hostStopMs) : deadline, "start(): did not end after the service stopped.");
+        timer = signal.aborted
+          ? expire(stopping ? Math.min(deadline, hostStopMs) : deadline, "start(): did not end after the service stopped.")
+          : expire(deadline, "start(): did not end after its connection ended.");
       };
-      signal.addEventListener("abort", stopped, { once: true });
+      signal.addEventListener("abort", shorten, { once: true });
+      connection?.addEventListener("abort", shorten, { once: true });
+      if (connection?.aborted) shorten();
       try { gen.close = await Promise.race([expired.promise, run]); }
       finally {
         clearTimeout(timer);
-        signal.removeEventListener("abort", stopped);
+        signal.removeEventListener("abort", shorten);
+        connection?.removeEventListener("abort", shorten);
       }
     }
 
@@ -215,10 +258,16 @@ export function serviceHost(project: Approved, edge: Edge) {
       const service = await step("Connect", () => connect(name, {
         title, description, signal, onSecret: secret => { secrets.add(secret); },
       }));
+      connection = service.signal;
       await runDefinition(definition, service, signal, { step, start });
       signal.throwIfAborted();
+      const ready = now();
       addAbortListener(service.signal, () => {
-        if (!gen.scope.signal.aborted) void clean(gen).catch(error => quarantine(gen, error));
+        if (gen.scope.signal.aborted || stop.signal.aborted) return;
+        if (now() - ready >= stableMs) waits.delete(entry.target);
+        gen.failure = lost(gen, service.signal);
+        track(clean(gen).then(() => schedule(gen), error => quarantine(gen, error)));
+        publish();
       });
       return true;
     } catch (error) {
@@ -226,7 +275,13 @@ export function serviceHost(project: Approved, edge: Edge) {
       if (late) {
         quarantine(gen, error);
         void late.then(cleanup => cleanup?.()).catch(() => {});
-      } else if (!signal.aborted) gen.failure = failure(entry.path, error, gen);
+      } else if (!signal.aborted) {
+        if (connection?.aborted) gen.failure = lost(gen, connection);
+        else {
+          gen.failure = failure(entry.path, error, gen);
+          if (gen.step === "Connect") gen.retry = true;
+        }
+      }
       return false;
     } finally {
       gen.step = undefined;
@@ -235,14 +290,12 @@ export function serviceHost(project: Approved, edge: Edge) {
 
   function launch(entry: Entry, previous?: ServiceInputs) {
     const inputs = new ServiceInputs(project, entry, previous);
-    const gen: Generation = { entry, inputs, scope: new AbortController(), disposers: [], since: performance.now() };
+    const gen: Generation = { entry, inputs, scope: new AbortController(), disposers: [], since: now() };
     entries.set(entry.target, gen);
     gen.run = current.run(gen, () => execute(gen));
-    const job = gen.run.then(async started => {
-      if (!started) await clean(gen).catch(error => quarantine(gen, error));
-      publish();
-    }).finally(() => { jobs.delete(job); });
-    jobs.add(job);
+    track(gen.run.then(async started => {
+      if (!started) await clean(gen).then(() => schedule(gen), error => quarantine(gen, error));
+    }));
   }
 
   function publish() {
@@ -251,8 +304,9 @@ export function serviceHost(project: Approved, edge: Edge) {
     for (const gen of entries.values()) {
       const { path } = gen.entry;
       if (gen.failure) rows.set(path, gen.failure);
-      else if (gen.step !== undefined && performance.now() - gen.since >= progressMs) {
-        rows.set(path, { kind: "starting", path, step: gen.step });
+      else if (gen.step !== undefined && now() - gen.since >= progressMs) {
+        // The step names a table, so it can hold any text.
+        rows.set(path, { kind: "starting", path, step: errorText(gen.step, { root: project.root, secrets }).error });
       }
     }
     for (const item of quarantined.values()) rows.set(item.failure.path, item.failure);
@@ -283,6 +337,9 @@ export function serviceHost(project: Approved, edge: Edge) {
         catch { changed = !stop.signal.aborted; }
       }
       if (changed && !stop.signal.aborted) {
+        waits.delete(path);
+      }
+      if ((changed || gen.due !== undefined && now() >= gen.due) && !stop.signal.aborted) {
         previous.set(path, gen.inputs);
         await retire(gen);
       }
@@ -321,7 +378,9 @@ export function serviceHost(project: Approved, edge: Edge) {
       stopping = true;
       closing = Promise.resolve().then(async () => {
         const results = await Promise.allSettled([...active.map(clean), scanning]);
-        if (results.some(result => result.status === "rejected")) throw new Error("Service host cleanup failed.");
+        if (results.some(result => result.status === "rejected") || active.some(gen => gen.cleanupError !== undefined)) {
+          throw new Error("Service host cleanup failed.");
+        }
       });
       for (const gen of active) abort(gen);
       stop.abort();

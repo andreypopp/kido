@@ -38,7 +38,7 @@ function run(planner: RunningService, lifetime: AbortSignal) {
       const dated = { title: "Dated todo", dueTo };
       const caller = [planner.identity.id];
       const todos = planner.client<typeof todo>("todo");
-      const calendar = planner.client<typeof calendar>("calendar");
+      const calendarClient = planner.client<typeof calendar>("calendar");
 
       stage = "initial";
       expectEqual(await todos.list(), []);
@@ -95,7 +95,7 @@ function run(planner: RunningService, lifetime: AbortSignal) {
       assert.equal(event.id, added.eventId);
       assert.equal(event.title, dated.title);
       assert.equal(event.createdBy, todoService.id);
-      const listed = await calendar.list();
+      const listed = await calendarClient.list();
       assert.equal(listed.length, 1);
       const [listedEvent] = listed;
       assert.ok(listedEvent);
@@ -143,7 +143,7 @@ function run(planner: RunningService, lifetime: AbortSignal) {
       const finalEvents = (await planner.execute(eventQuery, [], options)).rows;
       const finalTodos = await todos.list();
       expectEqual(finalEvents, events);
-      expectEqual(await calendar.list(), listed);
+      expectEqual(await calendarClient.list(), listed);
       expectEqual(finalTodos, before);
       return {
         ok: true,

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyWatch, DataWatchError } from "./data-watch.ts";
+import type { DataPort } from "./data-access.ts";
+import { applyWatch, DataWatchError, dataWatch } from "./data-watch.ts";
 import type { Cell, DataResult } from "./data-wire.ts";
 
 const item = (key: string, value = key) => ({ key, row: [{ type: "text", value } satisfies Cell] });
@@ -40,4 +41,30 @@ test("checks the aggregate budget after inserting rows", () => {
   const previous = applyWatch({ ...reset, items: [item("1", text)] });
   assert.throws(() => applyWatch({ ...patch, remove: [], put: [item("4", text)] }, previous), DataWatchError);
   assert.equal(previous.rows.length, 1);
+});
+
+test("close() of a watch resolves if its connection ended, and rejects if a live one refuses", async () => {
+  for (const ends of ["before the unwatch", "during the unwatch", "never"]) {
+    const connection = new AbortController();
+    const sent = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<never>();
+    let releases = 0;
+    const port: DataPort = { signal: connection.signal, async request(op) {
+      if (op.type === "watch") return reset;
+      sent.resolve();
+      return answer.promise;
+    } };
+    const watch = dataWatch(port, { type: "watch", statement: { sql: "SELECT 1", params: [] } }, () => () => { releases++; },
+      new AbortController().signal);
+    await watch[Symbol.asyncIterator]().next();
+    if (ends === "before the unwatch") connection.abort();
+    const closed = watch.close();
+    await sent.promise;
+    if (ends === "during the unwatch") connection.abort();
+    answer.reject(new Error("The unwatch failed."));
+    if (ends === "never") await assert.rejects(closed, /^Error: Data watch cleanup failed\.$/);
+    else await closed;
+    await watch.close().catch(() => undefined);
+    assert.equal(releases, ends === "never" ? 0 : 1, ends);
+  }
 });
