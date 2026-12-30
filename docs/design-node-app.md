@@ -1800,6 +1800,18 @@ shutdown it removes only the socket that it bound. The supervisor must
 call `Tools::stop` with the same grant on every exit path, before it
 releases the lock.
 
+The broker cannot always reach that step. When a pane is deleted,
+`ko-pane` sends `SIGKILL` to the process group as soon as its leader has
+exited after the `SIGHUP`. If the leader is a shell script that started
+the dashboard, the broker gets only a few milliseconds. The storage child
+has its own group and holds the session lock, so it survives and removes
+the socket when its run ends (`remove_abandoned` in
+`ko_app_broker/src/tools/socket.rs`). The end of its link does not prove
+that the broker is dead. Thus it removes the socket only after a
+connection is refused, and waits at most one second for that. If the
+storage child is killed too, the socket stays until the next dashboard
+of that session.
+
 The supervisor uses one poll for the observer, the dashboard host,
 the listener and its peers, the proof commands and the storage child.
 It services them even while it waits for an app launch. It must drain
