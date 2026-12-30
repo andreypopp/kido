@@ -28,6 +28,11 @@ pub(super) enum Kind {
     /// A read that runs on the storage lane. It waits for earlier writes of its peer, and no job
     /// waits for it or for the write lock.
     Local,
+    /// A run of a watch. It has a peer of its own, waits for no job, and no job waits for it.
+    /// With scans it is long.
+    Run {
+        long: bool,
+    },
     Begin {
         key: NonZeroU64,
     },
@@ -52,9 +57,11 @@ pub(super) enum Lane {
 impl Kind {
     fn lane(self) -> Lane {
         match self {
-            Self::Execute | Self::Read | Self::ReadBegin { .. } | Self::ReadTransaction { .. } => {
-                Lane::Read
-            }
+            Self::Execute
+            | Self::Read
+            | Self::Run { .. }
+            | Self::ReadBegin { .. }
+            | Self::ReadTransaction { .. } => Lane::Read,
             Self::Write | Self::Local | Self::Begin { .. } | Self::Transaction { .. } => {
                 Lane::Storage
             }
@@ -71,7 +78,7 @@ impl Kind {
             | Self::Transaction { key }
             | Self::ReadBegin { key }
             | Self::ReadTransaction { key } => Some(key),
-            Self::Execute | Self::Read | Self::Write | Self::Local => None,
+            Self::Execute | Self::Read | Self::Write | Self::Local | Self::Run { .. } => None,
         }
     }
 }
@@ -162,6 +169,12 @@ pub(super) struct Schedule<S, T> {
     local: BTreeSet<Sequence>,
     /// The next read of each peer that waits for nothing but a reader.
     reads: BTreeSet<(S, Sequence)>,
+    /// The queued `Run` jobs.
+    runs: BTreeSet<(S, Sequence)>,
+    /// The queued `Run` jobs with scans.
+    long_runs: BTreeSet<(S, Sequence)>,
+    running_runs: usize,
+    running_long_runs: usize,
     /// The next `ReadBegin` of each peer that waits for nothing but a reader and a snapshot.
     begins: BTreeSet<Sequence>,
     /// The open read transactions.
@@ -192,6 +205,10 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             storage: BTreeSet::new(),
             local: BTreeSet::new(),
             reads: BTreeSet::new(),
+            runs: BTreeSet::new(),
+            long_runs: BTreeSet::new(),
+            running_runs: 0,
+            running_long_runs: 0,
             begins: BTreeSet::new(),
             snapshots: 0,
             limit: SNAPSHOTS,
@@ -355,6 +372,12 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
                 *count = count.saturating_add(1);
                 self.served = Some(service);
                 match kind {
+                    Kind::Run { long } => {
+                        self.running_runs = self.running_runs.saturating_add(1);
+                        if long {
+                            self.running_long_runs = self.running_long_runs.saturating_add(1);
+                        }
+                    }
                     Kind::ReadTransaction { key } => {
                         self.change_key(key, id, |key| key.reading = true);
                     }
@@ -429,6 +452,12 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             Lane::Storage => self.storage_running = false,
             Lane::Read => {
                 self.end_read(sequence, &job.owner.service);
+                if let Kind::Run { long } = job.kind {
+                    self.running_runs = self.running_runs.saturating_sub(1);
+                    if long {
+                        self.running_long_runs = self.running_long_runs.saturating_sub(1);
+                    }
+                }
                 if let Kind::ReadTransaction { key } | Kind::ReadBegin { key } = job.kind {
                     self.change_key(key, id, |key| key.reading = false);
                 }
@@ -536,25 +565,38 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
     }
 
     fn next_turn(&self) -> Option<Sequence> {
+        // At most half of the readers run a watch, and at most a quarter one with scans.
+        let free = self.running_runs < (self.readers / 2).max(1);
+        let runs = free.then_some(&self.runs);
+        let long =
+            (free && self.running_long_runs < (self.readers / 4).max(1)).then_some(&self.long_runs);
         let mut after = self.served.clone();
         let mut wrapped = after.is_none();
         loop {
-            let found = match &after {
-                Some(service) => self
-                    .reads
+            let first = |queue: &'_ BTreeSet<(S, Sequence)>| match &after {
+                Some(service) => queue
                     .range((Excluded((service.clone(), Sequence::MAX)), Unbounded))
-                    .next(),
-                None => self.reads.first(),
+                    .next()
+                    .cloned(),
+                None => queue.first().cloned(),
             };
+            let found = [
+                first(&self.reads),
+                runs.and_then(first),
+                long.and_then(first),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             match found {
                 Some((service, sequence)) => {
-                    if wrapped && self.served.as_ref().is_some_and(|last| service > last) {
+                    if wrapped && self.served.as_ref().is_some_and(|last| service > *last) {
                         return None;
                     }
-                    if self.usable(service) {
-                        return Some(*sequence);
+                    if self.usable(&service) {
+                        return Some(sequence);
                     }
-                    after = Some(service.clone());
+                    after = Some(service);
                 }
                 None if wrapped => return None,
                 None => {
@@ -611,6 +653,14 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
                 Kind::ReadBegin { .. } => {
                     peer.begins.insert(sequence);
                 }
+                Kind::Run { long } => {
+                    let runs = if long {
+                        &mut self.long_runs
+                    } else {
+                        &mut self.runs
+                    };
+                    runs.insert((peer.service.clone(), sequence));
+                }
                 Kind::Transaction { .. } | Kind::ReadTransaction { .. } => (),
             }
         }
@@ -638,6 +688,14 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
                 }
                 Kind::ReadBegin { .. } => {
                     peer.begins.remove(&sequence);
+                }
+                Kind::Run { long } => {
+                    let runs = if long {
+                        &mut self.long_runs
+                    } else {
+                        &mut self.runs
+                    };
+                    runs.remove(&(peer.service.clone(), sequence));
                 }
                 Kind::Transaction { .. } | Kind::ReadTransaction { .. } => (),
             }
@@ -763,6 +821,30 @@ mod tests {
 
     fn next(table: &mut Table, lane: Lane) -> Option<u64> {
         table.next(lane).map(|start| start.payload)
+    }
+
+    #[test]
+    fn runs_of_watches_take_at_most_half_of_the_readers() {
+        let mut table = Table::new(4);
+        for n in 1..=4 {
+            submit(&mut table, n, n, 0, Kind::Run { long: false });
+        }
+        submit(&mut table, 5, 5, 0, Kind::Read);
+        let started: Vec<_> = std::iter::from_fn(|| next(&mut table, Lane::Read)).collect();
+        assert_eq!(started, [1, 2, 5]);
+        table.finish(id(1));
+        assert_eq!(next(&mut table, Lane::Read), Some(3));
+    }
+
+    #[test]
+    fn runs_with_scans_take_at_most_a_quarter_of_the_readers() {
+        let mut table = Table::new(8);
+        for n in 1..=3 {
+            submit(&mut table, n, n, 0, Kind::Run { long: true });
+        }
+        submit(&mut table, 4, 4, 0, Kind::Run { long: false });
+        let started: Vec<_> = std::iter::from_fn(|| next(&mut table, Lane::Read)).collect();
+        assert_eq!(started, [1, 2, 4]);
     }
 
     fn end_ids(table: &mut Table, key: u64) -> Vec<u64> {

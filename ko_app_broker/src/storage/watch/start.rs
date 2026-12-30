@@ -124,6 +124,7 @@ impl Portion {
         self.list.rows.len()
     }
 
+    #[cfg(test)]
     pub(in crate::storage) fn bytes(&self) -> usize {
         self.list.bytes
     }
@@ -154,6 +155,7 @@ impl CheckRows {
         self.0.rows.len()
     }
 
+    #[cfg(test)]
     pub(in crate::storage) fn bytes(&self) -> usize {
         self.0.bytes
     }

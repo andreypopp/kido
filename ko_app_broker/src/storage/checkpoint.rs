@@ -48,6 +48,8 @@ pub(super) struct Limits {
     pub(super) force: u32,
     /// Above this number of pages an idle read transaction ends.
     pub(super) expire: u32,
+    /// Above this number of pages the reads that seed plans stop.
+    pub(super) stop: u32,
     /// The silence after which a transaction can end: the holder of the write lock while
     /// another job waits for it, or a read transaction while the WAL is large.
     pub(super) silence: Duration,
@@ -62,6 +64,8 @@ impl Default for Limits {
             // 256 MiB in pages of 4 KiB.
             force: 64 * 1024,
             expire: 64 * 1024,
+            // 4 GiB.
+            stop: 1024 * 1024,
             silence: Duration::from_secs(10),
         }
     }
@@ -93,6 +97,11 @@ impl Checkpoint {
     /// Whether an attempt did not restart, so the end of a read can matter.
     pub(super) fn waits(&self) -> bool {
         self.kept.is_some()
+    }
+
+    /// Whether the WAL is so large that the reads that seed plans stop.
+    pub(super) fn past_stop(&self) -> bool {
+        WAL.get().0 > self.limits.stop
     }
 
     /// The next `run` tries again, also without a commit.
@@ -272,6 +281,7 @@ mod tests {
         force: 64,
         expire: 64,
         silence: Duration::from_secs(10),
+        stop: u32::MAX,
     };
 
     fn open(path: &Path) -> Connection {

@@ -6,6 +6,8 @@ use ko_wire::protocol::tools::Message;
 use std::fs::File;
 use std::io;
 use std::num::NonZeroU64;
+use std::ops::ControlFlow;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -20,10 +22,12 @@ use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, DropBehavior, ErrorCode, Transaction, TransactionBehavior};
 use uuid::Uuid;
 
-use super::child::Work;
+use super::child::{ToStorage, Work};
 use super::frame::Output;
 use super::job::{self, Rejection};
+use super::watches::Report;
 use super::{Failure, Reply, TxOp, TxResult, invalid};
+use crate::storage::watch;
 use crate::storage::worker::threads::{Outcome, Threads};
 use crate::storage::{Files, cancel, cancel::Cancel, read_id, sql, sql_error};
 
@@ -31,6 +35,8 @@ use crate::storage::{Files, cancel, cancel::Cancel, read_id, sql, sql_error};
 const IDLE: Duration = Duration::from_secs(60);
 /// Kibibytes.
 const PAGE_CACHE: i64 = -16 * 1024;
+/// How often a reader that waits for the storage thread looks at its cancel flag.
+const CANCEL_TICK: Duration = Duration::from_millis(20);
 
 #[derive(Debug)]
 pub(in crate::storage::worker) enum Read {
@@ -46,6 +52,10 @@ pub(in crate::storage::worker) enum Read {
     /// the job waits for a reader.
     Classified(Work),
     Fatal(io::Error),
+    /// The run of a watch is over. Its result went to the storage thread.
+    RunEnded,
+    /// The reader did not take the snapshot in time: the run starts again.
+    Again(Work),
 }
 
 type Opener = Box<dyn Fn() -> io::Result<Connection> + Send + Sync + 'static>;
@@ -95,6 +105,7 @@ impl Readers {
         schema: sql::SchemaStore,
         database: Uuid,
         wake: Arc<Wake>,
+        storage: Sender<ToStorage>,
     ) -> Self {
         let maximum = thread::available_parallelism().map_or(4, |count| count.get().max(4));
         #[cfg(test)]
@@ -120,7 +131,11 @@ impl Readers {
             }
         };
         let run = move |db: &mut Connection, cancel: &Cancel, only_reads: &dyn Fn(), work| {
-            run(db, cancel, (&files, &schema, database), only_reads, work)
+            let database = (&*files, &schema, database);
+            match work {
+                Work::Run { actor, read } => watch_run(db, cancel, database, &storage, actor, read),
+                work => run(db, cancel, database, only_reads, work),
+            }
         };
         Self {
             schema: verdicts,
@@ -495,6 +510,204 @@ fn on_reader<T>(
     outcome
 }
 
+/// The run of a watch: it takes its snapshot while the storage thread runs no job, then runs
+/// the query of the watch in it.
+fn watch_run(
+    db: &mut Connection,
+    cancel: &Cancel,
+    (files, schema, database): (&Files, &sql::SchemaStore, Uuid),
+    storage: &Sender<ToStorage>,
+    actor: Service,
+    read: watch::Read,
+) -> Read {
+    let run = read.run;
+    let report = |report| {
+        // A storage thread that ended has no watch.
+        let _ = storage.send(ToStorage::Report(run, report));
+        Read::RunEnded
+    };
+    let fatal = |error| report(Report::Fatal(error));
+    if let Err(error) = files.verify() {
+        return fatal(error);
+    }
+    // Each start has channels of its own: nothing of an older one reaches the registry.
+    let (go, started) = mpsc::sync_channel(1);
+    let (acknowledge, acknowledged) = mpsc::sync_channel(0);
+    let (credit, credits) = mpsc::channel();
+    let snapshot = ToStorage::Snapshot {
+        run,
+        go,
+        acknowledged,
+        credit,
+    };
+    #[cfg(test)]
+    hook::run(&read.statement.sql, hook::Phase::Go);
+    if cancel.is_cancelled() || storage.send(snapshot).is_err() {
+        return Read::RunEnded;
+    }
+    #[cfg(test)]
+    super::probe::started(&format!("snapshot {}", read.statement.sql));
+    let again = |read| {
+        Read::Again(Work::Run {
+            actor: actor.clone(),
+            read,
+        })
+    };
+    loop {
+        match started.recv_timeout(CANCEL_TICK) {
+            Ok(()) => break,
+            Err(_) if cancel.is_cancelled() => return Read::RunEnded,
+            Err(RecvTimeoutError::Timeout) => (),
+            Err(RecvTimeoutError::Disconnected) => return again(read),
+        }
+    }
+    let schema = schema.transaction();
+    let outcome = (|| {
+        let tx = db.transaction().map_err(job::storage)?;
+        // The first read starts the snapshot.
+        tx.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(job::storage)?;
+        #[cfg(test)]
+        hook::run(&read.statement.sql, hook::Phase::Acknowledge);
+        if acknowledge.send(()).is_err() {
+            return Ok(None);
+        }
+        let mut portions = Portions {
+            storage,
+            run,
+            credits,
+            free: PORTIONS,
+            cancel,
+            #[cfg(test)]
+            sql: &read.statement.sql,
+        };
+        cancel::run(&tx, cancel, || {
+            let compiled = job::verify(&tx, &schema, database, Some(&actor))?;
+            #[cfg(test)]
+            super::probe::started(&read.statement.sql);
+            let context = sql::QueryContext::reading(&tx, &compiled)
+                .map_err(|error| job::query_error(sql::QueryError::Storage(error)))?;
+            let answer = context.watch(&read.statement).map_err(job::query_error)?;
+            files.verify().map_err(Rejection::Fatal)?;
+            #[cfg(test)]
+            hook::run(&read.statement.sql, hook::Phase::Answer);
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            let _ = storage.send(ToStorage::Report(run, Report::Answered(answer)));
+            if read.scans.is_empty() {
+                return Ok(());
+            }
+            scan(&context, &read, &mut portions)?;
+            files.verify().map_err(Rejection::Fatal)
+        })
+        .map_err(job::storage)?
+        .map(Some)
+    })();
+    match outcome {
+        _ if cancel.interrupted() && !matches!(outcome, Err(Rejection::Fatal(_))) => Read::RunEnded,
+        Ok(None) => again(read),
+        Ok(Some(())) => Read::RunEnded,
+        Err(Rejection::Job(kind)) => report(Report::Failed(kind, None)),
+        Err(Rejection::Statement(kind, text)) => report(Report::Failed(kind, Some(text))),
+        Err(Rejection::Fatal(error)) => fatal(error),
+    }
+}
+
+/// The portions of one run which can wait for the storage thread.
+const PORTIONS: u8 = 2;
+/// The rows of the check statement in one portion end at the first of these two bounds.
+const CHECK_ROWS: usize = 4_096;
+const CHECK_BYTES: usize = 256 * 1024;
+
+struct Portions<'a> {
+    storage: &'a Sender<ToStorage>,
+    run: watch::Run,
+    credits: mpsc::Receiver<()>,
+    free: u8,
+    cancel: &'a Cancel,
+    #[cfg(test)]
+    sql: &'a str,
+}
+
+impl Portions<'_> {
+    /// Waits for a credit. `Break`: the storage thread dropped the run, or it is cancelled.
+    fn send(&mut self, report: Report) -> ControlFlow<()> {
+        #[cfg(test)]
+        if self.free == 0 {
+            super::probe::started(&format!("credit {}", self.sql));
+        }
+        while self.free == 0 {
+            match self.credits.recv_timeout(CANCEL_TICK) {
+                Ok(()) => self.free = 1,
+                Err(RecvTimeoutError::Timeout) if !self.cancel.is_cancelled() => (),
+                Err(_) => return ControlFlow::Break(()),
+            }
+        }
+        self.free = self.free.saturating_sub(1);
+        match self.storage.send(ToStorage::Report(self.run, report)) {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(_) => ControlFlow::Break(()),
+        }
+    }
+}
+
+/// Sends the rows of each scan, then those of the check, from the snapshot of the answer.
+fn scan(
+    context: &sql::QueryContext<'_, '_>,
+    read: &watch::Read,
+    portions: &mut Portions<'_>,
+) -> Result<(), Rejection> {
+    for scan in &read.scans {
+        let flow = scan.read(context, |portion| portions.send(Report::Rows(portion)));
+        match flow {
+            Ok(ControlFlow::Continue(())) => (),
+            Ok(ControlFlow::Break(())) => return Ok(()),
+            Err(watch::ScanError::Value) => {
+                let _ = portions.send(Report::Value);
+                return Ok(());
+            }
+            Err(watch::ScanError::Storage(error)) => {
+                return Err(job::query_error(sql::QueryError::Storage(error)));
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    let mut bytes = 0_usize;
+    let mut stopped = false;
+    context
+        .watch_rows(&read.check, &mut |row| {
+            bytes = row.iter().fold(bytes, |bytes, value| {
+                bytes.saturating_add(64).saturating_add(match value {
+                    sql::Scalar::Text(text) => text.len(),
+                    _ => 0,
+                })
+            });
+            rows.push(row.to_vec());
+            if rows.len() < CHECK_ROWS && bytes < CHECK_BYTES {
+                return ControlFlow::Continue(());
+            }
+            bytes = 0;
+            let check = watch::CheckRows::new(std::mem::take(&mut rows));
+            let flow = portions.send(Report::Check(check));
+            stopped = flow.is_break();
+            flow
+        })
+        .map_err(job::query_error)?;
+    if stopped
+        || (!rows.is_empty()
+            && portions
+                .send(Report::Check(watch::CheckRows::new(rows)))
+                .is_break())
+    {
+        return Ok(());
+    }
+    let _ = portions.send(Report::Complete);
+    Ok(())
+}
+
 /// The statements of an `Execute` or a batch, and whether it is a batch.
 fn statements(op: &Operation) -> Result<(Vec<sql::Statement>, bool), Rejection> {
     let (statements, batch) = match op {
@@ -660,5 +873,61 @@ pub(in crate::storage) mod injected {
     #[allow(clippy::unwrap_used)]
     pub(super) fn take_open_error(state: &Path) -> Option<i32> {
         OPEN.lock().unwrap().remove(state)
+    }
+}
+
+/// What a test does at a point of the run of one statement, to hold or to delay it.
+#[cfg(test)]
+pub(in crate::storage) mod hook {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, PoisonError, mpsc};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::storage) enum Phase {
+        Go,
+        Acknowledge,
+        Answer,
+        /// On the storage thread, before a `portion` or `check` call.
+        Portion,
+        /// On the storage thread, before a `finish` call.
+        Finish,
+    }
+
+    type Hook = Box<dyn FnMut(Phase) + Send>;
+
+    static HOOKS: Mutex<BTreeMap<String, Hook>> = Mutex::new(BTreeMap::new());
+
+    pub(in crate::storage) fn set(sql: &str, hook: impl FnMut(Phase) + Send + 'static) {
+        let mut hooks = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+        hooks.insert(sql.to_owned(), Box::new(hook));
+    }
+
+    /// Holds the first run of `sql` which comes to `phase` until the sender says so. The
+    /// receiver hears when it is there.
+    pub(in crate::storage) fn hold(
+        sql: &str,
+        phase: Phase,
+    ) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (there, held) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let mut first = true;
+        set(sql, move |now| {
+            if now == phase && std::mem::take(&mut first) {
+                let _ = there.send(());
+                let _ = released.recv_timeout(crate::ipc::GUARD);
+            }
+        });
+        (held, release)
+    }
+
+    pub(in crate::storage::worker) fn run(sql: &str, phase: Phase) {
+        let mut hooks = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut hook) = hooks.remove(sql) else {
+            return;
+        };
+        drop(hooks);
+        hook(phase);
+        let mut hooks = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+        hooks.entry(sql.to_owned()).or_insert(hook);
     }
 }

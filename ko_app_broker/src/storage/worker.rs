@@ -586,7 +586,7 @@ fn serve(
     let relay = data::Relay::new(
         sockets,
         (record_timeout, limits),
-        to_storage,
+        to_storage.clone(),
         replies,
         (Arc::clone(&wake), Arc::clone(&unsent)),
         stop.clone(),
@@ -596,6 +596,7 @@ fn serve(
                 database.store.schema.clone(),
                 database.id(),
                 Arc::clone(&wake),
+                to_storage,
             ),
             Arc::clone(&gauge),
         ),
@@ -972,14 +973,7 @@ mod tests {
                     statement: text_of(sql),
                 };
                 let watched = said(&mut link, peer, watch);
-                // A watch has no text for a result which only its run refuses.
-                if text.starts_with("the result") || text.starts_with("a column name") {
-                    assert_eq!(watched, (data::Failure::Refused, None), "{sql}");
-                } else if sql == "-- nothing" {
-                    assert_eq!(watched.1.as_deref(), Some("incomplete input"));
-                } else {
-                    assert_eq!(watched, one, "{sql}");
-                }
+                assert_eq!(watched, one, "{sql}");
             }
             assert!(
                 text.len() <= 1024 && !text.chars().any(char::is_control),

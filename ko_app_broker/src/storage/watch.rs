@@ -26,7 +26,6 @@ mod index;
 mod near_tie;
 mod projected;
 mod sqlite;
-#[expect(dead_code, reason = "the read threads do not run watches yet")]
 mod start;
 mod wire;
 
@@ -38,6 +37,7 @@ use fallback::{Fallback, Why};
 use incremental::{Deadline, Incremental};
 use index::Index;
 use sqlite::{same_result, same_values};
+pub(in crate::storage) use start::{CheckRows, Opened, Portion, Progress, Read, Run, ScanError};
 
 /// A guard against a faulty client.
 const MAX_PEER_SUBSCRIPTIONS: usize = 16_384;
@@ -548,6 +548,10 @@ impl Registry {
         self.account();
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only tests use this; the readers run the watches")
+    )]
     pub(in crate::storage) fn watch(
         &mut self,
         tx: &Transaction<'_>,
@@ -625,6 +629,10 @@ impl Registry {
         })
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only tests use this; the readers run the watches")
+    )]
     pub(in crate::storage) fn next(
         &mut self,
         tx: &Transaction<'_>,

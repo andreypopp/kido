@@ -1908,12 +1908,14 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
         let op = json!({"type":"next","watch":watch["watch"],"after":after});
         rpc(id, &owner, &build, json!({"lane":"data","op":op})).1
     };
-    let page_patch = next(8, &watch["version"]);
-    assert_eq!(page_patch["type"], "patch", "{page_patch}");
-    assert_eq!(
-        page_patch["put"][0]["row"][1],
-        json!({"type":"bool","value":true})
-    );
+    // A patch, or the reset of a plan which took over since the first rows.
+    let changed = next(8, &watch["version"]);
+    let (items, version) = match changed["type"].as_str() {
+        Some("patch") => (&changed["put"], &changed["to"]),
+        Some("reset") => (&changed["items"], &changed["version"]),
+        other => panic!("{other:?}: {changed}"),
+    };
+    assert_eq!(items[0]["row"][1], json!({"type":"bool","value":true}));
     let result = rpc(6, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"SELECT done FROM \"todo.Todo\"", "params":[]}}})).1;
     assert_eq!(
         result["result"]["rows"][0][0],
@@ -1931,7 +1933,7 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     );
     let nested = json!({"lane":"invoke","op":{"type":"call","name":"todo.add","args":"{\"title\":\"Dated row\",\"dueTo\":\"2031-06-07T08:09:10Z\"}"}});
     assert_eq!(rpc(9, &owner, &build, nested).1["type"], "called");
-    let nested_patch = next(10, &page_patch["to"]);
+    let nested_patch = next(10, version);
     assert_eq!(nested_patch["type"], "patch", "{nested_patch}");
     assert_eq!(nested_patch["put"].as_array().unwrap().len(), 1);
     assert_eq!(rpc(11, &owner, &build, unwatch).1["type"], "unwatched");

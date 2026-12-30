@@ -19,10 +19,12 @@ use rusqlite::Connection;
 use super::child::{FromStorage, ToStorage, UNSENT, Work, error};
 use super::frame::{Input, Output};
 use super::read::{self, Read, Readers};
+use super::watches::Report;
 use super::{Failure, Reply, Request, ToolOp, TxOp, TxResult, invalid};
 use crate::ipc::record;
 use crate::storage::cancel::Cancel;
 use crate::storage::checkpoint::{Gate, Gauge, Limits};
+use crate::storage::watch::Run;
 use crate::storage::worker::{self, schedule, threads::Outcome};
 use schedule::{Cancelled, Kind, Lane, Owner, Schedule, Start};
 
@@ -31,6 +33,8 @@ const RECORDS: usize = 64;
 /// A data peer counts up from 1, so it never has this bit.
 const KEY_PEER: u64 = 1 << 63;
 const CONTROL_PEER: NonZeroU64 = NonZeroU64::MAX;
+/// With the order of the job, the peer of a run. A data peer and a key peer never have it.
+const RUN_PEER: u64 = 1 << 62;
 /// A connection of a read transaction without use closes after this time.
 const IDLE_CONNECTION: Duration = Duration::from_secs(60);
 
@@ -53,6 +57,8 @@ struct Reading {
     start: Instant,
     sequence: NonZeroU64,
     cancel: Cancel,
+    /// The run of a watch, which has no sequence of the protocol.
+    run: Option<Run>,
 }
 
 /// A read transaction, from its `Begin` to its end.
@@ -110,6 +116,8 @@ pub(in crate::storage::worker) struct Relay<'a> {
     queued: BTreeMap<NonZeroU64, Queued>,
     running: Option<Running>,
     readers: Readers,
+    /// The order of the job of each run which did not end.
+    runs: BTreeMap<Run, NonZeroU64>,
     /// The jobs on read threads, by their order.
     reading: BTreeMap<NonZeroU64, Reading>,
     gauge: Arc<Gauge>,
@@ -167,6 +175,7 @@ impl<'a> Relay<'a> {
             prepared: BTreeMap::new(),
             schedule: Schedule::new(readers.maximum()),
             readers,
+            runs: BTreeMap::new(),
             reading: BTreeMap::new(),
             gauge,
             gate: Gate::default(),
@@ -408,7 +417,7 @@ impl<'a> Relay<'a> {
                 let peer = *peer;
                 self.submit(peer, work)
             }
-            Work::Catalog(_) | Work::Expire { .. } => Err(invalid()),
+            Work::Catalog(_) | Work::Expire { .. } | Work::Run { .. } => Err(invalid()),
         }
     }
 
@@ -469,6 +478,9 @@ impl<'a> Relay<'a> {
                 _ => Kind::Transaction { key: *key },
             },
             Work::Expire { key } => Kind::Transaction { key: *key },
+            Work::Run { read, .. } => Kind::Run {
+                long: !read.scans.is_empty(),
+            },
             Work::Job {
                 op: Operation::Execute { .. } | Operation::ExecuteBatch { .. },
                 ..
@@ -511,7 +523,9 @@ impl<'a> Relay<'a> {
             .ok_or_else(invalid)?;
         self.order = order.get();
         let service = match &work {
-            Work::Job { actor, .. } | Work::Tool { actor, .. } => actor.name.as_ref().to_owned(),
+            Work::Job { actor, .. } | Work::Tool { actor, .. } | Work::Run { actor, .. } => {
+                actor.name.as_ref().to_owned()
+            }
             // The storage thread has no turns, and a read transaction shares one.
             Work::Tx { .. } | Work::Expire { .. } | Work::Catalog(_) => String::new(),
         };
@@ -781,7 +795,14 @@ impl<'a> Relay<'a> {
     }
 
     fn reads(&mut self, start: &Start<Work>) -> io::Result<()> {
-        let sequence = identity(&start.payload).ok_or_else(invalid)?;
+        let run = match &start.payload {
+            Work::Run { read, .. } => Some(read.run),
+            _ => None,
+        };
+        let sequence = match run {
+            Some(_) => NonZeroU64::MIN,
+            None => identity(&start.payload).ok_or_else(invalid)?,
+        };
         let reading = Reading {
             key: match &start.payload {
                 Work::Tx { key, .. } => Some(*key),
@@ -799,6 +820,7 @@ impl<'a> Relay<'a> {
             start: Instant::now(),
             sequence,
             cancel: start.cancel.clone(),
+            run,
         };
         self.reading.insert(start.sequence, reading);
         self.gauge.running.fetch_add(1, Ordering::SeqCst);
@@ -834,6 +856,9 @@ impl<'a> Relay<'a> {
         if let Some(key) = job.key {
             return self.held(order, key, job.sequence, outcome, returned);
         }
+        if let Some(run) = job.run {
+            return self.run_ended(order, run, &job.cancel, outcome);
+        }
         let output = match outcome {
             Outcome::Done(Read::Rows(output)) => output,
             Outcome::Done(Read::Failed(output)) => output,
@@ -853,12 +878,46 @@ impl<'a> Relay<'a> {
             Outcome::Open(error) => return Err(error),
             Outcome::NoThread => read::refused(job.sequence)?,
             Outcome::Panicked => return Err(io::Error::other("a read thread panicked")),
-            Outcome::Done(Read::Ended(_)) | Outcome::Returned(..) => return Err(invalid()),
+            Outcome::Done(Read::Ended(_) | Read::RunEnded | Read::Again(_))
+            | Outcome::Returned(..) => return Err(invalid()),
         };
         self.send(output)?;
         self.schedule.finish(order);
         self.queued.remove(&job.sequence);
         Ok(())
+    }
+
+    fn run_ended(
+        &mut self,
+        order: NonZeroU64,
+        run: Run,
+        cancel: &Cancel,
+        outcome: Outcome<Read>,
+    ) -> io::Result<()> {
+        self.schedule.finish(order);
+        // A stop of this run wins over its new start.
+        let stopped = cancel.is_cancelled() || self.runs.remove(&run).is_none();
+        let busy = || self.tell(ToStorage::Report(run, Report::Failed(Failure::Busy, None)));
+        match outcome {
+            Outcome::Done(Read::RunEnded) => Ok(()),
+            Outcome::Done(Read::Again(_)) if stopped => Ok(()),
+            // Behind the queued jobs, because a late start holds the storage thread.
+            Outcome::Done(Read::Again(work)) => self.submit_run(run, work),
+            Outcome::Open(error) if read::can_retry(&error) => busy(),
+            Outcome::NoThread => busy(),
+            Outcome::Open(error) => Err(error),
+            Outcome::Panicked => Err(io::Error::other("a read thread panicked")),
+            _ => Err(invalid()),
+        }
+    }
+
+    fn submit_run(&mut self, run: Run, work: Work) -> io::Result<()> {
+        // `submit` gives this order to the job.
+        let order = self.order.checked_add(1).ok_or_else(invalid)?;
+        let peer = NonZeroU64::new(order | RUN_PEER).ok_or_else(invalid)?;
+        self.runs
+            .insert(run, NonZeroU64::new(order).ok_or_else(invalid)?);
+        self.submit(peer, work)
     }
 
     /// The end of a job of a read transaction.
@@ -940,6 +999,18 @@ impl<'a> Relay<'a> {
                 }
             }
             FromStorage::Release => self.gate.release(),
+            FromStorage::Run(work) => {
+                let Work::Run { read, .. } = &*work else {
+                    return Err(invalid());
+                };
+                self.submit_run(read.run, *work)?;
+            }
+            FromStorage::StopRun(run) => {
+                // A running job ends on its own, and then it does not start again.
+                if let Some(order) = self.runs.remove(&run) {
+                    self.schedule.cancel(order);
+                }
+            }
             FromStorage::Done { open } => {
                 let job = self.running.take().ok_or_else(invalid)?;
                 self.schedule.finish(job.order);
@@ -1017,7 +1088,7 @@ fn identity(work: &Work) -> Option<NonZeroU64> {
         Work::Job { sequence, .. } | Work::Tool { sequence, .. } | Work::Tx { sequence, .. } => {
             Some(*sequence)
         }
-        Work::Catalog(_) | Work::Expire { .. } => None,
+        Work::Catalog(_) | Work::Expire { .. } | Work::Run { .. } => None,
     }
 }
 
@@ -1038,10 +1109,13 @@ mod tests {
     };
     use serde::{Serialize, de::DeserializeOwned};
 
+    use super::super::read::hook::{self, Phase};
     use super::*;
     use crate::ipc::GUARD;
     use crate::storage::checkpoint;
     use crate::storage::tests::{Project, start_worker};
+    use crate::storage::watch::Opened;
+    use crate::storage::worker::threads;
 
     const ENDLESS: &str =
         "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
@@ -1168,14 +1242,21 @@ mod tests {
                 params: Vec::new(),
             };
             self.run(peer, Operation::Watch { statement: watched });
-            let Reply::Result {
-                outcome: Outcome::Reset { watch, version, .. },
-                ..
-            } = read(&mut self.data)
-            else {
-                panic!("expected a watch")
-            };
-            (watch, version)
+            self.opened()
+        }
+
+        /// The first result of a watch, which follows `parked` if its query has to run.
+        fn opened(&mut self) -> (Watch, Version) {
+            loop {
+                match read(&mut self.data) {
+                    Reply::Parked { .. } => (),
+                    Reply::Result {
+                        outcome: Outcome::Reset { watch, version, .. },
+                        ..
+                    } => break (watch, version),
+                    reply => panic!("expected a watch: {reply:?}"),
+                }
+            }
         }
 
         fn park(&mut self, peer: u64, (watch, version): (Watch, Version)) -> NonZeroU64 {
@@ -1204,10 +1285,11 @@ mod tests {
             self.send(&Request::Ping {
                 sequence: number(500),
             });
-            assert!(matches!(
-                read::<Reply>(&mut self.data),
-                Reply::Pong { sequence } if sequence == number(500)
-            ));
+            let reply = read::<Reply>(&mut self.data);
+            assert!(
+                matches!(reply, Reply::Pong { sequence } if sequence == number(500)),
+                "{reply:?}"
+            );
         }
 
         /// Waits until the storage thread runs `sql`.
@@ -1228,7 +1310,10 @@ mod tests {
         }
 
         fn result(&mut self, sequence: NonZeroU64) -> Result<Outcome, Failure> {
-            self.replies(1).remove(&sequence).unwrap()
+            let mut replies = self.replies(1);
+            replies
+                .remove(&sequence)
+                .unwrap_or_else(|| panic!("{sequence}: {replies:?}"))
         }
 
         /// A read that only a cancel ends, and that runs when this returns.
@@ -1472,6 +1557,46 @@ mod tests {
         };
         assert_eq!(failure, Failure::Expired);
         worker.tx(1, TxOp::Rollback).unwrap();
+        worker.close();
+    }
+
+    #[test]
+    fn a_wal_past_the_stop_limit_ends_the_runs_with_scans() {
+        let project = Project::new();
+        checkpoint::injected::set(
+            project.state().to_path_buf(),
+            checkpoint::Limits {
+                due: 0,
+                stop: 0,
+                silence: Duration::ZERO,
+                ..checkpoint::Limits::default()
+            },
+        );
+        let mut worker = Worker::start(project);
+        let sql = r#"SELECT id FROM "example.item" /* scans a large WAL */"#;
+        let (held, release) = hook::hold(sql, hook::Phase::Answer);
+        worker.run(1, watched(sql));
+        held.recv_timeout(GUARD).unwrap();
+        assert!(matches!(
+            read::<Reply>(&mut worker.data),
+            Reply::Parked { .. }
+        ));
+        // Its write makes the WAL large, so the run with the scan stops.
+        worker.run(2, insert(1));
+        let mut rows = None;
+        let mut written = false;
+        while rows.is_none() || !written {
+            match read::<Reply>(&mut worker.data) {
+                Reply::Result {
+                    outcome: Outcome::Reset { items, .. },
+                    ..
+                } => rows = Some(ids(&items)),
+                Reply::Result { .. } => written = true,
+                Reply::Parked { .. } => (),
+                reply => panic!("unexpected: {reply:?}"),
+            }
+        }
+        release.send(()).unwrap();
         worker.close();
     }
 
@@ -2028,16 +2153,8 @@ mod tests {
         let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         let mut registry = crate::storage::watch::Registry::new(db.id());
         let mut execute = |db: &mut crate::storage::Database, op| {
-            crate::storage::worker::data::job::execute(
-                db,
-                &mut registry,
-                number(1),
-                crate::storage::watch::Peer::new(number(1)),
-                &actor,
-                op,
-                &Cancel::new(),
-            )
-            .unwrap();
+            crate::storage::worker::data::job::execute(db, &mut registry, number(1), &actor, op)
+                .unwrap();
         };
         execute(&mut db, Operation::Define { definition });
         // A read stores the compiled schema, which a write transaction does not.
@@ -2150,6 +2267,771 @@ mod tests {
     }
 
     #[test]
+    fn eof_frees_a_reader_which_waits_for_the_storage_thread() {
+        let project = Project::new();
+        super::super::read::injected::set_maximum(project.state(), 1);
+        let mut worker = Worker::start(project);
+        let busy = worker.endless(1, "the only reader");
+        let sql = r#"SELECT id FROM "example.item" /* waits for go */"#;
+        let watched = Statement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+        };
+        let watch = worker.run(2, Operation::Watch { statement: watched });
+        assert!(matches!(
+            read::<Reply>(&mut worker.data),
+            Reply::Parked { sequence } if sequence == watch
+        ));
+        worker.endless_write(3, "holds the storage thread");
+        worker.send(&Request::Cancel { target: busy });
+        assert_eq!(worker.result(busy), Err(Failure::Cancelled));
+        super::super::probe::wait(&format!("snapshot {sql}"));
+        ends_at_eof(worker, true);
+    }
+
+    const BY_ID: &str = r#"SELECT id, tag FROM "example.reading" ORDER BY id"#;
+
+    /// Reads replies until those of each of `jobs` came, and applies them to `views`.
+    fn settle(
+        worker: &mut Worker,
+        views: &mut Views,
+        pending: &mut BTreeMap<NonZeroU64, u64>,
+        jobs: &[NonZeroU64],
+    ) -> Vec<NonZeroU64> {
+        let mut order = Vec::new();
+        let mut waited: BTreeSet<_> = jobs.iter().copied().collect();
+        while !waited.is_empty() {
+            let reply = worker.unparked();
+            let (Reply::Result { sequence, .. } | Reply::Error { sequence, .. }) = &reply else {
+                panic!("unexpected: {reply:?}")
+            };
+            let sequence = *sequence;
+            assert!(waited.remove(&sequence), "{reply:?}");
+            order.push(sequence);
+            // A cancelled job has nothing to apply.
+            if !matches!(
+                reply,
+                Reply::Error {
+                    kind: Failure::Cancelled,
+                    ..
+                }
+            ) {
+                apply(reply, views, pending);
+            } else {
+                pending.remove(&sequence);
+            }
+        }
+        order
+    }
+
+    #[test]
+    fn a_cancel_unwatch_or_retire_during_a_seed_leaves_the_other_client_its_rows() {
+        use hook::Phase;
+        #[derive(Debug, Clone, Copy)]
+        enum End {
+            Cancel,
+            Unwatch,
+            Retire,
+        }
+        const ROWS: u32 = 9_000;
+        let project = Project::new();
+        super::super::read::injected::set_maximum(project.state(), 1);
+        let mut worker = Worker::start(project);
+        define_readings(&mut worker);
+        worker.done(1, readings(0, ROWS));
+        let mut rows = ROWS;
+        let mut peer = 300;
+        for phase in [Phase::Portion, Phase::Finish] {
+            for end in [End::Cancel, End::Unwatch, End::Retire] {
+                peer += 1;
+                let other = peer + 100;
+                let sql = format!("{BY_ID} /* {phase:?} {end:?} */");
+                let (answering, answer) = hook::hold(&sql, Phase::Answer);
+                let (slicing, slice) = hook::hold(&format!("storage {peer}"), phase);
+                let first = worker.run(peer, watched(&sql));
+                answering.recv_timeout(GUARD).unwrap();
+                let second = worker.run(other, watched(&sql));
+                for _ in 0..2 {
+                    assert!(matches!(
+                        read::<Reply>(&mut worker.data),
+                        Reply::Parked { .. }
+                    ));
+                }
+                answer.send(()).unwrap();
+                let mut kept = None;
+                let mut ended = None;
+                for _ in 0..2 {
+                    let Reply::Result {
+                        sequence,
+                        outcome:
+                            Outcome::Reset {
+                                watch,
+                                version,
+                                items,
+                                ..
+                            },
+                    } = worker.unparked()
+                    else {
+                        panic!("expected a reset");
+                    };
+                    if sequence == second {
+                        kept = Some((watch, version, items, 0));
+                    } else {
+                        assert_eq!(sequence, first);
+                        ended = Some((watch, version));
+                    }
+                }
+                let (watch, version) = ended.unwrap();
+                let mut views = BTreeMap::from([(other, kept.unwrap())]);
+                slicing.recv_timeout(GUARD).unwrap();
+                let mut jobs = Vec::new();
+                match end {
+                    End::Cancel => {
+                        let after = Some(version);
+                        let next = worker.run(peer, Operation::Next { watch, after });
+                        worker.send(&Request::Cancel { target: next });
+                        jobs.push(next);
+                    }
+                    End::Unwatch => jobs.push(worker.run(peer, Operation::Unwatch { watch })),
+                    End::Retire => worker.send(&Request::Retire { peer: number(peer) }),
+                }
+                worker.ping();
+                slice.send(()).unwrap();
+                settle(&mut worker, &mut views, &mut BTreeMap::new(), &jobs);
+                let write = worker.run(2, readings(rows, 1));
+                settle(&mut worker, &mut views, &mut BTreeMap::new(), &[write]);
+                rows += 1;
+                let (watch, version, ..) = views[&other];
+                let after = Some(version);
+                let next = worker.run(other, Operation::Next { watch, after });
+                let mut pending = BTreeMap::from([(next, other)]);
+                settle(&mut worker, &mut views, &mut pending, &[next]);
+                assert_eq!(views[&other].2.len(), rows as usize, "{phase:?} {end:?}");
+                // The one reader is free.
+                worker.done(9, statement("SELECT 1"));
+                worker.done(other, Operation::Unwatch { watch });
+            }
+        }
+        worker.close();
+    }
+
+    #[test]
+    fn eof_frees_a_reader_which_waits_for_a_credit() {
+        let mut worker = Worker::open();
+        define_readings(&mut worker);
+        worker.done(1, readings(0, 10_000));
+        let sql = format!("{BY_ID} /* waits for a credit */");
+        let (answering, answer) = hook::hold(&sql, hook::Phase::Answer);
+        worker.run(1, watched(&sql));
+        answering.recv_timeout(GUARD).unwrap();
+        assert!(matches!(
+            read::<Reply>(&mut worker.data),
+            Reply::Parked { .. }
+        ));
+        worker.endless_write(3, "holds the storage thread from the portions");
+        answer.send(()).unwrap();
+        super::super::probe::wait(&format!("credit {sql}"));
+        ends_at_eof(worker, true);
+    }
+
+    #[test]
+    fn a_large_step_runs_between_other_jobs_and_has_their_commits() {
+        // A step needs more than 4,096 changed keys, at most a third of the source rows.
+        const ROWS: u32 = 16_000;
+        let mut worker = Worker::open();
+        define_readings(&mut worker);
+        worker.done(1, readings(0, ROWS));
+        let sql = format!("{TAGS} /* large step */");
+        worker.run(1, watched(&sql));
+        let mut views = BTreeMap::new();
+        open_view(&mut worker, &mut views);
+        let end = Instant::now() + GUARD;
+        let mut n = ROWS;
+        while !next_beside(&mut worker, &mut views, readings(n, 1)).0 {
+            assert!(Instant::now() < end, "the plan did not become live");
+            n += 1;
+        }
+        n += 1;
+        let second = worker.run(4, watched(&sql));
+        let Reply::Result {
+            sequence,
+            outcome:
+                Outcome::Reset {
+                    watch,
+                    version,
+                    items,
+                    ..
+                },
+        } = worker.unparked()
+        else {
+            panic!("expected a reset");
+        };
+        assert_eq!(sequence, second);
+        views.insert(4, (watch, version, items, 0));
+        let mut pending = BTreeMap::new();
+        // The last `Next` of the first client can have its answer from before the last write.
+        if total(&views[&1].2) != total(&views[&4].2) {
+            let (watch, version, ..) = views[&1];
+            let after = Some(version);
+            let next = worker.run(1, Operation::Next { watch, after });
+            pending.insert(next, 1);
+            settle(&mut worker, &mut views, &mut pending, &[next]);
+        }
+        for peer in [1, 4] {
+            let (watch, version, ..) = views[&peer];
+            let after = Some(version);
+            let next = worker.run(peer, Operation::Next { watch, after });
+            pending.insert(next, peer);
+            assert!(matches!(
+                read::<Reply>(&mut worker.data),
+                Reply::Parked { .. }
+            ));
+        }
+        let nexts: Vec<_> = pending.keys().copied().collect();
+        let (slicing, slice) = hook::hold("storage 1", hook::Phase::Finish);
+        let update = worker.run(2, statement(r#"UPDATE "example.reading" SET tag = 'u' WHERE id < 'reading_00000000000000005000'"#));
+        settle(&mut worker, &mut views, &mut pending, &[update]);
+        slicing.recv_timeout(GUARD).unwrap();
+        let between = worker.run(3, readings(n, 1));
+        worker.ping();
+        slice.send(()).unwrap();
+        let order = settle(
+            &mut worker,
+            &mut views,
+            &mut pending,
+            &[between, nexts[0], nexts[1]],
+        );
+        assert_eq!(order[0], between, "the other job waited for the step");
+        for peer in [1, 4] {
+            let rows = &views[&peer].2;
+            assert_eq!(total(rows), i64::from(n) + 1, "{peer}");
+            let updated = rows
+                .iter()
+                .find(|item| matches!(&item.row.0[0], Cell::Text { value } if value == "u"));
+            let count = updated.map(|item| total(std::slice::from_ref(item)));
+            assert_eq!(count, Some(5_000), "{peer}");
+        }
+        worker.close();
+    }
+
+    fn watched(sql: &str) -> Operation {
+        Operation::Watch {
+            statement: Statement {
+                sql: sql.to_owned(),
+                params: Vec::new(),
+            },
+        }
+    }
+
+    /// The first column of the rows of a reset, in order.
+    fn ids(items: &[protocol::tools::data::Item]) -> Vec<String> {
+        let mut ids: Vec<_> = items
+            .iter()
+            .map(|item| match &item.row.0[..] {
+                [Cell::Text { value }] => value.clone(),
+                cells => panic!("expected one text: {cells:?}"),
+            })
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    fn id(n: u32) -> String {
+        format!("item_00000000{n:012}")
+    }
+
+    impl Worker {
+        /// Runs a job and reads its reply.
+        fn done(&mut self, peer: u64, op: Operation) {
+            let job = self.run(peer, op);
+            let reply = read::<Reply>(&mut self.data);
+            assert!(
+                matches!(reply, Reply::Result { sequence, .. } if sequence == job),
+                "{reply:?}"
+            );
+        }
+
+        /// The next reply which is not `parked`.
+        fn unparked(&mut self) -> Reply {
+            loop {
+                match read(&mut self.data) {
+                    Reply::Parked { .. } => (),
+                    reply => break reply,
+                }
+            }
+        }
+
+        /// The next reset of a watch, without the `parked` records before it.
+        fn reset(&mut self) -> (Watch, Version, Vec<String>) {
+            loop {
+                match read(&mut self.data) {
+                    Reply::Parked { .. } => (),
+                    Reply::Result {
+                        outcome:
+                            Outcome::Reset {
+                                watch,
+                                version,
+                                items,
+                                ..
+                            },
+                        ..
+                    } => break (watch, version, ids(&items)),
+                    reply => panic!("expected a reset: {reply:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_reader_which_misses_the_acknowledgement_starts_again() {
+        let mut worker = Worker::open();
+        let sql = r#"SELECT id FROM "example.item" /* misses */"#;
+        let (held, release) = hook::hold(sql, Phase::Acknowledge);
+        worker.run(1, watched(sql));
+        held.recv_timeout(GUARD).unwrap();
+        // The reader has a snapshot from before this commit, and holds no job back.
+        assert!(matches!(
+            read::<Reply>(&mut worker.data),
+            Reply::Parked { .. }
+        ));
+        worker.done(2, insert(1));
+        release.send(()).unwrap();
+        assert_eq!(worker.reset().2, [id(1)]);
+        worker.close();
+    }
+
+    #[test]
+    fn a_cancel_unwatch_or_retire_in_each_phase_of_a_run_frees_its_reader() {
+        use hook::Phase;
+        #[derive(Debug, Clone, Copy)]
+        enum End {
+            Cancel,
+            Unwatch,
+            Retire,
+        }
+        let project = Project::new();
+        super::super::read::injected::set_maximum(project.state(), 1);
+        let mut worker = Worker::start(project);
+        let mut n = 0;
+        for phase in [Phase::Acknowledge, Phase::Go, Phase::Answer] {
+            for end in [End::Cancel, End::Unwatch, End::Retire] {
+                n += 1;
+                let sql = format!(
+                    r#"SELECT id FROM "example.item" UNION SELECT id FROM "example.item" /* {phase:?} {end:?} */"#
+                );
+                let peer = 10 + u64::from(n);
+                let watched_before = matches!(end, End::Unwatch).then(|| {
+                    worker.run(peer, watched(&sql));
+                    let (watch, version, _) = worker.reset();
+                    worker.done(2, insert(100 + n));
+                    (watch, version)
+                });
+                let (held, release) = hook::hold(&sql, phase);
+                let job = worker.run(
+                    peer,
+                    match watched_before {
+                        Some((watch, version)) => Operation::Next {
+                            watch,
+                            after: Some(version),
+                        },
+                        None => watched(&sql),
+                    },
+                );
+                held.recv_timeout(GUARD).unwrap();
+                assert!(matches!(
+                    read::<Reply>(&mut worker.data),
+                    Reply::Parked { .. }
+                ));
+                match (end, watched_before) {
+                    (End::Cancel, _) => {
+                        worker.send(&Request::Cancel { target: job });
+                        assert_eq!(worker.result(job), Err(Failure::Cancelled));
+                    }
+                    (End::Unwatch, Some((watch, _))) => {
+                        let close = worker.run(peer, Operation::Unwatch { watch });
+                        let replies = worker.replies(2);
+                        assert_eq!(replies[&job], Err(Failure::Cancelled));
+                        assert!(replies[&close].is_ok());
+                    }
+                    _ => {
+                        worker.send(&Request::Retire { peer: number(peer) });
+                        assert_eq!(worker.result(job), Err(Failure::Cancelled));
+                    }
+                }
+                worker.done(3, insert(n));
+                release.send(()).unwrap();
+                // The one reader is free.
+                worker.run(4, watched(&sql));
+                let rows = worker.reset().2;
+                assert!(rows.contains(&id(n)), "{phase:?} {end:?}: {rows:?}");
+            }
+        }
+        worker.close();
+    }
+
+    #[test]
+    fn a_commit_between_the_snapshot_and_the_answer_comes_with_the_next() {
+        let mut worker = Worker::open();
+        let sql = r#"SELECT id FROM "example.item" /* answers late */"#;
+        let (held, release) = hook::hold(sql, Phase::Answer);
+        worker.run(1, watched(sql));
+        held.recv_timeout(GUARD).unwrap();
+        assert!(matches!(
+            read::<Reply>(&mut worker.data),
+            Reply::Parked { .. }
+        ));
+        worker.done(2, insert(1));
+        release.send(()).unwrap();
+        let (watch, version, rows) = worker.reset();
+        assert!(rows.is_empty());
+        let after = Some(version);
+        worker.run(1, Operation::Next { watch, after });
+        assert_eq!(worker.reset().2, [id(1)]);
+        worker.close();
+    }
+
+    #[test]
+    fn a_slow_watch_holds_back_no_other_job() {
+        let mut worker = Worker::open();
+        let slow = format!("{ENDLESS} /* slow watch */");
+        let watch = worker.run(1, watched(&slow));
+        super::super::probe::wait(&slow);
+        assert!(matches!(
+            read::<Reply>(&mut worker.data),
+            Reply::Parked { .. }
+        ));
+        worker.done(2, insert(1));
+        assert_eq!(worker.rows(), 1);
+        worker.run(3, watched(r#"SELECT id FROM "example.item" /* beside */"#));
+        assert_eq!(worker.reset().2, [id(1)]);
+        worker.send(&Request::Cancel { target: watch });
+        assert_eq!(worker.result(watch), Err(Failure::Cancelled));
+        worker.close();
+    }
+
+    #[test]
+    fn a_watch_without_a_free_reader_starts_when_one_is_free() {
+        let project = Project::new();
+        super::super::read::injected::set_maximum(project.state(), 1);
+        let mut worker = Worker::start(project);
+        let busy = worker.endless(1, "no free reader");
+        worker.run(2, watched(r#"SELECT id FROM "example.item" /* waits */"#));
+        assert!(matches!(
+            read::<Reply>(&mut worker.data),
+            Reply::Parked { .. }
+        ));
+        worker.done(3, insert(1));
+        worker.send(&Request::Cancel { target: busy });
+        assert_eq!(worker.result(busy), Err(Failure::Cancelled));
+        assert_eq!(worker.reset().2, [id(1)]);
+        worker.close();
+    }
+
+    /// Random writes, with a `Next` of each watch parked or about to be, and delays in the
+    /// runs. In the end each watch has the rows of its query.
+    #[test]
+    fn watches_equal_their_queries_after_random_writes_and_delayed_runs() {
+        const WATCHES: [(&str, u32); 3] = [
+            (r#"SELECT id FROM "example.item" /* random all */"#, 0),
+            (
+                r#"SELECT id FROM "example.item" WHERE id < 'item_00000000000000000004' /* random low */"#,
+                4,
+            ),
+            (r#"SELECT id FROM "example.item" /* random same */"#, 0),
+        ];
+        let mut worker = Worker::open();
+        for (index, (sql, _)) in (0_u64..).zip(WATCHES) {
+            let mut runs = index;
+            hook::set(sql, move |phase| {
+                runs += 1;
+                // Each third start misses the acknowledgement or answers late.
+                let slow = match phase {
+                    Phase::Acknowledge => runs % 7 == 0,
+                    Phase::Go => runs % 5 == 0,
+                    Phase::Answer => runs % 4 == 0,
+                    Phase::Portion | Phase::Finish => false,
+                };
+                if slow {
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            });
+        }
+        let mut views = BTreeMap::new();
+        let mut pending = BTreeMap::new();
+        for (peer, (sql, limit)) in (1..).zip(WATCHES) {
+            worker.run(peer, watched(sql));
+            let Reply::Result {
+                outcome:
+                    Outcome::Reset {
+                        watch,
+                        version,
+                        items,
+                        ..
+                    },
+                ..
+            } = worker.unparked()
+            else {
+                panic!("expected a reset");
+            };
+            views.insert(peer, (watch, version, items, limit));
+        }
+        let mut present = BTreeSet::new();
+        let mut seed = 0x2545_f491_u32;
+        let mut random = move |below: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % below
+        };
+        let expected = |present: &BTreeSet<u32>, limit: u32| -> Vec<String> {
+            let low = present.iter().filter(|n| limit == 0 || **n < limit);
+            low.map(|n| id(*n)).collect()
+        };
+        let mut step = 0;
+        loop {
+            step += 1;
+            let last = step > 60;
+            if !last {
+                let n = random(8);
+                let sql = if present.remove(&n) {
+                    format!(r#"DELETE FROM "example.item" WHERE id = '{}'"#, id(n))
+                } else {
+                    present.insert(n);
+                    insert_sql(n)
+                };
+                worker.send_write(&sql, &mut views, &mut pending);
+                if random(6) == 0
+                    && let Some(&job) = pending.keys().next()
+                {
+                    worker.send(&Request::Cancel { target: job });
+                }
+                if random(9) == 0 {
+                    let peer = u64::from(random(3)) + 1;
+                    let (sql, _) = WATCHES[usize::try_from(peer - 1).unwrap()];
+                    worker.rewatch(peer, sql, &mut views, &mut pending);
+                }
+                if step % 20 == 0 {
+                    worker.define_more(step / 20, &mut views, &mut pending);
+                }
+            }
+            for (&peer, &(watch, version, ref rows, limit)) in &views {
+                let waits = pending.values().any(|&waiting| waiting == peer);
+                if !waits && (!last || ids(rows) != expected(&present, limit)) {
+                    let after = Some(version);
+                    let job = worker.run(peer, Operation::Next { watch, after });
+                    pending.insert(job, peer);
+                }
+            }
+            let done = views
+                .values()
+                .all(|(_, _, rows, limit)| ids(rows) == expected(&present, *limit));
+            if last && done {
+                break;
+            }
+            if last {
+                worker.receive(&mut views, &mut pending);
+            }
+        }
+        worker.close();
+    }
+
+    type Views = BTreeMap<u64, (Watch, Version, Vec<protocol::tools::data::Item>, u32)>;
+
+    impl Worker {
+        /// Reads one reply of a `Next`, or of the job `write`.
+        fn receive(
+            &mut self,
+            views: &mut Views,
+            pending: &mut BTreeMap<NonZeroU64, u64>,
+        ) -> Option<NonZeroU64> {
+            let reply = read(&mut self.data);
+            apply(reply, views, pending)
+        }
+
+        /// Ends the watch of `peer`, with its `Next` if one waits, and opens it again.
+        fn rewatch(
+            &mut self,
+            peer: u64,
+            sql: &str,
+            views: &mut Views,
+            pending: &mut BTreeMap<NonZeroU64, u64>,
+        ) {
+            let watch = views[&peer].0;
+            let close = self.run(peer, Operation::Unwatch { watch });
+            let mut closed = false;
+            while !closed || pending.values().any(|&waiting| waiting == peer) {
+                closed |= self.receive(views, pending) == Some(close);
+            }
+            let job = self.run(peer, watched(sql));
+            loop {
+                match read(&mut self.data) {
+                    Reply::Result {
+                        sequence,
+                        outcome:
+                            Outcome::Reset {
+                                watch,
+                                version,
+                                items,
+                                ..
+                            },
+                    } if sequence == job => {
+                        let view = views.get_mut(&peer).unwrap();
+                        (view.0, view.1, view.2) = (watch, version, items);
+                        break;
+                    }
+                    reply => {
+                        apply(reply, views, pending);
+                    }
+                }
+            }
+        }
+
+        /// Changes the schema, so each statement compiles again.
+        fn define_more(
+            &mut self,
+            n: u32,
+            views: &mut Views,
+            pending: &mut BTreeMap<NonZeroU64, u64>,
+        ) {
+            let definition = format!(
+                r#"{{"name":"Extra{n}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^extra{n}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#
+            );
+            let definition = protocol::decode(definition.as_bytes()).unwrap();
+            let define = self.run(9, Operation::Define { definition });
+            while self.receive(views, pending) != Some(define) {}
+        }
+
+        fn send_write(
+            &mut self,
+            sql: &str,
+            views: &mut Views,
+            pending: &mut BTreeMap<NonZeroU64, u64>,
+        ) {
+            let write = self.run(9, statement(sql));
+            while self.receive(views, pending) != Some(write) {}
+        }
+    }
+
+    /// Applies a reply to the views, and gives the sequence of one which is not of a `Next`.
+    fn apply(
+        reply: Reply,
+        views: &mut Views,
+        pending: &mut BTreeMap<NonZeroU64, u64>,
+    ) -> Option<NonZeroU64> {
+        match reply {
+            Reply::Parked { .. } => None,
+            Reply::Error {
+                sequence,
+                kind: Failure::Cancelled,
+                ..
+            } if pending.remove(&sequence).is_some() => None,
+            Reply::Result {
+                sequence,
+                outcome:
+                    Outcome::Reset {
+                        watch,
+                        version,
+                        items,
+                        ..
+                    },
+            } => {
+                let peer = pending.remove(&sequence).unwrap();
+                let view = views.get_mut(&peer).unwrap();
+                assert_eq!(view.0, watch);
+                (view.1, view.2) = (version, items);
+                None
+            }
+            Reply::Result {
+                sequence,
+                outcome:
+                    Outcome::Patch {
+                        watch,
+                        from,
+                        to,
+                        remove,
+                        put,
+                    },
+            } => {
+                let peer = pending.remove(&sequence).unwrap();
+                let view = views.get_mut(&peer).unwrap();
+                assert_eq!((view.0, view.1), (watch, from));
+                view.2.retain(|item| {
+                    !remove.contains(&item.key) && put.iter().all(|put| put.key != item.key)
+                });
+                view.2
+                    .extend(put.into_iter().map(|put| protocol::tools::data::Item {
+                        key: put.key,
+                        row: put.row,
+                    }));
+                view.1 = to;
+                None
+            }
+            Reply::Result { sequence, .. } => Some(sequence),
+            reply => panic!("unexpected: {reply:?}"),
+        }
+    }
+
+    #[test]
+    fn a_stop_of_a_run_wins_over_its_new_start() {
+        let project = Project::new();
+        let mut db = project.open();
+        let actor = db
+            .enroll(
+                &"sales".to_owned().try_into().unwrap(),
+                &"1".repeat(64).try_into().unwrap(),
+                None,
+                None,
+            )
+            .unwrap()
+            .unwrap()
+            .service;
+        let mut registry = crate::storage::watch::Registry::new(db.id());
+        let opened =
+            super::super::job::compiled(&mut db, &mut registry, Some(&actor), |r, tx, compiled| {
+                let statement = crate::storage::sql::Statement::try_from(Statement {
+                    sql: "SELECT 1".to_owned(),
+                    params: Vec::new(),
+                })
+                .map_err(|_| super::super::job::Rejection::Job(Failure::Invalid))?;
+                let peer = crate::storage::watch::Peer::new(number(1));
+                r.open(tx, compiled, peer, &actor, statement)
+                    .map_err(super::super::job::watch_error)
+            });
+        let Ok(Ok((_, Opened::Read(run)))) = opened else {
+            panic!("expected a read")
+        };
+        let work = |run: &crate::storage::watch::Read| Work::Run {
+            actor: actor.clone(),
+            read: crate::storage::watch::Read {
+                run: run.run,
+                statement: run.statement.clone(),
+                scans: Vec::new(),
+                check: run.statement.clone(),
+            },
+        };
+        link_alone(|relay, _| {
+            relay.reply(FromStorage::Run(Box::new(work(&run)))).unwrap();
+            relay.dispatch().unwrap();
+            let order = relay.runs[&run.run];
+            // The reader holds the work while the stop arrives.
+            relay.reply(FromStorage::StopRun(run.run)).unwrap();
+            let again = threads::Outcome::Done(Read::Again(work(&run)));
+            relay.read(order, again).unwrap();
+            relay.dispatch().unwrap();
+            assert!(relay.reading.is_empty() && relay.runs.is_empty());
+            // The reader hands back first, and the stop finds the new start in the queue.
+            relay.reply(FromStorage::Run(Box::new(work(&run)))).unwrap();
+            relay.dispatch().unwrap();
+            let order = relay.runs[&run.run];
+            let again = threads::Outcome::Done(Read::Again(work(&run)));
+            relay.read(order, again).unwrap();
+            relay.reply(FromStorage::StopRun(run.run)).unwrap();
+            relay.dispatch().unwrap();
+            assert!(relay.reading.is_empty() && relay.runs.is_empty());
+        });
+    }
+
+    #[test]
     fn eof_stops_a_slow_refresh() {
         let mut worker = Worker::open();
         // The query is short until a row exists.
@@ -2159,15 +3041,8 @@ mod tests {
             params: Vec::new(),
         };
         worker.run(1, Operation::Watch { statement: watched });
-        let reply = read::<Reply>(&mut worker.data);
-        let Reply::Result {
-            outcome: Outcome::Reset { watch, version, .. },
-            ..
-        } = reply
-        else {
-            panic!("expected a watch: {reply:?}")
-        };
-        worker.park(1, (watch, version));
+        let watch = worker.opened();
+        worker.park(1, watch);
         let write = worker.run(2, insert(1));
         assert!(matches!(
             read::<Reply>(&mut worker.data),
@@ -2325,11 +3200,25 @@ mod tests {
         let after = Some(version);
         let next = worker.run(1, Operation::Next { watch, after });
         let unwatch = worker.run(1, Operation::Unwatch { watch });
-        worker.ping();
-        worker.send(&Request::Cancel { target: running });
+        worker.send(&Request::Ping {
+            sequence: number(500),
+        });
         let mut cancelled = BTreeSet::new();
+        // The link refuses the `Next` itself, so its reply can come before the `pong`.
+        loop {
+            match read::<Reply>(&mut worker.data) {
+                Reply::Pong { sequence } if sequence == number(500) => break,
+                Reply::Error {
+                    sequence,
+                    kind: Failure::Cancelled,
+                    ..
+                } if sequence == next => assert!(cancelled.insert(sequence)),
+                reply => panic!("{reply:?}"),
+            }
+        }
+        worker.send(&Request::Cancel { target: running });
         let mut done = BTreeSet::new();
-        for _ in 0..3 {
+        for _ in 0..3 - cancelled.len() {
             match read::<Reply>(&mut worker.data) {
                 Reply::Error {
                     sequence,
@@ -2347,6 +3236,193 @@ mod tests {
 
     fn report(name: &str, value: Duration) {
         writeln!(std::io::stderr(), "MEASURE {name}: {value:?}").unwrap();
+    }
+
+    const TAGS: &str =
+        r#"SELECT tag, count(*) AS n FROM "example.reading" GROUP BY tag ORDER BY tag"#;
+
+    /// An insert of `count` rows from `first`, in three groups.
+    fn readings(first: u32, count: u32) -> Operation {
+        let last = first + count - 1;
+        statement(&format!(
+            r#"INSERT INTO "example.reading" WITH RECURSIVE c(x) AS (SELECT {first} UNION ALL SELECT x + 1 FROM c WHERE x < {last}) SELECT printf('reading_%020d', x), 'tag' || (x % 3) FROM c"#
+        ))
+    }
+
+    fn define_readings(worker: &mut Worker) {
+        let definition = protocol::decode(br#"{"name":"Reading","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^reading_[0-9a-hjkmnp-tv-z]{20}$"},"tag":{"type":"string"}},"required":["id","tag"]}}"#).unwrap();
+        worker.done(1, Operation::Define { definition });
+    }
+
+    fn total(rows: &[protocol::tools::data::Item]) -> i64 {
+        rows.iter()
+            .map(|item| match &item.row.0[..] {
+                [_, Cell::Integer { value }] => value.as_ref().parse::<i64>().unwrap(),
+                cells => panic!("expected a count: {cells:?}"),
+            })
+            .sum()
+    }
+
+    /// Sends a `Next`, and `write` while it waits. Gives whether the answer is a patch, and
+    /// the longest time of a write.
+    fn next_beside(worker: &mut Worker, views: &mut Views, write: Operation) -> (bool, Duration) {
+        let (watch, version, ..) = views[&1];
+        let after = Some(version);
+        let next = worker.run(1, Operation::Next { watch, after });
+        let start = Instant::now();
+        let write = worker.run(2, write);
+        let mut pending = BTreeMap::from([(next, 1)]);
+        let (mut patch, mut written) = (false, None);
+        while written.is_none() || !pending.is_empty() {
+            let reply = worker.unparked();
+            patch |= matches!(
+                reply,
+                Reply::Result {
+                    outcome: Outcome::Patch { .. },
+                    ..
+                }
+            );
+            if apply(reply, views, &mut pending) == Some(write) {
+                written = Some(start.elapsed());
+            }
+        }
+        (patch, written.unwrap_or_default())
+    }
+
+    fn open_view(worker: &mut Worker, views: &mut Views) {
+        let Reply::Result {
+            outcome:
+                Outcome::Reset {
+                    watch,
+                    version,
+                    items,
+                    ..
+                },
+            ..
+        } = worker.unparked()
+        else {
+            panic!("expected a reset");
+        };
+        views.insert(1, (watch, version, items, 0));
+    }
+
+    #[test]
+    fn a_large_grouping_goes_from_its_first_result_to_patches() {
+        const ROWS: u32 = 20_000;
+        let mut worker = Worker::open();
+        define_readings(&mut worker);
+        worker.done(1, readings(0, ROWS));
+        let (held, release) = hook::hold(TAGS, hook::Phase::Answer);
+        worker.run(1, watched(TAGS));
+        held.recv_timeout(GUARD).unwrap();
+        assert!(matches!(
+            read::<Reply>(&mut worker.data),
+            Reply::Parked { .. }
+        ));
+        // Committed during the seed, after the snapshot of its reader.
+        worker.done(2, readings(ROWS, 1));
+        release.send(()).unwrap();
+        let mut views = BTreeMap::new();
+        open_view(&mut worker, &mut views);
+        assert_eq!(total(&views[&1].2), i64::from(ROWS));
+        let end = Instant::now() + GUARD;
+        let mut n = ROWS + 1;
+        while !next_beside(&mut worker, &mut views, readings(n, 1)).0 {
+            assert!(Instant::now() < end, "the plan did not become live");
+            n += 1;
+        }
+        n += 1;
+        assert!(next_beside(&mut worker, &mut views, readings(n, 1)).0);
+        // The last `Next` can have its answer from before the last write.
+        let count = i64::from(n) + 1;
+        if total(&views[&1].2) != count {
+            let (watch, version, ..) = views[&1];
+            let after = Some(version);
+            let next = worker.run(1, Operation::Next { watch, after });
+            let reply = worker.unparked();
+            apply(reply, &mut views, &mut BTreeMap::from([(next, 1)]));
+        }
+        assert_eq!(total(&views[&1].2), count);
+        worker.close();
+    }
+
+    #[test]
+    #[ignore = "a measurement, run by hand in a release build"]
+    fn measure_large_watches() {
+        const ROWS: u32 = 1_000_000;
+        const WRITES: u32 = 200;
+        let mut worker = Worker::open();
+        define_readings(&mut worker);
+        worker.done(1, readings(0, ROWS));
+        let start = Instant::now();
+        worker.run(1, watched(TAGS));
+        let mut views = BTreeMap::new();
+        open_view(&mut worker, &mut views);
+        report("first result", start.elapsed());
+        let mut longest = Duration::ZERO;
+        let mut n = ROWS;
+        let end = Instant::now() + GUARD;
+        loop {
+            let (patch, write) = next_beside(&mut worker, &mut views, readings(n, 1));
+            n += 1;
+            longest = longest.max(write);
+            if patch {
+                break;
+            }
+            assert!(Instant::now() < end, "the plan did not become live");
+        }
+        report("until the first patch", start.elapsed());
+        report("longest small INSERT during the seed", longest);
+        let mut time = Duration::ZERO;
+        for _ in 0..WRITES {
+            let (watch, version, ..) = views[&1];
+            let after = Some(version);
+            let next = worker.run(1, Operation::Next { watch, after });
+            assert!(matches!(
+                read::<Reply>(&mut worker.data),
+                Reply::Parked { .. }
+            ));
+            let start = Instant::now();
+            let write = worker.run(2, readings(n, 1));
+            n += 1;
+            let mut pending = BTreeMap::from([(next, 1)]);
+            let mut written = false;
+            while !written || !pending.is_empty() {
+                let reply = worker.unparked();
+                written |= apply(reply, &mut views, &mut pending) == Some(write);
+                if pending.is_empty() {
+                    time += start.elapsed();
+                }
+            }
+        }
+        report("commit to patch", time / WRITES);
+        let (watch, ..) = views[&1];
+        worker.done(1, Operation::Unwatch { watch });
+        let small = |worker: &mut Worker, first: u32| {
+            let start = Instant::now();
+            for n in first..first + WRITES {
+                worker.done(2, insert(n));
+            }
+            start.elapsed() / WRITES
+        };
+        report("small INSERT, no watch", small(&mut worker, 0));
+        let opening = Instant::now();
+        for watch in 0..5000_u32 {
+            let sql = format!(
+                r#"SELECT id FROM "example.item" WHERE id = 'item_00000000{:012}'"#,
+                1_000_000 + watch
+            );
+            worker.run(3, watched(&sql));
+            assert!(matches!(worker.unparked(), Reply::Result { .. }));
+            if watch % 1000 == 999 {
+                report("watches opened so far, by thousands", opening.elapsed());
+            }
+        }
+        report(
+            "small INSERT, 5,000 idle watches",
+            small(&mut worker, WRITES),
+        );
+        worker.close();
     }
 
     #[test]
@@ -2589,10 +3665,7 @@ mod tests {
 
     #[test]
     fn a_statement_without_a_time_limit_runs_to_its_end() {
-        let project = Project::new();
-        // In place of the limit of 2 s that statements had. Only a watch has it now.
-        super::super::job::injected::set(project.state(), Duration::from_millis(1));
-        let mut worker = Worker::start(project);
+        let mut worker = Worker::open();
         let count = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000000) SELECT count(*) AS n FROM c";
         // On a reader, and on the storage thread with a write.
         for op in [statement(count), batch(&[&insert_sql(1), count])] {

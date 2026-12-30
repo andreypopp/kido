@@ -707,7 +707,7 @@ impl DataLink {
             Reply::Parked { sequence } => {
                 let receipt = Receipt(self.epoch, *sequence);
                 let job = self.jobs.get_mut(&receipt).ok_or_else(invalid)?;
-                if !matches!(job.state, State::Sent) || !job.is_next() {
+                if !matches!(job.state, State::Sent) || !job.can_park() {
                     return Err(invalid());
                 }
                 job.state = State::Parked;
@@ -807,8 +807,12 @@ impl Job {
         }
     }
 
-    fn is_next(&self) -> bool {
-        matches!(self.expected, JobKind::Data(_, Expected::Next { .. }))
+    /// A `Watch` or a `Next` waits for its result without a place on the link.
+    fn can_park(&self) -> bool {
+        matches!(
+            self.expected,
+            JobKind::Data(_, Expected::Next { .. } | Expected::Watch)
+        )
     }
 
     fn lost(&self) -> Failure {

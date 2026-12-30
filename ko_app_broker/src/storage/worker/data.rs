@@ -15,6 +15,7 @@ pub(in crate::storage) mod job;
 mod link;
 pub(in crate::storage) mod read;
 mod relay;
+mod watches;
 
 pub(super) use child::Child;
 pub use link::{Completion, DataLink, Dispatch, PeerHandle, Receipt};

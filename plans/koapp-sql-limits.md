@@ -269,7 +269,8 @@ of a live plan and `finish` run on the storage thread.
   `QueryContext::reading` for the transaction of the snapshot. It sets the
   authorizer of a watch and removes it at its end, so the reader has none of
   its own then. It converts and checks the rows and calls `sink(Portion)`. The sink can stop it.
-  `Portion` is opaque and `Send`, with `rows()`, `bytes()` and `split(n)`.
+  `Portion` is opaque and `Send`, with `rows()` and `split(n)`. `Scan::read`
+  ends one at 256 KiB, and the reader does the same for `CheckRows`.
   A second type carries the rows for `check`. The rows of a scan can come
   in any order.
 - The reader sends the answer of the query first, then the scans, then the
