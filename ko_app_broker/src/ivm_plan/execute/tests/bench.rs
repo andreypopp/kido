@@ -145,10 +145,8 @@ fn release_only() {
 
 fn raised() -> Limits {
     Limits {
-        input_rows: 10_000_000,
         retained_bytes: 64 << 30,
         scratch_bytes: 64 << 30,
-        max_pairs: 10_000_000,
         result_rows: 10_000_000,
         result_cells: 100_000_000,
         result_bytes: 64 << 30,

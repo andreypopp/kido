@@ -1,4 +1,5 @@
 mod bench;
+mod scale;
 mod sqlite;
 
 use super::*;
@@ -409,20 +410,6 @@ fn self_join_filters_null_keys_and_duplicate_matches() {
         ])
         .unwrap();
     assert_eq!(values(&live), [vec![text("a"), text("a")]]);
-    let limits = Limits {
-        max_pairs: 0,
-        ..Limits::default()
-    };
-    assert_eq!(
-        Executable::compile(sql, &[Value::Bool(true)], &[table], limits)
-            .unwrap()
-            .seed([
-                change(0, "a", Some(&[text("k"), text("a"), Value::Bool(true)])),
-                change(1, "a", Some(&[text("k"), text("a")]))
-            ])
-            .unwrap_err(),
-        Error::WorkLimit
-    );
 }
 
 #[test]
@@ -494,7 +481,6 @@ fn scale_budget_and_wide_order_charge() {
     spend(&mut available, 180_001 * INPUT_DELTA_BYTES).unwrap();
     // The join asks for this much before its first pair, and stores no pair.
     spend(&mut available, 180_001 * JOIN_STAGE_BYTES).unwrap();
-    assert!(limits.max_pairs >= 100_000);
     let compile = |order| {
         Executable::compile(
             &format!("SELECT id FROM \"sales.order\" ORDER BY {order}"),
@@ -530,7 +516,7 @@ fn intake_stops_at_combined_seen_and_retained_scratch_limit() {
     let sql = "SELECT label FROM items WHERE flag=FALSE ORDER BY id";
     let mut exec = Executable::compile(sql, &[], &[spec], Limits::default()).unwrap();
     let large = [text("a"), text(&"x".repeat(1024)), Value::Bool(false)];
-    let cache_bytes = charge(&large, 769, 2).unwrap();
+    let cache_bytes = charge(&large, CACHE_ROW_BYTES + 1, 1).unwrap();
     exec.limits.retained_bytes = exec.base + cache_bytes - 500;
     exec.limits.scratch_bytes = 1200;
     assert_eq!(
@@ -648,10 +634,6 @@ fn grouped_join_scale_smoke() {
 fn budgets_net_result_and_overflow() {
     let sql = "SELECT id FROM \"sales.order\" ORDER BY id";
     for limits in [
-        Limits {
-            input_rows: 0,
-            ..Limits::default()
-        },
         Limits {
             retained_bytes: 0,
             ..Limits::default()

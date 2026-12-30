@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU64;
+use std::time::{Duration, Instant};
 
 use ko_wire::protocol::tools::{
     Service,
@@ -19,23 +20,30 @@ use super::sql::{
 };
 
 mod dirty;
+mod fallback;
 mod incremental;
 mod near_tie;
 mod projected;
 mod sqlite;
+#[expect(dead_code, reason = "the read threads do not run watches yet")]
+mod start;
 mod wire;
 
 #[cfg(test)]
 mod tests;
 
-use dirty::DirtyKeys;
-use incremental::Incremental;
+use dirty::{DirtyKeys, Staging};
+use fallback::{Fallback, Why};
+use incremental::{Deadline, Incremental};
 use sqlite::{same_result, same_values};
 
 const MAX_PEER_SUBSCRIPTIONS: usize = 16;
 const MAX_SUBSCRIPTIONS: usize = 128;
 const MAX_RETAINED: usize = 256 * 1024 * 1024;
-const MAX_STAGE_WORK: usize = 8 * 1024 * 1024;
+/// Changed keys over this number and over a third of a plan's rows seed it
+/// again instead of a step.
+const RESEED_KEYS: usize = 4_096;
+const TIME_LIMIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Peer(NonZeroU64);
@@ -115,12 +123,28 @@ pub struct WatchStats {
     pub reseeds: u64,
     pub resets: u64,
     pub read_misses: u64,
+    pub seed_portions: u64,
+    /// Seeds in place of a step, because of the number of changed keys or
+    /// because the step needed more work.
+    pub changed_reseeds: u64,
+    pub work_reseeds: u64,
+    /// The plans that gave their view to SQLite, by reason.
+    pub unsupported: u64,
+    pub no_memory: u64,
+    pub work_errors: u64,
+    pub value_errors: u64,
+    pub timeouts: u64,
     pub retained_bytes: usize,
 }
 
 #[derive(Debug)]
 pub struct Registry {
     database: Uuid,
+    /// The calls that made the views. One registry has only one kind.
+    caller: Option<Caller>,
+    last_run: Option<NonZeroU64>,
+    runs: BTreeMap<start::Run, start::Owed>,
+    ended: Vec<start::Run>,
     observed: Option<SchemaVersion>,
     sqlite_only: bool,
     last_token: Option<NonZeroU64>,
@@ -128,10 +152,22 @@ pub struct Registry {
     views: BTreeMap<Watch, View>,
     stats: WatchStats,
     allowance: Allowance,
+    /// `None` gives a seed and a step all the time that they need.
+    time_limit: Option<Duration>,
     #[cfg(test)]
     record_old: bool,
     #[cfg(test)]
+    cost: Option<Duration>,
+    #[cfg(test)]
     committed: Option<Vec<Changes>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Caller {
+    /// [`Registry::watch`] and [`Registry::next`] run SQL themselves.
+    Watch,
+    /// [`Registry::open`] and [`Registry::refresh`] leave SQL to readers.
+    Readers,
 }
 
 #[derive(Debug)]
@@ -139,6 +175,8 @@ struct View {
     service: Service,
     statement: Statement,
     version: NonZeroU64,
+    /// The view had rows once.
+    answered: bool,
     members: usize,
     statement_bytes: usize,
     state_bytes: usize,
@@ -150,6 +188,7 @@ enum State {
     Sqlite {
         result: QueryResult,
         dirty: bool,
+        fallback: Fallback,
     },
     Incremental {
         plan: Box<Incremental>,
@@ -169,6 +208,10 @@ impl Registry {
     pub(in crate::storage) fn with_allowance(database: Uuid, allowance: Allowance) -> Self {
         Self {
             database,
+            caller: None,
+            last_run: None,
+            runs: BTreeMap::new(),
+            ended: Vec::new(),
             observed: None,
             sqlite_only: false,
             last_token: None,
@@ -176,8 +219,11 @@ impl Registry {
             views: BTreeMap::new(),
             stats: WatchStats::default(),
             allowance,
+            time_limit: Some(TIME_LIMIT),
             #[cfg(test)]
-            record_old: false,
+            record_old: true,
+            #[cfg(test)]
+            cost: None,
             #[cfg(test)]
             committed: None,
         }
@@ -185,6 +231,16 @@ impl Registry {
 
     pub(in crate::storage) fn allowance(&self) -> &Allowance {
         &self.allowance
+    }
+
+    #[cfg(test)]
+    pub(in crate::storage) fn time_limit(&mut self, limit: Option<Duration>) {
+        self.time_limit = limit;
+    }
+
+    #[cfg(test)]
+    fn cost(&mut self, cost: Duration) {
+        self.cost = Some(cost);
     }
 
     #[cfg(test)]
@@ -208,8 +264,20 @@ impl Registry {
     }
 
     #[cfg(not(test))]
+    #[expect(clippy::unused_self, reason = "a test can turn it off")]
     fn records_old(&self) -> bool {
-        false
+        true
+    }
+
+    fn room_for(&self, available: usize) -> Room {
+        Room {
+            available,
+            memory: self.allowance.view_limit(),
+            #[cfg(test)]
+            cost: self.cost,
+            #[cfg(not(test))]
+            cost: None,
+        }
     }
 
     fn room(&self) -> usize {
@@ -255,7 +323,16 @@ impl Registry {
         tx: &Transaction<'_>,
         compiled: &Compiled,
     ) -> rusqlite::Result<()> {
-        if tx.is_autocommit() || compiled.database != self.database {
+        if tx.is_autocommit() {
+            self.invalidate();
+            return Err(function_error("watch database identity changed"));
+        }
+        self.observe(compiled)
+    }
+
+    /// Ends what an older schema made.
+    fn observe(&mut self, compiled: &Compiled) -> rusqlite::Result<()> {
+        if compiled.database != self.database {
             self.invalidate();
             return Err(function_error("watch database identity changed"));
         }
@@ -269,7 +346,16 @@ impl Registry {
         Ok(())
     }
 
+    fn caller(&mut self, caller: Caller) -> Result<(), WatchError> {
+        if *self.caller.get_or_insert(caller) == caller {
+            Ok(())
+        } else {
+            Err(WatchError::Rejected)
+        }
+    }
+
     pub fn invalidate(&mut self) {
+        self.end_runs(None);
         for view in self.views.values_mut() {
             view.state = State::Recover;
             view.state_bytes = 0;
@@ -300,9 +386,14 @@ impl Registry {
         if tables.is_empty() {
             return;
         }
+        for owed in self.runs.values_mut() {
+            owed.committed(tables.keys());
+        }
         self.recover_readers(&tables);
-        let mut available = self.room();
-        let mut work = MAX_STAGE_WORK;
+        // A plan at its limit still has a small room for the keys of a commit.
+        let limit = self.allowance.view_limit();
+        let key_limit = limit.saturating_add(limit / 64);
+        let mut total = self.stats().retained_bytes;
         let layouts = tables
             .iter()
             .filter_map(|(name, table)| {
@@ -315,7 +406,7 @@ impl Registry {
                 };
                 Some((
                     name.as_str(),
-                    projected::Layout::new(name, &recorded.spec, keys, &mut work)?,
+                    projected::Layout::new(name, &recorded.spec, keys)?,
                 ))
             })
             .collect();
@@ -323,7 +414,7 @@ impl Registry {
             let old = view.state_bytes;
             match &mut view.state {
                 State::Recover => continue,
-                State::Sqlite { result, dirty } => {
+                State::Sqlite { result, dirty, .. } => {
                     *dirty |= tables.keys().any(|source| result.sources.contains(source));
                 }
                 State::Incremental {
@@ -333,14 +424,11 @@ impl Registry {
                     ..
                 } => {
                     let before = dirty.retained_bytes();
-                    if dirty.stage(
-                        sources,
-                        &plan.sources,
-                        &tables,
-                        &layouts,
-                        available,
-                        &mut work,
-                    ) {
+                    let staging = Staging {
+                        keys: key_limit.saturating_sub(total),
+                        images: limit.saturating_sub(total),
+                    };
+                    if dirty.stage(sources, &plan.sources, &tables, &layouts, staging) {
                         view.state_bytes = old
                             .saturating_sub(before)
                             .saturating_add(dirty.retained_bytes());
@@ -350,9 +438,7 @@ impl Registry {
                     }
                 }
             }
-            available = available
-                .saturating_add(old)
-                .saturating_sub(view.state_bytes);
+            total = total.saturating_sub(old).saturating_add(view.state_bytes);
         }
         self.account();
     }
@@ -378,6 +464,7 @@ impl Registry {
         service: &Service,
         statement: Statement,
     ) -> Result<Outcome, WatchError> {
+        self.caller(Caller::Watch)?;
         if self
             .peers
             .get(&peer)
@@ -399,7 +486,7 @@ impl Registry {
             .then_some(key)
         });
         let (key, result) = if let Some(key) = existing {
-            self.refresh(tx, compiled, key)?;
+            self.refresh_key(tx, compiled, key)?;
             let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
             let reset = view.reset(watch)?;
             view.members = view.members.saturating_add(1);
@@ -412,6 +499,7 @@ impl Registry {
                 state_bytes: 0,
                 statement,
                 version: NonZeroU64::MIN,
+                answered: true,
                 members: 1,
                 state: State::Recover,
             };
@@ -419,11 +507,16 @@ impl Registry {
                 .checked_sub(view.retained_bytes())
                 .ok_or(WatchError::Limit)?;
             let context = QueryContext::reading(tx, compiled).map_err(WatchError::Storage)?;
+            let skip = self.sqlite_only.then(unsupported);
+            let room = self.room_for(available);
+            let deadline = Deadline::start(self.time_limit);
             (view.state, view.state_bytes) = rebuild(
                 &context,
                 &view.statement,
-                self.sqlite_only,
-                available,
+                skip,
+                History::default(),
+                room,
+                &deadline,
                 &mut self.stats,
             )?;
             let reset = view.reset(watch)?;
@@ -446,10 +539,11 @@ impl Registry {
         watch: Watch,
         after: Option<Version>,
     ) -> Result<Next, WatchError> {
+        self.caller(Caller::Watch)?;
         let key = self.view_id(peer, watch)?;
         self.view(key)?.check_version(after)?;
         self.sample(tx, compiled).map_err(WatchError::Storage)?;
-        if let Err(error) = self.refresh(tx, compiled, key) {
+        if let Err(error) = self.refresh_key(tx, compiled, key) {
             if matches!(
                 error,
                 WatchError::Rejected | WatchError::Limit | WatchError::Exhausted
@@ -458,6 +552,15 @@ impl Registry {
             }
             return Err(error);
         }
+        self.deliver(key, watch, after)
+    }
+
+    fn deliver(
+        &mut self,
+        key: Watch,
+        watch: Watch,
+        after: Option<Version>,
+    ) -> Result<Next, WatchError> {
         let view = self.view(key)?;
         let version = view.version.into();
         if after == Some(version) {
@@ -529,6 +632,7 @@ impl Registry {
         if let std::collections::btree_map::Entry::Occupied(mut entry) = self.views.entry(key) {
             if entry.get().members == 1 {
                 entry.remove();
+                self.end_runs(Some(key));
             } else {
                 let view = entry.get_mut();
                 view.members = view.members.saturating_sub(1);
@@ -537,7 +641,7 @@ impl Registry {
         self.account();
     }
 
-    fn refresh(
+    fn refresh_key(
         &mut self,
         tx: &Transaction<'_>,
         compiled: &Compiled,
@@ -554,45 +658,85 @@ impl Registry {
         compiled: &Compiled,
         key: Watch,
     ) -> Result<(), WatchError> {
+        let deadline = Deadline::start(self.time_limit);
         let view = self.view(key)?;
         if !view.state.is_dirty() {
             return Ok(());
         }
-        let available = self.room().saturating_add(view.state_bytes);
+        // The other views count without their staged keys, which go when they
+        // refresh. The staged keys of this one can be over.
+        let staged = self
+            .views
+            .iter()
+            .filter(|&(&other, _)| other != key)
+            .map(|(_, view)| match &view.state {
+                State::Incremental { dirty, .. } => dirty.retained_bytes(),
+                State::Sqlite { .. } | State::Recover => 0,
+            })
+            .sum::<usize>();
+        let others = self
+            .stats()
+            .retained_bytes
+            .saturating_sub(view.state_bytes)
+            .saturating_sub(staged);
+        let available = self.allowance.view_limit().saturating_sub(others);
+        let room = self.room_for(available);
         let context = if matches!(&view.state, State::Incremental { plan, dirty, .. } if plan.fully_projected(dirty))
         {
             None
         } else {
             Some(QueryContext::reading(tx, compiled).map_err(WatchError::Storage)?)
         };
+        let sqlite_only = self.sqlite_only;
         let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
         let old_bytes = std::mem::take(&mut view.state_bytes);
         let old = std::mem::replace(&mut view.state, State::Recover);
         self.stats.refreshes = self.stats.refreshes.saturating_add(1);
         let ((state, bytes), changed) = match old {
-            State::Sqlite { result, .. } => {
+            State::Sqlite {
+                result,
+                mut fallback,
+                ..
+            } => {
                 let context = context.as_ref().ok_or(WatchError::Rejected)?;
-                let updated = query(context, &view.statement, &mut self.stats)?;
-                if same_result(&result, &updated) {
-                    (
-                        (
-                            State::Sqlite {
-                                result,
-                                dirty: false,
-                            },
-                            old_bytes,
-                        ),
-                        false,
-                    )
+                if !sqlite_only && fallback.due(room.available) {
+                    let worked = fallback.after_work();
+                    let (state, bytes) = rebuild(
+                        context,
+                        &view.statement,
+                        None,
+                        History {
+                            failures: fallback.failures(),
+                            worked,
+                        },
+                        room,
+                        &deadline,
+                        &mut self.stats,
+                    )?;
+                    let changed = !matches!(
+                        &state,
+                        State::Sqlite { result: updated, .. } if same_result(&result, updated)
+                    );
+                    ((state, bytes), changed)
                 } else {
-                    (
-                        State::Sqlite {
+                    let start = Instant::now();
+                    let updated = query(context, &view.statement, &mut self.stats)?;
+                    fallback.requeried(room.took(start.elapsed()));
+                    if same_result(&result, &updated) {
+                        let state = State::Sqlite {
+                            result,
+                            dirty: false,
+                            fallback,
+                        };
+                        ((state, old_bytes), false)
+                    } else {
+                        let state = State::Sqlite {
                             result: updated,
                             dirty: false,
-                        }
-                        .bounded(available)?,
-                        true,
-                    )
+                            fallback,
+                        };
+                        (state.bounded(available)?, true)
+                    }
                 }
             }
             State::Incremental {
@@ -602,25 +746,49 @@ impl Registry {
                 dirty,
                 latest,
             } => {
-                let applied = if let Some((plan, edits)) =
-                    plan.step(context.as_ref(), &dirty, &mut self.stats)?
-                {
-                    let changed = !edits.remove.is_empty() || !edits.put.is_empty();
-                    let latest = if changed { Some(edits) } else { latest };
-                    let updated = State::Incremental {
-                        plan: Box::new(plan),
-                        columns,
-                        sources,
-                        dirty: DirtyKeys::default(),
-                        latest,
-                    };
-                    updated
-                        .bounded(available)
-                        .ok()
-                        .map(|state| (state, changed))
+                let (cost, failures, since_work) = (plan.cost, plan.failures, plan.since_work);
+                let mut worked = false;
+                let changes = dirty.count();
+                // `None` seeds again, a reason uses SQLite.
+                let mut skip = None;
+                let mut applied = None;
+                if changes > RESEED_KEYS && changes > plan.live.source_rows() / 3 {
+                    self.stats.changed_reseeds = self.stats.changed_reseeds.saturating_add(1);
                 } else {
-                    None
-                };
+                    match plan.step(
+                        context.as_ref(),
+                        &dirty,
+                        room.available,
+                        &deadline,
+                        &mut self.stats,
+                    )? {
+                        Ok((plan, edits)) => {
+                            let changed = !edits.remove.is_empty() || !edits.put.is_empty();
+                            let latest = if changed { Some(edits) } else { latest };
+                            let updated = State::Incremental {
+                                plan: Box::new(plan),
+                                columns,
+                                sources,
+                                dirty: DirtyKeys::default(),
+                                latest,
+                            };
+                            applied = updated
+                                .bounded(available)
+                                .ok()
+                                .map(|state| (state, changed));
+                            if applied.is_none() {
+                                skip = Some(Why::Memory);
+                            }
+                        }
+                        // A second time soon after the first, the seed is of
+                        // no use.
+                        Err(Why::Work) if since_work.is_none() => {
+                            self.stats.work_reseeds = self.stats.work_reseeds.saturating_add(1);
+                            worked = true;
+                        }
+                        Err(why) => skip = Some(why),
+                    }
+                }
                 match applied {
                     Some(state) => state,
                     None => {
@@ -630,8 +798,20 @@ impl Registry {
                                 QueryContext::reading(tx, compiled).map_err(WatchError::Storage)?
                             }
                         };
+                        let skip = skip.map(|why| {
+                            count(&mut self.stats, why);
+                            Fallback::new(why, cost, room.available, failures)
+                        });
                         (
-                            rebuild(&context, &view.statement, true, available, &mut self.stats)?,
+                            rebuild(
+                                &context,
+                                &view.statement,
+                                skip,
+                                History { failures, worked },
+                                room,
+                                &deadline,
+                                &mut self.stats,
+                            )?,
                             true,
                         )
                     }
@@ -643,8 +823,10 @@ impl Registry {
                     rebuild(
                         context.as_ref().ok_or(WatchError::Rejected)?,
                         &view.statement,
-                        self.sqlite_only,
-                        available,
+                        sqlite_only.then(unsupported),
+                        History::default(),
+                        room,
+                        &deadline,
                         &mut self.stats,
                     )?,
                     true,
@@ -658,6 +840,44 @@ impl Registry {
         view.state_bytes = bytes;
         Ok(())
     }
+}
+
+/// The failed plans before a seed.
+#[derive(Debug, Clone, Copy, Default)]
+struct History {
+    failures: u32,
+    /// The last one needed more than the work limit.
+    worked: bool,
+}
+
+/// The limits of a seed.
+#[derive(Debug, Clone, Copy)]
+struct Room {
+    available: usize,
+    memory: usize,
+    /// A test gives the time of each query and seed.
+    cost: Option<Duration>,
+}
+
+impl Room {
+    fn took(self, measured: Duration) -> Duration {
+        self.cost.unwrap_or(measured)
+    }
+}
+
+fn unsupported() -> Fallback {
+    Fallback::new(Why::Unsupported, Duration::ZERO, 0, 0)
+}
+
+fn count(stats: &mut WatchStats, why: Why) {
+    let counter = match why {
+        Why::Unsupported => &mut stats.unsupported,
+        Why::Memory => &mut stats.no_memory,
+        Why::Work => &mut stats.work_errors,
+        Why::Value => &mut stats.value_errors,
+        Why::Time => &mut stats.timeouts,
+    };
+    *counter = counter.saturating_add(1);
 }
 
 impl View {
@@ -808,31 +1028,63 @@ fn sqlite_code(error: &rusqlite::Error) -> Option<ErrorCode> {
     }
 }
 
+/// Queries SQLite, then seeds a plan unless `skip` says why not or the time of
+/// the call has passed.
 fn rebuild(
     context: &QueryContext<'_, '_>,
     statement: &Statement,
-    sqlite_only: bool,
-    available: usize,
+    skip: Option<Fallback>,
+    history: History,
+    room: Room,
+    deadline: &Deadline,
     stats: &mut WatchStats,
 ) -> Result<(State, usize), WatchError> {
     let oracle = query(context, statement, stats)?;
-    if !sqlite_only
-        && let Some(plan) = Incremental::seed(context, statement, &oracle, available, stats)?
-    {
-        let state = State::Incremental {
-            plan: Box::new(plan),
-            columns: oracle.columns.clone(),
-            sources: oracle.sources.clone(),
-            dirty: DirtyKeys::default(),
-            latest: None,
+    let fallback = if let Some(fallback) = skip {
+        fallback
+    } else {
+        let start = Instant::now();
+        let seeded = Incremental::seed(
+            context,
+            statement,
+            &oracle,
+            room.available,
+            room.memory,
+            deadline,
+            stats,
+        )?;
+        let why = match seeded {
+            Ok(mut plan) => {
+                plan.cost = room.took(start.elapsed());
+                plan.failures = history.failures;
+                plan.since_work = history.worked.then_some(0);
+                let state = State::Incremental {
+                    plan: Box::new(plan),
+                    columns: oracle.columns.clone(),
+                    sources: oracle.sources.clone(),
+                    dirty: DirtyKeys::default(),
+                    latest: None,
+                };
+                match state.bounded(room.available) {
+                    Ok(accepted) => return Ok(accepted),
+                    Err(_) => Why::Memory,
+                }
+            }
+            Err(why) => why,
         };
-        if let Ok(accepted) = state.bounded(available) {
-            return Ok(accepted);
-        }
-    }
+        count(stats, why);
+        // A plan that had no time waits for the whole time of the call.
+        let cost = if why == Why::Time {
+            deadline.elapsed()
+        } else {
+            start.elapsed()
+        };
+        Fallback::new(why, room.took(cost), room.available, history.failures)
+    };
     State::Sqlite {
         result: oracle,
         dirty: false,
+        fallback,
     }
-    .bounded(available)
+    .bounded(room.available)
 }
