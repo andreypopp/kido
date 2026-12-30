@@ -13,9 +13,11 @@ fn main() -> ExitCode {
         return match (|| {
             let socket = ko_sys::fd::inherited(3)?;
             let lock = ko_sys::fd::inherited(4)?;
+            let data = ko_sys::fd::inherited(5)?;
             storage::storage_child(
                 socket.into(),
                 lock.into(),
+                data.into(),
                 Duration::from_secs(10),
                 Duration::from_secs(10),
             )

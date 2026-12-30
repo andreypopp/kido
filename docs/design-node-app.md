@@ -1159,8 +1159,9 @@ proof of approval. A client must never supply it. The child checks the user
 of its peer. This check does not authenticate the supervisor against
 another process of the same user.
 
-The child also gets a copy of the session lock on descriptor 4. It
-sets both descriptors to close on exec. The child gets no observer
+The child also gets a copy of the session lock on descriptor 4 and a
+second private Unix socket on descriptor 5. It sets all three descriptors
+to close on exec. The child gets no observer
 or directory descriptor. Neither process explicitly unlocks the
 session file. On macOS and Linux, the copies refer to the same lock.
 The last close releases it. If the supervisor dies or the child cannot
@@ -1199,6 +1200,24 @@ start a new request on a stream that contains part of an old one.
 After a complete write it must read the result, even if the peer left.
 The worker has ten seconds to complete the exchange. A missing or
 incorrect reply stops the dashboard, not only the peer.
+
+Descriptor 5 is for service data, not for catalog requests. After the
+open reply, the supervisor can take the `storage::data::DataLink` once.
+Keep it open through shutdown, even if no service uses it. The storage
+link keeps an endpoint that the supervisor did not take.
+
+Open a new peer handle for each authenticated connection that uses
+service data. Supply the service identity from authentication, not an
+identity from the request. Two connections to the same service have
+different handles. A receipt identifies one job on this link. Neither
+value is a client request ID. Retire the handle when the connection
+loses access. Drain each receipt once, even after retirement.
+
+The first record prepares an operation. It does not authorize the child
+to run it. Before the final byte, check the lease, the ticket and the
+deadline again. Send `+` to dispatch the operation or `-` to discard it.
+A lost connection after dispatch can leave the outcome unknown. Never
+repeat the operation to find out if it committed.
 
 On shutdown the supervisor revokes the service host grant and stops
 the service host. It closes the tools listener and connections, stops

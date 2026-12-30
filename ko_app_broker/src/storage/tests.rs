@@ -62,15 +62,19 @@ impl Drop for Project {
 pub(super) fn start_worker(
     session_lock: File,
     record_timeout: Duration,
-) -> (UnixStream, JoinHandle<io::Result<()>>) {
+) -> (UnixStream, UnixStream, JoinHandle<io::Result<()>>) {
     let (client, stream) = UnixStream::pair().unwrap();
+    let (data, worker_data) = UnixStream::pair().unwrap();
+    data.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let startup = Duration::from_secs(2);
     client
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     client.set_write_timeout(Some(startup)).unwrap();
-    let worker = thread::spawn(move || worker::run(stream, session_lock, startup, record_timeout));
-    (client, worker)
+    let worker = thread::spawn(move || {
+        worker::run(stream, session_lock, worker_data, startup, record_timeout)
+    });
+    (client, data, worker)
 }
 
 fn private_file(path: &Path, bytes: &[u8]) {
@@ -121,7 +125,7 @@ fn worker_closes_before_ack_and_on_parent_eof_or_path_replacement() {
     for action in ["close", "eof", "partial", "replace"] {
         let parent_lock = project.session_lock();
         let inherited = parent_lock.try_clone().unwrap();
-        let (mut client, worker) = start_worker(inherited, Duration::from_millis(40));
+        let (mut client, mut data, worker) = start_worker(inherited, Duration::from_millis(40));
         client.write_all(open.as_bytes()).unwrap();
         let mut reader = BufReader::new(client.try_clone().unwrap());
         let mut line = String::new();
@@ -166,6 +170,7 @@ fn worker_closes_before_ack_and_on_parent_eof_or_path_replacement() {
             assert!(line.is_empty());
             held.try_lock().unwrap();
         }
+        assert_eq!(data.read(&mut [0]).unwrap(), 0);
         assert_eq!(
             worker.join().unwrap().err().map(|error| error.kind()),
             match action {
@@ -213,10 +218,12 @@ fn worker_rejects_invalid_bootstrap_without_opening_storage() {
             .unwrap();
         client.write_all(record.as_bytes()).unwrap();
         client.shutdown(Shutdown::Write).unwrap();
+        let (_data, worker_data) = UnixStream::pair().unwrap();
         assert_eq!(
             worker::run(
                 stream,
                 project.session_lock(),
+                worker_data,
                 Duration::from_secs(2),
                 Duration::from_secs(2)
             )
@@ -227,10 +234,12 @@ fn worker_rejects_invalid_bootstrap_without_opening_storage() {
         assert!(!project.state().exists());
     }
     let (_client, stream) = UnixStream::pair().unwrap();
+    let (_data, worker_data) = UnixStream::pair().unwrap();
     assert_eq!(
         worker::run(
             stream,
             project.session_lock(),
+            worker_data,
             Duration::from_millis(25),
             Duration::from_millis(25)
         )
