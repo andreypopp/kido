@@ -19,7 +19,7 @@ export type ConnectedService = Omit<ServiceRow, "connected_at"> & { connectedAt:
 export type Service = {
   readonly identity: Readonly<Identity>;
   readonly signal: AbortSignal;
-  ready(): Promise<void>;
+  ready(options?: Options): Promise<void>;
   listServices(options?: Options): Promise<ConnectedService[]>;
   close(): Promise<void>;
 };
@@ -86,7 +86,7 @@ export function hostTools(binding: Readonly<Binding>, scope: Scope) {
         return {
           identity: Object.freeze(service),
           signal: link.signal,
-          async ready() { await link.request({ type: "ready" }); },
+          async ready({ signal }: Options = {}) { await link.request({ type: "ready" }, signal); },
           async listServices({ signal }: Options = {}) {
             const { rows } = await link.request({ type: "list_services" }, signal);
             return rows.map(({ connected_at, ...row }) => ({ ...row, connectedAt: connected_at }));

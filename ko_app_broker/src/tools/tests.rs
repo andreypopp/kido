@@ -9,6 +9,7 @@ use ko_sys::event::Mode;
 use ko_wire::protocol;
 use ko_wire::protocol::tools::FrameLimit;
 
+use super::peer::ACTIVE;
 use super::*;
 use crate::lease::{
     Stream,
@@ -96,6 +97,14 @@ impl Harness {
         self.tools.sync(&mut self.poll, &self.events).unwrap();
     }
 
+    fn until(&mut self, condition: impl Fn(&Tools) -> bool) {
+        let deadline = Instant::now().checked_add(Duration::from_secs(2)).unwrap();
+        while !condition(&self.tools) {
+            assert!(Instant::now() < deadline);
+            self.tick();
+        }
+    }
+
     fn connect(&mut self) -> UnixStream {
         let peer = UnixStream::connect(&self.path).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -179,6 +188,19 @@ impl Harness {
         Reply::decode(&self.line(peer), FrameLimit::Established).unwrap()
     }
 
+    fn authenticate(&mut self, peer: &UnixStream, metadata: &Metadata) {
+        auth(peer, 1, metadata);
+        let call = self.catalog().unwrap();
+        self.complete_catalog(call.ticket, Ok(metadata.clone()));
+        assert_eq!(
+            self.reply(peer),
+            Reply::Authenticated {
+                id: id(1),
+                service: metadata.service.clone()
+            }
+        );
+    }
+
     fn host(&mut self, grant: &HostGrant) -> UnixStream {
         let mut peer = self.connect();
         peer.write_all(
@@ -216,8 +238,20 @@ impl Harness {
     }
 }
 
+mod data;
+
 fn id(value: u32) -> RequestId {
     RequestId::try_from(value).unwrap()
+}
+
+fn mux_reply(reader: &mut BufReader<&UnixStream>) -> Reply {
+    let mut line = Vec::new();
+    reader.read_until(b'\n', &mut line).unwrap();
+    Reply::decode(&line, FrameLimit::Established).unwrap()
+}
+
+fn mux_drained(peer: &Peer, last: u32) -> bool {
+    peer.last == Some(id(last)) && peer.next_work().is_none() && !peer.interest().writes()
 }
 
 fn metadata(name: &str, number: u8, title: &str) -> Metadata {
@@ -625,6 +659,323 @@ fn terminal_error_keeps_the_live_slot_until_its_reply_drains() {
         }
     ));
     assert_eq!(h.tools.peers.len(), 0);
+}
+
+#[test]
+fn mux_cancels_only_own_queued_work_and_keeps_committed_readiness() {
+    let mut h = Harness::new();
+    let meta = metadata("a", 1, "A");
+    let mut first = h.direct();
+    let second = h.direct();
+    for peer in [&first, &second] {
+        h.welcome(peer);
+        h.authenticate(peer, &meta);
+    }
+    let cancel = |id_value, target| Request::Cancel {
+        id: id(id_value),
+        target: id(target),
+    };
+    let mut frames = Request::Ready { id: id(2) }
+        .encode(FrameLimit::Established)
+        .unwrap();
+    frames.extend(cancel(3, 2).encode(FrameLimit::Established).unwrap());
+    let (start, tail) = frames.split_at(10);
+    first.write_all(start).unwrap();
+    h.tick();
+    first.write_all(tail).unwrap();
+    send(&second, Request::Ready { id: id(2) });
+    h.tick();
+    send(&second, cancel(3, 2));
+    h.until(|tools| tools.peers.len() == 2 && tools.peers.iter().all(|peer| mux_drained(peer, 3)));
+    let mut first_reader = BufReader::new(&first);
+    let mut second_reader = BufReader::new(&second);
+    assert_eq!(
+        mux_reply(&mut first_reader),
+        Reply::Error {
+            id: id(2),
+            kind: ErrorKind::Cancelled,
+            message: message(ErrorKind::Cancelled).unwrap(),
+        }
+    );
+    assert_eq!(mux_reply(&mut first_reader), Reply::CancelAck { id: id(3) });
+    assert_eq!(mux_reply(&mut second_reader), Reply::Ready { id: id(2) });
+    assert_eq!(
+        mux_reply(&mut second_reader),
+        Reply::CancelAck { id: id(3) }
+    );
+    send(&first, Request::ListServices { id: id(4) });
+    h.until(|tools| tools.peers.iter().any(|peer| mux_drained(peer, 4)));
+    let Reply::Services { rows, .. } = mux_reply(&mut first_reader) else {
+        panic!("expected rows")
+    };
+    assert_eq!(rows.iter().filter(|row| row.as_ref().ready).count(), 1);
+    send(&second, Request::ListServices { id: id(4) });
+    send(&second, Request::ListServices { id: id(5) });
+    h.until(|tools| {
+        tools
+            .peers
+            .iter()
+            .any(|peer| peer.next_work() == Some(&id(5)))
+    });
+    send(&first, cancel(6, 5));
+    h.until(|tools| {
+        tools.peers.iter().any(|peer| mux_drained(peer, 6))
+            && tools.peers.iter().any(|peer| mux_drained(peer, 5))
+    });
+    assert_eq!(mux_reply(&mut first_reader), Reply::CancelAck { id: id(6) });
+    for value in [4, 5] {
+        let Reply::Services { id: reply_id, .. } = mux_reply(&mut second_reader) else {
+            panic!("expected rows")
+        };
+        assert_eq!(reply_id, id(value));
+    }
+}
+
+#[test]
+fn buffered_control_frames_resume_without_socket_readiness() {
+    let mut h = Harness::new();
+    let meta = metadata("a", 1, "A");
+    let mut peer = h.direct();
+    h.welcome(&peer);
+    h.authenticate(&peer, &meta);
+    let frames: Vec<_> = std::iter::once(Request::Ready { id: id(2) })
+        .chain((3..=10).map(|value| Request::Cancel {
+            id: id(value),
+            target: id(if value == 10 { 2 } else { 1 }),
+        }))
+        .flat_map(|request| request.encode(FrameLimit::Established).unwrap())
+        .collect();
+    peer.write_all(&frames).unwrap();
+    h.tick();
+    let server = h.tools.peers.first().unwrap();
+    assert_eq!(server.controls(), TURN_FRAMES - 1);
+    assert_eq!(server.next_work(), Some(&id(2)));
+    assert!(server.buffered());
+    let Stream::Live(lease) = &h.observer else {
+        panic!("expected lease")
+    };
+    h.tools.advance(lease, &Events::default()).unwrap();
+    let server = h.tools.peers.first().unwrap();
+    assert_eq!(server.controls(), TURN_FRAMES);
+    assert_eq!(server.next_work(), None);
+    assert!(!server.buffered());
+    assert!(!h.rows().first().unwrap().as_ref().ready);
+    h.until(|tools| {
+        tools
+            .peers
+            .first()
+            .is_some_and(|peer| mux_drained(peer, 10))
+    });
+    let mut reader = BufReader::new(&peer);
+    for value in 3..10 {
+        assert_eq!(mux_reply(&mut reader), Reply::CancelAck { id: id(value) });
+    }
+    assert_eq!(
+        mux_reply(&mut reader),
+        Reply::Error {
+            id: id(2),
+            kind: ErrorKind::Cancelled,
+            message: message(ErrorKind::Cancelled).unwrap(),
+        }
+    );
+    assert_eq!(mux_reply(&mut reader), Reply::CancelAck { id: id(10) });
+}
+
+#[test]
+fn a_saturated_shared_pool_preserves_the_first_request_and_control_per_peer() {
+    let mut h = Harness::new();
+    let meta = metadata("a", 1, "A");
+    let mut clients = Vec::new();
+    for _ in 0..6 {
+        let peer = h.direct();
+        h.welcome(&peer);
+        h.authenticate(&peer, &meta);
+        clients.push(peer);
+    }
+    let client = clients.last().unwrap();
+    let mut shared = SHARED_ACTIVE;
+    for server in h.tools.peers.iter_mut().take(5) {
+        let count = shared.min(ACTIVE - 1);
+        shared -= count;
+        for value in 2..=(count as u32 + 2) {
+            server.admit(id(value), LiveOp::List).unwrap();
+        }
+    }
+    assert_eq!(shared, 0);
+    send(client, Request::Ready { id: id(2) });
+    send(
+        client,
+        Request::Cancel {
+            id: id(3),
+            target: id(1),
+        },
+    );
+    h.until(|tools| tools.peers.iter().any(|peer| mux_drained(peer, 3)));
+    let mut reader = BufReader::new(client);
+    for expected in [Reply::CancelAck { id: id(3) }, Reply::Ready { id: id(2) }] {
+        assert_eq!(mux_reply(&mut reader), expected);
+    }
+}
+
+#[test]
+fn repeated_ready_fails_only_that_operation() {
+    let mut h = Harness::new();
+    let meta = metadata("a", 1, "A");
+    let peer = h.direct();
+    h.welcome(&peer);
+    h.authenticate(&peer, &meta);
+    send(&peer, Request::Ready { id: id(2) });
+    send(&peer, Request::ListServices { id: id(3) });
+    send(&peer, Request::Ready { id: id(4) });
+    send(&peer, Request::ListServices { id: id(5) });
+    h.until(|tools| tools.peers.first().is_some_and(|peer| mux_drained(peer, 5)));
+    let mut reader = BufReader::new(&peer);
+    assert_eq!(mux_reply(&mut reader), Reply::Ready { id: id(2) });
+    for expected_id in [3, 5] {
+        if expected_id == 5 {
+            assert_eq!(
+                mux_reply(&mut reader),
+                Reply::Error {
+                    id: id(4),
+                    kind: ErrorKind::Invalid,
+                    message: message(ErrorKind::Invalid).unwrap(),
+                }
+            );
+        }
+        let Reply::Services { id: reply_id, rows } = mux_reply(&mut reader) else {
+            panic!("expected rows")
+        };
+        assert_eq!(reply_id, id(expected_id));
+        assert!(rows.first().unwrap().as_ref().ready);
+    }
+}
+
+#[test]
+fn mux_rejects_self_and_future_cancel_targets() {
+    let mut h = Harness::new();
+    let meta = metadata("a", 1, "A");
+    for target in [2, 3] {
+        let peer = h.direct();
+        h.welcome(&peer);
+        h.authenticate(&peer, &meta);
+        send(
+            &peer,
+            Request::Cancel {
+                id: id(2),
+                target: id(target),
+            },
+        );
+        assert_eq!(
+            h.reply(&peer),
+            Reply::Error {
+                id: id(2),
+                kind: ErrorKind::Invalid,
+                message: message(ErrorKind::Invalid).unwrap(),
+            }
+        );
+        assert_eq!(h.line(&peer), Vec::<u8>::new());
+    }
+}
+
+#[test]
+fn mux_count_overflow_drops_only_the_offender() {
+    let mut h = Harness::new();
+    let meta = metadata("a", 1, "A");
+    let survivor = h.direct();
+    h.welcome(&survivor);
+    h.authenticate(&survivor, &meta);
+    for controls in [false, true] {
+        let mut peer = h.direct();
+        h.welcome(&peer);
+        h.authenticate(&peer, &meta);
+        let request = |value| {
+            if controls {
+                Request::Cancel {
+                    id: id(value),
+                    target: id(1),
+                }
+            } else {
+                Request::ListServices { id: id(value) }
+            }
+        };
+        let frames: Vec<_> = (2..=ACTIVE as u32 + 1)
+            .flat_map(|value| request(value).encode(FrameLimit::Established).unwrap())
+            .collect();
+        peer.write_all(&frames).unwrap();
+        h.tick();
+        let Stream::Live(lease) = &h.observer else {
+            panic!("expected lease")
+        };
+        for _ in 1..ACTIVE.div_ceil(TURN_FRAMES) {
+            h.tools.advance(lease, &Events::default()).unwrap();
+        }
+        assert_eq!(
+            h.tools
+                .peers
+                .iter()
+                .map(|peer| if controls {
+                    peer.controls()
+                } else {
+                    peer.ordinary()
+                })
+                .max(),
+            Some(ACTIVE)
+        );
+        send(&peer, request(ACTIVE as u32 + 2));
+        h.until(|tools| tools.peers.len() == 1);
+        assert_eq!(h.line(&peer), Vec::<u8>::new());
+    }
+    send(&survivor, Request::Ready { id: id(2) });
+    assert_eq!(h.reply(&survivor), Reply::Ready { id: id(2) });
+}
+
+#[test]
+fn host_revocation_discards_queued_effects_before_reauthentication() {
+    let mut h = Harness::new();
+    let meta = metadata("a", 1, "A");
+    let grant = HostGrant::try_from("a".repeat(64)).unwrap();
+    h.tools.set_host(Some(grant.clone()));
+    let first = h.host(&grant);
+    let old = h.welcome(&first);
+    h.authenticate(&first, &meta);
+    send(&first, Request::ListServices { id: id(2) });
+    send(&first, Request::Ready { id: id(3) });
+    h.tick();
+    assert_eq!(h.tools.peers.first().unwrap().next_work(), Some(&id(3)));
+    h.tools.set_host(None);
+    assert_eq!(h.tools.peers.first().unwrap().ordinary(), 0);
+    assert_eq!(h.line(&first), Vec::<u8>::new());
+
+    let grant = HostGrant::try_from("b".repeat(64)).unwrap();
+    h.tools.set_host(Some(grant.clone()));
+    let second = h.host(&grant);
+    let new = h.welcome(&second);
+    assert_ne!(old, new);
+    h.authenticate(&second, &meta);
+    let rows = h.rows();
+    assert_eq!(rows.len(), 1);
+    let row = rows.first().unwrap().as_ref();
+    assert_eq!(row.connection, new);
+    assert!(!row.ready);
+}
+
+#[test]
+fn authenticated_frames_sent_before_the_auth_reply_are_rejected() {
+    let mut h = Harness::new();
+    let meta = metadata("a", 1, "A");
+    let peer = h.direct();
+    h.welcome(&peer);
+    auth(&peer, 1, &meta);
+    let call = h.catalog().unwrap();
+    h.complete_catalog(call.ticket, Ok(meta));
+    assert!(matches!(
+        h.tools.peers.first().unwrap().phase,
+        Phase::Authenticating(_)
+    ));
+    assert!(!h.rows().first().unwrap().as_ref().ready);
+    send(&peer, Request::Ready { id: id(2) });
+    assert_eq!(h.line(&peer), Vec::<u8>::new());
+    assert!(h.rows().is_empty());
 }
 
 #[test]

@@ -17,7 +17,7 @@ pub enum FrameLimit {
 }
 
 impl FrameLimit {
-    fn bytes(self) -> usize {
+    pub const fn bytes(self) -> usize {
         match self {
             Self::PreAuth => PRE_AUTH_BYTES,
             Self::Established => MAX_FRAME_BYTES,
@@ -66,13 +66,16 @@ fn encode(value: &impl Serialize, limit: FrameLimit) -> Result<Vec<u8>, FrameErr
 }
 
 macro_rules! frame {
-    ($type:ident $(, $limit:ident)?) => {
+    ($type:ident $(, $limit:ident, $data:pat => $validate:expr)?) => {
         impl $type {
             pub fn decode(line: &[u8] $(, $limit: FrameLimit)?) -> Result<Self, FrameError> {
                 decode(line, frame!(@limit $($limit)?))
             }
 
             pub fn encode(&self $(, $limit: FrameLimit)?) -> Result<Vec<u8>, FrameError> {
+                $(if let $data = self {
+                    $validate.map_err(|_| FrameError::Invalid)?;
+                })?
                 encode(self, frame!(@limit $($limit)?))
             }
         }
@@ -83,8 +86,8 @@ macro_rules! frame {
 
 frame!(ClientHello);
 frame!(ServerHello);
-frame!(Request, limit);
-frame!(Reply, limit);
+frame!(Request, limit, Self::Data { op, .. } => op.validate());
+frame!(Reply, limit, Self::Data { outcome, .. } => outcome.validate());
 
 macro_rules! checked {
     ($name:ident, String, $($rest:tt)*) => { checked!(@raw $name, String, "String", $($rest)*); };
@@ -418,6 +421,8 @@ pub enum ErrorKind {
     Busy,
     Unavailable,
     Internal,
+    Cancelled,
+    UnknownOutcome,
 }
 
 impl TryFrom<String> for ErrorKind {
@@ -432,6 +437,8 @@ impl TryFrom<String> for ErrorKind {
             "busy" => Ok(Self::Busy),
             "unavailable" => Ok(Self::Unavailable),
             "internal" => Ok(Self::Internal),
+            "cancelled" => Ok(Self::Cancelled),
+            "unknown_outcome" => Ok(Self::UnknownOutcome),
             _ => Err("invalid service error kind"),
         }
     }
@@ -497,6 +504,27 @@ pub enum Request {
     ListServices {
         id: RequestId,
     },
+    Data {
+        id: RequestId,
+        op: data::Operation,
+    },
+    Cancel {
+        id: RequestId,
+        target: RequestId,
+    },
+}
+
+impl Request {
+    pub fn id(&self) -> &RequestId {
+        match self {
+            Self::Enroll { id, .. }
+            | Self::Auth { id, .. }
+            | Self::Ready { id }
+            | Self::ListServices { id }
+            | Self::Data { id, .. }
+            | Self::Cancel { id, .. } => id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -555,6 +583,13 @@ pub enum Reply {
     Services {
         id: RequestId,
         rows: Vec<ServiceRow>,
+    },
+    Data {
+        id: RequestId,
+        outcome: data::Outcome,
+    },
+    CancelAck {
+        id: RequestId,
     },
     Error {
         id: RequestId,
@@ -620,6 +655,120 @@ mod tests {
             } else {
                 assert_eq!(result, Err(FrameError::Invalid), "{label}");
             }
+        }
+    }
+
+    #[test]
+    fn data_frames_check_nested_payloads() {
+        let limit = FrameLimit::Established;
+        let id = RequestId::try_from(9).unwrap();
+        let request = Request::Data {
+            id: id.clone(),
+            op: data::Operation::ExecuteBatch { statements: vec![] },
+        };
+        assert_eq!(request.encode(limit), Err(FrameError::Invalid));
+        assert_eq!(
+            Request::decode(b"{\"type\":\"data\",\"id\":9,\"op\":{\"type\":\"execute_batch\",\"statements\":[]}}\n", limit),
+            Err(FrameError::Invalid)
+        );
+        let line = b"{\"type\":\"data\",\"id\":9,\"op\":{\"type\":\"unwatch\",\"watch\":\"1\"}}\n";
+        let request = Request::decode(line, limit).unwrap();
+        assert_eq!(request.id(), &id);
+        assert_eq!(request.encode(limit).unwrap(), line);
+
+        let reply = Reply::Data {
+            id,
+            outcome: data::Outcome::Defined {},
+        };
+        let line = b"{\"type\":\"data\",\"id\":9,\"outcome\":{\"type\":\"defined\"}}\n";
+        assert_eq!(Reply::decode(line, limit), Ok(reply.clone()));
+        assert_eq!(reply.encode(limit).unwrap(), line);
+        let invalid = Reply::Data {
+            id: RequestId::try_from(9).unwrap(),
+            outcome: data::Outcome::Batch { results: vec![] },
+        };
+        assert_eq!(invalid.encode(limit), Err(FrameError::Invalid));
+        assert_eq!(
+            Reply::decode(
+                b"{\"type\":\"data\",\"id\":9,\"outcome\":{\"type\":\"batch\",\"results\":[]}}\n",
+                limit
+            ),
+            Err(FrameError::Invalid)
+        );
+    }
+
+    #[test]
+    fn data_frames_keep_the_phase_byte_limit() {
+        let request = Request::Data {
+            id: RequestId::try_from(9).unwrap(),
+            op: data::Operation::Execute {
+                statement: data::Statement {
+                    sql: "x".repeat(PRE_AUTH_BYTES),
+                    params: vec![],
+                },
+            },
+        };
+        let line = request.encode(FrameLimit::Established).unwrap();
+        assert_eq!(
+            Request::decode(&line, FrameLimit::Established),
+            Ok(request.clone())
+        );
+        assert_eq!(
+            Request::decode(&line, FrameLimit::PreAuth),
+            Err(FrameError::TooLarge)
+        );
+        assert_eq!(
+            request.encode(FrameLimit::PreAuth),
+            Err(FrameError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn cancellation_frames_check_shape_not_request_order() {
+        let phase = FrameLimit::Established;
+        let id = RequestId::try_from(9).unwrap();
+        let target = RequestId::try_from(10).unwrap();
+        let request = Request::Cancel {
+            id: id.clone(),
+            target,
+        };
+        assert_eq!(
+            request.encode(phase).unwrap(),
+            b"{\"type\":\"cancel\",\"id\":9,\"target\":10}\n"
+        );
+        assert_eq!(
+            Request::decode(&request.encode(phase).unwrap(), phase),
+            Ok(request)
+        );
+        assert_eq!(
+            Request::decode(b"{\"type\":\"cancel\",\"id\":9,\"target\":0}\n", phase),
+            Err(FrameError::Invalid)
+        );
+        assert_eq!(
+            Request::decode(b"{\"type\":\"cancel\",\"id\":9}\n", phase),
+            Err(FrameError::Invalid)
+        );
+        let ack = Reply::CancelAck { id };
+        assert_eq!(
+            ack.encode(phase).unwrap(),
+            b"{\"type\":\"cancel_ack\",\"id\":9}\n"
+        );
+        assert_eq!(Reply::decode(&ack.encode(phase).unwrap(), phase), Ok(ack));
+        for (tag, kind) in [
+            ("cancelled", ErrorKind::Cancelled),
+            ("unknown_outcome", ErrorKind::UnknownOutcome),
+        ] {
+            let line = format!(
+                "{{\"type\":\"error\",\"id\":9,\"kind\":\"{tag}\",\"message\":\"Error\"}}\n"
+            );
+            assert_eq!(
+                Reply::decode(line.as_bytes(), phase),
+                Ok(Reply::Error {
+                    id: RequestId::try_from(9).unwrap(),
+                    kind,
+                    message: Message::try_from("Error".to_owned()).unwrap(),
+                })
+            );
         }
     }
 

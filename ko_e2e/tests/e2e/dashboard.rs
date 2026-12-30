@@ -329,7 +329,11 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
               if (service.signal.aborted || performance.now() >= deadline) return;
               await new Promise(resolve => setTimeout(resolve, 10));
             }
-            if (!service.signal.aborted) await service.ready();
+            if (service.signal.aborted) return;
+            const [, rows] = await Promise.all([service.ready(), service.listServices()]);
+            if (rows.some(row => row.id === service.identity.id && row.name === 'tasks')) {
+              writeFileSync('tasks-listed', 'listed');
+            }
           })().catch(() => {});
           return { close() { writeFileSync('tasks-closed', 'closed'); } };
         }
@@ -374,6 +378,9 @@ fn dashboard_live_launch_lifetime_and_no_replay() {
         found
     };
     let first = ready(&build, "Tasks");
+    poll("service lists itself alongside readiness", || {
+        project.join("tasks-listed").exists()
+    });
     fs::write(&broken, "export function main() {}").unwrap();
     poll("fixed module clears the load failure", || {
         feed(&build) == [first.clone()]

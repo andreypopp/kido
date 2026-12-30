@@ -1,0 +1,89 @@
+use std::io;
+use std::time::Instant;
+
+use ko_wire::protocol::tools::{
+    ErrorKind, Service,
+    data::{Operation, Outcome},
+};
+
+use crate::lease::Lease;
+
+use super::{Ticket, Tools, peer::Peer};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PeerKey(Ticket);
+
+#[derive(Debug)]
+pub struct DataCall {
+    pub ticket: Ticket,
+    pub peer: PeerKey,
+    pub actor: Service,
+    pub op: Operation,
+    pub deadline: Instant,
+}
+
+impl Tools {
+    pub fn take_data(&mut self, lease: &Lease) -> Option<DataCall> {
+        self.sweep(lease);
+        if !self.data_retired.is_empty() {
+            return None;
+        }
+        let index = self.peers.iter().position(Peer::data_ready)?;
+        let ticket = self.ticket().ok()?;
+        let key = if let Some(key) = self.peers.get(index)?.data_key() {
+            key
+        } else {
+            PeerKey(self.ticket().ok()?)
+        };
+        let call = self.peers.get_mut(index)?.take_data(ticket, key)?;
+        let peer = self.peers.remove(index);
+        self.peers.push(peer);
+        Some(call)
+    }
+
+    pub fn data_current(&mut self, ticket: Ticket, lease: &Lease) -> bool {
+        self.sweep(lease);
+        self.peers.iter().any(|peer| peer.data_current(ticket))
+    }
+
+    pub fn take_data_cancel(&mut self) -> Option<Ticket> {
+        self.peers.iter_mut().find_map(Peer::take_data_cancel)
+    }
+
+    pub fn take_retired(&mut self) -> Option<PeerKey> {
+        self.data_retired.pop()
+    }
+
+    pub fn retire_data_peer(&mut self, key: PeerKey) {
+        if let Some(index) = self
+            .peers
+            .iter()
+            .position(|peer| peer.data_key() == Some(key))
+        {
+            let peer = self.peers.swap_remove(index);
+            self.finish(peer, false);
+        }
+    }
+
+    pub fn complete_data(
+        &mut self,
+        ticket: Ticket,
+        result: Result<Outcome, ErrorKind>,
+        lease: &Lease,
+    ) -> io::Result<bool> {
+        self.sweep(lease);
+        let Some(index) = self.peers.iter().position(|peer| peer.has_data(ticket)) else {
+            return Ok(false);
+        };
+        let mut peer = self.peers.remove(index);
+        let room = self.output_budget(&peer);
+        let result = peer.complete_data(ticket, result, room);
+        let keep = result.is_ok() && peer.current(lease);
+        self.finish(peer, keep);
+        match result {
+            Ok(deliver) => Ok(keep && deliver),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}

@@ -551,9 +551,10 @@ authentication. Check both the name and the permanent ID in the
 authentication reply. Send metadata only when the caller supplied it.
 An empty string and an absent field have different meanings.
 
-The caller must call `ready()` explicitly. A service list keeps one
-entry per connection and the UTC timestamp from the broker. The service
-signal reports the end of the connection. The signal that a caller
+The caller must call `ready()` explicitly. Both `ready()` and
+`listServices()` accept an optional `{ signal }`. A service list keeps
+one entry per connection and the UTC timestamp from the broker. The
+service signal reports the end of the connection. The signal that a caller
 supplies to an operation applies only to that operation. The host's
 scope covers the whole connection, including startup ("Dashboard
 service modules"). Register cleanup before opening a socket. Closing
@@ -561,18 +562,46 @@ a socket can cancel a caller's wait while credential publication is
 still in progress. Cleanup waits for both the socket and the pending
 credential work before the host can start a replacement.
 
-`webview/app/tools/socket.ts` permits one request at a time. It does
-not queue a second request. The handshake deadline includes the time
-to connect. Each request deadline includes the write and the complete
-reply. An idle authenticated connection has no deadline. The client
-checks the reply type and request ID. It does not show the broker's
-error text, which could contain private data.
+`webview/app/tools/socket.ts` keeps the handshake, enrollment and
+authentication in sequence. The handshake deadline includes the time
+to connect. After authentication, calls to `ready()` and
+`listServices()` can overlap on one connection. The client accepts
+at most 32 operations, including calls that wait for space to write.
+It reserves space for one cancellation per operation. A full client
+refuses another operation without closing the connection.
 
-Cancellation before dispatch leaves the connection usable. Once the
-client has sent a request, cancellation closes the connection. The
-protocol has no cancel message. A late reply must not become the reply
-to a different request. Unexpected input, invalid frames, end of stream
-and timeouts also end the connection. There is no automatic reconnect.
+The writer assigns increasing request IDs in transmission order.
+The reader matches each reply by ID and expected type. It can receive
+parts of a frame or several frames in one read. The request must have
+been sent before the first part of its reply. Replies can arrive out
+of order. An error for one operation does not reject another. For
+example, the broker refuses a second `ready()` but still processes a
+list on the same connection. The client does not show the broker's
+error text, which can contain private data.
+
+Cancellation before the first write sends nothing. After dispatch,
+the client sends a separate `cancel` request for the original ID. It
+keeps the operation's slot until it receives both the original reply
+and `cancel_ack`, in either order. The acknowledgement does not mean
+that the operation had no effect.
+
+For `listServices()`, cancellation rejects the call immediately. The
+client still checks the late reply and discards the rows. For
+`ready()`, the original reply decides the result. If the broker has
+made the service ready, the call succeeds even after cancellation.
+Only a `cancelled` reply confirms cancellation after dispatch. If the
+connection ends before the result is known, `ready()` rejects with
+an error whose `kind` is `unknown_outcome`. A missing acknowledgement
+cannot change a known result.
+
+The welcome has five seconds. Each operation has ten seconds,
+including the wait to write and the time to read its reply. A
+cancellation has its own deadline and does not extend the original
+one. Expiry before dispatch removes only that call. Before each
+write, the client checks the deadlines of all dispatched calls.
+Expiry after dispatch, a malformed frame or an unexpected reply ends
+that connection. An idle authenticated connection has no deadline. The
+client does not retry a request or reconnect.
 
 ## Service tool definitions and calls
 
@@ -1440,13 +1469,86 @@ The caller must check child status on each wake. A grant refresh can
 already have read the signal pipe. The transport does not wait for a child.
 
 At most 32 connections can wait for authentication. At most 128 can
-hold or reserve an authenticated slot. Each peer sends one frame and
-waits for one reply. The handshake has five seconds. The next request
-before authentication, a partial frame and a blocked reply each have
-a deadline. An idle authenticated connection has none. Large partial
-frames cannot take the space reserved for small requests from other
-peers. If a list cannot fit the output budget, the broker can return
-`busy` without removing the authenticated connection.
+hold or reserve an authenticated slot. Until the broker finishes
+writing the authentication reply, each peer sends one frame and waits
+for one reply. The handshake has five seconds. The next request before
+authentication also has a deadline.
+
+After authentication the peer can send several requests without
+waiting for a reply. The broker keeps each connection's pending work
+on that peer. It admits cancellation before dispatch and runs ordinary
+requests in order. Thus a list after a successful ready request sees
+the new state. A second ready request with a new ID returns `invalid`
+without cancelling later requests. A repeated request ID, a malformed
+frame or a request in the wrong phase ends the connection.
+
+The supervisor takes a data operation only when the storage link has
+capacity. A taken operation has its own ticket. Its peer key identifies
+one authenticated connection, not a file descriptor, a client request
+ID or a service identity. The supervisor maps that key to the storage
+peer and the ticket to the storage receipt. It must check the ticket
+against a fresh lease immediately before it authorizes dispatch. This
+check does not read the peer socket. A later request can already be on
+that socket.
+
+A taken operation keeps its slot until the terminal reply drains or the
+peer leaves. It does not block all later requests. For example, while a
+`next` waits for a change, the same peer can list services or remove the
+watch. Replies can arrive out of request order. The client must use the
+request ID to match them. The client reserves an ordinary request slot
+for `unwatch`. A supervisor that must release an undelivered watch uses
+the storage link directly, not a client request slot.
+
+The queue deadline applies until the supervisor takes the operation.
+The deadline on the call then limits admission to storage, not the
+return of a result. Storage starts its own deadline at dispatch. The
+transport allows time for both steps, including the idle wait for
+`next`. Expiry of the admission deadline alone does not invalidate a
+returned result. None of these deadlines extends an input or output
+deadline.
+
+The supervisor drains cancellation and retirement notices before it
+takes more work. A call to `take_data` can itself detect a retirement
+and return no work. Before the supervisor waits, it must drain these
+new notices and try again if storage has capacity. It retires each
+storage peer when its connection ends,
+even if that peer has no outstanding operation. On shutdown it retires
+all remaining mappings before it stops the transport. After a peer
+leaves, the supervisor must still drain storage replies. It must not
+deliver them to a new connection. If the transport cannot queue a
+completed operation's reply within its output budget, it closes that
+connection. It cannot report a committed operation as `busy`.
+
+The broker rotates among peers and limits the number of frames,
+bytes and operations per turn. Before dispatch on a peer, the broker
+processes all complete frames already in that peer's input buffer.
+Thus a turn limit cannot make a request overtake a buffered
+cancellation. If complete frames or local work such as `ready` remain
+runnable in memory, a timer resumes the work without a new socket
+event. A data request alone does not cause an immediate wake. The
+supervisor must try to take work when storage capacity becomes
+available. An incomplete frame or a blocked write alone does not
+cause an immediate wake.
+
+The broker limits ordinary requests and cancellations separately.
+`ko_app_broker/src/tools.rs` and `ko_app_broker/src/tools/peer.rs`
+set the queue limits and deadlines. The broker reserves one ordinary
+slot for each possible live peer. Thus a group of blocked peers cannot
+take the last slot of another peer. A reply counts against the limit
+until the writer finishes it. The writer finishes each frame before
+it starts another. Separate input and output budgets
+reserve room for small frames from other peers and for cancellation
+replies. If a list cannot fit, the broker can return `busy` without
+removing the authenticated connection. An overflow can close the
+connection that caused it.
+
+A partial input frame, queued work and a blocked output frame have
+separate deadlines. The output deadline starts when the broker queues
+the frame. New input and progress on earlier replies do not extend it.
+An idle authenticated connection has no deadline.
+Loss of access or disconnection discards that peer's queued work and
+output. A new connection cannot inherit them, even if it has the same
+service name or the operating system reuses a file descriptor.
 
 ## Service catalog
 
@@ -1512,6 +1614,32 @@ duplicates. The codecs check the names, not the order.
 Match the complete service name before the separator:
 a service name can itself contain a period. No list or diagnostic
 may include a pane token, grant or enrollment secret.
+
+An authenticated peer can send a `data` request. The operation and
+successful outcome use the types in `ko_wire/src/protocol/tools/data.rs`.
+The reply carries the original request ID. A failure uses the same
+error reply as other requests. The peer does not supply an actor or a
+storage handle. The broker uses the service that authenticated on that
+connection.
+
+A cancellation has its own request ID and names an earlier ID on the
+same authenticated connection. The broker acknowledges the cancellation
+with `cancel_ack`. This acknowledgment does not mean that it undid an
+operation. If the target was still queued, its own terminal reply is
+an error of kind `cancelled`. After the supervisor takes a data
+operation, the broker forwards the cancellation and waits for the
+storage result. The acknowledgment can arrive first. A known write
+result or an unknown outcome still stands. If a cancelled `watch`
+succeeds before the transport accepts its result, the supervisor must
+release the new watch and the client receives `cancelled`. A reset from
+`next` is not a new registration. A cancellation cannot retract a reply
+that the transport has already queued.
+
+An unknown earlier ID, a completed request or a cancellation as target
+is a no-op. The broker does not keep a history of completed IDs. A
+request cannot target itself or a future ID. The error `unknown_outcome`
+means that the result of the original operation is not known. Neither
+error kind is a cancellation acknowledgment.
 
 The codecs check complete frames. They do not prove the caller's
 identity, check the order of requests or enforce a deadline. The
