@@ -272,6 +272,7 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("median", Rows),
         ("min", Scalar),
         ("mod", Scalar),
+        ("new_id", Volatile),
         ("nth_value", Rows),
         ("ntile", Rows),
         ("nullif", Scalar),

@@ -7,6 +7,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::thread::{self, JoinHandle};
 
+mod random;
 #[path = "../../tests/sales/mod.rs"]
 #[allow(
     dead_code,
@@ -14,7 +15,6 @@ use std::thread::{self, JoinHandle};
 )]
 #[allow(clippy::arithmetic_side_effects)]
 pub(super) mod sales;
-mod random;
 pub(super) mod workloads;
 
 #[derive(Debug)]

@@ -1,0 +1,14 @@
+[
+  {"label": "first id", "previous": "0", "milliseconds": 1798675200000, "random": "12345", "bits": "8100512960480552366899212345", "text": "06hcjsbr000000000c1s"},
+  {"label": "random bits above 52 are cut", "previous": "0", "milliseconds": 1798675200000, "random": "18446744073709551615", "bits": "8100512960485055966526570495", "text": "06hcjsbr03zzzzzzzzzz"},
+  {"label": "a later millisecond", "previous": "8100512960480552366899212345", "milliseconds": 1798675200001, "random": "7", "bits": "8100512960485055966526570503", "text": "06hcjsbr040000000007"},
+  {"label": "the same millisecond", "previous": "8100512960480552366899212345", "milliseconds": 1798675200000, "random": "99", "bits": "8100512960480552366899212445", "text": "06hcjsbr000000000c4x"},
+  {"label": "the clock went back", "previous": "8100512960480552366899212345", "milliseconds": 1798675140000, "random": "4294967295", "bits": "8100512960480552371194179641", "text": "06hcjsbr000004000c1s"},
+  {"label": "random bits above 32 are cut", "previous": "8100512960480552366899212345", "milliseconds": 1798675200000, "random": "1099511627781", "bits": "8100512960480552366899212351", "text": "06hcjsbr000000000c1z"},
+  {"label": "an increment carries into the milliseconds", "previous": "8100512960485055966526570495", "milliseconds": 1798675200000, "random": "0", "bits": "8100512960485055966526570496", "text": "06hcjsbr040000000000"},
+  {"label": "zero milliseconds", "previous": "0", "milliseconds": 0, "random": "0", "bits": "1", "text": "00000000000000000001"},
+  {"label": "the largest millisecond", "previous": "0", "milliseconds": 281474976710655, "random": "4503599627370495", "bits": "1267650600228229401496703205375", "text": "zzzzzzzzzzzzzzzzzzzz"},
+  {"label": "milliseconds above 48 bits", "previous": "0", "milliseconds": 281474976710656, "random": "0"},
+  {"label": "an increment above 100 bits", "previous": "1267650600228229401496703205375", "milliseconds": 0, "random": "0"},
+  {"label": "the last bits", "previous": "1267650600228229401496703205374", "milliseconds": 0, "random": "0", "bits": "1267650600228229401496703205375", "text": "zzzzzzzzzzzzzzzzzzzz"}
+]
