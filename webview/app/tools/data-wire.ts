@@ -32,11 +32,12 @@ const BATCH_INPUT_BYTES = 8 * MIB;
 const MAX_COLUMNS = 128;
 const MAX_ROWS = 10000;
 const MAX_CELLS = 250000;
-const MAX_BATCH = 32;
+export const MAX_BATCH = 32;
+export const MAX_PARAMS = 256;
 const text = (value: unknown): value is string => typeof value === "string" && value.isWellFormed();
 const id = (value: unknown): value is string => text(value) && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/u.test(value);
 const decimal = (value: unknown): value is string => text(value) && /^(?:0|[1-9][0-9]{0,19})$/u.test(value);
-const token = (value: unknown): value is string => decimal(value) && value !== "0"
+export const isDataToken = (value: unknown): value is string => decimal(value) && value !== "0"
   && BigInt(value) <= 18446744073709551615n;
 const count = (value: unknown): value is string => decimal(value) && BigInt(value) <= 9223372036854775807n;
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object"
@@ -98,7 +99,7 @@ function definition(value: unknown): value is Definition {
 function statementCharge(value: unknown): number | undefined {
   if (!record(value) || !shape(value, ["sql", "params"]) || !text(value.sql)) return;
   const sql = bytes(value.sql);
-  if (sql > 64 * KIB || !array(value.params, 256, cell)) return;
+  if (sql > 64 * KIB || !array(value.params, MAX_PARAMS, cell)) return;
   const params = value.params.reduce((total, cell) => total + 16 + textBytes(cell), 0);
   if (params <= MIB) return 32 + sql + params;
 }
@@ -141,9 +142,9 @@ function queryCharge(value: unknown): number | undefined {
   return rowsCharge(value.rows, columns.width, row => row, columns.charge);
 }
 const item = (value: unknown): value is Item => record(value) && shape(value, ["key", "row"])
-  && token(value.key) && row(value.row);
+  && isDataToken(value.key) && row(value.row);
 const put = (value: unknown): value is Put => record(value) && shape(value, ["key", "row"], ["after"])
-  && token(value.key) && row(value.row) && (!Object.hasOwn(value, "after") || token(value.after));
+  && isDataToken(value.key) && row(value.row) && (!Object.hasOwn(value, "after") || isDataToken(value.after));
 
 function operationShape(value: unknown): value is DataOperation {
   if (!record(value)) return false;
@@ -151,9 +152,9 @@ function operationShape(value: unknown): value is DataOperation {
     case "define": return shape(value, ["type", "definition"]) && definition(value.definition);
     case "execute": case "watch": return shape(value, ["type", "statement"]) && statementCharge(value.statement) !== undefined;
     case "execute_batch": return shape(value, ["type", "statements"]) && batchFits(value.statements, BATCH_INPUT_BYTES, statementCharge);
-    case "next": return shape(value, ["type", "watch"], ["after"]) && token(value.watch)
-      && (!Object.hasOwn(value, "after") || token(value.after));
-    case "unwatch": return shape(value, ["type", "watch"]) && token(value.watch);
+    case "next": return shape(value, ["type", "watch"], ["after"]) && isDataToken(value.watch)
+      && (!Object.hasOwn(value, "after") || isDataToken(value.after));
+    case "unwatch": return shape(value, ["type", "watch"]) && isDataToken(value.watch);
     default: return false;
   }
 }
@@ -165,17 +166,17 @@ function resultShape(value: unknown): value is DataResult {
     case "executed": return shape(value, ["type", "result"]) && queryCharge(value.result) !== undefined;
     case "batch": return shape(value, ["type", "results"]) && batchFits(value.results, RESULT_BYTES, queryCharge);
     case "reset": {
-      if (!shape(value, ["type", "watch", "version", "columns", "items"]) || !token(value.watch)
-        || !token(value.version) || !array(value.items, MAX_ROWS, item)) return false;
+      if (!shape(value, ["type", "watch", "version", "columns", "items"]) || !isDataToken(value.watch)
+        || !isDataToken(value.version) || !array(value.items, MAX_ROWS, item)) return false;
       const columns = columnCharge(value.columns);
       const keys = new Set<string>();
       return columns !== undefined && value.items.every(({ key }) => !keys.has(key) && keys.add(key))
         && rowsCharge(value.items, columns.width, item => item.row, columns.charge) !== undefined;
     }
     case "patch": {
-      if (!shape(value, ["type", "watch", "from", "to", "remove", "put"]) || !token(value.watch)
-        || !token(value.from) || !token(value.to) || BigInt(value.to) !== BigInt(value.from) + 1n
-        || !array(value.remove, MAX_ROWS, token) || !array(value.put, MAX_ROWS, put)) return false;
+      if (!shape(value, ["type", "watch", "from", "to", "remove", "put"]) || !isDataToken(value.watch)
+        || !isDataToken(value.from) || !isDataToken(value.to) || BigInt(value.to) !== BigInt(value.from) + 1n
+        || !array(value.remove, MAX_ROWS, isDataToken) || !array(value.put, MAX_ROWS, put)) return false;
       const pending = new Set<string>();
       for (const put of value.put) pending.add(put.key);
       const removed = new Set(value.remove);
@@ -190,8 +191,8 @@ function resultShape(value: unknown): value is DataResult {
           return true;
         }) && rowsCharge(value.put, width, put => put.row, 0) !== undefined;
     }
-    case "idle": return shape(value, ["type", "watch", "version"]) && token(value.watch) && token(value.version);
-    case "unwatched": return shape(value, ["type", "watch"]) && token(value.watch);
+    case "idle": return shape(value, ["type", "watch", "version"]) && isDataToken(value.watch) && isDataToken(value.version);
+    case "unwatched": return shape(value, ["type", "watch"]) && isDataToken(value.watch);
     default: return false;
   }
 }

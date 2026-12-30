@@ -1,0 +1,256 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { dataClient, type DataPort, type SqlScalar, type SqlStatement } from "./data-client.ts";
+import { MAX_BATCH, MAX_PARAMS, type DataOperation, type DataResult } from "./data-wire.ts";
+
+type Reset = Extract<DataResult, { type: "reset" }>;
+const reset: Reset = { type: "reset", watch: "1", version: "1", columns: ["n"],
+  items: [{ key: "1", row: [{ type: "integer", value: "1" }] }] };
+
+function fake(request: DataPort["request"]) {
+  const lifetime = new AbortController();
+  const calls: DataOperation[] = [];
+  const client = dataClient({ signal: lifetime.signal, request(op, signal) {
+    calls.push(op);
+    return request(op, signal);
+  } });
+  return { client, calls, lifetime };
+}
+
+test("maps SQL scalars without rounding and validates batch correspondence", async () => {
+  const { client, calls } = fake(async op => {
+    if (op.type === "execute_batch") return { type: "batch", results: [{ columns: [], rows: [], row_count: "0" }] };
+    return { type: "executed", result: { columns: ["__proto__", "big"], rows: [[
+      { type: "real", value: "8000000000000000" }, { type: "real", value: "4415af1d78b58c40" },
+    ]], row_count: "1" } };
+  });
+  const service = { ...client };
+  const result = await service.execute("select", [null, true, "one", 1, 0.5, -0]);
+  assert.deepEqual(calls, [{ type: "execute", statement: { sql: "select", params: [
+    { type: "null" }, { type: "bool", value: true }, { type: "text", value: "one" },
+    { type: "integer", value: "1" }, { type: "real", value: "3fe0000000000000" },
+    { type: "real", value: "8000000000000000" },
+  ] } }]);
+  assert.deepEqual(result, { rows: [{ ["__proto__"]: -0, big: 1e20 }], rowCount: 1 });
+  for (const number of [NaN, Infinity, 1e20]) await assert.rejects(service.execute("select", [number]), RangeError);
+  assert.equal(calls.length, 1);
+  await assert.rejects(service.executeBatch([{ sql: "select" }, { sql: "update" }]), /Invalid batch reply/);
+});
+
+test("rejects oversized, sparse and null inputs before dispatch", async () => {
+  const { client, calls } = fake(async () => { throw new Error("Unexpected dispatch"); });
+  const params = new Array<SqlScalar>(MAX_PARAMS + 1);
+  const batch = new Array<SqlStatement>(MAX_BATCH + 1);
+  for (const array of [params, batch]) Object.defineProperty(array, 0, { get() { throw new Error("Unexpected read"); } });
+  await assert.rejects(client.execute("select", params), TypeError);
+  await assert.rejects(client.executeBatch(batch), TypeError);
+  await assert.rejects(client.execute("select", new Array<SqlScalar>(1)), TypeError);
+  await assert.rejects(client.executeBatch(new Array<SqlStatement>(1)), TypeError);
+  await assert.rejects(client.execute("select", null as unknown as SqlScalar[]), TypeError);
+  assert.equal(calls.length, 0);
+});
+
+test("rejects unsafe integer outputs and affected counts", async () => {
+  const { client } = fake(async op => ({ type: "executed", result:
+    op.type === "execute" && op.statement.sql === "select" ? {
+      columns: ["n"], rows: [[{ type: "integer", value: "-9007199254740993" }]], row_count: "1",
+    } : { columns: [], rows: [], row_count: "9007199254740992" },
+  }));
+  await assert.rejects(client.execute("select"), RangeError);
+  await assert.rejects(client.execute("update"), RangeError);
+});
+
+test("preserves known outcomes and does not replay dispatched writes", async () => {
+  const failure = new Error("unknown_outcome");
+  for (const outcome of [undefined, failure]) {
+    const abort = new AbortController();
+    const { client, calls } = fake(async () => {
+      abort.abort();
+      if (outcome) throw outcome;
+      return { type: "defined" };
+    });
+    const promise = client.define("table", { type: "object", properties: { n: { type: "integer" } },
+      required: ["n"], additionalProperties: false }, { signal: abort.signal });
+    if (outcome) await assert.rejects(promise, error => error === failure);
+    else await promise;
+    assert.deepEqual(calls.map(op => op.type), ["define"]);
+  }
+});
+
+test("renews only for demand and applies suppressed identities before the next request", async () => {
+  const replies: DataResult[] = [reset, { type: "idle", watch: "1", version: "1" }, {
+    type: "patch", watch: "1", from: "1", to: "2", remove: ["1"], put: [{ ...reset.items[0]!, key: "2" }],
+  }, { type: "patch", watch: "1", from: "2", to: "3", remove: ["2"], put: [] }];
+  const { client, calls } = fake(async op => op.type === "unwatch" ? { type: "unwatched", watch: op.watch } : replies.shift()!);
+  const watch = client.watch<{ n: number }>("select");
+  const iterator = watch[Symbol.asyncIterator]();
+  assert.equal(watch[Symbol.asyncIterator](), iterator);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await iterator.next(), { done: false, value: [{ n: 1 }] });
+  assert.deepEqual(calls.map(op => op.type), ["watch"]);
+  assert.deepEqual(await iterator.next(), { done: false, value: [] });
+  assert.deepEqual(calls.slice(1), [
+    { type: "next", watch: "1", after: "1" }, { type: "next", watch: "1", after: "1" },
+    { type: "next", watch: "1", after: "2" },
+  ]);
+  const closed = watch.close();
+  assert.equal(watch.close(), closed);
+  await iterator.return!();
+  assert.deepEqual(calls.slice(4), [{ type: "unwatch", watch: "1" }]);
+});
+
+test("requests one reset without a version and closes if recovery does not return a valid reset", async () => {
+  const gap = { type: "idle", watch: "1", version: "2" } satisfies DataResult;
+  for (const recovery of [gap, { ...reset, version: "2", items: [] }]) {
+    const replies: DataResult[] = [reset, gap, recovery];
+    const { client, calls } = fake(async op => op.type === "unwatch" ? { type: "unwatched", watch: op.watch } : replies.shift()!);
+    const watch = client.watch("select");
+    const iterator = watch[Symbol.asyncIterator]();
+    await iterator.next();
+    if (recovery.type === "idle") await assert.rejects(iterator.next(), { code: "reset" });
+    else assert.deepEqual(await iterator.next(), { done: false, value: [] });
+    await watch.close();
+    assert.deepEqual(calls.slice(1), [
+      { type: "next", watch: "1", after: "1" }, { type: "next", watch: "1" }, { type: "unwatch", watch: "1" },
+    ]);
+  }
+});
+
+test("claims a reset token before rejecting an unsafe integer", async () => {
+  const { client, calls } = fake(async op => op.type === "watch" ? {
+    ...reset, items: [{ key: "1", row: [{ type: "integer", value: "9007199254740993" }] }],
+  } : { type: "unwatched", watch: "1" });
+  const watch = client.watch("select");
+  await assert.rejects(watch[Symbol.asyncIterator]().next(), RangeError);
+  await watch.close();
+  assert.deepEqual(calls.slice(1), [{ type: "unwatch", watch: "1" }]);
+});
+
+test("does not claim an invalid initial token", async () => {
+  const { client, calls } = fake(async () => ({ ...reset, watch: "0" }));
+  const watch = client.watch("select");
+  await assert.rejects(watch[Symbol.asyncIterator]().next(), { code: "reset" });
+  await watch.close();
+  assert.deepEqual(calls.map(op => op.type), ["watch"]);
+});
+
+test("rejects a reset that rolls the current version back", async () => {
+  const replies: DataResult[] = [{ ...reset, version: "10" }, { ...reset, version: "9", items: [] }];
+  const { client, calls } = fake(async op => op.type === "unwatch" ? { type: "unwatched", watch: op.watch } : replies.shift()!);
+  const watch = client.watch("select");
+  const iterator = watch[Symbol.asyncIterator]();
+  await iterator.next();
+  await assert.rejects(iterator.next(), { code: "reset" });
+  await watch.close();
+  assert.deepEqual(calls.map(op => op.type), ["watch", "next", "unwatch"]);
+});
+
+test("an unsafe patch integer closes the watch without repair or partial output", async () => {
+  const replies: DataResult[] = [reset, { type: "patch", watch: "1", from: "1", to: "2", remove: ["1"],
+    put: [{ key: "2", row: [{ type: "integer", value: "9223372036854775807" }] }] }];
+  const { client, calls } = fake(async op => op.type === "unwatch" ? { type: "unwatched", watch: op.watch } : replies.shift()!);
+  const watch = client.watch("select");
+  const iterator = watch[Symbol.asyncIterator]();
+  const initial = await iterator.next();
+  await assert.rejects(iterator.next(), RangeError);
+  assert.deepEqual(initial, { done: false, value: [{ n: 1 }] });
+  await watch.close();
+  assert.deepEqual(calls.map(op => op.type), ["watch", "next", "unwatch"]);
+});
+
+test("fences an aborted start, cleaning up a token handed to the adapter", async () => {
+  const dispatched = Promise.withResolvers<AbortSignal>();
+  const reply = Promise.withResolvers<DataResult>();
+  const { client, calls, lifetime } = fake(async (op, signal) => {
+    assert.ok(signal);
+    if (op.type === "watch") {
+      dispatched.resolve(signal);
+      return reply.promise;
+    }
+    assert.equal(signal.aborted, false);
+    return { type: "unwatched", watch: "1" };
+  });
+  await client.watch("unused").close();
+  const watch = client.watch("select");
+  const iterator = watch[Symbol.asyncIterator]();
+  const pending = iterator.next();
+  const signal = await dispatched.promise;
+  await assert.rejects(iterator.next(), /pending demand/);
+  lifetime.abort();
+  assert.equal(signal.aborted, true);
+  const closing = watch.close();
+  reply.resolve(reset);
+  await assert.rejects(pending, { name: "AbortError" });
+  await closing;
+  assert.deepEqual(calls.map(op => op.type), ["watch", "unwatch"]);
+});
+
+test("returns during a pending next without publishing a stale update", async () => {
+  const reply = Promise.withResolvers<DataResult>();
+  const { client, calls } = fake(async op => {
+    if (op.type === "watch") return { ...reset, items: [] };
+    if (op.type === "next") return reply.promise;
+    return { type: "unwatched", watch: "1" };
+  });
+  const watch = client.watch("select");
+  const iterator = watch[Symbol.asyncIterator]();
+  assert.deepEqual(await iterator.next(), { done: false, value: [] });
+  const pending = iterator.next();
+  await iterator.return!();
+  reply.resolve({ ...reset, version: "2" });
+  assert.deepEqual(await pending, { done: true, value: undefined });
+  await watch.close();
+  assert.deepEqual(calls.map(op => op.type), ["watch", "next", "unwatch"]);
+});
+
+test("failed cleanup is sanitized, not retried, and retains a live slot", async () => {
+  for (const reject of [true, false]) {
+    const caller = new AbortController();
+    let nextToken = 0;
+    const { client, calls } = fake(async (op, signal) => {
+      if (op.type === "watch") return { ...reset, watch: String(++nextToken) };
+      assert.equal(op.type, "unwatch");
+      assert.ok(signal);
+      assert.notEqual(signal, caller.signal);
+      assert.equal(signal.aborted, false);
+      if (op.watch !== "1") return { type: "unwatched", watch: op.watch };
+      if (reject) throw new Error("Private transport text.");
+      return { type: "unwatched", watch: "99" };
+    });
+    const first = client.watch("select", [], { signal: caller.signal });
+    const iterator = first[Symbol.asyncIterator]();
+    await iterator.next();
+    caller.abort();
+    const closing = first.close();
+    await assert.rejects(closing, error => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, "Data watch cleanup failed.");
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+    assert.equal(first.close(), closing);
+    const others = Array.from({ length: 15 }, () => client.watch("select"));
+    await Promise.all(others.map(watch => watch[Symbol.asyncIterator]().next()));
+    await assert.rejects(client.watch("overflow")[Symbol.asyncIterator]().next(), /Too many/);
+    await Promise.all(others.map(watch => watch.close()));
+    assert.equal(calls.filter(op => op.type === "unwatch" && op.watch === "1").length, 1);
+    assert.equal(calls.filter(op => op.type === "watch").length, 16);
+  }
+});
+
+test("limits starting watches and releases a slot on teardown", async () => {
+  const reply = Promise.withResolvers<DataResult>();
+  const { client, calls } = fake(async op => op.type === "watch" ? reply.promise : { type: "unwatched", watch: "1" });
+  const watches = Array.from({ length: 16 }, () => client.watch("select"));
+  const pending = watches.map(watch => watch[Symbol.asyncIterator]().next());
+  await assert.rejects(client.watch("overflow")[Symbol.asyncIterator]().next(), /Too many/);
+  assert.equal(calls.length, 16);
+  const closing = watches[0]!.close();
+  reply.resolve(reset);
+  assert.deepEqual(await pending[0], { done: true, value: undefined });
+  await Promise.all(pending);
+  await closing;
+  const extra = client.watch("extra");
+  await extra[Symbol.asyncIterator]().next();
+  await Promise.all([...watches, extra].map(watch => watch.close()));
+});
