@@ -109,7 +109,7 @@ impl<'pool> Child<'pool> {
         }
     }
 
-    pub(in crate::storage::worker) fn abort_all(&mut self) -> io::Result<()> {
+    pub(in crate::storage::worker) fn close(mut self) -> io::Result<()> {
         self.slots.abort_all()
     }
 
@@ -407,7 +407,12 @@ impl<'pool> Child<'pool> {
                 ) {
                     self.registry.invalidate();
                 }
-                result?.map(|_| TxResult::Committed)
+                match result? {
+                    Err(Failure::UnknownOutcome) => {
+                        return Err(io::Error::other("transaction commit outcome is unknown"));
+                    }
+                    outcome => outcome.map(|_| TxResult::Committed),
+                }
             }
             TxOp::Rollback => self
                 .slots
@@ -518,7 +523,7 @@ mod tests {
         let mut child = Child::new(stream, database.id(), pool.slots());
         let number = NonZeroU64::MIN;
         let key = Key::new(number);
-        let timeout = Duration::from_secs(5);
+        let timeout = Duration::from_secs(40);
         let request = Request::PrepareTx {
             sequence: number,
             key: number,
@@ -531,24 +536,18 @@ mod tests {
         assert_eq!(child.slots.next_deadline(), None);
         let retire = Request::Retire { peer: number };
         write!(client, "!{}\n+", protocol::json(&retire)).unwrap();
-        for _ in 0..3 {
+        for _ in 0..2 {
             child
                 .turn(&mut database, Instant::now(), timeout, true)
                 .unwrap();
+            assert_eq!(child.slots.next_deadline(), None);
         }
-        assert!(child.slots.next_deadline().is_some());
-        assert!(child.output.take().is_some());
-        child.slots.abort_all().unwrap();
-
-        let now = Instant::now();
-        let expiry = now + Duration::from_secs(1);
-        assert_eq!(
-            child.slots.begin(&mut database, key, expiry).unwrap(),
-            Ok(())
-        );
         child
-            .queue(Output::record(&"x".repeat(16_384)).unwrap(), timeout)
+            .turn(&mut database, Instant::now(), timeout, true)
             .unwrap();
+        let expiry = child.slots.next_deadline().unwrap();
+        assert!(child.output.is_some());
+        super::super::super::tests::fill_output(&child.stream);
         assert_eq!(child.deadline(false), Some(expiry));
         child.turn(&mut database, expiry, timeout, false).unwrap();
         assert!(child.output.is_some());
@@ -566,8 +565,7 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidData
         );
-        child.abort_all().unwrap();
-        drop(child);
+        child.close().unwrap();
         pool.close().unwrap();
         database.close().unwrap();
     }

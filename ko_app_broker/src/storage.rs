@@ -132,14 +132,18 @@ impl Database {
             id
         } else {
             let snapshot = store.connection.transaction().map_err(sql_error)?;
-            let id = with_budget(&snapshot, Duration::from_secs(8), || {
-                let id = read_id(&snapshot)
-                    .map_err(sql_error)?
-                    .ok_or_else(|| invalid("unknown database format"))?;
-                sql::validate_contents(&snapshot).map_err(sql_error)?;
-                catalog::validate_contents(&snapshot).map_err(sql_error)?;
-                Ok::<_, io::Error>(id)
-            })?;
+            let id = with_deadline(
+                &snapshot,
+                crate::ipc::until(Duration::from_secs(8))?,
+                || {
+                    let id = read_id(&snapshot)
+                        .map_err(sql_error)?
+                        .ok_or_else(|| invalid("unknown database format"))?;
+                    sql::validate_contents(&snapshot).map_err(sql_error)?;
+                    catalog::validate_contents(&snapshot).map_err(sql_error)?;
+                    Ok::<_, io::Error>(id)
+                },
+            )?;
             snapshot.commit().map_err(sql_error)?;
             let mode: String = store
                 .connection
@@ -408,19 +412,23 @@ impl Store {
                 });
             }
         };
-        let result = with_budget(db, budget, || {
-            let result = work(&tx);
-            self.files.verify().map_err(TxnFailure::Storage)?;
-            let value = result.map_err(TxnFailure::Rejected)?;
-            tx.query_one(
-                "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)",
-                [],
-                |_| Ok(()),
-            )
-            .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
-            tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
-            Ok(value)
-        });
+        let result = crate::ipc::until(budget)
+            .map_err(TxnFailure::Storage)
+            .and_then(|deadline| {
+                with_deadline(db, deadline, || {
+                    let result = work(&tx);
+                    self.files.verify().map_err(TxnFailure::Storage)?;
+                    let value = result.map_err(TxnFailure::Rejected)?;
+                    tx.query_one(
+                        "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)",
+                        [],
+                        |_| Ok(()),
+                    )
+                    .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+                    tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
+                    Ok(value)
+                })
+            });
         finish_transaction(db, Some(tx)).map_err(TxnFailure::Storage)?;
         result
     }
@@ -434,10 +442,6 @@ fn finish_transaction(db: &Connection, tx: Option<Transaction<'_>>) -> io::Resul
         return Err(io::Error::other("transaction remains active"));
     }
     Ok(())
-}
-
-fn with_budget<T>(db: &Connection, budget: Duration, work: impl FnOnce() -> T) -> T {
-    with_deadline(db, Instant::now() + budget, work)
 }
 
 fn with_deadline<T>(db: &Connection, deadline: Instant, work: impl FnOnce() -> T) -> T {
