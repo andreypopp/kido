@@ -4,6 +4,7 @@ use super::*;
 
 fn next(value: u32) -> Request {
     Request::Data {
+        tx: None,
         id: id(value),
         op: Operation::Next {
             watch: "1".to_owned().try_into().unwrap(),
@@ -14,6 +15,7 @@ fn next(value: u32) -> Request {
 
 fn watch(value: u32) -> Request {
     Request::Data {
+        tx: None,
         id: id(value),
         op: Operation::Watch {
             statement: Statement {
@@ -157,6 +159,7 @@ fn data_mux_keeps_authoritative_results_and_next_does_not_block_the_peer() {
     send(
         &peer,
         Request::Data {
+            tx: None,
             id: id(6),
             op: Operation::Unwatch {
                 watch: "1".to_owned().try_into().unwrap(),
@@ -191,6 +194,7 @@ fn data_mux_keeps_authoritative_results_and_next_does_not_block_the_peer() {
         (watch(7), Ok(reset()), error(7, ErrorKind::Cancelled), false),
         (
             Request::Data {
+                tx: None,
                 id: id(9),
                 op: Operation::Execute {
                     statement: Statement {
@@ -205,6 +209,7 @@ fn data_mux_keeps_authoritative_results_and_next_does_not_block_the_peer() {
         ),
         (
             Request::Data {
+                tx: None,
                 id: id(11),
                 op: Operation::Execute {
                     statement: Statement {
@@ -314,6 +319,7 @@ fn data_mux_reserves_input_for_unwatch_and_cancel_under_spill_pressure() {
     send(
         &peer,
         Request::Data {
+            tx: None,
             id: id(2),
             op: Operation::Unwatch { watch },
         },

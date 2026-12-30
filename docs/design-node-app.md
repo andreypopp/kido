@@ -1722,9 +1722,11 @@ restore the parent frame. A failure, an early return with an unfinished
 statement, or the loss of a participant aborts the transaction. An old
 or foreign handle gives no authority to abort another transaction.
 
-A provider can also start a transaction for an active invocation that
-it owns. The transport checks the invocation ID and the connection
-before it accepts the request. A return does not commit unfinished
+A provider can start one transaction for an active invocation that
+it owns, unless the invocation already has an inherited frame. The
+transport checks the invocation ID and the connection before accepting
+the request. A second begin for that invocation is not permitted, even
+after the first transaction ends. A return does not commit unfinished
 work. The broker rolls it back unless the commit was already sent.
 In that case it waits for the storage result.
 
@@ -1759,8 +1761,9 @@ supervisor checks the job and lease before it sends the authorization
 byte. A successful check alone is not dispatch. The supervisor records
 dispatch only after the socket accepts that byte. Before dispatch, a
 cancelled commit requires rollback. After dispatch, the broker must
-drain the commit result. It cannot retry or infer rollback from a lost
-reply.
+drain the commit result. Cancellation or expiry cannot replace that
+result. The storage link has a separate deadline for the reply. If it
+cannot confirm the outcome, the broker cannot retry or infer rollback.
 
 Rollback has priority over ordinary jobs. It does not need a live
 client, an available client request slot or a fresh lease. The broker

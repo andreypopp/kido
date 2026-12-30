@@ -288,10 +288,6 @@ fn deadlines_cover_start_execution_and_irrevocable_commit() {
                 outcome: Err(Error::Aborted)
             },
             Effect::Reply {
-                ticket: 30,
-                outcome: Err(Error::UnknownOutcome)
-            },
-            Effect::Reply {
                 ticket: 40,
                 outcome: Err(Error::Cancelled)
             },
@@ -299,7 +295,12 @@ fn deadlines_cover_start_execution_and_irrevocable_commit() {
     );
     assert_eq!(tx.deadline(), None);
     assert_eq!(tx.disconnect(1), []);
-    assert_eq!(tx.acknowledge(commit, Ack::Committed), Ok(vec![]));
+    assert_eq!(tx.cancel_request(30), []);
+    assert_eq!(tx.veto_commit(1, &commit_handle), []);
+    assert_eq!(
+        tx.acknowledge(commit, Ack::Committed),
+        Ok(vec![Effect::Reply { ticket: 30, outcome: Ok(Reply::Committed) }]),
+    );
     let rollback_begin = rollback(tx.acknowledge(start, Ack::Began).unwrap(), start.key());
     let rollback_exec = rollback(
         tx.acknowledge(execute, Ack::Executed).unwrap(),

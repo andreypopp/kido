@@ -189,7 +189,9 @@ impl<P: Copy + Ord, T: Copy> Active<P, T> {
         match &self.phase {
             Phase::Ready => true,
             Phase::Pending(pending) => {
-                pending.ticket.is_some() && pending.operation != Operation::Rollback
+                pending.ticket.is_some()
+                    && pending.operation != Operation::Rollback
+                    && !matches!((pending.operation, pending.dispatch), (Operation::Commit, Dispatch::Dispatched))
             }
             Phase::Unconfirmed => false,
         }
@@ -208,13 +210,15 @@ impl<P: Copy + Ord, T: Copy> Active<P, T> {
         match &mut self.phase {
             Phase::Ready => self.rollback(root, effects),
             Phase::Pending(pending) => {
+                if matches!((pending.operation, pending.dispatch), (Operation::Commit, Dispatch::Dispatched)) {
+                    return true;
+                }
                 let Some(ticket) = pending.ticket.take() else {
                     return true;
                 };
-                let error = match (pending.operation, pending.dispatch) {
-                    (Operation::Commit, Dispatch::Dispatched) => Error::UnknownOutcome,
-                    (_, Dispatch::Staged) => Error::Cancelled,
-                    (_, Dispatch::Dispatched) => Error::Aborted,
+                let error = match pending.dispatch {
+                    Dispatch::Staged => Error::Cancelled,
+                    Dispatch::Dispatched => Error::Aborted,
                 };
                 effects.push(Effect::Reply {
                     ticket,
@@ -522,6 +526,10 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
 
     pub(super) fn fail(&mut self, peer: P, handle: &Handle) -> Vec<Effect<T>> {
         self.invalidate(|tx| tx.frames().any(|frame| frame.matches(peer, handle)))
+    }
+
+    pub(super) fn veto_commit(&mut self, peer: P, handle: &Handle) -> Vec<Effect<T>> {
+        self.invalidate(|tx| tx.root.matches(peer, handle))
     }
 
     pub(super) fn cancel_request(&mut self, ticket: T) -> Vec<Effect<T>> {
