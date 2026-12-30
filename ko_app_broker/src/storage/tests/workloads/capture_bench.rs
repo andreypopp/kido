@@ -15,6 +15,9 @@ use super::{
 };
 use sql::{CapturePhase, CaptureStrategy};
 
+use super::Outcome;
+use crate::ivm::with_sorted_batches;
+
 const CASES: [Sample; 6] = [
     Sample::Sparse,
     Sample::Bulk,
@@ -222,6 +225,16 @@ impl Run {
                     })
                     .unwrap()
                 });
+                let projected_incremental =
+                    self.mode == Mode::Projected && before_plan == Some(WatchPlan::Incremental);
+                if projected_incremental && matches!(case.sample, Sample::Sparse | Sample::Bulk) {
+                    assert!(
+                        matches!(outcome, Outcome::Patch { .. }),
+                        "{} {:?}",
+                        workload.name,
+                        case.sample
+                    );
+                }
                 let (_, encode) = timed(|| json(&outcome));
                 let (_, apply) = timed(|| client.deliver(outcome).unwrap());
                 client.verify(workload.columns, expected, workload.name);
@@ -239,11 +252,10 @@ impl Run {
                 measurement.retained_bytes = current.retained_bytes;
                 measurement.plan = Some(plan);
                 measurement.execution = delta.execution(before_plan, plan, false);
-                if self.mode == Mode::Projected
-                    && before_plan == Some(WatchPlan::Incremental)
+                if projected_incremental
                     && matches!(
                         case.sample,
-                        Sample::Sparse | Sample::RepeatedKey | Sample::WideRow
+                        Sample::Sparse | Sample::Bulk | Sample::RepeatedKey | Sample::WideRow
                     )
                 {
                     assert_eq!(
@@ -253,7 +265,10 @@ impl Run {
                         workload.name,
                         case.sample
                     );
-                    assert_eq!(delta.direct_rows, 1);
+                    assert_eq!(
+                        delta.direct_rows,
+                        if case.sample == Sample::Bulk { 512 } else { 1 }
+                    );
                     assert_eq!(delta.key_probes, 0);
                 }
                 measurement.delta = Some(delta);
@@ -374,13 +389,14 @@ fn benchmark(
     mode: Mode,
     index: usize,
     config: &Config,
+    batch: &str,
     cases: &[Case<'_>],
     expected: &Expected,
 ) {
     let workload = WORKLOADS[index].name;
     writeln!(
         output,
-        "capture_start size={size} mode={mode:?} workload={workload} tables={}",
+        "capture_start size={size} mode={mode:?} batch={batch} workload={workload} tables={}",
         config.tables
     )
     .unwrap();
@@ -399,7 +415,7 @@ fn benchmark(
     );
     let first = &cases[0];
     let base = format!(
-        "size={size} mode={mode:?} workload={workload} phases={}",
+        "size={size} mode={mode:?} batch={batch} workload={workload} phases={}",
         first.measure_phases
     );
     let lazy = run.step(&mut db, &actor, first, index, 0);
@@ -536,6 +552,44 @@ fn capture_modes_match_pinned_sales_rows() {
 }
 
 #[test]
+fn projected_batch_paths_match_pinned_sales_rows() {
+    let size = 10_000;
+    let samples = [Sample::Sparse, Sample::Bulk];
+    let expected = replay(size, &samples);
+    for index in 0..WORKLOADS.len() {
+        for sorted in [false, true] {
+            with_sorted_batches(sorted, || {
+                let project = Project::new();
+                let (mut db, actor) = open(&project);
+                seed(&mut db, size);
+                let mut run = Run::start(
+                    &mut db,
+                    &project,
+                    &actor,
+                    Mode::Projected,
+                    index,
+                    &expected.initial[index],
+                );
+                for (sample, states) in samples.into_iter().zip(&expected.cases) {
+                    let case = Case {
+                        sample,
+                        writes: sample.statements(),
+                        keys: sample.expected_keys(),
+                        states,
+                        measure_phases: false,
+                    };
+                    for direction in 0..2 {
+                        run.step(&mut db, &actor, &case, index, direction);
+                    }
+                }
+                drop(run);
+                db.close().unwrap();
+            });
+        }
+    }
+}
+
+#[test]
 #[ignore = "release capture benchmark; set KO_IVM_SIZES, KO_IVM_CAPTURE_CASES, KO_IVM_CAPTURE_TABLES, KO_IVM_CAPTURE_COLD, KO_IVM_SAMPLE_PAIRS"]
 fn release_sales_capture_benchmark() {
     if cfg!(debug_assertions) {
@@ -587,7 +641,8 @@ fn release_sales_capture_benchmark() {
             .collect(),
         Err(_) => Mode::ALL.to_vec(),
     };
-    if std::env::var_os("KO_IVM_REVERSE_MODES").is_some() {
+    let reverse = std::env::var_os("KO_IVM_REVERSE_MODES").is_some();
+    if reverse {
         modes.reverse();
     }
     let schema_transition = std::env::var_os("KO_IVM_CAPTURE_NO_CHURN").is_none();
@@ -616,7 +671,26 @@ fn release_sales_capture_benchmark() {
             };
             for &mode in &modes {
                 for &index in &workloads {
-                    benchmark(&mut output, size, mode, index, &config, &cases, &expected);
+                    let batches = match (mode, reverse) {
+                        (Mode::Projected, false) => &[false, true][..],
+                        (Mode::Projected, true) => &[true, false][..],
+                        _ => &[false][..],
+                    };
+                    for &sorted in batches {
+                        with_sorted_batches(sorted, || {
+                            let batch = if sorted { "SortedMerge" } else { "Tree" };
+                            benchmark(
+                                &mut output,
+                                size,
+                                mode,
+                                index,
+                                &config,
+                                batch,
+                                &cases,
+                                &expected,
+                            );
+                        });
+                    }
                 }
             }
         }

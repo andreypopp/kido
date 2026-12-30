@@ -165,6 +165,11 @@ impl DirtyKeys {
         self.images.get(&slot)?.get_key_value(id)
     }
 
+    #[cfg(test)]
+    pub(super) fn use_sorted_batches(&self) -> bool {
+        self.count >= 64 && crate::ivm::SORTED_BATCHES.get()
+    }
+
     pub(super) fn images(&self) -> impl Iterator<Item = (usize, &Rc<str>, &Image)> {
         self.images
             .iter()

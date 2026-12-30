@@ -33,6 +33,32 @@ impl<K: Ord, R> Ordered<K, R> {
     }
 }
 
+#[cfg(test)]
+impl<K: Ord, R> Ordered<K, R> {
+    pub(crate) fn merge_predecessors<'a>(
+        &'a self,
+        keys: impl Iterator<Item = &'a K>,
+    ) -> impl Iterator<Item = Option<&'a R>> {
+        let mut scan = None::<std::collections::btree_map::Range<'a, K, R>>;
+        let mut previous = None;
+        keys.map(move |key| {
+            if let Some(scan) = &mut scan {
+                for (current, row) in scan.take(8) {
+                    let predecessor = previous.replace(row);
+                    if current == key {
+                        return predecessor;
+                    }
+                }
+            }
+            let predecessor = self.predecessor(key).map(|(_, row)| row);
+            let mut range = self.0.range(key..);
+            previous = range.next().map(|(_, row)| row);
+            scan = Some(range);
+            predecessor
+        })
+    }
+}
+
 impl<K: Ord + Clone, R: Ord + Clone> Ordered<K, R> {
     pub fn step(&mut self, delta: &Batch<(K, R)>) -> Result<(), Error> {
         let mut updates = Vec::new();

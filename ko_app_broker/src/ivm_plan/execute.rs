@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use super::{Comparison, Kind, Operand, ParameterKind, Source, SourceSpec};
-use crate::ivm::{Batch, Error, Join, Ordered};
+use crate::ivm::{Batch, BatchBuilder, BatchMode, Error, Join, Ordered};
 
 mod layout;
 use layout::{Layout, SortKey};
@@ -233,7 +233,8 @@ impl Executable {
             retained: self.base,
             plan: self,
         };
-        live.apply(changes, true).map(|(live, _)| live)
+        live.apply(changes, true, BatchMode::Tree)
+            .map(|(live, _)| live)
     }
 }
 
@@ -344,13 +345,22 @@ impl Live {
         self,
         changes: impl IntoIterator<Item = Result<Change, Error>>,
     ) -> Result<(Self, Edits), Error> {
-        self.apply(changes, false)
+        self.apply(changes, false, BatchMode::Tree)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn step_sorted(
+        self,
+        changes: impl IntoIterator<Item = Result<Change, Error>>,
+    ) -> Result<(Self, Edits), Error> {
+        self.apply(changes, false, BatchMode::Sorted)
     }
 
     fn apply(
         mut self,
         changes: impl IntoIterator<Item = Result<Change, Error>>,
         seed: bool,
+        mode: BatchMode,
     ) -> Result<(Self, Edits), Error> {
         let limits = self.plan.limits;
         let mut inputs = Delta::default();
@@ -360,8 +370,8 @@ impl Live {
         let mut overdraft = 0usize;
         let mut join_deltas = 0usize;
         let mut seen = BTreeSet::new();
-        let mut singles = Batch::new();
-        let mut joins = [Batch::new(), Batch::new()];
+        let mut singles = BatchBuilder::new(mode);
+        let mut joins = [BatchBuilder::new(mode), BatchBuilder::new(mode)];
         for change in changes {
             let Change {
                 source,
@@ -435,10 +445,11 @@ impl Live {
         drop(seen);
         let input_rows = inputs.apply(self.input_rows, limits.input_rows)?;
         spend(&mut delta_space, overdraft)?;
+        let singles = singles.finish()?;
         let joined = if let Some(join) = &mut self.join {
             let [left, right] = joins;
             let pairs = pair_budget(delta_space, join_deltas, limits.max_pairs)?;
-            let result = join.step_bounded(&left, &right, pairs)?;
+            let result = join.step_bounded(&left.finish()?, &right.finish()?, pairs)?;
             let released = join_deltas
                 .checked_mul(INPUT_DELTA_BYTES)
                 .ok_or(Error::Overflow)?;
@@ -464,15 +475,18 @@ impl Live {
                     .flat_map(Batch::iter)
                     .map(|((left, right), weight)| ((left, Some(right)), weight)),
             );
-        let sink =
-            self.plan
-                .layout
-                .project(rows, &mut retained, delta_space, self.plan.stage_cost)?;
+        let sink = self.plan.layout.project(
+            rows,
+            &mut retained,
+            delta_space,
+            self.plan.stage_cost,
+            mode,
+        )?;
         drop(joined);
         drop(singles);
         let mut result_rows = Delta::default();
         let mut result_bytes = Delta::default();
-        let mut ordered = Batch::new();
+        let mut ordered = BatchBuilder::new(mode);
         let mut remove = Vec::new();
         for ((sort, row), weight) in sink.iter() {
             result_rows.record(weight, 1)?;
@@ -509,19 +523,32 @@ impl Live {
         }
         self.result_bytes = result_bytes.apply(self.result_bytes, limits.result_bytes)?;
         self.retained = retained.apply(self.retained, limits.retained_bytes)?;
+        let ordered = ordered.finish()?;
         self.ordered.step(&ordered)?;
         let put = if seed {
             Vec::new()
         } else {
-            ordered
-                .iter()
-                .filter(|(_, weight)| *weight == 1)
-                .map(|((sort, (key, row)), _)| Put {
-                    key: *key,
-                    after: self.ordered.predecessor(sort).map(|(_, (key, _))| *key),
-                    row: row.clone(),
-                })
-                .collect()
+            let inserted = || ordered.iter().filter(|(_, weight)| *weight == 1);
+            let make_put = |(key, row): &(Key, Row), previous: Option<&(Key, Row)>| Put {
+                key: *key,
+                after: previous.map(|(key, _)| *key),
+                row: row.clone(),
+            };
+            match mode {
+                BatchMode::Tree => inserted()
+                    .map(|((sort, row), _)| {
+                        make_put(row, self.ordered.predecessor(sort).map(|(_, row)| row))
+                    })
+                    .collect(),
+                #[cfg(test)]
+                BatchMode::Sorted => inserted()
+                    .zip(
+                        self.ordered
+                            .merge_predecessors(inserted().map(|((sort, _), _)| sort)),
+                    )
+                    .map(|(((_, row), _), previous)| make_put(row, previous))
+                    .collect(),
+            }
         };
         Ok((self, Edits { remove, put }))
     }

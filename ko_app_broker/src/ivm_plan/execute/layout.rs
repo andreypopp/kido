@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use super::{Delta, Row, Value, charge, spend, text_len};
-use crate::ivm::{Batch, Distinct, Error, Group};
+use crate::ivm::{Batch, BatchBuilder, BatchMode, Distinct, Error, Group};
 use crate::ivm_plan::{Column, Expr, Plan};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -206,11 +206,12 @@ impl Layout {
         retained: &mut Delta,
         mut remaining: usize,
         sink_cost: usize,
+        mode: BatchMode,
     ) -> Result<Deltas, Error> {
-        let mut projected = Batch::new();
+        let mut projected = BatchBuilder::new(mode);
         match &mut self.projection {
             Projection::Grouped(layout) => {
-                let mut input = Batch::new();
+                let mut input = BatchBuilder::new(mode);
                 let group_input_cost = layout
                     .columns
                     .len()
@@ -231,6 +232,7 @@ impl Layout {
                     };
                     input.add((key, value), weight)?;
                 }
+                let input = input.finish()?;
                 let mut previous = None;
                 for ((key, _), _) in input.iter() {
                     if previous != Some(key) {
@@ -268,7 +270,7 @@ impl Layout {
                     projected.add((Self::sort(&self.sort, rows)?, row), weight)?;
                 }
                 if let Some(distinct) = distinct {
-                    projected = distinct.step(&projected)?;
+                    let projected = distinct.step(&projected.finish()?)?;
                     for ((sort, row), weight) in projected.iter() {
                         retained.record(
                             weight,
@@ -277,9 +279,10 @@ impl Layout {
                                 .ok_or(Error::Overflow)?,
                         )?;
                     }
+                    return Ok(projected);
                 }
             }
         }
-        Ok(projected)
+        projected.finish()
     }
 }

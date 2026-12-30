@@ -130,12 +130,17 @@ impl Incremental {
             })?,
             None => {
                 let mut budget = Budget::new();
-                live.step(
-                    dirty
-                        .images()
-                        .map(|(slot, id, image)| budget.direct(slot, id, image, stats)),
-                )
-                .ok()
+                let changes = dirty
+                    .images()
+                    .map(|(slot, id, image)| budget.direct(slot, id, image, stats));
+                #[cfg(test)]
+                if dirty.use_sorted_batches() {
+                    return Ok(live
+                        .step_sorted(changes)
+                        .ok()
+                        .map(|(live, edits)| (Self { sources, live }, edits)));
+                }
+                live.step(changes).ok()
             }
         };
         Ok(result.map(|(live, edits)| (Self { sources, live }, edits)))
