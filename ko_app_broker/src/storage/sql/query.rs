@@ -139,7 +139,7 @@ fn authorize(
                     column_name,
                 } => {
                     mode == Mode::Execute
-                        && ((main && table_name.eq_ignore_ascii_case(source) && column_name == "id")
+                        && ((main && table_name.eq_ignore_ascii_case(source) && policy.capture.main_column(column_name, source))
                             || policy.capture.read(table_name, column_name, database))
                 }
                 Insert { table_name } => {

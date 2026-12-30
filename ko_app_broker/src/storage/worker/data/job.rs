@@ -161,9 +161,9 @@ pub(super) fn execute(
                 let command = command
                     .try_into()
                     .map_err(|_| Rejection::Job(Failure::Invalid))?;
-                let (mut results, captured) = capture.write(tx, sql::CaptureStrategy::PerWrite, registry, sql::Write::One(&command), &mut |_| {}).map_err(query_error)?;
-                changes = captured;
-                let result = results.pop().ok_or_else(|| Rejection::Fatal(invalid()))?;
+                let mut write = capture.write(tx, sql::CaptureStrategy::PerWrite, registry, sql::Write::One(&command), &mut |_| {}, false).map_err(query_error)?;
+                changes = write.changes;
+                let result = write.results.pop().ok_or_else(|| Rejection::Fatal(invalid()))?;
                 Outcome::Executed {
                     result: result
                         .try_into()
@@ -176,9 +176,9 @@ pub(super) fn execute(
                     .map(sql::Statement::try_from)
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|_| Rejection::Job(Failure::Invalid))?;
-                let (results, captured) = capture.write(tx, sql::CaptureStrategy::PerWrite, registry, sql::Write::Batch(&commands), &mut |_| {}).map_err(query_error)?;
-                changes = captured;
-                let results = results.into_iter()
+                let write = capture.write(tx, sql::CaptureStrategy::PerWrite, registry, sql::Write::Batch(&commands), &mut |_| {}, false).map_err(query_error)?;
+                changes = write.changes;
+                let results = write.results.into_iter()
                     .map(TryInto::try_into)
                     .collect::<Result<_, _>>()
                     .map_err(|_| Rejection::Job(Failure::Refused))?;
@@ -226,6 +226,9 @@ pub(super) fn execute(
 }
 
 #[cfg(test)]
+type ProjectedWrite = (Vec<sql::QueryResult>, sql::Changes, crate::storage::watch::ProjectedRows);
+
+#[cfg(test)]
 impl Database {
     pub(in crate::storage) fn capture_write(
         &mut self,
@@ -243,17 +246,49 @@ impl Database {
         actor: &Service,
         registry: &mut Registry,
         statements: &[sql::Statement],
-        mut observe: impl FnMut(sql::CapturePhase),
+        observe: impl FnMut(sql::CapturePhase),
     ) -> io::Result<(Vec<sql::QueryResult>, sql::Changes)> {
+        self.capture_candidate(strategy, actor, registry, statements, observe, false)
+            .map(|(results, changes, _)| (results, changes))
+    }
+
+    pub(in crate::storage) fn capture_write_projected(
+        &mut self,
+        actor: &Service,
+        registry: &mut Registry,
+        statements: &[sql::Statement],
+    ) -> io::Result<ProjectedWrite> {
+        self.capture_write_projected_timed(actor, registry, statements, |_| {})
+    }
+
+    pub(in crate::storage) fn capture_write_projected_timed(
+        &mut self,
+        actor: &Service,
+        registry: &mut Registry,
+        statements: &[sql::Statement],
+        observe: impl FnMut(sql::CapturePhase),
+    ) -> io::Result<ProjectedWrite> {
+        self.capture_candidate(sql::CaptureStrategy::PersistentRust, actor, registry, statements, observe, true)
+    }
+
+    fn capture_candidate(
+        &mut self,
+        strategy: sql::CaptureStrategy,
+        actor: &Service,
+        registry: &mut Registry,
+        statements: &[sql::Statement],
+        mut observe: impl FnMut(sql::CapturePhase),
+        projected: bool,
+    ) -> io::Result<ProjectedWrite> {
         let id = self.id();
         observe(sql::CapturePhase::Entry);
         let result = self.store.checked_capture_transaction(BUDGET, |tx, capture| {
             verify(tx, id, Some(actor))?;
-            capture.write(tx, strategy, registry, sql::Write::Batch(statements), &mut observe).map_err(query_error)
+            capture.write(tx, strategy, registry, sql::Write::Batch(statements), &mut observe, projected).map_err(query_error)
         });
-        let (results, changes) = finish(registry, result)?.map_err(|kind| io::Error::other(format!("SQL write refused: {kind:?}")))?;
+        let write = finish(registry, result)?.map_err(|kind| io::Error::other(format!("SQL write refused: {kind:?}")))?;
         observe(sql::CapturePhase::Committed);
-        Ok((results, changes.unwrap_or_else(|| sql::Changes::Keys(Default::default()))))
+        Ok((write.results, write.changes.unwrap_or_else(|| sql::Changes::Keys(Default::default())), write.projected))
     }
 }
 

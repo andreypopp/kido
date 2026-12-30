@@ -3,16 +3,23 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use rusqlite::{Connection, Transaction, functions::FunctionFlags};
+use rusqlite::{Connection, Transaction, functions::{Context, FunctionFlags}, limits::Limit, types::ValueRef};
 use uuid::Uuid;
 
 use super::{Changes, HEAP, HEAP_DDL, MAX_MUTATIONS, Mutation, read_log};
-use crate::storage::function_error;
+use crate::{
+    ivm_plan::{Kind, SourceSpec},
+    storage::{function_error, sql::Scalar, watch::{ProjectedRows, ProjectedSource}},
+};
+
+use super::super::schema::Table;
 
 pub(in crate::storage::sql) const CONTROL: &str = "koapp_capture_ctl";
 pub(in crate::storage::sql) const RECORD: &str = "koapp_capture_record";
 const CONTROL_DDL: &str = "CREATE TABLE koapp_capture_ctl (active INTEGER NOT NULL CHECK (active IN (0, 1))) STRICT";
 const MAX_EVENTS: usize = 10_000;
+const MAX_PROJECTED_BYTES: usize = 8 * 1024 * 1024;
+const HEADER_ARGS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::storage) enum Method {
@@ -31,6 +38,7 @@ pub(in crate::storage) struct Manifest {
     pub(in crate::storage::sql) method: Method,
     pub(in crate::storage::sql) tag: Uuid,
     sources: Vec<String>,
+    projection: BTreeMap<String, SourceSpec>,
     triggers: BTreeMap<String, Trigger>,
 }
 
@@ -39,7 +47,7 @@ fn invalid() -> rusqlite::Error {
 }
 
 impl Manifest {
-    fn new(method: Method, tag: Uuid, sources: Vec<String>) -> Self {
+    fn new(method: Method, tag: Uuid, sources: Vec<String>, projection: BTreeMap<String, SourceSpec>) -> Self {
         let mut triggers = BTreeMap::new();
         for (slot, source) in sources.iter().enumerate() {
             for action in [Mutation::Insert, Mutation::Update, Mutation::Delete] {
@@ -55,32 +63,45 @@ impl Manifest {
                          WHERE (SELECT active FROM {CONTROL}) = 1 \
                          AND NOT EXISTS (SELECT 1 FROM {HEAP} WHERE rowid > {MAX_MUTATIONS});"
                     ),
-                    Method::Rust => format!("SELECT {RECORD}({slot}, {old}, {new});"),
+                    Method::Rust => {
+                        let mut args = format!("{slot}, {old}, {new}");
+                        if !matches!(action, "DELETE") && let Some(spec) = projection.get(source) {
+                            for column in &spec.columns {
+                                args.push_str(&format!(", NEW.\"{}\"", column.name));
+                            }
+                        }
+                        format!("SELECT {RECORD}({args});")
+                    }
                 };
                 let body = format!("\"{name}\" AFTER {action} ON main.\"{source}\" BEGIN {effect} END");
                 triggers.insert(name, Trigger { slot, body });
             }
         }
-        Self { method, tag, sources, triggers }
+        Self { method, tag, sources, projection, triggers }
     }
 
     pub(in crate::storage::sql) fn source(&self, name: &str) -> Option<&str> {
         Some(self.sources.get(self.triggers.get(name)?.slot)?.as_str())
     }
 
-    pub(in crate::storage) fn matches<'a>(&self, method: Method, sources: impl Iterator<Item = &'a String>) -> bool {
-        self.method == method && self.sources.iter().eq(sources)
+    pub(in crate::storage::sql) fn projected_column(&self, source: &str, column: &str) -> bool {
+        self.projection.get(source).is_some_and(|spec| spec.columns.binary_search_by(|field| field.name.as_str().cmp(column)).is_ok())
+    }
+
+    pub(in crate::storage) fn matches<'a>(&self, method: Method, sources: impl Iterator<Item = &'a String>, projection: &BTreeMap<String, SourceSpec>) -> bool {
+        self.method == method && self.sources.iter().eq(sources) && self.projection == *projection
     }
 
     pub(in crate::storage) fn install(
         tx: &Transaction<'_>,
         method: Method,
         sources: Vec<String>,
+        projection: BTreeMap<String, SourceSpec>,
     ) -> rusqlite::Result<Arc<Self>> {
         let tag = tx.query_one("SELECT gen_random_uuid()", [], |row| {
             Uuid::parse_str(row.get_ref(0)?.as_str()?).map_err(|_| invalid())
         })?;
-        let manifest = Self::new(method, tag, sources);
+        let manifest = Self::new(method, tag, sources, projection);
         if method == Method::Heap {
             for ddl in [HEAP_DDL, CONTROL_DDL] {
                 tx.execute(&ddl.replacen("CREATE TABLE", "CREATE TEMP TABLE", 1), [])?;
@@ -163,14 +184,15 @@ impl Manifest {
 
     pub(in crate::storage::sql) fn read_idle(
         tx: &Transaction<'_>,
-        mut has_source: impl FnMut(&str) -> bool,
+        tables: &BTreeMap<String, Table>,
     ) -> rusqlite::Result<Arc<Self>> {
         use crate::storage::catalog::bounded_text;
-        let mut statement = tx.prepare("SELECT type, name, tbl_name FROM temp.sqlite_schema LIMIT 771")?;
+        let mut statement = tx.prepare("SELECT type, name, tbl_name, sql FROM temp.sqlite_schema LIMIT 771")?;
         let mut rows = statement.query([])?;
         let mut tag = None;
         let mut sources = BTreeSet::new();
         let mut heap = false;
+        let mut projection = BTreeMap::new();
         while let Some(row) = rows.next()? {
             match bounded_text(row, 0, 7)?.as_str() {
                 "table" if bounded_text(row, 1, 400)? == HEAP => heap = true,
@@ -184,17 +206,152 @@ impl Manifest {
                         return Err(invalid());
                     }
                     let source = bounded_text(row, 2, 320)?;
-                    if !has_source(&source) {
-                        return Err(invalid());
+                    let table = tables.get(&source).ok_or_else(invalid)?;
+                    if name.ends_with(":insert") {
+                        let ddl = bounded_text(row, 3, 16 * 1024)?;
+                        if let Some(spec) = read_projection(table, &source, &ddl)? {
+                            projection.insert(source.clone(), spec);
+                        }
                     }
                     sources.insert(source);
                 }
                 _ => return Err(invalid()),
             }
         }
-        let manifest = Self::new(if heap { Method::Heap } else { Method::Rust }, tag.unwrap_or_else(Uuid::nil), sources.into_iter().collect());
+        let manifest = Self::new(if heap { Method::Heap } else { Method::Rust }, tag.unwrap_or_else(Uuid::nil), sources.into_iter().collect(), projection);
         manifest.verify_idle(tx)?;
         Ok(Arc::new(manifest))
+    }
+}
+
+fn read_projection(table: &Table, source: &str, ddl: &str) -> rusqlite::Result<Option<SourceSpec>> {
+    let Some((_, args)) = ddl.split_once(" BEGIN SELECT koapp_capture_record(") else {
+        return Ok(None);
+    };
+    let args = args.strip_suffix("); END").ok_or_else(invalid)?;
+    let (_, args) = args.split_once(", NULL, NEW.id").ok_or_else(invalid)?;
+    if args.is_empty() {
+        return Ok(None);
+    }
+    let columns = args.strip_prefix(", ").ok_or_else(invalid)?.split(", ").map(|column| {
+        let name = column.strip_prefix("NEW.\"").and_then(|column| column.strip_suffix('"')).ok_or_else(invalid)?;
+        table.column_spec(name).ok_or_else(invalid)
+    }).collect::<rusqlite::Result<Vec<_>>>()?;
+    let primary_key = columns.binary_search_by(|column| column.name.as_str().cmp("id")).map_err(|_| invalid())?;
+    let spec = SourceSpec { name: source.into(), columns, primary_key };
+    if !valid_spec(table, &spec) {
+        return Err(invalid());
+    }
+    Ok(Some(spec))
+}
+
+fn valid_spec(table: &Table, spec: &SourceSpec) -> bool {
+    spec.columns.len() <= 128
+        && spec.columns.get(spec.primary_key).is_some_and(|id| id.name == "id" && id.kind == Kind::Text && !id.nullable)
+        && spec.columns.windows(2).all(|pair| matches!(pair, [left, right] if left.name < right.name))
+        && spec.columns.iter().all(|column| table.column_spec(&column.name).as_ref() == Some(column))
+}
+
+pub(in crate::storage::sql) fn projection(
+    tx: &Transaction<'_>,
+    tables: &BTreeMap<String, Table>,
+    sources: Vec<SourceSpec>,
+) -> rusqlite::Result<BTreeMap<String, SourceSpec>> {
+    let limit = usize::try_from(tx.limit(Limit::SQLITE_LIMIT_FUNCTION_ARG)?).map_err(|_| invalid())?;
+    let mut result = BTreeMap::new();
+    let mut left = MAX_PROJECTED_BYTES;
+    for spec in sources {
+        let table = tables.get(&spec.name).ok_or_else(invalid)?;
+        if !valid_spec(table, &spec) {
+            return Err(invalid());
+        }
+        if spec.columns.len().saturating_add(HEADER_ARGS) <= limit {
+            let Some(remaining) = left.checked_sub(spec_bytes(&spec)) else {
+                return Ok(BTreeMap::new());
+            };
+            left = remaining;
+            result.insert(spec.name.clone(), spec);
+        }
+    }
+    Ok(result)
+}
+
+fn spec_bytes(spec: &SourceSpec) -> usize {
+    spec.columns.iter().fold(256_usize.saturating_add(spec.name.len().saturating_mul(2)), |bytes, column| {
+        bytes.saturating_add(64).saturating_add(column.name.len())
+    })
+}
+
+#[derive(Debug)]
+struct Images {
+    left: usize,
+    rows: BTreeMap<usize, BTreeMap<String, Option<Vec<Scalar>>>>,
+}
+
+impl Images {
+    fn new(manifest: &Manifest) -> Option<Self> {
+        if manifest.projection.is_empty() {
+            return None;
+        }
+        let left = manifest.projection.values().try_fold(MAX_PROJECTED_BYTES, |left, spec| left.checked_sub(spec_bytes(spec)))?;
+        Some(Self { left, rows: BTreeMap::new() })
+    }
+
+    fn record(&mut self, ctx: &Context<'_>, slot: usize, spec: &SourceSpec, old: Option<&str>, new: Option<&str>) -> Option<()> {
+        let base = |id: &str| 128_usize.saturating_add(id.len());
+        if let Some(old) = old {
+            self.left = self.left.checked_sub(base(old))?;
+        }
+        let image = if let Some(new) = new {
+            let mut left = self.left.checked_sub(base(new))?;
+            for (index, column) in spec.columns.iter().enumerate() {
+                left = left.checked_sub(64)?;
+                match (ctx.get_raw(index.saturating_add(HEADER_ARGS)), column.kind) {
+                    (ValueRef::Null, _) if column.nullable => (),
+                    (ValueRef::Integer(0 | 1), Kind::Bool) => (),
+                    (ValueRef::Integer(0..=9_007_199_254_740_991), Kind::NonNegativeInteger) => (),
+                    (ValueRef::Text(bytes), Kind::Text) => {
+                        left = left.checked_sub(bytes.len())?;
+                        let text = std::str::from_utf8(bytes).ok()?;
+                        if index == spec.primary_key && text != new {
+                            return None;
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            self.left = left;
+            let mut values = Vec::with_capacity(spec.columns.len());
+            for (index, column) in spec.columns.iter().enumerate() {
+                let value = match ctx.get_raw(index.saturating_add(HEADER_ARGS)) {
+                    ValueRef::Null => Scalar::Null,
+                    ValueRef::Integer(value) if column.kind == Kind::Bool => Scalar::Boolean(value == 1),
+                    ValueRef::Integer(value) => Scalar::Integer(value),
+                    ValueRef::Text(bytes) => Scalar::Text(std::str::from_utf8(bytes).ok()?.to_owned()),
+                    _ => return None,
+                };
+                values.push(value);
+            }
+            Some(values)
+        } else {
+            None
+        };
+        let rows = self.rows.entry(slot).or_default();
+        if let Some(old) = old {
+            rows.insert(old.to_owned(), None);
+        }
+        if let Some(new) = new {
+            rows.insert(new.to_owned(), image);
+        }
+        Some(())
+    }
+
+    fn finish(self, manifest: &Manifest) -> rusqlite::Result<ProjectedRows> {
+        self.rows.into_iter().map(|(slot, rows)| {
+            let name = manifest.sources.get(slot).ok_or_else(invalid)?;
+            let spec = manifest.projection.get(name).ok_or_else(invalid)?.clone();
+            Ok((name.clone(), ProjectedSource { spec, rows }))
+        }).collect()
     }
 }
 
@@ -214,7 +371,7 @@ enum Events {
 #[derive(Debug)]
 enum Sink {
     Idle,
-    Active { slots: usize, events: Events },
+    Active { manifest: Arc<Manifest>, events: Events, images: Option<Images> },
     Abandoned,
     Poisoned,
 }
@@ -226,14 +383,13 @@ impl Callback {
     pub(in crate::storage) fn register(db: &Connection) -> rusqlite::Result<Self> {
         let sink = Arc::new(Mutex::new(Sink::Idle));
         let state = sink.clone();
-        db.create_scalar_function(RECORD, 3, FunctionFlags::SQLITE_UTF8, move |ctx| {
+        db.create_scalar_function(RECORD, -1, FunctionFlags::SQLITE_UTF8, move |ctx| {
             let mut state = state.lock().map_err(|_| invalid())?;
             let result = (|| {
-                let Sink::Active { slots, events } = &mut *state else {
+                let Sink::Active { manifest, events, images } = &mut *state else {
                     return Err(invalid());
                 };
-                let slot: usize = ctx.get(0)?;
-                if slot >= *slots {
+                if ctx.len() < HEADER_ARGS {
                     return Err(invalid());
                 }
                 let text = |index| {
@@ -243,14 +399,27 @@ impl Callback {
                     }
                     Ok(value)
                 };
+                let slot: usize = ctx.get(0)?;
+                let source = manifest.sources.get(slot).ok_or_else(invalid)?;
                 let (old, new) = (text(1)?, text(2)?);
                 if old.is_none() && new.is_none() {
+                    return Err(invalid());
+                }
+                let spec = manifest.projection.get(source);
+                let width = if new.is_some() { spec.map_or(0, |spec| spec.columns.len()) } else { 0 };
+                if ctx.len() != HEADER_ARGS.saturating_add(width) {
                     return Err(invalid());
                 }
                 if let Events::Keys(keys) = events {
                     if keys.len() == MAX_EVENTS {
                         *events = Events::Overflow;
+                        *images = None;
                     } else {
+                        if let (Some(images_state), Some(spec)) = (images.as_mut(), spec)
+                            && images_state.record(ctx, slot, spec, old, new).is_none()
+                        {
+                            *images = None;
+                        }
                         keys.push(Event { slot, old: old.map(str::to_owned), new: new.map(str::to_owned) });
                     }
                 }
@@ -287,12 +456,12 @@ impl Callback {
         }
     }
 
-    pub(in crate::storage) fn arm(&self, manifest: &Manifest) -> rusqlite::Result<Armed<'_>> {
+    pub(in crate::storage) fn arm(&self, manifest: Arc<Manifest>) -> rusqlite::Result<Armed<'_>> {
         let mut sink = self.lock()?;
         if !matches!(&*sink, Sink::Idle) {
             return Err(invalid());
         }
-        *sink = Sink::Active { slots: manifest.sources.len(), events: Events::Keys(Vec::new()) };
+        *sink = Sink::Active { images: Images::new(&manifest), manifest, events: Events::Keys(Vec::new()) };
         Ok(Armed(self))
     }
 }
@@ -301,9 +470,9 @@ impl Callback {
 pub(in crate::storage) struct Armed<'a>(&'a Callback);
 
 impl Armed<'_> {
-    pub(in crate::storage) fn finish(self, manifest: &Manifest) -> rusqlite::Result<Changes> {
+    pub(in crate::storage) fn finish(self) -> rusqlite::Result<(Changes, ProjectedRows)> {
         let mut sink = self.0.lock()?;
-        let Sink::Active { events, .. } = &mut *sink else {
+        let Sink::Active { manifest, events, images } = &mut *sink else {
             return Err(invalid());
         };
         let events = std::mem::replace(events, Events::Overflow);
@@ -320,11 +489,20 @@ impl Armed<'_> {
                     changes.insert(source.clone(), old.into_iter().chain(new).collect());
                 }
             }
-            *sink = Sink::Idle;
-            Ok(Changes::Keys(changes))
+            let projected = images.take().map(|images| images.finish(manifest)).transpose();
+            match projected {
+                Ok(projected) => {
+                    *sink = Sink::Idle;
+                    Ok((Changes::Keys(changes), projected.unwrap_or_default()))
+                }
+                Err(error) => {
+                    *sink = Sink::Poisoned;
+                    Err(error)
+                }
+            }
         } else {
             *sink = Sink::Idle;
-            Ok(Changes::Reset)
+            Ok((Changes::Reset, ProjectedRows::new()))
         }
     }
 }

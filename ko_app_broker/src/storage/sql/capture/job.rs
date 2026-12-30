@@ -10,9 +10,16 @@ use super::super::{
 use super::{
     Access, CapturePhase, CaptureStrategy, Changes, begin_capture, finish_baseline, finish_capture,
     install_baseline,
-    reused::{Callback, Manifest, Method},
+    reused::{Callback, Manifest, Method, projection},
 };
-use crate::storage::watch::Registry;
+use crate::storage::watch::{ProjectedRows, Registry};
+
+#[derive(Debug)]
+pub(in crate::storage) struct WriteResult {
+    pub(in crate::storage) results: Vec<QueryResult>,
+    pub(in crate::storage) changes: Option<Changes>,
+    pub(in crate::storage) projected: ProjectedRows,
+}
 
 #[derive(Debug, Default)]
 pub(in crate::storage) struct CaptureState {
@@ -108,7 +115,8 @@ impl CaptureTxn<'_> {
         registry: &mut Registry,
         write: Write<'_>,
         phase: &mut impl FnMut(CapturePhase),
-    ) -> Result<(Vec<QueryResult>, Option<Changes>), QueryError> {
+        projected: bool,
+    ) -> Result<WriteResult, QueryError> {
         use CapturePhase::*;
         use CaptureStrategy::*;
         let watched = registry.has_watches();
@@ -134,7 +142,7 @@ impl CaptureTxn<'_> {
             phase(Executed);
             let changes = watched.then(|| finish_capture(tx)).transpose().map_err(QueryError::Storage)?;
             phase(Finished);
-            return Ok((results, changes));
+            return Ok(WriteResult { results, changes, projected: ProjectedRows::new() });
         }
 
         let mut bytes = match write {
@@ -153,8 +161,13 @@ impl CaptureTxn<'_> {
             (true, PersistentRust) => Some(Method::Rust),
             _ => None,
         };
+        let projection = if projected && method == Some(Method::Rust) {
+            projection(tx, &tables, registry.capture_projection()).map_err(QueryError::Storage)?
+        } else {
+            Default::default()
+        };
         if self.pending.as_ref().is_some_and(|manifest| {
-            !method.is_some_and(|method| manifest.matches(method, tables.keys()))
+            !method.is_some_and(|method| manifest.matches(method, tables.keys(), &projection))
         }) {
             self.uninstall(tx).map_err(QueryError::Storage)?;
         }
@@ -162,33 +175,33 @@ impl CaptureTxn<'_> {
             let manifest = match self.pending.clone() {
                 Some(manifest) => manifest,
                 None => {
-                    let manifest = Manifest::install(tx, method, tables.keys().cloned().collect()).map_err(QueryError::Storage)?;
+                    let manifest = Manifest::install(tx, method, tables.keys().cloned().collect(), projection).map_err(QueryError::Storage)?;
                     self.pending = Some(manifest.clone());
                     manifest
                 }
             };
             let query = QueryContext::with_capture(tx, tables, Access::Reused(manifest.clone())).map_err(QueryError::Storage)?;
-            let (results, changes) = match method {
+            let (results, changes, projected) = match method {
                 Method::Heap => {
                     manifest.arm_heap(tx).map_err(QueryError::Storage)?;
                     phase(Armed);
                     let results = write.checked(&query, &mut bytes)?;
                     phase(Executed);
                     let changes = manifest.finish_heap(tx).map_err(QueryError::Storage)?;
-                    (results, changes)
+                    (results, changes, ProjectedRows::new())
                 }
                 Method::Rust => {
                     let callback = self.callback(tx).map_err(QueryError::Storage)?;
-                    let armed = callback.arm(&manifest).map_err(QueryError::Storage)?;
+                    let armed = callback.arm(manifest).map_err(QueryError::Storage)?;
                     phase(Armed);
                     let results = write.checked(&query, &mut bytes)?;
                     phase(Executed);
-                    let changes = armed.finish(&manifest).map_err(QueryError::Storage)?;
-                    (results, changes)
+                    let (changes, projected) = armed.finish().map_err(QueryError::Storage)?;
+                    (results, changes, projected)
                 }
             };
             phase(Finished);
-            return Ok((results, Some(changes)));
+            return Ok(WriteResult { results, changes: Some(changes), projected });
         }
         let accessors = watched.then(|| install_baseline(tx, &tables)).transpose().map_err(QueryError::Storage)?;
         let query = QueryContext::with_capture(tx, tables, Access::Baseline(accessors.clone())).map_err(QueryError::Storage)?;
@@ -197,6 +210,6 @@ impl CaptureTxn<'_> {
         phase(Executed);
         let changes = accessors.as_ref().map(|names| finish_baseline(tx, query.tables(), names)).transpose().map_err(QueryError::Storage)?;
         phase(Finished);
-        Ok((results, changes))
+        Ok(WriteResult { results, changes, projected: ProjectedRows::new() })
     }
 }

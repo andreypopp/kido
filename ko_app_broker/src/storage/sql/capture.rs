@@ -70,6 +70,14 @@ impl Access {
         sql.as_bytes().windows(tag.len()).any(|window| window.eq_ignore_ascii_case(tag))
     }
 
+    pub(super) fn main_column(&self, column: &str, source: &str) -> bool {
+        match self {
+            Self::Idle(_) => false,
+            Self::Baseline(_) => column == "id",
+            Self::Reused(manifest) => column == "id" || manifest.projected_column(source, column),
+        }
+    }
+
     pub(super) fn read(&self, table: &str, column: &str, db: Option<&str>) -> bool {
         match self {
             Self::Baseline(_) => heap_read(table, column, db),
@@ -151,7 +159,7 @@ fn verify_access(
         let kind = bounded_text(row, 0, 7)?;
         let name = bounded_text(row, 1, 400)?;
         if idle && (name == reused::CONTROL || kind == "trigger" && name.matches(':').count() == 3) {
-            return Ok(Access::Idle(reused::Manifest::read_idle(tx, |name| tables.contains_key(name))?));
+            return Ok(Access::Idle(reused::Manifest::read_idle(tx, tables)?));
         }
         let expected = expected.get_or_insert_with(|| triggers(tables));
         let table = bounded_text(row, 2, 320)?;
