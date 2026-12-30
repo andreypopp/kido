@@ -34,7 +34,9 @@ fn release_refresh_cost_benchmark() {
         let (mut db, service) = open(&project);
         checked(&mut db, |tx| {
             for n in 2..tables {
-                let definition = ORDER.replace("\"Order\"", &format!("\"Extra{n}\""));
+                let definition = ORDER
+                    .replace("\"Order\"", &format!("\"Extra{n}\""))
+                    .replace("^order_", &format!("^extra{n}_"));
                 sql::define(tx, &service, &decode(definition.as_bytes()).unwrap())?;
             }
             Ok(())

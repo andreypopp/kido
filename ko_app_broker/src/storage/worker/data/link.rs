@@ -1,3 +1,4 @@
+use ko_wire::protocol::tools::Message;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::num::NonZeroU64;
@@ -46,6 +47,8 @@ pub enum Dispatch {
 pub struct Completion<T = Outcome> {
     pub receipt: Receipt,
     pub result: Result<T, Failure>,
+    /// The text of a statement error.
+    pub message: Option<Message>,
 }
 
 #[derive(Debug)]
@@ -379,7 +382,8 @@ impl DataLink {
         };
         self.held = self.held.saturating_sub(job.bytes);
         self.prepares.retain(|queued| *queued != receipt);
-        self.completions.push_back(job.error(Failure::Cancelled));
+        self.completions
+            .push_back(job.error(Failure::Cancelled, None));
     }
 
     fn discard(&mut self, receipt: Receipt) {
@@ -479,7 +483,7 @@ impl DataLink {
             .find(|job| job.kind() == kind)
             .map(|job| job.receipt)?;
         let job = self.jobs.remove(&receipt)?;
-        Some(job.error(job.lost()))
+        Some(job.error(job.lost(), None))
     }
 
     pub(crate) fn take_dispatched(&mut self) -> Option<Receipt> {
@@ -727,6 +731,7 @@ impl DataLink {
                 Finished::Data(Completion {
                     receipt,
                     result: Ok(outcome),
+                    message: None,
                 })
             }
             (Reply::TxResult { outcome, .. }, JobKind::Tx(_, expected))
@@ -735,6 +740,7 @@ impl DataLink {
                 Finished::Tx(Completion {
                     receipt,
                     result: Ok(outcome),
+                    message: None,
                 })
             }
             (Reply::ToolResult { outcome, .. }, JobKind::Tool(_, expected))
@@ -743,6 +749,7 @@ impl DataLink {
                 Finished::Tool(Completion {
                     receipt,
                     result: Ok(outcome),
+                    message: None,
                 })
             }
             (
@@ -752,14 +759,14 @@ impl DataLink {
                 },
                 JobKind::Tx(_, TxExpected::Commit | TxExpected::Rollback),
             ) if sent => return Err(invalid()),
-            (Reply::Error { kind, .. }, _) if sent => job.error(kind),
+            (Reply::Error { kind, message, .. }, _) if sent => job.error(kind, message),
             (
                 Reply::Error {
                     kind: kind @ Failure::Cancelled,
                     ..
                 },
                 _,
-            ) if matches!(job.state, State::Discarded) => job.error(kind),
+            ) if matches!(job.state, State::Discarded) => job.error(kind, None),
             _ => return Err(invalid()),
         };
         if let Some(job) = self.jobs.remove(&receipt) {
@@ -810,20 +817,23 @@ impl Job {
         }
     }
 
-    fn error(&self, error: Failure) -> Finished {
+    fn error(&self, error: Failure, message: Option<Message>) -> Finished {
         let receipt = self.receipt;
         match self.kind() {
             Kind::Data => Finished::Data(Completion {
                 receipt,
                 result: Err(error),
+                message,
             }),
             Kind::Tool => Finished::Tool(Completion {
                 receipt,
                 result: Err(error),
+                message,
             }),
             Kind::Tx => Finished::Tx(Completion {
                 receipt,
                 result: Err(error),
+                message,
             }),
         }
     }

@@ -6,8 +6,8 @@ use std::num::NonZeroU64;
 use ko_wire::protocol::tools::data::{Cell, Item, Outcome, Version, Watch};
 use rusqlite::Transaction;
 
-use super::query::{self, Query};
-use super::{Failure, Kind, failure, invalid};
+use super::query::{self, FIELDS, Query, Term, Ty};
+use super::{End, Failure, Kind, failure, invalid};
 use crate::storage::{
     sql::{self, Scalar},
     watch::Next,
@@ -79,23 +79,61 @@ fn cells(row: &[Scalar]) -> Option<Row> {
     row.iter().map(|value| Cell::try_from(value).ok()).collect()
 }
 
-/// The whole result of SQLite on this snapshot, with the sort values.
-pub(super) fn oracle(tx: &Transaction<'_>, query: &Query) -> Result<Option<Vec<Keyed>>, Failure> {
-    let full = match sql::execute(tx, &query.full(), sql::Mode::Watch) {
-        Ok(full) => full,
+/// SQLite 3.53.2 can give an INTEGER from a `STRICT` REAL column, and 3.55.0 does
+/// not:
+///
+/// `create table t(r real not null, ro real) strict; insert into t values (1.0, null);`
+/// `select r from t group by r having (r < 1.0 or avg(ro) <> 1.0 or r in (0.5, 1.0))`
+/// `order by r desc, r desc;`
+///
+/// The rows are those of `statement`, whose first columns are the outputs and
+/// whose last ones are the values of `sorted`.
+fn integer_from_real(rows: &[Vec<Scalar>], outputs: &[Term], sorted: &[Term]) -> bool {
+    let real = |term: &Term| matches!(term, Term::Column(c) if FIELDS[c.field].ty == Ty::Real);
+    let integer = |value: Option<&Scalar>| matches!(value, Some(Scalar::Integer(_)));
+    rows.iter().any(|row| {
+        let keys = row.len().saturating_sub(sorted.len());
+        outputs
+            .iter()
+            .enumerate()
+            .any(|(at, term)| real(term) && integer(row.get(at)))
+            || sorted
+                .iter()
+                .enumerate()
+                .any(|(at, term)| real(term) && integer(row.get(keys + at)))
+    })
+}
+
+/// The whole result of SQLite on this snapshot, with the sort values, or why the
+/// case ends here.
+pub(super) fn oracle(
+    tx: &Transaction<'_>,
+    query: &Query,
+) -> Result<Result<Vec<Keyed>, End>, Failure> {
+    let run = |statement| match sql::execute(tx, &statement, sql::Mode::Watch) {
+        Ok(result) => Ok(Ok(result.rows)),
         // A sum of integers can overflow in SQLite.
-        Err(error) if error.to_string().contains("overflow") => return Ok(None),
-        Err(error) => return Err(invalid(format!("oracle: {error}"))),
+        Err(error) if error.to_string().contains("overflow") => Ok(Err(End::Unrepresentable)),
+        Err(error) => Err(invalid(format!("oracle: {error}"))),
     };
+    let (full, window) = match (run(query.full())?, run(query.statement())?) {
+        (Ok(full), Ok(window)) => (full, window),
+        (Err(end), _) | (_, Err(end)) => return Ok(Err(end)),
+    };
+    let outputs = query.outputs();
+    let sorted: Vec<Term> = query.order.iter().map(|order| order.term).collect();
+    if integer_from_real(&full, &outputs, &sorted) || integer_from_real(&window, &outputs, &[]) {
+        return Ok(Err(End::SqliteKind));
+    }
     Ok(full
-        .rows
         .iter()
         .map(|row| {
             let mut row = cells(row)?;
             let key = row.split_off(row.len() - query.order.len());
             Some((key, row))
         })
-        .collect())
+        .collect::<Option<_>>()
+        .ok_or(End::Unrepresentable))
 }
 
 pub(super) fn bounds(query: &Query) -> Bounds {
@@ -263,6 +301,30 @@ mod tests {
         assert!(all(&[10, 22], 0, Some(2)));
         assert!(!all(&[10, 30], 0, Some(2)));
         assert!(!all(&[22, 22], 2, Some(2)));
+    }
+
+    /// When this fails, the bundled SQLite is right and `End::SqliteKind` can go.
+    #[test]
+    fn the_bundled_sqlite_gives_an_integer_from_a_real_column() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "create table t(r real not null, ro real) strict; insert into t values (1.0, null)",
+        )
+        .unwrap();
+        let value: rusqlite::types::Value = db
+            .query_one(
+                "select r from t group by r having (r < 1.0 or avg(ro) <> 1.0 \
+                 or r in (0.5, 1.0, -1.0)) order by r desc, r desc",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            value,
+            rusqlite::types::Value::Integer(1),
+            "{}",
+            rusqlite::version()
+        );
     }
 
     #[test]

@@ -1,11 +1,11 @@
-import { arr, bool, nullable, obj, opt, str, type Static, enrollAndConnect, tool, type ClientOf } from "ko:app/tools";
+import { arr, bool, id, nullable, obj, opt, str, type Static, enrollAndConnect, tool, type ClientOf } from "ko:app/tools";
 import type { Calendar } from "./calendar.ts";
 
-const id = str({ format: "uuid" });
+const todoId = id("Todo");
 const title = str({ minLength: 1, pattern: "\\S" });
 const dueTo = nullable(str({ format: "date-time" }));
 const newTodo = obj({ title, dueTo: opt(dueTo) });
-const todo = obj({ id, title, dueTo, done: bool(), createdBy: str(), eventId: nullable(id) });
+const todo = obj({ id: todoId, title, dueTo, done: bool(), createdBy: str(), eventId: nullable(id("Event")) });
 type Todo = Static<typeof todo>;
 
 const tools = {
@@ -26,8 +26,8 @@ const tools = {
         }
 
         const { rows } = await tx.execute<Todo>(
-          `INSERT INTO "todo.todo" (id, title, "dueTo", done, "createdBy", "eventId")
-               VALUES (gen_random_uuid(), $1, kodb_timestamp($2), false, $3, $4)
+          `INSERT INTO "todo.todo" (title, "dueTo", done, "createdBy", "eventId")
+               VALUES ($1, kodb_timestamp($2), false, $3, $4)
                RETURNING id, title, "dueTo", done, "createdBy", "eventId"`,
           [title, dueTo ?? null, ctx.caller.id, eventId],
         );
@@ -51,15 +51,14 @@ const tools = {
   }),
   complete: tool({
     description: "Mark a todo item as complete.",
-    input: obj({ id }),
+    input: obj({ id: todoId }),
     output: todo,
     async run(args, ctx) {
-      const { id } = args;
       return ctx.transact(async (tx) => {
         const { rows } = await tx.execute<Todo>(
           `UPDATE "todo.todo" SET done = true WHERE id = $1
                RETURNING id, title, "dueTo", done, "createdBy", "eventId"`,
-          [id],
+          [args.id],
         );
         if (!rows[0]) throw new Error("Todo item not found.");
         return rows[0];

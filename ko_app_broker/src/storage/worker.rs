@@ -720,8 +720,12 @@ mod tests {
         );
     }
 
+    fn other_definition() -> wire::data::Definition {
+        protocol::decode(br#"{"name":"Other","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^other_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap()
+    }
+
     fn item_definition() -> wire::data::Definition {
-        protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap()
+        protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap()
     }
 
     fn execute_tx(
@@ -784,6 +788,327 @@ mod tests {
             }
             wait_data(link, end);
         }
+    }
+
+    type Said = (data::Failure, Option<String>);
+
+    fn said(link: &mut data::DataLink, peer: data::PeerHandle, op: wire::data::Operation) -> Said {
+        let end = until(Duration::from_secs(2)).unwrap();
+        let receipt = link.submit(peer, op).unwrap();
+        let completion = settle(link, end);
+        assert_eq!(completion.receipt, receipt);
+        let text = completion.message.map(|text| text.as_ref().to_owned());
+        (completion.result.expect_err("a refusal"), text)
+    }
+
+    fn said_tx(link: &mut data::DataLink, key: NonZeroU64, op: data::TxOp) -> Said {
+        let end = until(Duration::from_secs(2)).unwrap();
+        let receipt = link.submit_tx(key, op).unwrap();
+        loop {
+            link.turn(Instant::now(), |_| Ok(data::Dispatch::Live))
+                .unwrap();
+            link.take_dispatched();
+            if let Some(completion) = link.take_tx_completion() {
+                assert_eq!(completion.receipt, receipt);
+                let text = completion.message.map(|text| text.as_ref().to_owned());
+                return (completion.result.expect_err("a refusal"), text);
+            }
+            wait_data(link, end);
+        }
+    }
+
+    fn text_of(sql: &str) -> wire::data::Statement {
+        wire::data::Statement {
+            sql: sql.to_owned(),
+            params: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_statement_error_has_its_text_on_each_path() {
+        let project = Project::new();
+        let (mut client, stream, worker, _) = open(&project);
+        send(&mut client, &enroll(1, 1));
+        let Reply::Accepted { service, .. } = receive_reply(&mut client) else {
+            panic!("expected acceptance")
+        };
+        stream.set_nonblocking(true).unwrap();
+        let mut link = data::DataLink::new(stream).unwrap();
+        let peer = link.open_peer(service.clone()).unwrap();
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"},"label":{"type":"string","minLength":2}},"required":["id","label"]}}"#).unwrap();
+        execute_data(
+            &mut link,
+            peer,
+            wire::data::Operation::Define { definition },
+        )
+        .unwrap();
+        let row = r#"INSERT INTO "example.item" VALUES ('item_00000000000000000001', 'aa')"#;
+        execute_data(&mut link, peer, statement(row)).unwrap();
+        let named = format!("SELECT 1 AS {}", "n".repeat(257));
+        let columns = format!("SELECT {}", vec!["1"; 129].join(", "));
+        let long = format!(
+            "SELECT \"{}\u{1}é\" FROM \"example.item\"",
+            "é".repeat(2_000)
+        );
+        let sql = [
+            "SELECT id,\n nope FROM \"example.item\"",
+            "SELECT * FROM missing",
+            "SELECT * FROM sqlite_schema",
+            "SELEC 1",
+            "SELECT ?, ?",
+            "SELECT 1; SELECT 2",
+            r#"INSERT INTO "example.item" VALUES ('item_00000000000000000001', 'bb')"#,
+            r#"INSERT INTO "example.item" VALUES ('item_00000000000000000002', NULL)"#,
+            r#"INSERT INTO "example.item" VALUES ('item_00000000000000000002', 'b')"#,
+            "SELECT RAISE(ABORT, 'no')",
+            "SELECT load_extension('x')",
+            "PRAGMA user_version",
+            "CREATE TABLE t (n)",
+            "BEGIN",
+            "SELECT ?1",
+            "SELECT :name",
+            "SELECT $01",
+            "SELECT ?, $1",
+            "SELECT $1, $1",
+            "EXPLAIN SELECT 1",
+            "SELECT 1 AS id, 2 AS id",
+            named.as_str(),
+            columns.as_str(),
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 10001) SELECT x FROM c",
+            "-- nothing",
+            r#"SELECT * FROM "example.item" NATURAL JOIN sqlite_schema"#,
+            r#"INSERT INTO "example.item" VALUES ('event_00000000000000000001', 'aa')"#,
+            long.as_str(),
+        ];
+        let actor = service;
+        let mut seen = Vec::new();
+        let mut key = 0;
+        for &sql in &sql {
+            let write = sql.starts_with("INSERT");
+            let one = said(&mut link, peer, statement(sql));
+            let batch = wire::data::Operation::ExecuteBatch {
+                statements: vec![text_of("SELECT 1"), text_of(sql)],
+            };
+            let batched = said(&mut link, peer, batch);
+            key += 1;
+            let key_of = seq(key);
+            execute_tx(
+                &mut link,
+                key_of,
+                data::TxOp::Begin { read_only: false },
+                data::Dispatch::Live,
+            )
+            .unwrap();
+            let held = said_tx(
+                &mut link,
+                key_of,
+                data::TxOp::Execute {
+                    actor: actor.clone(),
+                    statement: text_of(sql),
+                },
+            );
+            execute_tx(
+                &mut link,
+                key_of,
+                data::TxOp::Rollback,
+                data::Dispatch::Live,
+            )
+            .unwrap();
+            key += 1;
+            let key_of = seq(key);
+            execute_tx(
+                &mut link,
+                key_of,
+                data::TxOp::Begin { read_only: true },
+                data::Dispatch::Live,
+            )
+            .unwrap();
+            let read = said_tx(
+                &mut link,
+                key_of,
+                data::TxOp::Execute {
+                    actor: actor.clone(),
+                    statement: text_of(sql),
+                },
+            );
+            execute_tx(
+                &mut link,
+                key_of,
+                data::TxOp::Rollback,
+                data::Dispatch::Live,
+            )
+            .unwrap();
+            let text = one.1.clone().unwrap();
+            assert_eq!(batched.0, one.0, "{sql}");
+            // A batch adds the number, and then the limit can cut more.
+            let numbered = format!("statement 2: {text}");
+            let batched = batched.1.unwrap();
+            assert_eq!(batched, numbered, "{sql}");
+            assert_eq!(held, one, "{sql}");
+            if write {
+                let text = "This transaction is readOnly and cannot write.";
+                assert_eq!(
+                    read,
+                    (data::Failure::Refused, Some(text.to_owned())),
+                    "{sql}"
+                );
+            } else {
+                assert_eq!(read, one, "{sql}");
+                let watch = wire::data::Operation::Watch {
+                    statement: text_of(sql),
+                };
+                let watched = said(&mut link, peer, watch);
+                // A watch has no text for a result which only its run refuses.
+                if text.starts_with("the result") || text.starts_with("a column name") {
+                    assert_eq!(watched, (data::Failure::Refused, None), "{sql}");
+                } else if sql == "-- nothing" {
+                    assert_eq!(watched.1.as_deref(), Some("incomplete input"));
+                } else {
+                    assert_eq!(watched, one, "{sql}");
+                }
+            }
+            assert!(
+                text.len() <= 1024 && !text.chars().any(char::is_control),
+                "{sql}"
+            );
+            seen.push((one.0, text));
+        }
+        use data::Failure::{Conflict, Invalid, Refused};
+        let expected = [
+            (
+                Invalid,
+                "no such column: nope (line 2, column 2, near \"nope\")",
+            ),
+            (Invalid, "no such table: missing"),
+            (Refused, "table \"sqlite_master\" is not available to apps"),
+            (Invalid, "near \"SELEC\": syntax error (line 1, column 1)"),
+            (
+                Invalid,
+                "the statement has 2 parameters, but 0 values were given",
+            ),
+            (
+                Invalid,
+                "only one statement is allowed; use executeBatch for several",
+            ),
+            (Conflict, "UNIQUE constraint failed: example.item.id"),
+            (Conflict, "NOT NULL constraint failed: example.item.label"),
+            (
+                Conflict,
+                "CHECK constraint failed: field \"label\" of table \"example.item\"",
+            ),
+            (Invalid, "RAISE() may only be used within a trigger-program"),
+            (
+                Refused,
+                "function load_extension is not available (line 1, column 8, near \"load_extension\")",
+            ),
+            (Refused, "PRAGMA is not allowed"),
+            (Refused, "DDL is not allowed; use define()"),
+            (
+                Refused,
+                "transaction control is not allowed; use transact()",
+            ),
+            (
+                Invalid,
+                "use ? or $1, $2 for parameters, and not both in one statement",
+            ),
+            (
+                Invalid,
+                "use ? or $1, $2 for parameters, and not both in one statement",
+            ),
+            (
+                Invalid,
+                "use ? or $1, $2 for parameters, and not both in one statement",
+            ),
+            (
+                Invalid,
+                "use ? or $1, $2 for parameters, and not both in one statement",
+            ),
+            (
+                Invalid,
+                "the statement has 1 parameters, but 0 values were given",
+            ),
+            (Invalid, "EXPLAIN is not allowed"),
+            (
+                Invalid,
+                "the result has two columns with the name \"id\"; give one an alias with AS",
+            ),
+            (
+                Invalid,
+                "a column name of the result is longer than 256 bytes; give it an alias with AS",
+            ),
+            (Invalid, "the result has 129 columns; the limit is 128"),
+            (
+                Invalid,
+                "the result has too many rows; the limit is 10000 rows and 250000 values",
+            ),
+            (Invalid, "the SQL text has no statement"),
+            (Refused, "table \"sqlite_schema\" is not available to apps"),
+            (
+                Conflict,
+                "example.item.id: expected an id of \"item\" (item_ and 20 characters), got one with the prefix \"event\"",
+            ),
+        ];
+        for ((sql, expected), got) in sql.iter().zip(expected).zip(&seen) {
+            assert_eq!((got.0, got.1.as_str()), expected, "{sql}");
+        }
+        for (sql, values, text) in [
+            ("SELECT $2", 1, "parameter $2 has no value"),
+            ("SELECT $1, $3", 2, "parameter $3 has no value"),
+            (
+                "SELECT $1, $1",
+                2,
+                "the statement has 1 parameters, but 2 values were given",
+            ),
+        ] {
+            let one = protocol::decode(br#"{"type":"integer","value":"1"}"#).unwrap();
+            let statement = wire::data::Statement {
+                sql: sql.to_owned(),
+                params: vec![one; values],
+            };
+            let got = said(
+                &mut link,
+                peer,
+                wire::data::Operation::Execute { statement },
+            );
+            assert_eq!(got, (Invalid, Some(text.to_owned())), "{sql}");
+        }
+        // A row which OR IGNORE skipped leaves its text to no later statement.
+        let skipped =
+            r#"INSERT OR IGNORE INTO "example.item" VALUES ('event_00000000000000000001', 'aa')"#;
+        let failed = r#"INSERT INTO "example.item" VALUES ('item_00000000000000000002', 'b')"#;
+        let own = "CHECK constraint failed: field \"label\" of table \"example.item\"";
+        let batch = wire::data::Operation::ExecuteBatch {
+            statements: vec![text_of(skipped), text_of(failed)],
+        };
+        assert_eq!(
+            said(&mut link, peer, batch),
+            (Conflict, Some(format!("statement 2: {own}")))
+        );
+        let key = seq(key + 1);
+        execute_tx(
+            &mut link,
+            key,
+            data::TxOp::Begin { read_only: false },
+            data::Dispatch::Live,
+        )
+        .unwrap();
+        let execute = |sql| data::TxOp::Execute {
+            actor: actor.clone(),
+            statement: text_of(sql),
+        };
+        execute_tx(&mut link, key, execute(skipped), data::Dispatch::Live).unwrap();
+        assert_eq!(
+            said_tx(&mut link, key, execute(failed)),
+            (Conflict, Some(own.to_owned()))
+        );
+        let statement = text_of(r#"DELETE FROM "example.item""#);
+        let got = said(&mut link, peer, wire::data::Operation::Watch { statement });
+        assert_eq!(got, (Refused, Some("a watch can only read".to_owned())));
+        let long = seen.last().unwrap();
+        assert!(long.1.starts_with("no such column: \"é") && long.1.len() > 1000);
+        send(&mut client, &Request::Close {});
+        assert_eq!(receive_reply(&mut client), Reply::Closed {});
+        finish(&mut client, worker).unwrap();
     }
 
     #[test]
@@ -881,9 +1206,8 @@ mod tests {
             definition: item_definition(),
         };
         execute_data(&mut link, peer, define).unwrap();
-        let insert = statement(
-            r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000001')"#,
-        );
+        let insert =
+            statement(r#"INSERT INTO "example.item" VALUES ('item_00000000000000000001')"#);
         let end = until(Duration::from_secs(2)).unwrap();
         link.submit(peer, insert).unwrap();
         let completion = loop {
@@ -1044,16 +1368,17 @@ mod tests {
         let mut link = data::DataLink::new(stream).unwrap();
         let peer = link.open_peer(service.clone()).unwrap();
         for name in ["Todo", "Calendar"] {
-            let definition = protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}},"date":{{"type":"string","format":"date-time"}}}},"required":["id","date"]}}}}"#).as_bytes()).unwrap();
+            let table = name.to_ascii_lowercase();
+            let definition = protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}},"date":{{"type":"string","format":"date-time"}}}},"required":["id","date"]}}}}"#).as_bytes()).unwrap();
             execute_data(&mut link, peer, Operation::Define { definition }).unwrap();
         }
         let statement = |sql: &str| Statement {
             sql: sql.to_owned(),
             params: Vec::new(),
         };
-        let todo = r#"INSERT INTO "example.todo" (id, date) VALUES ('00000000-0000-4000-8000-000000000001', '2026-01-02T03:04:05Z')"#;
+        let todo = r#"INSERT INTO "example.todo" (date) VALUES ('2026-01-02T03:04:05Z')"#;
         let project_date =
-            r#"INSERT INTO "example.calendar" (id, date) SELECT id, date FROM "example.todo""#;
+            r#"INSERT INTO "example.calendar" (date) SELECT date FROM "example.todo""#;
         let calendar = r#"SELECT date FROM "example.calendar" ORDER BY id"#;
         let tx_sql = |sql| TxOp::Execute {
             actor: service.clone(),
@@ -1470,16 +1795,27 @@ mod tests {
         }
         assert!(link.take_completion().is_none());
         let fail = r#"INSERT OR FAIL INTO "example.item" VALUES
-            ('00000000-0000-4000-8000-000000000001'), ('00000000-0000-4000-8000-000000000001')"#;
+            ('item_00000000000000000001'), ('item_00000000000000000001')"#;
         assert_eq!(
             execute_data(&mut link, peer, execute(fail)).unwrap_err(),
             data::Failure::Conflict
         );
         let end = until(Duration::from_secs(2)).unwrap();
-        let batch = link.submit(peer, Operation::ExecuteBatch { statements: vec![
-            statement(r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000001')"#),
-            statement(r#"INSERT INTO "example.item" VALUES ('00000000-0000-4000-8000-000000000002')"#),
-        ] }).unwrap();
+        let batch = link
+            .submit(
+                peer,
+                Operation::ExecuteBatch {
+                    statements: vec![
+                        statement(
+                            r#"INSERT INTO "example.item" VALUES ('item_00000000000000000001')"#,
+                        ),
+                        statement(
+                            r#"INSERT INTO "example.item" VALUES ('item_00000000000000000002')"#,
+                        ),
+                    ],
+                },
+            )
+            .unwrap();
         let mut batch_seen = false;
         let mut next_seen = false;
         while !(batch_seen && next_seen) {
@@ -1506,10 +1842,10 @@ mod tests {
                                 put.into_iter().map(|item| item.row.0).collect::<Vec<_>>(),
                                 [
                                     vec![Cell::Text {
-                                        value: "00000000-0000-4000-8000-000000000001".into()
+                                        value: "item_00000000000000000001".into()
                                     }],
                                     vec![Cell::Text {
-                                        value: "00000000-0000-4000-8000-000000000002".into()
+                                        value: "item_00000000000000000002".into()
                                     }],
                                 ]
                             );
@@ -1523,8 +1859,7 @@ mod tests {
                 wait_data(&link, end);
             }
         }
-        let mut other = item_definition();
-        other.name = "Other".into();
+        let other = other_definition();
         assert_eq!(
             execute_data(&mut link, peer, Operation::Define { definition: other }).unwrap(),
             Outcome::Defined {}
@@ -1870,11 +2205,26 @@ mod tests {
         stream.set_nonblocking(true).unwrap();
         let mut link = data::DataLink::new(stream).unwrap();
         let peer = link.open_peer(service.clone()).unwrap();
-        for name in ["Item", "Other"] {
-            let mut definition = item_definition();
-            definition.name = name.to_owned();
-            execute_data(&mut link, peer, Operation::Define { definition }).unwrap();
-        }
+        let define = |link: &mut data::DataLink, peer| {
+            let definition = item_definition();
+            execute_data(link, peer, Operation::Define { definition }).unwrap();
+        };
+        define(&mut link, peer);
+        send(
+            &mut client,
+            &Request::Enroll {
+                sequence: seq(2),
+                name: wire::ServiceName::try_from("other".to_owned()).unwrap(),
+                secret: wire::EnrollmentSecret::try_from("2".repeat(64)).unwrap(),
+                title: None,
+                description: None,
+            },
+        );
+        let Reply::Accepted { service: other, .. } = receive_reply(&mut client) else {
+            panic!("expected acceptance")
+        };
+        let other = link.open_peer(other).unwrap();
+        define(&mut link, other);
         let statement = |sql: &str| Statement {
             sql: sql.to_owned(),
             params: Vec::new(),
@@ -1900,27 +2250,25 @@ mod tests {
 
         let private = "SELECT hex(digest) AS id FROM (SELECT 'n' AS digest)
             FULL JOIN koapp_services USING (digest)";
-        let allowed = r#"SELECT count(*) AS n FROM "example.item" JOIN "example.other" USING (id)"#;
+        let allowed = r#"SELECT count(*) AS n FROM "example.item" JOIN "other.item" USING (id)"#;
         let private_writes = [
-            r#"INSERT INTO "example.item" (id) SELECT '00000000-0000-4000-8000-000000000009'
+            r#"INSERT INTO "example.item" (id) SELECT 'item_00000000000000000009'
                FROM (SELECT 'n' AS digest) FULL JOIN koapp_services USING (digest)
                WHERE hex(digest) = '6E'"#,
-            r#"UPDATE "example.item" SET id = '00000000-0000-4000-8000-000000000008'
+            r#"UPDATE "example.item" SET id = 'item_00000000000000000008'
                FROM (SELECT digest FROM (SELECT 'n' AS digest)
                FULL JOIN koapp_services USING (digest)) AS s"#,
         ];
         let allowed_writes = [
-            r#"INSERT INTO "example.item" (id) SELECT '00000000-0000-4000-8000-000000000002'
-               FROM (SELECT 'n' AS id) FULL JOIN "example.other" USING (id) WHERE id = 'n'"#,
-            r#"UPDATE "example.item" SET id = '00000000-0000-4000-8000-000000000003'
+            r#"INSERT INTO "example.item" (id) SELECT 'item_00000000000000000002'
+               FROM (SELECT 'n' AS id) FULL JOIN "other.item" USING (id) WHERE id = 'n'"#,
+            r#"UPDATE "example.item" SET id = 'item_00000000000000000003'
                FROM (SELECT id AS found FROM (SELECT 'n' AS id)
-               FULL JOIN "example.other" USING (id)) AS s
-               WHERE "example.item".id = '00000000-0000-4000-8000-000000000002'"#,
+               FULL JOIN "other.item" USING (id)) AS s
+               WHERE "example.item".id = 'item_00000000000000000002'"#,
         ];
         let insert = |table: &str, n: u8| {
-            format!(
-                r#"INSERT INTO "example.{table}" (id) VALUES ('00000000-0000-4000-8000-00000000000{n}')"#
-            )
+            format!(r#"INSERT INTO "{table}.item" (id) VALUES ('item_0000000000000000000{n}')"#)
         };
 
         assert_eq!(
@@ -1967,7 +2315,7 @@ mod tests {
         };
 
         // The watch is open, so these writes run with capture.
-        let first = insert("item", 1);
+        let first = insert("example", 1);
         for statements in [[private, first.as_str()], [first.as_str(), private]] {
             assert_eq!(
                 execute_data(&mut link, peer, batch(&statements)).unwrap_err(),
@@ -2012,7 +2360,7 @@ mod tests {
         };
         let control =
             |link: &mut data::DataLink, op| execute_tx(link, key, op, data::Dispatch::Live);
-        let fourth = insert("item", 4);
+        let fourth = insert("example", 4);
         for sql in [private].into_iter().chain(private_writes) {
             control(&mut link, data::TxOp::Begin { read_only: false }).unwrap();
             in_tx(&mut link, &fourth).unwrap();
@@ -2028,8 +2376,8 @@ mod tests {
         for sql in allowed_writes {
             let sql = sql.replace("000000000002", "000000000005");
             let sql = sql.replace(
-                "= '00000000-0000-4000-8000-000000000003'",
-                "= '00000000-0000-4000-8000-000000000006'",
+                "= 'item_00000000000000000003'",
+                "= 'item_00000000000000000006'",
             );
             in_tx(&mut link, &sql).unwrap();
         }

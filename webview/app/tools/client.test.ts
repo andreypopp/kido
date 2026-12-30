@@ -11,7 +11,7 @@ import { serviceHost } from "../dashboard-services/host.ts";
 import { authorize } from "../dashboard-trust.ts";
 import { hostTools } from "./client.ts";
 import type { DataResult, Definition } from "./data-wire.ts";
-import { obj, str, tool, type ClientOf } from "./definitions.ts";
+import { id, newId, obj, str, tool, type ClientOf } from "./definitions.ts";
 import { decodeFrame, encodeFrame, PRE_AUTH_BYTES, type ClientHello, type Reply, type Request, type ServerFrame, type ServerHello } from "./wire.ts";
 
 const identity = { id: "00000000-0000-4000-8000-000000000001", name: "example" };
@@ -193,14 +193,14 @@ test("lost enrollment reply preserves the pending secret for the next explicit c
   assert.equal(f.disposers.length, 1);
 });
 
-test("refusal and authentication errors are redacted; saved credentials are not replaced", async t => {
+test("refusal and authentication errors have the text of the broker; saved credentials are not replaced", async t => {
   const f = await fixture(t);
   const initial = await f.broker();
   await (await connect(initial.tools())).close();
   const refused = await f.broker({ hello(_frame, peer) {
     peer.socket.write(encodeFrame("serverHello", { type: "refused", kind: "refused", message: peerSecret }));
   } });
-  await assert.rejects(connect(refused.tools()), /^Error: Service broker rejected the operation \(refused\)\.$/);
+  await assert.rejects(connect(refused.tools()), /^Error: do not show this remote detail$/);
   for (const service of [undefined, { ...identity, id: pins.database }, { ...identity, name: "other" }]) {
     const b = await f.broker({ request(frame, peer) {
       assert.equal(frame.type, "auth");
@@ -209,7 +209,7 @@ test("refusal and authentication errors are redacted; saved credentials are not 
       return true;
     } });
     await assert.rejects(connect(b.tools()), service ? /^Error: Invalid service authentication identity\.$/
-      : /^Error: Service broker rejected the operation \(credential\)\.$/);
+      : /^Error: do not show this remote detail$/);
     await f.peers.at(-1)!.closed;
     assert.deepEqual(b.frames.map(frames => frames.map(frame => frame.type)), [["host_hello", "auth"]]);
   }
@@ -305,7 +305,7 @@ test("a refused Ready permits an explicit retry and does not reject a concurrent
   } });
   const service = await connect(b.tools());
   const [, rows] = await Promise.all([
-    assert.rejects(service.ready(), /^Error: Service broker rejected the operation \(invalid\)\.$/),
+    assert.rejects(service.ready(), /^Error: do not show this remote detail$/),
     service.listServices(),
   ]);
   assert.equal(rows[0].ready, false);
@@ -465,7 +465,7 @@ test("Ready uses its original terminal outcome, not the abort or acknowledgement
     const result = service.ready({ signal: caller.signal });
     const outcome = kind === "success" ? result : assert.rejects(result, kind === "cancelled"
       ? /^Error: Service operation cancelled\.$/ : kind === "busy"
-        ? /^Error: Service broker rejected the operation \(busy\)\.$/
+        ? /^Error: do not show this remote detail$/
         : { kind: "unknown_outcome", message: "Service operation outcome is unknown." });
     const id = await request.promise;
     caller.abort(peerSecret);
@@ -697,7 +697,7 @@ test("service data uses the SDK and snapshots a queued definition without invoki
     if (frame.type !== "data") return false;
     switch (frame.op.type) {
       case "define":
-        assert.deepEqual(frame.op.definition.schema.properties, { id: { type: "string", format: "uuid" } });
+        assert.deepEqual(frame.op.definition.schema.properties, { id: JSON.parse(JSON.stringify(id("notes"))) });
         peer.send({ type: "data", id: frame.id, outcome: { type: "defined" } });
         return true;
       case "execute":
@@ -712,13 +712,15 @@ test("service data uses the SDK and snapshots a queued definition without invoki
       default: assert.fail("Unexpected data operation.");
     }
   } });
-  const service = await connect(b.tools());
+  const hosted = b.tools();
+  assert.deepEqual([hosted.id, hosted.newId], [id, newId]);
+  const service = await connect(hosted);
   assert.deepEqual(Object.keys(service).filter(key => ["define", "execute", "executeBatch", "watch", "data"].includes(key)).sort(),
     ["define", "execute", "executeBatch", "watch"]);
   const blocked = blockNextWrite(t);
   await service.ready();
   const schema: Definition["schema"] = runInNewContext(`({ type: "object", required: ["id"],
-    additionalProperties: false, properties: { id: { type: "string", format: "uuid" } } })`);
+    additionalProperties: false, properties: { id: { type: "string", pattern: "^notes_[0-9a-hjkmnp-tv-z]{20}$", description: ${JSON.stringify(id("notes").description)} } } })`);
   const withToJson = runInNewContext(`(() => {
     const properties = { id: { type: "integer" } };
     Object.defineProperty(properties, "toJSON", { value() { throw new Error("Do not call toJSON."); } });
@@ -1519,7 +1521,7 @@ test("transaction closes the connection only on an unknown or impossible reply",
     const rollsBack = fault.endsWith("rollback");
     await assert.rejects(service.transact(async () => { if (rollsBack) throw reason; }), error => {
       if (rollsBack) return error === reason;
-      assert.ok(error instanceof Error && !error.message.includes(peerSecret));
+      assert.ok(error instanceof Error);
       return "kind" in error && error.kind === kind;
     });
     if (kind !== "unknown_outcome" || fault === "refused rollback") await service.listServices();
@@ -1557,7 +1559,7 @@ test("transaction sends its one end after a rejected Execute and keeps the first
       await tx.execute("UPDATE notes SET n = 1");
       try { await tx.execute("UPDATE notes SET n = -1"); }
       catch (error) {
-        assert.ok(error instanceof Error && !error.message.includes(peerSecret));
+        assert.ok(error instanceof Error && error.message === peerSecret);
         statementError = error;
         if (!caught) throw error;
       }

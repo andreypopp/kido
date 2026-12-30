@@ -10,16 +10,16 @@ use ko_wire::protocol::{
 use super::*;
 use crate::storage::tests::Project;
 
-const ITEM: &str = "00000000-0000-4000-8000-000000000001";
-const EVENT: &str = "00000000-0000-4000-8000-000000000002";
+const ITEM: &str = "todo_00000000000000000001";
+const EVENT: &str = "event_00000000000000000002";
 const DATE: &str = "2026-07-12T10:00:00Z";
 
 const TODO: &str = r#"{"name":"todo","schema":{"type":"object","additionalProperties":false,
-    "properties":{"id":{"type":"string","format":"uuid"},"eventId":{"type":"string","format":"uuid"},
+    "properties":{"id":{"type":"string","pattern":"^todo_[0-9a-hjkmnp-tv-z]{20}$"},"eventId":{"type":"string","pattern":"^event_[0-9a-hjkmnp-tv-z]{20}$"},
     "dueTo":{"type":"string","format":"date-time"},"done":{"type":"boolean"}},
     "required":["id","eventId","dueTo","done"]}}"#;
 const CALENDAR: &str = r#"{"name":"event","schema":{"type":"object","additionalProperties":false,
-    "properties":{"id":{"type":"string","format":"uuid"},"startsAt":{"type":"string","format":"date-time"}},
+    "properties":{"id":{"type":"string","pattern":"^event_[0-9a-hjkmnp-tv-z]{20}$"},"startsAt":{"type":"string","format":"date-time"}},
     "required":["id","startsAt"]}}"#;
 
 fn owner(db: &mut Database, name: &str, definition: &str) -> Service {
@@ -178,7 +178,7 @@ fn counters_in_a_transaction_need_a_write_of_this_transaction() {
     let todo = owner(&mut db, "todo", TODO);
     let mut pool = Pool::open(&mut db).unwrap();
     let mut slots = pool.slots();
-    let insert = format!(r#"INSERT INTO "calendar.event" VALUES ('{ITEM}', '{DATE}')"#);
+    let insert = format!(r#"INSERT INTO "calendar.event" VALUES ('{EVENT}', '{DATE}')"#);
     let nothing = r#"DELETE FROM "calendar.event" WHERE id = 'none'"#;
     // Each case begins on the connection that the case before it used.
     let cases: [(&[&str], bool); 4] = [
@@ -218,9 +218,7 @@ fn differences(rows: &[[i64; 3]]) -> Vec<[i64; 3]> {
 #[test]
 fn a_transaction_counts_like_a_plain_connection_with_and_without_a_watch() {
     let row = |table: &str, n: u32| {
-        format!(
-            "INSERT INTO {table} (id, startsAt) VALUES ('00000000-0000-4000-8000-{n:012}', '{DATE}')"
-        )
+        format!("INSERT INTO {table} (id, startsAt) VALUES ('event_00000000{n:012}', '{DATE}')")
     };
     let statements = |table: &str| {
         vec![
@@ -231,7 +229,7 @@ fn a_transaction_counts_like_a_plain_connection_with_and_without_a_watch() {
             format!("UPDATE {table} SET startsAt = startsAt WHERE id = 'none'"),
             COUNTERS.to_owned(),
             format!("SELECT id FROM {table}"),
-            format!("DELETE FROM {table} WHERE id > '00000000-0000-4000-8000-000000000001'"),
+            format!("DELETE FROM {table} WHERE id > 'event_00000000000000000001'"),
             COUNTERS.to_owned(),
         ]
     };
@@ -323,7 +321,7 @@ fn a_full_database_ends_the_transaction_and_keeps_the_connection() {
         .unwrap();
     assert_eq!(slots.begin(&mut db, key(1)).unwrap(), Ok(()));
     let rows = r#"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 500)
-        INSERT INTO "calendar.event" SELECT gen_random_uuid(), $1 FROM c"#;
+        INSERT INTO "calendar.event" (startsAt) SELECT $1 FROM c"#;
     let full = exec(
         &mut slots,
         &mut db,
@@ -337,7 +335,7 @@ fn a_full_database_ends_the_transaction_and_keeps_the_connection() {
     assert_eq!(gone.unwrap(), Err(Failure::Refused));
     assert_eq!(slots.begin(&mut db, key(2)).unwrap(), Ok(()));
     let insert = r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2)"#;
-    let params = vec![text(ITEM), text(DATE)];
+    let params = vec![text(EVENT), text(DATE)];
     exec(&mut slots, &mut db, key(2), &calendar, insert, params)
         .unwrap()
         .unwrap();
@@ -350,7 +348,10 @@ fn statement_and_actor_errors_abort_the_whole_transaction() {
     let mut db = project.open();
     let calendar = owner(&mut db, "calendar", CALENDAR);
     let mut impostor = calendar.clone();
-    impostor.id = EVENT.to_owned().try_into().unwrap();
+    impostor.id = "00000000-0000-4000-8000-000000000002"
+        .to_owned()
+        .try_into()
+        .unwrap();
     let mut pool = Pool::open(&mut db).unwrap();
     let mut slots = pool.slots();
     let insert = r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2)"#;
@@ -360,7 +361,7 @@ fn statement_and_actor_errors_abort_the_whole_transaction() {
             2,
             &calendar,
             r#"INSERT INTO "calendar.event" (id, startsAt) VALUES ($1, $2) RETURNING x'01'"#,
-            vec![text(ITEM), text(DATE)],
+            vec![text("event_00000000000000000001"), text(DATE)],
             Failure::Invalid,
         ),
         (
@@ -375,7 +376,7 @@ fn statement_and_actor_errors_abort_the_whole_transaction() {
             5,
             &calendar,
             r#"UPDATE "calendar.event" SET id = $1 WHERE id = $2 RETURNING id"#,
-            vec![text("not-a-uuid"), text(EVENT)],
+            vec![text("not-a-row-id"), text(EVENT)],
             Failure::Conflict,
         ),
     ] {
@@ -424,7 +425,7 @@ fn a_failed_commit_saves_nothing_and_keeps_the_connection() {
             "CREATE TEMP TABLE p(id INTEGER PRIMARY KEY);
              CREATE TEMP TABLE c(p REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED);
              INSERT INTO c VALUES (1);
-             INSERT INTO \"calendar.event\" (id, startsAt) VALUES ('00000000-0000-4000-8000-000000000001', '2026-01-01T00:00:00Z')",
+             INSERT INTO \"calendar.event\" (id, startsAt) VALUES ('event_00000000000000000001', '2026-01-01T00:00:00Z')",
         )
         .unwrap();
     assert_eq!(
@@ -456,7 +457,7 @@ fn a_full_volume_in_commit_is_busy_and_the_next_write_works() {
     let mut pool = Pool::open(&mut db).unwrap();
     let mut slots = pool.slots();
     let rows = r#"WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000)
-        INSERT INTO "calendar.event" SELECT gen_random_uuid(), $1 FROM c"#;
+        INSERT INTO "calendar.event" (startsAt) SELECT $1 FROM c"#;
     let count = r#"SELECT id FROM "calendar.event" LIMIT 1"#;
     let write = |slots: &mut Slots<'_>, db: &mut Database, n| {
         assert_eq!(slots.begin(db, key(n)).unwrap(), Ok(()));
@@ -572,7 +573,15 @@ mod live {
     }
 
     fn id(n: u32) -> data::Cell {
-        text(&format!("00000000-0000-4000-8000-{n:012}"))
+        text(&format!("event_00000000{n:012}"))
+    }
+
+    fn reading(n: u32) -> data::Cell {
+        text(&format!("reading_00000000{n:012}"))
+    }
+
+    fn todo(n: u32) -> data::Cell {
+        text(&format!("todo_00000000{n:012}"))
     }
 
     #[derive(Debug)]
@@ -782,7 +791,7 @@ mod live {
                 (INSERT, vec![id(2), text(DATE)]),
                 (
                     r#"INSERT INTO "todo.todo" (id, dueTo, done, eventId) VALUES ($1, $2, false, $3)"#,
-                    vec![id(1), text(DATE), id(2)],
+                    vec![todo(1), text(DATE), id(2)],
                 ),
             ],
         );
@@ -913,8 +922,8 @@ mod live {
                 .join(",")
         };
         let insert = format!(
-            r#"INSERT INTO "calendar.event" (id, startsAt)
-            SELECT gen_random_uuid(), $1 FROM (VALUES {}) AS a, (VALUES {}) AS b"#,
+            r#"INSERT INTO "calendar.event" (startsAt)
+            SELECT $1 FROM (VALUES {}) AS a, (VALUES {}) AS b"#,
             values(100),
             values(60)
         );
@@ -936,7 +945,7 @@ mod live {
     fn define_extra(f: &mut Fixture) {
         let definition = decode(
             br#"{"name":"extra","schema":{"type":"object","additionalProperties":false,
-            "properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#,
+            "properties":{"id":{"type":"string","pattern":"^extra_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#,
         )
         .unwrap();
         let actor = &f.calendar;
@@ -955,7 +964,7 @@ mod live {
         let (mut f, mut pool) = Fixture::new();
         let definition = decode(
             br#"{"name":"reading","schema":{"type":"object","additionalProperties":false,
-            "properties":{"id":{"type":"string","format":"uuid"},"x":{"type":"number"}},
+            "properties":{"id":{"type":"string","pattern":"^reading_[0-9a-hjkmnp-tv-z]{20}$"},"x":{"type":"number"}},
             "required":["id","x"]}}"#,
         )
         .unwrap();
@@ -970,8 +979,8 @@ mod live {
         f.transact(
             &mut slots,
             &[
-                (WRITE, vec![id(1), real(1.0)]),
-                (WRITE, vec![id(2), real(2.5)]),
+                (WRITE, vec![reading(1), real(1.0)]),
+                (WRITE, vec![reading(2), real(2.5)]),
             ],
         );
         let mut sums = f.watch(r#"SELECT sum(x) AS s, avg(x) AS a FROM "calendar.reading""#);
@@ -979,14 +988,14 @@ mod live {
         f.transact(
             &mut slots,
             &[
-                (WRITE, vec![id(3), real(4.0)]),
+                (WRITE, vec![reading(3), real(4.0)]),
                 (
                     r#"UPDATE "calendar.reading" SET x = $1 WHERE id = $2"#,
-                    vec![real(8.0), id(1)],
+                    vec![real(8.0), reading(1)],
                 ),
                 (
                     r#"DELETE FROM "calendar.reading" WHERE id = $1"#,
-                    vec![id(2)],
+                    vec![reading(2)],
                 ),
             ],
         );
@@ -1011,7 +1020,7 @@ mod live {
             &[
                 (
                     r#"INSERT INTO "calendar.extra" (id) VALUES ($1)"#,
-                    vec![id(7)],
+                    vec![text("extra_00000000000000000007")],
                 ),
                 (INSERT, vec![id(2), text(DATE)]),
             ],
@@ -1057,7 +1066,7 @@ mod live {
     fn a_write_without_a_capture_starts_none_later() {
         for (sql, params) in [
             (INSERT, vec![id(2), text(DATE)]),
-            (TODO_INSERT, vec![id(3), text(DATE), id(1)]),
+            (TODO_INSERT, vec![todo(3), text(DATE), id(1)]),
         ] {
             let (mut f, mut pool) = Fixture::new();
             let mut slots = pool.slots();
@@ -1157,7 +1166,7 @@ mod live {
         let (mut f, mut pool) = Fixture::new();
         let definition = decode(
             br#"{"name":"note","schema":{"type":"object","additionalProperties":false,
-            "properties":{"id":{"type":"string","format":"uuid"},"body":{"type":"string"}},
+            "properties":{"id":{"type":"string","pattern":"^note_[0-9a-hjkmnp-tv-z]{20}$"},"body":{"type":"string"}},
             "required":["id","body"]}}"#,
         )
         .unwrap();
@@ -1170,8 +1179,8 @@ mod live {
         let mut slots = pool.slots();
         let mut count =
             f.watch(r#"SELECT count(*) AS n FROM "calendar.note" WHERE body != 'none'"#);
-        let insert = r#"INSERT INTO "calendar.note" (id, body)
-            SELECT gen_random_uuid(), $1 FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9))"#;
+        let insert = r#"INSERT INTO "calendar.note" (body)
+            SELECT $1 FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9))"#;
         let body = text(&"x".repeat(512 * 1024));
         let before = f.registry.stats();
         f.transact(
@@ -1290,6 +1299,17 @@ mod live {
             assert!(commit(&mut f, &mut slots), "{sql}");
         }
     }
+}
+
+#[test]
+fn a_cancelled_statement_keeps_no_text() {
+    let text = || Some(Message::try_from("no such column: n".to_owned()).unwrap());
+    let mut message = text();
+    let result = cancelled_if::<()>(true, Err(Failure::Invalid), &mut message);
+    assert_eq!((result, message), (Err(Failure::Cancelled), None));
+    let mut message = text();
+    let result = cancelled_if::<()>(false, Err(Failure::Invalid), &mut message);
+    assert_eq!((result, message), (Err(Failure::Invalid), text()));
 }
 
 #[test]

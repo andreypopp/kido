@@ -11,5 +11,6 @@ export declare const call: Operations["call"], client: Operations["client"];
 export declare const search: Operations["search"], describe: Operations["describe"];
 export declare const transact: TransactionContext["transact"];
 
+export { id } from "./definitions.ts";
 export { arr, bool, int, lit, nullable, num, obj, opt, str, tool, type CallContext, type CheckedTools, type Static, type Tools } from "./definitions.ts";
 export declare function enrollAndConnect(name: string, options?: { title?: string; description?: string; signal?: AbortSignal }): Promise<import("./service-types.ts").Service>;

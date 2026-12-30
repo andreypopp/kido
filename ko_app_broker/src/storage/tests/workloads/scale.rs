@@ -33,7 +33,7 @@ pub(super) fn seed(db: &mut Database, size: u32) {
         End::Commit,
         &[bind(&Statement::new(
             r#"UPDATE "sales.order" SET amountCents = ? WHERE id = ?"#,
-            vec![int(400), trace::id(1_000_100)],
+            vec![int(400), trace::order_id(1_000_100)],
         ))],
     );
 }
@@ -80,9 +80,14 @@ impl Sample {
         groups
             .iter()
             .map(|(table, ids)| {
+                let row_id = if *table == "sales.order" {
+                    trace::order_id
+                } else {
+                    trace::customer_id
+                };
                 let keys = ids
                     .clone()
-                    .map(|id| match trace::id(id) {
+                    .map(|id| match row_id(id) {
                         rusqlite::types::Value::Text(value) => value,
                         _ => unreachable!(),
                     })
@@ -98,7 +103,7 @@ impl Sample {
             Self::Quiet => {
                 return vec![bind(&Statement::new(
                     r#"UPDATE "sales.customer" SET name = name WHERE id = ?"#,
-                    vec![trace::id(3)],
+                    vec![trace::customer_id(3)],
                 ))];
             }
             Self::Sparse => (1_000_100, 1_000_100, 1, None),
@@ -110,21 +115,21 @@ impl Sample {
                 return vec![bind(&Statement::new(
                     r#"UPDATE "sales.order" SET amountCents = CASE status WHEN 'open' THEN amountCents + 1 ELSE amountCents - 1 END,
                        status = CASE status WHEN 'open' THEN $1 ELSE 'open' END WHERE id = $2"#,
-                    vec![text(&"w".repeat(4096)), trace::id(1_000_001)],
+                    vec![text(&"w".repeat(4096)), trace::order_id(1_000_001)],
                 ))];
             }
         };
         if let Some(owner) = owner {
             writes.push(bind(&Statement::new(
                 r#"UPDATE "sales.customer" SET region = CASE region WHEN 'East' THEN 'West' ELSE 'East' END WHERE id = ?"#,
-                vec![trace::id(owner)],
+                vec![trace::customer_id(owner)],
             )));
         }
         writes.push(bind(&Statement::new(
             r#"UPDATE "sales.order" SET amountCents = CASE status WHEN 'open' THEN amountCents + $1 ELSE amountCents - $1 END,
                status = CASE status WHEN 'open' THEN 'paid' ELSE 'open' END,
                dueAt = CASE status WHEN 'open' THEN $2 ELSE NULL END WHERE id BETWEEN $3 AND $4"#,
-            vec![int(shift), text("2026-01-01T00:00:00.000000Z"), trace::id(first), trace::id(last)],
+            vec![int(shift), text("2026-01-01T00:00:00.000000Z"), trace::order_id(first), trace::order_id(last)],
         )));
         writes
     }
@@ -177,13 +182,17 @@ fn scale_samples_change_every_workload_and_restore_the_seed() {
         match sample {
             Sample::RepeatedKey => {
                 assert_eq!(writes.len(), 31);
-                assert!(changed[0].iter().any(|row| row[0] == trace::id(1_000_100)));
+                assert!(
+                    changed[0]
+                        .iter()
+                        .any(|row| row[0] == trace::order_id(1_000_100))
+                );
             }
             Sample::WideRow => {
                 assert!(
                     changed[0]
                         .iter()
-                        .any(|row| row[0] == trace::id(1_000_001)
+                        .any(|row| row[0] == trace::order_id(1_000_001)
                             && row[3] == text(&"w".repeat(4096)))
                 );
             }

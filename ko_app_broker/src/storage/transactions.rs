@@ -5,6 +5,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ko_wire::protocol::tools::Message;
 use ko_wire::protocol::tools::{Service, data};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use uuid::Uuid;
@@ -82,6 +83,7 @@ impl Pool {
             capture: &mut self.capture,
             active: None,
             expired: BTreeSet::new(),
+            message: None,
             poisoned: &mut self.poisoned,
         }
     }
@@ -104,6 +106,8 @@ pub(super) struct Slots<'pool> {
     /// Transactions which ended for silence, until a job of them learns it.
     expired: BTreeSet<Key>,
     poisoned: &'pool mut bool,
+    /// The text of the statement error of the last `execute`.
+    message: Option<Message>,
 }
 
 #[derive(Debug)]
@@ -131,6 +135,10 @@ impl<'pool> Slots<'pool> {
         };
         *self.poisoned |= result.is_err();
         result
+    }
+
+    pub(super) fn take_message(&mut self) -> Option<Message> {
+        self.message.take()
     }
 
     /// Whether the transaction of `key` is open.
@@ -178,6 +186,7 @@ impl<'pool> Slots<'pool> {
         actor: &Service,
         statement: data::Statement,
     ) -> Job<data::Query> {
+        self.message = None;
         self.prepare(database)?;
         if self.expired.remove(&key) {
             return Ok(Err(Failure::Expired));
@@ -192,13 +201,15 @@ impl<'pool> Slots<'pool> {
             let connection = self.connection;
             let capture = &mut *self.capture;
             let schema = (self.schema, self.database_id);
-            with_cancel(connection, &cancel, || {
-                convert(execute(active, capture, schema, registry, actor, statement))
-            })?
-            .map(|result| match result {
-                Err(_) if cancel.interrupted() => Err(Failure::Cancelled),
-                result => result,
-            })
+            let message = &mut self.message;
+            let result = with_cancel(connection, &cancel, || {
+                let result = execute(active, capture, schema, registry, actor, statement);
+                if let Err(Rejection::Statement(_, text)) = &result {
+                    *message = Some(text.clone());
+                }
+                convert(result)
+            })?;
+            result.map(|result| cancelled_if(cancel.interrupted(), result, &mut self.message))
         };
         self.complete(database, result, false)
     }
@@ -326,10 +337,25 @@ impl Drop for Slots<'_> {
 
 type Job<T> = io::Result<Result<T, Failure>>;
 
+/// A failure of a job whose SQL the cancel flag stopped is `Cancelled`.
+fn cancelled_if<T>(
+    interrupted: bool,
+    result: Result<T, Failure>,
+    message: &mut Option<Message>,
+) -> Result<T, Failure> {
+    match result {
+        Err(_) if interrupted => {
+            *message = None;
+            Err(Failure::Cancelled)
+        }
+        result => result,
+    }
+}
+
 fn convert<T>(result: Work<T>) -> Job<T> {
     match result {
         Ok(value) => Ok(Ok(value)),
-        Err(Rejection::Job(failure)) => Ok(Err(failure)),
+        Err(Rejection::Job(failure) | Rejection::Statement(failure, _)) => Ok(Err(failure)),
         Err(Rejection::Fatal(error)) => Err(error),
     }
 }

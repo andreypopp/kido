@@ -1190,7 +1190,7 @@ mod tests {
     #[test]
     fn runs_between_probes_under_the_storage_authorizer() {
         const ITEM: &str = r#"{"name":"item","schema":{"type":"object","additionalProperties":false,
-            "properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#;
+            "properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#;
         let project = Project::new();
         let mut db = project.open();
         let service = db

@@ -35,10 +35,10 @@ mod scale;
 
 const BUDGET: Duration = Duration::from_secs(8);
 const CUSTOMER: &str = r#"{"name":"Customer","schema":{"type":"object","additionalProperties":false,
-    "properties":{"id":{"type":"string","format":"uuid"},"region":{"type":"string"},"name":{"type":"string"}},
+    "properties":{"id":{"type":"string","pattern":"^customer_[0-9a-hjkmnp-tv-z]{20}$"},"region":{"type":"string"},"name":{"type":"string"}},
     "required":["id","region","name"]}}"#;
 const ORDER: &str = r#"{"name":"Order","schema":{"type":"object","additionalProperties":false,
-    "properties":{"id":{"type":"string","format":"uuid"},"customerId":{"type":"string","format":"uuid"},
+    "properties":{"id":{"type":"string","pattern":"^order_[0-9a-hjkmnp-tv-z]{20}$"},"customerId":{"type":"string","pattern":"^customer_[0-9a-hjkmnp-tv-z]{20}$"},
     "amountCents":{"type":"integer"},"status":{"type":"string"},
     "dueAt":{"type":"string","format":"date-time"}},
     "required":["id","customerId","amountCents","status"]}}"#;

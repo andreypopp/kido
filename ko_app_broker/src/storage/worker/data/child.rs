@@ -417,7 +417,10 @@ impl<'pool> Child<'pool> {
                 }
                 Err(error) => Err(error),
             },
-            Err(kind) => self.queue(error(sequence, kind)?),
+            Err(kind) => {
+                let message = self.slots.take_message();
+                self.queue(job::refusal(sequence, (kind, message))?)
+            }
         }
     }
 
@@ -505,7 +508,7 @@ impl<'pool> Child<'pool> {
 }
 
 pub(super) fn error(sequence: NonZeroU64, kind: Failure) -> io::Result<Output> {
-    Output::record(&Reply::Error { sequence, kind })
+    job::refusal(sequence, (kind, None))
 }
 
 fn catalog(database: &mut Database, request: worker::Request) -> io::Result<worker::Reply> {
@@ -596,7 +599,7 @@ mod tests {
         };
         let live = Cancel::new();
         let define = operation(
-            r#"{"type":"define","definition":{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}}"#,
+            r#"{"type":"define","definition":{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}}"#,
         );
         run(&mut registry, 1, define, &live);
         let watch =

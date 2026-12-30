@@ -2,7 +2,7 @@ use std::io;
 use std::num::NonZeroU64;
 
 use ko_wire::protocol::tools::{
-    Service, ToolName,
+    Message, Service, ToolName,
     data::{Operation, Outcome, Query, Statement},
     invoke::{Contract, Definitions, Query as ToolQuery, Summaries},
 };
@@ -94,6 +94,9 @@ enum Reply {
     Error {
         sequence: NonZeroU64,
         kind: Failure,
+        /// The text of SQLite for the app, only for an error of its own statement.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<Message>,
     },
 }
 

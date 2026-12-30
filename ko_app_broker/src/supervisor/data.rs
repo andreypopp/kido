@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use ko_sys::event::{Events, Interest, Token};
 use ko_wire::protocol::tools::{
-    ErrorKind,
+    ErrorKind, Message,
     data::{Operation, Outcome, Watch},
 };
 
@@ -186,7 +186,8 @@ impl Data {
                     .transactions
                     .remove(&completion.receipt)
                     .ok_or(io::ErrorKind::InvalidData)?;
-                if let Err(error) = self.complete_transaction(tools, job, completion.result)
+                if let Err(error) =
+                    self.complete_transaction(tools, job, completion.result, completion.message)
                     && !self.failed()
                 {
                     self.loss = Some(Loss::Control(error));
@@ -247,7 +248,10 @@ impl Data {
                         Ok(Outcome::Reset { watch, .. }) if initial_watch => Some(*watch),
                         _ => None,
                     };
-                    let result = completion.result.map_err(error_kind);
+                    let text = completion.message;
+                    let result = completion
+                        .result
+                        .map_err(|failure| (error_kind(failure), text));
                     let delivered = match grant.refresh() {
                         Ok(Some(lease)) => tools.complete_data(ticket, result, lease)?,
                         Ok(None) => tools.queue_data(ticket, result)?,
@@ -281,6 +285,7 @@ impl Data {
         tools: &mut Tools,
         job: TxJob,
         result: Result<TxResult, Failure>,
+        message: Option<Message>,
     ) -> io::Result<()> {
         let rollback = job.operation() == TxOperation::Rollback;
         let result = match result {
@@ -302,7 +307,7 @@ impl Data {
                 TransactionResult::Unconfirmed
             }
             Err(Failure::UnknownOutcome) => TransactionResult::Unconfirmed,
-            Err(failure) => TransactionResult::Rejected(error_kind(failure)),
+            Err(failure) => TransactionResult::Rejected(error_kind(failure), message),
         };
         tools.complete_transaction(job, result)
     }
@@ -498,7 +503,11 @@ impl Data {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     match call.op {
                         DataOp::Data(_) => {
-                            tools.complete_data(call.ticket, Err(ErrorKind::Busy), lease)?;
+                            tools.complete_data(
+                                call.ticket,
+                                Err((ErrorKind::Busy, None)),
+                                lease,
+                            )?;
                         }
                         DataOp::Tool(_) => {
                             tools.complete_tool(call.ticket, Err(ErrorKind::Busy), lease)?

@@ -28,14 +28,22 @@ pub(crate) fn schema() -> Batch {
     )
 }
 
-pub(crate) fn id(number: u32) -> Value {
-    text(&format!("00000000-0000-4000-8000-{number:012x}"))
+pub(crate) fn customer_id(number: u32) -> Value {
+    row_id("customer", number)
+}
+
+pub(crate) fn order_id(number: u32) -> Value {
+    row_id("order", number)
+}
+
+fn row_id(table: &str, number: u32) -> Value {
+    text(&format!("{table}_00000000{number:012x}"))
 }
 
 fn customer(number: u32, region: &str, name: &str) -> Statement {
     Statement::new(
         r#"INSERT INTO "sales.customer" (id, region, name) VALUES (?, ?, ?)"#,
-        vec![id(number), text(region), text(name)],
+        vec![customer_id(number), text(region), text(name)],
     )
 }
 
@@ -46,8 +54,8 @@ impl Order {
     fn row(self) -> Vec<Value> {
         let Self(number, owner, amount, status, due) = self;
         vec![
-            id(number),
-            id(owner),
+            order_id(number),
+            customer_id(owner),
             int(amount),
             text(status),
             due.map_or(Value::Null, text),
@@ -116,7 +124,7 @@ fn snapshot(
         customers: customers
             .iter()
             .map(|(Order(number, _, amount, status, _), region)| {
-                vec![id(*number), text(region), text(status), int(*amount)]
+                vec![order_id(*number), text(region), text(status), int(*amount)]
             })
             .collect(),
         status: groups(status),
@@ -212,12 +220,12 @@ pub(crate) fn small() -> Trace {
             Batch::commit(
                 "move and replace",
                 vec![
-                    Statement::new(MOVE_CUSTOMER, vec![text("West"), id(1)]),
+                    Statement::new(MOVE_CUSTOMER, vec![text("West"), customer_id(1)]),
                     Statement::new(
                         r#"UPDATE "sales.order" SET customerId = ?, amountCents = ? WHERE id = ?"#,
-                        vec![id(2), int(150), id(11)],
+                        vec![customer_id(2), int(150), order_id(11)],
                     ),
-                    Statement::new(DELETE_ORDER, vec![id(12)]),
+                    Statement::new(DELETE_ORDER, vec![order_id(12)]),
                     u.insert(),
                 ],
             ),
@@ -228,8 +236,8 @@ pub(crate) fn small() -> Trace {
             Batch::commit(
                 "remove East and closed",
                 vec![
-                    Statement::new(DELETE_ORDER, vec![id(13)]),
-                    Statement::new(DELETE_ORDER, vec![id(11)]),
+                    Statement::new(DELETE_ORDER, vec![order_id(13)]),
+                    Statement::new(DELETE_ORDER, vec![order_id(11)]),
                 ],
             ),
             &west,
@@ -247,9 +255,12 @@ pub(crate) fn small() -> Trace {
             Batch::commit(
                 "remove North",
                 vec![
-                    Statement::new(DELETE_ORDER, vec![id(16)]),
-                    Statement::new(DELETE_ORDER, vec![id(17)]),
-                    Statement::new(r#"DELETE FROM "sales.customer" WHERE id = ?"#, vec![id(4)]),
+                    Statement::new(DELETE_ORDER, vec![order_id(16)]),
+                    Statement::new(DELETE_ORDER, vec![order_id(17)]),
+                    Statement::new(
+                        r#"DELETE FROM "sales.customer" WHERE id = ?"#,
+                        vec![customer_id(4)],
+                    ),
                 ],
             ),
             &west,
@@ -260,7 +271,7 @@ pub(crate) fn small() -> Trace {
                 "sort-only move",
                 vec![Statement::new(
                     r#"UPDATE "sales.order" SET dueAt = ? WHERE id = ?"#,
-                    vec![Value::Null, id(15)],
+                    vec![Value::Null, order_id(15)],
                 )],
             ),
             &sorted,
@@ -269,7 +280,10 @@ pub(crate) fn small() -> Trace {
         (
             Batch::commit(
                 "no-op",
-                vec![Statement::new(MOVE_CUSTOMER, vec![text("West"), id(1)])],
+                vec![Statement::new(
+                    MOVE_CUSTOMER,
+                    vec![text("West"), customer_id(1)],
+                )],
             ),
             &sorted,
             &sorted,
@@ -278,8 +292,8 @@ pub(crate) fn small() -> Trace {
             Batch {
                 label: "roll back writes",
                 statements: vec![
-                    Statement::new(MOVE_CUSTOMER, vec![text("North"), id(1)]),
-                    Statement::new(DELETE_ORDER, vec![id(14)]),
+                    Statement::new(MOVE_CUSTOMER, vec![text("North"), customer_id(1)]),
+                    Statement::new(DELETE_ORDER, vec![order_id(14)]),
                 ],
                 end: End::Rollback,
             },
@@ -291,7 +305,7 @@ pub(crate) fn small() -> Trace {
                 "cancel insert",
                 vec![
                     Order(18, 2, 999, "pending", None).insert(),
-                    Statement::new(DELETE_ORDER, vec![id(18)]),
+                    Statement::new(DELETE_ORDER, vec![order_id(18)]),
                 ],
             ),
             &sorted,
@@ -345,11 +359,17 @@ pub(crate) fn scalable(blocks: u16) -> (Batch, [Batch; 2]) {
         [
             Batch::commit(
                 "cold region move",
-                vec![Statement::new(MOVE_CUSTOMER, vec![text("West"), id(3)])],
+                vec![Statement::new(
+                    MOVE_CUSTOMER,
+                    vec![text("West"), customer_id(3)],
+                )],
             ),
             Batch::commit(
                 "hot region move",
-                vec![Statement::new(MOVE_CUSTOMER, vec![text("West"), id(1)])],
+                vec![Statement::new(
+                    MOVE_CUSTOMER,
+                    vec![text("West"), customer_id(1)],
+                )],
             ),
         ],
     )

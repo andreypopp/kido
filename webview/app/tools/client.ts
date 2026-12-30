@@ -4,7 +4,7 @@ import { credential } from "./credentials.ts";
 import { dataClient, dataExecute } from "./data-client.ts";
 import { refuseInside } from "./guard.ts";
 import { nodeGuard as guard } from "./node-guard.ts";
-import { arr, bool, int, lit, nullable, num, obj, opt, str, tool } from "./definitions.ts";
+import { arr, bool, id, int, lit, newId, nullable, num, obj, opt, str, tool } from "./definitions.ts";
 import { invocationClient, invokeCalls } from "./invoke-client.ts";
 import { checkSignal, RETURN_SLOTS, socketPath, ToolsSocket } from "./socket.ts";
 import { outerOperations, transactionClient } from "./transactions.ts";
@@ -117,7 +117,8 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
 }
 
 export function hostTools(binding: Readonly<Binding>, scope: Scope):
-  Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "nullable"> & {
+  Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "nullable">
+  & Pick<typeof import("./definitions.ts"), "id" | "newId"> & {
     enrollAndConnect(name: string, options?: ConnectOptions): Promise<Service>;
   } {
   const { socket, stateHome, instance, session, database, grant } = binding;
@@ -146,6 +147,7 @@ export function hostTools(binding: Readonly<Binding>, scope: Scope):
 
   return {
     tool, obj, str, int, num, bool, arr, opt, lit, nullable,
+    id, newId,
     async enrollAndConnect(name: string, { title, description, signal }: ConnectOptions = {}): Promise<Service> {
       refuseInside(guard, "Do this before transact().");
       if (disposing || lifetime.aborted) throw new Error("Service host scope closed.");

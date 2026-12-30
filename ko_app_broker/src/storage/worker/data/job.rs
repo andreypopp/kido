@@ -1,3 +1,4 @@
+use ko_wire::protocol::tools::Message;
 use std::io;
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -60,6 +61,8 @@ pub(super) mod injected {
 
 pub(in crate::storage) enum Rejection {
     Job(Failure),
+    /// An error of a statement, with the text for the app which wrote it.
+    Statement(Failure, Message),
     Fatal(io::Error),
 }
 
@@ -111,6 +114,27 @@ pub(in crate::storage) fn verified(error: Error) -> Rejection {
 }
 
 fn statement(error: Error) -> Rejection {
+    let text = match &error {
+        // A stopped statement has no error of its own.
+        _ if error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) => None,
+        Error::SqliteFailure(_, Some(text)) => Some(text.clone()),
+        Error::UserFunctionError(error) => Some(error.to_string()),
+        _ => None,
+    };
+    let rejection = kind_of(error);
+    match (
+        rejection,
+        text.and_then(|text| Message::try_from(text).ok()),
+    ) {
+        (
+            Rejection::Job(kind @ (Failure::Invalid | Failure::Conflict | Failure::Refused)),
+            Some(text),
+        ) => Rejection::Statement(kind, text),
+        (rejection, _) => rejection,
+    }
+}
+
+fn kind_of(error: Error) -> Rejection {
     match error.sqlite_error_code() {
         // Of one statement: a full disk, too little memory, or no temporary file.
         Some(ErrorCode::DiskFull | ErrorCode::OutOfMemory | ErrorCode::CannotOpen) => {
@@ -138,6 +162,8 @@ fn statement(error: Error) -> Rejection {
 }
 
 fn definition_error(error: Error) -> Rejection {
+    // The one place for a text of `define`: a `sql::Rejection` has none, so the app gets the
+    // fixed text of the kind.
     if let Error::UserFunctionError(source) = &error
         && let Some(kind) = source.downcast_ref::<sql::Rejection>()
     {
@@ -166,17 +192,38 @@ fn watch_error(error: WatchError) -> Rejection {
     })
 }
 
+/// A watch does not say why its query was rejected, so the statement is prepared once more.
+fn rejected_watch(
+    tx: &Transaction<'_>,
+    compiled: &sql::Compiled,
+    command: &sql::Statement,
+) -> Rejection {
+    // The constructor of the registry, so that the statement fails as it failed there.
+    let query = match sql::QueryContext::reading(tx, compiled) {
+        Ok(query) => query,
+        Err(error) => return verified(error),
+    };
+    match query.reads(command) {
+        Err(sql::QueryError::Statement(error)) => statement(error),
+        Err(sql::QueryError::Storage(error)) => verified(error),
+        Ok(_) => watch_error(WatchError::Rejected),
+    }
+}
+
 fn finish<T>(
     registry: &mut Registry,
     interrupted: bool,
     result: Result<T, TxnFailure<Rejection>>,
-) -> io::Result<Result<T, Failure>> {
+) -> io::Result<Result<T, Refusal>> {
     match result {
         Ok(value) => Ok(Ok(value)),
-        Err(TxnFailure::Busy) => Ok(Err(Failure::Busy)),
-        Err(TxnFailure::Cancelled) => Ok(Err(Failure::Cancelled)),
-        Err(TxnFailure::Rejected(Rejection::Job(_))) if interrupted => Ok(Err(Failure::Cancelled)),
-        Err(TxnFailure::Rejected(Rejection::Job(kind))) => Ok(Err(kind)),
+        Err(TxnFailure::Busy) => Ok(Err((Failure::Busy, None))),
+        Err(TxnFailure::Cancelled) => Ok(Err((Failure::Cancelled, None))),
+        Err(TxnFailure::Rejected(Rejection::Job(_) | Rejection::Statement(..))) if interrupted => {
+            Ok(Err((Failure::Cancelled, None)))
+        }
+        Err(TxnFailure::Rejected(Rejection::Job(kind))) => Ok(Err((kind, None))),
+        Err(TxnFailure::Rejected(Rejection::Statement(kind, text))) => Ok(Err((kind, Some(text)))),
         Err(TxnFailure::Commit(error)) => {
             registry.invalidate();
             Err(error)
@@ -190,6 +237,17 @@ fn finish<T>(
             Err(error)
         }
     }
+}
+
+/// Why a job was refused, and the text for the app if the statement itself has one.
+type Refusal = (Failure, Option<Message>);
+
+pub(super) fn refusal(sequence: NonZeroU64, (kind, message): Refusal) -> io::Result<Output> {
+    Output::record(&Reply::Error {
+        sequence,
+        kind,
+        message,
+    })
 }
 
 pub(super) fn encode(sequence: NonZeroU64, outcome: Outcome) -> Work<Output> {
@@ -222,7 +280,7 @@ fn finish_write<T>(
     registry: &mut Registry,
     interrupted: bool,
     result: Result<sql::WriteResult<T>, TxnFailure<sql::WriteError<Rejection>>>,
-) -> io::Result<Result<sql::WriteResult<T>, Failure>> {
+) -> io::Result<Result<sql::WriteResult<T>, Refusal>> {
     use sql::WriteError::*;
     finish(
         registry,
@@ -267,7 +325,7 @@ fn sealed_output(
             }
             Ok(write.value)
         }
-        Err(kind) => Output::record(&Reply::Error { sequence, kind }),
+        Err(refused) => refusal(sequence, refused),
     }
 }
 
@@ -327,12 +385,13 @@ pub(super) fn execute(
             Ok(true) => {
                 return match encode(sequence, Outcome::Defined {}) {
                     Ok(output) => Ok(output),
-                    Err(Rejection::Job(kind)) => Output::record(&Reply::Error { sequence, kind }),
+                    Err(Rejection::Job(kind)) => refusal(sequence, (kind, None)),
+                    Err(Rejection::Statement(kind, text)) => refusal(sequence, (kind, Some(text))),
                     Err(Rejection::Fatal(error)) => Err(error),
                 };
             }
             Ok(false) => (),
-            Err(kind) => return Output::record(&Reply::Error { sequence, kind }),
+            Err(refused) => return refusal(sequence, refused),
         }
     }
     let schema = database.store.schema.transaction();
@@ -361,15 +420,18 @@ pub(super) fn execute(
                     Outcome::Defined {}
                 }
                 Operation::Watch { statement: command } => {
-                    let command = command
+                    let command: sql::Statement = command
                         .try_into()
                         .map_err(|_| Rejection::Job(Failure::Invalid))?;
                     let outcome = registry
-                        .watch(tx, &compiled, peer, actor, command)
+                        .watch(tx, &compiled, peer, actor, command.clone())
                         .map_err(|error| {
                             watch_recovery =
                                 matches!(error, WatchError::Storage(_) | WatchError::Interrupted);
-                            watch_error(error)
+                            match error {
+                                WatchError::Rejected => rejected_watch(tx, &compiled, &command),
+                                error => watch_error(error),
+                            }
                         })?;
                     watch_recovery = true;
                     let Outcome::Reset { watch, .. } = outcome else {
@@ -399,17 +461,14 @@ pub(super) fn execute(
                 && cancel.is_cancelled()
             {
                 registry.unwatch(peer, watch);
-                return Output::record(&Reply::Error {
-                    sequence,
-                    kind: Failure::Cancelled,
-                });
+                return refusal(sequence, (Failure::Cancelled, None));
             }
             if invalidate {
                 registry.invalidate();
             }
             Ok(buffer)
         }
-        Err(kind) => Output::record(&Reply::Error { sequence, kind }),
+        Err(refused) => refusal(sequence, refused),
     }
 }
 
@@ -438,7 +497,7 @@ pub(super) fn tool(
     });
     match finish(registry, database.store.cancel.interrupted(), result)? {
         Ok(output) => Ok(output),
-        Err(kind) => Output::record(&Reply::Error { sequence, kind }),
+        Err(refused) => refusal(sequence, refused),
     }
 }
 
@@ -560,7 +619,7 @@ pub(super) fn next(
     if result.is_err() && (refresh_started || schema.failed()) {
         registry.invalidate();
     }
-    Ok(finish(registry, false, result)?.unwrap_or_else(Next::Error))
+    Ok(finish(registry, false, result)?.unwrap_or_else(|(kind, _)| Next::Error(kind)))
 }
 
 #[cfg(test)]
@@ -587,6 +646,27 @@ mod tests {
     };
 
     #[test]
+    fn a_fault_and_an_interrupt_have_no_text() {
+        let error = |code| {
+            let text = "text of SQLite".to_owned();
+            Error::SqliteFailure(rusqlite::ffi::Error::new(code), Some(text))
+        };
+        use rusqlite::ffi::{SQLITE_FULL, SQLITE_INTERRUPT, SQLITE_IOERR};
+        assert!(matches!(
+            statement(error(SQLITE_FULL)),
+            Rejection::Job(Failure::Busy)
+        ));
+        assert!(matches!(
+            statement(error(SQLITE_IOERR)),
+            Rejection::Fatal(_)
+        ));
+        assert!(matches!(
+            statement(error(SQLITE_INTERRUPT)),
+            Rejection::Job(Failure::Refused)
+        ));
+    }
+
+    #[test]
     fn sealed_write_verification_classifies_interruption_and_missing_identity() {
         let mut registry = Registry::new(uuid::Uuid::nil());
         for wrap in [sql::WriteError::Transaction, sql::WriteError::Owner] {
@@ -600,7 +680,7 @@ mod tests {
                 Err(TxnFailure::Rejected(wrap(interrupted))),
             )
             .unwrap();
-            assert_eq!(result.unwrap_err(), Failure::Refused);
+            assert_eq!(result.unwrap_err().0, Failure::Refused);
         }
         assert_eq!(
             finish_write::<()>(
@@ -611,7 +691,8 @@ mod tests {
                 )))
             )
             .unwrap()
-            .unwrap_err(),
+            .unwrap_err()
+            .0,
             Failure::Refused
         );
         assert_eq!(
@@ -664,13 +745,14 @@ mod tests {
             reply(execute(db, registry, sequence, peer, &actor, op, &Cancel::new()).unwrap())
         };
         let define = |name: &str| {
+            let table = name.to_ascii_lowercase();
             format!(
-                r#"{{"type":"define","definition":{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}}}"#
+                r#"{{"type":"define","definition":{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}}}"#
             )
         };
         let insert = |n: u32| {
             format!(
-                r#"{{"sql":"INSERT INTO \"sales.item\" VALUES ('00000000-0000-4000-8000-{n:012}')","params":[]}}"#
+                r#"{{"sql":"INSERT INTO \"sales.item\" VALUES ('item_00000000{n:012}')","params":[]}}"#
             )
         };
         assert!(matches!(
@@ -814,7 +896,7 @@ mod tests {
         let mut registry = Registry::new(db.id());
         let sequence = NonZeroU64::MIN;
         let peer = Peer::new(sequence);
-        let definition: sql::Definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let definition: sql::Definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         let define = |db: &mut Database, registry: &mut Registry, definition: &sql::Definition| {
             let op = Operation::Define {
                 definition: definition.clone(),
@@ -885,7 +967,7 @@ mod tests {
         let mut registry = Registry::new(db.id());
         let sequence = NonZeroU64::MIN;
         let peer = Peer::new(sequence);
-        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"},"text":{"type":"string"}},"required":["id"]}}"#).unwrap();
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"},"text":{"type":"string"}},"required":["id"]}}"#).unwrap();
         let mut run = |db: &mut Database, op| {
             reply(
                 execute(
@@ -903,7 +985,7 @@ mod tests {
         run(&mut db, Operation::Define { definition });
         let insert = |n: u32, bytes: usize| Statement {
             sql: format!(
-                r#"INSERT INTO "sales.item" VALUES ('00000000-0000-4000-8000-{n:012}', '{}')"#,
+                r#"INSERT INTO "sales.item" VALUES ('item_00000000{n:012}', '{}')"#,
                 "x".repeat(bytes)
             ),
             params: Vec::new(),
@@ -965,12 +1047,13 @@ mod tests {
             reply(execute(db, registry, sequence, peer, &actor, op, &Cancel::new()).unwrap())
         };
         let define = |name: &str| {
+            let table = name.to_ascii_lowercase();
             Operation::Define {
-            definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
+            definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
         }
         };
         let insert = |n: u8| Statement {
-            sql: format!(r#"INSERT INTO "sales.item" VALUES ('00000000-0000-4000-8000-{n:012}')"#),
+            sql: format!(r#"INSERT INTO "sales.item" VALUES ('item_00000000{n:012}')"#),
             params: Vec::new(),
         };
         let write = |db: &mut Database, registry: &mut Registry, n| {
@@ -1044,8 +1127,9 @@ mod tests {
             reply(execute(db, registry, sequence, peer, &actor, op, &Cancel::new()).unwrap())
         };
         let define = |name: &str| {
+            let table = name.to_ascii_lowercase();
             Operation::Define {
-            definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
+            definition: protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap(),
         }
         };
         let watch = |table: &str| Operation::Watch {
@@ -1056,9 +1140,7 @@ mod tests {
         };
         let insert = |table: &str, n: u8| Operation::Execute {
             statement: Statement {
-                sql: format!(
-                    r#"INSERT INTO "sales.{table}" VALUES ('00000000-0000-4000-8000-{n:012}')"#
-                ),
+                sql: format!(r#"INSERT INTO "sales.{table}" VALUES ('{table}_00000000{n:012}')"#),
                 params: Vec::new(),
             },
         };
@@ -1143,7 +1225,7 @@ mod tests {
             sql: sql.to_owned(),
             params: Vec::new(),
         };
-        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         let mut run = |op| {
             receive(
                 execute(
@@ -1175,7 +1257,7 @@ mod tests {
             panic!("expected a watch")
         };
         let values = (1..=70)
-            .map(|n| format!("('00000000-0000-4000-8000-{n:012}')"))
+            .map(|n| format!("('item_00000000{n:012}')"))
             .collect::<Vec<_>>()
             .join(",");
         let insert = format!(r#"INSERT INTO "sales.item" (id) VALUES {values}"#);
@@ -1272,12 +1354,12 @@ mod tests {
             .unwrap()
             .unwrap()
             .service;
-        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         db.store
             .transaction(BUDGET, |tx| sql::define(tx, &actor, &definition))
             .unwrap();
         for write in [
-            r#"INSERT INTO "sales.item" VALUES ('00000000-0000-4000-8000-000000000001')"#,
+            r#"INSERT INTO "sales.item" VALUES ('item_00000000000000000001')"#,
             r#"DELETE FROM "sales.item""#,
             "DELETE FROM main.koapp_definitions",
         ] {
@@ -1359,7 +1441,8 @@ mod tests {
             .unwrap()
             .service;
         let definition = |name: &str| -> sql::Definition {
-            protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap()
+            let table = name.to_ascii_lowercase();
+            protocol::decode(format!(r#"{{"name":"{name}","schema":{{"type":"object","additionalProperties":false,"properties":{{"id":{{"type":"string","pattern":"^{table}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#).as_bytes()).unwrap()
         };
         db.store
             .transaction(BUDGET, |tx| {
@@ -1413,9 +1496,7 @@ mod tests {
             (client.version, client.keys())
         };
         let insert = |table: &str, n: u32| Statement {
-            sql: format!(
-                r#"INSERT INTO "sales.{table}" VALUES ('00000000-0000-4000-8000-{n:012}')"#
-            ),
+            sql: format!(r#"INSERT INTO "sales.{table}" VALUES ('{table}_00000000{n:012}')"#),
             params: Vec::new(),
         };
         let run = |db: &mut Database, registry: &mut Registry, op: Operation| {
@@ -1511,7 +1592,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .service;
-        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","format":"uuid"}},"required":["id"]}}"#).unwrap();
+        let definition = protocol::decode(br#"{"name":"Item","schema":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string","pattern":"^item_[0-9a-hjkmnp-tv-z]{20}$"}},"required":["id"]}}"#).unwrap();
         let mut registry = Registry::new(db.id());
         let statement = |sql: &str| sql::Statement {
             sql: sql.to_owned(),
@@ -1529,10 +1610,10 @@ mod tests {
             })
             .unwrap();
         let private = [
-            r#"INSERT INTO "sales.item" (id) SELECT '00000000-0000-4000-8000-000000000009'
+            r#"INSERT INTO "sales.item" (id) SELECT 'item_00000000000000000009'
                FROM (SELECT 'n' AS digest) FULL JOIN koapp_services USING (digest)
                WHERE hex(digest) = '6E'"#,
-            r#"UPDATE "sales.item" SET id = '00000000-0000-4000-8000-000000000008'
+            r#"UPDATE "sales.item" SET id = 'item_00000000000000000008'
                FROM (SELECT digest FROM (SELECT 'n' AS digest)
                FULL JOIN koapp_services USING (digest)) AS s"#,
         ];
@@ -1552,7 +1633,7 @@ mod tests {
                     None => db.capture_write_projected(&actor, &mut registry, &statements),
                 }
             };
-            let id = format!("00000000-0000-4000-8000-00000000000{n}");
+            let id = format!("item_0000000000000000000{n}");
             write(&format!(r#"INSERT INTO "sales.item" (id) VALUES ('{id}')"#)).unwrap();
             for sql in private {
                 assert!(write(sql).is_err(), "{strategy:?}: {sql}");

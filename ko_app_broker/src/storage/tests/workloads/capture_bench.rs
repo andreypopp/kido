@@ -437,7 +437,7 @@ fn define_extra(db: &mut Database, actor: &Service, ids: std::ops::Range<usize>)
             for id in ids {
                 let definition = format!(
                     r#"{{"name":"Extra{id}","schema":{{"type":"object","additionalProperties":false,
-                "properties":{{"id":{{"type":"string","format":"uuid"}}}},"required":["id"]}}}}"#
+                "properties":{{"id":{{"type":"string","pattern":"^extra{id}_[0-9a-hjkmnp-tv-z]{{20}}$"}}}},"required":["id"]}}}}"#
                 );
                 sql::define(tx, actor, &decode(definition.as_bytes()).unwrap())?;
             }

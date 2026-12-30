@@ -61,12 +61,10 @@ export function isRowIdPattern(pattern: string): boolean {
 export function checkRowId(table: string, schema: TableSchema): void {
   const name = prefix(table);
   const field = schema.properties.id;
-  // Step 2 of the row ids removes the uuid form.
   const valid = field !== undefined && !("anyOf" in field) && field.type === "string" && schema.required.includes("id")
-    && (field.format === "uuid" && (field.pattern === undefined || field.pattern === "\\S")
-      // Another constraint could refuse every default id.
-      || field.pattern === `^${name}${PATTERN_TAIL}`
-        && Object.keys(field).every(key => ["type", "pattern", "title", "description"].includes(key)));
+    // Another constraint could refuse every default id.
+    && field.pattern === `^${name}${PATTERN_TAIL}`
+    && Object.keys(field).every(key => ["type", "pattern", "title", "description"].includes(key));
   if (!valid) {
     throw new TypeError(`Field "id": must be the required row id of the table: id: id(${JSON.stringify(table)}).`);
   }
