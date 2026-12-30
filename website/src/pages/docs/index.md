@@ -15,7 +15,7 @@ Install the Kido packages you need. To set up your own remote server, see [Deplo
 | Kido.app | `brew install --cask andreypopp/tap/kido-app` | The macOS client |
 | koa | `brew install andreypopp/tap/koa` | The agent harness, built on pi |
 | kow | `brew install andreypopp/tap/kow` | Deploy and maintain a remote ko server. See [Deploy with kow](./kow/). |
-| koapp | `brew install andreypopp/tap/koapp` | The tool that builds and runs a [webview app](./apps/) |
+| koapp | `brew install andreypopp/tap/koapp` | Build and run TypeScript apps that show in a pane. See [koapp](./koapp-getting-started/). |
 
 > **Note.** A note is a band with a bar at its left edge. Use it for a fact that the reader must not miss.
 
