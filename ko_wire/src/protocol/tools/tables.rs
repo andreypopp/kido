@@ -11,7 +11,9 @@ use super::{
     present,
 };
 
-const NESTED_BYTES: usize = super::MAX_FRAME_BYTES - 64 * 1024;
+/// A list leaves room for its data outcome inside the budget of a data payload.
+const NESTED_BYTES: usize =
+    super::MAX_FRAME_BYTES - 64 * 1024 - r#"{"type":"tables","tables":}"#.len();
 
 /// The name of a table in SQL: `service.table`. A service with a suffix defines no table.
 fn table_name(s: &str) -> bool {

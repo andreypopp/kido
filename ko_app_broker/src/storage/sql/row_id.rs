@@ -49,7 +49,7 @@ fn text(bits: u128) -> String {
 }
 
 /// The table whose row id `pattern` is.
-pub(super) fn table(pattern: &str) -> Option<&str> {
+pub(in crate::storage) fn table(pattern: &str) -> Option<&str> {
     let name = pattern.strip_prefix('^')?.strip_suffix(PATTERN_TAIL)?;
     (identifier(name) && !name.bytes().any(|b| b.is_ascii_uppercase())).then_some(name)
 }

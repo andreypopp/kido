@@ -18,7 +18,7 @@ use crate::storage::{
 };
 
 use super::frame::Output;
-use super::{Failure, Reply, ToolOp, invalid};
+use super::{Failure, Reply, TABLES_TOO_LARGE, ToolOp, invalid};
 
 /// For the SQL of a watch.
 const BUDGET: Duration = Duration::from_secs(2);
@@ -472,6 +472,20 @@ pub(super) fn execute(
     }
 }
 
+/// The one refusal of a read of tables that has a text for the app.
+fn explained(op: &ToolOp) -> io::Result<Option<(Failure, Message)>> {
+    let (kind, text) = match op {
+        ToolOp::Tables { .. } => (Failure::Busy, TABLES_TOO_LARGE.to_owned()),
+        ToolOp::DescribeTable { name } => (
+            Failure::Unavailable,
+            format!("Table \"{}\" does not exist.", name.as_ref()),
+        ),
+        _ => return Ok(None),
+    };
+    let text = Message::try_from(text).map_err(io::Error::other)?;
+    Ok(Some((kind, text)))
+}
+
 pub(super) fn tool(
     database: &mut Database,
     registry: &mut Registry,
@@ -485,15 +499,19 @@ pub(super) fn tool(
     } else {
         TransactionBehavior::Deferred
     };
+    let explained = explained(&op)?;
+    let refuse = |kind| match &explained {
+        Some((explains, text)) if *explains == kind => Rejection::Statement(kind, text.clone()),
+        _ => Rejection::Job(kind),
+    };
     let schema = database.store.schema.transaction();
     let result = database.store.catalog_scoped(behavior, UNLIMITED, |tx| {
         verify(tx, &schema, id, Some(actor))?;
         let deadline = crate::ipc::until(UNLIMITED).map_err(Rejection::Fatal)?;
         let outcome = crate::storage::catalog::tool_operation(tx, actor, op, deadline)
             .map_err(verified)?
-            .map_err(Rejection::Job)?;
-        Output::record(&Reply::ToolResult { sequence, outcome })
-            .map_err(|_| Rejection::Job(Failure::Busy))
+            .map_err(refuse)?;
+        Output::record(&Reply::ToolResult { sequence, outcome }).map_err(|_| refuse(Failure::Busy))
     });
     match finish(registry, database.store.cancel.interrupted(), result)? {
         Ok(output) => Ok(output),

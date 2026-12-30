@@ -497,7 +497,11 @@ impl<'a> Relay<'a> {
                 ..
             }
             | Work::Tool {
-                op: ToolOp::Search { .. } | ToolOp::Describe { .. },
+                op:
+                    ToolOp::Search { .. }
+                    | ToolOp::Describe { .. }
+                    | ToolOp::Tables { .. }
+                    | ToolOp::DescribeTable { .. },
                 ..
             } => Kind::Local,
             _ => Kind::Write,

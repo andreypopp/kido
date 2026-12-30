@@ -14,7 +14,11 @@ use ko_wire::protocol::{
 use rusqlite::{OptionalExtension, Row, Transaction};
 
 use super::bounded_text;
-use crate::storage::{function_error, sql::column_spec, worker::data::Failure};
+use crate::storage::{
+    function_error,
+    sql::{column_spec, row_id_table},
+    worker::data::Failure,
+};
 
 const READ: &str =
     "SELECT source, service_name, service_id, definition FROM main.koapp_definitions";
@@ -61,13 +65,6 @@ fn annotations(kind: &FieldType) -> [Option<&str>; 2] {
         title, description, ..
     }) = kind;
     [title.as_deref(), description.as_deref()]
-}
-
-// The broker's row id parser is private to `storage::sql`.
-fn row_id_table(pattern: &str) -> Option<&str> {
-    pattern
-        .strip_prefix('^')?
-        .strip_suffix("_[0-9a-hjkmnp-tv-z]{20}$")
 }
 
 fn field_type(name: &str, field: &Field, required: bool) -> String {

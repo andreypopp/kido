@@ -1,13 +1,12 @@
-import { isDataOperation, type Definition } from "./data-wire.ts";
-import { isService, type Service } from "./wire.ts";
+import { isService } from "./invoke-wire.ts";
+import type { Service } from "./wire.ts";
 
-const NESTED_BYTES = 16 * 1024 * 1024 - 64 * 1024;
+const NESTED_BYTES = 16 * 1024 * 1024 - 64 * 1024 - '{"type":"tables","tables":}'.length;
 const encoder = new TextEncoder();
 const tableName = /^[a-z][a-z0-9_]{0,47}\.[A-Za-z_][A-Za-z0-9_]{0,62}(?![\s\S])/;
 
 export type TableField = { name: string; type: string };
 export type TableSummary = { name: string; owner: Service; title?: string; description?: string; fields: TableField[] };
-export type TableDescription = { name: string; owner: Service; definition: Definition };
 
 const text = (value: unknown): value is string => typeof value === "string" && value.isWellFormed();
 
@@ -31,9 +30,4 @@ const summary = (value: unknown): value is TableSummary =>
 export function isTableSummaries(value: unknown): value is TableSummary[] {
   return Array.isArray(value) && value.every(summary)
     && encoder.encode(JSON.stringify(value)).length <= NESTED_BYTES;
-}
-
-export function isTableDescription(value: unknown): value is TableDescription {
-  return record(value, ["name", "owner", "definition"]) && isTableName(value.name) && isService(value.owner)
-    && isDataOperation({ type: "define", definition: value.definition });
 }

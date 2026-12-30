@@ -132,6 +132,13 @@ pub(in crate::storage) fn tool_operation(
             };
             ToolResult::Described { contract }
         }
+        ToolOp::Tables { query } => {
+            return Ok(super::tables::list(tx, &query, deadline)?
+                .map(|tables| ToolResult::Tables { tables }));
+        }
+        ToolOp::DescribeTable { name } => {
+            return Ok(super::tables::describe(tx, &name)?.map(|table| ToolResult::Table { table }));
+        }
     };
     Ok(Ok(result))
 }

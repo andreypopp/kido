@@ -9,7 +9,7 @@ import { test, type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import { serviceHost } from "../dashboard-services/host.ts";
 import { authorize } from "../dashboard-trust.ts";
-import { hostTools } from "./client.ts";
+import { hostTools, servicePort } from "./client.ts";
 import type { DataResult, Definition } from "./data-wire.ts";
 import { id, newId, obj, str, tool, type ClientOf } from "./definitions.ts";
 import { decodeFrame, encodeFrame, PRE_AUTH_BYTES, type ClientHello, type Reply, type Request, type ServerFrame, type ServerHello } from "./wire.ts";
@@ -1807,6 +1807,11 @@ test("an aborted request in the queue is never sent, and a close rejects the oth
   assert.equal(b.frames[0].filter(frame => frame.type === "cancel").length, 0);
 });
 
+const table = {
+  name: "example.Item", owner: identity,
+  definition: { name: "Item", schema: { type: "object" as const, properties: { id: { type: "string" as const } }, required: ["id"], additionalProperties: false as const } },
+};
+
 test("discovery and a called tool pass a window full of writes which wait for the transaction", { timeout: 10_000 }, async t => {
   const f = await fixture(t);
   const fake = counting(frame => !frame.tx);
@@ -1820,6 +1825,10 @@ test("discovery and a called tool pass a window full of writes which wait for th
       peer.send({ type: "invoke", id, outcome: { type: "registered" } });
     } else if (frame.type === "invoke" && frame.op.type === "search") {
       peer.send({ type: "invoke", id, outcome: { type: "found", tools: [] } });
+    } else if (frame.type === "data" && frame.op.type === "tables") {
+      peer.send({ type: "data", id, outcome: { type: "tables", tables: [] } });
+    } else if (frame.type === "data" && frame.op.type === "describe_table") {
+      peer.send({ type: "data", id, outcome: { type: "table", table } });
     } else if (frame.type === "invoke" && frame.op.type === "call") {
       callId = id;
       peer.send({ type: "event", tx: childTx, event: { type: "invoke", invocation, caller: identity, name: "echo", args: "{}" } });
@@ -1843,6 +1852,9 @@ test("discovery and a called tool pass a window full of writes which wait for th
     entered.resolve();
     await queued.promise;
     assert.deepEqual(await service.search("x"), []);
+    const read = servicePort(service);
+    assert.deepEqual(await read.data({ type: "tables", query: "" }), { type: "tables", tables: [] });
+    assert.deepEqual(await read.data({ type: "describe_table", name: "example.item" }), { type: "table", table });
     // The call follows the queued statements of its handle.
     const parent = Array.from({ length: 8 }, () => tx.execute("parent"));
     assert.equal(await tx.call("example.echo", {}), "ok");
