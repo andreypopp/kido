@@ -763,6 +763,32 @@ rejects only that attempt. A failed operation does not trigger a retry
 or permit another binding. The broker still checks the pane token and
 live membership ("Local tools transport").
 
+## Pane tools client
+
+`webview/app/tools/pane-client.ts` supplies a connection to a trusted
+Node caller, not to a browser. Create one `paneClient` per tree or
+agent. Supply the pane facts, absolute state home, service name,
+optional metadata and lifetime signal. Two clients do not share a
+connection, even if they use the same service name and session.
+
+The first `get()` starts discovery. Concurrent callers wait for the
+same attempt. The client sends the pane handshake, not a host grant.
+It checks the welcome before it reads or creates a credential. It uses
+that socket for enrollment, authentication and service operations
+("The hosted tools client"). It does not publish tools or call
+`ready()` for the caller.
+
+A signal supplied to `get()` cancels that wait. If the last caller
+leaves before authentication, the client cancels the attempt. It does
+not close an established connection or cancel another caller's wait.
+After cancellation, failure or loss of the connection, a later `get()`
+can start a new attempt with the same discovery scope and its original
+pins. The client never reconnects on its own or repeats an operation.
+
+The lifetime signal or `close()` ends the scope, including a connection
+that is still opening. No new `get()` can succeed. Await `close()` to
+wait for the socket and any credential writes to finish.
+
 ## Dashboard service modules
 
 `webview/app/dashboard-services/host.ts` runs in a service process,
