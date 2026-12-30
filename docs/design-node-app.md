@@ -1840,6 +1840,18 @@ full query. It must not publish any changes until the outer commit
 succeeds. The log covers only this connection. It cannot certify the
 absence of writes from another connection.
 
+## Transaction records
+
+`ko_wire/src/protocol/tools/transaction.rs` and
+`webview/app/tools/transaction-wire.ts` define the transaction requests
+and successful outcomes. Both codecs use
+`webview/app/tools/transaction-wire.json` for their tests. These records
+are not complete transport frames. A transaction can start for a tool
+invocation or independently. Use a fresh random handle for each call
+frame so that a late request from a previous call cannot use a new
+frame. A handle is not a storage key. The codecs check its format, not
+whether the sender owns the active frame.
+
 ## Local tools protocol
 
 `ko_wire/src/protocol/tools.rs` and `webview/app/tools/wire.ts` define

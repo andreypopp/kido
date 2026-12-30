@@ -225,6 +225,7 @@ capability!(HostGrant);
 capability!(EnrollmentSecret);
 
 pub mod invoke;
+pub mod transaction;
 
 fn service_name(s: &str) -> bool {
     let (base, suffix) = s
