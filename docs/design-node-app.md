@@ -1245,8 +1245,19 @@ loses access. Drain each receipt once, even after retirement.
 The first record prepares an operation. It does not authorize the child
 to run it. Before the final byte, check the lease, the ticket and the
 deadline again. Send `+` to dispatch the operation or `-` to discard it.
+The admission deadline no longer applies after dispatch. Allow 30 seconds
+for a request for the next watch result and 15 seconds for other jobs.
 A lost connection after dispatch can leave the outcome unknown. Never
 repeat the operation to find out if it committed.
+
+Cancellation does not retire the connection. When the caller takes the
+result of a successful watch registration, it must deliver the reset or
+remove that watch. It must not remove other watches on the connection.
+Removal checks the peer handle and the watch token, not the database.
+This lets a peer release its watches while a writer holds the database
+lock. A token from another peer has no effect. The reply does not tell
+the caller if the token existed. Retirement removes all watches of that
+peer.
 
 On shutdown the supervisor revokes the service host grant and stops
 the service host. It closes the tools listener and connections, stops
@@ -1495,8 +1506,29 @@ Readiness, tools and connection identities do not persist here.
 `ko_app_broker/src/storage/sql.rs` supplies operations for a transaction
 on the storage connection. These operations do not open a database or
 accept a path. They do not authenticate a peer. The caller must check
-the service identity and the database identity from open. The private
-worker protocol does not yet accept SQL jobs.
+the service identity and the database identity from open. The storage
+child checks both in the transaction in which it runs service SQL.
+The private data connection does not give the client a transaction
+handle.
+
+The child uses one SQLite connection for catalog and service work.
+It checks the control socket before it runs a data job. A partial data
+record or a blocked data reply must not prevent a catalog operation
+or shutdown. A statement and an atomic batch use the same transaction
+boundary. For a write with active watches, sample the database and
+start capture once, before the first statement. Check the complete
+success reply, including its encoded size, before commit. Report the
+captured changes to the registry only after commit, even if the caller
+has gone. A successful definition invalidates the cached views.
+
+A watch starts with a reset, even for an empty result. A request for
+the next result without a version also gets a reset. If the caller
+already has the current version, the child keeps the request but
+releases the transaction and the job slot. A commit can make the
+request ready. While requests wait, the child also checks the same
+connection for external changes about once a second. After 20 seconds
+it checks the view again before it reports that the version is still
+current. It never waits with a database snapshot open.
 
 The definitions catalog is part of the database format. The owner
 creates it with the identity and service catalog, never on a later

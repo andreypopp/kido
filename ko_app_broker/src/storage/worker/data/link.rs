@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use ko_sys::event::Interest;
 use ko_wire::protocol::tools::{
     Service,
-    data::{Operation, Outcome},
+    data::{Operation, Outcome, Version, Watch},
 };
 
 use super::frame::{self, Input, Output};
@@ -19,6 +19,8 @@ static EPOCH: AtomicU64 = AtomicU64::new(1);
 const PEERS: usize = 128;
 const PARKED: usize = 128;
 const FRAME_TIME: Duration = Duration::from_secs(10);
+const ADMISSION_TIME: Duration = Duration::from_secs(25);
+const DECISION_TIME: Duration = Duration::from_secs(35);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Receipt(NonZeroU64, NonZeroU64);
@@ -40,16 +42,10 @@ pub struct Completion {
 }
 
 #[derive(Debug)]
-struct Peer {
-    actor: Service,
-    retired: bool,
-}
-
-#[derive(Debug)]
 struct Job {
     receipt: Receipt,
     peer: PeerHandle,
-    op: Operation,
+    expected: Expected,
     deadline: Instant,
     cancelled: bool,
     state: State,
@@ -69,7 +65,7 @@ pub struct DataLink {
     epoch: NonZeroU64,
     sequence: u64,
     generation: u64,
-    peers: BTreeMap<PeerHandle, Peer>,
+    peers: BTreeMap<PeerHandle, Service>,
     active: Option<Job>,
     parked: BTreeMap<Receipt, Job>,
     cancels: BTreeSet<Receipt>,
@@ -126,13 +122,7 @@ impl DataLink {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let peer = PeerHandle(self.epoch, next(&mut self.generation)?);
-        self.peers.insert(
-            peer,
-            Peer {
-                actor,
-                retired: false,
-            },
-        );
+        self.peers.insert(peer, actor);
         Ok(peer)
     }
 
@@ -154,14 +144,14 @@ impl DataLink {
         if !self.capacity() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        let actor = &self
+        let actor = self
             .peers
             .get(&peer)
-            .filter(|entry| !entry.retired)
-            .ok_or_else(invalid)?
-            .actor;
+            .filter(|_| !self.retires.contains(&peer))
+            .ok_or_else(invalid)?;
         op.validate().map_err(|_| invalid())?;
         let receipt = Receipt(self.epoch, next(&mut self.sequence)?);
+        let expected = Expected::from(&op);
         let request = Request::Prepare {
             sequence: receipt.1,
             peer: peer.1,
@@ -169,13 +159,10 @@ impl DataLink {
             op,
         };
         let encoded = Output::record(&request)?;
-        let Request::Prepare { op, .. } = request else {
-            return Err(invalid());
-        };
         self.active = Some(Job {
             receipt,
             peer,
-            op,
+            expected,
             deadline,
             cancelled: false,
             state: State::Writing(encoded, super::super::until(FRAME_TIME)?),
@@ -186,7 +173,7 @@ impl DataLink {
     pub fn cancel(&mut self, receipt: Receipt) -> io::Result<()> {
         if let Some(job) = self.active.as_mut().filter(|job| job.receipt == receipt) {
             job.cancelled = true;
-            if matches!(job.state, State::Sent) && matches!(job.op, Operation::Next { .. }) {
+            if matches!(job.state, State::Sent) && matches!(job.expected, Expected::Next { .. }) {
                 self.cancels.insert(receipt);
             }
         } else if let Some(job) = self.parked.get_mut(&receipt) {
@@ -197,8 +184,7 @@ impl DataLink {
     }
 
     pub fn retire_peer(&mut self, peer: PeerHandle) -> io::Result<()> {
-        if let Some(entry) = self.peers.get_mut(&peer) {
-            entry.retired = true;
+        if self.peers.contains_key(&peer) {
             self.retires.insert(peer);
             if let Some(job) = self.active.as_mut().filter(|job| job.peer == peer) {
                 job.cancelled = true;
@@ -219,7 +205,10 @@ impl DataLink {
             true
         } else if staged {
             self.active.as_ref().is_some_and(|job| {
-                job.cancelled || !matches!(job.state, State::Deciding { pending: true, .. })
+                job.cancelled
+                    || !matches!(job.state, State::Deciding { pending: true, .. })
+                    || !self.cancels.is_empty()
+                    || !self.retires.is_empty()
             })
         } else {
             !self.cancels.is_empty() || !self.retires.is_empty()
@@ -248,9 +237,7 @@ impl DataLink {
     }
 
     /// Drain all completions after link loss. Never retry an unknown outcome.
-    /// A successful Watch is still a registration even if its ticket is stale.
-    /// The broker must retire it before dropping a stale completion. After
-    /// successful delivery, the recipient owns the registration.
+    /// The caller must clean up a successful Watch that it cannot deliver.
     pub fn take_completion(&mut self) -> Option<Completion> {
         self.completion.take().or_else(|| {
             if !self.failed {
@@ -305,7 +292,9 @@ impl DataLink {
         {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let mut staged = false;
+        if self.cleanup.is_some() {
+            return self.write_cleanup(now);
+        }
         if let Some(job) = self.active.as_mut() {
             if let State::Writing(output, frame_end) = &mut job.state {
                 if *frame_end <= now {
@@ -320,21 +309,19 @@ impl DataLink {
                     self.active = None;
                     return Ok(());
                 }
-                if self.cleanup.is_none() {
-                    if !output.write(&self.stream)? {
-                        return Ok(());
-                    }
-                    job.state = State::Deciding {
-                        pending: false,
-                        frame_end: *frame_end,
-                    };
+                if !output.write(&self.stream)? {
+                    return Ok(());
                 }
+                job.deadline = job.deadline.min(super::super::until(ADMISSION_TIME)?);
+                job.state = State::Deciding {
+                    pending: false,
+                    frame_end: super::super::until(DECISION_TIME)?,
+                };
             }
             if let State::Deciding { pending, frame_end } = &mut job.state {
                 if *frame_end <= now {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
-                staged = true;
                 let decision = if job.cancelled {
                     Dispatch::Stale
                 } else {
@@ -344,21 +331,31 @@ impl DataLink {
                 *pending = !job.cancelled && decision == Dispatch::Pending;
                 if !*pending {
                     let byte = if job.cancelled { b'-' } else { b'+' };
+                    let timeout = if job.cancelled {
+                        FRAME_TIME
+                    } else if matches!(job.expected, Expected::Next { .. }) {
+                        Duration::from_secs(30)
+                    } else {
+                        Duration::from_secs(15)
+                    };
                     if frame::send(&self.stream, &[byte])? == 1 {
-                        if job.cancelled {
-                            job.deadline = super::super::until(FRAME_TIME)?;
-                            job.state = State::Discarded;
+                        job.state = if job.cancelled {
+                            State::Discarded
                         } else {
-                            job.state = State::Sent;
-                        }
+                            State::Sent
+                        };
+                        job.deadline = super::super::until(timeout)?;
                     }
+                    return Ok(());
+                }
+                if self.cancels.is_empty() && self.retires.is_empty()
+                    || frame::send(&self.stream, b"!")? == 0
+                {
+                    return Ok(());
                 }
             }
         }
-        if staged {
-            return Ok(());
-        }
-        if self.cleanup.is_none() {
+        {
             let request = if let Some(peer) = self.retires.pop_first() {
                 self.peers.remove(&peer);
                 Some(Request::Retire { peer: peer.1 })
@@ -371,6 +368,10 @@ impl DataLink {
                 self.cleanup = Some((Output::record(&request)?, super::super::until(FRAME_TIME)?));
             }
         }
+        self.write_cleanup(now)
+    }
+
+    fn write_cleanup(&mut self, now: Instant) -> io::Result<()> {
         if let Some((frame, deadline)) = &mut self.cleanup {
             if *deadline <= now {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -388,7 +389,7 @@ impl DataLink {
                 let job = self.active.take().ok_or_else(invalid)?;
                 if job.receipt.1 != sequence
                     || !matches!(job.state, State::Sent)
-                    || !matches!(job.op, Operation::Next { .. })
+                    || !matches!(job.expected, Expected::Next { .. })
                     || self.parked.len() >= PARKED
                 {
                     self.active = Some(job);
@@ -398,6 +399,10 @@ impl DataLink {
                 return Ok(());
             }
             Reply::Result { sequence, outcome } => (sequence, Ok(outcome)),
+            Reply::Error {
+                kind: Failure::UnknownOutcome,
+                ..
+            } => return Err(invalid()),
             Reply::Error { sequence, kind } => (sequence, Err(kind)),
         };
         let receipt = Receipt(self.epoch, sequence);
@@ -414,7 +419,7 @@ impl DataLink {
         if !(matches!(job.state, State::Sent)
             && result
                 .as_ref()
-                .map_or_else(|_| true, |outcome| matches_outcome(&job.op, outcome))
+                .map_or_else(|_| true, |outcome| job.expected.matches(outcome))
             || matches!(job.state, State::Discarded) && matches!(result, Err(Failure::Cancelled)))
         {
             return Err(invalid());
@@ -430,18 +435,71 @@ impl DataLink {
     }
 }
 
-fn matches_outcome(op: &Operation, outcome: &Outcome) -> bool {
-    if !op.matches(outcome) || outcome.validate().is_err() {
-        return false;
-    }
-    match (op, outcome) {
-        (Operation::Unwatch { watch }, Outcome::Unwatched { watch: returned }) => watch == returned,
-        (Operation::Next { watch, after }, Outcome::Reset { watch: returned, version, .. }) => {
-            watch == returned && after.is_none_or(|after| NonZeroU64::from(after) < (*version).into())
+#[derive(Debug)]
+enum Expected {
+    Define,
+    Execute,
+    Batch(usize),
+    Watch,
+    Next {
+        watch: Watch,
+        after: Option<Version>,
+    },
+    Unwatch(Watch),
+}
+
+impl From<&Operation> for Expected {
+    fn from(op: &Operation) -> Self {
+        match op {
+            Operation::Define { .. } => Self::Define,
+            Operation::Execute { .. } => Self::Execute,
+            Operation::ExecuteBatch { statements } => Self::Batch(statements.len()),
+            Operation::Watch { .. } => Self::Watch,
+            Operation::Next { watch, after } => Self::Next {
+                watch: *watch,
+                after: *after,
+            },
+            Operation::Unwatch { watch } => Self::Unwatch(*watch),
         }
-        (Operation::Next { watch, after }, Outcome::Patch { watch: returned, from, .. }) => watch == returned && *after == Some(*from),
-        (Operation::Next { watch, after }, Outcome::Idle { watch: returned, version }) => watch == returned && *after == Some(*version),
-        _ => true,
+    }
+}
+
+impl Expected {
+    fn matches(&self, outcome: &Outcome) -> bool {
+        match (self, outcome) {
+            (Self::Define, Outcome::Defined {})
+            | (Self::Execute, Outcome::Executed { .. })
+            | (Self::Watch, Outcome::Reset { .. }) => true,
+            (Self::Batch(count), Outcome::Batch { results }) => *count == results.len(),
+            (Self::Unwatch(watch), Outcome::Unwatched { watch: returned }) => watch == returned,
+            (
+                Self::Next { watch, after },
+                Outcome::Reset {
+                    watch: returned,
+                    version,
+                    ..
+                },
+            ) => {
+                watch == returned
+                    && after.is_none_or(|after| NonZeroU64::from(after) < (*version).into())
+            }
+            (
+                Self::Next { watch, after },
+                Outcome::Patch {
+                    watch: returned,
+                    from,
+                    ..
+                },
+            ) => watch == returned && *after == Some(*from),
+            (
+                Self::Next { watch, after },
+                Outcome::Idle {
+                    watch: returned,
+                    version,
+                },
+            ) => watch == returned && *after == Some(*version),
+            _ => false,
+        }
     }
 }
 

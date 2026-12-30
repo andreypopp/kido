@@ -48,7 +48,10 @@ fn identifier(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn verify_owner(tx: &Transaction<'_>, service: &Service) -> rusqlite::Result<()> {
+pub(in crate::storage) fn verify_owner(
+    tx: &Transaction<'_>,
+    service: &Service,
+) -> rusqlite::Result<()> {
     tx.query_one(
         "SELECT 1 FROM main.koapp_services WHERE name = ?1 AND id = ?2",
         params![service.name.as_ref(), service.id.as_ref()],
