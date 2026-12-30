@@ -13,6 +13,10 @@ use ko_wire::protocol::{
 use rusqlite::Transaction;
 
 use super::*;
+use super::{
+    schema::define_in,
+    store::{Compiled, SchemaState, SchemaStore},
+};
 use crate::storage::{
     Database,
     tests::Project,
@@ -1288,4 +1292,225 @@ fn projected_images_equal_the_stored_values_bit_for_bit() {
         registry.commit_projected(changes, projected);
     }
     db.close().unwrap();
+}
+
+const _: fn() = || {
+    fn shared<T: Send + Sync>() {}
+    shared::<store::Compiled>();
+    shared::<store::SchemaStore>();
+};
+
+fn extra(annotations: &str, field: &str) -> Definition {
+    let json = format!(
+        r#"{{"name":"Extra","schema":{{"type":"object","additionalProperties":false,{annotations}
+        "properties":{{"id":{{"type":"string","format":"uuid"}},{field}}},"required":["id"]}}}}"#
+    );
+    decode(json.as_bytes()).unwrap()
+}
+
+fn second(db: &mut Database) -> rusqlite::Connection {
+    let entropy = std::fs::File::open("/dev/urandom").unwrap();
+    db.store.files.connect(entropy).unwrap()
+}
+
+fn write(db: &rusqlite::Connection) -> Transaction<'_> {
+    Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate).unwrap()
+}
+
+fn read(db: &rusqlite::Connection) -> Transaction<'_> {
+    Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Deferred).unwrap()
+}
+
+fn latest(store: &SchemaStore, tx: &Transaction<'_>) -> std::sync::Arc<Compiled> {
+    let version = SchemaStore::version(tx).unwrap();
+    store.load(tx, version, SchemaState::Committed).unwrap()
+}
+
+fn select(
+    tx: &Transaction<'_>,
+    compiled: &std::sync::Arc<Compiled>,
+    column: &str,
+) -> Result<QueryResult, QueryError> {
+    QueryContext::with(tx, compiled).unwrap().run(
+        &statement(&format!(r#"SELECT {column} FROM "sales.extra""#), vec![]),
+        Mode::Execute,
+        &mut (1 << 20),
+    )
+}
+
+fn stored_json(tx: &Transaction<'_>, source: &str) -> String {
+    tx.query_one(
+        "SELECT definition FROM koapp_definitions WHERE source = ?1",
+        [source],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_rolled_back_define_leaves_nothing_at_its_schema_version() {
+    let project = Project::new();
+    let (mut db, actor, _) = item(&project);
+    let other = second(&mut db);
+    let store = SchemaStore::default();
+    let first = extra("", r#""a":{"type":"string"}"#);
+    let tx = write(&db.store.connection);
+    define_in(&store, &tx, &actor, &first).unwrap();
+    let version = SchemaStore::version(&tx).unwrap();
+    let compiled = store.load(&tx, version, SchemaState::Uncommitted).unwrap();
+    select(&tx, &compiled, "a").unwrap();
+    drop(tx);
+
+    let tx = write(&db.store.connection);
+    define_in(&store, &tx, &actor, &extra("", r#""b":{"type":"string"}"#)).unwrap();
+    assert_eq!(SchemaStore::version(&tx).unwrap(), version);
+    tx.commit().unwrap();
+
+    for connection in [&db.store.connection, &other] {
+        let tx = read(connection);
+        let compiled = latest(&store, &tx);
+        assert_eq!(compiled.version, version);
+        assert_eq!(compiled.database, db.id);
+        select(&tx, &compiled, "b").unwrap();
+        assert!(select(&tx, &compiled, "a").is_err());
+    }
+}
+
+#[test]
+fn a_load_after_ddl_stores_nothing() {
+    let project = Project::new();
+    let (db, actor, _) = item(&project);
+    let store = SchemaStore::default();
+    let tx = write(&db.store.connection);
+    define_in(&store, &tx, &actor, &extra("", r#""a":{"type":"string"}"#)).unwrap();
+    let version = SchemaStore::version(&tx).unwrap();
+    let first = store.load(&tx, version, SchemaState::Uncommitted).unwrap();
+    let again = store.load(&tx, version, SchemaState::Uncommitted).unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&first, &again));
+}
+
+#[test]
+fn a_store_with_old_annotations_does_not_hide_a_change() {
+    let project = Project::new();
+    let (mut db, actor, _) = item(&project);
+    let other = second(&mut db);
+    let store = SchemaStore::default();
+    let old = extra(r#""description":"old","#, r#""a":{"type":"string"}"#);
+    let new = extra(r#""description":"new","#, r#""a":{"type":"string"}"#);
+    let tx = write(&db.store.connection);
+    define_in(&store, &tx, &actor, &old).unwrap();
+    tx.commit().unwrap();
+    let held = latest(&store, &read(&other));
+
+    for (definition, description) in [(&new, "new"), (&old, "old")] {
+        let tx = write(&db.store.connection);
+        define_in(&store, &tx, &actor, definition).unwrap();
+        assert!(stored_json(&tx, "sales.extra").contains(description));
+        tx.commit().unwrap();
+    }
+    assert!(std::sync::Arc::ptr_eq(
+        &held,
+        &latest(&store, &read(&other))
+    ));
+}
+
+#[test]
+fn a_long_read_keeps_its_definitions_and_does_not_replace_the_newest() {
+    let project = Project::new();
+    let (mut db, actor, _) = item(&project);
+    let other = second(&mut db);
+    let store = SchemaStore::default();
+    let long = read(&other);
+    let old_version = SchemaStore::version(&long).unwrap();
+
+    let tx = write(&db.store.connection);
+    define_in(&store, &tx, &actor, &extra("", r#""a":{"type":"string"}"#)).unwrap();
+    tx.commit().unwrap();
+    let newest = latest(&store, &read(&db.store.connection));
+
+    assert_eq!(SchemaStore::version(&long).unwrap(), old_version);
+    let old = store
+        .load(&long, old_version, SchemaState::Committed)
+        .unwrap();
+    assert!(!old.schema.tables.contains_key("sales.extra"));
+    assert!(select(&long, &old, "a").is_err());
+    assert!(std::sync::Arc::ptr_eq(
+        &newest,
+        &latest(&store, &read(&db.store.connection))
+    ));
+}
+
+#[test]
+fn compiled_definitions_change_only_with_the_ddl() {
+    let project = Project::new();
+    let (db, actor, _) = item(&project);
+    let compile = |definition: &Definition| {
+        let store = SchemaStore::default();
+        let tx = write(&db.store.connection);
+        define_in(&store, &tx, &actor, definition).unwrap();
+        let version = SchemaStore::version(&tx).unwrap();
+        let compiled = store.load(&tx, version, SchemaState::Uncommitted).unwrap();
+        let ddl: String = tx
+            .query_one(
+                "SELECT sql FROM sqlite_schema WHERE name = 'sales.extra'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (
+            compiled.schema.tables["sales.extra"].definition.clone(),
+            ddl,
+        )
+    };
+    let string = r#""a":{"type":"string"},"b":{"type":"integer"}"#;
+    let base = compile(&extra("", string));
+    for field in [
+        r#""a":{"type":"boolean"},"b":{"type":"integer"}"#,
+        r#""a":{"type":"string","enum":["x"]},"b":{"type":"integer"}"#,
+        r#""a":{"type":"string","minLength":1},"b":{"type":"integer"}"#,
+        r#""a":{"type":"string","maxLength":1},"b":{"type":"integer"}"#,
+        r#""a":{"type":"string","pattern":"\\S"},"b":{"type":"integer"}"#,
+        r#""a":{"type":"string","format":"email"},"b":{"type":"integer"}"#,
+        r#""a":{"type":"string","title":"t"},"b":{"type":"integer"}"#,
+        r#""a":{"type":"string","description":"d"},"b":{"type":"integer"}"#,
+        r#""a":{"type":"string"},"b":{"type":"integer","minimum":1}"#,
+        r#""a":{"type":"string"},"b":{"type":"integer","maximum":1}"#,
+        r#""a":{"type":"string"},"b":{"type":"integer","exclusiveMinimum":1}"#,
+        r#""a":{"type":"string"},"b":{"type":"integer","exclusiveMaximum":1}"#,
+        r#""a":{"type":"string"},"b":{"type":"integer","multipleOf":2}"#,
+        r#""b":{"type":"integer"},"a":{"type":"string"}"#,
+    ] {
+        let (definition, ddl) = compile(&extra("", field));
+        assert!(ddl != base.1 || definition == base.0, "{field}");
+    }
+    // The one exception. `define` refuses this change for an existing table.
+    let nullable = r#""a":{"anyOf":[{"type":"string"},{"type":"null"}]},"b":{"type":"integer"}"#;
+    let (definition, ddl) = compile(&extra("", nullable));
+    assert!(ddl == base.1 && definition != base.0);
+    let (definition, _) = compile(&extra(r#""title":"t","description":"d","#, string));
+    assert_eq!(definition, base.0);
+    let mut required = extra("", string);
+    required.schema.required.push("a".into());
+    assert_ne!(compile(&required).1, base.1);
+}
+
+#[test]
+fn a_failed_load_stores_nothing() {
+    let project = Project::new();
+    let (db, _, _) = item(&project);
+    let store = SchemaStore::default();
+    db.store
+        .connection
+        .execute(r#"ALTER TABLE "sales.item" ADD COLUMN other TEXT"#, [])
+        .unwrap();
+    for _ in 0..2 {
+        let tx = read(&db.store.connection);
+        let version = SchemaStore::version(&tx).unwrap();
+        assert!(store.load(&tx, version, SchemaState::Committed).is_err());
+    }
+    db.store
+        .connection
+        .execute(r#"ALTER TABLE "sales.item" DROP COLUMN other"#, [])
+        .unwrap();
+    latest(&store, &read(&db.store.connection));
 }

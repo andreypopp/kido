@@ -7,6 +7,7 @@ use ko_wire::protocol::{
 use rusqlite::{ErrorCode, Transaction, params};
 
 use super::super::{catalog::bounded_text, function_error};
+use super::store::{SchemaState, SchemaStore};
 use super::{Rejection, capture, check, check_transaction};
 
 pub(in crate::storage) const DEFINITIONS_DDL: &str = "CREATE TABLE koapp_definitions (
@@ -267,7 +268,7 @@ pub fn active_definitions(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<Str
         .collect())
 }
 
-fn without_annotations(definition: &Definition) -> Definition {
+pub(super) fn without_annotations(definition: &Definition) -> Definition {
     let mut bare = definition.clone();
     bare.schema.title = None;
     bare.schema.description = None;
@@ -286,9 +287,20 @@ pub fn define(
     owner: &Service,
     definition: &Definition,
 ) -> rusqlite::Result<()> {
-    check_transaction(tx)?;
-    let tables = tables(tx)?;
-    if capture::verified(tx, &tables)?.is_some() {
+    define_in(&SchemaStore::default(), tx, owner, definition)
+}
+
+pub(super) fn define_in(
+    store: &SchemaStore,
+    tx: &Transaction<'_>,
+    owner: &Service,
+    definition: &Definition,
+) -> rusqlite::Result<()> {
+    let version = SchemaStore::version(tx)?;
+    // This transaction can have run DDL, so it stores nothing.
+    let compiled = store.load(tx, version, SchemaState::Uncommitted)?;
+    let tables = &compiled.schema.tables;
+    if capture::verified(tx, tables)?.is_some() {
         return Err(function_error("cannot define a table during capture"));
     }
     verify_owner(tx, owner)?;
@@ -300,11 +312,15 @@ pub fn define(
     }
     if let Some(existing) = tables.get(&source) {
         if existing.owner != table.owner
-            || without_annotations(&existing.definition) != without_annotations(&table.definition)
+            || existing.definition != without_annotations(&table.definition)
         {
             return Err(Rejection::Conflict.into());
         }
-        if existing.definition != table.definition {
+        // The store can hold old annotations, so read them from the row.
+        let stored = tx
+            .prepare_cached("SELECT definition FROM main.koapp_definitions WHERE source = ?1")?
+            .query_one([&source], |row| bounded_text(row, 0, MAX_DEFINITION_BYTES))?;
+        if stored != json {
             tx.execute(
                 "UPDATE main.koapp_definitions SET definition = ?2 WHERE source = ?1",
                 params![source, json],
@@ -322,5 +338,8 @@ pub fn define(
         "INSERT INTO main.koapp_definitions VALUES (?1, ?2, ?3, ?4)",
         params![source, owner.name.as_ref(), owner.id.as_ref(), json],
     )?;
+    if SchemaStore::version(tx)? == version {
+        return Err(function_error("table creation kept the schema version"));
+    }
     Ok(())
 }

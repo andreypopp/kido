@@ -460,6 +460,10 @@ pub(super) fn next(
 }
 
 #[cfg(test)]
+#[path = "../../tests/schema_bench.rs"]
+mod schema_bench;
+
+#[cfg(test)]
 mod tests {
     use std::{
         io::{BufRead, BufReader},

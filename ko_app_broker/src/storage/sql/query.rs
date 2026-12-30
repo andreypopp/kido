@@ -12,7 +12,11 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 
 use super::super::{catalog::bounded_text, function_error};
-use super::{capture, check_transaction, schema::tables};
+use super::{
+    capture,
+    schema::without_annotations,
+    store::{Compiled, Schema, SchemaStore},
+};
 
 const MAX_SQL: usize = 64 * 1024;
 const MAX_PARAMS: usize = 256;
@@ -60,41 +64,31 @@ pub struct QueryResult {
 
 #[derive(Debug)]
 struct Policy {
-    tables: BTreeMap<String, super::schema::Table>,
-    non_ctes: BTreeSet<String>,
+    schema: Arc<Schema>,
     capture: capture::Access,
 }
 
-fn policy(tx: &Transaction<'_>) -> rusqlite::Result<Arc<Policy>> {
-    check_transaction(tx)?;
-    let tables = tables(tx)?;
-    let capture = capture::access(tx, &tables)?;
-    build_policy(tx, tables, capture)
-}
-
-fn build_policy(
+pub(super) fn schema(
     tx: &Transaction<'_>,
-    tables: BTreeMap<String, super::schema::Table>,
-    capture: capture::Access,
-) -> rusqlite::Result<Arc<Policy>> {
+    mut tables: BTreeMap<String, super::schema::Table>,
+) -> rusqlite::Result<Arc<Schema>> {
+    for table in tables.values_mut() {
+        table.definition = without_annotations(&table.definition);
+    }
     let mut statement = tx.prepare(
         "SELECT name FROM main.sqlite_schema WHERE type IN ('table', 'view')
-         UNION ALL SELECT name FROM temp.sqlite_schema WHERE type IN ('table', 'view')
          UNION ALL SELECT name FROM pragma_module_list",
     )?;
     let mut rows = statement.query([])?;
-    let mut non_ctes = BTreeSet::new();
+    // The capture tables are the only objects in `temp`.
+    let mut non_ctes = BTreeSet::from([capture::HEAP.to_owned(), "koapp_capture_ctl".to_owned()]);
     let mut remaining = MAX_SCHEMA_NAME_BYTES;
     while let Some(row) = rows.next()? {
         let name = bounded_text(row, 0, MAX_SQL)?;
         charge(&mut remaining, 32_usize.saturating_add(name.len()))?;
         non_ctes.insert(name.to_ascii_lowercase());
     }
-    Ok(Arc::new(Policy {
-        tables,
-        non_ctes,
-        capture,
-    }))
+    Ok(Arc::new(Schema { tables, non_ctes }))
 }
 
 struct Authorized<'a>(&'a Connection);
@@ -162,7 +156,7 @@ fn authorize(
                 } => {
                     let empty_read = database.is_none() && column_name.is_empty();
                     let name = table_name.to_ascii_lowercase();
-                    if (main || empty_read) && policy.tables.contains_key(&name) {
+                    if (main || empty_read) && policy.schema.tables.contains_key(&name) {
                         sources.lock().is_ok_and(|mut sources| {
                             sources.insert(name);
                             true
@@ -171,7 +165,7 @@ fn authorize(
                         // SQLite sends an empty column and no database for some CTE and table reads.
                         !name.starts_with("sqlite_")
                             && !name.starts_with("pragma_")
-                            && !policy.non_ctes.contains(&name)
+                            && !policy.schema.non_ctes.contains(&name)
                     } else {
                         false
                     }
@@ -180,7 +174,10 @@ fn authorize(
                     mode == Mode::Execute
                         && policy.capture.allows_write()
                         && main
-                        && policy.tables.contains_key(&table_name.to_ascii_lowercase())
+                        && policy
+                            .schema
+                            .tables
+                            .contains_key(&table_name.to_ascii_lowercase())
                 }
                 _ => false,
             }
@@ -400,9 +397,23 @@ pub(in crate::storage) struct QueryContext<'tx, 'conn> {
 
 impl<'tx, 'conn> QueryContext<'tx, 'conn> {
     pub(in crate::storage) fn new(tx: &'tx Transaction<'conn>) -> rusqlite::Result<Self> {
+        let compiled = Compiled::read(tx, SchemaStore::version(tx)?)?;
+        Self::with(tx, &compiled)
+    }
+
+    /// `compiled` is from the snapshot of `tx`.
+    pub(in crate::storage) fn with(
+        tx: &'tx Transaction<'conn>,
+        compiled: &Arc<Compiled>,
+    ) -> rusqlite::Result<Self> {
+        if tx.is_autocommit() {
+            return Err(function_error("invalid SQL transaction"));
+        }
+        let schema = compiled.schema.clone();
+        let capture = capture::access(tx, &schema.tables)?;
         Ok(Self {
             tx,
-            policy: policy(tx)?,
+            policy: Arc::new(Policy { schema, capture }),
         })
     }
 
@@ -411,9 +422,10 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         tables: BTreeMap<String, super::schema::Table>,
         capture: capture::Access,
     ) -> rusqlite::Result<Self> {
+        let schema = schema(tx, tables)?;
         Ok(Self {
             tx,
-            policy: build_policy(tx, tables, capture)?,
+            policy: Arc::new(Policy { schema, capture }),
         })
     }
 
@@ -421,7 +433,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         match &self.policy.capture {
             capture::Access::Baseline(names) => names
                 .as_ref()
-                .map(|names| capture::finish_baseline(self.tx, &self.policy.tables, names))
+                .map(|names| capture::finish_baseline(self.tx, &self.policy.schema.tables, names))
                 .transpose(),
             _ => Err(function_error("invalid SQL capture mode")),
         }
@@ -437,6 +449,7 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
         &self,
     ) -> impl Iterator<Item = (&str, &super::schema::Definition)> {
         self.policy
+            .schema
             .tables
             .iter()
             .map(|(name, table)| (name.as_str(), &table.definition))
@@ -517,7 +530,7 @@ impl QueryContext<'_, '_> {
                 statements.push(None);
                 continue;
             };
-            if !self.policy.tables.contains_key(&source.name)
+            if !self.policy.schema.tables.contains_key(&source.name)
                 || !source
                     .columns
                     .get(source.primary_key)

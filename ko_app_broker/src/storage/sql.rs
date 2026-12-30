@@ -10,6 +10,7 @@ mod check;
 mod codec;
 mod query;
 mod schema;
+mod store;
 
 pub(super) use capture::job::{
     CaptureState, CaptureTxn, Observer, PinnedCapture, Plan as CapturePlan, Write, WriteError,
@@ -67,6 +68,10 @@ pub fn execute_batch(
     execute_batch_checked(tx, statements).map_err(QueryError::into_sql)
 }
 
+/// The store does this check only when it compiles a schema version. Code of ko
+/// that changes a setting or a limit on an open connection must restore it and
+/// check it, or drop the connection. Service SQL cannot: the authorizer refuses
+/// PRAGMA.
 pub(super) fn check_transaction(tx: &Transaction<'_>) -> rusqlite::Result<Uuid> {
     if tx.is_autocommit()
         || tx.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML)?
