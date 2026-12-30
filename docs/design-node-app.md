@@ -803,7 +803,9 @@ leaves before authentication, the client cancels the attempt. It does
 not close an established connection or cancel another caller's wait.
 After cancellation, failure or loss of the connection, a later `get()`
 can start a new attempt with the same discovery scope and its original
-pins. The client never reconnects on its own or repeats an operation.
+pins. The new attempt waits for the previous socket to close and its
+credential work to finish. The client never reconnects on its own or
+repeats an operation.
 
 The lifetime signal or `close()` ends the scope, including a connection
 that is still opening. No new `get()` can succeed. Await `close()` to
