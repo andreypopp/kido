@@ -176,37 +176,49 @@ fn update_metadata(
 
 pub(super) fn validate_schema(db: &Connection) -> rusqlite::Result<()> {
     db.query_one(
+        "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM main.sqlite_schema
+             WHERE instr(name, '.') = 0 AND lower(name) GLOB 'pragma_*')
+         AND NOT EXISTS (SELECT 1 FROM temp.sqlite_schema
+             WHERE instr(name, '.') = 0 AND lower(name) GLOB 'pragma_*')",
+        [],
+        |_| Ok(()),
+    )?;
+    db.query_one(
         "SELECT 1 WHERE NOT EXISTS (
              SELECT 1 FROM main.sqlite_schema WHERE
                  instr(name, char(0)) != 0 OR instr(tbl_name, char(0)) != 0
          ) AND
              (SELECT count(*) FROM main.sqlite_schema WHERE
-                 lower(name) IN ('koapp_database', 'koapp_services') OR
-                 lower(tbl_name) IN ('koapp_database', 'koapp_services')) = 4
+                 lower(name) IN ('koapp_database', 'koapp_services', 'koapp_definitions') OR
+                 lower(tbl_name) IN ('koapp_database', 'koapp_services', 'koapp_definitions')) = 6
          AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE
              name = 'koapp_database' AND tbl_name = name AND type = 'table' AND sql = ?1)
          AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE
              name = 'koapp_services' AND tbl_name = name AND type = 'table' AND sql = ?2)
+         AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE
+             name = 'koapp_definitions' AND tbl_name = name AND type = 'table' AND sql = ?3)
+         AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE
+             name = 'sqlite_autoindex_koapp_definitions_1' AND type = 'index'
+             AND tbl_name = 'koapp_definitions' AND sql IS NULL)
          AND (SELECT count(*) FROM main.sqlite_schema WHERE
              name IN ('sqlite_autoindex_koapp_services_1', 'sqlite_autoindex_koapp_services_2')
              AND type = 'index' AND tbl_name = 'koapp_services' AND sql IS NULL) = 2
          AND NOT EXISTS (
+             SELECT rootpage FROM main.sqlite_schema WHERE rootpage > 0
+             GROUP BY rootpage HAVING count(*) > 1
+         )
+         AND NOT EXISTS (
              SELECT 1 FROM main.sqlite_schema AS entry,
                  pragma_foreign_key_list(entry.name, 'main') AS fk
-             WHERE entry.type = 'table' AND lower(fk.\"table\") IN ('koapp_database', 'koapp_services')
+             WHERE entry.type = 'table' AND lower(fk.\"table\") IN
+                 ('koapp_database', 'koapp_services', 'koapp_definitions')
          )",
-        [DATABASE_DDL, SERVICES_DDL],
+        [DATABASE_DDL, SERVICES_DDL, super::sql::DEFINITIONS_DDL],
         |_| Ok(()),
     )
 }
 
 pub(super) fn validate_contents(db: &Connection) -> rusqlite::Result<()> {
-    db.query_one("PRAGMA main.integrity_check('koapp_services')", [], |row| {
-        if bounded_text(row, 0, 2)? != "ok" {
-            return Err(function_error("invalid service catalog"));
-        }
-        Ok(())
-    })?;
     let mut statement = db.prepare(
         "SELECT name, id, digest, title, description FROM main.koapp_services NOT INDEXED",
     )?;

@@ -3,6 +3,8 @@
 pub mod admission;
 mod invocations;
 mod ipc;
+pub mod ivm;
+pub mod ivm_plan;
 pub mod lease;
 pub mod services;
 pub mod storage;

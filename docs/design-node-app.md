@@ -1252,6 +1252,35 @@ exit. It stops the host's process group so that an SDK command cannot
 survive a host failure. It reaps its children before it releases the grant.
 It does not stop pages that the server has already created.
 
+### Service data in the supervisor
+
+`ko_app_broker/src/supervisor/data.rs` connects the tools transport to
+service storage. The supervisor uses the same poll for the data socket
+and the catalog socket. Each has its own interests and deadline. A
+request for the next watch result can wait while another request
+changes the data, the catalog authenticates a peer or the dashboard
+opens an app. A change to the lease or the local queues can also make
+work possible. Do not wait for a new socket event in that case.
+
+If the observer has an incomplete record, defer authorization and
+result delivery. Check the grant again before dispatch. If the storage
+link fails, drain its completions and stop the broker. Keep a known
+result. Do not repeat a write whose result is unknown.
+
+The supervisor records which requests create watches. A reset from
+`next` does not create one. If the transport cannot accept the first
+reset of a new watch, the supervisor must release that watch. It sends
+`unwatch` on the same storage handle before it takes ordinary work.
+This request needs neither a client slot nor the cancelled ticket.
+If removal fails, retire that connection and its handle. If the
+connection has already closed, retirement releases all its watches.
+Do not retire another connection that uses the same service.
+
+On shutdown, stop taking work and retire the handles before stopping
+the transport. Keep the data socket open through storage shutdown.
+The close request on the catalog socket stops the worker without a
+wait for an idle watch or for the data socket to drain.
+
 ### Supervision of the service host
 
 `ko_app_broker/src/services.rs` manages a separate Node process for
@@ -1304,8 +1333,9 @@ proof of approval. A client must never supply it. The child checks the user
 of its peer. This check does not authenticate the supervisor against
 another process of the same user.
 
-The child also gets a copy of the session lock on descriptor 4. It
-sets both descriptors to close on exec. The child gets no observer
+The child also gets a copy of the session lock on descriptor 4 and a
+second private Unix socket on descriptor 5. It sets all three descriptors
+to close on exec. The child gets no observer
 or directory descriptor. Neither process explicitly unlocks the
 session file. On macOS and Linux, the copies refer to the same lock.
 The last close releases it. If the supervisor dies or the child cannot
@@ -1344,6 +1374,35 @@ start a new request on a stream that contains part of an old one.
 After a complete write it must read the result, even if the peer left.
 The worker has ten seconds to complete the exchange. A missing or
 incorrect reply stops the dashboard, not only the peer.
+
+Descriptor 5 is for service data, not for catalog requests. After the
+open reply, the supervisor can take the `storage::data::DataLink` once.
+Keep it open through shutdown, even if no service uses it. The storage
+link keeps an endpoint that the supervisor did not take.
+
+Open a new peer handle for each authenticated connection that uses
+service data. Supply the service identity from authentication, not an
+identity from the request. Two connections to the same service have
+different handles. A receipt identifies one job on this link. Neither
+value is a client request ID. Retire the handle when the connection
+loses access. Drain each receipt once, even after retirement.
+
+The first record prepares an operation. It does not authorize the child
+to run it. Before the final byte, check the lease, the ticket and the
+deadline again. Send `+` to dispatch the operation or `-` to discard it.
+The admission deadline no longer applies after dispatch. Allow 30 seconds
+for a request for the next watch result and 15 seconds for other jobs.
+A lost connection after dispatch can leave the outcome unknown. Never
+repeat the operation to find out if it committed.
+
+Cancellation does not retire the connection. When the caller takes the
+result of a successful watch registration, it must deliver the reset or
+remove that watch. It must not remove other watches on the connection.
+Removal checks the peer handle and the watch token, not the database.
+This lets a peer release its watches while a writer holds the database
+lock. A token from another peer has no effect. The reply does not tell
+the caller if the token existed. Retirement removes all watches of that
+peer.
 
 On shutdown the supervisor revokes the service host grant and stops
 the service host. It closes the tools listener and connections, stops
@@ -1624,7 +1683,7 @@ repair it by creating an empty catalog. That would let a different
 service take an enrolled name.
 
 The project can supply an existing database. Before it reads the
-identities, the owner checks the definitions of both private tables.
+identities, the owner checks the definitions of all private tables.
 A matching table name and column list are not sufficient: a view can
 supply a false identity, and a trigger can change other data during
 enrollment. At open, the owner checks all service rows and the
@@ -1648,6 +1707,86 @@ service name and the description to empty text. Later, an omitted
 value keeps its stored value. Explicit empty text clears it. The
 result includes the effective metadata for use by live connections.
 Readiness, tools and connection identities do not persist here.
+
+## Service SQL in storage
+
+`ko_app_broker/src/storage/sql.rs` supplies operations for a transaction
+on the storage connection. These operations do not open a database or
+accept a path. They do not authenticate a peer. The caller must check
+the service identity and the database identity from open. The storage
+child checks both in the transaction in which it runs service SQL.
+The private data connection does not give the client a transaction
+handle.
+
+The child uses one SQLite connection for catalog and service work.
+It checks the control socket before it runs a data job. A partial data
+record or a blocked data reply must not prevent a catalog operation
+or shutdown. A statement and an atomic batch use the same transaction
+boundary. For a write with active watches, sample the database and
+start capture once, before the first statement. Check the complete
+success reply, including its encoded size, before commit. Report the
+captured changes to the registry only after commit, even if the caller
+has gone. A successful definition invalidates the cached views.
+
+A watch starts with a reset, even for an empty result. A request for
+the next result without a version also gets a reset. If the caller
+already has the current version, the child keeps the request but
+releases the transaction and the job slot. A commit can make the
+request ready. While requests wait, the child also checks the same
+connection for external changes about once a second. After 20 seconds
+it checks the view again before it reports that the version is still
+current. It never waits with a database snapshot open.
+
+The definitions catalog is part of the database format. The owner
+creates it with the identity and service catalog, never on a later
+open. Only an enrolled service with a simple name can define a table.
+A name with a suffix is not a separate SQL namespace. A table name is
+one quoted identifier, with the service name and the lower-case local
+name separated by a period. A repeat of the same definition succeeds.
+A different definition cannot replace the table. Creation of the table,
+its checks and its catalog entry is one transaction.
+
+`ko_app_broker/src/storage/sql/schema.rs` generates strict tables from
+closed object schemas. On open and before service SQL, storage checks
+the owner and compares the physical schema with the objects it would
+create from the stored definitions. The name of a table alone never
+grants access. Column constraints check UTF-8, UUIDs and timestamps
+without replacing the text. SQLite applies these constraints on writes
+and checks the stored rows during the integrity check at open. The
+exact stored text identifies a row. A declared `INT`
+column is a boolean. A declared `INTEGER` column holds a nonnegative
+integer in the exact range of a JavaScript number. This distinction
+keeps the SQLite row ID and numeric expressions such as a sum numeric,
+even when the result is zero or one.
+
+`ko_app_broker/src/storage/sql/query.rs` keeps the SQLite authorizer
+in effect from preparation through execution. Service SQL can read and
+write the active service tables, including those of another service.
+It cannot control the transaction, change the schema or access the
+private catalogs. A watch query can only read. It reports its source
+tables and cannot call the clock or generate a random UUID. Each
+statement uses either positional question marks or numbered dollar
+parameters. A dollar parameter selects its argument by number, not by
+order of use. Result rows follow the order of the columns. For a
+statement with output columns, the count is the number of rows it
+returns. Otherwise it is the direct change count from SQLite.
+
+The caller must propagate any failure out of the transaction, including
+a result conversion error or a limit violation. SQLite can keep the
+first changes of a statement that fails. The transaction, not the
+statement or the batch, is the unit of rollback.
+
+`ko_app_broker/src/storage/sql/capture.rs` records changes between the
+start and end of capture in the same transaction. Temporary triggers
+record both keys of a move. Recursive triggers also record the row that
+SQLite deletes to resolve a replacement conflict. The log has no
+unique constraint. An outer conflict policy must not discard a change.
+Rollback to a savepoint removes its records. Storage combines repeated
+keys only when it reads the log. Storage refuses to commit
+with capture still active. On overflow, the caller must repeat the
+full query. It must not publish any changes until the outer commit
+succeeds. The log covers only this connection. It cannot certify the
+absence of writes from another connection.
 
 ## Local tools protocol
 
