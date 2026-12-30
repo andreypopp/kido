@@ -687,7 +687,7 @@ test("serviceHost disposes a real client connection when start() fails", async t
   const directory = join(root, ".koapp", "services");
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "fail.ts"), `
-    import { service } from "ko:app/tools";
+    import { service } from "ko:app/data";
     export default service("example", { start() { throw new Error("Startup failed."); } });
   `);
   const project = await authorize(root, { stateHome: f.stateHome, interactive: true,
@@ -839,7 +839,7 @@ test("compiled service routes coalesced and idle invokes, nested calls, and data
   const directory = join(root, ".koapp", "services");
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "todo.ts"), `
-    import { service, tool, obj, opt, nullable, str } from "ko:app/tools";
+    import { service, tool, obj, opt, nullable, str } from "ko:app/data";
     let self;
     const title = str({ minLength: 1 });
     const time = str({ format: "date-time" });
@@ -2029,7 +2029,7 @@ test("a service whose cleanup closes a watch starts again after an edit and afte
   const directory = join(root, ".koapp", "services");
   mkdirSync(directory, { recursive: true });
   const source = (title: string) => `
-    import { service } from "ko:app/tools";
+    import { service } from "ko:app/data";
     export default service("example", { title: "${title}", async start(self) {
       const watch = self.watch("SELECT 42");
       await watch[Symbol.asyncIterator]().next();

@@ -122,7 +122,7 @@ range, although pi-schema accepts larger ones.
 
 `ORDER BY` sorts the stored text of a `date-time`. Offsets, lower-case
 letters or different numbers of fraction digits can thus sort out of
-time order. The column keeps the text as written. `kodb_timestamp($1)`
+time order. The column keeps the text as written. `to_timestamp($1)`
 on the write gives UTC text with six fraction digits, which sorts by
 time. It refuses some texts that the column accepts: a lower-case `t` or
 `z`, and a time before year 0001 or after year 9999 in UTC. It accepts a

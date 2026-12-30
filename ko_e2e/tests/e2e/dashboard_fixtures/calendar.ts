@@ -1,4 +1,4 @@
-import { arr, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/tools";
+import { arr, id, nullable, obj, opt, service, str, tool, type Static } from "ko:app/data";
 
 const fields = {
   title: str({ minLength: 1, pattern: "\\S" }),
@@ -15,7 +15,7 @@ const schedule = tool({
   async run({ title, startsAt, tripId }, ctx) {
     const { rows } = await ctx.execute<Event>(
       `INSERT INTO "calendar.Event" (title, "startsAt", "tripId", "createdBy")
-         VALUES ($1, kodb_timestamp($2), $3, $4) RETURNING *`,
+         VALUES ($1, to_timestamp($2), $3, $4) RETURNING *`,
       [title, startsAt, tripId ?? null, ctx.caller.id]);
     return rows[0]!;
   },

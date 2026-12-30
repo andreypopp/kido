@@ -696,7 +696,7 @@ fn configure_expressions(db: &Connection) -> rusqlite::Result<()> {
     db.create_scalar_function("koapp_utf8", 1, pure, |ctx| {
         Ok(ctx.get_raw(0).as_str().is_ok())
     })?;
-    db.create_scalar_function("kodb_uuid", 1, pure, |ctx| {
+    db.create_scalar_function("to_uuid", 1, pure, |ctx| {
         ctx.get_raw(0)
             .as_str_or_null()?
             .map(|s| {
@@ -706,7 +706,7 @@ fn configure_expressions(db: &Connection) -> rusqlite::Result<()> {
             })
             .transpose()
     })?;
-    db.create_scalar_function("kodb_timestamp", 1, pure, |ctx| {
+    db.create_scalar_function("to_timestamp", 1, pure, |ctx| {
         ctx.get_raw(0).as_str_or_null()?.map(timestamp).transpose()
     })?;
     sql::register(db)?;
