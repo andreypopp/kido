@@ -761,7 +761,7 @@ test("service data uses the SDK and snapshots a queued definition without invoki
     }
   } });
   const service = await connect(b.tools());
-  assert.deepEqual(Object.keys(service).filter(key => ["define", "execute", "executeBatch", "watch", "data"].includes(key)),
+  assert.deepEqual(Object.keys(service).filter(key => ["define", "execute", "executeBatch", "watch", "data"].includes(key)).sort(),
     ["define", "execute", "executeBatch", "watch"]);
   const blocked = blockNextWrite(t);
   await service.ready();
