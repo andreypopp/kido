@@ -394,6 +394,50 @@ elapsed milliseconds, median and maximum, on the same busy host.
 | `transact()` | none | 139 / 287 | |
 | `transact()` | one | 213 / 343 | 475 / 563 |
 
-This write exceeds the limit of 10,000 mutations. The recorder thus
-drops its keys, and the next read rebuilds the watch. These numbers do
-not show the cost of a complete recording of 100,000 rows.
+This write exceeded the limit of 10,000 mutations that the recorder
+had then. It dropped its keys, and the next read rebuilt the watch.
+The next section has the numbers for a complete recording.
+
+## Old values
+
+`release_old_values_benchmark` compares writes with and without old
+values at `892f9c213`. Production does not record old values yet. Each
+mode has its own database with one incremental watch. The two modes
+alternate for each sample and swap their order in each pair, because
+other work kept the host busy (load average 26 to 31). The writes are
+updates. The time is for the write and staging, without the next read.
+Each row pools the four queries and both sizes, with 1,600 samples per
+mode, in microseconds of thread CPU.
+
+| Path | Change | p50 off / on | p95 off / on | p95 change |
+| --- | --- | ---: | ---: | ---: |
+| `execute()` | 1 row | 458 / 461 | 742 / 747 | +0.7% |
+| `execute()` | 512 rows | 1,348 / 1,398 | 2,844 / 2,922 | +2.7% |
+| `transact()` | 1 row | 567 / 567 | 777 / 774 | -0.3% |
+| `transact()` | 512 rows | 1,337 / 1,423 | 2,959 / 3,051 | +3.1% |
+
+The target is at most 10% at p95. By CPU time the pooled results meet
+it: resampling puts each of these changes below 6%. Of the 32 single
+groups with 200 samples, 31 are below 7%. One group, `execute()` of one
+row for `sales-by-region` at 100,000 orders, shows 14.5%. Its median
+difference is 1 µs, so this is probably noise. The p95 of elapsed time
+for 512 rows is too noisy for an answer.
+
+### A complete recording of 100,000 rows
+
+This repeats the measurement of one commit above, with ten samples per
+cell, in elapsed milliseconds, median and maximum. The recorder now
+keeps all keys and row values.
+
+| Path | Watch | Write | Next read | Recording |
+| --- | --- | ---: | ---: | ---: |
+| `execute()` | none | 117 / 222 | | |
+| `execute()` | one | 257 / 319 | 241 / 272 | 29.2 MB |
+| `execute()` | one, old values | 187 / 272 | 176 / 247 | 40.4 MB |
+| `transact()` | none | 105 / 151 | | |
+| `transact()` | one | 240 / 328 | 241 / 514 | 29.2 MB |
+| `transact()` | one, old values | 206 / 302 | 191 / 218 | 40.4 MB |
+
+These cells ran one after the other on the busy host. Do not conclude
+that old values make the write faster. The next read still rebuilds the
+watch, because a view keeps at most 10,000 changed keys.

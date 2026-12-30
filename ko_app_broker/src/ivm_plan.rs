@@ -111,6 +111,8 @@ pub enum Expr {
     Column(Column),
     Count(Option<Column>),
     Sum(Column),
+    Average(Column),
+    Total(Column),
     Extreme(Extreme, Column),
 }
 

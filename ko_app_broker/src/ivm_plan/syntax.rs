@@ -54,6 +54,8 @@ pub(super) enum Expr<'a> {
     /// `None` is `COUNT(*)`.
     Count(Option<Name<'a>>),
     Sum(Name<'a>),
+    Average(Name<'a>),
+    Total(Name<'a>),
     Extreme(Extreme, Name<'a>),
 }
 
@@ -246,13 +248,23 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let count = extreme.is_none() && self.keyword("COUNT");
-        if extreme.is_none() && !count && !self.keyword("SUM") {
+        let folded: Option<fn(Name<'a>) -> Expr<'a>> = if self.keyword("AVG") {
+            Some(Expr::Average)
+        } else if self.keyword("TOTAL") {
+            Some(Expr::Total)
+        } else {
+            None
+        };
+        let other = extreme.is_none() && folded.is_none();
+        let count = other && self.keyword("COUNT");
+        if other && !count && !self.keyword("SUM") {
             return None;
         }
         self.take(Token::Open);
         let expr = if let Some(end) = extreme {
             Expr::Extreme(end, self.name()?)
+        } else if let Some(folded) = folded {
+            folded(self.name()?)
         } else if !count {
             Expr::Sum(self.name()?)
         } else if self.take(Token::Star) {
@@ -527,18 +539,22 @@ mod tests {
             true
         };
         for text in [
-            "999999999999999e22",
+            "999999999999999e19",
             "999999999999999e-10",
             "-0.0000000001",
             "+123456.789012345",
             "0.1",
-            "1E+22",
+            "1E+19",
         ] {
             assert!(check(text), "{text}");
         }
         for text in [
             "1234567890123456.0",
-            "1e23",
+            "1e20",
+            "287701301379793e20",
+            "73373227715933e21",
+            "12915426938745e22",
+            "752047999e-11",
             "1e-11",
             "0.00000000001",
             "4965486971e-15",

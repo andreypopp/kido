@@ -12,7 +12,7 @@ use ko_wire::protocol::tools::{
 };
 use time::{OffsetDateTime, macros::format_description};
 
-use crate::admission::Grant;
+use crate::admission::{Grant, session_directory, session_stem};
 use crate::lease::{Lease, Membership};
 
 mod data;
@@ -25,6 +25,7 @@ pub(crate) use transaction::TransactionResult;
 
 pub use data::PeerKey;
 pub(crate) use data::{DataCall, DataOp};
+pub use socket::remove_abandoned;
 
 use peer::{Access, FRAME_BYTES, IO_BYTES, Input, LiveOp, PRE_AUTH_BYTES, Peer, Phase, Work};
 use socket::Socket;
@@ -124,11 +125,10 @@ impl Tools {
         let Some(lease) = grant.refresh()? else {
             return Ok(None);
         };
-        let directory = format!("/tmp/koapp-{}", ko_sys::sock::uid());
         let bound = Self::binding(database, lease)?;
-        let stem = format!("{}-{}", bound.instance, bound.session);
+        let stem = session_stem(lease);
         let socket =
-            Socket::bind_session(Path::new(&directory), &stem, &grant.held_lock_metadata()?)?;
+            Socket::bind_session(&session_directory(), &stem, &grant.held_lock_metadata()?)?;
         Ok(Some(Self::watch(bound, socket, grant.poll())))
     }
 

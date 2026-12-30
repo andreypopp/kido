@@ -186,10 +186,21 @@ pub(crate) fn start(grant: &Grant) -> io::Result<Link> {
     let open = record(&Request::Open {
         project: grant.project().clone(),
     })?;
-    start_program(&std::env::current_exe()?, grant, open)
+    start_program(
+        &std::env::current_exe()?,
+        grant,
+        &grant.session_socket()?,
+        open,
+    )
 }
 
-fn start_program(executable: &std::path::Path, grant: &Grant, open: Queue) -> io::Result<Link> {
+fn start_program(
+    executable: &std::path::Path,
+    grant: &Grant,
+    tools: &std::path::Path,
+    open: Queue,
+) -> io::Result<Link> {
+    let tools = tools.to_str().ok_or(io::ErrorKind::InvalidInput)?;
     let (stream, private) = UnixStream::pair()?;
     let (data, private_data) = UnixStream::pair()?;
     stream.set_nonblocking(true)?;
@@ -201,7 +212,7 @@ fn start_program(executable: &std::path::Path, grant: &Grant, open: Queue) -> io
         .open("/dev/null")?;
     let child = spawn::grouped(
         executable,
-        &["--storage"],
+        &["--storage", tools],
         &[
             (null.as_fd(), 0),
             (null.as_fd(), 1),
@@ -1813,7 +1824,7 @@ mod tests {
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         for eof in [false, true] {
             let (grant, _input, _output) = grant_fixture(&root);
-            let link = start_program(&executable, &grant, Queue::default()).unwrap();
+            let link = start_program(&executable, &grant, &root, Queue::default()).unwrap();
             let end = until(Duration::from_secs(2)).unwrap();
             assert_eq!(
                 fd::wait(

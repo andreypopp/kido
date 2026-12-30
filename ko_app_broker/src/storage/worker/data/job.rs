@@ -196,8 +196,8 @@ fn sealed_output(
     );
     match finish_write(registry, database.store.cancel.interrupted(), result)? {
         Ok(write) => {
-            if let Some((changes, projected)) = write.capture {
-                registry.commit_projected(changes, projected);
+            if let Some((changes, _charge)) = write.capture {
+                registry.commit(changes);
             }
             Ok(write.value)
         }
@@ -355,13 +355,6 @@ pub(super) fn tool(
 }
 
 #[cfg(test)]
-type ProjectedWrite = (
-    Vec<sql::QueryResult>,
-    sql::Changes,
-    crate::storage::watch::ProjectedRows,
-);
-
-#[cfg(test)]
 impl Database {
     pub(in crate::storage) fn capture_write(
         &mut self,
@@ -388,7 +381,6 @@ impl Database {
             statements,
             observe,
         )
-        .map(|(results, changes, _)| (results, changes))
     }
 
     pub(in crate::storage) fn capture_write_projected(
@@ -396,7 +388,7 @@ impl Database {
         actor: &Service,
         registry: &mut Registry,
         statements: &[sql::Statement],
-    ) -> io::Result<ProjectedWrite> {
+    ) -> io::Result<(Vec<sql::QueryResult>, sql::Changes)> {
         self.capture_write_projected_timed(actor, registry, statements, |_| {})
     }
 
@@ -406,7 +398,7 @@ impl Database {
         registry: &mut Registry,
         statements: &[sql::Statement],
         observe: impl FnMut(sql::CapturePhase),
-    ) -> io::Result<ProjectedWrite> {
+    ) -> io::Result<(Vec<sql::QueryResult>, sql::Changes)> {
         self.capture_candidate(
             sql::CapturePlan::Projected,
             actor,
@@ -423,7 +415,7 @@ impl Database {
         registry: &mut Registry,
         statements: &[sql::Statement],
         mut observe: impl FnMut(sql::CapturePhase),
-    ) -> io::Result<ProjectedWrite> {
+    ) -> io::Result<(Vec<sql::QueryResult>, sql::Changes)> {
         let result = self.sealed_write(
             BUDGET,
             actor,
@@ -434,10 +426,11 @@ impl Database {
         );
         let write = finish_write(registry, false, result)?
             .map_err(|kind| io::Error::other(format!("SQL write refused: {kind:?}")))?;
-        let (changes, projected) = write
-            .capture
-            .unwrap_or_else(|| (sql::Changes::Keys(Default::default()), Default::default()));
-        Ok((write.value, changes, projected))
+        let changes = write.capture.map_or_else(
+            || sql::Changes::Tables(Default::default()),
+            |(changes, _)| changes,
+        );
+        Ok((write.value, changes))
     }
 }
 
