@@ -1,0 +1,568 @@
+use std::fs::File;
+use std::time::Duration;
+
+use ko_wire::protocol::{
+    decode,
+    tools::{
+        EnrollmentSecret, ServiceName,
+        data::{Cell, Item},
+    },
+};
+use rusqlite::{Connection, types::Value as SqlValue};
+
+use super::*;
+use crate::storage::{Database, configure, function_error, tests::Project};
+
+#[path = "../../../tests/sales/mod.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects)]
+mod sales;
+
+const WAIT: Duration = Duration::from_secs(8);
+const CUSTOMER: &[u8] = br#"{"name":"customer","schema":{"type":"object","additionalProperties":false,
+    "properties":{"id":{"type":"string","format":"uuid"},"region":{"type":"string"},"name":{"type":"string"}},
+    "required":["id","region","name"]}}"#;
+const ORDER: &[u8] = br#"{"name":"order","schema":{"type":"object","additionalProperties":false,
+    "properties":{"id":{"type":"string","format":"uuid"},"customerId":{"type":"string","format":"uuid"},
+    "amountCents":{"type":"integer"},"status":{"type":"string"},"dueAt":{"type":"string","format":"date-time"}},
+    "required":["id","customerId","amountCents","status"]}}"#;
+
+fn owner(db: &mut Database, name: &str) -> Service {
+    db.enroll(
+        &ServiceName::try_from(name.to_owned()).unwrap(),
+        &EnrollmentSecret::try_from("1".repeat(64)).unwrap(),
+        None,
+        None,
+    )
+    .unwrap()
+    .unwrap()
+    .service
+}
+
+fn setup(project: &Project) -> (Database, Service, Registry) {
+    let mut db = project.open();
+    let service = owner(&mut db, "sales");
+    db.store
+        .transaction(WAIT, |tx| {
+            for definition in [CUSTOMER, ORDER] {
+                sql::define(tx, &service, &decode(definition).unwrap())?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let registry = Registry::new(db.id());
+    (db, service, registry)
+}
+
+fn peer(generation: u64) -> Peer {
+    Peer::new(NonZeroU64::new(generation).unwrap())
+}
+
+fn statement(sql: &str, params: Vec<Scalar>) -> Statement {
+    Statement {
+        sql: sql.to_owned(),
+        params,
+    }
+}
+
+fn scalar(value: &SqlValue) -> Scalar {
+    match value {
+        SqlValue::Null => Scalar::Null,
+        SqlValue::Integer(value) => Scalar::Integer(*value),
+        SqlValue::Real(value) => Scalar::Real(*value),
+        SqlValue::Text(value) => Scalar::Text(value.clone()),
+        SqlValue::Blob(_) => unreachable!(),
+    }
+}
+
+fn publish(db: &mut Database, registry: &mut Registry, statements: &[Statement], commit: bool) {
+    let result = db.store.transaction(WAIT, |tx| {
+        registry.sample(tx)?;
+        sql::begin_capture(tx)?;
+        sql::execute_batch(tx, statements)?;
+        let changes = sql::finish_capture(tx)?;
+        if commit {
+            Ok(changes)
+        } else {
+            Err(function_error("test rollback"))
+        }
+    });
+    if commit {
+        registry.commit(result.unwrap());
+    } else {
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+}
+
+fn batch(db: &mut Database, registry: &mut Registry, batch: &sales::Batch) {
+    let statements = batch
+        .statements
+        .iter()
+        .map(|stmt| statement(stmt.sql, stmt.args.iter().map(scalar).collect()))
+        .collect::<Vec<_>>();
+    publish(db, registry, &statements, batch.end == sales::End::Commit);
+}
+
+fn open_watch(
+    db: &mut Database,
+    registry: &mut Registry,
+    peer: Peer,
+    service: &Service,
+    query: Statement,
+) -> Outcome {
+    db.store
+        .transaction(WAIT, |tx| {
+            Ok(registry.watch(tx, peer, service, query).unwrap())
+        })
+        .unwrap()
+}
+
+fn pull(
+    db: &mut Database,
+    registry: &mut Registry,
+    peer: Peer,
+    watch: Watch,
+    after: Option<Version>,
+) -> Next {
+    db.store
+        .transaction(WAIT, |tx| {
+            Ok(registry.next(tx, peer, watch, after).unwrap())
+        })
+        .unwrap()
+}
+
+#[derive(Debug)]
+struct Client {
+    watch: Watch,
+    version: Version,
+    columns: Vec<String>,
+    items: Vec<Item>,
+}
+
+impl Client {
+    fn new(outcome: Outcome) -> Self {
+        let Outcome::Reset {
+            watch,
+            version,
+            columns,
+            items,
+        } = outcome
+        else {
+            panic!("expected reset")
+        };
+        Self {
+            watch,
+            version,
+            columns,
+            items,
+        }
+    }
+
+    fn apply(&mut self, next: Next) {
+        match next {
+            Next::Current(version) => assert_eq!(version, self.version),
+            Next::Ready(Outcome::Reset {
+                watch,
+                version,
+                columns,
+                items,
+            }) => {
+                assert_eq!(watch, self.watch);
+                self.version = version;
+                self.columns = columns;
+                self.items = items;
+            }
+            Next::Ready(Outcome::Patch {
+                watch,
+                from,
+                to,
+                remove,
+                put,
+            }) => {
+                assert_eq!((watch, from), (self.watch, self.version));
+                for key in remove {
+                    let index = self.items.iter().position(|item| item.key == key).unwrap();
+                    self.items.remove(index);
+                }
+                for put in put {
+                    assert!(!self.items.iter().any(|item| item.key == put.key));
+                    let index = put.after.map_or(0, |after| {
+                        self.items
+                            .iter()
+                            .position(|item| item.key == after)
+                            .unwrap()
+                            .saturating_add(1)
+                    });
+                    self.items.insert(
+                        index,
+                        Item {
+                            key: put.key,
+                            row: put.row,
+                        },
+                    );
+                }
+                self.version = to;
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
+}
+
+fn oracle(tx: &Transaction<'_>, query: &Statement, client: &Client) -> rusqlite::Result<()> {
+    let result = sql::execute(tx, query, sql::Mode::Watch)?;
+    assert_eq!(client.columns, result.columns);
+    let expected = result
+        .rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|value| Cell::try_from(value).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let actual = client
+        .items
+        .iter()
+        .map(|item| item.row.0.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected, "{}", query.sql);
+    Ok(())
+}
+
+#[test]
+fn sales_workloads_reconstruct_every_commit() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    let trace = sales::trace::small();
+    batch(&mut db, &mut registry, &trace.seed.batch);
+    let mut watchers = Vec::new();
+    for workload in &sales::WORKLOADS {
+        for (sql, params) in [
+            (workload.select, vec![]),
+            (workload.bound, vec![Scalar::Integer(100)]),
+        ]
+        .into_iter()
+        .chain(workload.count.map(|sql| (sql, vec![Scalar::Integer(100)])))
+        {
+            let query = statement(sql, params);
+            let client = Client::new(open_watch(
+                &mut db,
+                &mut registry,
+                peer(1),
+                &service,
+                query.clone(),
+            ));
+            assert_eq!(
+                registry.plan(peer(1), client.watch).unwrap(),
+                WatchPlan::Incremental,
+                "{}",
+                workload.name
+            );
+            watchers.push((query, client));
+        }
+    }
+    let mut patches = 0;
+    for step in trace.changes {
+        batch(&mut db, &mut registry, &step.batch);
+        db.store
+            .transaction(WAIT, |tx| {
+                for (query, client) in &mut watchers {
+                    let next = registry
+                        .next(tx, peer(1), client.watch, Some(client.version))
+                        .unwrap();
+                    if matches!(next, Next::Ready(Outcome::Patch { .. })) {
+                        patches += 1;
+                    }
+                    client.apply(next);
+                    oracle(tx, query, client)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    assert!(patches > 0);
+    assert_eq!(registry.stats().sqlite_queries, watchers.len() as u64);
+    assert!(registry.stats().key_probes > 0);
+}
+
+#[test]
+fn shared_fallback_refresh_and_recovery() {
+    let project = Project::new();
+    let (mut db, service, _) = setup(&project);
+    let mut registry = Registry::sqlite_only(db.id());
+    let trace = sales::trace::small();
+    batch(&mut db, &mut registry, &trace.seed.batch);
+    let query = statement(sales::WORKLOADS.first().unwrap().select, vec![]);
+    let mut a = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    let mut b = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(2),
+        &service,
+        query.clone(),
+    ));
+    assert_eq!(registry.stats().seeds, 1);
+    assert!(matches!(
+        registry.needs_refresh(peer(2), a.watch, Some(a.version)),
+        Err(WatchError::Unknown)
+    ));
+    assert!(matches!(
+        registry.needs_refresh(
+            peer(1),
+            a.watch,
+            Some(NonZeroU64::from(a.version).checked_add(1).unwrap().into())
+        ),
+        Err(WatchError::Future)
+    ));
+    batch(
+        &mut db,
+        &mut registry,
+        &trace.changes.first().unwrap().batch,
+    );
+    assert!(
+        registry
+            .needs_refresh(peer(1), a.watch, Some(a.version))
+            .unwrap()
+    );
+    let next = pull(&mut db, &mut registry, peer(1), a.watch, Some(a.version));
+    a.apply(next);
+    assert!(
+        registry
+            .needs_refresh(peer(2), b.watch, Some(b.version))
+            .unwrap()
+    );
+    let next = pull(&mut db, &mut registry, peer(2), b.watch, Some(b.version));
+    b.apply(next);
+    assert_eq!(
+        (registry.stats().refreshes, registry.stats().sqlite_queries),
+        (1, 2)
+    );
+    assert_eq!((&a.items, a.version), (&b.items, b.version));
+    let other = Connection::open(project.state().join("db")).unwrap();
+    configure(&other, File::open("/dev/urandom").unwrap()).unwrap();
+    other
+        .execute(r#"UPDATE "sales.order" SET status = 'external'"#, [])
+        .unwrap();
+    db.store
+        .transaction(WAIT, |tx| {
+            registry.sample(tx)?;
+            assert!(
+                registry
+                    .needs_refresh(peer(1), a.watch, Some(a.version))
+                    .unwrap()
+            );
+            let next = registry
+                .next(tx, peer(1), a.watch, Some(a.version))
+                .unwrap();
+            assert!(matches!(next, Next::Ready(Outcome::Reset { .. })));
+            a.apply(next);
+            oracle(tx, &query, &a)
+        })
+        .unwrap();
+    assert_eq!(registry.stats().reseeds, 1);
+    assert!(registry.unwatch(peer(1), a.watch));
+    registry.retire_peer(peer(2));
+    assert_eq!(
+        (registry.has_watches(), registry.stats().retained_bytes),
+        (false, 0)
+    );
+    let fresh = Client::new(open_watch(&mut db, &mut registry, peer(3), &service, query));
+    assert!(fresh.watch > b.watch);
+}
+
+#[test]
+fn admission_limits_and_typed_shared_keys() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    let another = owner(&mut db, "other");
+    for (authority, value) in [
+        (&service, Scalar::Boolean(true)),
+        (&service, Scalar::Integer(1)),
+        (&service, Scalar::Real(0.0)),
+        (&service, Scalar::Real(-0.0)),
+        (&another, Scalar::Boolean(true)),
+    ] {
+        open_watch(
+            &mut db,
+            &mut registry,
+            peer(10),
+            authority,
+            statement("SELECT ? AS x", vec![value]),
+        );
+    }
+    assert_eq!(registry.stats().seeds, 5);
+    registry.retire_peer(peer(10));
+    let query = statement("SELECT 1 AS x", vec![]);
+    db.store
+        .transaction(WAIT, |tx| {
+            for generation in 1..=8 {
+                for _ in 0..16 {
+                    registry
+                        .watch(tx, peer(generation), &service, query.clone())
+                        .unwrap();
+                }
+                assert!(matches!(
+                    registry.watch(tx, peer(generation), &service, query.clone()),
+                    Err(WatchError::Limit)
+                ));
+            }
+            assert!(matches!(
+                registry.watch(tx, peer(9), &service, query.clone()),
+                Err(WatchError::Limit)
+            ));
+            registry.retire_peer(peer(8));
+            registry.watch(tx, peer(9), &service, query).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(registry.stats().seeds, 6);
+}
+
+#[test]
+fn patch_gap_and_replacement() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    let trace = sales::trace::small();
+    batch(&mut db, &mut registry, &trace.seed.batch);
+    let query = statement(sales::WORKLOADS.first().unwrap().select, vec![]);
+    let mut a = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    let mut b = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(2),
+        &service,
+        query.clone(),
+    ));
+    for (index, step) in trace.changes.iter().take(2).enumerate() {
+        batch(&mut db, &mut registry, &step.batch);
+        let next = pull(&mut db, &mut registry, peer(1), a.watch, Some(a.version));
+        assert!(matches!(next, Next::Ready(Outcome::Patch { .. })));
+        a.apply(next);
+        if index == 0 {
+            let repeat = pull(&mut db, &mut registry, peer(2), b.watch, Some(b.version));
+            assert!(matches!(repeat, Next::Ready(Outcome::Patch { .. })));
+        }
+    }
+    let lagged = pull(&mut db, &mut registry, peer(2), b.watch, Some(b.version));
+    assert!(matches!(lagged, Next::Ready(Outcome::Reset { .. })));
+    b.apply(lagged);
+    let missing = pull(&mut db, &mut registry, peer(2), b.watch, None);
+    assert!(matches!(missing, Next::Ready(Outcome::Reset { .. })));
+    b.apply(missing);
+    assert_eq!((&a.items, a.version), (&b.items, b.version));
+    publish(
+        &mut db,
+        &mut registry,
+        &[statement(
+            r#"INSERT OR REPLACE INTO "sales.order" (id, customerId, amountCents, status) SELECT id,customerId,amountCents+1,status FROM "sales.order""#,
+            vec![],
+        )],
+        true,
+    );
+    let next = pull(&mut db, &mut registry, peer(1), a.watch, Some(a.version));
+    assert!(matches!(next, Next::Ready(Outcome::Patch { .. })));
+    a.apply(next);
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &a))
+        .unwrap();
+}
+
+#[test]
+fn failed_query_and_wrong_database_publish_nothing() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    db.store
+        .transaction(WAIT, |tx| {
+            assert!(matches!(
+                registry.watch(
+                    tx,
+                    peer(1),
+                    &service,
+                    statement("SELECT * FROM koapp_database", vec![])
+                ),
+                Err(WatchError::Rejected)
+            ));
+            assert!(!registry.has_watches());
+            Ok(())
+        })
+        .unwrap();
+    let query = statement("SELECT 1 AS x", vec![]);
+    let client = Client::new(open_watch(&mut db, &mut registry, peer(1), &service, query));
+    assert_eq!(NonZeroU64::from(client.watch), NonZeroU64::MIN);
+    let other_project = Project::new();
+    let mut other = other_project.open();
+    other
+        .store
+        .transaction(WAIT, |tx| {
+            assert!(matches!(
+                registry.next(tx, peer(1), client.watch, Some(client.version)),
+                Err(WatchError::Storage(_))
+            ));
+            Ok(())
+        })
+        .unwrap();
+    let response = pull(
+        &mut db,
+        &mut registry,
+        peer(1),
+        client.watch,
+        Some(client.version),
+    );
+    assert!(
+        matches!(response, Next::Ready(Outcome::Reset { version, .. }) if version > client.version)
+    );
+}
+
+#[test]
+fn expanded_primary_keys_force_a_bounded_reset() {
+    let project = Project::new();
+    let (mut db, service, mut registry) = setup(&project);
+    let insert = statement(
+        r#"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 10001)
+        INSERT INTO "sales.customer" SELECT '00000000-0000-4000-8000-' || substr('000000000000' || i,-12), 'A', 'East' FROM n"#,
+        vec![],
+    );
+    publish(&mut db, &mut registry, &[insert], true);
+    let query = statement(r#"SELECT COUNT(*) AS n FROM "sales.customer""#, vec![]);
+    let mut client = Client::new(open_watch(
+        &mut db,
+        &mut registry,
+        peer(1),
+        &service,
+        query.clone(),
+    ));
+    assert_eq!(
+        registry.plan(peer(1), client.watch).unwrap(),
+        WatchPlan::Incremental
+    );
+    let move_keys = statement(
+        r#"UPDATE "sales.customer" SET id='00000000-0000-4001-8000-' || substr(id,-12) WHERE id <= '00000000-0000-4000-8000-000000005001'"#,
+        vec![],
+    );
+    publish(&mut db, &mut registry, &[move_keys], true);
+    let next = pull(
+        &mut db,
+        &mut registry,
+        peer(1),
+        client.watch,
+        Some(client.version),
+    );
+    assert!(matches!(next, Next::Ready(Outcome::Reset { .. })));
+    client.apply(next);
+    assert_eq!(registry.stats().key_probes, 0);
+    assert_eq!(registry.stats().reseeds, 1);
+    db.store
+        .transaction(WAIT, |tx| oracle(tx, &query, &client))
+        .unwrap();
+}

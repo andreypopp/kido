@@ -6,6 +6,7 @@ mod schema;
 
 pub use capture::{Changes, begin_capture, finish_capture};
 pub use query::{Mode, QueryResult, Scalar, Statement, execute, execute_batch};
+pub(super) use query::{Projection, watch_query, with_projections};
 pub(super) use schema::{DEFINITIONS_DDL, validate_contents};
 pub use schema::{
     Definition, Field, FieldType, NullType, NullableField, ObjectSchema, ObjectType, StringFormat,
@@ -13,10 +14,11 @@ pub use schema::{
 };
 
 use rusqlite::{Transaction, config::DbConfig};
+use uuid::Uuid;
 
 use super::{function_error, read_id};
 
-fn check_transaction(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+pub(super) fn check_transaction(tx: &Transaction<'_>) -> rusqlite::Result<Uuid> {
     if tx.is_autocommit()
         || tx.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML)?
         || !tx.db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER)?
@@ -41,10 +43,7 @@ fn check_transaction(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             return Err(function_error("unexpected attached database"));
         }
     }
-    if read_id(tx)?.is_none() {
-        return Err(function_error("invalid SQL database identity"));
-    }
-    Ok(())
+    read_id(tx)?.ok_or_else(|| function_error("invalid SQL database identity"))
 }
 
 #[cfg(test)]
