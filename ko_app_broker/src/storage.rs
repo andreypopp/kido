@@ -18,6 +18,7 @@ use crate::admission::{Pinned, Target};
 pub mod sql;
 pub mod watch;
 pub(crate) mod worker;
+pub use worker::data;
 pub use worker::run as storage_child;
 
 const WAL_FILES: [&str; 2] = ["db-wal", "db-shm"];
@@ -347,31 +348,61 @@ struct Store {
     files: Files,
 }
 
+enum TxnFailure<E> {
+    BeginBusy,
+    Rejected(E),
+    Commit(rusqlite::Error),
+    Storage(io::Error),
+}
+
 impl Store {
     fn transaction<T>(
         &mut self,
         budget: Duration,
         work: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<T>,
     ) -> io::Result<T> {
-        self.files.verify()?;
+        self.checked_transaction(budget, work)
+            .map_err(|error| match error {
+                TxnFailure::BeginBusy => io::Error::other("database is locked"),
+                TxnFailure::Rejected(error) | TxnFailure::Commit(error) => sql_error(error),
+                TxnFailure::Storage(error) => error,
+            })
+    }
+
+    fn checked_transaction<T, E>(
+        &mut self,
+        budget: Duration,
+        work: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+    ) -> Result<T, TxnFailure<E>> {
+        self.files.verify().map_err(TxnFailure::Storage)?;
         let db = &self.connection;
         let tx =
-            Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(sql_error)?;
+            Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(|error| {
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) {
+                    TxnFailure::BeginBusy
+                } else {
+                    TxnFailure::Storage(sql_error(error))
+                }
+            })?;
         let result = with_budget(db, budget, || {
-            let result = work(&tx).map_err(sql_error);
-            self.files.verify().and(result).and_then(|value| {
-                tx.query_one(
-                    "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)",
-                    [],
-                    |_| Ok(()),
-                )
-                .map_err(sql_error)?;
-                tx.execute_batch("COMMIT").map_err(sql_error)?;
-                Ok(value)
-            })
+            let result = work(&tx);
+            self.files.verify().map_err(TxnFailure::Storage)?;
+            let value = result.map_err(TxnFailure::Rejected)?;
+            tx.query_one(
+                "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM temp.sqlite_schema)",
+                [],
+                |_| Ok(()),
+            )
+            .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+            tx.execute_batch("COMMIT").map_err(TxnFailure::Commit)?;
+            Ok(value)
         });
-        if result.is_err() {
-            tx.finish().map_err(sql_error)?;
+        tx.finish()
+            .map_err(|error| TxnFailure::Storage(sql_error(error)))?;
+        if !db.is_autocommit() {
+            return Err(TxnFailure::Storage(io::Error::other(
+                "transaction remains active",
+            )));
         }
         result
     }

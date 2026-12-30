@@ -1,6 +1,12 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+use rusqlite::{Transaction, config::DbConfig};
+use uuid::Uuid;
+
+use super::{function_error, read_id};
+
 mod capture;
+mod codec;
 mod query;
 mod schema;
 
@@ -9,16 +15,34 @@ pub use query::{Mode, QueryResult, Scalar, Statement};
 pub(super) use query::{
     Projection, QueryContext, QueryError, execute_batch_checked, execute_checked,
 };
-pub(super) use schema::{DEFINITIONS_DDL, validate_contents};
+pub(super) use schema::{DEFINITIONS_DDL, validate_contents, verify_owner};
 pub use schema::{
     Definition, Field, FieldType, NullType, NullableField, ObjectSchema, ObjectType, StringFormat,
     active_definitions, define,
 };
 
-use rusqlite::{Transaction, config::DbConfig};
-use uuid::Uuid;
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Rejection {
+    Invalid,
+    Conflict,
+}
 
-use super::{function_error, read_id};
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Invalid => "invalid SQL request",
+            Self::Conflict => "SQL request conflicts with stored data",
+        })
+    }
+}
+
+impl std::error::Error for Rejection {}
+
+impl From<Rejection> for rusqlite::Error {
+    fn from(error: Rejection) -> Self {
+        Self::UserFunctionError(Box::new(error))
+    }
+}
 
 pub fn execute(
     tx: &Transaction<'_>,

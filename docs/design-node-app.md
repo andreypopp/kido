@@ -1159,8 +1159,9 @@ proof of approval. A client must never supply it. The child checks the user
 of its peer. This check does not authenticate the supervisor against
 another process of the same user.
 
-The child also gets a copy of the session lock on descriptor 4. It
-sets both descriptors to close on exec. The child gets no observer
+The child also gets a copy of the session lock on descriptor 4 and a
+second private Unix socket on descriptor 5. It sets all three descriptors
+to close on exec. The child gets no observer
 or directory descriptor. Neither process explicitly unlocks the
 session file. On macOS and Linux, the copies refer to the same lock.
 The last close releases it. If the supervisor dies or the child cannot
@@ -1199,6 +1200,35 @@ start a new request on a stream that contains part of an old one.
 After a complete write it must read the result, even if the peer left.
 The worker has ten seconds to complete the exchange. A missing or
 incorrect reply stops the dashboard, not only the peer.
+
+Descriptor 5 is for service data, not for catalog requests. After the
+open reply, the supervisor can take the `storage::data::DataLink` once.
+Keep it open through shutdown, even if no service uses it. The storage
+link keeps an endpoint that the supervisor did not take.
+
+Open a new peer handle for each authenticated connection that uses
+service data. Supply the service identity from authentication, not an
+identity from the request. Two connections to the same service have
+different handles. A receipt identifies one job on this link. Neither
+value is a client request ID. Retire the handle when the connection
+loses access. Drain each receipt once, even after retirement.
+
+The first record prepares an operation. It does not authorize the child
+to run it. Before the final byte, check the lease, the ticket and the
+deadline again. Send `+` to dispatch the operation or `-` to discard it.
+The admission deadline no longer applies after dispatch. Allow 30 seconds
+for a request for the next watch result and 15 seconds for other jobs.
+A lost connection after dispatch can leave the outcome unknown. Never
+repeat the operation to find out if it committed.
+
+Cancellation does not retire the connection. When the caller takes the
+result of a successful watch registration, it must deliver the reset or
+remove that watch. It must not remove other watches on the connection.
+Removal checks the peer handle and the watch token, not the database.
+This lets a peer release its watches while a writer holds the database
+lock. A token from another peer has no effect. The reply does not tell
+the caller if the token existed. Retirement removes all watches of that
+peer.
 
 On shutdown the supervisor revokes the service host grant and stops
 the service host. It closes the tools listener and connections, stops
@@ -1374,8 +1404,29 @@ Readiness, tools and connection identities do not persist here.
 `ko_app_broker/src/storage/sql.rs` supplies operations for a transaction
 on the storage connection. These operations do not open a database or
 accept a path. They do not authenticate a peer. The caller must check
-the service identity and the database identity from open. The private
-worker protocol does not yet accept SQL jobs.
+the service identity and the database identity from open. The storage
+child checks both in the transaction in which it runs service SQL.
+The private data connection does not give the client a transaction
+handle.
+
+The child uses one SQLite connection for catalog and service work.
+It checks the control socket before it runs a data job. A partial data
+record or a blocked data reply must not prevent a catalog operation
+or shutdown. A statement and an atomic batch use the same transaction
+boundary. For a write with active watches, sample the database and
+start capture once, before the first statement. Check the complete
+success reply, including its encoded size, before commit. Report the
+captured changes to the registry only after commit, even if the caller
+has gone. A successful definition invalidates the cached views.
+
+A watch starts with a reset, even for an empty result. A request for
+the next result without a version also gets a reset. If the caller
+already has the current version, the child keeps the request but
+releases the transaction and the job slot. A commit can make the
+request ready. While requests wait, the child also checks the same
+connection for external changes about once a second. After 20 seconds
+it checks the view again before it reports that the version is still
+current. It never waits with a database snapshot open.
 
 The definitions catalog is part of the database format. The owner
 creates it with the identity and service catalog, never on a later

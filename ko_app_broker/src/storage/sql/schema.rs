@@ -5,10 +5,9 @@ use ko_wire::protocol::{
     tools::{Service, ServiceId, ServiceName},
 };
 use rusqlite::{ErrorCode, Transaction, params};
-use serde::{Deserialize, Serialize};
 
 use super::super::{catalog::bounded_text, function_error};
-use super::{capture, check_transaction};
+use super::{Rejection, capture, check_transaction};
 
 pub(in crate::storage) const DEFINITIONS_DDL: &str = "CREATE TABLE koapp_definitions (
     source TEXT PRIMARY KEY NOT NULL,
@@ -21,92 +20,9 @@ const MAX_FIELDS: usize = 128;
 const MAX_DEFINITION_BYTES: usize = 32 * 1024;
 const MAX_DDL_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Definition {
-    pub name: String,
-    pub schema: ObjectSchema,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ObjectSchema {
-    #[serde(rename = "type")]
-    pub kind: ObjectType,
-    pub properties: BTreeMap<String, Field>,
-    pub required: Vec<String>,
-    pub additional_properties: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ObjectType {
-    Object,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum Field {
-    Nullable {
-        #[serde(rename = "anyOf")]
-        any_of: NullableField,
-    },
-    Value(FieldType),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum NullableField {
-    ValueFirst(FieldType, NullType),
-    NullFirst(NullType, FieldType),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum NullType {
-    Null {},
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum FieldType {
-    Boolean {},
-    Integer {},
-    String {
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "present"
-        )]
-        format: Option<StringFormat>,
-        #[serde(
-            rename = "minLength",
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "present"
-        )]
-        min_length: Option<i32>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "present"
-        )]
-        pattern: Option<String>,
-    },
-}
-
-fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-    d: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(d).map(Some)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum StringFormat {
-    Uuid,
-    DateTime,
-}
+pub use ko_wire::protocol::tools::data::{
+    Definition, Field, FieldType, NullType, NullableField, ObjectSchema, ObjectType, StringFormat,
+};
 
 #[derive(Debug)]
 pub(super) struct Table {
@@ -132,7 +48,10 @@ fn identifier(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn verify_owner(tx: &Transaction<'_>, service: &Service) -> rusqlite::Result<()> {
+pub(in crate::storage) fn verify_owner(
+    tx: &Transaction<'_>,
+    service: &Service,
+) -> rusqlite::Result<()> {
     tx.query_one(
         "SELECT 1 FROM main.koapp_services WHERE name = ?1 AND id = ?2",
         params![service.name.as_ref(), service.id.as_ref()],
@@ -371,16 +290,17 @@ pub fn define(
         return Err(function_error("cannot define a table during capture"));
     }
     verify_owner(tx, owner)?;
-    let (source, table) = Table::compile(owner.clone(), definition.clone())?;
+    let (source, table) =
+        Table::compile(owner.clone(), definition.clone()).map_err(|_| Rejection::Invalid)?;
     if let Some(existing) = tables.get(&source) {
         if existing.owner == table.owner && existing.definition == table.definition {
             return Ok(());
         }
-        return Err(function_error("table definition already exists"));
+        return Err(Rejection::Conflict.into());
     }
     let json = json(&table.definition);
     if tables.len() >= MAX_DEFINITIONS || json.is_empty() || json.len() > MAX_DEFINITION_BYTES {
-        return Err(function_error("table definition limit exceeded"));
+        return Err(Rejection::Invalid.into());
     }
     for ddl in table.schema.iter().filter_map(|entry| entry.ddl.as_ref()) {
         tx.execute(ddl, [])?;
