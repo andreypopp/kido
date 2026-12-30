@@ -6,9 +6,11 @@ import { createServer, Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
+import { runInNewContext } from "node:vm";
 import { serviceHost } from "../dashboard-services/host.ts";
 import { authorize } from "../dashboard-trust.ts";
 import { hostTools } from "./client.ts";
+import type { DataResult, Definition } from "./data-wire.ts";
 import { decodeFrame, encodeFrame, PRE_AUTH_BYTES, type ClientHello, type Reply, type Request, type ServerHello } from "./wire.ts";
 
 const identity = { id: "00000000-0000-4000-8000-000000000001", name: "example" };
@@ -529,7 +531,9 @@ test("a lost acknowledgement retires the socket without replacing known Ready su
   caller.abort(peerSecret);
   await pending;
   assert.equal(service.signal.aborted, false);
-  t.mock.timers.tick(10_000);
+  t.mock.timers.tick(14_999);
+  assert.equal(service.signal.aborted, false);
+  t.mock.timers.tick(1);
   await assert.rejects(service.listServices(), /timed out/);
   await f.peers[0].closed;
   assert.equal(b.frames.length, 1);
@@ -713,4 +717,410 @@ test("serviceHost disposes a real client connection when main fails", async t =>
     assert.deepEqual(b.frames[0].map(frame => frame.type), ["host_hello", "enroll", "auth", "ready"]);
     await f.peers[0].closed;
   } finally { await host.close(); }
+});
+
+const emptyQuery = { columns: [], rows: [], row_count: "0" };
+const watchReset = (): Extract<DataResult, { type: "reset" }> => ({
+  type: "reset", watch: "1", version: "1", columns: ["value"],
+  items: [{ key: "1", row: [{ type: "integer", value: "42" }] }],
+});
+
+test("service data uses the SDK and snapshots a queued definition without invoking its serialization hooks on write", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const b = await f.broker({ request(frame, peer) {
+    if (frame.type !== "data") return false;
+    switch (frame.op.type) {
+      case "define":
+        assert.deepEqual(frame.op.definition.schema.properties, { id: { type: "integer" } });
+        peer.send({ type: "data", id: frame.id, outcome: { type: "defined" } });
+        return true;
+      case "execute":
+        assert.deepEqual(frame.op.statement.params, [{ type: "integer", value: "42" }]);
+        peer.send({ type: "data", id: frame.id, outcome: { type: "executed", result: {
+          columns: ["value"], rows: [[{ type: "integer", value: "42" }]], row_count: "1",
+        } } });
+        return true;
+      case "execute_batch":
+        peer.send({ type: "data", id: frame.id, outcome: { type: "batch", results: [emptyQuery, emptyQuery] } });
+        return true;
+      default: assert.fail("Unexpected data operation.");
+    }
+  } });
+  const service = await connect(b.tools());
+  assert.deepEqual(Object.keys(service).filter(key => ["define", "execute", "executeBatch", "watch", "data"].includes(key)),
+    ["define", "execute", "executeBatch", "watch"]);
+  const blocked = blockNextWrite(t);
+  await service.ready();
+  const schema: Definition["schema"] = runInNewContext(`(() => {
+    const properties = { id: { type: "integer" } };
+    Object.defineProperty(properties, "toJSON", { value() { throw new Error("Do not call toJSON."); } });
+    return { type: "object", properties, required: ["id"], additionalProperties: false };
+  })()`);
+  const withAccessor = runInNewContext(`({ get type() { throw new Error("Do not call the accessor."); } })`);
+  const withClass = runInNewContext(`({ type: "object", required: [], additionalProperties: false,
+    properties: { id: new (class { type = "integer"; })() } })`);
+  const malformed = runInNewContext(`({ type: "object", required: [], additionalProperties: false,
+    properties: { id: { type: "integer", extra: true } } })`);
+  for (const invalid of [withAccessor, withClass, malformed]) {
+    await assert.rejects(service.define("unsafe", invalid), /Invalid data operation/);
+  }
+  const definition = service.define("notes", schema);
+  schema.properties.id = { type: "string" };
+  const execution = service.execute("SELECT ? AS value", [42]);
+  (await blocked).emit("drain");
+  await definition;
+  const result = await execution;
+  assert.equal(result.rowCount, 1);
+  assert.equal(result.rows[0]?.value, 42);
+  assert.deepEqual(await service.executeBatch([{ sql: "DELETE FROM notes" }, { sql: "DELETE FROM notes" }]), [
+    { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 },
+  ]);
+  assert.deepEqual(b.frames[0].slice(4).map(frame => frame.type === "data" && frame.op.type), ["define", "execute", "execute_batch"]);
+});
+
+test("a dispatched mutation keeps its authoritative result after abort and is not replayed", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  for (const kind of ["success", "unknown_outcome", "lost"] as const) {
+    const received = Promise.withResolvers<number>();
+    const b = await f.broker({ request(frame, peer) {
+      if (frame.type === "data" && frame.op.type === "execute") {
+        received.resolve(frame.id);
+        return true;
+      }
+      if (frame.type !== "cancel") return false;
+      peer.send({ type: "cancel_ack", id: frame.id });
+      if (kind === "lost") peer.socket.end();
+      else if (kind === "success") peer.send({ type: "data", id: frame.target, outcome: { type: "executed", result: emptyQuery } });
+      else peer.send({ type: "error", id: frame.target, kind, message: peerSecret });
+      return true;
+    } });
+    const service = await connect(b.tools());
+    const caller = new AbortController();
+    const pending = service.execute("DELETE FROM notes", [], { signal: caller.signal });
+    const outcome = kind === "success" ? pending : assert.rejects(pending, { kind: "unknown_outcome" });
+    const id = await received.promise;
+    caller.abort(peerSecret);
+    await outcome;
+    assert.deepEqual(b.frames[0].at(-1), { type: "cancel", id: id + 1, target: id });
+    assert.equal(b.frames[0].filter(frame => frame.type === "data").length, 1);
+    assert.equal(service.signal.aborted, kind === "lost");
+    await service.close();
+  }
+});
+
+test("malformed and wrongly correlated data replies retire only their connection", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  for (const fault of ["malformed", "kind", "batch length", "next token", "unconfirmed watch"] as const) {
+    const b = await f.broker({ request(frame, peer) {
+      if (frame.type !== "data") return false;
+      const { id } = frame;
+      if (fault === "unconfirmed watch") peer.send({ type: "error", id, kind: "unknown_outcome", message: peerSecret });
+      else if (frame.op.type === "watch") peer.send({ type: "data", id, outcome: watchReset() });
+      else if (fault === "malformed") peer.socket.write(`${JSON.stringify({ type: "data", id, outcome: {
+        type: "executed", result: { ...emptyQuery, row_count: 0 },
+      } })}\n`);
+      else if (fault === "kind") peer.send({ type: "data", id, outcome: { type: "defined" } });
+      else if (fault === "batch length") peer.send({ type: "data", id, outcome: { type: "batch", results: [emptyQuery] } });
+      else peer.send({ type: "data", id, outcome: { ...watchReset(), watch: "2" } });
+      return true;
+    } });
+    const tools = b.tools();
+    const service = await connect(tools);
+    const other = await connect(tools);
+    if (fault === "next token") {
+      const watch = service.watch("SELECT 42");
+      const iterator = watch[Symbol.asyncIterator]();
+      assert.equal((await iterator.next()).value?.[0]?.value, 42);
+      await assert.rejects(iterator.next(), /Invalid service broker response/);
+    } else if (fault === "unconfirmed watch") {
+      await assert.rejects(service.watch("SELECT 42")[Symbol.asyncIterator]().next(), { kind: "unknown_outcome" });
+    } else await assert.rejects(fault === "batch length"
+      ? service.executeBatch([{ sql: "SELECT 1" }, { sql: "SELECT 2" }])
+      : service.execute("SELECT 1"), { kind: "unknown_outcome" });
+    assert.match(String(service.signal.reason), fault === "unconfirmed watch"
+      ? /Service watch allocation is unconfirmed/ : /Invalid service broker response/);
+    assert.equal((await other.listServices()).length, 2);
+    await other.close();
+  }
+});
+
+test("aborted Watch waits for Reset and the SDK requires an independent Unwatch reply", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  for (const disposition of ["success", "invalid", "wrong token", "timeout"] as const) {
+    const opened = Promise.withResolvers<number>();
+    const cancelled = Promise.withResolvers<number>();
+    const unwatch = Promise.withResolvers<number>();
+    const b = await f.broker({ request(frame) {
+      if (frame.type === "cancel") cancelled.resolve(frame.id);
+      else if (frame.type === "data" && frame.op.type === "watch") opened.resolve(frame.id);
+      else if (frame.type === "data" && frame.op.type === "unwatch") {
+        assert.equal(frame.op.watch, "1");
+        unwatch.resolve(frame.id);
+      } else return false;
+      return true;
+    } });
+    const tools = b.tools();
+    const service = await connect(tools);
+    const other = await connect(tools);
+    const caller = new AbortController();
+    if (disposition === "timeout") t.mock.timers.enable({ apis: ["setTimeout"] });
+    const watch = service.watch("SELECT 42", [], { signal: caller.signal });
+    let settled = false;
+    const read = assert.rejects(watch[Symbol.asyncIterator]().next(), { name: "AbortError" })
+      .then(() => { settled = true; });
+    const original = await opened.promise;
+    caller.abort();
+    const cancelId = await cancelled.promise;
+    assert.equal(settled, false);
+    const closing = disposition === "success" ? watch.close() : assert.rejects(watch.close(), /cleanup failed/);
+    const peer = f.peers.at(-2)!;
+    peer.send({ type: "cancel_ack", id: cancelId });
+    peer.send({ type: "data", id: original, outcome: watchReset() });
+    const id = await unwatch.promise;
+    assert.equal(id, original + 2);
+    assert.equal(settled, false);
+    const retirement = disposition === "success" ? undefined : once(service.signal, "abort");
+    if (disposition === "timeout") t.mock.timers.tick(50_000);
+    else if (disposition === "invalid") peer.send({ type: "error", id, kind: "invalid", message: peerSecret });
+    else peer.send({ type: "data", id, outcome: { type: "unwatched", watch: disposition === "success" ? "1" : "2" } });
+    await retirement;
+    await Promise.all([closing, read]);
+    if (disposition === "timeout") {
+      t.mock.timers.reset();
+      assert.match(String(service.signal.reason), /operation timed out/);
+    }
+    if (disposition === "success") assert.equal((await service.listServices()).length, 2);
+    assert.equal(service.signal.aborted, disposition !== "success");
+    assert.equal((await other.listServices()).length, 2);
+    assert.deepEqual(b.frames[0].filter(frame => frame.type === "data").map(frame => frame.op.type), ["watch", "unwatch"]);
+    await Promise.all([service.close(), other.close()]);
+  }
+});
+
+test("one Unwatch writes at full ordinary pressure while a cancelled Next still drains", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const full = Promise.withResolvers<void>();
+  const next = Promise.withResolvers<number>();
+  const cancel = Promise.withResolvers<number>();
+  const cleanup = Promise.withResolvers<number>();
+  const lists: number[] = [];
+  const b = await f.broker({ request(frame, peer) {
+    if (frame.type === "list_services") {
+      lists.push(frame.id);
+      if (lists.length === 30) full.resolve();
+    } else if (frame.type === "cancel") cancel.resolve(frame.id);
+    else if (frame.type === "data" && frame.op.type === "watch") peer.send({ type: "data", id: frame.id, outcome: watchReset() });
+    else if (frame.type === "data" && frame.op.type === "next") next.resolve(frame.id);
+    else if (frame.type === "data" && frame.op.type === "unwatch") cleanup.resolve(frame.id);
+    else return false;
+    return true;
+  } });
+  const service = await connect(b.tools());
+  const watch = service.watch("SELECT 42");
+  const iterator = watch[Symbol.asyncIterator]();
+  assert.equal((await iterator.next()).value?.[0]?.value, 42);
+  const demand = iterator.next();
+  const nextId = await next.promise;
+  const pending = Array.from({ length: 30 }, () => service.listServices());
+  await full.promise;
+  await assert.rejects(service.ready(), /connection is busy/);
+  const closing = watch.close();
+  assert.equal((await demand).done, true);
+  const cancelId = await cancel.promise;
+  const cleanupId = await cleanup.promise;
+  assert.equal(cleanupId, cancelId + 1);
+  await assert.rejects(service.ready(), /connection is busy/);
+  const peer = f.peers[0];
+  peer.send({ type: "data", id: nextId, outcome: watchReset() });
+  peer.send({ type: "cancel_ack", id: cancelId });
+  peer.send({ type: "data", id: cleanupId, outcome: { type: "unwatched", watch: "1" } });
+  for (const id of lists) peer.send({ type: "services", id, rows: [] });
+  await closing;
+  await Promise.all(pending);
+  await service.ready();
+  assert.deepEqual(b.frames[0].filter(frame => frame.type === "data").map(frame => frame.op.type), ["watch", "next", "unwatch"]);
+});
+
+test("sixteen closes share one reserved slot at ordinary saturation", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const cleanups = Array.from({ length: 16 }, () => Promise.withResolvers<number>());
+  const cancel = Promise.withResolvers<Extract<Request, { type: "cancel" }>>();
+  const full = Promise.withResolvers<void>();
+  const lists: number[] = [];
+  let token = 0;
+  let sent = 0;
+  let permitted = 1;
+  const b = await f.broker({ request(frame, peer) {
+    if (frame.type === "list_services") {
+      lists.push(frame.id);
+      if (lists.length === 31) full.resolve();
+    } else if (frame.type === "cancel") cancel.resolve(frame);
+    else if (frame.type === "data" && frame.op.type === "watch") {
+      peer.send({ type: "data", id: frame.id, outcome: { ...watchReset(), watch: String(++token) } });
+    } else if (frame.type === "data" && frame.op.type === "unwatch") {
+      assert.ok(sent < permitted);
+      assert.equal(frame.op.watch, String(sent + 1));
+      cleanups[sent++].resolve(frame.id);
+    } else return false;
+    return true;
+  } });
+  const service = await connect(b.tools());
+  const watches = Array.from({ length: 16 }, () => service.watch("SELECT 42"));
+  await Promise.all(watches.map(watch => watch[Symbol.asyncIterator]().next()));
+  const abort = new AbortController();
+  const listing = assert.rejects(service.listServices({ signal: abort.signal }), /operation cancelled/);
+  const pending = Array.from({ length: 30 }, () => service.listServices());
+  await full.promise;
+  await assert.rejects(service.ready(), /connection is busy/);
+  const closing = watches.map(watch => watch.close());
+  const peer = f.peers[0];
+  await cleanups[0].promise;
+  abort.abort();
+  await listing;
+  const cancellation = await cancel.promise;
+  assert.equal(cancellation.target, lists[0]);
+  peer.send({ type: "cancel_ack", id: cancellation.id });
+  for (const [i, cleanup] of cleanups.entries()) {
+    const id = await cleanup.promise;
+    await assert.rejects(service.ready(), /connection is busy/);
+    permitted++;
+    peer.send({ type: "data", id, outcome: { type: "unwatched", watch: String(i + 1) } });
+    await closing[i];
+  }
+  await service.ready();
+  for (const id of lists) peer.send({ type: "services", id, rows: [] });
+  await Promise.all(pending);
+  assert.equal(sent, 16);
+});
+
+test("sent data retains its byte charge until the original reply and leaves room for controls", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const received = Promise.withResolvers<void>();
+  const ids: number[] = [];
+  const outcome = { type: "batch", results: [emptyQuery, emptyQuery] } as const;
+  const b = await f.broker({ request(frame, peer) {
+    if (frame.type !== "data") return false;
+    assert.equal(frame.op.type, "execute_batch");
+    ids.push(frame.id);
+    if (ids.length === 2) received.resolve();
+    if (ids.length > 2) peer.send({ type: "data", id: frame.id, outcome: { ...outcome, results: [...outcome.results] } });
+    return true;
+  } });
+  const service = await connect(b.tools());
+  const statement = { sql: "SELECT ?", params: ["\0".repeat(1024 * 1024 - 32)] };
+  const execute = () => service.executeBatch([statement, statement]);
+  const first = execute();
+  const second = execute();
+  void Promise.allSettled([first, second]);
+  await received.promise;
+  await service.ready();
+  await assert.rejects(execute(), /connection is busy/);
+  const peer = f.peers[0];
+  for (const id of ids) peer.send({ type: "data", id, outcome: { ...outcome, results: [...outcome.results] } });
+  await Promise.all([first, second]);
+  await execute();
+  assert.deepEqual(b.frames[0].slice(3).map(frame => frame.type), ["data", "data", "ready", "data"]);
+});
+
+test("abort after the port resolves Watch Reset leaves exactly one cleanup to the SDK", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const opening = Promise.withResolvers<number>();
+  const cleanup = Promise.withResolvers<number>();
+  const b = await f.broker({ request(frame) {
+    if (frame.type !== "data") return false;
+    if (frame.op.type === "watch") opening.resolve(frame.id);
+    else if (frame.op.type === "unwatch") cleanup.resolve(frame.id);
+    else assert.fail("Unexpected data operation.");
+    return true;
+  } });
+  const service = await connect(b.tools());
+  const blocked = blockNextWrite(t);
+  const controller = new AbortController();
+  const watch = service.watch("SELECT 42", [], { signal: controller.signal });
+  const next = assert.rejects(watch[Symbol.asyncIterator]().next(), { name: "AbortError" });
+  const id = await opening.promise;
+  const socket = await blocked;
+  socket.once("data", () => controller.abort());
+  socket.emit("drain");
+  const peer = f.peers[0];
+  peer.send({ type: "data", id, outcome: watchReset() });
+  const cleanupId = await cleanup.promise;
+  peer.send({ type: "data", id: cleanupId, outcome: { type: "unwatched", watch: "1" } });
+  await next;
+  await watch.close();
+  await service.ready();
+  assert.deepEqual(b.frames[0].slice(3).map(frame => frame.type === "data" ? frame.op.type : frame.type),
+    ["watch", "unwatch", "ready"]);
+});
+
+test("data execute and Next have separate 50s and 65s operation deadlines", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  for (const operation of ["execute", "next"] as const) {
+    const received = Promise.withResolvers<void>();
+    const b = await f.broker({ request(frame, peer) {
+      if (frame.type !== "data") return false;
+      if (frame.op.type === "watch") peer.send({ type: "data", id: frame.id, outcome: watchReset() });
+      else {
+        assert.equal(frame.op.type, operation);
+        received.resolve();
+      }
+      return true;
+    } });
+    const service = await connect(b.tools());
+    const iterator = service.watch("SELECT 42")[Symbol.asyncIterator]();
+    if (operation === "next") await iterator.next();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const result = operation === "execute"
+      ? assert.rejects(service.execute("SELECT 1"), { kind: "unknown_outcome" })
+      : assert.rejects(iterator.next(), /operation timed out/);
+    await received.promise;
+    t.mock.timers.tick(operation === "execute" ? 49_999 : 64_999);
+    assert.equal(service.signal.aborted, false);
+    t.mock.timers.tick(1);
+    await result;
+    assert.match(String(service.signal.reason), /operation timed out/);
+    t.mock.timers.reset();
+    await service.close();
+  }
+});
+
+test("Cancel has a bounded queue wait and a new 15s ACK window after flush", { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  for (const flush of [false, true]) {
+    const started = Promise.withResolvers<number>();
+    const b = await f.broker({ request(frame) {
+      if (frame.type === "data" && frame.op.type === "execute") started.resolve(frame.id);
+      else if (frame.type !== "cancel") return false;
+      return true;
+    } });
+    const service = await connect(b.tools());
+    const blocked = blockNextWrite(t);
+    const caller = new AbortController();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const result = assert.rejects(service.execute("SELECT 1", [], { signal: caller.signal }), { kind: "unknown_outcome" });
+    const id = await started.promise;
+    const socket = await blocked;
+    const flushed = Promise.withResolvers<void>();
+    if (flush) {
+      const write = socket.write.bind(socket);
+      t.mock.method(socket, "write", (bytes: Uint8Array, callback: (error?: Error | null) => void) =>
+        write(bytes, error => { callback(error); flushed.resolve(); }));
+    }
+    caller.abort();
+    t.mock.timers.tick(9_999);
+    assert.equal(service.signal.aborted, false);
+    if (flush) {
+      socket.emit("drain");
+      await flushed.promise;
+      t.mock.timers.tick(14_999);
+      assert.equal(service.signal.aborted, false);
+    }
+    t.mock.timers.tick(1);
+    await result;
+    const peer = f.peers.at(-1)!;
+    await peer.closed;
+    if (flush) assert.deepEqual(b.frames[0].at(-1), { type: "cancel", id: id + 1, target: id });
+    else assert.equal(b.frames[0].at(-1)?.type, "data");
+    t.mock.timers.reset();
+  }
 });

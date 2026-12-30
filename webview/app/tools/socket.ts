@@ -1,8 +1,9 @@
 import { addAbortListener } from "node:events";
 import { createConnection, type Socket } from "node:net";
 import { isAbsolute } from "node:path";
+import { matchesData, MAX_WATCHES, type DataOperation, type DataResult } from "./data-wire.ts";
 import {
-  decodeFrame, encodeFrame, MAX_FRAME_BYTES, MAX_REQUEST_ID, PRE_AUTH_BYTES,
+  decodeFrame, encodeFrame, MAX_FRAME_BYTES, MAX_REQUEST_ID, PRE_AUTH_BYTES, prepareDataFrame,
   type ClientHello, type ErrorKind, type Reply, type Request, type ServerHello,
 } from "./wire.ts";
 
@@ -41,20 +42,41 @@ type Exchange = {
   reject(error: Error): void;
 };
 
-type Operation = "ready" | "list_services";
+type SimpleOperation = "ready" | "list_services";
+type DataRequest = { type: "data"; op: DataContext; frame: ReturnType<typeof prepareDataFrame> };
+type Operation = { type: SimpleOperation } | DataRequest;
+type DataContext = { type: "define" | "execute" | "watch" }
+  | { type: "execute_batch"; count: number } | { type: "next" | "unwatch"; watch: string };
+type Context = { type: SimpleOperation } | { type: "data"; op: DataContext };
 type Clock = { deadline: number; timer: ReturnType<typeof setTimeout> };
 type Ticket = {
-  type: Operation;
-  caller?: PromiseWithResolvers<Reply>;
+  operation: Context;
+  caller?: PromiseWithResolvers<Reply | DataResult>;
   original?: Clock;
   listener?: ReturnType<typeof addAbortListener>;
   id?: number;
   cancel?: Clock;
+  bytes: number;
+  writing?: boolean;
 };
-type Outgoing = { type: "operation"; ticket: Ticket }
-  | { type: "cancel"; ticket: Ticket; target: number; clock: Clock };
+type Outgoing = { type: "operation"; ticket: Ticket; request: Operation }
+  | { type: "cancel"; ticket: Ticket; target: number };
 const MAX_OPERATIONS = 32;
 const REQUEST_MS = 10_000;
+const DATA_MS = 50_000;
+const NEXT_MS = 65_000;
+const CANCEL_ACK_MS = 15_000;
+const OUTGOING_BYTES = 32 * 1024 * 1024;
+const CONTROL_BYTES = 64 * 1024;
+
+function cleanup({ operation }: Ticket): boolean {
+  return operation.type === "data" && operation.op.type === "unwatch";
+}
+
+function authoritative(operation: Context): boolean {
+  return operation.type === "ready" || operation.type === "data" &&
+    (operation.op.type === "define" || operation.op.type === "execute" || operation.op.type === "execute_batch");
+}
 
 function cancelled() {
   return new Error("Service operation cancelled.");
@@ -71,8 +93,10 @@ export class ToolsSocket {
   #exchange?: Exchange;
   #fragment?: { buffer: Buffer; length: number; idLimit: number };
   #tickets = new Set<Ticket>();
-  #pending = new Map<number, Outgoing>();
+  #pending = new Map<number, { type: Outgoing["type"]; ticket: Ticket }>();
   #queue: Outgoing[] = [];
+  #watches = new Set<string>();
+  #cleanup?: Ticket;
   #blocked = false;
   #phase: Phase = "hello";
   #next = 1;
@@ -106,9 +130,11 @@ export class ToolsSocket {
     this.#fragment = undefined;
     this.#queue.length = 0;
     this.#pending.clear();
+    this.#watches.clear();
     for (const ticket of this.#tickets) {
       this.#release(ticket);
-      ticket.caller?.reject(ticket.type === "ready" && ticket.id !== undefined && ticket.original ? unknownOutcome() : error);
+      ticket.caller?.reject(ticket.id !== undefined && ticket.original && authoritative(ticket.operation)
+        ? unknownOutcome() : error);
     }
     this.#socket.destroy();
     this.#stop.abort(error);
@@ -125,6 +151,7 @@ export class ToolsSocket {
       const established = this.#phase === "authenticated";
       if (established ? !this.#pending.size : !this.#exchange || this.#exchange.received) throw new Error();
       const limit = established ? MAX_FRAME_BYTES : PRE_AUTH_BYTES;
+      const readIdLimit = this.#next;
       for (let start = 0; start < chunk.length && !this.signal.aborted;) {
         const lf = chunk.indexOf(10, start);
         const end = lf === -1 ? chunk.length : lf + 1;
@@ -135,7 +162,7 @@ export class ToolsSocket {
         const offset = fragment?.length ?? 0;
         const length = offset + part.length;
         if (length > limit || (lf === -1 && length === limit)) throw new Error();
-        const idLimit = fragment?.idLimit ?? this.#next;
+        const idLimit = fragment?.idLimit ?? readIdLimit;
         if (!fragment && lf !== -1) this.#receiveLine(part, idLimit);
         else {
           let buffer = fragment?.buffer;
@@ -152,11 +179,13 @@ export class ToolsSocket {
         }
         start = end;
       }
+      if (established) this.#pump();
     } catch { this.#fail(new Error("Invalid service broker response.")); }
   }
 
   #release(ticket: Ticket) {
     this.#tickets.delete(ticket);
+    if (this.#cleanup === ticket) this.#cleanup = undefined;
     clearTimeout(ticket.original?.timer);
     clearTimeout(ticket.cancel?.timer);
     this.#detach(ticket);
@@ -167,8 +196,8 @@ export class ToolsSocket {
     ticket.listener = undefined;
   }
 
-  #clock(ticket: Ticket): Clock {
-    return { deadline: performance.now() + REQUEST_MS, timer: setTimeout(() => this.#expire(ticket), REQUEST_MS) };
+  #clock(ticket: Ticket, ms: number): Clock {
+    return { deadline: performance.now() + ms, timer: setTimeout(() => this.#expire(ticket), ms) };
   }
 
   #expired(ticket: Ticket, now: number) {
@@ -177,7 +206,7 @@ export class ToolsSocket {
 
   #expire(ticket: Ticket) {
     const error = new Error("Service broker operation timed out.");
-    if (ticket.id !== undefined) this.#fail(error);
+    if (ticket.id !== undefined || cleanup(ticket)) this.#fail(error);
     else this.#drop(ticket, error);
   }
 
@@ -197,50 +226,98 @@ export class ToolsSocket {
       this.#expire(ticket);
       return;
     }
-    const clock = this.#clock(ticket);
-    ticket.cancel = clock;
-    if (ticket.type === "list_services") {
+    ticket.cancel = this.#clock(ticket, REQUEST_MS);
+    const { operation } = ticket;
+    if (operation.type === "list_services" || operation.type === "data" && operation.op.type === "next") {
       ticket.caller?.reject(cancelled());
       ticket.caller = undefined;
     }
-    this.#queue.push({ type: "cancel", ticket, target: ticket.id, clock });
+    this.#queue.push({ type: "cancel", ticket, target: ticket.id });
     this.#pump();
   }
 
-  #submit(type: Operation, signal?: AbortSignal): Promise<Reply> {
-    if (this.#tickets.size >= MAX_OPERATIONS) throw new Error("Service connection is busy.");
-    const result = Promise.withResolvers<Reply>();
-    const ticket: Ticket = { type, caller: result };
-    ticket.original = this.#clock(ticket);
+  #admit(opening = false) {
+    let watches = this.#watches.size;
+    let ordinary = 0;
+    for (const ticket of this.#tickets) {
+      if (!cleanup(ticket)) ordinary++;
+      if (ticket.operation.type === "data" && ticket.operation.op.type === "watch" && ticket.original) watches++;
+    }
+    if (ordinary >= MAX_OPERATIONS - Number(opening || watches > 0) || opening && watches >= MAX_WATCHES) {
+      throw new Error("Service connection is busy.");
+    }
+  }
+
+  #submit(operation: DataRequest, signal?: AbortSignal): Promise<DataResult>;
+  #submit(operation: { type: SimpleOperation }, signal?: AbortSignal): Promise<Reply>;
+  #submit(operation: Operation, signal?: AbortSignal): Promise<Reply | DataResult> {
+    const isData = operation.type === "data";
+    const bytes = isData && operation.op.type !== "unwatch" ? operation.frame.bytes : 0;
+    if (bytes) {
+      let charged = bytes;
+      for (const ticket of this.#tickets) if (ticket.original || ticket.writing) charged += ticket.bytes;
+      if (charged > OUTGOING_BYTES - CONTROL_BYTES) throw new Error("Service connection is busy.");
+    }
+    const result = Promise.withResolvers<Reply | DataResult>();
+    const context: Context = isData ? { type: "data", op: operation.op } : operation;
+    const ticket: Ticket = { operation: context, caller: result, bytes };
+    ticket.original = this.#clock(ticket, isData ? operation.op.type === "next" ? NEXT_MS : DATA_MS : REQUEST_MS);
     if (signal) ticket.listener = addAbortListener(signal, () => this.#abort(ticket));
     this.#tickets.add(ticket);
-    this.#queue.push({ type: "operation", ticket });
+    this.#queue.push({ type: "operation", ticket, request: operation });
     this.#pump();
     return result.promise;
   }
 
+  #canWrite(current: Ticket) {
+    const now = performance.now();
+    for (const ticket of this.#tickets) {
+      if (ticket.id !== undefined && this.#expired(ticket, now)) {
+        this.#expire(ticket);
+        return false;
+      }
+    }
+    if (!this.#expired(current, now)) return true;
+    this.#expire(current);
+    return false;
+  }
+
   #pump() {
     while (!this.signal.aborted && !this.#blocked && this.#queue.length) {
-      const now = performance.now();
-      for (const ticket of this.#tickets) {
-        if (ticket.id !== undefined && this.#expired(ticket, now)) {
-          this.#expire(ticket);
-          return;
-        }
-      }
-      const outgoing = this.#queue.shift()!;
+      const index = this.#cleanup ? this.#queue.findIndex(frame => !cleanup(frame.ticket)) : 0;
+      if (index < 0) return;
+      const outgoing = this.#queue[index]!;
       const { ticket, type } = outgoing;
-      if (type === "operation" && this.#expired(ticket, now)) {
-        this.#expire(ticket);
-        continue;
-      }
+      if (!this.#canWrite(ticket)) continue;
       try {
-        const id = this.#allocateId();
-        const frame: Request = type === "cancel" ? { type, id, target: outgoing.target } : { type: ticket.type, id };
-        const bytes = encodeFrame("request", frame, "established");
+        if (this.#next > MAX_REQUEST_ID) this.#allocateId();
+        const id = this.#next;
+        const bytes = type === "cancel" ? encodeFrame("request", { type, id, target: outgoing.target }, "established")
+          : outgoing.request.type === "data" ? outgoing.request.frame.encode(id)
+            : encodeFrame("request", { type: outgoing.request.type, id }, "established");
+        if (!this.#canWrite(ticket)) continue;
+        this.#allocateId();
+        this.#queue.splice(index, 1);
+        if (cleanup(ticket)) this.#cleanup = ticket;
         if (type === "operation") ticket.id = id;
-        this.#pending.set(id, outgoing);
-        this.#blocked = !this.#socket.write(bytes);
+        this.#pending.set(id, { type, ticket });
+        const queued = ticket.cancel;
+        const trackWrite = type === "operation" && ticket.bytes > 0;
+        if (trackWrite) ticket.writing = true;
+        this.#blocked = !this.#socket.write(bytes, !trackWrite && type !== "cancel" ? undefined : error => {
+          if (this.signal.aborted) return;
+          if (error) this.#fail(new Error("Cannot write to the service broker."));
+          else if (trackWrite) {
+            ticket.writing = undefined;
+            if (!ticket.original && !ticket.cancel) this.#release(ticket);
+          } else if (ticket.cancel === queued) {
+            if (this.#expired(ticket, performance.now())) this.#expire(ticket);
+            else {
+              clearTimeout(queued?.timer);
+              ticket.cancel = this.#clock(ticket, CANCEL_ACK_MS);
+            }
+          }
+        });
       } catch {
         this.#fail(new Error("Cannot write to the service broker."));
       }
@@ -263,21 +340,64 @@ export class ToolsSocket {
     }
     if (type === "cancel") {
       if (reply.type !== "cancel_ack") throw new Error();
-      clearTimeout(outgoing.clock.timer);
+      clearTimeout(ticket.cancel?.timer);
       ticket.cancel = undefined;
     } else {
-      if (reply.type !== expected[ticket.type] && reply.type !== "error") throw new Error();
+      const { operation } = ticket;
+      if (operation.type === "data") {
+        if (reply.type === "data") this.#receiveData(operation.op, reply.outcome);
+        else if (reply.type !== "error" || cleanup(ticket)) throw new Error();
+        else if (operation.op.type === "watch" && reply.kind === "unknown_outcome") {
+          ticket.caller?.reject(unknownOutcome());
+          ticket.caller = undefined;
+          this.#fail(new Error("Service watch allocation is unconfirmed."));
+          return;
+        }
+      } else if (reply.type !== expected[operation.type] && reply.type !== "error") throw new Error();
       clearTimeout(ticket.original?.timer);
       ticket.original = undefined;
       this.#detach(ticket);
       if (reply.type === "error") {
         ticket.caller?.reject(reply.kind === "cancelled" ? cancelled()
           : reply.kind === "unknown_outcome" ? unknownOutcome() : rejection(reply.kind));
-      } else ticket.caller?.resolve(reply);
+      } else ticket.caller?.resolve(reply.type === "data" ? reply.outcome : reply);
       ticket.caller = undefined;
     }
     this.#pending.delete(reply.id);
-    if (!ticket.original && !ticket.cancel) this.#release(ticket);
+    if (!ticket.original && !ticket.cancel && !ticket.writing) this.#release(ticket);
+  }
+
+  #receiveData(op: DataContext, outcome: DataResult) {
+    if (!matchesData(op.type, outcome)) throw new Error();
+    if (op.type === "execute_batch" && outcome.type === "batch" && outcome.results.length !== op.count) {
+      throw new Error();
+    }
+    if ((op.type === "next" || op.type === "unwatch") && (!("watch" in outcome) || outcome.watch !== op.watch)) {
+      throw new Error();
+    }
+    if (op.type === "watch" && outcome.type === "reset") {
+      if (this.#watches.has(outcome.watch)) throw new Error();
+      this.#watches.add(outcome.watch);
+    } else if (op.type === "unwatch") this.#watches.delete(op.watch);
+  }
+
+  data(op: DataOperation, signal?: AbortSignal): Promise<DataResult> {
+    try {
+      this.#check();
+      if (this.#phase !== "authenticated") throw new Error("Invalid service connection phase.");
+      if (op.type === "unwatch") {
+        if (!this.#watches.has(op.watch)) {
+          this.#fail(new Error("Invalid data watch token."));
+          this.signal.throwIfAborted();
+        }
+        return this.#submit({ type: "data", op: { type: op.type, watch: op.watch }, frame: prepareDataFrame(op) });
+      }
+      checkSignal(signal);
+      this.#admit(op.type === "watch");
+      const context: DataContext = op.type === "execute_batch" ? { type: op.type, count: op.statements.length }
+        : op.type === "next" ? { type: op.type, watch: op.watch } : { type: op.type };
+      return this.#submit({ type: "data", op: context, frame: prepareDataFrame(op) }, signal);
+    } catch (error) { return Promise.reject(error); }
   }
 
   #check() {
@@ -339,8 +459,8 @@ export class ToolsSocket {
     return reply;
   }
 
-  request<K extends Operation>(request: RequestBody[K] & { type: K }, signal?: AbortSignal): Promise<Response<K>>;
-  request<K extends Exclude<RequestKey, Operation>>(request: RequestBody[K] & { type: K }): Promise<Response<K>>;
+  request<K extends SimpleOperation>(request: RequestBody[K] & { type: K }, signal?: AbortSignal): Promise<Response<K>>;
+  request<K extends Exclude<RequestKey, SimpleOperation>>(request: RequestBody[K] & { type: K }): Promise<Response<K>>;
   request<K extends RequestKey>(request: RequestBody[K] & { type: K }, signal?: AbortSignal): Promise<Response<K>> {
     try {
       this.#check();
@@ -348,7 +468,8 @@ export class ToolsSocket {
       if (type === "ready" || type === "list_services") {
         if (this.#phase !== "authenticated") throw new Error("Invalid service connection phase.");
         checkSignal(signal);
-        return this.#submit(type, signal) as Promise<Response<K>>;
+        this.#admit();
+        return this.#submit({ type }, signal) as Promise<Response<K>>;
       }
       return this.#serial<K>(request);
     } catch (error) {
