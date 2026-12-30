@@ -136,8 +136,7 @@ impl Tools {
         let Some(lease) = grant.refresh()? else {
             let now = Instant::now();
             self.prune(|peer| peer.next_deadline().is_none_or(|deadline| now < deadline));
-            self.expire_transactions(None, now);
-            self.expire_invocations(None, now);
+            self.expire_work(None, now);
             return self.interests(grant.poll(), false);
         };
         self.advance(lease, events)?;
@@ -493,9 +492,7 @@ impl Tools {
         if !self.valid(lease) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let now = Instant::now();
-        self.expire_transactions(None, now);
-        self.expire_invocations(None, now);
+        self.expire_work(None, Instant::now());
         let mut index = 0;
         while let Some(peer) = self.peers.get(index) {
             let event = events
@@ -549,8 +546,13 @@ impl Tools {
             }
         }
         for _ in 0..TURN_FRAMES {
-            self.prune(|peer| peer.key.is_none() || peer.mux());
-            let Some(index) = self.peers.iter().position(Peer::dispatchable) else {
+            self.expire_and_sweep(lease);
+            let Some(index) = self
+                .peers
+                .iter()
+                .position(Peer::rollback_ready)
+                .or_else(|| self.peers.iter().position(Peer::dispatchable))
+            else {
                 break;
             };
             let mut peer = self.peers.remove(index);
@@ -852,9 +854,16 @@ impl Tools {
                 Request::ListServices { .. } => LiveOp::List,
                 Request::Data {
                     op: ko_wire::protocol::tools::data::Operation::Execute { statement },
-                    tx: Some(tx), ..
-                } => LiveOp::Transaction { op: transaction::Request::Execute { tx, statement }, bytes },
-                Request::Transaction { op, .. } => LiveOp::Transaction { op: transaction::Request::Control(op), bytes },
+                    tx: Some(tx),
+                    ..
+                } => LiveOp::Transaction {
+                    op: transaction::Request::Execute { tx, statement },
+                    bytes,
+                },
+                Request::Transaction { op, .. } => LiveOp::Transaction {
+                    op: transaction::Request::Control(op),
+                    bytes,
+                },
                 Request::Data { op, .. } => LiveOp::Data {
                     op: Box::new(op),
                     bytes,
@@ -876,6 +885,7 @@ impl Tools {
                     bytes,
                 },
                 Request::Cancel { target, .. } if target.as_ref() < id.as_ref() => {
+                    self.expire_work(Some(peer), Instant::now());
                     self.cancel_transaction(peer, &target);
                     peer.cancel(id, target.clone())?;
                     self.cancel_invocation(peer, &target);

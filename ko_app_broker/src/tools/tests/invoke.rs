@@ -3,7 +3,14 @@ use ko_wire::protocol::tools::invoke::{Completion, Event, InvocationId, Operatio
 use super::*;
 
 fn invoke(peer: &UnixStream, n: u32, op: Operation) {
-    send(peer, Request::Invoke { id: id(n), op, tx: None });
+    send(
+        peer,
+        Request::Invoke {
+            id: id(n),
+            op,
+            tx: None,
+        },
+    );
 }
 
 fn call(peer: &UnixStream, n: u32, target: &str) {
@@ -243,6 +250,138 @@ fn self_cancel_and_expiry_interrupt_once_and_refuse_late_returns() {
     );
     assert_eq!(mux_reply(&mut reader), error(7, ErrorKind::UnknownOutcome));
     assert_eq!(mux_reply(&mut reader), error(8, ErrorKind::Refused));
+}
+
+#[test]
+fn transaction_invocation_checks_provider_and_restores_parent_after_child_return() {
+    use ko_wire::protocol::tools::transaction::{Operation as TxOp, Outcome as TxOutcome};
+
+    let mut h = Harness::new();
+    let (a, am) = connected(&mut h, "a", 1);
+    let (b, bm) = connected(&mut h, "b", 2);
+    register(&mut h, &a);
+    ready(&mut h, &a, 3);
+    register(&mut h, &b);
+    ready(&mut h, &b, 3);
+    call(&a, 4, "b.run");
+    let outer = invocation(h.reply(&b), &am.service);
+    let begin = |n, invocation| Request::Transaction {
+        id: id(n),
+        op: TxOp::Begin {
+            invocation: Some(invocation),
+        },
+    };
+    fn refuse_begin(h: &mut Harness, peer: &UnixStream, n: u32, request: Request) {
+        send(peer, request);
+        h.until(|tools| {
+            tools
+                .peers
+                .iter()
+                .any(|peer| peer.last == Some(id(n)) && peer.transaction_ready())
+        });
+        let Stream::Live(lease) = &h.observer else {
+            panic!("expected lease")
+        };
+        assert!(h.tools.take_transaction(lease).is_none());
+        assert_eq!(h.reply(peer), error(n, ErrorKind::Refused));
+    }
+    refuse_begin(&mut h, &a, 5, begin(5, outer.clone()));
+    send(&b, begin(4, outer.clone()));
+    let job = h.transaction(4).job;
+    h.tools.transaction_dispatched(job).unwrap();
+    h.tools
+        .complete_transaction(job, TransactionResult::Begun)
+        .unwrap();
+    let Reply::Transaction {
+        id: begun,
+        outcome: TxOutcome::Begun { tx },
+    } = h.reply(&b)
+    else {
+        panic!("expected begun")
+    };
+    assert_eq!(begun, id(4));
+    refuse_begin(&mut h, &b, 5, begin(5, outer.clone()));
+    send(
+        &b,
+        Request::Invoke {
+            id: id(6),
+            op: Operation::Call {
+                name: "a.run".to_owned().try_into().unwrap(),
+                args: "{}".to_owned().try_into().unwrap(),
+            },
+            tx: Some(tx.clone()),
+        },
+    );
+    let Reply::Event {
+        event:
+            Event::Invoke {
+                invocation: inner,
+                caller,
+                ..
+            },
+        tx: Some(child),
+    } = h.reply(&a)
+    else {
+        panic!("expected child")
+    };
+    assert_eq!(caller, bm.service);
+    assert_ne!(child, tx);
+    refuse_begin(&mut h, &a, 6, begin(6, inner.clone()));
+    for (peer, n) in [(&a, 7), (&b, 7)] {
+        send(
+            peer,
+            Request::Invoke {
+                id: id(n),
+                op: Operation::Call {
+                    name: "missing.run".to_owned().try_into().unwrap(),
+                    args: "{}".to_owned().try_into().unwrap(),
+                },
+                tx: Some(tx.clone()),
+            },
+        );
+        assert_eq!(h.reply(peer), error(n, ErrorKind::Refused));
+    }
+    finish(&a, 8, inner);
+    assert_eq!(h.reply(&a), response(8, Outcome::Returned {}));
+    assert_eq!(
+        h.reply(&b),
+        response(
+            6,
+            Outcome::Called {
+                result: "42".to_owned().try_into().unwrap()
+            }
+        )
+    );
+    send(
+        &b,
+        Request::Transaction {
+            id: id(8),
+            op: TxOp::Commit { tx },
+        },
+    );
+    let commit = h.transaction(8).job;
+    h.tools.transaction_dispatched(commit).unwrap();
+    finish(&b, 9, outer);
+    assert_eq!(h.reply(&b), response(9, Outcome::Returned {}));
+    assert_eq!(
+        h.reply(&a),
+        response(
+            4,
+            Outcome::Called {
+                result: "42".to_owned().try_into().unwrap()
+            }
+        )
+    );
+    h.tools
+        .complete_transaction(commit, TransactionResult::Committed)
+        .unwrap();
+    assert_eq!(
+        h.reply(&b),
+        Reply::Transaction {
+            id: id(8),
+            outcome: TxOutcome::Committed {}
+        }
+    );
 }
 
 #[test]

@@ -262,29 +262,46 @@ impl Peer {
     }
 
     pub(super) fn dispatchable(&self) -> bool {
-        self.runnable() && !self.data_next() && !self.transaction_next()
+        !self.data_next() && !self.transaction_next() && self.runnable()
     }
 
     pub(super) fn data_ready(&self) -> bool {
-        self.runnable() && self.data_next()
+        self.data_next() && self.runnable()
+    }
+
+    pub(super) fn rollback_ready(&self) -> bool {
+        self.pending.front().is_some_and(|job| {
+            matches!(
+                job.op,
+                LiveOp::Transaction {
+                    op: super::transaction::Request::Control(
+                        transaction::Operation::Rollback { .. }
+                    ),
+                    ..
+                }
+            )
+        }) && self.runnable()
     }
 
     pub(super) fn transaction_ready(&self) -> bool {
-        self.runnable() && self.transaction_next()
+        self.transaction_next() && self.runnable()
     }
 
     fn transaction_next(&self) -> bool {
         self.pending.front().is_some_and(|job| match &job.op {
-            LiveOp::Transaction { op, .. } => !matches!(op, super::transaction::Request::Control(transaction::Operation::Rollback { .. })),
+            LiveOp::Transaction { op, .. } => !matches!(
+                op,
+                super::transaction::Request::Control(transaction::Operation::Rollback { .. })
+            ),
             _ => false,
         })
     }
 
-    pub(super) fn queued_commit(&self, id: &RequestId) -> Option<&transaction::Handle> {
-        self.pending.iter().find_map(|job| match &job.op {
-            LiveOp::Transaction { op: super::transaction::Request::Control(transaction::Operation::Commit { tx }), .. } if &job.id == id => Some(tx),
-            _ => None,
-        })
+    pub(super) fn queued(&self, id: &RequestId) -> Option<&LiveOp> {
+        self.pending
+            .iter()
+            .find(|job| &job.id == id)
+            .map(|job| &job.op)
     }
 
     fn data_next(&self) -> bool {
@@ -324,7 +341,11 @@ impl Peer {
         if self.ordinary() >= ACTIVE {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        if matches!(op, LiveOp::Data { .. } | LiveOp::Invoke { .. } | LiveOp::Transaction { .. }) && self.consumed > 0 {
+        if matches!(
+            op,
+            LiveOp::Data { .. } | LiveOp::Invoke { .. } | LiveOp::Transaction { .. }
+        ) && self.consumed > 0
+        {
             self.input = self
                 .input
                 .get(self.consumed..)
@@ -553,7 +574,9 @@ impl Peer {
         self.pending
             .iter()
             .map(|job| match job.op {
-                LiveOp::Data { bytes, .. } | LiveOp::Invoke { bytes, .. } | LiveOp::Transaction { bytes, .. } => bytes,
+                LiveOp::Data { bytes, .. }
+                | LiveOp::Invoke { bytes, .. }
+                | LiveOp::Transaction { bytes, .. } => bytes,
                 LiveOp::Ready | LiveOp::List => 0,
             })
             .sum()

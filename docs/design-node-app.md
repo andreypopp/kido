@@ -1841,8 +1841,10 @@ frame and gives the selected provider a new handle before dispatch.
 The parent frame cannot execute statements while the child holds the
 transaction. Only a successful return from the selected provider can
 restore the parent frame. A failure, an early return with an unfinished
-statement, or the loss of a participant aborts the transaction. An old
-or foreign handle gives no authority to abort another transaction.
+statement, or the loss of a participant aborts the transaction. If a
+call on an active frame fails before dispatch, the broker also aborts
+that transaction. A stale, foreign or suspended handle cannot abort a
+transaction through a statement or call.
 
 A provider can start one transaction for an active invocation that
 it owns, unless the invocation already has an inherited frame. The
@@ -1882,7 +1884,10 @@ frame. The worker receives a private key, not the public handle. The
 supervisor checks the job and lease before it sends the authorization
 byte. A successful check alone is not dispatch. The supervisor records
 dispatch only after the socket accepts that byte. Before dispatch, a
-cancelled commit requires rollback. After dispatch, the broker must
+cancelled commit requires rollback. If the owner tries to commit while
+a statement or child call is pending, the broker refuses the commit
+and aborts the transaction. It preserves any rollback already in
+progress and its reply. After dispatch of a commit, the broker must
 drain the commit result. Cancellation or expiry cannot replace that
 result. The storage link has a separate deadline for the reply. If it
 cannot confirm the outcome, the broker cannot retry or infer rollback.
@@ -1892,6 +1897,12 @@ client, an available client request slot or a fresh lease. The broker
 can process a storage acknowledgment while the observer has a partial
 record. It must not write to a client until it has a fresh lease. The
 broker stops if it cannot confirm that storage closed a transaction.
+
+For an authenticated client with valid request IDs, an `invalid` reply
+to a well-formed transactional `execute` means that storage rejected
+the statement and closed the transaction. Preserve this error. A local
+validation error or a `refused` reply to a later rollback does not by
+itself prove that the transaction closed.
 
 The supervisor drains cancellation and retirement notices before it
 takes more work. A call to `take_data` can itself detect a retirement

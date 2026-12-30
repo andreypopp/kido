@@ -135,6 +135,15 @@ struct Pending<T> {
     dispatch: Dispatch,
 }
 
+impl<T> Pending<T> {
+    fn irrevocable(&self) -> bool {
+        matches!(
+            (self.operation, self.dispatch),
+            (Operation::Rollback, _) | (Operation::Commit, Dispatch::Dispatched)
+        )
+    }
+}
+
 #[derive(Debug)]
 enum Phase<T> {
     Pending(Pending<T>),
@@ -160,6 +169,10 @@ impl<P: Copy + Ord, T: Copy> Active<P, T> {
 
     fn frames(&self) -> impl Iterator<Item = &Frame<P>> {
         std::iter::once(&self.root).chain(&self.children)
+    }
+
+    fn active_frame(&self, peer: P, handle: &Handle) -> bool {
+        !self.poisoned && matches!(self.phase, Phase::Ready) && self.top().matches(peer, handle)
     }
 
     fn matches_pending(&self, job: Job, dispatch: Dispatch) -> bool {
@@ -188,11 +201,7 @@ impl<P: Copy + Ord, T: Copy> Active<P, T> {
     fn needs_deadline(&self) -> bool {
         match &self.phase {
             Phase::Ready => true,
-            Phase::Pending(pending) => {
-                pending.ticket.is_some()
-                    && pending.operation != Operation::Rollback
-                    && !matches!((pending.operation, pending.dispatch), (Operation::Commit, Dispatch::Dispatched))
-            }
+            Phase::Pending(pending) => pending.ticket.is_some() && !pending.irrevocable(),
             Phase::Unconfirmed => false,
         }
     }
@@ -210,7 +219,7 @@ impl<P: Copy + Ord, T: Copy> Active<P, T> {
         match &mut self.phase {
             Phase::Ready => self.rollback(root, effects),
             Phase::Pending(pending) => {
-                if matches!((pending.operation, pending.dispatch), (Operation::Commit, Dispatch::Dispatched)) {
+                if pending.irrevocable() {
                     return true;
                 }
                 let Some(ticket) = pending.ticket.take() else {
@@ -305,10 +314,7 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
     fn frame(&mut self, peer: P, handle: &Handle) -> Result<(RootKey, &mut Active<P, T>), Error> {
         self.roots
             .iter_mut()
-            .find_map(|(&key, tx)| {
-                (!tx.poisoned && matches!(tx.phase, Phase::Ready) && tx.top().matches(peer, handle))
-                    .then_some((key, tx))
-            })
+            .find_map(|(&key, tx)| tx.active_frame(peer, handle).then_some((key, tx)))
             .ok_or(Error::Inactive)
     }
 
@@ -526,6 +532,14 @@ impl<P: Copy + Ord, T: Copy + Ord> Transactions<P, T> {
 
     pub(super) fn fail(&mut self, peer: P, handle: &Handle) -> Vec<Effect<T>> {
         self.invalidate(|tx| tx.frames().any(|frame| frame.matches(peer, handle)))
+    }
+
+    pub(super) fn frame_ready(&self, peer: P, handle: &Handle) -> bool {
+        self.roots.values().any(|tx| tx.active_frame(peer, handle))
+    }
+
+    pub(super) fn fail_active(&mut self, peer: P, handle: &Handle) -> Vec<Effect<T>> {
+        self.invalidate(|tx| tx.active_frame(peer, handle))
     }
 
     pub(super) fn veto_commit(&mut self, peer: P, handle: &Handle) -> Vec<Effect<T>> {

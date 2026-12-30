@@ -369,6 +369,37 @@ fn data_mux_separates_admission_expiry_and_does_not_retract_queued_watch() {
 }
 
 #[test]
+fn data_mux_queues_watch_completion_without_a_lease_and_retires_on_revocation() {
+    let mut h = Harness::new();
+    let peer = h.direct();
+    h.welcome(&peer);
+    h.authenticate(&peer, &metadata("lambda", 1, "Lambda"));
+    send(&peer, watch(2));
+    let cancelled = h.take_data(2);
+    send(&peer, cancel(3, 2));
+    assert_eq!(h.reply(&peer), Reply::CancelAck { id: id(3) });
+    assert_eq!(
+        h.tools.queue_data(cancelled.ticket, Ok(reset())).unwrap(),
+        false
+    );
+    assert_eq!(h.reply(&peer), error(2, ErrorKind::Cancelled));
+
+    send(&peer, watch(4));
+    let accepted = h.take_data(4);
+    h.move_peer();
+    assert_eq!(
+        h.tools.queue_data(accepted.ticket, Ok(reset())).unwrap(),
+        true
+    );
+    h.until(|tools| tools.peers.is_empty());
+    assert_eq!(h.tools.take_retired(), Some(accepted.peer));
+    assert_eq!(
+        h.tools.queue_data(accepted.ticket, Ok(reset())).unwrap(),
+        false
+    );
+}
+
+#[test]
 fn data_mux_drains_retirement_discovered_during_take_before_next_ticket() {
     let mut h = Harness::new();
     let metadata = metadata("lambda", 1, "Lambda");

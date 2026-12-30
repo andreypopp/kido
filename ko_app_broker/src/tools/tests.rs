@@ -240,6 +240,7 @@ impl Harness {
 
 mod data;
 mod invoke;
+mod transaction;
 
 fn id(value: u32) -> RequestId {
     RequestId::try_from(value).unwrap()
