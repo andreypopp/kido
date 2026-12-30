@@ -13,7 +13,7 @@ use ko_wire::protocol::tools::{
 };
 
 use super::frame::{self, Input, Output};
-use super::{Failure, Reply, Request, invalid};
+use super::{Failure, Reply, Request, TxOp, TxResult, invalid};
 
 static EPOCH: AtomicU64 = AtomicU64::new(1);
 const PEERS: usize = 128;
@@ -44,11 +44,28 @@ pub struct Completion {
 #[derive(Debug)]
 struct Job {
     receipt: Receipt,
-    peer: PeerHandle,
-    expected: Expected,
+    expected: JobKind,
     deadline: Instant,
     cancelled: bool,
     state: State,
+}
+
+#[derive(Debug)]
+enum JobKind {
+    Data(PeerHandle, Expected),
+    Tx(TxExpected),
+}
+
+#[derive(Debug)]
+pub(crate) struct TxCompletion {
+    pub(crate) receipt: Receipt,
+    pub(crate) result: Result<TxResult, Failure>,
+}
+
+#[derive(Debug)]
+enum Finished {
+    Data(Completion),
+    Tx(TxCompletion),
 }
 
 #[derive(Debug)]
@@ -72,7 +89,8 @@ pub struct DataLink {
     retires: BTreeSet<PeerHandle>,
     cleanup: Option<(Output, Instant)>,
     input: Input,
-    completion: Option<Completion>,
+    completion: Option<Finished>,
+    dispatched: Option<Receipt>,
     failed: bool,
 }
 
@@ -113,6 +131,7 @@ impl DataLink {
             cleanup: None,
             input: Input::default(),
             completion: None,
+            dispatched: None,
             failed: false,
         })
     }
@@ -135,6 +154,7 @@ impl DataLink {
         !self.failed
             && self.active.is_none()
             && self.completion.is_none()
+            && self.dispatched.is_none()
             && self.cleanup.is_none()
             && self.cancels.is_empty()
             && self.retires.is_empty()
@@ -163,10 +183,43 @@ impl DataLink {
             actor: actor.clone(),
             op,
         };
+        self.stage(receipt, JobKind::Data(peer, expected), request, deadline)
+    }
+
+    pub(crate) fn submit_tx(
+        &mut self,
+        key: NonZeroU64,
+        op: TxOp,
+        deadline: Instant,
+    ) -> io::Result<Receipt> {
+        if !self.capacity() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let receipt = Receipt(self.epoch, next(&mut self.sequence)?);
+        let expected = match &op {
+            TxOp::Begin => TxExpected::Begin,
+            TxOp::Execute { .. } => TxExpected::Execute,
+            TxOp::Commit => TxExpected::Commit,
+            TxOp::Rollback => TxExpected::Rollback,
+        };
+        let request = Request::PrepareTx {
+            sequence: receipt.1,
+            key,
+            op,
+        };
+        self.stage(receipt, JobKind::Tx(expected), request, deadline)
+    }
+
+    fn stage(
+        &mut self,
+        receipt: Receipt,
+        expected: JobKind,
+        request: Request,
+        deadline: Instant,
+    ) -> io::Result<Receipt> {
         let encoded = Output::record(&request)?;
         self.active = Some(Job {
             receipt,
-            peer,
             expected,
             deadline,
             cancelled: false,
@@ -178,7 +231,7 @@ impl DataLink {
     pub fn cancel(&mut self, receipt: Receipt) -> io::Result<()> {
         if let Some(job) = self.active.as_mut().filter(|job| job.receipt == receipt) {
             job.cancelled = true;
-            if matches!(job.state, State::Sent) && matches!(job.expected, Expected::Next { .. }) {
+            if matches!(job.state, State::Sent) && job.is_next() {
                 self.cancels.insert(receipt);
             }
         } else if let Some(job) = self.parked.get_mut(&receipt) {
@@ -191,7 +244,11 @@ impl DataLink {
     pub fn retire_peer(&mut self, peer: PeerHandle) -> io::Result<()> {
         if self.peers.contains_key(&peer) {
             self.retires.insert(peer);
-            if let Some(job) = self.active.as_mut().filter(|job| job.peer == peer) {
+            if let Some(job) = self
+                .active
+                .as_mut()
+                .filter(|job| matches!(job.expected, JobKind::Data(found, _) if found == peer))
+            {
                 job.cancelled = true;
             }
         }
@@ -199,7 +256,7 @@ impl DataLink {
     }
 
     pub fn interest(&self) -> Interest {
-        if self.failed {
+        if self.failed || self.dispatched.is_some() {
             return Interest::of(false, false);
         }
         let staged = self
@@ -231,6 +288,7 @@ impl DataLink {
         });
         [
             active,
+            self.dispatched.is_some().then(Instant::now),
             self.input.deadline(),
             (self.completion.is_none() && self.input.buffered()).then(Instant::now),
             self.cleanup.as_ref().map(|(_, end)| *end),
@@ -244,24 +302,50 @@ impl DataLink {
     /// Drain all completions after link loss. Never retry an unknown outcome.
     /// The caller must clean up a successful Watch that it cannot deliver.
     pub fn take_completion(&mut self) -> Option<Completion> {
-        self.completion.take().or_else(|| {
-            if !self.failed {
-                return None;
-            }
-            let job = self
-                .active
-                .take()
-                .or_else(|| self.parked.pop_first().map(|(_, job)| job))?;
-            let error = if matches!(job.state, State::Sent) {
-                Failure::UnknownOutcome
-            } else {
-                Failure::Cancelled
-            };
-            Some(Completion {
-                receipt: job.receipt,
-                result: Err(error),
-            })
+        if self.dispatched.is_some() {
+            return None;
+        }
+        match self.completion.take() {
+            Some(Finished::Data(completion)) => return Some(completion),
+            other => self.completion = other,
+        }
+        if !self.failed || self.completion.is_some() {
+            return None;
+        }
+        let job = if self.active.as_ref().is_some_and(|job| !job.is_tx()) {
+            self.active.take()?
+        } else {
+            self.parked.pop_first()?.1
+        };
+        Some(Completion {
+            receipt: job.receipt,
+            result: Err(job.lost()),
         })
+    }
+
+    pub(crate) fn take_tx_completion(&mut self) -> Option<TxCompletion> {
+        if self.dispatched.is_some() {
+            return None;
+        }
+        match self.completion.take() {
+            Some(Finished::Tx(completion)) => return Some(completion),
+            other => self.completion = other,
+        }
+        if !self.failed
+            || self.completion.is_some()
+            || !self.active.as_ref().is_some_and(Job::is_tx)
+        {
+            return None;
+        }
+        let job = self.active.take()?;
+        Some(TxCompletion {
+            receipt: job.receipt,
+            result: Err(job.lost()),
+        })
+    }
+
+    pub(crate) fn take_dispatched(&mut self) -> Option<Receipt> {
+        self.dispatched.take()
     }
 
     pub(crate) fn fail(&mut self) {
@@ -272,7 +356,7 @@ impl DataLink {
         if self.failed {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        if self.completion.is_some() {
+        if self.completion.is_some() || self.dispatched.is_some() {
             return Ok(false);
         }
         let pending = self.input.pending_bytes();
@@ -302,6 +386,9 @@ impl DataLink {
         now: Instant,
         verify: &mut impl FnMut(Receipt) -> io::Result<Dispatch>,
     ) -> io::Result<()> {
+        if self.dispatched.is_some() {
+            return Ok(());
+        }
         self.receive_available()?;
         if self.active.as_ref().is_some_and(|job| {
             matches!(job.state, State::Sent | State::Discarded) && job.deadline <= now
@@ -319,10 +406,7 @@ impl DataLink {
                 }
                 job.cancelled |= job.deadline <= now;
                 if job.cancelled && !output.started() && self.completion.is_none() {
-                    self.completion = Some(Completion {
-                        receipt: job.receipt,
-                        result: Err(Failure::Cancelled),
-                    });
+                    self.completion = Some(job.error(Failure::Cancelled));
                     self.active = None;
                     return Ok(());
                 }
@@ -350,7 +434,7 @@ impl DataLink {
                     let byte = if job.cancelled { b'-' } else { b'+' };
                     let timeout = if job.cancelled {
                         FRAME_TIME
-                    } else if matches!(job.expected, Expected::Next { .. }) {
+                    } else if job.is_next() {
                         Duration::from_secs(30)
                     } else {
                         Duration::from_secs(15)
@@ -359,6 +443,9 @@ impl DataLink {
                         job.state = if job.cancelled {
                             State::Discarded
                         } else {
+                            if job.is_tx() {
+                                self.dispatched = Some(job.receipt);
+                            }
                             State::Sent
                         };
                         job.deadline = super::super::until(timeout)?;
@@ -401,12 +488,12 @@ impl DataLink {
     }
 
     fn receive(&mut self, reply: Reply) -> io::Result<()> {
-        let (sequence, result) = match reply {
+        let sequence = match &reply {
             Reply::Parked { sequence } => {
                 let job = self.active.take().ok_or_else(invalid)?;
-                if job.receipt.1 != sequence
+                if job.receipt.1 != *sequence
                     || !matches!(job.state, State::Sent)
-                    || !matches!(job.expected, Expected::Next { .. })
+                    || !job.is_next()
                     || self.parked.len() >= PARKED
                 {
                     self.active = Some(job);
@@ -415,12 +502,12 @@ impl DataLink {
                 self.parked.insert(job.receipt, job);
                 return Ok(());
             }
-            Reply::Result { sequence, outcome } => (sequence, Ok(outcome)),
+            Reply::Result { sequence, .. } | Reply::TxResult { sequence, .. } => *sequence,
             Reply::Error {
                 kind: Failure::UnknownOutcome,
                 ..
             } => return Err(invalid()),
-            Reply::Error { sequence, kind } => (sequence, Err(kind)),
+            Reply::Error { sequence, .. } => *sequence,
         };
         let receipt = Receipt(self.epoch, sequence);
         let active = self
@@ -433,22 +520,98 @@ impl DataLink {
             self.parked.get(&receipt)
         }
         .ok_or_else(invalid)?;
-        if !(matches!(job.state, State::Sent)
-            && result
-                .as_ref()
-                .map_or_else(|_| true, |outcome| job.expected.matches(outcome))
-            || matches!(job.state, State::Discarded) && matches!(result, Err(Failure::Cancelled)))
-        {
-            return Err(invalid());
-        }
+        let completion = match (reply, &job.expected, &job.state) {
+            (Reply::Result { outcome, .. }, JobKind::Data(_, expected), State::Sent)
+                if expected.matches(&outcome) =>
+            {
+                Finished::Data(Completion {
+                    receipt,
+                    result: Ok(outcome),
+                })
+            }
+            (Reply::TxResult { outcome, .. }, JobKind::Tx(expected), State::Sent)
+                if expected.matches(&outcome) =>
+            {
+                Finished::Tx(TxCompletion {
+                    receipt,
+                    result: Ok(outcome),
+                })
+            }
+            (Reply::Error { kind: Failure::Cancelled, .. }, JobKind::Tx(_), State::Sent) => {
+                return Err(invalid());
+            }
+            (Reply::Error { kind, .. }, _, State::Sent)
+            | (
+                Reply::Error {
+                    kind: kind @ Failure::Cancelled,
+                    ..
+                },
+                _,
+                State::Discarded,
+            ) => job.error(kind),
+            _ => return Err(invalid()),
+        };
         if active {
             self.active = None
         } else {
             self.parked.remove(&receipt);
         }
         self.cancels.remove(&receipt);
-        self.completion = Some(Completion { receipt, result });
+        self.completion = Some(completion);
         Ok(())
+    }
+}
+
+impl Job {
+    fn is_tx(&self) -> bool {
+        matches!(self.expected, JobKind::Tx(_))
+    }
+
+    fn is_next(&self) -> bool {
+        matches!(self.expected, JobKind::Data(_, Expected::Next { .. }))
+    }
+
+    fn lost(&self) -> Failure {
+        if matches!(self.state, State::Sent) {
+            Failure::UnknownOutcome
+        } else {
+            Failure::Cancelled
+        }
+    }
+
+    fn error(&self, error: Failure) -> Finished {
+        let receipt = self.receipt;
+        if self.is_tx() {
+            Finished::Tx(TxCompletion {
+                receipt,
+                result: Err(error),
+            })
+        } else {
+            Finished::Data(Completion {
+                receipt,
+                result: Err(error),
+            })
+        }
+    }
+}
+
+#[derive(Debug)]
+enum TxExpected {
+    Begin,
+    Execute,
+    Commit,
+    Rollback,
+}
+
+impl TxExpected {
+    fn matches(&self, result: &TxResult) -> bool {
+        matches!(
+            (self, result),
+            (Self::Begin, TxResult::Begun)
+                | (Self::Execute, TxResult::Executed { .. })
+                | (Self::Commit, TxResult::Committed)
+                | (Self::Rollback, TxResult::RolledBack)
+        )
     }
 }
 
