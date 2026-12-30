@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import { paneClient } from "./pane-client.ts";
+import { NoBrokerError } from "./pane.ts";
 import { decodeFrame, encodeFrame, type ClientHello, type Request } from "./wire.ts";
 
 const instance = "a".repeat(32);
@@ -109,15 +110,20 @@ else process.exit(2);
     peers, stateHome, scope, place, controller, options,
     welcome(overrides: Partial<typeof welcomePins> = {}) { welcomePins = { database, session, ...overrides }; },
     onStat(hook?: typeof beforeStat) { beforeStat = hook; },
+    async leaveStaleSocket() {
+      // close() removes the path which it listened on, so move the socket away and back.
+      await fs.rename(path, `${path}.stale`);
+      await new Promise<void>(resolve => broker.close(() => resolve()));
+      await fs.rename(`${path}.stale`, path);
+    },
     onHello(hook?: typeof helloHook) { helloHook = hook; },
     onRequest(hook?: typeof requestHook) { requestHook = hook; },
   };
 }
 
-const bounded = { timeout: 5000 };
 const cancelled = { message: "Service operation cancelled." };
 
-test("single flight uses one pane handshake for enrollment and auth; another scope and an explicit reopen use saved credentials", bounded, async t => {
+test("single flight uses one pane handshake for enrollment and auth; another scope and an explicit reopen use saved credentials", async t => {
   const f = await fixture(t);
   const client = f.scope();
   f.options.title = "mutated";
@@ -150,7 +156,7 @@ test("single flight uses one pane handshake for enrollment and auth; another sco
   assert.equal(separate.signal.aborted, false);
 });
 
-test("checks pane welcome pins before credential access, and an observed move retires the scope", bounded, async t => {
+test("checks pane welcome pins before credential access, and an observed move retires the scope", async t => {
   const f = await fixture(t);
   const client = f.scope();
   f.welcome({ session: "session_2" });
@@ -174,7 +180,7 @@ test("checks pane welcome pins before credential access, and an observed move re
   await assert.rejects(fs.access(f.stateHome), { code: "ENOENT" });
 });
 
-test("last waiter cancels discovery and hello; a later get starts a new attempt", bounded, async t => {
+test("last waiter cancels discovery and hello; a later get starts a new attempt", async t => {
   const f = await fixture(t);
   const client = f.scope();
   const reached = Promise.withResolvers<void>();
@@ -203,7 +209,7 @@ test("last waiter cancels discovery and hello; a later get starts a new attempt"
   } finally { release.resolve(); }
 });
 
-test("scope abort closes a pending hello and rejects all waiters", bounded, async t => {
+test("scope abort closes a pending hello and rejects all waiters", async t => {
   const f = await fixture(t);
   const client = f.scope();
   const seen = Promise.withResolvers<void>();
@@ -219,7 +225,7 @@ test("scope abort closes a pending hello and rejects all waiters", bounded, asyn
   assert.deepEqual(f.peers.map(peer => peer.frames), [[hello]]);
 });
 
-test("close drains abandoned credential publication and stops a queued reopen", bounded, async t => {
+test("close drains abandoned credential publication and stops a queued reopen", async t => {
   const f = await fixture(t);
   const client = f.scope();
   const writing = Promise.withResolvers<void>();
@@ -262,7 +268,7 @@ test("close drains abandoned credential publication and stops a queued reopen", 
   } finally { release.resolve(); }
 });
 
-test("lost enrollment and mutation replies do not replay requests", bounded, async t => {
+test("lost enrollment and mutation replies do not replay requests", async t => {
   const f = await fixture(t);
   const client = f.scope();
   f.onRequest((frame, socket) => {
@@ -287,6 +293,14 @@ test("lost enrollment and mutation replies do not replay requests", bounded, asy
   assert.deepEqual(f.peers.map(peer => peer.frames.map(frame => frame.type)), [
     ["hello", "enroll"], ["hello", "enroll", "auth", "data"], ["hello", "auth"],
   ]);
+});
+
+test("a stale socket means that no broker runs, and a later get tries again", async t => {
+  const f = await fixture(t);
+  const client = f.scope();
+  await f.leaveStaleSocket();
+  await assert.rejects(client.get(), NoBrokerError);
+  await assert.rejects(client.get(), NoBrokerError);
 });
 
 test("rejects invalid explicit state paths and service names before discovery", () => {

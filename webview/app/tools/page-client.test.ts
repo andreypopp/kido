@@ -70,7 +70,7 @@ test("isolated browser SDK keeps SQL bit patterns and authoritative results thro
     assert.equal(executes, 1);
     await assert.rejects(tools.execute("SELECT ?", [NaN]), /must be finite/);
     await assert.rejects(tools.executeBatch(Array.from({ length: 10 }, () => ({ sql: "SELECT ?", params: ["é".repeat(55_000)] }))), { kind: "invalid" });
-    assert.deepEqual(Object.keys(tools).sort(), ["DataWatchError", "call", "client", "describe", "execute", "executeBatch", "newId", "search", "transact", "watch"]);
+    assert.deepEqual(Object.keys(tools).sort(), ["DataWatchError", "call", "client", "describe", "describeTable", "execute", "executeBatch", "newId", "search", "tables", "transact", "watch"]);
   } finally { reply.resolve(executed); }
 });
 

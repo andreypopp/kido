@@ -81,7 +81,9 @@ IDs, deadlines and cancellation. The adapter does not retry writes. After
 dispatch, the result from the port takes precedence over a later abort.
 An abort does not prove that a write failed to commit.
 
-`execute` returns rows and a numeric `rowCount`. A batch returns one
+`execute` returns `columns`, `rows` and a numeric `rowCount`. `columns` has
+the names in the order of the statement, also when there are no rows. It
+is empty for a write without `RETURNING`. A batch returns one
 result per statement, in order. It has no limit of the number of
 statements, only of its bytes; a larger one fails before the client sends
 it, with the size in the error. Each row has an own property for each
@@ -149,6 +151,39 @@ reserve capacity for cleanup and bound its duration. Only an
 `unwatched` reply for the same ID permits reuse of the slot on a
 live connection. If the port cannot confirm removal, it must end
 that connection.
+
+## The table catalog
+
+`tables(query?)` finds the tables of all services, and `describeTable(name)`
+gives one of them. A service, a tool handler and a page can use both. They
+answer when the owner of a table is not connected. They do not wait for the
+write lock, so a transaction callback can use them too. There is one
+exception, also for `search` and `describe`: do not use them in a callback
+while a `register()` of the same connection waits. The registration waits
+for the lock of the callback, and the broker holds back later requests
+until it ends. The time limit of a silent transaction then ends the
+transaction.
+
+The query is one literal text. It matches the name, the title or the
+description of a table or of one of its fields, without regard to case. An
+empty query matches all tables. A match returns the table with all its
+fields and a short type for each, for example `string(date-time) | null`, or
+`string(id:order)` for the id of a row in a table `order`. The description
+has the complete schema as the service defined it.
+
+Both show a table name as its service declared it, for example
+`sales.Order`. SQL and `describeTable` accept another case of the letters. A
+name without a table is `unavailable`. A list that does not fit into one
+reply is `busy`, with a text that asks for a narrower query.
+
+`ko_app_broker/src/storage/catalog/tables.rs` reads the stored definitions.
+The compiled schema has no titles and descriptions, because their change
+runs no DDL. The private tables of the broker have no stored definition, so
+these reads cannot show them. The reads take the path of the tool search
+and check the compiled schema against the same snapshot first.
+
+A title or a description is a text of an app. A program that gives it to a
+model must keep it as data.
 
 ## Transaction callbacks
 

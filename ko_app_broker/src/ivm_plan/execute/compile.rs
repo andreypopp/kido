@@ -299,7 +299,7 @@ impl Executable {
                 return None;
             }
             if schemas.insert(source.schema) {
-                metadata = metadata.checked_add(label_charge(&spec.name)?)?;
+                metadata = metadata.checked_add(label_charge(spec.name.as_str())?)?;
             }
             let columns = source
                 .required
@@ -503,6 +503,9 @@ impl Executable {
             approximate,
             nodes,
             prefix,
+            ties: plan.sink.ties,
+            unwindowed: crate::ivm_plan::syntax::unwindowed(sql),
+            last_key: 0,
             limits,
             deadline: None,
             metadata,
@@ -567,7 +570,7 @@ impl Executable {
                 cache: (0..self.sources.len()).map(|_| BTreeMap::new()).collect(),
                 streams: self.nodes.iter().map(|_| Stream::Empty).collect(),
                 ordered: Ordered::new(),
-                next_key: 0,
+                next_key: self.last_key,
                 result_rows: 0,
                 result_bytes: self.metadata,
                 retained: self.base,
@@ -575,6 +578,11 @@ impl Executable {
                 plan: self,
             },
         })
+    }
+
+    /// A plan that takes over a view gives no row a key that the view had.
+    pub fn set_last_key(&mut self, key: u64) {
+        self.last_key = key;
     }
 
     pub fn set_deadline(&mut self, deadline: Option<Instant>) {

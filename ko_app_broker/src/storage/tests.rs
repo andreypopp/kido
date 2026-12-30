@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::admission::tests::wait_for_session_lock;
+use crate::ipc::GUARD;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
@@ -79,14 +80,11 @@ pub(super) fn start_worker(
 ) -> (UnixStream, UnixStream, JoinHandle<io::Result<()>>) {
     let (client, stream) = UnixStream::pair().unwrap();
     let (data, worker_data) = UnixStream::pair().unwrap();
-    data.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    let startup = Duration::from_secs(2);
-    client
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    client.set_write_timeout(Some(startup)).unwrap();
+    data.set_read_timeout(Some(GUARD)).unwrap();
+    client.set_read_timeout(Some(GUARD)).unwrap();
+    client.set_write_timeout(Some(GUARD)).unwrap();
     let worker = thread::spawn(move || {
-        worker::run(stream, session_lock, worker_data, startup, record_timeout)
+        worker::run(stream, session_lock, worker_data, GUARD, record_timeout)
     });
     (client, data, worker)
 }
@@ -227,22 +225,14 @@ fn worker_rejects_invalid_bootstrap_without_opening_storage() {
         (open.clone(), io::ErrorKind::UnexpectedEof),
     ] {
         let (mut client, stream) = UnixStream::pair().unwrap();
-        client
-            .set_write_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        client.set_write_timeout(Some(GUARD)).unwrap();
         client.write_all(record.as_bytes()).unwrap();
         client.shutdown(Shutdown::Write).unwrap();
         let (_data, worker_data) = UnixStream::pair().unwrap();
         assert_eq!(
-            worker::run(
-                stream,
-                project.session_lock(),
-                worker_data,
-                Duration::from_secs(2),
-                Duration::from_secs(2)
-            )
-            .unwrap_err()
-            .kind(),
+            worker::run(stream, project.session_lock(), worker_data, GUARD, GUARD)
+                .unwrap_err()
+                .kind(),
             error
         );
         assert!(!project.state().exists());
@@ -387,7 +377,7 @@ fn refuses_unsafe_main_file_and_each_sidecar() {
     let start = Instant::now();
     loop {
         match child.try_wait().unwrap() {
-            Waited::Running if start.elapsed() < Duration::from_secs(5) => std::thread::yield_now(),
+            Waited::Running if start.elapsed() < GUARD => std::thread::yield_now(),
             done => {
                 assert_eq!(done, Waited::Ended(Exit::Exited(0)));
                 break;
@@ -486,7 +476,7 @@ fn locks_one_project_until_close_or_drop() {
         ))
         .unwrap();
     });
-    let (error, other_id) = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (error, other_id) = receive.recv_timeout(GUARD).unwrap();
     assert_eq!(error, io::ErrorKind::WouldBlock);
     assert!(first.id() != other_id);
     worker.join().unwrap();
@@ -501,10 +491,7 @@ fn transactions_rollback_timeout_and_recover_committed_wal() {
     let project = Project::new();
     let mut db = project.open();
     let id = db.id();
-    let run = |db: &mut Database, sql| {
-        db.store
-            .transaction(Duration::from_secs(8), |tx| tx.execute_batch(sql))
-    };
+    let run = |db: &mut Database, sql| db.store.transaction(GUARD, |tx| tx.execute_batch(sql));
     run(
         &mut db,
         "CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (1)",
@@ -519,7 +506,7 @@ fn transactions_rollback_timeout_and_recover_committed_wal() {
     );
     assert_eq!(
         db.store
-            .transaction(Duration::from_secs(8), |tx| {
+            .transaction(GUARD, |tx| {
                 tx.execute_batch("INSERT INTO items VALUES (4)")?;
                 Err::<(), _>(rusqlite::Error::InvalidQuery)
             })
@@ -564,7 +551,7 @@ fn changes_during_transaction_roll_back_and_stop_work() {
     let project = Project::new();
     let mut db = project.open();
     let path = project.state().join("db-journal");
-    let result = db.store.transaction(Duration::from_secs(8), |tx| {
+    let result = db.store.transaction(GUARD, |tx| {
         tx.execute_batch("CREATE TABLE unwanted (id INTEGER)")?;
         private_file(&path, b"replacement");
         Ok(())

@@ -29,7 +29,7 @@ pub use worker::run as storage_child;
 
 const WAL_FILES: [&str; 2] = ["db-wal", "db-shm"];
 const JOURNAL: &str = "db-journal";
-const FORMAT: i64 = 4;
+const FORMAT: i64 = 5;
 const DATABASE_DDL: &str = "CREATE TABLE koapp_database (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     id TEXT NOT NULL

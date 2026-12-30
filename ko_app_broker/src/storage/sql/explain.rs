@@ -1,5 +1,6 @@
 #![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
+use crate::TableName;
 use std::collections::BTreeMap;
 
 use rusqlite::hooks::AuthAction;
@@ -62,7 +63,7 @@ pub(in crate::storage) fn numbered(error: Error, number: usize) -> Error {
 
 /// `error` with the text of [`check::refusal`] if it is a `CHECK` which refused a row id.
 /// Call it before anything else runs on the thread of the statement.
-pub(super) fn refused_id(error: Error, tables: &BTreeMap<String, schema::Table>) -> Error {
+pub(super) fn refused_id(error: Error, tables: &BTreeMap<TableName, schema::Table>) -> Error {
     match error {
         Error::SqliteFailure(code, Some(message))
             if code.extended_code == ffi::SQLITE_CONSTRAINT_CHECK =>

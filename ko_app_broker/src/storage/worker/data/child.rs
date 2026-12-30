@@ -642,6 +642,60 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_at_the_watch_guard_gets_its_text_until_it_closes_a_watch() {
+        let project = Project::new();
+        let (mut db, actor) = database(&project);
+        let mut registry = Registry::new(db.id());
+        registry.watch_guard(2);
+        let mut run = |registry: &mut Registry, n: u64, op| {
+            let mut output = job::execute(
+                &mut db,
+                registry,
+                NonZeroU64::MIN,
+                Peer::new(NonZeroU64::new(n).unwrap()),
+                &actor,
+                op,
+                &Cancel::new(),
+            )
+            .unwrap();
+            let (sender, receiver) = std::os::unix::net::UnixStream::pair().unwrap();
+            assert!(output.write(&sender).unwrap());
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut std::io::BufReader::new(receiver), &mut line).unwrap();
+            ko_wire::protocol::decode::<Reply>(line.as_bytes()).unwrap()
+        };
+        let watch = || operation(r#"{"type":"watch","statement":{"sql":"SELECT 1","params":[]}}"#);
+        let opened = |reply| match reply {
+            Reply::Result {
+                outcome: Outcome::Reset { watch, .. },
+                ..
+            } => watch,
+            other => panic!("expected a watch: {other:?}"),
+        };
+        let first = opened(run(&mut registry, 1, watch()));
+        opened(run(&mut registry, 1, watch()));
+        let Reply::Error { kind, message, .. } = run(&mut registry, 1, watch()) else {
+            panic!("expected a refusal")
+        };
+        assert_eq!(
+            (
+                kind,
+                message
+                    .as_ref()
+                    .map(|text| AsRef::<String>::as_ref(text).as_str())
+            ),
+            (
+                Failure::Busy,
+                Some("this connection has 2 open watches, which is the limit; close some")
+            )
+        );
+        opened(run(&mut registry, 2, watch()));
+        registry.unwatch(Peer::new(NonZeroU64::MIN), first);
+        opened(run(&mut registry, 1, watch()));
+        db.close().unwrap();
+    }
+
+    #[test]
     fn a_fatal_error_stays_fatal_when_the_job_is_cancelled() {
         let project = Project::new();
         let (mut db, actor) = database(&project);

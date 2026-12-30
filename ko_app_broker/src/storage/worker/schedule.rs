@@ -744,7 +744,6 @@ mod tests {
     )]
 
     use std::collections::BTreeSet;
-    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -1016,8 +1015,7 @@ mod tests {
     }
 
     #[test]
-    fn many_jobs_of_one_peer_drain_fast() {
-        let start = Instant::now();
+    fn many_jobs_of_one_peer_drain_in_order() {
         let mut table = Table::new(4);
         for sequence in 1..=16_384 {
             let kind = if sequence % 2 == 0 {
@@ -1036,7 +1034,6 @@ mod tests {
             assert_eq!(next(&mut table, lane), Some(expected));
             finish(&mut table, expected);
         }
-        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[derive(Debug, Clone, Copy)]

@@ -1,3 +1,4 @@
+use crate::TableName;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
@@ -10,10 +11,11 @@ use super::prepared::Follower;
 use super::sales::{Rows, WORKLOADS};
 use super::scale::{Sample, queries, seed};
 use super::{
-    BUDGET, Consumer, Database, End, Peer, Pool, Project, Registry, Service, Stamp, Time,
-    WatchPlan, authorized_rows, bind, checked, decode, function_error, json, open, pull, sql,
-    timed, transact, typed_rows,
+    Consumer, Database, End, Peer, Pool, Project, Registry, Service, Stamp, Time, WatchPlan,
+    authorized_rows, bind, checked, decode, function_error, json, open, pull, sql, timed, transact,
+    typed_rows,
 };
+use crate::ipc::GUARD;
 use sql::{CapturePhase, CaptureStrategy};
 
 use super::{Key, Outcome, data};
@@ -357,7 +359,7 @@ impl Run {
 struct Case<'a> {
     sample: Sample,
     writes: Vec<sql::Statement>,
-    keys: BTreeMap<String, BTreeSet<String>>,
+    keys: BTreeMap<TableName, BTreeSet<String>>,
     states: &'a [[Rows; 4]; 2],
     measure_phases: bool,
 }
@@ -428,7 +430,7 @@ fn report(output: &mut io::StdoutLock<'_>, label: &str, samples: &[Measurement])
 fn define_extra(db: &mut Database, actor: &Service, ids: std::ops::Range<usize>) {
     let database = db.id;
     db.store
-        .checked_capture_transaction(BUDGET, |tx, capture| {
+        .checked_capture_transaction(GUARD, |tx, capture| {
             if sql::check_transaction(tx)? != database {
                 return Err(function_error("database identity changed"));
             }
@@ -793,7 +795,7 @@ fn verify_recorded(
     let sql::Changes::Tables(tables) = changes else {
         panic!("expected keys");
     };
-    let sql::TableChanges::Keys { keys, .. } = &tables["sales.order"] else {
+    let sql::TableChanges::Keys { keys, .. } = &tables[&"sales.order".into()] else {
         panic!("expected keys of sales.order");
     };
     for change in keys.values() {
@@ -1113,7 +1115,7 @@ fn images(changes: &sql::Changes, orders: usize, old: bool) -> &'static str {
     let sql::Changes::Tables(tables) = changes else {
         return "reset";
     };
-    let sql::TableChanges::Keys { keys, .. } = &tables["sales.order"] else {
+    let sql::TableChanges::Keys { keys, .. } = &tables[&"sales.order".into()] else {
         return "table_all";
     };
     assert_eq!(keys.len(), orders);

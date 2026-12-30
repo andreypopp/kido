@@ -219,11 +219,11 @@ impl Data {
                         return Err(io::ErrorKind::InvalidData.into());
                     };
                     if let Some(lease) = lease {
-                        tools.complete_tool(
-                            ticket,
-                            completion.result.map_err(error_kind),
-                            lease,
-                        )?;
+                        let text = completion.message;
+                        let result = completion
+                            .result
+                            .map_err(|failure| (error_kind(failure), text));
+                        tools.complete_tool(ticket, result, lease)?;
                     }
                     changed = true;
                     continue;
@@ -489,7 +489,7 @@ impl Data {
         if let DataOp::Tool(ToolOp::Register { tools: definitions }) = &call.op
             && let Err(kind) = tools.reserve_tool(call.peer, call.ticket, definitions)?
         {
-            tools.complete_tool(call.ticket, Err(kind), lease)?;
+            tools.complete_tool(call.ticket, Err((kind, None)), lease)?;
             return Ok(true);
         }
         let peer = if let Some(peer) = self.peers.get(&call.peer) {
@@ -510,7 +510,7 @@ impl Data {
                             )?;
                         }
                         DataOp::Tool(_) => {
-                            tools.complete_tool(call.ticket, Err(ErrorKind::Busy), lease)?
+                            tools.complete_tool(call.ticket, Err((ErrorKind::Busy, None)), lease)?
                         }
                     }
                     return Ok(true);
@@ -617,11 +617,10 @@ mod tests {
     use std::time::Duration;
 
     use crate::admission::tests::{SIGNAL_TEST, tools_fixture};
-    use crate::ipc::until;
+    use crate::ipc::{GUARD, until};
     use crate::lease::tests::LAYOUT;
     use crate::tools::Metadata;
 
-    const TIMEOUT: Duration = Duration::from_secs(2);
     const SERVICE: &str = "{\"id\":\"55555555-5555-4555-8555-555555555555\",\"name\":\"notes\"}";
 
     #[derive(Debug)]
@@ -729,8 +728,8 @@ mod tests {
             let (link, worker) = UnixStream::pair().unwrap();
             link.set_nonblocking(true).unwrap();
             ko_sys::sock::set_send_buffer(worker.as_fd(), 64 * 1024).unwrap();
-            worker.set_read_timeout(Some(TIMEOUT)).unwrap();
-            worker.set_write_timeout(Some(TIMEOUT)).unwrap();
+            worker.set_read_timeout(Some(GUARD)).unwrap();
+            worker.set_write_timeout(Some(GUARD)).unwrap();
             let data = Data::new(DataLink::fixture(link).unwrap(), &mut grant);
             Self {
                 grant,
@@ -770,8 +769,8 @@ mod tests {
 
         fn connect(&mut self) -> BufReader<UnixStream> {
             let stream = UnixStream::connect(self.lock.with_extension("sock")).unwrap();
-            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-            stream.set_write_timeout(Some(TIMEOUT)).unwrap();
+            stream.set_read_timeout(Some(GUARD)).unwrap();
+            stream.set_write_timeout(Some(GUARD)).unwrap();
             send(
                 &stream,
                 &format!(
@@ -794,7 +793,7 @@ mod tests {
                     "2".repeat(64)
                 ),
             );
-            let end = until(TIMEOUT).unwrap();
+            let end = until(GUARD).unwrap();
             let call = loop {
                 self.peer_turn();
                 let lease = self.grant.refresh().unwrap().unwrap();
@@ -1435,7 +1434,7 @@ mod tests {
             send(h.worker.get_ref(), &result(sequence, &known));
             h.worker.get_ref().shutdown(Shutdown::Both).unwrap();
             let mut loss = control_loss.then(|| io::Error::other("lost control"));
-            let end = until(TIMEOUT).unwrap();
+            let end = until(GUARD).unwrap();
             loop {
                 match h.turn_with_loss(loss.take()) {
                     Ok(_) => assert!(Instant::now() < end),
@@ -1457,7 +1456,7 @@ mod tests {
                 }
             ));
             b.get_ref().set_nonblocking(true).unwrap();
-            let end = until(TIMEOUT).unwrap();
+            let end = until(GUARD).unwrap();
             let mut line = Vec::new();
             loop {
                 match b.read_until(b'\n', &mut line) {

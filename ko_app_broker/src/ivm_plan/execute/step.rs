@@ -413,6 +413,32 @@ impl Live {
         self.retained
     }
 
+    /// The highest row key that the plan has given.
+    pub fn last_key(&self) -> u64 {
+        self.next_key
+    }
+
+    /// All rows in their order, the hidden ones also, each with whether the
+    /// statement's order does not tell it from the row before it.
+    pub fn tied_rows(&self) -> impl Iterator<Item = (bool, &[Value])> {
+        let mut previous: Option<&SortKey> = None;
+        self.ordered.iter().map(move |(sort, (_, row))| {
+            let tied = previous.is_some_and(|previous| previous.ties(sort, self.plan.ties));
+            previous = Some(sort);
+            (tied, &**row)
+        })
+    }
+
+    /// The offset and the limit.
+    pub fn window(&self) -> (usize, usize) {
+        let prefix = self.plan.prefix.as_ref();
+        prefix.map_or((0, usize::MAX), |prefix| (prefix.offset, prefix.limit))
+    }
+
+    pub fn unwindowed(&self) -> Option<&str> {
+        self.plan.unwindowed.as_deref()
+    }
+
     /// The rows that the plan holds of its sources.
     pub fn source_rows(&self) -> usize {
         self.cache.iter().map(|rows| rows.len()).sum()

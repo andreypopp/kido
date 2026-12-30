@@ -1303,7 +1303,11 @@ struct HostedDashboard<'a> {
 
 impl<'a> HostedDashboard<'a> {
     fn start(server: &'a Server, project: &Path) -> Self {
-        let made = dashboard_pane(server, project, None, dashboard_args());
+        Self::start_in_session(server, project, None)
+    }
+
+    fn start_in_session(server: &'a Server, project: &Path, session: Option<&Value>) -> Self {
+        let made = dashboard_pane(server, project, session, dashboard_args());
         let owner = made["pane"].as_str().unwrap();
         let lock = session_lock(&instance(server), &made["session"]);
         let mut client = server.ws("/client");
@@ -1368,6 +1372,51 @@ impl<'a> HostedDashboard<'a> {
         fs::remove_file(self.lock).unwrap();
         self.server.delete(&format!("/panes/{}", self.owner)).ok();
     }
+}
+
+const KOA_WAIT: (Duration, Duration) = (Duration::from_secs(60), Duration::from_millis(100));
+
+#[test]
+fn dashboard_data_is_there_for_koa_in_the_same_session() {
+    let s = hosted_dashboard_server();
+    let project = s.scratch.join("project");
+    let services = project.join(".koapp/services");
+    fs::create_dir_all(&services).unwrap();
+    fs::write(
+        services.join("sales.ts"),
+        include_str!("dashboard_fixtures/sales.ts"),
+    )
+    .unwrap();
+    let koa = Path::new(env!("CARGO_MANIFEST_DIR")).join("../koa");
+    let script = r#"node --experimental-import-text testdata/dashboard-pane.ts; printf 'KOA-DONE=%s\n' "$?"; exec cat"#;
+    let made = crate::panes::post(
+        &s,
+        None,
+        "/panes",
+        &json!({"cwd": koa, "command":{"type":"argv", "argv":["/bin/sh", "-c", script]}}),
+    );
+    let pane = made["pane"].as_str().unwrap();
+    let screen = |wanted: &str| {
+        poll_for(wanted, KOA_WAIT, || {
+            let screen = s.screen(pane);
+            assert!(
+                !screen.contains("KOA-DONE=") || screen.contains("KOA-DONE=0"),
+                "{screen}"
+            );
+            screen.contains(wanted)
+        });
+    };
+    screen("KOA-WAITS");
+    let dashboard = HostedDashboard::start_in_session(&s, &project, Some(&made["session"]));
+    poll_for("the sales service", KOA_WAIT, || {
+        dashboard
+            .services()
+            .iter()
+            .any(|row| row["kind"] == "ready" && row["title"] == "Sales")
+    });
+    s.text(pane, "go\n");
+    screen("KOA-DONE=0");
+    dashboard.stop();
 }
 
 #[test]
@@ -1878,7 +1927,7 @@ fn dashboard_page_tools_use_the_native_proxy_and_live_services() {
     let foreign = rpc(13, &owner, &build, json!({"lane":"data","op":{"type":"execute","statement":{"sql":"INSERT INTO \"todo.Todo\" (id, title, done, \"createdBy\") VALUES ('event_00000000000000000001', 'a', FALSE, 'b')", "params":[]}}})).1;
     assert_eq!(
         foreign,
-        json!({"error":"conflict","message":"todo.todo.id: expected an id of \"todo\" (todo_ and 20 characters), got one with the prefix \"event\""})
+        json!({"error":"conflict","message":"todo.Todo.id: expected an id of \"todo\" (todo_ and 20 characters), got one with the prefix \"event\""})
     );
     let nested = json!({"lane":"invoke","op":{"type":"call","name":"todo.add","args":"{\"title\":\"Dated row\",\"dueTo\":\"2031-06-07T08:09:10Z\"}"}});
     assert_eq!(rpc(9, &owner, &build, nested).1["type"], "called");

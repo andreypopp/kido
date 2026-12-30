@@ -614,7 +614,7 @@ fn exchange(
 ) -> Vec<Reply> {
     use std::io::Read;
     let bytes = request.encode(FrameLimit::Established).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + GUARD;
     let mut written = 0;
     let mut output = Vec::new();
     let mut lines = 0;

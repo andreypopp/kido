@@ -1,3 +1,4 @@
+use crate::TableName;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use ko_wire::protocol::tools::Service;
@@ -378,8 +379,8 @@ impl CaptureTxn<'_> {
     fn install(
         &mut self,
         tx: &Transaction<'_>,
-        tables: &BTreeMap<String, Table>,
-        wanted: Option<(Method, BTreeMap<String, Recorded>)>,
+        tables: &BTreeMap<TableName, Table>,
+        wanted: Option<(Method, BTreeMap<TableName, Recorded>)>,
     ) -> rusqlite::Result<Option<Arc<Manifest>>> {
         if self.pending.as_ref().is_some_and(|manifest| {
             !wanted.as_ref().is_some_and(|(method, projection)| {

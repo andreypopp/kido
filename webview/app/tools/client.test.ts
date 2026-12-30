@@ -390,6 +390,33 @@ test("aborted lists settle locally but hold their place until their reply and ac
   assert.equal(service.signal.aborted, false);
 });
 
+test("an abort of a sent tables() rejects early and keeps the connection", async t => {
+  const f = await fixture(t);
+  const listed = Promise.withResolvers<number>();
+  const cancelled = Promise.withResolvers<Extract<Request, { type: "cancel" }>>();
+  let lists = 0;
+  const b = await f.broker({ request(frame, peer) {
+    if (frame.type === "cancel") cancelled.resolve(frame);
+    else if (frame.type === "data" && frame.op.type === "tables") {
+      if (lists++) peer.send({ type: "data", id: frame.id, outcome: { type: "tables", tables: [] } });
+      else listed.resolve(frame.id);
+    } else return false;
+    return true;
+  } });
+  const service = await connect(b.tools());
+  const caller = new AbortController();
+  const rejected = assert.rejects(service.tables("", { signal: caller.signal }), /operation cancelled/);
+  const id = await listed.promise;
+  caller.abort();
+  await rejected;
+  const cancel = await cancelled.promise;
+  assert.equal(cancel.target, id);
+  f.peers[0].send({ type: "cancel_ack", id: cancel.id });
+  f.peers[0].send({ type: "data", id, outcome: { type: "tables", tables: [] } });
+  assert.deepEqual(await service.tables(), []);
+  assert.equal(service.signal.aborted, false);
+});
+
 test("writer backpressure preserves FIFO and an unsent abort consumes no ID", async t => {
   const f = await fixture(t);
   const listing = Promise.withResolvers<number>();
@@ -742,7 +769,7 @@ test("service data uses the SDK and snapshots a queued definition without invoki
   assert.equal(result.rowCount, 1);
   assert.equal(result.rows[0]?.value, 42);
   assert.deepEqual(await service.executeBatch([{ sql: "DELETE FROM notes" }, { sql: "DELETE FROM notes" }]), [
-    { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 },
+    { columns: [], rows: [], rowCount: 0 }, { columns: [], rows: [], rowCount: 0 },
   ]);
   assert.deepEqual(b.frames[0].slice(4).map(frame => frame.type === "data" && frame.op.type), ["define", "execute", "execute_batch"]);
 });
@@ -892,6 +919,46 @@ test("Call stays authoritative after abort; eight calls retain credit until both
     await remaining;
     assert.equal(b.frames[0].filter(frame => frame.type === "invoke").length, 8);
   }
+});
+
+test("1,000 watches open in a window of their own, which holds back no write, then update and close", async t => {
+  const f = await fixture(t);
+  const full = Promise.withResolvers<void>();
+  const held: (() => void)[] = [];
+  let holding = true;
+  let opened = 0;
+  let unwatched = 0;
+  const b = await f.broker({ request(frame, peer) {
+    if (frame.type !== "data") return false;
+    const { id, op } = frame;
+    if (op.type === "watch") {
+      const watch = String(++opened);
+      const open = () => peer.send({ type: "data", id, outcome: { ...watchReset(), watch } });
+      if (!holding) open();
+      else if (held.push(open) === 32) full.resolve();
+    } else if (op.type === "next") {
+      peer.send({ type: "data", id, outcome: { ...watchReset(), watch: op.watch, version: "2",
+        items: [{ key: "1", row: [{ type: "integer", value: "43" }] }] } });
+    } else if (op.type === "unwatch") {
+      unwatched++;
+      peer.send({ type: "data", id, outcome: { type: "unwatched", watch: op.watch } });
+    } else peer.send({ type: "data", id, outcome: { type: "executed", result: emptyQuery } });
+    return true;
+  } });
+  const service = await connect(b.tools());
+  const watches = Array.from({ length: 1000 }, () => service.watch("SELECT 42"));
+  const iterators = watches.map(watch => watch[Symbol.asyncIterator]());
+  const first = Promise.all(iterators.map(iterator => iterator.next()));
+  await full.promise;
+  await service.execute("SELECT 1");
+  assert.equal(held.length, 32);
+  holding = false;
+  for (const open of held) open();
+  await first;
+  const updates = await Promise.all(iterators.map(iterator => iterator.next()));
+  assert.deepEqual(updates.map(update => update.value), watches.map(() => [{ value: 43 }]));
+  await Promise.all(watches.map(watch => watch.close()));
+  assert.equal(unwatched, 1000);
 });
 
 test("eight Returns drain independently of full ordinary and watch cleanup slots", { timeout: 5000 }, async t => {
@@ -1802,6 +1869,11 @@ test("an aborted request in the queue is never sent, and a close rejects the oth
   assert.equal(b.frames[0].filter(frame => frame.type === "cancel").length, 0);
 });
 
+const table = {
+  name: "example.Item", owner: identity,
+  definition: { name: "Item", schema: { type: "object" as const, properties: { id: { type: "string" as const } }, required: ["id"], additionalProperties: false as const } },
+};
+
 test("discovery and a called tool pass a window full of writes which wait for the transaction", { timeout: 10_000 }, async t => {
   const f = await fixture(t);
   const fake = counting(frame => !frame.tx);
@@ -1815,6 +1887,10 @@ test("discovery and a called tool pass a window full of writes which wait for th
       peer.send({ type: "invoke", id, outcome: { type: "registered" } });
     } else if (frame.type === "invoke" && frame.op.type === "search") {
       peer.send({ type: "invoke", id, outcome: { type: "found", tools: [] } });
+    } else if (frame.type === "data" && frame.op.type === "tables") {
+      peer.send({ type: "data", id, outcome: { type: "tables", tables: [] } });
+    } else if (frame.type === "data" && frame.op.type === "describe_table") {
+      peer.send({ type: "data", id, outcome: { type: "table", table } });
     } else if (frame.type === "invoke" && frame.op.type === "call") {
       callId = id;
       peer.send({ type: "event", tx: childTx, event: { type: "invoke", invocation, caller: identity, name: "echo", args: "{}" } });
@@ -1838,6 +1914,8 @@ test("discovery and a called tool pass a window full of writes which wait for th
     entered.resolve();
     await queued.promise;
     assert.deepEqual(await service.search("x"), []);
+    assert.deepEqual(await service.tables(), []);
+    assert.deepEqual(await service.describeTable("example.item"), { name: table.name, owner: identity, schema: table.definition.schema, indexes: [] });
     // The call follows the queued statements of its handle.
     const parent = Array.from({ length: 8 }, () => tx.execute("parent"));
     assert.equal(await tx.call("example.echo", {}), "ok");

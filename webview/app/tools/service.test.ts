@@ -66,7 +66,7 @@ const declared: Record<keyof typeof import("./page-types.d.ts"), "host" | "page"
   tool: "host", obj: "host", str: "host", int: "host", num: "host", bool: "host", arr: "host", opt: "host", lit: "host",
   nullable: "host", union: "host", oneOf: "host", id: "host", newId: "host", service: "host",
   execute: "page", executeBatch: "page", watch: "page", call: "page", client: "page", search: "page", describe: "page",
-  transact: "page", DataWatchError: "page",
+  transact: "page", DataWatchError: "page", tables: "page", describeTable: "page",
 };
 
 test("the host gives each value of ko:app/data which not only a page has", () => {

@@ -42,7 +42,7 @@ async function fixture(t: TestContext, external = false) {
   let rows: readonly Row[] = [];
   function host(module: (scope: Scope) => object, { connect = () => fakeService(), ...options }: Options = {}) {
     const made = serviceHost(approved, {
-      ...options,
+      timeoutMs: 30_000, ...options,
       tools: scope => ({
         module: { service, tool, ...module(scope) },
         connect: async (name, given) => await connect(name, scope, given) as Awaited<ReturnType<Connect>>,
@@ -305,8 +305,14 @@ test("startup failure and timeout both dispose the acquired clients", async t =>
   const f = await fixture(t);
   mkdirSync(f.dir);
   const events: string[] = [];
+  const hung = Promise.withResolvers<void>();
+  const disposed = Promise.withResolvers<void>();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const host = f.host(({ signal, onDispose }) => ({
-    acquire(name: string) { onDispose(() => { assert(signal.aborted); events.push(name); }); },
+    acquire(name: string) {
+      onDispose(() => { assert(signal.aborted); events.push(name); if (name === "broken") disposed.resolve(); });
+      if (name === "stalled") hung.resolve();
+    },
   }), { startMs: 250 });
   for (const [name, body] of [["broken", "throw Error('startup failed');"], ["stalled", "await new Promise(() => {});"]]) {
     writeFileSync(join(f.dir, `${name}.ts`), `
@@ -314,7 +320,10 @@ test("startup failure and timeout both dispose the acquired clients", async t =>
       export default service('${name}', { async start() { acquire(${JSON.stringify(name)}); ${body} } });
     `);
   }
-  await host.started();
+  const started = host.started();
+  await Promise.all([hung.promise, disposed.promise]);
+  t.mock.timers.tick(250);
+  await started;
   assert.deepEqual(events.sort(), ["broken", "stalled"]);
   const stalled = "Start the dashboard again. start(): did not end in 0.25 seconds.";
   assert.deepEqual(failed(f.failures()), ["start(): startup failed", stalled]);
@@ -332,20 +341,27 @@ test("a close timeout quarantines both the original entry and its canonical targ
   const f = await fixture(t);
   mkdirSync(f.dir);
   const events: string[] = [];
+  const closing = Promise.withResolvers<void>();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const host = f.host(({ onDispose }) => ({
     record(event: string) { events.push(event); onDispose(() => { events.push(`dispose:${event}`); }); },
+    closing: () => closing.resolve(),
   }), { timeoutMs: 250 });
   const entry = join(f.dir, "service.ts");
   const target = join(f.root, "work.ts");
   symlinkSync(target, entry);
-  writeFileSync(target, `${record} ${starting("record('start'); return () => new Promise(() => {});")}`);
+  writeFileSync(target, `${record} import { closing } from "ko:app/data";
+    ${starting("record('start'); return () => { closing(); return new Promise(() => {}); };")}`);
   await host.started();
   replace(target, `${record} ${starting("record('canonical retry')")}`);
   rmSync(entry);
   symlinkSync(target, join(f.dir, "alias.ts"));
   writeFileSync(entry, `${record} ${starting("record('logical retry')")}`);
   writeFileSync(join(f.dir, "unrelated.ts"), `${record} ${starting("record('unrelated')")}`);
-  await host.started();
+  const started = host.started();
+  await closing.promise;
+  t.mock.timers.tick(250);
+  await started;
   assert.deepEqual(events, ["start", "dispose:start", "unrelated"]);
   assert.deepEqual(failed(f.failures()), ["Start the dashboard again. Service close timed out."]);
   await host.started();
@@ -536,6 +552,8 @@ test("tables, tools and start() of a definition run in order, and each error nam
         events.push([name, table, JSON.parse(JSON.stringify(options))]);
       },
       register: async (tools: object) => { events.push([...Object.keys(tools)]); },
+      tables: async () => { events.push("tables"); return []; },
+      describeTable: async (table: string) => { events.push(table); return { name: table, owner: { id: "", name }, schema: { type: "object", properties: {}, required: [], additionalProperties: false } }; },
       ready: async () => { events.push("ready"); },
     }),
   });
@@ -544,11 +562,11 @@ test("tables, tools and start() of a definition run in order, and each error nam
     export default service('a', {
       tables: { One: { type: 'object' }, Two: { schema: { type: 'object' }, unique: [['x']] } },
       tools: { run },
-      start(self) { record(Object.keys(self)); },
+      async start(self) { record(Object.keys(self)); await self.tables(); await self.describeTable('a.One'); },
     });`);
   await host.started();
-  assert.deepEqual(events, [["a", "One", {}], ["a", "Two", { unique: [["x"]] }], ["run"], "ready"]);
-  assert.deepEqual(members.sort(), ["call", "client", "describe", "execute", "executeBatch", "identity", "listServices", "search", "transact", "watch"]);
+  assert.deepEqual(events, [["a", "One", {}], ["a", "Two", { unique: [["x"]] }], ["run"], "tables", "a.One", "ready"]);
+  assert.deepEqual(members.sort(), ["call", "client", "describe", "describeTable", "execute", "executeBatch", "identity", "listServices", "search", "tables", "transact", "watch"]);
   events.length = 0;
   for (const [name, body] of [
     ["b", "tables: { Bad: { type: 'object' } }"],

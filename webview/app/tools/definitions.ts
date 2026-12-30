@@ -1,6 +1,7 @@
 import { compile, type JsonSchema, type Schema, type Static } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
 import { decodeJson, encodeJson } from "./invoke-wire.ts";
+import type { TableOperations } from "./data-access.ts";
 import type { TransactionContext } from "./transactions.ts";
 import type { ErrorKind as BrokerErrorKind } from "./wire.ts";
 
@@ -41,7 +42,7 @@ export interface Operations {
   client<S extends ServiceDefinition | Tools>(name: NameOf<S>): ClientOf<S>;
 }
 
-export interface CallContext extends Operations, TransactionContext {
+export interface CallContext extends Operations, TableOperations, TransactionContext {
   readonly caller: { readonly id: string; readonly name: string };
 }
 

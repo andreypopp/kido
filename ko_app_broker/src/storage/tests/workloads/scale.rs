@@ -1,3 +1,4 @@
+use crate::TableName;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::sales::{Rows, Statement, WORKLOADS, WorkloadKind, int, read, text, trace};
@@ -62,7 +63,7 @@ impl Sample {
         }
     }
 
-    pub(super) fn expected_keys(self) -> BTreeMap<String, BTreeSet<String>> {
+    pub(super) fn expected_keys(self) -> BTreeMap<TableName, BTreeSet<String>> {
         let groups: &[(&str, std::ops::RangeInclusive<u32>)] = match self {
             Self::Quiet => &[("sales.customer", 3..=3)],
             Self::Sparse | Self::RepeatedKey => &[("sales.order", 1_000_100..=1_000_100)],
@@ -92,7 +93,7 @@ impl Sample {
                         _ => unreachable!(),
                     })
                     .collect();
-                ((*table).to_owned(), keys)
+                ((*table).into(), keys)
             })
             .collect()
     }

@@ -1,7 +1,7 @@
 import { addAbortListener } from "node:events";
 import { isAbsolute } from "node:path";
 import { connectService, type Service } from "./client.ts";
-import { paneDiscovery, type PaneFacts } from "./pane.ts";
+import { NoBrokerError, paneDiscovery, type PaneFacts } from "./pane.ts";
 import { checkSignal, socketPath, ToolsSocket } from "./socket.ts";
 import { isServiceName } from "./wire.ts";
 
@@ -10,6 +10,12 @@ type Connection = {
   waiters: Set<PromiseWithResolvers<Service>>;
   service?: Service;
 };
+
+// A stale socket refuses, and the file can go away after discovery.
+function absent(error: unknown) {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause instanceof Error && "code" in cause && (cause.code === "ECONNREFUSED" || cause.code === "ENOENT");
+}
 
 export function paneClient(facts: Readonly<PaneFacts>, options: {
   stateHome: string;
@@ -47,7 +53,9 @@ export function paneClient(facts: Readonly<PaneFacts>, options: {
       checkSignal(signal);
       const socket = link = new ToolsSocket(socketPath(attempt.socket));
       listener = addAbortListener(signal, () => { void socket.close(); });
-      const welcome = await socket.hello(attempt.hello);
+      const welcome = await socket.hello(attempt.hello).catch(error => {
+        throw absent(error) ? new NoBrokerError() : error;
+      });
       attempt.accept(welcome);
       socket.signal.throwIfAborted();
       const service = await connectService(socket, { stateHome, database: welcome.database, name, title, description }, task => {

@@ -1,4 +1,4 @@
-import { dataAccess, dataExecute, type DataClient, type DataPort } from "./data-access.ts";
+import { dataAccess, dataExecute, tableAccess, type DataClient, type DataPort } from "./data-access.ts";
 import type { Operations } from "./definitions.ts";
 import { isDataResult } from "./data-wire.ts";
 import { invokeCalls, invokeDiscovery, type InvokePort } from "./invoke-calls.ts";
@@ -9,7 +9,7 @@ import type { Guard } from "./guard.ts";
 import { isTxOutcome, silenceMs, type TxHandle } from "./transaction-wire.ts";
 import { outerData, outerOperations, transactionClient, type TransactionContext } from "./transactions.ts";
 
-export { DataWatchError, type SqlResult, type SqlRow, type SqlScalar, type SqlStatement, type SqlWatch } from "./data-access.ts";
+export { DataWatchError, type Index, type TableContract, type TableSummary, type SqlResult, type SqlRow, type SqlScalar, type SqlStatement, type SqlWatch } from "./data-access.ts";
 export type { ClientOf, Contract, Json, JsonObject, Options, ServiceDefinition, ToolName, ToolSummary } from "./definitions.ts";
 export type { TransactOptions, Transaction } from "./transactions.ts";
 export { newId } from "../row-id.ts";
@@ -154,6 +154,7 @@ export const { execute, call, client } = outerOperations(guard, { execute: acces
   Pick<DataClient, "execute"> & Pick<Operations, "call" | "client">;
 export const { executeBatch, watch } = outerData(guard, accessed);
 export const { search, describe } = invokeDiscovery(invokes, signal);
+export const { tables, describeTable } = tableAccess(data);
 const transactions = transactionClient({ signal, guard,
   request: (op, caller) => post({ lane: "transaction", op }, caller).then(reply => {
     if (!isTxOutcome(reply)) throw pageError("invalid");

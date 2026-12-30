@@ -19,7 +19,7 @@ fn release_refresh_cost_benchmark() {
         nullable: false,
     };
     let spec = SourceSpec {
-        name: "sales.order".to_owned(),
+        name: "sales.order".into(),
         primary_key: 0,
         columns: vec![
             column("id", Kind::Text),

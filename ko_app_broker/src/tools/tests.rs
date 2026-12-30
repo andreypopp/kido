@@ -12,6 +12,7 @@ use ko_wire::protocol::tools::FrameLimit;
 
 use super::peer::ACTIVE;
 use super::*;
+use crate::ipc::GUARD;
 use crate::lease::{
     Stream,
     tests::{LAYOUT, WELCOME},
@@ -99,7 +100,7 @@ impl Harness {
     }
 
     fn until(&mut self, condition: impl Fn(&Tools) -> bool) {
-        let deadline = Instant::now().checked_add(Duration::from_secs(2)).unwrap();
+        let deadline = Instant::now().checked_add(GUARD).unwrap();
         while !condition(&self.tools) {
             assert!(Instant::now() < deadline);
             self.tick();
@@ -108,9 +109,8 @@ impl Harness {
 
     fn connect(&mut self) -> UnixStream {
         let peer = UnixStream::connect(&self.path).unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        peer.set_write_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        peer.set_read_timeout(Some(GUARD)).unwrap();
+        peer.set_write_timeout(Some(GUARD)).unwrap();
         self.tick();
         peer
     }
@@ -1064,7 +1064,7 @@ fn only_a_socket_without_a_listener_is_abandoned() {
     // The broker's listener can close after its link to the storage process.
     let dying = UnixListener::bind(&path).unwrap();
     std::thread::scope(|scope| {
-        let removal = scope.spawn(|| remove(Duration::from_secs(5)));
+        let removal = scope.spawn(|| remove(GUARD));
         drop(dying.accept().unwrap());
         drop(dying);
         removal.join().unwrap().unwrap();

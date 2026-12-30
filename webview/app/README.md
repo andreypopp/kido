@@ -234,7 +234,8 @@ export default service("todo", {
 ```
 
 - The key in `tables` is the table name in `id("Todo")`. SQL uses
-  `"service.table"`. A table without indexes can be only its schema.
+  `"service.table"` with that name, in any case of its letters. A table
+  without indexes can be only its schema.
 - `indexes` and `unique` are the complete set of the table. A table
   without them loses its earlier indexes.
 - `start(service, signal)` is optional. It runs after the tables exist
@@ -290,8 +291,10 @@ document.querySelector("#root")!.textContent = rows.map(row => row.title).join("
 - Use `search`, `describe` and `call` for tools whose names you get at
   run time. `client` uses the same calls with the types of the service.
 - Use `execute` or `executeBatch` to read or change data. Pass SQL
-  parameters separately from the statement. A result has `rows` and
-  `rowCount`.
+  parameters separately from the statement. A result has `columns`, `rows`
+  and `rowCount`.
+- Use `tables(query)` to find the tables of all services by name, title or
+  description, and `describeTable(name)` for the schema of one table.
 - Use `watch` to read snapshots of a query with `for await`. Close the
   watch when you no longer need it.
 - Use `transact(async tx => { ... })` to commit SQL and tool calls

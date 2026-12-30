@@ -32,6 +32,7 @@ function fixture(identity: Service, tx = id(100), route?: (op: Extract<InvokeOpe
     async request(op) { return op.type === "ready" ? { type: "ready", id: 1 } : { type: "services", id: 1, rows: [] }; },
     async data(op, signal, tx): Promise<DataResult> {
       signal?.throwIfAborted();
+      if (op.type === "tables") return { type: "tables", tables: [] };
       sql.push({ op, tx });
       assert.equal(op.type, "execute");
       return { type: "executed", result: { columns: ["n"], rows: [[{ type: "integer", value: "1" }]], row_count: "1" } };
@@ -110,6 +111,7 @@ test("service transaction carries fresh child frames and each call uses the send
       await tx.execute("provider", [0.5]);
     });
     await ctx.search();
+    assert.deepEqual(await ctx.tables(), []);
     await ctx.describe("calendar.add");
     return remote.add();
   } }) };
@@ -136,6 +138,7 @@ test("service transaction carries fresh child frames and each call uses the send
     assert.deepEqual(leaf.entries.map(op => op.type), ["register", "return"]);
     assert.equal(context.signal.aborted, true);
     await assert.rejects(context.search());
+    await assert.rejects(context.tables());
     await assert.rejects(context.describe("calendar.add"));
     await assert.rejects(context.client<typeof leafTools>("calendar").add());
   } finally {

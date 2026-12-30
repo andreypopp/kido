@@ -27,7 +27,7 @@ function invocation(n: number, name: string, args: object = {}): Extract<InvokeE
 }
 
 function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promise<InvokeOutcome> | undefined,
-  hook?: Parameters<typeof invocationClient>[2]) {
+  hook?: Parameters<typeof invocationClient>[3]) {
   const controller = new AbortController();
   const requests: InvokeOperation[] = [];
   const port: InvokePort = { signal: controller.signal, async request(op, signal) {
@@ -48,7 +48,7 @@ function fixture(override?: (op: InvokeOperation, signal?: AbortSignal) => Promi
     operations(signal, current) {
       return { ...invokeCalls(port, signal, current), async execute() { throw new Error("Unexpected data request."); } };
     },
-  }), hook);
+  }), async () => { throw new Error("Unexpected data request."); }, hook);
   return { ...client, controller, requests, returns: () => requests.filter(op => op.type === "return") };
 }
 

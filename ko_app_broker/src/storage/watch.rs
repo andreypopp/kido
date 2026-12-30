@@ -1,3 +1,4 @@
+use crate::TableName;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZeroU64;
@@ -37,8 +38,8 @@ use fallback::{Fallback, Why};
 use incremental::{Deadline, Incremental};
 use sqlite::{same_result, same_values};
 
-const MAX_PEER_SUBSCRIPTIONS: usize = 16;
-const MAX_SUBSCRIPTIONS: usize = 128;
+/// A guard against a faulty client.
+const MAX_PEER_SUBSCRIPTIONS: usize = 16_384;
 const MAX_RETAINED: usize = 256 * 1024 * 1024;
 /// Changed keys over this number and over a third of a plan's rows seed it
 /// again instead of a step.
@@ -57,6 +58,8 @@ impl Peer {
 #[derive(Debug)]
 pub enum WatchError {
     Limit,
+    /// The connection has this many open watches.
+    Full(usize),
     Unknown,
     Future,
     Exhausted,
@@ -79,6 +82,12 @@ impl From<rusqlite::Error> for WatchError {
 impl fmt::Display for WatchError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(match self {
+            Self::Full(limit) => {
+                return write!(
+                    out,
+                    "this connection has {limit} open watches, which is the limit; close some"
+                );
+            }
             Self::Limit => "watch capacity exceeded",
             Self::Unknown => "unknown watch",
             Self::Future => "future watch version",
@@ -152,6 +161,7 @@ pub struct Registry {
     views: BTreeMap<Watch, View>,
     stats: WatchStats,
     allowance: Allowance,
+    watch_guard: usize,
     /// `None` gives a seed and a step all the time that they need.
     time_limit: Option<Duration>,
     #[cfg(test)]
@@ -177,10 +187,26 @@ struct View {
     version: NonZeroU64,
     /// The view had rows once.
     answered: bool,
+    /// The highest row key that a plan or a SQLite result of the view had.
+    keys: u64,
     members: usize,
     statement_bytes: usize,
     state_bytes: usize,
     state: State,
+    /// What a dropped state leaves of the plans that failed. Only a new schema
+    /// version clears it.
+    kept: Option<Kept>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Kept {
+    /// Of a live plan.
+    Plan {
+        failures: u32,
+        since_work: Option<u32>,
+    },
+    /// Of a view on SQLite.
+    Sqlite(Fallback),
 }
 
 #[derive(Debug)]
@@ -193,7 +219,7 @@ enum State {
     Incremental {
         plan: Box<Incremental>,
         columns: Vec<String>,
-        sources: BTreeSet<String>,
+        sources: BTreeSet<TableName>,
         dirty: DirtyKeys,
         latest: Option<Edits>,
     },
@@ -219,6 +245,7 @@ impl Registry {
             views: BTreeMap::new(),
             stats: WatchStats::default(),
             allowance,
+            watch_guard: MAX_PEER_SUBSCRIPTIONS,
             time_limit: Some(TIME_LIMIT),
             #[cfg(test)]
             record_old: true,
@@ -236,6 +263,18 @@ impl Registry {
     #[cfg(test)]
     pub(in crate::storage) fn time_limit(&mut self, limit: Option<Duration>) {
         self.time_limit = limit;
+    }
+
+    #[cfg(test)]
+    pub(in crate::storage) fn watch_guard(&mut self, watches: usize) {
+        self.watch_guard = watches;
+    }
+
+    fn admit(&self, peer: Peer) -> Result<(), WatchError> {
+        match self.peers.get(&peer) {
+            Some(subs) if subs.len() >= self.watch_guard => Err(WatchError::Full(self.watch_guard)),
+            _ => Ok(()),
+        }
     }
 
     #[cfg(test)]
@@ -341,6 +380,10 @@ impl Registry {
             .is_some_and(|observed| observed != compiled.version)
         {
             self.invalidate();
+            // The new schema can let each statement have a plan.
+            for view in self.views.values_mut() {
+                view.kept = None;
+            }
         }
         self.observed = Some(compiled.version);
         Ok(())
@@ -357,8 +400,7 @@ impl Registry {
     pub fn invalidate(&mut self) {
         self.end_runs(None);
         for view in self.views.values_mut() {
-            view.state = State::Recover;
-            view.state_bytes = 0;
+            view.recover();
         }
         self.account();
     }
@@ -404,10 +446,7 @@ impl Registry {
                 else {
                     return None;
                 };
-                Some((
-                    name.as_str(),
-                    projected::Layout::new(name, &recorded.spec, keys)?,
-                ))
+                Some((name, projected::Layout::new(name, &recorded.spec, keys)?))
             })
             .collect();
         for view in self.views.values_mut() {
@@ -433,8 +472,7 @@ impl Registry {
                             .saturating_sub(before)
                             .saturating_add(dirty.retained_bytes());
                     } else {
-                        view.state = State::Recover;
-                        view.state_bytes = 0;
+                        view.recover();
                     }
                 }
             }
@@ -443,15 +481,14 @@ impl Registry {
         self.account();
     }
 
-    fn recover_readers(&mut self, tables: &BTreeMap<String, TableChanges>) {
+    fn recover_readers(&mut self, tables: &BTreeMap<TableName, TableChanges>) {
         for view in self.views.values_mut() {
             if let State::Incremental { sources, .. } = &view.state
                 && sources
                     .iter()
                     .any(|source| matches!(tables.get(source), Some(TableChanges::All)))
             {
-                view.state = State::Recover;
-                view.state_bytes = 0;
+                view.recover();
             }
         }
     }
@@ -465,14 +502,7 @@ impl Registry {
         statement: Statement,
     ) -> Result<Outcome, WatchError> {
         self.caller(Caller::Watch)?;
-        if self
-            .peers
-            .get(&peer)
-            .is_some_and(|subs| subs.len() >= MAX_PEER_SUBSCRIPTIONS)
-            || self.peers.values().map(BTreeMap::len).sum::<usize>() >= MAX_SUBSCRIPTIONS
-        {
-            return Err(WatchError::Limit);
-        }
+        self.admit(peer)?;
         let token = match self.last_token {
             None => NonZeroU64::MIN,
             Some(last) => last.checked_add(1).ok_or(WatchError::Exhausted)?,
@@ -500,8 +530,10 @@ impl Registry {
                 statement,
                 version: NonZeroU64::MIN,
                 answered: true,
+                keys: 0,
                 members: 1,
                 state: State::Recover,
+                kept: None,
             };
             let available = available
                 .checked_sub(view.retained_bytes())
@@ -689,65 +721,83 @@ impl Registry {
         };
         let sqlite_only = self.sqlite_only;
         let view = self.views.get_mut(&key).ok_or(WatchError::Unknown)?;
+        view.keep_keys();
+        let last_key = view.keys;
+        view.kept = view.keeps();
         let old_bytes = std::mem::take(&mut view.state_bytes);
         let old = std::mem::replace(&mut view.state, State::Recover);
         self.stats.refreshes = self.stats.refreshes.saturating_add(1);
-        let ((state, bytes), changed) = match old {
+        // The result of SQLite that the view has, and why it has no plan.
+        let (old, on_sqlite) = match old {
             State::Sqlite {
-                result,
-                mut fallback,
-                ..
-            } => {
+                result, fallback, ..
+            } => (State::Recover, Some((Some(result), fallback))),
+            State::Recover => match view.kept {
+                Some(Kept::Sqlite(fallback)) => (State::Recover, Some((None, fallback))),
+                _ => (State::Recover, None),
+            },
+            plan => (plan, None),
+        };
+        let ((state, bytes), changed) = match (old, on_sqlite) {
+            (_, Some((result, mut fallback))) => {
                 let context = context.as_ref().ok_or(WatchError::Rejected)?;
                 if !sqlite_only && fallback.due(room.available) {
-                    let worked = fallback.after_work();
                     let (state, bytes) = rebuild(
                         context,
                         &view.statement,
                         None,
                         History {
                             failures: fallback.failures(),
-                            worked,
+                            since_work: fallback.after_work().then_some(0),
+                            last_key,
                         },
                         room,
                         &deadline,
                         &mut self.stats,
                     )?;
                     let changed = !matches!(
-                        &state,
-                        State::Sqlite { result: updated, .. } if same_result(&result, updated)
+                        (&result, &state),
+                        (Some(result), State::Sqlite { result: updated, .. })
+                            if same_result(result, updated)
                     );
                     ((state, bytes), changed)
                 } else {
                     let start = Instant::now();
                     let updated = query(context, &view.statement, &mut self.stats)?;
                     fallback.requeried(room.took(start.elapsed()));
-                    if same_result(&result, &updated) {
-                        let state = State::Sqlite {
-                            result,
-                            dirty: false,
-                            fallback,
-                        };
-                        ((state, old_bytes), false)
-                    } else {
-                        let state = State::Sqlite {
-                            result: updated,
-                            dirty: false,
-                            fallback,
-                        };
-                        (state.bounded(available)?, true)
+                    match result {
+                        Some(result) if same_result(&result, &updated) => {
+                            let state = State::Sqlite {
+                                result,
+                                dirty: false,
+                                fallback,
+                            };
+                            ((state, old_bytes), false)
+                        }
+                        _ => {
+                            let state = State::Sqlite {
+                                result: updated,
+                                dirty: false,
+                                fallback,
+                            };
+                            (state.bounded(available)?, true)
+                        }
                     }
                 }
             }
-            State::Incremental {
-                plan,
-                columns,
-                sources,
-                dirty,
-                latest,
-            } => {
+            (
+                State::Incremental {
+                    plan,
+                    columns,
+                    sources,
+                    dirty,
+                    latest,
+                },
+                None,
+            ) => {
                 let (cost, failures, since_work) = (plan.cost, plan.failures, plan.since_work);
-                let mut worked = false;
+                // What a new seed of this plan keeps.
+                let mut kept = since_work;
                 let changes = dirty.count();
                 // `None` seeds again, a reason uses SQLite.
                 let mut skip = None;
@@ -784,7 +834,7 @@ impl Registry {
                         // no use.
                         Err(Why::Work) if since_work.is_none() => {
                             self.stats.work_reseeds = self.stats.work_reseeds.saturating_add(1);
-                            worked = true;
+                            kept = Some(0);
                         }
                         Err(why) => skip = Some(why),
                     }
@@ -807,7 +857,11 @@ impl Registry {
                                 &context,
                                 &view.statement,
                                 skip,
-                                History { failures, worked },
+                                History {
+                                    failures,
+                                    since_work: kept,
+                                    last_key,
+                                },
                                 room,
                                 &deadline,
                                 &mut self.stats,
@@ -817,14 +871,25 @@ impl Registry {
                     }
                 }
             }
-            State::Recover => {
+            (State::Recover | State::Sqlite { .. }, None) => {
+                let (failures, since_work) = match view.kept {
+                    Some(Kept::Plan {
+                        failures,
+                        since_work,
+                    }) => (failures, since_work),
+                    _ => (0, None),
+                };
                 self.stats.reseeds = self.stats.reseeds.saturating_add(1);
                 (
                     rebuild(
                         context.as_ref().ok_or(WatchError::Rejected)?,
                         &view.statement,
                         sqlite_only.then(unsupported),
-                        History::default(),
+                        History {
+                            failures,
+                            since_work,
+                            last_key,
+                        },
                         room,
                         &deadline,
                         &mut self.stats,
@@ -838,6 +903,7 @@ impl Registry {
         }
         view.state = state;
         view.state_bytes = bytes;
+        view.kept = None;
         Ok(())
     }
 }
@@ -846,8 +912,10 @@ impl Registry {
 #[derive(Debug, Clone, Copy, Default)]
 struct History {
     failures: u32,
-    /// The last one needed more than the work limit.
-    worked: bool,
+    /// The steps since one needed more than the work limit.
+    since_work: Option<u32>,
+    /// The view's highest row key.
+    last_key: u64,
 }
 
 /// The limits of a seed.
@@ -881,6 +949,34 @@ fn count(stats: &mut WatchStats, why: Why) {
 }
 
 impl View {
+    fn keep_keys(&mut self) {
+        self.keys = self.keys.max(match &self.state {
+            State::Incremental { plan, .. } => plan.live.last_key(),
+            State::Sqlite { result, .. } => u64::try_from(result.rows.len()).unwrap_or(u64::MAX),
+            State::Recover => 0,
+        });
+    }
+
+    /// What stays if the state is dropped.
+    fn keeps(&self) -> Option<Kept> {
+        match &self.state {
+            State::Incremental { plan, .. } => Some(Kept::Plan {
+                failures: plan.failures,
+                since_work: plan.since_work,
+            }),
+            State::Sqlite { fallback, .. } => Some(Kept::Sqlite(*fallback)),
+            State::Recover => self.kept,
+        }
+    }
+
+    /// Drops the state of the view.
+    fn recover(&mut self) {
+        self.keep_keys();
+        self.kept = self.keeps();
+        self.state = State::Recover;
+        self.state_bytes = 0;
+    }
+
     fn check_version(&self, after: Option<Version>) -> Result<(), WatchError> {
         if after.is_some_and(|after| NonZeroU64::from(after) > self.version) {
             return Err(WatchError::Future);
@@ -937,9 +1033,11 @@ impl State {
     }
 
     fn retained_bytes(&self) -> usize {
-        let labels = |columns: &[String], sources: &BTreeSet<String>| {
-            columns.iter().chain(sources).fold(0_usize, |bytes, name| {
-                bytes.saturating_add(64).saturating_add(name.capacity())
+        let labels = |columns: &[String], sources: &BTreeSet<TableName>| {
+            let columns = columns.iter().map(String::capacity);
+            let sources = sources.iter().map(|name| name.as_str().len());
+            columns.chain(sources).fold(0_usize, |bytes, length| {
+                bytes.saturating_add(64).saturating_add(length)
             })
         };
         match self {
@@ -1048,16 +1146,16 @@ fn rebuild(
             context,
             statement,
             &oracle,
-            room.available,
-            room.memory,
+            room,
             deadline,
             stats,
+            history.last_key,
         )?;
         let why = match seeded {
             Ok(mut plan) => {
                 plan.cost = room.took(start.elapsed());
                 plan.failures = history.failures;
-                plan.since_work = history.worked.then_some(0);
+                plan.since_work = history.since_work;
                 let state = State::Incremental {
                     plan: Box::new(plan),
                     columns: oracle.columns.clone(),

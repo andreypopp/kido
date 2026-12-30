@@ -24,6 +24,7 @@ pub(super) const SERVICES_DDL: &str = "CREATE TABLE koapp_services (
     description TEXT NOT NULL
 ) STRICT";
 
+mod tables;
 mod tools;
 pub(super) use tools::{TOOLS_DDL, tool_operation};
 
@@ -567,6 +568,18 @@ mod tests {
         db.store
             .connection
             .execute_batch("DROP TABLE koapp_services; PRAGMA user_version=1")
+            .unwrap();
+        db.close().unwrap();
+        assert_reopen_refused(&project, INCOMPATIBLE);
+    }
+
+    #[test]
+    fn refuses_format_four_and_leaves_the_files() {
+        let project = Project::new();
+        let db = project.open();
+        db.store
+            .connection
+            .pragma_update(None, "user_version", 4)
             .unwrap();
         db.close().unwrap();
         assert_reopen_refused(&project, INCOMPATIBLE);
