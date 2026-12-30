@@ -1,15 +1,28 @@
 import { decodeJson, encodeJson } from "./invoke-wire.ts";
+import { isRowIdPattern } from "../row-id.ts";
 
 export const FORMATS = ["uuid", "date-time", "date", "time", "email", "uri"] as const;
 const NUMBER_KEYWORDS = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"] as const;
 const STRING_KEYWORDS = ["minLength", "maxLength", "pattern", "format"] as const;
 const MAX_LENGTH = 2147483647;
 
+/** Whether pi-schema can compile the pattern. The broker accepts fewer patterns. */
+export function compiles(pattern: string): boolean {
+  return ["u", ""].some(flags => {
+    try {
+      new RegExp(pattern, flags);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 type Annotations = { title?: string; description?: string };
 export type FieldType = Annotations & (
   | { type: "boolean"; enum?: boolean[] }
   | ({ type: "integer" | "number"; enum?: number[] } & { [K in typeof NUMBER_KEYWORDS[number]]?: number })
-  | { type: "string"; enum?: string[]; minLength?: number; maxLength?: number; pattern?: "\\S";
+  | { type: "string"; enum?: string[]; minLength?: number; maxLength?: number; pattern?: string;
     format?: typeof FORMATS[number] }
 );
 export type Field = FieldType | { anyOf: [FieldType, { type: "null" }] };
@@ -127,7 +140,9 @@ function parse(node: unknown, fail: (message: string) => never): Parsed {
     if (!applies.includes(key)) fail(`keyword "${key}" does not apply to type "${type ?? "null"}".`);
     const value = node[key];
     if (key === "pattern") {
-      if (value !== "\\S") fail(`keyword "pattern" supports only "\\S".`);
+      if (value !== "\\S" && (typeof value !== "string" || !isRowIdPattern(value))) {
+        fail(`keyword "pattern" supports only "\\S" and id().`);
+      }
     } else if (key === "format") {
       if (!FORMATS.some(format => format === value)) fail(`keyword "format" has an unsupported value.`);
     } else if (key === "minLength" || key === "maxLength") {

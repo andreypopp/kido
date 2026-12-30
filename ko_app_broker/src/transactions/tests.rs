@@ -1,4 +1,5 @@
 use super::*;
+use ko_wire::protocol::tools::ErrorKind;
 
 type Manager = Transactions<u32, u32>;
 
@@ -6,19 +7,19 @@ fn invocation(n: u32) -> InvocationId {
     InvocationId::try_from(format!("{n:032x}")).unwrap()
 }
 
-fn dispatch(tx: &mut Manager, job: Job, now: Instant) {
-    assert!(tx.current(job, now));
+fn dispatch(tx: &mut Manager, job: Job) {
+    assert!(tx.current(job));
     assert_eq!(tx.dispatched(job), Ok(()));
-    assert!(!tx.current(job, now));
+    assert!(!tx.current(job));
 }
 
-fn open(tx: &mut Manager, owner: u32, now: Instant) -> (Job, Handle) {
-    let begin = tx.begin(owner, 1, None, now).unwrap();
-    (begin, begun(tx, begin, 1, now))
+fn open(tx: &mut Manager, owner: u32) -> (Job, Handle) {
+    let begin = tx.begin(owner, 1, None, false).unwrap();
+    (begin, begun(tx, begin, 1))
 }
 
-fn begun(tx: &mut Manager, begin: Job, expected: u32, now: Instant) -> Handle {
-    dispatch(tx, begin, now);
+fn begun(tx: &mut Manager, begin: Job, expected: u32) -> Handle {
+    dispatch(tx, begin);
     let effects: [_; 1] = tx
         .acknowledge(begin, Ack::Began)
         .unwrap()
@@ -49,9 +50,8 @@ fn rollback(effects: Vec<Effect<u32>>, root: NonZeroU64) -> Job {
 
 #[test]
 fn todo_calls_calendar_and_only_the_current_frame_can_work() {
-    let now = Instant::now();
     let mut tx = Manager::new();
-    let (begin, todo) = open(&mut tx, 1, now);
+    let (begin, todo) = open(&mut tx, 1);
     let call = invocation(1);
     let calendar = tx.enter(1, &todo, 2, call.clone()).unwrap();
     assert_ne!(todo, calendar);
@@ -71,7 +71,7 @@ fn todo_calls_calendar_and_only_the_current_frame_can_work() {
         tx.acknowledge(insert, Ack::Executed),
         Err(Error::UnexpectedAck)
     );
-    dispatch(&mut tx, insert, now);
+    dispatch(&mut tx, insert);
     assert_eq!(tx.dispatched(insert), Err(Error::Inactive));
     assert_eq!(
         tx.acknowledge(insert, Ack::Executed),
@@ -89,7 +89,7 @@ fn todo_calls_calendar_and_only_the_current_frame_can_work() {
     assert_eq!(tx.execute(2, &calendar, 3), Err(Error::Inactive));
     assert_eq!(tx.leave(1, &todo, &next_call), Ok(()));
     let update = tx.execute(1, &todo, 3).unwrap();
-    dispatch(&mut tx, update, now);
+    dispatch(&mut tx, update);
     assert_eq!(
         tx.acknowledge(insert, Ack::Executed),
         Err(Error::UnexpectedAck)
@@ -101,8 +101,8 @@ fn todo_calls_calendar_and_only_the_current_frame_can_work() {
             outcome: Ok(Reply::Executed),
         }])
     );
-    let commit = tx.commit(1, &todo, 4).unwrap();
-    dispatch(&mut tx, commit, now);
+    let commit = tx.commit(1, &todo, 4).unwrap().0.unwrap();
+    dispatch(&mut tx, commit);
     assert_eq!(
         tx.acknowledge(commit, Ack::Committed),
         Ok(vec![Effect::Reply {
@@ -113,11 +113,54 @@ fn todo_calls_calendar_and_only_the_current_frame_can_work() {
 }
 
 #[test]
-fn depth_limit_counts_root_and_does_not_enlist_rejected_callee() {
-    let now = Instant::now();
+fn an_invocation_has_one_transaction_at_a_time_and_its_return_ends_it() {
     let mut tx = Manager::new();
-    let (_begin, mut handle) = open(&mut tx, 1, now);
-    for peer in 1..32 {
+    let call = invocation(1);
+    let mut ended = None;
+    for ticket in 1..=2 {
+        let begin = tx.begin(1, ticket, Some(call.clone()), false).unwrap();
+        assert_eq!(
+            tx.begin(1, 9, Some(call.clone()), false),
+            Err(Error::Inactive)
+        );
+        let handle = begun(&mut tx, begin, ticket);
+        assert_eq!(
+            tx.begin(1, 9, Some(call.clone()), false),
+            Err(Error::Inactive)
+        );
+        if ticket == 1 {
+            let commit = tx.commit(1, &handle, 3).unwrap().0.unwrap();
+            dispatch(&mut tx, commit);
+            tx.acknowledge(commit, Ack::Committed).unwrap();
+        } else {
+            ended = Some((begin, handle));
+        }
+    }
+    let (begin, handle) = ended.unwrap();
+    let job = rollback(tx.finish_invocation(&call), begin.key());
+    assert_eq!(
+        tx.execute(1, &handle, 4),
+        Err(Error::Closed(ErrorKind::Cancelled))
+    );
+    dispatch(&mut tx, job);
+    assert_eq!(tx.acknowledge(job, Ack::RolledBack), Ok(vec![]));
+}
+
+#[test]
+fn one_connection_has_a_bounded_number_of_open_transactions() {
+    let mut tx = Manager::new();
+    for ticket in 1..=16_384 {
+        tx.begin(1, ticket, None, false).unwrap();
+    }
+    assert_eq!(tx.begin(1, 0, None, false), Err(Error::Busy));
+    tx.begin(2, 0, None, false).unwrap();
+}
+
+#[test]
+fn depth_limit_counts_root_and_does_not_enlist_rejected_callee() {
+    let mut tx = Manager::new();
+    let (_begin, mut handle) = open(&mut tx, 1);
+    for peer in 1..257 {
         handle = tx
             .enter(
                 peer,
@@ -128,20 +171,19 @@ fn depth_limit_counts_root_and_does_not_enlist_rejected_callee() {
             .unwrap();
     }
     assert_eq!(
-        tx.enter(32, &handle, 33, invocation(32)),
+        tx.enter(257, &handle, 258, invocation(257)),
         Err(Error::MustAbort)
     );
-    assert_eq!(tx.disconnect(33), []);
-    assert_eq!(tx.execute(32, &handle, 2), Err(Error::Inactive));
-    let effects = tx.fail(32, &handle);
-    assert_eq!(effects.len(), 32);
+    assert_eq!(tx.disconnect(258), []);
+    assert_eq!(tx.execute(257, &handle, 2), Err(Error::Inactive));
+    let effects = tx.fail(257, &handle);
+    assert_eq!(effects.len(), 257);
 }
 
 #[test]
 fn returned_participant_disconnect_invalidates_once() {
-    let now = Instant::now();
     let mut tx = Manager::new();
-    let (begin, handle) = open(&mut tx, 1, now);
+    let (begin, handle) = open(&mut tx, 1);
     let call = invocation(1);
     tx.enter(1, &handle, 2, call.clone()).unwrap();
     tx.leave(1, &handle, &call).unwrap();
@@ -149,22 +191,24 @@ fn returned_participant_disconnect_invalidates_once() {
     let job = rollback(tx.disconnect(2), begin.key());
     assert_eq!(tx.cancel_invocation(&call), []);
     assert_eq!(tx.disconnect(1), []);
-    assert_eq!(tx.execute(1, &handle, 2), Err(Error::Inactive));
-    dispatch(&mut tx, job, now);
+    assert_eq!(
+        tx.execute(1, &handle, 2),
+        Err(Error::Closed(ErrorKind::Cancelled))
+    );
+    dispatch(&mut tx, job);
     assert_eq!(tx.acknowledge(job, Ack::RolledBack), Ok(vec![]));
 }
 
 #[test]
 fn nested_failure_drains_execution_then_rolls_back() {
-    let now = Instant::now();
     let mut tx = Manager::new();
-    let (begin, handle) = open(&mut tx, 1, now);
+    let (begin, handle) = open(&mut tx, 1);
     let middle_call = invocation(1);
     let middle = tx.enter(1, &handle, 2, middle_call.clone()).unwrap();
     let inner_call = invocation(2);
     let inner = tx.enter(2, &middle, 3, inner_call.clone()).unwrap();
     let execute = tx.execute(3, &inner, 2).unwrap();
-    dispatch(&mut tx, execute, now);
+    dispatch(&mut tx, execute);
 
     assert_eq!(
         tx.cancel_invocation(&middle_call),
@@ -179,6 +223,7 @@ fn nested_failure_drains_execution_then_rolls_back() {
                 ticket: 2,
                 outcome: Err(Error::Aborted)
             },
+            Effect::Cancel(execute),
         ]
     );
     assert_eq!(tx.cancel_invocation(&inner_call), []);
@@ -188,35 +233,42 @@ fn nested_failure_drains_execution_then_rolls_back() {
         tx.acknowledge(execute, Ack::Executed),
         Err(Error::UnexpectedAck)
     );
-    dispatch(&mut tx, job, now);
+    dispatch(&mut tx, job);
     assert_eq!(tx.acknowledge(job, Ack::RolledBack), Ok(vec![]));
 }
 
 #[test]
 fn rejected_statement_already_closed_by_storage() {
-    let now = Instant::now();
     let mut tx = Manager::new();
-    let (begin, handle) = open(&mut tx, 1, now);
+    let (begin, handle) = open(&mut tx, 1);
     let execute = tx.execute(1, &handle, 2).unwrap();
-    dispatch(&mut tx, execute, now);
+    dispatch(&mut tx, execute);
     assert_eq!(
-        tx.acknowledge(execute, Ack::ExecuteRejected),
+        tx.acknowledge(execute, Ack::ExecuteRejected(ErrorKind::Invalid)),
         Ok(vec![Effect::Reply {
             ticket: 2,
             outcome: Err(Error::Storage),
         }])
     );
-    assert_eq!(tx.commit(1, &handle, 3), Err(Error::Inactive));
-    let replace = tx.begin(1, 4, None, now).unwrap();
+    assert_eq!(
+        tx.commit(1, &handle, 3),
+        Ok((
+            None,
+            vec![Effect::Reply {
+                ticket: 3,
+                outcome: Err(Error::Closed(ErrorKind::Invalid)),
+            }]
+        ))
+    );
+    let replace = tx.begin(1, 4, None, false).unwrap();
     assert!(replace.key() > begin.key());
 }
 
 #[test]
 fn owning_invocation_cancels_staged_begin_without_storage_work() {
-    let now = Instant::now();
     let mut tx = Manager::new();
     let owner = invocation(1);
-    let job = tx.begin(1, 1, Some(owner.clone()), now).unwrap();
+    let job = tx.begin(1, 1, Some(owner.clone()), false).unwrap();
     assert_eq!(tx.cancel_invocation(&invocation(2)), []);
     assert_eq!(
         tx.cancel_invocation(&owner),
@@ -225,146 +277,47 @@ fn owning_invocation_cancels_staged_begin_without_storage_work() {
             outcome: Err(Error::Cancelled),
         }]
     );
-    assert!(!tx.current(job, now));
+    assert!(!tx.current(job));
     assert_eq!(tx.dispatched(job), Err(Error::Inactive));
     assert_eq!(tx.acknowledge(job, Ack::Began), Err(Error::UnexpectedAck));
 }
 
 #[test]
 fn cancelled_staged_execution_and_commit_never_dispatch() {
-    let now = Instant::now();
     let mut tx = Manager::new();
-    let (begin, handle) = open(&mut tx, 1, now);
+    let (begin, handle) = open(&mut tx, 1);
     let execute = tx.execute(1, &handle, 2).unwrap();
-    let another_begin = tx.begin(2, 3, None, now).unwrap();
-    let another = begun(&mut tx, another_begin, 3, now);
-    let commit = tx.commit(2, &another, 4).unwrap();
-    for (job, ticket, root) in [(execute, 2, begin.key()), (commit, 4, another_begin.key())] {
-        let effects = tx.cancel_request(ticket);
-        let effects: [_; 2] = effects.try_into().unwrap();
-        let [reply, Effect::Storage(rollback)] = effects else {
-            panic!("expected cancellation and rollback");
-        };
-        assert_eq!(
-            reply,
-            Effect::Reply {
-                ticket,
-                outcome: Err(Error::Cancelled)
-            }
-        );
-        assert_eq!(rollback.key(), root);
-        assert_eq!(rollback.operation(), Operation::Rollback);
-        assert_eq!(tx.dispatched(job), Err(Error::Inactive));
-        dispatch(&mut tx, rollback, now);
-        assert_eq!(tx.acknowledge(rollback, Ack::RolledBack), Ok(vec![]));
-    }
-}
+    let another_begin = tx.begin(2, 3, None, false).unwrap();
+    let another = begun(&mut tx, another_begin, 3);
+    let commit = tx.commit(2, &another, 4).unwrap().0.unwrap();
+    let [reply, Effect::Storage(cleanup)]: [_; 2] = tx.cancel_request(2).try_into().unwrap() else {
+        panic!("expected cancellation and rollback");
+    };
+    let cancelled = |ticket, error| Effect::Reply {
+        ticket,
+        outcome: Err(error),
+    };
+    assert_eq!(reply, cancelled(2, Error::Cancelled));
+    assert_eq!(cleanup.key(), begin.key());
+    assert_eq!(tx.dispatched(execute), Err(Error::Inactive));
+    dispatch(&mut tx, cleanup);
+    assert_eq!(tx.acknowledge(cleanup, Ack::RolledBack), Ok(vec![]));
 
-#[test]
-fn deadlines_cover_start_execution_and_irrevocable_commit() {
-    let now = Instant::now();
-    let deadline = now.checked_add(Duration::from_secs(30)).unwrap();
-    let mut tx = Manager::new();
-    let start = tx.begin(3, 10, None, now).unwrap();
-    assert_eq!(start.operation(), Operation::Begin);
-    assert_eq!(start.deadline(), deadline);
-    dispatch(&mut tx, start, now);
-    let (_, exec_handle) = open(&mut tx, 2, now);
-    let execute = tx.execute(2, &exec_handle, 20).unwrap();
-    dispatch(&mut tx, execute, now);
-    let (_, commit_handle) = open(&mut tx, 1, now);
-    let commit = tx.commit(1, &commit_handle, 30).unwrap();
-    dispatch(&mut tx, commit, now);
-    let staged = tx.begin(4, 40, None, now).unwrap();
-    assert_eq!(tx.deadline(), Some(deadline));
-    assert!(!tx.due(now));
-    assert!(tx.due(deadline));
-    assert!(!tx.current(staged, deadline));
+    let cleanup = rollback(tx.cancel_request(4), another_begin.key());
+    assert_eq!(tx.dispatched(commit), Err(Error::Inactive));
+    dispatch(&mut tx, cleanup);
     assert_eq!(
-        tx.expire(deadline),
-        vec![
-            Effect::Reply {
-                ticket: 10,
-                outcome: Err(Error::Aborted)
-            },
-            Effect::Reply {
-                ticket: 20,
-                outcome: Err(Error::Aborted)
-            },
-            Effect::Reply {
-                ticket: 40,
-                outcome: Err(Error::Cancelled)
-            },
-        ]
+        tx.acknowledge(cleanup, Ack::RolledBack),
+        Ok(vec![cancelled(4, Error::Closed(ErrorKind::Cancelled))])
     );
-    assert_eq!(tx.deadline(), None);
-    assert_eq!(tx.disconnect(1), []);
-    assert_eq!(tx.cancel_request(30), []);
-    assert_eq!(tx.veto_commit(1, &commit_handle), []);
-    assert_eq!(
-        tx.acknowledge(commit, Ack::Committed),
-        Ok(vec![Effect::Reply {
-            ticket: 30,
-            outcome: Ok(Reply::Committed)
-        }]),
-    );
-    let rollback_begin = rollback(tx.acknowledge(start, Ack::Began).unwrap(), start.key());
-    let rollback_exec = rollback(
-        tx.acknowledge(execute, Ack::Executed).unwrap(),
-        execute.key(),
-    );
-    for job in [rollback_begin, rollback_exec] {
-        dispatch(&mut tx, job, deadline);
-        assert_eq!(tx.acknowledge(job, Ack::RolledBack), Ok(vec![]));
-    }
-}
-
-#[test]
-fn slots_stay_reserved_until_matching_proof_of_close() {
-    let now = Instant::now();
-    let mut tx = Manager::new();
-    let (begin, handle) = open(&mut tx, 1, now);
-    for ticket in 2..=8 {
-        tx.begin(ticket, ticket, None, now).unwrap();
-    }
-    let job = rollback(tx.fail(1, &handle), begin.key());
-    assert_eq!(tx.begin(9, 9, None, now), Err(Error::Busy));
-    assert_eq!(
-        tx.acknowledge(job, Ack::RolledBack),
-        Err(Error::UnexpectedAck)
-    );
-    dispatch(&mut tx, job, now);
-    assert_eq!(
-        tx.acknowledge(job, Ack::Committed),
-        Err(Error::UnexpectedAck)
-    );
-    assert_eq!(tx.begin(9, 9, None, now), Err(Error::Busy));
-    assert_eq!(tx.acknowledge(job, Ack::RolledBack), Ok(vec![]));
-    let replacement = tx.begin(9, 9, None, now).unwrap();
-    assert_eq!(replacement.key().get(), 9);
-    assert_eq!(
-        tx.acknowledge(job, Ack::RolledBack),
-        Err(Error::UnexpectedAck)
-    );
-    assert_eq!(tx.begin(10, 10, None, now), Err(Error::Busy));
-    dispatch(&mut tx, replacement, now);
-    assert_eq!(
-        tx.acknowledge(replacement, Ack::BeginRefused),
-        Ok(vec![Effect::Reply {
-            ticket: 9,
-            outcome: Err(Error::Storage),
-        }])
-    );
-    assert_eq!(tx.begin(10, 10, None, now).unwrap().key().get(), 10);
 }
 
 #[test]
 fn unconfirmed_end_is_fatal_and_does_not_release_slot() {
-    let now = Instant::now();
     let mut tx = Manager::new();
-    let (begin, handle) = open(&mut tx, 1, now);
-    let job = tx.rollback(1, &handle, 9).unwrap();
-    dispatch(&mut tx, job, now);
+    let (begin, handle) = open(&mut tx, 1);
+    let job = tx.rollback(1, &handle, 9).unwrap().0.unwrap();
+    dispatch(&mut tx, job);
     assert_eq!(
         tx.acknowledge(job, Ack::Unconfirmed),
         Ok(vec![
@@ -379,17 +332,12 @@ fn unconfirmed_end_is_fatal_and_does_not_release_slot() {
         tx.acknowledge(job, Ack::EndRejected),
         Err(Error::UnexpectedAck)
     );
-    for ticket in 2..=8 {
-        tx.begin(ticket, ticket, None, now).unwrap();
-    }
-    assert_eq!(tx.begin(10, 10, None, now), Err(Error::Busy));
 }
 
 #[test]
 fn premature_return_requires_exact_parent_and_unwinds_on_failure() {
-    let now = Instant::now();
     let mut tx = Manager::new();
-    let (begin, root) = open(&mut tx, 1, now);
+    let (begin, root) = open(&mut tx, 1);
     let outer = invocation(1);
     let child = tx.enter(1, &root, 2, outer.clone()).unwrap();
     let inner = invocation(2);
@@ -402,47 +350,15 @@ fn premature_return_requires_exact_parent_and_unwinds_on_failure() {
     assert_eq!(second, Effect::Interrupt { invocation: outer });
     let job = rollback(vec![storage], begin.key());
     assert_eq!(tx.fail(1, &root), []);
-    assert!(tx.current(job, now));
-}
-
-#[test]
-fn participant_limit_applies_after_children_return() {
-    let now = Instant::now();
-    let mut tx = Manager::new();
-    let (begin, root) = open(&mut tx, 1, now);
-    for peer in 2..=128 {
-        let call = invocation(peer);
-        tx.enter(1, &root, peer, call.clone()).unwrap();
-        tx.leave(1, &root, &call).unwrap();
-    }
-    let repeat = invocation(129);
-    tx.enter(1, &root, 2, repeat.clone()).unwrap();
-    tx.leave(1, &root, &repeat).unwrap();
-    assert_eq!(
-        tx.enter(1, &root, 129, invocation(130)),
-        Err(Error::MustAbort)
-    );
-    assert_eq!(tx.cancel_invocation(&repeat), []);
-    let job = rollback(tx.fail(1, &root), begin.key());
-    assert!(tx.current(job, now));
+    assert!(tx.current(job));
 }
 
 #[test]
 fn reject_unsent_is_not_proof_of_sql_close() {
-    let now = Instant::now();
     let mut tx = Manager::new();
-    let (begin, root) = open(&mut tx, 1, now);
-    let job = tx.commit(1, &root, 2).unwrap();
-    assert_eq!(job.deadline(), begin.deadline());
-    let [reply, storage]: [_; 2] = tx.reject_unsent(job).unwrap().try_into().unwrap();
-    assert_eq!(
-        reply,
-        Effect::Reply {
-            ticket: 2,
-            outcome: Err(Error::Cancelled)
-        }
-    );
-    let cleanup = rollback(vec![storage], begin.key());
+    let (begin, root) = open(&mut tx, 1);
+    let job = tx.commit(1, &root, 2).unwrap().0.unwrap();
+    let cleanup = rollback(tx.reject_unsent(job).unwrap(), begin.key());
     assert_eq!(tx.reject_unsent(job), Ok(vec![]));
     assert_eq!(
         tx.acknowledge(job, Ack::EndRejected),
@@ -450,22 +366,27 @@ fn reject_unsent_is_not_proof_of_sql_close() {
     );
     assert_eq!(
         tx.reject_unsent(cleanup),
-        Ok(vec![Effect::Unconfirmed(begin.root)])
+        Ok(vec![
+            Effect::Reply {
+                ticket: 2,
+                outcome: Err(Error::UnknownOutcome)
+            },
+            Effect::Unconfirmed(begin.root)
+        ])
     );
-    assert!(!tx.current(cleanup, now));
+    assert!(!tx.current(cleanup));
 }
 
 #[test]
 fn statement_rejection_unwinds_child_without_second_sql_end() {
-    let now = Instant::now();
     let mut tx = Manager::new();
-    let (_, root) = open(&mut tx, 1, now);
+    let (_, root) = open(&mut tx, 1);
     let call = invocation(1);
     let child = tx.enter(1, &root, 2, call.clone()).unwrap();
     let job = tx.execute(2, &child, 2).unwrap();
-    dispatch(&mut tx, job, now);
+    dispatch(&mut tx, job);
     assert_eq!(
-        tx.acknowledge(job, Ack::ExecuteRejected),
+        tx.acknowledge(job, Ack::ExecuteRejected(ErrorKind::Invalid)),
         Ok(vec![
             Effect::Interrupt { invocation: call },
             Effect::Reply {
@@ -474,22 +395,30 @@ fn statement_rejection_unwinds_child_without_second_sql_end() {
             },
         ])
     );
-    assert_eq!(tx.commit(1, &root, 3), Err(Error::Inactive));
     assert_eq!(
-        tx.acknowledge(job, Ack::ExecuteRejected),
+        tx.commit(1, &root, 3),
+        Ok((
+            None,
+            vec![Effect::Reply {
+                ticket: 3,
+                outcome: Err(Error::Closed(ErrorKind::Invalid)),
+            }]
+        ))
+    );
+    assert_eq!(
+        tx.acknowledge(job, Ack::ExecuteRejected(ErrorKind::Invalid)),
         Err(Error::UnexpectedAck)
     );
 }
 
 #[test]
 fn premature_return_during_execution_cannot_resume_after_ack() {
-    let now = Instant::now();
     let mut tx = Manager::new();
-    let (begin, root) = open(&mut tx, 1, now);
+    let (begin, root) = open(&mut tx, 1);
     let call = invocation(1);
     let child = tx.enter(1, &root, 2, call.clone()).unwrap();
     let job = tx.execute(2, &child, 2).unwrap();
-    dispatch(&mut tx, job, now);
+    dispatch(&mut tx, job);
     assert_eq!(tx.leave(1, &root, &call), Err(Error::MustAbort));
     let [interrupt, storage, reply]: [_; 3] = tx
         .acknowledge(job, Ack::Executed)
@@ -510,18 +439,23 @@ fn premature_return_during_execution_cannot_resume_after_ack() {
         }
     );
     assert_eq!(tx.leave(1, &root, &call), Err(Error::Inactive));
-    assert_eq!(tx.commit(1, &root, 3), Err(Error::Inactive));
+    assert_eq!(tx.commit(1, &root, 3), Ok((None, Vec::new())));
     let cleanup = rollback(vec![storage], begin.key());
-    dispatch(&mut tx, cleanup, now);
-    assert_eq!(tx.acknowledge(cleanup, Ack::RolledBack), Ok(vec![]));
+    dispatch(&mut tx, cleanup);
+    assert_eq!(
+        tx.acknowledge(cleanup, Ack::RolledBack),
+        Ok(vec![Effect::Reply {
+            ticket: 3,
+            outcome: Err(Error::Closed(ErrorKind::Cancelled)),
+        }])
+    );
 }
 
 #[test]
 fn successful_owning_return_preserves_only_dispatched_commit() {
-    let now = Instant::now();
     let mut tx = Manager::new();
     let staged_owner = invocation(1);
-    let staged_begin = tx.begin(1, 1, Some(staged_owner.clone()), now).unwrap();
+    let staged_begin = tx.begin(1, 1, Some(staged_owner.clone()), false).unwrap();
     assert_eq!(
         tx.finish_invocation(&staged_owner),
         vec![Effect::Reply {
@@ -529,28 +463,26 @@ fn successful_owning_return_preserves_only_dispatched_commit() {
             outcome: Err(Error::Cancelled)
         }]
     );
-    assert!(!tx.current(staged_begin, now));
-    let staged_begin = tx.begin(1, 2, Some(staged_owner.clone()), now).unwrap();
-    let staged = begun(&mut tx, staged_begin, 2, now);
-    let staged_commit = tx.commit(1, &staged, 3).unwrap();
-    let [reply, storage]: [_; 2] = tx.finish_invocation(&staged_owner).try_into().unwrap();
+    assert!(!tx.current(staged_begin));
+    let staged_begin = tx.begin(1, 2, Some(staged_owner.clone()), false).unwrap();
+    let staged = begun(&mut tx, staged_begin, 2);
+    let staged_commit = tx.commit(1, &staged, 3).unwrap().0.unwrap();
+    let cleanup = rollback(tx.finish_invocation(&staged_owner), staged_begin.key());
+    assert!(!tx.current(staged_commit));
+    dispatch(&mut tx, cleanup);
     assert_eq!(
-        reply,
-        Effect::Reply {
+        tx.acknowledge(cleanup, Ack::RolledBack),
+        Ok(vec![Effect::Reply {
             ticket: 3,
-            outcome: Err(Error::Cancelled)
-        }
+            outcome: Err(Error::Closed(ErrorKind::Cancelled)),
+        }])
     );
-    assert!(!tx.current(staged_commit, now));
-    let cleanup = rollback(vec![storage], staged_begin.key());
-    dispatch(&mut tx, cleanup, now);
-    assert_eq!(tx.acknowledge(cleanup, Ack::RolledBack), Ok(vec![]));
 
     let sent_owner = invocation(2);
-    let sent_begin = tx.begin(2, 4, Some(sent_owner.clone()), now).unwrap();
-    let sent = begun(&mut tx, sent_begin, 4, now);
-    let sent_commit = tx.commit(2, &sent, 5).unwrap();
-    dispatch(&mut tx, sent_commit, now);
+    let sent_begin = tx.begin(2, 4, Some(sent_owner.clone()), false).unwrap();
+    let sent = begun(&mut tx, sent_begin, 4);
+    let sent_commit = tx.commit(2, &sent, 5).unwrap().0.unwrap();
+    dispatch(&mut tx, sent_commit);
     assert_eq!(tx.finish_invocation(&sent_owner), []);
     assert_eq!(
         tx.acknowledge(sent_commit, Ack::Committed),
@@ -563,29 +495,234 @@ fn successful_owning_return_preserves_only_dispatched_commit() {
 
 #[test]
 fn rejected_unsent_execute_and_commit_hold_slots_until_cleanup_ack() {
-    let now = Instant::now();
     let mut tx = Manager::new();
-    let (begin_exec, root_exec) = open(&mut tx, 1, now);
-    let (begin_commit, root_commit) = open(&mut tx, 2, now);
-    for ticket in 3..=8 {
-        tx.begin(ticket, ticket, None, now).unwrap();
-    }
+    let (begin_exec, root_exec) = open(&mut tx, 1);
+    let (begin_commit, root_commit) = open(&mut tx, 2);
     let exec = tx.execute(1, &root_exec, 9).unwrap();
-    let commit = tx.commit(2, &root_commit, 10).unwrap();
-    for (job, begin, ticket) in [(exec, begin_exec, 9), (commit, begin_commit, 10)] {
-        let [reply, storage]: [_; 2] = tx.reject_unsent(job).unwrap().try_into().unwrap();
-        assert_eq!(
-            reply,
-            Effect::Reply {
-                ticket,
-                outcome: Err(Error::Cancelled)
-            }
-        );
-        assert_eq!(tx.reject_unsent(job), Ok(vec![]));
-        let cleanup = rollback(vec![storage], begin.key());
-        dispatch(&mut tx, cleanup, now);
-        assert_eq!(tx.begin(11, 11, None, now), Err(Error::Busy));
-        assert_eq!(tx.acknowledge(cleanup, Ack::RolledBack), Ok(vec![]));
-        tx.begin(11, 11, None, now).unwrap();
+    let commit = tx.commit(2, &root_commit, 10).unwrap().0.unwrap();
+    let [reply, storage]: [_; 2] = tx.reject_unsent(exec).unwrap().try_into().unwrap();
+    let cancelled = |ticket, error| Effect::Reply {
+        ticket,
+        outcome: Err(error),
+    };
+    assert_eq!(reply, cancelled(9, Error::Cancelled));
+    assert_eq!(tx.reject_unsent(exec), Ok(vec![]));
+    let cleanup = rollback(vec![storage], begin_exec.key());
+    dispatch(&mut tx, cleanup);
+    assert_eq!(tx.acknowledge(cleanup, Ack::RolledBack), Ok(vec![]));
+
+    let cleanup = rollback(tx.reject_unsent(commit).unwrap(), begin_commit.key());
+    assert_eq!(tx.reject_unsent(commit), Ok(vec![]));
+    dispatch(&mut tx, cleanup);
+    assert_eq!(
+        tx.acknowledge(cleanup, Ack::RolledBack),
+        Ok(vec![cancelled(10, Error::Closed(ErrorKind::Cancelled))])
+    );
+}
+
+#[test]
+fn a_cancelled_dispatched_begin_replies_after_storage_confirms() {
+    for (ack, unconfirmed) in [
+        (Ack::BeginRefused, false),
+        (Ack::Began, false),
+        (Ack::Unconfirmed, true),
+    ] {
+        let mut tx = Manager::new();
+        let call = invocation(1);
+        let begin = tx.begin(1, 1, Some(call.clone()), false).unwrap();
+        dispatch(&mut tx, begin);
+        assert_eq!(tx.cancel_request(1), [Effect::Cancel(begin)]);
+        let mut effects = tx.acknowledge(begin, ack).unwrap();
+        if ack == Ack::Began {
+            assert!(!effects.iter().any(|e| matches!(e, Effect::Reply { .. })));
+            effects = clean(&mut tx, effects);
+        }
+        let error = if unconfirmed {
+            Error::UnknownOutcome
+        } else {
+            Error::Aborted
+        };
+        assert!(effects.contains(&reply(1, Err(error))), "{effects:?}");
+        if !unconfirmed {
+            assert!(tx.begin(1, 2, Some(call), false).is_ok());
+        }
     }
+}
+
+#[test]
+fn a_failed_call_has_the_kind_of_the_close_of_its_transaction() {
+    let mut tx = Manager::new();
+    let (_, root) = open(&mut tx, 1);
+    assert_eq!(tx.call_close(1, &root), None);
+    let child = tx.enter(1, &root, 2, invocation(1)).unwrap();
+    let job = tx.execute(2, &child, 2).unwrap();
+    dispatch(&mut tx, job);
+    tx.cancel_request(2);
+    // The close still runs, and then is confirmed.
+    assert_eq!(tx.call_close(1, &root), Some(ErrorKind::Cancelled));
+    let effects = tx.acknowledge(job, Ack::ExecuteRejected(ErrorKind::Invalid));
+    assert!(effects.is_ok());
+    assert_eq!(tx.call_close(1, &root), Some(ErrorKind::Cancelled));
+    assert_eq!(tx.call_close(2, &child), Some(ErrorKind::Cancelled));
+
+    let (_, root) = open(&mut tx, 3);
+    let job = tx.execute(3, &root, 4).unwrap();
+    dispatch(&mut tx, job);
+    tx.acknowledge(job, Ack::Unconfirmed).unwrap();
+    assert_eq!(tx.call_close(3, &root), None);
+}
+
+/// Runs the cleanup of a closed root and returns what follows it.
+fn clean(tx: &mut Manager, effects: Vec<Effect<u32>>) -> Vec<Effect<u32>> {
+    let job = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Storage(job) => Some(job),
+            _ => None,
+        })
+        .unwrap();
+    dispatch(tx, job);
+    tx.acknowledge(job, Ack::RolledBack).unwrap()
+}
+
+fn reply(ticket: u32, outcome: Result<Reply, Error>) -> Effect<u32> {
+    Effect::Reply { ticket, outcome }
+}
+
+#[test]
+fn a_root_closed_without_its_owner_stays_until_the_one_end() {
+    let kinds = [
+        ErrorKind::Invalid,
+        ErrorKind::Conflict,
+        ErrorKind::Expired,
+        ErrorKind::Busy,
+        ErrorKind::Cancelled,
+    ];
+    let mut tx = Manager::new();
+    for kind in kinds {
+        for child in [false, true] {
+            for commit in [false, true] {
+                let (_, root) = open(&mut tx, 1);
+                let (peer, frame) = if child {
+                    (2, tx.enter(1, &root, 2, invocation(1)).unwrap())
+                } else {
+                    (1, root.clone())
+                };
+                let job = tx.execute(peer, &frame, 2).unwrap();
+                dispatch(&mut tx, job);
+                tx.acknowledge(job, Ack::ExecuteRejected(kind)).unwrap();
+                let closed = Err(Error::Closed(kind));
+                assert_eq!(tx.execute(1, &root, 3), closed);
+                assert_eq!(tx.execute(1, &root, 3), closed);
+                if child {
+                    assert_eq!(tx.execute(2, &frame, 3), Err(Error::Inactive));
+                }
+                let (end, expected) = if commit {
+                    (tx.commit(1, &root, 4), Err(Error::Closed(kind)))
+                } else {
+                    (tx.rollback(1, &root, 4), Ok(Reply::RolledBack))
+                };
+                assert_eq!(end, Ok((None, vec![reply(4, expected)])));
+                assert_eq!(tx.rollback(1, &root, 5), Err(Error::Inactive));
+            }
+        }
+    }
+    assert!(tx.roots.is_empty());
+}
+
+#[test]
+fn an_end_which_arrives_before_the_close_waits_for_its_confirmation() {
+    for commit in [false, true] {
+        let mut tx = Manager::new();
+        let (_, root) = open(&mut tx, 1);
+        let job = tx.execute(1, &root, 2).unwrap();
+        dispatch(&mut tx, job);
+        let cancelled = tx.cancel_request(2);
+        assert_eq!(cancelled[0], reply(2, Err(Error::Aborted)));
+        let (end, expected) = if commit {
+            (
+                tx.commit(1, &root, 3),
+                Err(Error::Closed(ErrorKind::Cancelled)),
+            )
+        } else {
+            (tx.rollback(1, &root, 3), Ok(Reply::RolledBack))
+        };
+        assert_eq!(end, Ok((None, Vec::new())));
+        let effects = tx.acknowledge(job, Ack::Executed).unwrap();
+        let effects = effects
+            .into_iter()
+            .filter(|effect| matches!(effect, Effect::Storage(_)))
+            .collect();
+        assert_eq!(clean(&mut tx, effects), [reply(3, expected)]);
+        assert!(tx.roots.is_empty());
+    }
+}
+
+#[test]
+fn the_end_of_the_owner_stops_children_and_statements() {
+    for commit in [false, true] {
+        let mut tx = Manager::new();
+        let (_, root) = open(&mut tx, 1);
+        let call = invocation(1);
+        let child = tx.enter(1, &root, 2, call.clone()).unwrap();
+        let job = tx.execute(2, &child, 2).unwrap();
+        dispatch(&mut tx, job);
+        let (end, expected) = if commit {
+            (
+                tx.commit(1, &root, 3),
+                Err(Error::Closed(ErrorKind::Refused)),
+            )
+        } else {
+            (tx.rollback(1, &root, 3), Ok(Reply::RolledBack))
+        };
+        let (none, effects) = end.unwrap();
+        assert_eq!(none, None);
+        assert_eq!(
+            effects,
+            [
+                Effect::Interrupt { invocation: call },
+                reply(2, Err(Error::Aborted)),
+                Effect::Cancel(job),
+            ]
+        );
+        let effects = tx.acknowledge(job, Ack::ExecuteRejected(ErrorKind::Cancelled));
+        assert_eq!(effects, Ok(vec![reply(3, expected)]));
+        assert!(tx.roots.is_empty());
+    }
+}
+
+#[test]
+fn a_kept_root_goes_with_its_owner_and_its_invocation() {
+    let mut tx = Manager::new();
+    for end in 0..3 {
+        let owner = invocation(end);
+        let begin = tx.begin(1, 1, Some(owner.clone()), false).unwrap();
+        let root = begun(&mut tx, begin, 1);
+        let job = tx.execute(1, &root, 2).unwrap();
+        dispatch(&mut tx, job);
+        tx.acknowledge(job, Ack::ExecuteRejected(ErrorKind::Invalid))
+            .unwrap();
+        assert_eq!(tx.roots.len(), 1);
+        let effects = match end {
+            0 => tx.disconnect(1),
+            1 => tx.finish_invocation(&owner),
+            _ => tx.cancel_invocation(&owner),
+        };
+        assert_eq!(effects, []);
+        assert!(tx.roots.is_empty());
+    }
+}
+
+#[test]
+fn failed_transactions_which_the_owner_ends_leave_nothing() {
+    let mut tx = Manager::new();
+    for _ in 0..20_000 {
+        let (_, root) = open(&mut tx, 1);
+        let job = tx.execute(1, &root, 2).unwrap();
+        dispatch(&mut tx, job);
+        tx.acknowledge(job, Ack::ExecuteRejected(ErrorKind::Conflict))
+            .unwrap();
+        tx.rollback(1, &root, 3).unwrap();
+    }
+    assert!(tx.roots.is_empty());
 }

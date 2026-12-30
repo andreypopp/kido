@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { webview, type Remote, type Webview } from "../index.ts";
 import type { Diagnostics } from "./dev-diagnostics.ts";
 import { findOnPath } from "./path.ts";
+export { id, newId } from "./row-id.ts";
 import { keepUsed, readCurrent, readCurrentSync, treePath, treeSlot } from "./slot.ts";
 import { RpcError, voicePaths, type Upload } from "./types.ts";
 import type { Voice } from "./voice.ts";

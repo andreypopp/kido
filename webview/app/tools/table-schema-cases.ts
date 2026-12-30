@@ -142,6 +142,11 @@ function sources(): [FieldType, JsonSchema][] {
     add(str({ maxLength: length }));
     add(str({ minLength: length, maxLength: length + 2 }));
   }
+  const rowId = "^todo_[0-9a-hjkmnp-tv-z]{20}$";
+  for (let i = 0; i < 8; i++) add(str({ pattern: rowId }));
+  add(str({ pattern: rowId, maxLength: 24 }));
+  add(str({ pattern: "^a_b_[0-9a-hjkmnp-tv-z]{20}$", minLength: 3 }));
+  add(str({ pattern: rowId, format: "uuid" }));
   add(str({ maxLength: 2147483647 }));
   for (const divisor of DIVISORS) {
     add(num({ multipleOf: divisor }));
@@ -163,7 +168,11 @@ export function generate(): string {
     let values: unknown[];
     if (schema.type === "string") {
       const format = schema.format;
-      if (format === undefined) {
+      if (schema.pattern?.startsWith("^")) {
+        const row = `${schema.pattern.slice(1, schema.pattern.indexOf("_["))}_01jgc3k9x2v7m4q8t5wz`;
+        values = [row, `${row}\n`, `${row}\0`, ` ${row}`, row.toUpperCase(), row.slice(1), `${row}0`,
+          ...["i", "l", "o", "u"].map(letter => row.replace("w", letter)), ...Array.from({ length: 8 }, () => mutate(row))];
+      } else if (format === undefined) {
         values = [...TEXTS, ...sample(stringsNear(fields), 12)];
       } else {
         const known = STRINGS[format]!;

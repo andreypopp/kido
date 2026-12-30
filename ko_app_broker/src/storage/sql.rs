@@ -17,6 +17,7 @@ mod codec;
 )]
 mod explain;
 mod query;
+mod row_id;
 #[cfg_attr(
     not(test),
     expect(
@@ -44,6 +45,7 @@ pub use query::{Mode, QueryResult, Scalar, Statement};
 pub(super) use query::{Projection, QueryContext, QueryError};
 #[cfg(test)]
 pub(super) use query::{execute_batch_checked, execute_checked};
+pub(super) use row_id::register as register_new_id;
 pub(super) use schema::{DEFINITIONS_DDL, column_spec, verify_owner};
 pub use schema::{Definition, Field, FieldType, Format, NullType, ObjectSchema, ObjectType};
 #[cfg(test)]

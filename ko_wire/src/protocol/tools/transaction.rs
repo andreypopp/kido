@@ -31,6 +31,12 @@ pub enum Operation {
         )]
         #[schemars(with = "InvocationId")]
         invocation: Option<InvocationId>,
+        #[serde(
+            default,
+            deserialize_with = "super::only_true",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        read_only: bool,
     },
     Commit {
         tx: Handle,

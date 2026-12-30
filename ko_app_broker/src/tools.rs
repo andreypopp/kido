@@ -21,7 +21,7 @@ mod peer;
 mod socket;
 mod transaction;
 
-pub(crate) use transaction::TransactionResult;
+pub(crate) use transaction::{TransactionCall, TransactionResult};
 
 pub use data::PeerKey;
 pub(crate) use data::{DataCall, DataOp};
@@ -137,7 +137,6 @@ impl Tools {
         let Some(lease) = grant.refresh()? else {
             let now = Instant::now();
             self.prune(|peer| peer.next_deadline().is_none_or(|deadline| now < deadline));
-            self.expire_work(None, now);
             return self.interests(grant.poll(), false);
         };
         self.advance(lease, events)?;
@@ -493,7 +492,6 @@ impl Tools {
         if !self.valid(lease) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        self.expire_work(None, Instant::now());
         let mut index = 0;
         while let Some(peer) = self.peers.get(index) {
             let event = events
@@ -547,7 +545,7 @@ impl Tools {
             }
         }
         for _ in 0..TURN_FRAMES {
-            self.expire_and_sweep(lease);
+            self.sweep(lease);
             let Some(index) = self
                 .peers
                 .iter()
@@ -635,12 +633,7 @@ impl Tools {
         {
             Some(Instant::now())
         } else {
-            self.peers
-                .iter()
-                .filter_map(Peer::next_deadline)
-                .chain(self.invocations.next_deadline())
-                .chain(self.tx.engine.deadline())
-                .min()
+            self.peers.iter().filter_map(Peer::next_deadline).min()
         };
         if deadline != self.armed || deadline.is_some() && !poll.is_active(self.timer) {
             match deadline {
@@ -823,6 +816,8 @@ impl Tools {
             ticket: self.ticket()?,
             op,
         }));
+        // The catalog job waits for the write lock as long as a transaction holds it.
+        peer.deadline = None;
         Ok(())
     }
 
@@ -911,7 +906,6 @@ impl Tools {
                     bytes,
                 },
                 Request::Cancel { target, .. } if target.as_ref() < id.as_ref() => {
-                    self.expire_work(Some(peer), Instant::now());
                     self.cancel_transaction(peer, &target);
                     peer.cancel(id, target.clone())?;
                     self.cancel_invocation(peer, &target);
@@ -1068,6 +1062,10 @@ fn message(kind: ErrorKind) -> io::Result<Message> {
             ErrorKind::Internal => "Broker error",
             ErrorKind::Cancelled => "Request cancelled",
             ErrorKind::UnknownOutcome => "Request outcome unknown",
+            ErrorKind::Expired => {
+                "Transaction expired after 10 s of silence; nothing was saved. \
+                 Inside transact(), use tx.execute."
+            }
         }
         .to_owned(),
     )

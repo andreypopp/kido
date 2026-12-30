@@ -7,6 +7,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::thread::{self, JoinHandle};
 
+mod random;
 #[path = "../../tests/sales/mod.rs"]
 #[allow(
     dead_code,
@@ -14,7 +15,6 @@ use std::thread::{self, JoinHandle};
 )]
 #[allow(clippy::arithmetic_side_effects)]
 pub(super) mod sales;
-mod random;
 pub(super) mod workloads;
 
 #[derive(Debug)]
@@ -22,7 +22,11 @@ pub(super) struct Project(PathBuf);
 
 impl Project {
     pub(super) fn new() -> Self {
-        let path = Path::new("/tmp").canonicalize().unwrap().join(
+        Self::new_in(Path::new("/tmp"))
+    }
+
+    pub(super) fn new_in(parent: &Path) -> Self {
+        let path = parent.canonicalize().unwrap().join(
             random_id(&File::open("/dev/urandom").unwrap())
                 .unwrap()
                 .simple()
@@ -637,7 +641,7 @@ fn connection_settings_and_scalar_functions() {
         ("foreign_keys", 1),
         ("synchronous", 2),
         ("trusted_schema", 0),
-        ("busy_timeout", 1000),
+        ("busy_timeout", 0),
     ] {
         assert_eq!(
             c.pragma_query_value(None, name, |r| r.get::<_, i64>(0))

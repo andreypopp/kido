@@ -12,7 +12,7 @@ use super::check_transaction;
 #[cfg(test)]
 use super::store::SchemaStore;
 use super::store::{Compiled, SchemaTx};
-use super::{Rejection, capture, check};
+use super::{Rejection, capture, check, row_id};
 
 pub(in crate::storage) const DEFINITIONS_DDL: &str = "CREATE TABLE koapp_definitions (
     source TEXT PRIMARY KEY NOT NULL,
@@ -44,7 +44,7 @@ struct Entry {
     ddl: Option<String>,
 }
 
-fn identifier(name: &str) -> bool {
+pub(super) fn identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
     name.len() <= 63
         && bytes
@@ -125,6 +125,7 @@ impl Table {
         }
         let mut columns = Vec::new();
         let mut names = BTreeSet::new();
+        let table = definition.name.to_ascii_lowercase();
         for (name, field) in &mut schema.properties {
             if !identifier(name) || !names.insert(name.to_ascii_lowercase()) {
                 return Err(invalid());
@@ -135,17 +136,41 @@ impl Table {
                 return Err(invalid());
             }
             let required = schema.required.binary_search(name).is_ok() && !nullable;
-            if name == "id"
-                && !(required
-                    && matches!(
+            let row = match ty {
+                FieldType::String {
+                    pattern: Some(pattern),
+                    ..
+                } if pattern != r"\S" => Some(row_id::table(pattern).ok_or_else(invalid)?),
+                _ => None,
+            };
+            if name == "id" {
+                let valid = match row {
+                    // Another constraint could refuse every default id.
+                    Some(of) => {
+                        of == table
+                            && matches!(
+                                ty,
+                                FieldType::String {
+                                    values: None,
+                                    min_length: None,
+                                    max_length: None,
+                                    format: None,
+                                    ..
+                                }
+                            )
+                    }
+                    // Step 2 of the row ids removes this form of `id`.
+                    None => matches!(
                         ty,
                         FieldType::String {
                             format: Some(Format::Uuid),
                             ..
                         }
-                    ))
-            {
-                return Err(invalid());
+                    ),
+                };
+                if !(required && valid) {
+                    return Err(invalid());
+                }
             }
             let storage = match ty {
                 FieldType::Boolean { .. } => "INT",
@@ -160,6 +185,9 @@ impl Table {
             }
             if required {
                 ddl.push_str(" NOT NULL");
+            }
+            if name == "id" && row.is_some() {
+                ddl.push_str(&format!(" DEFAULT (new_id('{table}'))"));
             }
             ddl.push_str(&check::checks(ty, &source, name));
             columns.push(ddl);

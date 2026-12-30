@@ -444,10 +444,11 @@ fn define_extra(db: &mut Database, actor: &Service, ids: std::ops::Range<usize>)
             Ok(())
         })
         .unwrap_or_else(|error| match error {
-            TxnFailure::Rejected(error) | TxnFailure::Commit(error) => panic!("define: {error}"),
+            TxnFailure::Rejected(error) => panic!("define: {error}"),
+            TxnFailure::Commit(error) => panic!("define: {error}"),
             TxnFailure::Storage(error) => panic!("define storage: {error}"),
             TxnFailure::Cancelled => panic!("cancelled"),
-            TxnFailure::BeginBusy => panic!("define: database is locked"),
+            TxnFailure::Busy => panic!("define: database is locked"),
         });
 }
 
@@ -1016,8 +1017,7 @@ fn release_bulk_commit_hold_benchmark() {
                 let start = Stamp::now();
                 let rows = if let Some(slots) = &mut slots {
                     let key = Key::new(NonZeroU64::MIN);
-                    let deadline = crate::ipc::until(std::time::Duration::from_secs(60)).unwrap();
-                    slots.begin(&mut db, key, deadline).unwrap().unwrap();
+                    slots.begin(&mut db, key).unwrap().unwrap();
                     let statement = data::Statement {
                         sql: statement.sql.clone(),
                         params: Vec::new(),

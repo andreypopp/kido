@@ -32,7 +32,7 @@ pub(crate) struct DataCall {
 
 impl Tools {
     pub(crate) fn take_data(&mut self, lease: &Lease) -> Option<DataCall> {
-        self.expire_and_sweep(lease);
+        self.sweep(lease);
         if !self.data_retired.is_empty() || self.rollback_waiting() {
             return None;
         }

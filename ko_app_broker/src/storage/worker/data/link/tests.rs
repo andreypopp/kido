@@ -31,12 +31,8 @@ fn watch() -> Watch {
 }
 
 fn submit(link: &mut DataLink, peer: PeerHandle) -> Receipt {
-    link.submit(
-        peer,
-        Operation::Unwatch { watch: watch() },
-        super::super::super::until(FRAME_TIME).unwrap(),
-    )
-    .unwrap()
+    link.submit(peer, Operation::Unwatch { watch: watch() })
+        .unwrap()
 }
 
 fn read_request(child: &mut BufReader<UnixStream>) -> Request {
@@ -120,32 +116,8 @@ fn retirement_drains_after_discard_without_reusing_peer() {
     link.turn(Instant::now(), |_| unreachable!()).unwrap();
     assert!(link.take_completion().is_some());
     assert!(
-        link.submit(peer, Operation::Unwatch { watch: watch() }, Instant::now())
+        link.submit(peer, Operation::Unwatch { watch: watch() })
             .is_err()
-    );
-}
-
-#[test]
-fn expired_grant_after_verification_discards_the_prepare() {
-    use ko_sys::event::{Events, Mode, Poll};
-
-    let (mut link, peer, mut child) = fixture();
-    let now = Instant::now();
-    let end = now.checked_add(Duration::from_millis(20)).unwrap();
-    link.submit(peer, Operation::Unwatch { watch: watch() }, end)
-        .unwrap();
-    link.turn(now, |_| {
-        let mut poll = Poll::new();
-        let timer = poll.timer();
-        poll.start(timer, end.saturating_duration_since(Instant::now()), None)?;
-        poll.turn(Mode::Wait, &mut Events::default())?;
-        assert!(Instant::now() >= end);
-        Ok(Dispatch::Live)
-    })
-    .unwrap();
-    assert!(matches!(read_request(&mut child), Request::Prepare { .. }));
-    assert!(
-        matches!(read_request(&mut child), Request::Cancel { target } if target == NonZeroU64::MIN)
     );
 }
 
@@ -164,7 +136,6 @@ fn cancelled_prefix_finishes_inert_before_the_discard_byte() {
                     params: Vec::new(),
                 },
             },
-            super::super::super::until(FRAME_TIME).unwrap(),
         )
         .unwrap();
     link.turn(Instant::now(), |_| unreachable!()).unwrap();
@@ -225,24 +196,6 @@ fn a_retire_passes_a_prepared_job_that_waits_for_a_grant() {
 }
 
 #[test]
-fn complete_prepare_does_not_keep_its_frame_deadline() {
-    let (mut link, peer, mut child) = fixture();
-    let now = Instant::now();
-    let end = now.checked_add(Duration::from_secs(25)).unwrap();
-    link.submit(peer, Operation::Unwatch { watch: watch() }, end)
-        .unwrap();
-    link.turn(now, |_| Ok(Dispatch::Pending)).unwrap();
-    read_request(&mut child);
-    let later = now.checked_add(Duration::from_secs(11)).unwrap();
-    // The first turn started the heartbeat, so this turn also sends a ping.
-    link.turn(later, |_| Ok(Dispatch::Live)).unwrap();
-    assert!(matches!(read_request(&mut child), Request::Ping { .. }));
-    assert!(
-        matches!(read_request(&mut child), Request::Go { sequence } if sequence == NonZeroU64::MIN)
-    );
-}
-
-#[test]
 fn unknown_outcome_can_only_come_from_local_link_loss() {
     let (mut link, peer, mut child) = fixture();
     let receipt = submit(&mut link, peer);
@@ -267,11 +220,56 @@ fn unknown_outcome_can_only_come_from_local_link_loss() {
 }
 
 #[test]
+fn a_cancel_behind_a_partly_written_go_follows_it() {
+    let (mut link, _, mut child) = fixture();
+    let receipt = link
+        .submit_tx(NonZeroU64::MIN, TxOp::Begin { read_only: false })
+        .unwrap();
+    link.turn(Instant::now(), |_| Ok(Dispatch::Pending))
+        .unwrap();
+    read_request(&mut child);
+    let end = super::super::super::until(FRAME_TIME).unwrap();
+    let filler = [b' '; 8192];
+    let mut filled = 0;
+    for bytes in [&filler[..], &filler[..1]] {
+        loop {
+            assert!(Instant::now() < end);
+            let count = match ko_sys::sock::send(link.as_fd(), bytes) {
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+                Err(error) => panic!("{error}"),
+            };
+            filled += count;
+            if count == 0 {
+                break;
+            }
+        }
+    }
+    // Room for a part of one `go` only.
+    let mut part = [0; 8];
+    child.read_exact(&mut part).unwrap();
+    link.turn(Instant::now(), |r| {
+        Ok(if r == receipt {
+            Dispatch::Live
+        } else {
+            Dispatch::Pending
+        })
+    })
+    .unwrap();
+    assert_eq!(link.take_dispatched(), Some(receipt));
+    link.cancel(receipt).unwrap();
+    child.read_exact(&mut vec![0; filled - part.len()]).unwrap();
+    link.turn(Instant::now(), |_| Ok(Dispatch::Pending))
+        .unwrap();
+    assert!(matches!(read_request(&mut child), Request::Go { sequence } if sequence == receipt.1));
+    assert!(matches!(read_request(&mut child), Request::Cancel { target } if target == receipt.1));
+}
+
+#[test]
 fn tx_dispatch_rechecks_admission_after_a_blocked_go() {
     let (mut link, _, mut child) = fixture();
     let key = NonZeroU64::MIN;
-    let end = super::super::super::until(FRAME_TIME).unwrap();
-    let receipt = link.submit_tx(key, TxOp::Commit, end).unwrap();
+    let receipt = link.submit_tx(key, TxOp::Commit).unwrap();
     link.turn(Instant::now(), |_| Ok(Dispatch::Pending))
         .unwrap();
     assert!(matches!(
@@ -279,6 +277,7 @@ fn tx_dispatch_rechecks_admission_after_a_blocked_go() {
         Request::PrepareTx { sequence, key: sent, op: TxOp::Commit }
             if sequence == receipt.1 && sent == key
     ));
+    let end = super::super::super::until(FRAME_TIME).unwrap();
     let filler = [0; 8192];
     let mut filled = 0;
     for bytes in [&filler[..], &filler[..1]] {
@@ -320,14 +319,13 @@ fn tx_dispatch_rechecks_admission_after_a_blocked_go() {
     let completion = link.take_tx_completion().unwrap();
     assert_eq!(completion.receipt, receipt);
     assert_eq!(completion.result.unwrap_err(), Failure::Cancelled);
-    link.submit_tx(key, TxOp::Rollback, end).unwrap();
+    link.submit_tx(key, TxOp::Rollback).unwrap();
 }
 
 #[test]
 fn tx_dispatch_precedes_and_preserves_known_commit_completion() {
     let (mut link, _, mut child) = fixture();
-    let end = super::super::super::until(FRAME_TIME).unwrap();
-    let receipt = link.submit_tx(NonZeroU64::MIN, TxOp::Commit, end).unwrap();
+    let receipt = link.submit_tx(NonZeroU64::MIN, TxOp::Commit).unwrap();
     link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
     read_request(&mut child);
     assert!(matches!(read_request(&mut child), Request::Go { sequence } if sequence == receipt.1));
@@ -370,8 +368,7 @@ fn tx_wrong_reply_after_dispatch_is_unknown() {
     ];
     for wrong_reply in wrong_replies {
         let (mut link, _, mut child) = fixture();
-        let end = super::super::super::until(FRAME_TIME).unwrap();
-        let receipt = link.submit_tx(NonZeroU64::MIN, TxOp::Commit, end).unwrap();
+        let receipt = link.submit_tx(NonZeroU64::MIN, TxOp::Commit).unwrap();
         link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
         assert_eq!(link.take_dispatched(), Some(receipt));
         reply(&mut child, wrong_reply(receipt.1));
@@ -457,21 +454,18 @@ fn the_pong_time_starts_when_a_ping_is_sent() {
 fn unfinished_requests_use_the_capacity_until_they_end_or_park() {
     let (mut link, peer, mut child) = fixture();
     link.limit = 1;
-    let end = || super::super::super::until(FRAME_TIME).unwrap();
     let next_op = Operation::Next {
         watch: watch(),
         after: None,
     };
-    let next = link.submit(peer, next_op, end()).unwrap();
+    let next = link.submit(peer, next_op).unwrap();
     assert!(!link.capacity());
     link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
     assert!(!link.capacity());
     let unwatch = Operation::Unwatch { watch: watch() };
-    let refused = link.submit(peer, unwatch.clone(), end()).unwrap_err();
+    let refused = link.submit(peer, unwatch.clone()).unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
-    let rollback = link
-        .submit_tx(NonZeroU64::MIN, TxOp::Rollback, end())
-        .unwrap();
+    let rollback = link.submit_tx(NonZeroU64::MIN, TxOp::Rollback).unwrap();
     link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
     reply(&mut child, Reply::Parked { sequence: next.1 });
     reply(
@@ -483,7 +477,7 @@ fn unfinished_requests_use_the_capacity_until_they_end_or_park() {
     );
     link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
     assert!(link.capacity());
-    let second = link.submit(peer, unwatch, end()).unwrap();
+    let second = link.submit(peer, unwatch).unwrap();
     assert!(!link.capacity());
     link.turn(Instant::now(), |_| Ok(Dispatch::Live)).unwrap();
     reply(

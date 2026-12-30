@@ -8,6 +8,9 @@ use super::super::cancel::Cancel;
 
 pub(super) type Sequence = NonZeroU64;
 
+/// The read transactions that can be open at the same time.
+const SNAPSHOTS: usize = 64;
+
 /// A peer is one connection of one service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Owner<S> {
@@ -25,15 +28,16 @@ pub(super) enum Kind {
     /// A read that runs on the storage lane. It waits for earlier writes of its peer, and no job
     /// waits for it or for the write lock.
     Local,
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     Begin {
         key: NonZeroU64,
     },
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     Transaction {
         key: NonZeroU64,
     },
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
+    /// The start of a read transaction. It waits while `SNAPSHOTS` of them are open.
+    ReadBegin {
+        key: NonZeroU64,
+    },
     ReadTransaction {
         key: NonZeroU64,
     },
@@ -48,7 +52,9 @@ pub(super) enum Lane {
 impl Kind {
     fn lane(self) -> Lane {
         match self {
-            Self::Execute | Self::Read | Self::ReadTransaction { .. } => Lane::Read,
+            Self::Execute | Self::Read | Self::ReadBegin { .. } | Self::ReadTransaction { .. } => {
+                Lane::Read
+            }
             Self::Write | Self::Local | Self::Begin { .. } | Self::Transaction { .. } => {
                 Lane::Storage
             }
@@ -61,9 +67,10 @@ impl Kind {
 
     fn key(self) -> Option<NonZeroU64> {
         match self {
-            Self::Begin { key } | Self::Transaction { key } | Self::ReadTransaction { key } => {
-                Some(key)
-            }
+            Self::Begin { key }
+            | Self::Transaction { key }
+            | Self::ReadBegin { key }
+            | Self::ReadTransaction { key } => Some(key),
             Self::Execute | Self::Read | Self::Write | Self::Local => None,
         }
     }
@@ -112,6 +119,9 @@ struct Peer<S> {
     reads: BTreeSet<Sequence>,
     /// Queued `Local` jobs.
     local: BTreeSet<Sequence>,
+    /// Queued `ReadBegin` jobs.
+    begins: BTreeSet<Sequence>,
+    ready_begin: Option<Sequence>,
     ready_local: Option<Sequence>,
     ready_storage: Option<Sequence>,
     ready_read: Option<Sequence>,
@@ -124,6 +134,8 @@ struct Key<S> {
     queued: BTreeSet<Sequence>,
     /// Only for a read transaction: the storage lane runs one job.
     reading: bool,
+    /// Only for a read transaction: it has a snapshot.
+    open: bool,
 }
 
 impl<S> Key<S> {
@@ -150,6 +162,12 @@ pub(super) struct Schedule<S, T> {
     local: BTreeSet<Sequence>,
     /// The next read of each peer that waits for nothing but a reader.
     reads: BTreeSet<(S, Sequence)>,
+    /// The next `ReadBegin` of each peer that waits for nothing but a reader and a snapshot.
+    begins: BTreeSet<Sequence>,
+    /// The open read transactions.
+    snapshots: usize,
+    /// `SNAPSHOTS`, except in a test.
+    limit: usize,
     /// The queued `Execute` of each peer that no earlier job of it holds back.
     classify: BTreeSet<Sequence>,
     /// The job on the thread that only classifies. It takes no reader.
@@ -174,6 +192,9 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             storage: BTreeSet::new(),
             local: BTreeSet::new(),
             reads: BTreeSet::new(),
+            begins: BTreeSet::new(),
+            snapshots: 0,
+            limit: SNAPSHOTS,
             classify: BTreeSet::new(),
             spare: None,
             storage_running: false,
@@ -200,6 +221,7 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
                 owner: owner.clone(),
                 queued: BTreeSet::new(),
                 reading: false,
+                open: false,
             });
             if known.owner != owner {
                 return Err(Rejected::ForeignKey);
@@ -214,6 +236,8 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             storage: BTreeSet::new(),
             reads: BTreeSet::new(),
             local: BTreeSet::new(),
+            begins: BTreeSet::new(),
+            ready_begin: None,
             ready_local: None,
             ready_storage: None,
             ready_read: None,
@@ -259,7 +283,13 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         if self.storage_running {
             return None;
         }
-        let sequence = self.peers.get(&peer)?.ready_storage?;
+        let sequence = match self.holder {
+            Some(key) => {
+                let key = self.keys.get(&key).filter(|key| key.owner.peer == peer)?;
+                *key.queued.first()?
+            }
+            None => self.peers.get(&peer)?.ready_storage?,
+        };
         self.start(sequence, Lane::Storage)
     }
 
@@ -324,8 +354,18 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
                 let count = self.service_reads.entry(service.clone()).or_default();
                 *count = count.saturating_add(1);
                 self.served = Some(service);
-                if let Kind::ReadTransaction { key } = kind {
-                    self.change_key(key, id, |key| key.reading = true);
+                match kind {
+                    Kind::ReadTransaction { key } => {
+                        self.change_key(key, id, |key| key.reading = true);
+                    }
+                    Kind::ReadBegin { key } => {
+                        self.snapshots = self.snapshots.saturating_add(1);
+                        self.change_key(key, id, |key| {
+                            key.reading = true;
+                            key.open = true;
+                        });
+                    }
+                    _ => (),
                 }
             }
         }
@@ -389,7 +429,7 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             Lane::Storage => self.storage_running = false,
             Lane::Read => {
                 self.end_read(sequence, &job.owner.service);
-                if let Kind::ReadTransaction { key } = job.kind {
+                if let Kind::ReadTransaction { key } | Kind::ReadBegin { key } = job.kind {
                     self.change_key(key, id, |key| key.reading = false);
                 }
             }
@@ -412,6 +452,18 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         Cancelled::Queued(payload)
     }
 
+    /// Cancels a queued job which must still run, so that it ends its transaction.
+    pub(super) fn mark(&mut self, sequence: Sequence) {
+        if let Some(job) = self.jobs.get(&sequence) {
+            job.cancel.cancel();
+        }
+    }
+
+    /// The transaction that holds the write lock.
+    pub(super) fn holder(&self) -> Option<NonZeroU64> {
+        self.holder
+    }
+
     /// Returns the queued jobs of the peer. The caller still ends its transactions.
     pub(super) fn retire(&mut self, peer: NonZeroU64) -> Vec<(Sequence, T)> {
         let jobs: Vec<_> = self
@@ -422,7 +474,6 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         self.drain(jobs)
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     /// Forgets the transaction and releases its lock. Returns its queued jobs.
     pub(super) fn end_transaction(&mut self, key: NonZeroU64) -> Vec<(Sequence, T)> {
         if self.holder == Some(key) {
@@ -434,11 +485,12 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             .map(|key| key.queued.iter().copied().collect())
             .unwrap_or_default();
         let queued = self.drain(jobs);
-        self.keys.remove(&key);
+        if self.keys.remove(&key).is_some_and(|key| key.open) {
+            self.snapshots = self.snapshots.saturating_sub(1);
+        }
         queued
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by step 1c"))]
     /// Whether a `Write` or a `Begin` waits only for the write lock.
     pub(super) fn lock_waiting(&self) -> bool {
         self.holder.is_some() && !self.storage.is_empty()
@@ -465,10 +517,25 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
         free > 1 || (free == 1 && !self.service_reads.contains_key(service))
     }
 
+    /// The older one of the next read and the next start of a read transaction.
     fn next_read(&self) -> Option<Sequence> {
         if self.running_reads >= self.readers {
             return None;
         }
+        let begin = self
+            .begins
+            .iter()
+            .copied()
+            .find(|sequence| {
+                self.jobs
+                    .get(sequence)
+                    .is_some_and(|job| self.usable(&job.owner.service))
+            })
+            .filter(|_| self.snapshots < self.limit);
+        self.next_turn().into_iter().chain(begin).min()
+    }
+
+    fn next_turn(&self) -> Option<Sequence> {
         let mut after = self.served.clone();
         let mut wrapped = after.is_none();
         loop {
@@ -541,6 +608,9 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
                 Kind::Local => {
                     peer.local.insert(sequence);
                 }
+                Kind::ReadBegin { .. } => {
+                    peer.begins.insert(sequence);
+                }
                 Kind::Transaction { .. } | Kind::ReadTransaction { .. } => (),
             }
         }
@@ -565,6 +635,9 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
                 }
                 Kind::Local => {
                     peer.local.remove(&sequence);
+                }
+                Kind::ReadBegin { .. } => {
+                    peer.begins.remove(&sequence);
                 }
                 Kind::Transaction { .. } | Kind::ReadTransaction { .. } => (),
             }
@@ -630,6 +703,14 @@ impl<S: Ord + Clone, T> Schedule<S, T> {
             self.local.extend(local);
             peer.ready_local = local;
         }
+        let begin = ready(&peer.begins);
+        if begin != peer.ready_begin {
+            if let Some(old) = peer.ready_begin {
+                self.begins.remove(&old);
+            }
+            self.begins.extend(begin);
+            peer.ready_begin = begin;
+        }
         let read = ready(&peer.reads);
         if read != peer.ready_read {
             if let Some(old) = peer.ready_read {
@@ -662,6 +743,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use std::collections::BTreeSet;
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -699,6 +781,10 @@ mod tests {
 
     fn statement(key: u64) -> Kind {
         Kind::Transaction { key: id(key) }
+    }
+
+    fn snapshot(key: u64) -> Kind {
+        Kind::ReadBegin { key: id(key) }
     }
 
     fn reading(key: u64) -> Kind {
@@ -873,6 +959,21 @@ mod tests {
     }
 
     #[test]
+    fn a_read_transaction_waits_while_too_many_are_open() {
+        let mut table = Table::new(4);
+        table.limit = 1;
+        submit(&mut table, 1, 1, 1, snapshot(1));
+        submit(&mut table, 2, 2, 2, snapshot(2));
+        submit(&mut table, 3, 3, 3, Kind::Read);
+        assert_eq!(next(&mut table, Lane::Read), Some(1));
+        finish(&mut table, 1);
+        assert_eq!(next(&mut table, Lane::Read), Some(3));
+        assert_eq!(next(&mut table, Lane::Read), None);
+        assert_eq!(table.end_transaction(id(1)), []);
+        assert_eq!(next(&mut table, Lane::Read), Some(2));
+    }
+
+    #[test]
     fn the_last_reader_is_for_a_service_without_a_read() {
         let mut table = Table::new(4);
         for sequence in 1..=100 {
@@ -955,6 +1056,8 @@ mod tests {
         served: Option<u8>,
         readers: usize,
         spare: Option<u64>,
+        /// The open read transactions.
+        open: BTreeSet<NonZeroU64>,
     }
 
     impl Model {
@@ -1004,20 +1107,29 @@ mod tests {
                     .count()
             };
             let free = self.readers - self.busy();
-            jobs.filter(|job| job.kind.lane() == Lane::Read && self.ready(job))
+            let found = jobs
+                .filter(|job| job.kind.lane() == Lane::Read && self.ready(job))
                 .filter(|job| match job.kind {
                     Kind::ReadTransaction { .. } => !self.jobs.iter().any(|other| {
-                        other.kind == job.kind && (other.running || other.sequence < job.sequence)
+                        other.kind.key() == job.kind.key()
+                            && (other.running || other.sequence < job.sequence)
                     }),
+                    Kind::ReadBegin { .. } => self.open.len() < SNAPSHOTS_OF_MODEL,
                     _ => true,
                 })
-                .filter(|job| free > 1 || (free == 1 && running(job.service) == 0))
+                .filter(|job| free > 1 || (free == 1 && running(job.service) == 0));
+            let (begins, reads): (Vec<&Entry>, Vec<&Entry>) =
+                found.partition(|job| matches!(job.kind, Kind::ReadBegin { .. }));
+            let read = reads
+                .into_iter()
                 .map(|job| {
                     let turn = self.served.is_some_and(|last| job.service <= last);
                     (turn, job.service, job.sequence)
                 })
                 .min()
-                .map(|(_, _, sequence)| sequence)
+                .map(|(_, _, sequence)| sequence);
+            let begin = begins.into_iter().map(|job| job.sequence).min();
+            read.into_iter().chain(begin).min()
         }
     }
 
@@ -1057,6 +1169,8 @@ mod tests {
         }
     }
 
+    const SNAPSHOTS_OF_MODEL: usize = 2;
+
     struct Random(u64);
 
     impl Random {
@@ -1082,6 +1196,9 @@ mod tests {
         job.running = true;
         if lane == Lane::Read {
             model.served = Some(job.service);
+            if let Kind::ReadBegin { key } = job.kind {
+                model.open.insert(key);
+            }
         } else if let Kind::Begin { key } = job.kind {
             model.holder = Some(key);
         }
@@ -1103,6 +1220,7 @@ mod tests {
             .collect();
         assert_eq!(ended, expected);
         model.jobs.retain(|job| !gone(job));
+        model.open.remove(&key);
         if model.holder == Some(key) {
             model.holder = None;
         }
@@ -1143,6 +1261,7 @@ mod tests {
             let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
             let readers = 1 + random.below(4) as usize;
             let mut table = Table::new(readers);
+            table.limit = SNAPSHOTS_OF_MODEL;
             let mut model = Model {
                 readers,
                 ..Model::default()
@@ -1171,13 +1290,22 @@ mod tests {
                         let peer = 1 + random.below(5);
                         let service = (peer % 3) as u8;
                         let key = peer * 10 + random.below(2);
-                        let kind = match random.below(7) {
+                        let kind = match random.below(8) {
                             0 => Kind::Execute,
                             1 => Kind::Read,
                             2 => Kind::Write,
                             3 => begin(key),
                             4 => statement(key),
                             5 => Kind::Local,
+                            6 if model.open.contains(&id(key + 100))
+                                || model
+                                    .jobs
+                                    .iter()
+                                    .any(|job| job.kind.key() == Some(id(key + 100))) =>
+                            {
+                                reading(key + 100)
+                            }
+                            6 => snapshot(key + 100),
                             _ => reading(key + 100),
                         };
                         submit(&mut table, sequence, peer, service, kind);
@@ -1308,6 +1436,7 @@ mod tests {
             assert!(table.classify.is_empty() && table.spare.is_none());
             assert!(!table.storage_waits());
             assert!(table.service_reads.is_empty() && table.holder.is_none());
+            assert!(table.begins.is_empty() && table.snapshots == 0);
         }
     }
 }
