@@ -34,6 +34,9 @@ struct Container {
 }
 impl Container {
     fn run(&self, args: &[&str]) -> io::Result<Run> {
+        self.program(&self.cli, args)
+    }
+    fn program(&self, program: &Path, args: &[&str]) -> io::Result<Run> {
         let number = self.command.get();
         self.command.set(number + 1);
         let output = self.dir.join(format!("command-{number}.out"));
@@ -42,7 +45,7 @@ impl Container {
         let stdout = File::create(&output)?;
         let stderr = File::create(&errors)?;
         let pid = spawn::program(
-            &self.cli,
+            program,
             args,
             &[(input.as_fd(), 0), (stdout.as_fd(), 1), (stderr.as_fd(), 2)],
             Env::Only(&self.env),
@@ -130,20 +133,33 @@ impl Container {
         let devices = container.dir.join("devices");
         std::fs::create_dir(&devices).unwrap();
         std::fs::write(devices.join("paired.pem"), pem(&certs.client.der)).unwrap();
-        let template = include_str!("../../../../kow/kow")
-            .split("FILES_CADDYFILE = r'''")
-            .nth(1)
-            .unwrap()
-            .split("'''")
-            .next()
+        // kow's own renderer fails on a placeholder that it does not know.
+        let render = r#"
+import runpy, sys
+from pathlib import Path
+
+kow, root = sys.argv[1], Path(sys.argv[2])
+for name, (_, text) in runpy.run_path(kow)["FILES"].items():
+    path = root / "kow" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+certificate = ("/fixtures/server.pem", "/fixtures/server.key")
+runpy.run_path(root / "kow/render.py")["render"](
+    root / "kow/files", root, 8791, "localhost", (), certificate)
+"#;
+        let run = container
+            .program(
+                Path::new("/usr/bin/env"),
+                &[
+                    "python3",
+                    "-c",
+                    render,
+                    root.join("kow/kow").to_str().unwrap(),
+                    container.dir.to_str().unwrap(),
+                ],
+            )
             .unwrap();
-        let global = template.split("@ENROLL@").next().unwrap();
-        let host = template.split("@HOST@").nth(1).unwrap();
-        let config = format!("{global}localhost{host}").replace(
-            "\ttls {",
-            "\ttls /fixtures/server.pem /fixtures/server.key {",
-        );
-        std::fs::write(container.dir.join("Caddyfile"), config).unwrap();
+        assert_eq!(run.exit, Exit::Exited(0), "kow render: {}", run.stderr);
         std::fs::write(container.dir.join("supervisord.conf"),"[unix_http_server]\nfile=/run/supervisor.sock\n[supervisord]\nnodaemon=true\nlogfile=/fixtures/supervisor.log\npidfile=/run/supervisord.pid\n[rpcinterface:supervisor]\nsupervisor.rpcinterface_factory=supervisor.rpcinterface:make_main_rpcinterface\n[supervisorctl]\nserverurl=unix:///run/supervisor.sock\n[program:ko]\ncommand=/opt/ko/bin/ko --server /var/lib/ko server\nenvironment=HOME=\"/tmp\"\nstartsecs=0\nstopwaitsecs=1\nautorestart=false\nstdout_logfile=/fixtures/ko.log\nstdout_logfile_maxbytes=0\nredirect_stderr=true\n[program:caddy]\ncommand=/usr/bin/caddy run --config /fixtures/Caddyfile --adapter caddyfile\nstartsecs=0\nstopwaitsecs=4\nautorestart=false\nstdout_logfile=/fixtures/caddy.log\nstdout_logfile_maxbytes=0\nredirect_stderr=true\n").unwrap();
         let mounted_layout = format!("{}:/opt/ko:ro", layout.display());
         let mounted_fixture = format!("{}:/fixtures", container.dir.display());
@@ -1543,11 +1559,14 @@ fn caddy_http3_authentication_refusals_and_exact_view_resume() {
     let pane_name = CString::new(placement.pane.to_string()).unwrap();
     let view = ViewGuard(open_view_of(&pane_name, main.0, decoder, true));
     restoration.recv_timeout(DEADLINE).unwrap();
-    let second = Decoder::new(|snapshot| {
+    let (second_ready, second_restoration) = channel();
+    let second = Decoder::new(move |snapshot| {
         pull(snapshot, usize::MAX, 65536).unwrap();
+        second_ready.send(()).unwrap();
         Restored::Ok
     });
     let second_view = ViewGuard(open_view_of(&pane_name, main.0, second, true));
+    second_restoration.recv_timeout(DEADLINE).unwrap();
     let input = |text: &[u8]| {
         let body = protocol::Input::Text {
             data: protocol::Text(text.to_vec()),
