@@ -2,34 +2,23 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rename, rm, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { enrollAndConnect } from "ko:app/tools";
-import type { Calendar } from "./calendar.ts";
-import type { TodoClient } from "./todo.ts";
+import { service, type RunningService } from "ko:app/data";
+import type calendar from "./calendar.ts";
+import type todo from "./todo.ts";
 
 function expectEqual(actual: unknown, expected: unknown) {
   assert.deepStrictEqual(structuredClone(actual), structuredClone(expected));
 }
 
-export async function main() {
-  const planner = await enrollAndConnect("planner");
-  try {
-    await planner.ready();
-  } catch (error) {
-    await planner.close();
-    throw error;
-  }
-
+function run(planner: RunningService, lifetime: AbortSignal) {
   const stop = new AbortController();
-  const signal = AbortSignal.any([stop.signal, planner.signal, AbortSignal.timeout(15_000)]);
-  const close = () => { void planner.close(); };
-  signal.addEventListener("abort", close, { once: true });
-  if (signal.aborted) close();
+  const signal = AbortSignal.any([stop.signal, lifetime, AbortSignal.timeout(15_000)]);
   const result = (async () => {
     let stage = "catalog";
     const check = async () => {
       const options = { signal };
       let rows = await planner.listServices(options);
-      while (!["calendar", "todo"].every(name => rows.some(row => row.name === name && row.ready))) {
+      while (!["calendar", "planner", "todo"].every(name => rows.some(row => row.name === name && row.ready))) {
         await delay(50, undefined, options);
         rows = await planner.listServices(options);
       }
@@ -43,13 +32,13 @@ export async function main() {
       assert.notEqual(todoService.id, planner.identity.id);
       assert.ok((await planner.search("todo.add", options)).some(tool => tool.name === "todo.add"));
 
-      const eventQuery = 'SELECT id, title, "startsAt", "createdBy" FROM "calendar.event" ORDER BY title';
-      const todoQuery = 'SELECT id, title FROM "todo.todo" WHERE done = false AND "createdBy" = $1 ORDER BY title';
+      const eventQuery = 'SELECT id, title, "startsAt", "createdBy" FROM "calendar.Event" ORDER BY title';
+      const todoQuery = 'SELECT id, title FROM "todo.Todo" WHERE done = false AND "createdBy" = $1 ORDER BY title';
       const dueTo = "2031-06-07T08:09:10Z";
       const dated = { title: "Dated todo", dueTo };
       const caller = [planner.identity.id];
-      const todos = planner.client<TodoClient>("todo");
-      const calendar = planner.client<Calendar>("calendar");
+      const todos = planner.client<typeof todo>("todo");
+      const calendarClient = planner.client<typeof calendar>("calendar");
 
       stage = "initial";
       expectEqual(await todos.list(), []);
@@ -61,7 +50,7 @@ export async function main() {
       let nestedTodoId: string | undefined;
       let nestedEventId: string | undefined;
       await assert.rejects(planner.transact(async tx => {
-        const row = await tx.client<TodoClient>("todo").add(dated);
+        const row = await tx.client<typeof todo>("todo").add(dated);
         assert.ok(row.eventId);
         assert.equal(row.createdBy, planner.identity.id);
         expectEqual((await tx.execute(todoQuery, caller)).rows, [{ id: row.id, title: dated.title }]);
@@ -106,7 +95,7 @@ export async function main() {
       assert.equal(event.id, added.eventId);
       assert.equal(event.title, dated.title);
       assert.equal(event.createdBy, todoService.id);
-      const listed = await calendar.list();
+      const listed = await calendarClient.list();
       assert.equal(listed.length, 1);
       const [listedEvent] = listed;
       assert.ok(listedEvent);
@@ -130,14 +119,14 @@ export async function main() {
       let statementError: unknown;
       let scheduledEventId: string | undefined;
       await assert.rejects(planner.transact(async tx => {
-        const scheduled = await tx.client<Calendar>("calendar").schedule({ title: "SQL failure", startsAt: dueTo });
+        const scheduled = await tx.client<typeof calendar>("calendar").schedule({ title: "SQL failure", startsAt: dueTo });
         assert.ok(scheduled.id);
         assert.equal(scheduled.createdBy, planner.identity.id);
         const { rows } = await tx.execute(eventQuery);
         assert.equal(rows.length, 2);
         assert.ok(rows.some(row => row.id === scheduled.id));
         scheduledEventId = scheduled.id;
-        const update = 'UPDATE "calendar.event" SET id = $1 WHERE id = $2';
+        const update = 'UPDATE "calendar.Event" SET id = $1 WHERE id = $2';
         stage = "sql_valid_update";
         assert.equal((await tx.execute(update, [eventId, eventId])).rowCount, 1);
         stage = "sql_statement";
@@ -154,7 +143,7 @@ export async function main() {
       const finalEvents = (await planner.execute(eventQuery, [], options)).rows;
       const finalTodos = await todos.list();
       expectEqual(finalEvents, events);
-      expectEqual(await calendar.list(), listed);
+      expectEqual(await calendarClient.list(), listed);
       expectEqual(finalTodos, before);
       return {
         ok: true,
@@ -172,8 +161,6 @@ export async function main() {
       signal.throwIfAborted();
     } catch {
       report = { ok: false, stage };
-    } finally {
-      signal.removeEventListener("abort", close);
     }
     if (stop.signal.aborted) return;
     const marker = "dashboard-parity.json";
@@ -183,18 +170,15 @@ export async function main() {
       if (!stop.signal.aborted) await rename(temporary, marker);
     } catch {
       console.error("Cannot publish the dashboard parity result.");
-      await planner.close();
     } finally {
       await rm(temporary, { force: true }).catch(() => {});
     }
   })();
   void result.catch(() => {});
-  return {
-    ...planner,
-    async close() {
-      stop.abort();
-      await planner.close();
-      await result;
-    },
+  return async () => {
+    stop.abort();
+    await result;
   };
 }
+
+export default service("planner", { start: run });

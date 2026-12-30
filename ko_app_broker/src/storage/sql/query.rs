@@ -25,7 +25,9 @@ use super::{
 const MAX_SQL: usize = 64 * 1024;
 const MAX_PARAMS: usize = 256;
 const MAX_PARAM_BYTES: usize = 1024 * 1024;
-const MAX_SCHEMA_NAME_BYTES: usize = 1024 * 1024;
+// Above what the largest permitted schema needs: 256 tables, each with as many indexes as
+// its definition has room for.
+const MAX_SCHEMA_NAME_BYTES: usize = 32 * 1024 * 1024;
 const MAX_COLUMNS: usize = 128;
 const MAX_COLUMN_NAME_BYTES: usize = 256;
 const MAX_ROWS: usize = 10_000;
@@ -83,27 +85,39 @@ struct Policy {
     schema: Arc<Schema>,
     /// The table of each b-tree of `temp`, where only a capture of the tests has tables.
     /// An empty map refuses each open in `temp`.
-    temp_roots: BTreeMap<i64, String>,
+    temp_roots: BTreeMap<i64, Arc<str>>,
     capture: capture::Access,
 }
 
 /// The table of each b-tree of `main`, by root page, with the name in lower case.
-fn roots(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<i64, String>> {
+fn roots(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<i64, Arc<str>>> {
     schema_roots(tx, "main")
 }
 
-fn schema_roots(tx: &Transaction<'_>, schema: &str) -> rusqlite::Result<BTreeMap<i64, String>> {
+fn schema_roots(tx: &Transaction<'_>, schema: &str) -> rusqlite::Result<BTreeMap<i64, Arc<str>>> {
     // A view and a trigger have page 0.
     let mut statement = tx.prepare(&format!(
         "SELECT rootpage, tbl_name FROM {schema}.sqlite_schema WHERE rootpage > 0"
     ))?;
     let mut rows = statement.query([])?;
     let mut roots = BTreeMap::new();
+    // The b-trees of one table share its name.
+    let mut names = BTreeSet::<Arc<str>>::new();
     let mut remaining = MAX_SCHEMA_NAME_BYTES;
     while let Some(row) = rows.next()? {
-        let table = bounded_text(row, 1, MAX_SQL)?;
-        charge(&mut remaining, 32_usize.saturating_add(table.len()))?;
-        roots.insert(row.get(0)?, table.to_ascii_lowercase());
+        let table = bounded_text(row, 1, MAX_SQL)?.to_ascii_lowercase();
+        let (table, bytes) = match names.get(table.as_str()) {
+            Some(shared) => (shared.clone(), 32),
+            None => {
+                let shared = Arc::<str>::from(table);
+                names.insert(shared.clone());
+                let bytes = 32_usize.saturating_add(shared.len());
+                (shared, bytes)
+            }
+        };
+        // A define answers this as invalid.
+        charge(&mut remaining, bytes).map_err(|_| super::Rejection::Invalid)?;
+        roots.insert(row.get(0)?, table);
     }
     Ok(roots)
 }
@@ -125,7 +139,8 @@ pub(super) fn schema(
     let mut remaining = MAX_SCHEMA_NAME_BYTES;
     while let Some(row) = rows.next()? {
         let name = bounded_text(row, 0, MAX_SQL)?.to_ascii_lowercase();
-        charge(&mut remaining, 32_usize.saturating_add(name.len()))?;
+        charge(&mut remaining, 32_usize.saturating_add(name.len()))
+            .map_err(|_| super::Rejection::Invalid)?;
         // SQLite also registers these at their first use. Each reader of the set
         // decides on both groups by the name, before it looks here.
         if !TABLE_FUNCTIONS.contains(&name.as_str()) && !name.starts_with("pragma_") {
@@ -256,8 +271,6 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("julianday", Time),
         ("koapp_utf8", Scalar),
         ("koapp_valid", Scalar),
-        ("kodb_timestamp", Scalar),
-        ("kodb_uuid", Scalar),
         ("lag", Rows),
         ("last_insert_rowid", Volatile),
         ("last_value", Rows),
@@ -327,6 +340,8 @@ pub(super) const FUNCTIONS: &[(&str, Class)] = &{
         ("tanh", Scalar),
         ("time", Time),
         ("timediff", Time),
+        ("to_timestamp", Scalar),
+        ("to_uuid", Scalar),
         ("total", Rows),
         ("total_changes", Volatile),
         ("trim", Scalar),
@@ -1125,8 +1140,8 @@ impl<'tx, 'conn> QueryContext<'tx, 'conn> {
                 _ => return Err(denied(None)),
             };
             let table = roots.get(&root).ok_or_else(|| denied(None))?;
-            if database == 0 && self.policy.schema.tables.contains_key(table) {
-                tables.insert(table.clone());
+            if database == 0 && self.policy.schema.tables.contains_key(&**table) {
+                tables.insert(table.to_string());
             } else if !(database == 1
                 && trigger
                 && self.policy.capture.allows_write()

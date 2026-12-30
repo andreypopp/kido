@@ -49,7 +49,7 @@ body:has(.dashboard) { margin: 0; }
 .dashboard .amount { text-align: end; white-space: nowrap; }
 .dashboard :is(.inspector, .issues, .empty) { margin-top: var(--s-5); }
 .dashboard .inspector { position: relative; }
-.dashboard .inspector-scroll { max-height: 50dvh; overflow-y: auto; }
+.dashboard .inspector-scroll { max-height: 50dvh; overflow-y: auto; overflow-anchor: none; }
 .dashboard .inspector-scroll:focus-visible { outline: none; }
 .dashboard .inspector:has(.inspector-scroll:focus-visible)::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--accent); pointer-events: none; }
 .dashboard .inspector .ko-band { padding-block: var(--s-5); }
@@ -60,6 +60,13 @@ body:has(.dashboard) { margin: 0; }
 .dashboard .empty > div { margin-top: var(--s-2); }
 .dashboard .nomatch { display: flex; gap: var(--s-5); padding-block: var(--s-4); }
 .dashboard .reason { white-space: pre-wrap; }
+.dashboard .log { margin: var(--s-4) 0 0; padding: 0; list-style: none; font: var(--fs-ui)/var(--lh-ui) var(--code); user-select: text; }
+.dashboard .log li { display: grid; grid-template-columns: max-content 5ch minmax(0, 1fr); column-gap: var(--s-3); }
+.dashboard .log :is(time, .level) { color: var(--secondary); }
+.dashboard .log li.warn :is(.level, .text) { color: var(--warning); }
+.dashboard .log li.error :is(.level, .text) { color: var(--error); }
+.dashboard .log .text { white-space: pre-wrap; }
+.dashboard .stack { margin: var(--s-4) 0 0; font: var(--fs-ui)/var(--lh-ui) var(--code); color: var(--secondary); white-space: pre-wrap; user-select: text; }
 @container (width < 26em) {
   .dashboard .tiles { grid-template-columns: minmax(0, 1fr); }
   .dashboard .launch { min-height: var(--h-title); }

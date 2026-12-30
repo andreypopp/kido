@@ -12,3 +12,6 @@ export type Service = DataClient & Operations & Pick<TransactionContext, "transa
   listServices(options?: Options): Promise<ConnectedService[]>;
   close(): Promise<void>;
 };
+
+/** What start() gets: the host owns the life of the connection. */
+export type RunningService = Omit<Service, "define" | "register" | "ready" | "close" | "signal">;

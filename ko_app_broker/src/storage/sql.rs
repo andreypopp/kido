@@ -65,6 +65,26 @@ impl std::fmt::Display for Rejection {
 
 impl std::error::Error for Rejection {}
 
+/// A refusal of `define`, with its text for the app.
+#[derive(Debug)]
+pub(super) struct Refused {
+    pub(super) kind: Rejection,
+    pub(super) text: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn refused(kind: Rejection, text: &str) -> rusqlite::Error {
+    let text = explain::clip(text, explain::BYTES);
+    rusqlite::Error::UserFunctionError(Box::new(Refused { kind, text }))
+}
+
 impl From<Rejection> for rusqlite::Error {
     fn from(error: Rejection) -> Self {
         Self::UserFunctionError(Box::new(error))
@@ -91,6 +111,7 @@ pub fn execute_batch(
 /// Every connection passes this check once, when it opens.
 pub(super) fn check_settings(db: &Connection) -> rusqlite::Result<()> {
     if db.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML)?
+        || db.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL)?
         || !db.db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER)?
     {
         return Err(function_error("invalid SQL connection settings"));

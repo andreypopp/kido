@@ -1,8 +1,8 @@
-import { compiles, FORMATS, type Field, type FieldType, type TableSchema } from "./table-schema.ts";
+import { compareIndex, compiles, FORMATS, type Field, type FieldType, type Index, type TableSchema } from "./table-schema.ts";
 
 export type Cell = { type: "null" } | { type: "bool"; value: boolean }
   | { type: "text"; value: string } | { type: "integer"; value: string } | { type: "real"; value: string };
-export type Definition = { name: string; schema: TableSchema };
+export type Definition = { name: string; schema: TableSchema; indexes?: Index[] };
 export type Statement = { sql: string; params: Cell[] };
 export type Query = { columns: string[]; rows: Cell[][]; row_count: string };
 type Item = { key: string; row: Cell[] };
@@ -94,14 +94,26 @@ function field(value: unknown): value is Field {
   if (!record(value) || !shape(value, ["anyOf"]) || !Array.isArray(value.anyOf) || value.anyOf.length !== 2) return false;
   return fieldType(value.anyOf[0]) && nullType(value.anyOf[1]);
 }
+function index(value: unknown, fields: object): value is Index {
+  if (!record(value) || !shape(value, ["unique", "on"], ["where"]) || typeof value.unique !== "boolean") return false;
+  const on = value.on;
+  if (!Array.isArray(on) || on.length === 0 || !on.every(column => record(column) && shape(column, ["field", "desc"])
+    && text(column.field) && Object.hasOwn(fields, column.field) && typeof column.desc === "boolean")) return false;
+  const where = value.where;
+  return new Set(on.map(column => column.field)).size === on.length
+    && (!Object.hasOwn(value, "where") || text(where) && where !== "" && !where.includes("\0"));
+}
 function definition(value: unknown): value is Definition {
-  if (!record(value) || !shape(value, ["name", "schema"]) || !id(value.name)) return false;
+  if (!record(value) || !shape(value, ["name", "schema"], ["indexes"]) || !id(value.name)) return false;
   const schema = value.schema;
   if (!record(schema) || !shape(schema, ["type", "properties", "required", "additionalProperties"], ["title", "description"])
     || !annotated(schema) || schema.type !== "object" || schema.additionalProperties !== false
     || !record(schema.properties) || !array(schema.required, MAX_COLUMNS, id) || !unique(schema.required)) return false;
   const entries = Object.entries(schema.properties);
   const properties = schema.properties;
+  const indexes = Object.hasOwn(value, "indexes") ? value.indexes : [];
+  if (!Array.isArray(indexes) || !indexes.every((entry): entry is Index => index(entry, properties))
+    || indexes.some((entry, at) => at > 0 && compareIndex(indexes[at - 1] as Index, entry) >= 0)) return false;
   return entries.length > 0 && entries.length <= MAX_COLUMNS && entries.every(([name, value]) => id(name) && field(value))
     && schema.required.every(name => Object.hasOwn(properties, name)) && compact(value) <= 32 * KIB;
 }

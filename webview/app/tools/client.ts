@@ -8,6 +8,7 @@ import { arr, bool, id, int, lit, newId, nullable, num, obj, opt, str, tool } fr
 import { invocationClient, invokeCalls } from "./invoke-client.ts";
 import { checkSignal, RETURN_SLOTS, socketPath, ToolsSocket } from "./socket.ts";
 import { outerOperations, transactionClient } from "./transactions.ts";
+import { service as defineService } from "./service.ts";
 import { isServiceName, type Reply, type Service as Identity } from "./wire.ts";
 import type { Service } from "./service-types.ts";
 
@@ -23,9 +24,10 @@ type Binding = {
 };
 type Scope = { signal: AbortSignal; onDispose(fn: () => Promise<void>): void };
 type Options = { signal?: AbortSignal };
-type ConnectOptions = Options & { title?: string; description?: string };
-export async function connectService(link: ToolsSocket, { stateHome, database, name, title, description }: {
-  stateHome: string; database: string; name: string; title?: string; description?: string;
+type ConnectOptions = Options & { title?: string; description?: string; onSecret(secret: string): void };
+export type Connect = (name: string, options: ConnectOptions) => Promise<Service>;
+export async function connectService(link: ToolsSocket, { stateHome, database, name, title, description, onSecret }: {
+  stateHome: string; database: string; name: string; title?: string; description?: string; onSecret?(secret: string): void;
 }, track: (acquisition: Promise<unknown>) => void): Promise<Service> {
   link.signal.throwIfAborted();
   const stopped = Promise.withResolvers<never>();
@@ -34,12 +36,14 @@ export async function connectService(link: ToolsSocket, { stateHome, database, n
   const acquire = credential({
     stateHome, database, name, signal: link.signal,
     async enroll(name, secret) {
+      onSecret?.(secret);
       const { service } = await link.request({ type: "enroll", name, secret, ...metadata });
       return service;
     },
   });
   track(acquire);
   const saved = await Promise.race([stopped.promise, acquire]);
+  onSecret?.(saved.secret);
   const { service } = await link.request({ type: "auth", credential: saved, ...metadata });
   if (service.id !== saved.service.id || service.name !== saved.service.name) {
     throw new Error("Invalid service authentication identity.");
@@ -116,11 +120,12 @@ export function authenticatedService(link: ServicePort & Pick<ToolsSocket, "clos
   return authenticated;
 }
 
-export function hostTools(binding: Readonly<Binding>, scope: Scope):
-  Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "nullable">
-  & Pick<typeof import("./definitions.ts"), "id" | "newId"> & {
-    enrollAndConnect(name: string, options?: ConnectOptions): Promise<Service>;
-  } {
+export function hostTools(binding: Readonly<Binding>, scope: Scope): {
+  /** What a service module gets as ko:app/data. */
+  module: Pick<typeof import("./definitions.ts"), "tool" | "obj" | "str" | "int" | "num" | "bool" | "arr" | "opt" | "lit" | "nullable" | "id" | "newId">
+    & { service: typeof defineService };
+  connect: Connect;
+} {
   const { socket, stateHome, instance, session, database, grant } = binding;
   const path = socketPath(socket);
   if (typeof stateHome !== "string" || !isAbsolute(stateHome) || stateHome.includes("\0")) {
@@ -146,9 +151,8 @@ export function hostTools(binding: Readonly<Binding>, scope: Scope):
   }
 
   return {
-    tool, obj, str, int, num, bool, arr, opt, lit, nullable,
-    id, newId,
-    async enrollAndConnect(name: string, { title, description, signal }: ConnectOptions = {}): Promise<Service> {
+    module: { tool, obj, str, int, num, bool, arr, opt, lit, nullable, id, newId, service: defineService },
+    async connect(name, { title, description, signal, onSecret }) {
       refuseInside(guard, "Do this before transact().");
       if (disposing || lifetime.aborted) throw new Error("Service host scope closed.");
       checkSignal(signal);
@@ -162,7 +166,7 @@ export function hostTools(binding: Readonly<Binding>, scope: Scope):
         if (welcome.instance !== instance || welcome.session !== session || welcome.database !== database) {
           throw new Error("Service broker welcome does not match the host binding.");
         }
-        return await connectService(link, { stateHome, database: welcome.database, name, title, description }, acquire => {
+        return await connectService(link, { stateHome, database: welcome.database, name, title, description, onSecret }, acquire => {
           acquisitions.add(acquire);
           const remove = () => { acquisitions.delete(acquire); };
           void acquire.then(remove, remove);

@@ -109,6 +109,8 @@ const serviceRow = {
   description: "Track tasks.", connected_at: "2025-03-19T13:15:00.000Z", ready: false, tools: ["todo.list"],
 };
 const failure = { kind: "failed", path: ".koapp/services/tasks.ts", error: "Cannot load the service." };
+const stacked = { ...failure, stack: "Error: x\n    at .koapp/services/tasks.ts:1:1" };
+const starting = { kind: "starting", path: ".koapp/services/mail.ts", step: "Connect" };
 const feed = { type: "services", rows: [serviceRow], failures: [failure] };
 
 async function live(t: TestContext, deadlines?: Parameters<typeof supervisor>[2]) {
@@ -126,7 +128,7 @@ test("service snapshots use the larger bound and preserve producer order and dup
   const request = once(peer, "data");
   const reading = edge.services();
   assert.equal((await request)[0].toString(), serviceRequest);
-  const bytes = Buffer.from(line({ ...feed, rows, failures: [failure, { ...failure, error: "Service failed." }] }));
+  const bytes = Buffer.from(line({ ...feed, rows, failures: [stacked, starting] }));
   assert.ok(bytes.length > 65536);
   peer.write(bytes.subarray(0, 511));
   peer.write(bytes.subarray(511, 65536));
@@ -134,7 +136,7 @@ test("service snapshots use the larger bound and preserve producer order and dup
   assert.deepEqual(await reading, { kind: "live", rows: [
     ...rows.map(row => ({ kind: row.ready ? "ready" : "connected", key: row.connection, id: row.id,
       name: row.name, title: row.title, description: row.description, connectedAt: Date.parse(row.connected_at), tools: row.tools })),
-    failure, { ...failure, error: "Service failed." },
+    stacked, starting,
   ] });
   const oversize = edge.services();
   peer.write(line({ type: "services_unavailable" }));
@@ -327,4 +329,25 @@ test("dashboard ends a partial reply within its deadline", async t => {
   await request;
   peer.write('{"type":"opened"');
   await assert.rejects(opened, /authorization ended/);
+});
+
+test("the log call takes one target and reads one at a time", async t => {
+  const { edge } = await live(t);
+  const gate = Promise.withResolvers<[]>();
+  const asked: unknown[] = [];
+  const calls = dashboardCalls(edge, { project: "/project", apps: [], issues: [], services: { kind: "connecting" } }, {
+    apps: [], issues: [], open: (_id, signal) => edge.open(body, signal),
+  }, target => { asked.push(target); return asked.length === 1 ? gate.promise : Promise.reject(new Error("PRIVATE")); });
+  const signal = new AbortController().signal;
+  for (const target of [null, "a", {}, { file: 1 }, { file: "a", name: "b" }]) {
+    await assert.rejects(calls.logs.run(target, signal), /Cannot read the log/);
+  }
+  const first = calls.logs.run({ file: "a.ts" }, signal);
+  const second = assert.rejects(calls.logs.run({ name: "a" }, signal), /^Error: Cannot read the log\.$/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(asked.length, 1);
+  gate.resolve([]);
+  assert.deepEqual(await first, []);
+  await second;
+  assert.deepEqual(asked, [{ file: "a.ts" }, { name: "a" }]);
 });

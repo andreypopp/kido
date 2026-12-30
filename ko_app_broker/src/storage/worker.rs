@@ -1,4 +1,4 @@
-use super::{cancel::Cancel, with_stop};
+use super::{INCOMPATIBLE, Incompatible, cancel::Cancel, with_stop};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::num::NonZeroU64;
@@ -99,6 +99,8 @@ pub(super) enum Reply {
         sequence: NonZeroU64,
         kind: CatalogRejection,
     },
+    /// The database of another version of koapp, which the open leaves as it is.
+    Incompatible {},
     Closed {},
 }
 
@@ -274,6 +276,7 @@ impl Link {
                 self.quiet()?;
                 Ok(true)
             }
+            Input::Record(Reply::Incompatible {}) => Err(io::Error::other(INCOMPATIBLE)),
             Input::Pending if self.child.peek_exit()?.is_none() => Ok(false),
             _ => Err(io::Error::other("dashboard storage did not become ready")),
         }
@@ -514,7 +517,18 @@ pub fn run(
     if trailing(&data)? {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    let mut database = Database::open(&project)?;
+    let mut database = match Database::open(&project) {
+        Ok(database) => database,
+        Err(error) => {
+            if error
+                .get_ref()
+                .is_some_and(|source| source.is::<Incompatible>())
+            {
+                reply(&stream, &Reply::Incompatible {}, bootstrap)?;
+            }
+            return Err(error);
+        }
+    };
     let mut pool = match Pool::open(&mut database) {
         Ok(pool) => pool,
         Err(error) => return database.close().and(Err(error)),
@@ -2259,6 +2273,83 @@ mod tests {
             assert_eq!(link.child.reap().unwrap(), Exit::Exited(0));
             wait_for_session_lock(|| lock.try_lock().map_err(io::Error::from));
         }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The broker prints the error of `advance` in the terminal of `koapp start`.
+    #[test]
+    fn a_database_of_another_version_is_named_to_the_supervisor() {
+        let project = Project::new();
+        project.open().close().unwrap();
+        rusqlite::Connection::open(project.state().join("db"))
+            .unwrap()
+            .execute_batch("PRAGMA user_version=3")
+            .unwrap();
+        let (mut client, _data, worker) =
+            start_worker(project.session_lock(), Duration::from_secs(2));
+        client
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        let mut request = protocol::json(&Request::Open {
+            project: project.target(),
+        });
+        request.push('\n');
+        client.write_all(request.as_bytes()).unwrap();
+        let mut reply = String::new();
+        BufReader::new(client).read_line(&mut reply).unwrap();
+        assert_eq!(reply, "{\"type\":\"incompatible\"}\n");
+        let error = worker.join().unwrap().unwrap_err();
+        assert_eq!(error.to_string(), INCOMPATIBLE);
+
+        let _signals = SIGNAL_TEST.lock().unwrap();
+        let root = std::path::Path::new("/tmp")
+            .canonicalize()
+            .unwrap()
+            .join(Instance::mint().unwrap().to_string());
+        fs::create_dir(&root).unwrap();
+        let executable = root.join("worker");
+        fs::write(
+            &executable,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' '{}' >&3\nIFS= read -r line <&3\n",
+                reply.trim()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let (grant, _input, _output) = grant_fixture(&root);
+        let mut link = start_program(&executable, &grant, &root, Queue::default()).unwrap();
+        let end = until(Duration::from_secs(8)).unwrap();
+        let error = loop {
+            match link.advance(true) {
+                Ok(ready) => assert!(!ready),
+                Err(error) => break error,
+            }
+            fd::wait(
+                link.as_fd(),
+                Want::Read,
+                None,
+                Some(remaining(end).unwrap()),
+            )
+            .unwrap();
+        };
+        assert_eq!(error.to_string(), INCOMPATIBLE);
+        grant.stop().unwrap();
+        let signals = Signals::install(&[Signal::Child]).unwrap();
+        link.stream.shutdown(Shutdown::Write).unwrap();
+        let mut pending = Vec::new();
+        while link.child.peek_exit().unwrap().is_none() {
+            fd::wait(
+                signals.fd(),
+                Want::Read,
+                None,
+                Some(remaining(end).unwrap()),
+            )
+            .unwrap();
+            signals.take(&mut pending).unwrap();
+            pending.clear();
+        }
+        link.child.reap().unwrap();
         fs::remove_dir_all(&root).unwrap();
     }
 

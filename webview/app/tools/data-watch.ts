@@ -91,8 +91,11 @@ export function dataWatch<R>(port: DataPort, start: Extract<DataOperation, { typ
           const reply = await port.request({ type: "unwatch", watch: token }, new AbortController().signal);
           if (reply.type !== "unwatched" || reply.watch !== token) throw new Error();
         } catch {
-          if (port.signal.aborted || port.watchLease) release?.();
-          throw new Error("Data watch cleanup failed.");
+          // A watch ends with its connection.
+          if (!port.signal.aborted) {
+            if (port.watchLease) release?.();
+            throw new Error("Data watch cleanup failed.");
+          }
         }
       }
       release?.();

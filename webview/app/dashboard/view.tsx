@@ -6,19 +6,24 @@ import { Page } from '../../ui/page.tsx';
 import { TextButton } from '../../ui/text-button.tsx';
 import './view.css';
 
-import type { DashboardApp as App, DashboardService as Entry, DashboardSnapshot } from '../dashboard-types.ts';
+import type { DashboardApp as App, DashboardService as Entry, DashboardSnapshot, LogEntry, LogTarget } from '../dashboard-types.ts';
 
-type Connection = Exclude<Entry, { kind: 'failed' }>;
+type FileRow = Extract<Entry, { path: string }>;
+type Connection = Exclude<Entry, FileRow>;
+const isFile = (row: Entry): row is FileRow => row.kind === 'failed' || row.kind === 'starting';
 
-type Actions = { launch(id: string): Promise<void> };
+type Actions = {
+  launch(id: string): Promise<void>;
+  logs(target: LogTarget, signal: AbortSignal): Promise<readonly LogEntry[]>;
+};
 const appIdLabel = (app: App) => app.id + (app.kind === 'directory' ? '/' : '');
 const appPath = (app: App) => `.koapp/apps/${app.id}${app.kind === 'directory' ? '/page.ts' : ''}`;
 const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
-const rowLabel = (row: Entry) => row.kind === 'failed' ? fileName(row.path) : row.title || row.name;
+const rowLabel = (row: Entry) => isFile(row) ? fileName(row.path) : row.title || row.name;
 function keyedRows(rows: readonly Entry[]) {
   const occurrences = new Map<string, number>();
   return rows.map(row => {
-    if (row.kind !== 'failed') return { row, id: `connection:${row.key}` };
+    if (!isFile(row)) return { row, id: `connection:${row.key}` };
     const occurrence = occurrences.get(row.path) ?? 0;
     occurrences.set(row.path, occurrence + 1);
     return { row, id: `file:${occurrence}:${row.path}` };
@@ -53,6 +58,10 @@ function recoverId(id: string | undefined, oldIds: readonly string[], visible: r
 function Details({ row }: { row: Entry }) {
   if (row.kind === 'failed') return <div className="detail">
     <strong>{row.path}</strong><div className="reason">{row.error}</div>
+    {row.stack && <pre className="stack">{row.stack}</pre>}
+  </div>;
+  if (row.kind === 'starting') return <div className="detail">
+    <strong>{row.path}</strong><div className="secondary">{row.step}</div>
   </div>;
   return <div className="detail">
     <strong>{rowLabel(row)}</strong>
@@ -66,40 +75,140 @@ function Details({ row }: { row: Entry }) {
   </div>;
 }
 
-function Inspector({ row, id }: { row: Entry; id: string }) {
+/** The log of the selected row, read again each second. `update` runs before each new list shows. */
+function useLog(read: Actions['logs'], row: Entry, id: string, update: () => void) {
+  const file = isFile(row) ? fileName(row.path) : undefined;
+  const name = isFile(row) ? undefined : row.name;
+  const [log, setLog] = useState<{ key: string; entries: readonly LogEntry[] }>();
+  const key = JSON.stringify([id, file, name]);
+  useEffect(() => {
+    const life = new AbortController();
+    let next: ReturnType<typeof setTimeout> | undefined;
+    let shown: string | undefined;
+    async function poll() {
+      try {
+        const entries = await read(file === undefined ? { name: name! } : { file }, life.signal);
+        if (life.signal.aborted) return;
+        const text = JSON.stringify(entries);
+        if (text !== shown) {
+          update();
+          shown = text;
+          setLog({ key, entries });
+        }
+      } catch {}
+      if (!life.signal.aborted) next = setTimeout(() => { void poll(); }, 1000);
+    }
+    void poll();
+    return () => { life.abort(); clearTimeout(next); };
+  }, [key]);
+  return log?.key === key ? log.entries : undefined;
+}
+
+function Log({ entries }: { entries: readonly LogEntry[] }) {
+  if (!entries.length) return <div className="log secondary">No output yet.</div>;
+  // Two files can export one name.
+  const files = new Set(entries.map(entry => entry.file)).size > 1;
+  // A key stays with its entry when older ones go away at the top.
+  const equal = new Map<string, number>();
+  const keys = entries.map(entry => {
+    const key = JSON.stringify([entry.time, entry.file, entry.text]);
+    equal.set(key, (equal.get(key) ?? 0) + 1);
+    return `${equal.get(key)}${key}`;
+  });
+  return <ol className="log" aria-label="Output">{entries.map((entry, i) => <li key={keys[i]} className={entry.level}>
+    <time dateTime={new Date(entry.time).toISOString()}>{shortTime.format(entry.time)}</time>
+    <span className="level">{entry.level}</span>
+    <span className="text">{files && <span className="secondary">{entry.file} </span>}{entry.text}</span>
+  </li>)}</ol>;
+}
+
+function Inspector({ row, id, read }: { row: Entry; id: string; read: Actions['logs'] }) {
   const scroll = useRef<HTMLDivElement>(null);
+  // Whether the reader is at the end of a log, and the last place which decided it.
+  const end = useRef(false);
+  const place = useRef(0);
+  const logged = useRef(false);
+  // The entries from the first visible one on, with their places: WebKit has no scroll anchoring.
+  const held = useRef<readonly (readonly [Element, number])[]>([]);
   const [scrollable, setScrollable] = useState(false);
+
+  // A scroll event can come after the content grew: only a place which changed is news of the reader.
+  function look() {
+    const node = scroll.current;
+    if (!node || !logged.current || node.scrollTop === place.current) return;
+    place.current = node.scrollTop;
+    end.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 1;
+  }
+  function follow() {
+    const node = scroll.current;
+    if (!node || !end.current) return;
+    node.scrollTop = node.scrollHeight;
+    place.current = node.scrollTop;
+  }
+
+  const entries = useLog(read, row, id, () => {
+    const node = scroll.current;
+    look();
+    if (!node || end.current) return;
+    const top = node.getBoundingClientRect().top;
+    const rows = Array.from(node.querySelectorAll('.log li'), row => [row, row.getBoundingClientRect()] as const);
+    // Above the log the details are in view, and they do not move.
+    held.current = !rows.length || rows[0][1].top >= top ? []
+      : rows.filter(([, box]) => box.bottom > top).map(([row, box]) => [row, box.top] as const);
+  });
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!node || !node.firstElementChild) return;
-    const resize = () => setScrollable(node.scrollHeight > node.clientHeight);
+    const resize = () => {
+      setScrollable(node.scrollHeight > node.clientHeight);
+      follow();
+    };
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(node);
     observer.observe(node.firstElementChild);
     return () => observer.disconnect();
   }, []);
-  useLayoutEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [id]);
-  return <div className="inspector"><div className="inspector-scroll" ref={scroll} role="region" aria-label="Service details" tabIndex={scrollable ? 0 : -1}>
-    <Band width="pane" tint="neutral" bar="none"><Details row={row} /></Band>
+  useLayoutEffect(() => {
+    end.current = logged.current = false;
+    place.current = 0;
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }, [id]);
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    if (!node) return;
+    // A log opens at its newest entries, unless the reader has moved since the selection.
+    if (!entries?.length) end.current = false;
+    else if (!logged.current) {
+      place.current = node.scrollTop;
+      end.current = node.scrollTop === 0;
+    }
+    logged.current = !!entries?.length;
+    follow();
+    const kept = held.current.find(([row]) => row.isConnected);
+    if (kept) node.scrollTop += kept[0].getBoundingClientRect().top - kept[1];
+    held.current = [];
+  }, [entries]);
+  return <div className="inspector"><div className="inspector-scroll" ref={scroll} onScroll={look} role="region" aria-label="Service details" tabIndex={scrollable ? 0 : -1}>
+    <Band width="pane" tint="neutral" bar="none"><Details row={row} />{entries && (entries.length > 0 || isFile(row)) && <Log entries={entries} />}</Band>
   </div></div>;
 }
 
 function ServiceRow({ row, id, selected, duplicate, sameName, select }: { row: Entry; id: string; selected: boolean; duplicate: boolean; sameName: boolean; select(): void }) {
   const label = rowLabel(row);
-  const title = row.kind === 'failed' ? label : `${label} · ${row.name} · ${connectedTime.format(row.connectedAt)}`;
-  const [word, tone] = row.kind === 'failed' ? ['Failed', 'ko-dot-error'] : row.kind === 'ready' ? ['Ready', 'ko-dot-running'] : ['Connected', ''];
+  const title = row.kind === 'starting' ? `${label} · ${row.step}` : row.kind === 'failed' ? label : `${label} · ${row.name} · ${connectedTime.format(row.connectedAt)}`;
+  const [word, tone] = row.kind === 'failed' ? ['Failed', 'ko-dot-error'] : row.kind === 'starting' ? ['Starting', ''] : row.kind === 'ready' ? ['Ready', 'ko-dot-running'] : ['Connected', ''];
   return <button type="button" className="ko-row service" data-entry={id} aria-pressed={selected} title={title} onClick={select}>
     <span className="service-label">
-      <span className="ko-row-info service-name">{duplicate && row.kind !== 'failed' ? row.name : label}</span>
-      {sameName && row.kind !== 'failed' && <span className="short-time">{shortTime.format(row.connectedAt)}</span>}
+      <span className={`ko-row-info service-name ${row.kind === 'starting' ? 'secondary' : ''}`}>{duplicate && !isFile(row) ? row.name : label}</span>
+      {sameName && !isFile(row) && <span className="short-time">{shortTime.format(row.connectedAt)}</span>}
     </span>
     <span className="state"><i aria-hidden="true" className={`ko-dot ${tone}`} />{word}</span>
-    <span className="amount">{row.kind !== 'failed' && count(row.tools.length, 'tool')}</span>
+    <span className="amount">{!isFile(row) && count(row.tools.length, 'tool')}</span>
   </button>;
 }
 
-function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launchApp: Actions['launch'] }) {
+function Dashboard({ snapshot, launchApp, readLogs }: { snapshot: DashboardSnapshot; launchApp: Actions['launch']; readLogs: Actions['logs'] }) {
   const [view, setView] = useState<'apps' | 'services'>('apps');
   const [appsQuery, setAppsQuery] = useState('');
   const [servicesQuery, setServicesQuery] = useState('');
@@ -179,8 +288,8 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
   const rows = live ? services.rows : [];
   const serviceSearch = servicesQuery.trim().toLowerCase();
   const keyed = keyedRows(rows);
-  const serviceMatches = !serviceSearch ? keyed : keyed.filter(({ row }) => row.kind === 'failed'
-    ? includes(rowLabel(row), serviceSearch) || includes(row.error, serviceSearch)
+  const serviceMatches = !serviceSearch ? keyed : keyed.filter(({ row }) => isFile(row)
+    ? includes(rowLabel(row), serviceSearch) || includes(row.kind === 'failed' ? row.error : row.step, serviceSearch)
     : includes(row.name, serviceSearch) || includes(row.title, serviceSearch) || includes(row.description, serviceSearch) || row.tools.some(tool => includes(tool, serviceSearch)));
   const visibleIds = serviceMatches.map(({ id }) => id);
   const selectedId = live ? recoverId(selection, priorIds.current, visibleIds) : selection;
@@ -244,14 +353,14 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
       setPending(new Set(launching.current));
     }
   }
-  const connections = home ? [] : rows.filter(row => row.kind !== 'failed');
+  const connections = home ? [] : rows.filter(row => !isFile(row));
   const toolNames = new Set<string>();
   let ready = 0;
   for (const row of connections) {
     if (row.kind === 'ready') ready++;
     for (const tool of row.tools) toolNames.add(tool);
   }
-  const failures = rows.length - connections.length;
+  const failures = rows.filter(row => row.kind === 'failed').length;
   const duplicateApps = duplicates(home ? apps.map(app => app.name.toLowerCase()) : []);
   const duplicateServices = duplicates(connections.map(rowLabel));
   const sameNamedServices = duplicates(connections.map(titleAndName));
@@ -298,8 +407,8 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
       </Band></div>}
     </> : services.kind === 'live' ? <>
       {rows.length === 0 && <div className="empty"><strong>No services are connected.</strong><div>koapp loads services from <code>.koapp/services</code>.</div></div>}
-      {serviceMatches.length > 0 && <div className="service-index">{serviceMatches.map(({ row, id }) => <ServiceRow key={id} id={id} row={row} selected={id === selectedId} duplicate={duplicateServices.has(rowLabel(row))} sameName={row.kind !== 'failed' && sameNamedServices.has(titleAndName(row))} select={() => setSelection(id)} />)}</div>}
-      {selected && <Inspector {...selected} />}
+      {serviceMatches.length > 0 && <div className="service-index">{serviceMatches.map(({ row, id }) => <ServiceRow key={id} id={id} row={row} selected={id === selectedId} duplicate={duplicateServices.has(rowLabel(row))} sameName={!isFile(row) && sameNamedServices.has(titleAndName(row))} select={() => setSelection(id)} />)}</div>}
+      {selected && <Inspector {...selected} read={readLogs} />}
     </> : services.kind === 'unavailable' ? <div className="empty">{services.reason}</div> : services.kind !== 'connecting' && <Band tint="neutral" bar="warning" width="pane">
       <strong>{services.kind === 'failed' ? 'Cannot start the broker.' : 'Cannot reach the broker.'}</strong>
       <div className="reason secondary">{services.reason}{services.kind === 'reconnecting' && ' Reconnecting…'}</div>
@@ -307,10 +416,10 @@ function Dashboard({ snapshot, launchApp }: { snapshot: DashboardSnapshot; launc
   </div></Page>;
 }
 
-export function mount(root: HTMLElement, { launch }: Actions) {
+export function mount(root: HTMLElement, { launch, logs }: Actions) {
   const react = createRoot(root);
   return {
-    update(snapshot: DashboardSnapshot): void { react.render(<Dashboard snapshot={snapshot} launchApp={launch} />); },
+    update(snapshot: DashboardSnapshot): void { react.render(<Dashboard snapshot={snapshot} launchApp={launch} readLogs={logs} />); },
     dispose(): void { react.unmount(); },
   };
 }
