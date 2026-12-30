@@ -146,7 +146,7 @@ export type TreeOptions = {
   sessionDirectory: string | undefined; dirs: Dirs;
   namingDeadlineMs?: number;
   name: string | undefined; model: string | undefined; runtime: string | undefined;
-  browser: boolean; pathEditor: boolean; tools?: boolean; skills: { ko: string; app: string; extension: string };
+  browser: boolean; pathEditor: boolean; skills: { ko: string; app: string; extension: string };
   facts: HostFacts;
   reloaded: boolean;                                    // by /reload or /restart, not after a crash
   moveNotice?: { id: string; kind: MoveKind };
@@ -184,7 +184,7 @@ export const missingDirectory = (cwd: string, file: string | undefined): string 
 
 export function createTree(options: TreeOptions): Tree {
   const { kit, facts, dirs, sessionDirectory } = options, { library } = kit;
-  const brokerTools = options.tools && !options.browser ? dashboardTools(facts) : undefined;
+  const brokerTools = options.browser ? undefined : dashboardTools(facts);
   let invocation = options.invocation;
   const notices: Notice[] = [];
   const note = (text: string, level: Notice['level'] = 'warning'): void => { if (!notices.some(known => known.text === text)) notices.push({ text, level }); };
